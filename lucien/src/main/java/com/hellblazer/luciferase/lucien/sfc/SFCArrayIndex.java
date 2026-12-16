@@ -129,9 +129,14 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
     /**
      * Compute the SFC intervals that cover a query region Q.
      *
-     * For a 3D query box, this algorithm produces at most 2^3 = 8 intervals
-     * due to the RSFC (Recursive Space-Filling Curve) property: axis-aligned
-     * hypercubes map to contiguous intervals.
+     * The interval count is the number of maximal runs of consecutive Morton
+     * codes among the box's cells. It is 1 for a power-of-two aligned cube (an
+     * axis-aligned hypercube of that kind maps to one contiguous interval). For
+     * any other box it depends on the box's position and size, and there is no
+     * small constant bound: a 3x3x3 box at the origin gives 13 intervals, 4x4x4
+     * at cell (1,1,1) gives 42, 6x6x6 at (1,1,1) gives 104, 8x8x8 at (1,1,1)
+     * gives 194. In those cubes the count grew roughly with the box's surface
+     * area; that growth is measured, not proven.
      *
      * This method delegates to the unified {@link LitmaxBigmin} algorithm
      * for optimal interval computation.
