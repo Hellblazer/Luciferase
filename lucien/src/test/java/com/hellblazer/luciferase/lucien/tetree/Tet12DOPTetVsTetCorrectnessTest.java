@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 package com.hellblazer.luciferase.lucien.tetree;
 
+import javax.vecmath.Point3i;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -332,7 +333,164 @@ public class Tet12DOPTetVsTetCorrectnessTest {
         assertTrue(coinsuredPairs > 0, "Expected to find co-containing pairs across 1000 random points");
     }
 
+    // ------ Test 7: conservative, not exact (Luciferase-qv0vf) ------
+
+    /**
+     * Known disjoint pair: two type-0 tets of the same level anchored at (0,0,0) and (h,h,0).
+     * They are disjoint (checked independently: no vertex of either lies in the other, and the exact
+     * SAT helper finds a separating axis), but all six 12-DOP projections overlap or touch, so
+     * {@code mayIntersectTet12DOP} reports true. The separating axis is an edge-edge cross product,
+     * which the six tested directions do not include. This pins the method as an over-approximation.
+     */
+    @Test
+    void knownDisjointPair_conservativeTestReportsIntersect() {
+        byte level = 10;
+        int h = 1 << (21 - level);
+        var a = new Tet(0, 0, 0, level, (byte) 0);
+        var b = new Tet(h, h, 0, level, (byte) 0);
+
+        // Independent proof of disjointness 1: no vertex of either tet inside the other
+        for (Point3i v : a.coordinates()) {
+            assertFalse(b.contains12DOP(v.x, v.y, v.z), "vertex of A inside B: " + v);
+        }
+        for (Point3i v : b.coordinates()) {
+            assertFalse(a.contains12DOP(v.x, v.y, v.z), "vertex of B inside A: " + v);
+        }
+        // Independent proof of disjointness 2: exact SAT (face normals + edge-edge cross products)
+        assertFalse(exactIntersects(a, b), "exact SAT must find A and B disjoint");
+        assertFalse(exactIntersects(b, a), "exact SAT must find B and A disjoint");
+
+        // The 12-DOP test over-approximates: it cannot see the edge-edge separating axis
+        assertTrue(a.mayIntersectTet12DOP(b), "conservative 12-DOP test reports the disjoint pair as intersecting");
+        assertTrue(b.mayIntersectTet12DOP(a), "symmetry");
+    }
+
+    /**
+     * Soundness over an exhaustive same-level grid: a 4x4x4 block of cubes, all 6 types (384 tets,
+     * 147,456 ordered pairs). Whenever the exact SAT says two tets intersect, the 12-DOP test must say
+     * true (no false negatives). The false-positive count must be positive, pinning that the test is
+     * conservative and not exact.
+     */
+    @Test
+    void sameLevelGrid_noFalseNegatives_someFalsePositives() {
+        byte level = 10;
+        int h = 1 << (21 - level);
+        var tets = new ArrayList<Tet>();
+        for (int i = 0; i < 4; i++) {
+            for (int j = 0; j < 4; j++) {
+                for (int k = 0; k < 4; k++) {
+                    for (byte t = 0; t < 6; t++) {
+                        tets.add(new Tet(i * h, j * h, k * h, level, t));
+                    }
+                }
+            }
+        }
+        assertEquals(384, tets.size());
+
+        int pairs = 0, exactHits = 0, falseNegatives = 0, falsePositives = 0;
+        for (var a : tets) {
+            for (var b : tets) {
+                pairs++;
+                boolean exact = exactIntersects(a, b);
+                boolean dop = a.mayIntersectTet12DOP(b);
+                if (exact) {
+                    exactHits++;
+                }
+                if (exact && !dop) {
+                    falseNegatives++;
+                }
+                if (!exact && dop) {
+                    falsePositives++;
+                }
+            }
+        }
+        assertEquals(147_456, pairs);
+        assertTrue(exactHits > tets.size(), "sanity: exact SAT must find intersections beyond self-pairs");
+        assertEquals(0, falseNegatives, "12-DOP must never miss an intersecting pair");
+        assertTrue(falsePositives > 0,
+                   "12-DOP is conservative, not exact: expected some false positives, got " + falsePositives);
+    }
+
+    /** Sanity for the SAT helper itself: self, shared-face, shared-vertex and far pairs. */
+    @Test
+    void exactIntersectsHelper_sanity() {
+        byte level = 10;
+        int h = 1 << (21 - level);
+        var a = new Tet(0, 0, 0, level, (byte) 0);
+        assertTrue(exactIntersects(a, a));
+        assertTrue(exactIntersects(a, new Tet(h, 0, 0, level, (byte) 0)), "closed convention: shared face");
+        assertTrue(exactIntersects(a, new Tet(h, h, h, level, (byte) 0)), "closed convention: shared vertex (h,h,h)");
+        assertFalse(exactIntersects(a, new Tet(3 * h, 0, 0, level, (byte) 0)));
+    }
+
     // ------ helpers ------
+
+    /**
+     * Exact tetrahedron-vs-tetrahedron intersection (closed convention) by the separating axis test over
+     * the 4+4 face normals and the 6x6 edge-edge cross products of {@link Tet#coordinates()}. Long
+     * arithmetic is exact for the coordinate ranges used here.
+     */
+    private static boolean exactIntersects(Tet a, Tet b) {
+        long[][] va = vertices(a);
+        long[][] vb = vertices(b);
+        var axes = new ArrayList<long[]>();
+        for (long[][] t : new long[][][] { va, vb }) {
+            for (int f = 0; f < 4; f++) {
+                int i = (f + 1) % 4, j = (f + 2) % 4, k = (f + 3) % 4;
+                axes.add(cross(sub(t[j], t[i]), sub(t[k], t[i])));
+            }
+        }
+        for (int i = 0; i < 4; i++) {
+            for (int j = i + 1; j < 4; j++) {
+                for (int m = 0; m < 4; m++) {
+                    for (int n = m + 1; n < 4; n++) {
+                        axes.add(cross(sub(va[j], va[i]), sub(vb[n], vb[m])));
+                    }
+                }
+            }
+        }
+        for (long[] axis : axes) {
+            if (axis[0] == 0 && axis[1] == 0 && axis[2] == 0) {
+                continue; // parallel edges: no information
+            }
+            long minA = Long.MAX_VALUE, maxA = Long.MIN_VALUE, minB = Long.MAX_VALUE, maxB = Long.MIN_VALUE;
+            for (long[] v : va) {
+                long d = dot(axis, v);
+                minA = Math.min(minA, d);
+                maxA = Math.max(maxA, d);
+            }
+            for (long[] v : vb) {
+                long d = dot(axis, v);
+                minB = Math.min(minB, d);
+                maxB = Math.max(maxB, d);
+            }
+            if (maxA < minB || maxB < minA) {
+                return false; // strict gap: separated
+            }
+        }
+        return true;
+    }
+
+    private static long[][] vertices(Tet t) {
+        Point3i[] c = t.coordinates();
+        var v = new long[4][];
+        for (int i = 0; i < 4; i++) {
+            v[i] = new long[] { c[i].x, c[i].y, c[i].z };
+        }
+        return v;
+    }
+
+    private static long[] sub(long[] p, long[] q) {
+        return new long[] { p[0] - q[0], p[1] - q[1], p[2] - q[2] };
+    }
+
+    private static long[] cross(long[] p, long[] q) {
+        return new long[] { p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0] };
+    }
+
+    private static long dot(long[] p, long[] q) {
+        return p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+    }
 
     /** Returns true iff the bounding cubes of two tets overlap (closed interval). */
     private static boolean aabbOverlap(Tet a, Tet b) {
