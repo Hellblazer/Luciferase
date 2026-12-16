@@ -391,37 +391,263 @@ class RegionStreamerTest {
     }
 
     /**
-     * Test 16: Backpressure - skip send when pendingSends >= maxPendingSendsPerClient.
+     * Test 16: Backpressure - skip send when pendingSends >= maxPendingSendsPerClient (Luciferase-mz3qi).
      * <p>
-     * Implementation in streamToClient():
-     * <pre>
-     * if (session.pendingSends.get() >= config.maxPendingSendsPerClient()) {
-     *     log.debug("Skipping region - backpressure");
-     *     continue;
-     * }
-     * </pre>
+     * The sink accepts frames but never completes them. After the limit is reached the streamer must stop
+     * handing frames to the sink; regions it skipped are not lost, they are sent once the sink drains.
      */
     @Test
     void testBackpressure_SkipsSendWhenFull() {
-        // Day 7: Validate with simulated backpressure scenario
+        final int limit = 3;
+        var fixture = new StreamingFixture(limit);
+        fixture.addRegions(6);
+        var sink = new SlowSinkContext("slow-client");
+        fixture.connectSeeingEverything(sink);
+
+        // Cycle 1 buffers frames; cycle 2 (past the 50ms flush window) hands them to the sink.
+        fixture.cycle();
+        fixture.cycle();
+
+        assertEquals(limit, sink.received.size(),
+                     "Sink that never completes must receive at most maxPendingSendsPerClient frames");
+        assertTrue(fixture.streamer.backpressureSkipCount() >= 3, "Skipped sends must be counted");
+
+        // The sink drains: the skipped regions must now be delivered, not lost.
+        sink.completeAll(null);
+        fixture.cycle();
+        fixture.cycle();
+        sink.completeAll(null);
+        fixture.cycle();
+        fixture.cycle();
+        sink.completeAll(null);
+
+        assertEquals(6, sink.received.size(), "Regions skipped under backpressure must be delivered after the sink drains");
+        assertEquals(6, new java.util.HashSet<>(sink.receivedMortonCodes).size(),
+                     "All six distinct regions must arrive: a skip that is not deferred loses them for good");
     }
 
     /**
-     * Test 17: Pin/unpin only when no clients viewing (Fix 1).
+     * A send that fails must release its slot just like one that succeeds, otherwise a failing sink leaks
+     * the counter and the client is starved permanently.
+     */
+    @Test
+    void testBackpressure_FailedSendReleasesSlot() {
+        final int limit = 2;
+        var fixture = new StreamingFixture(limit);
+        fixture.addRegions(4);
+        var sink = new SlowSinkContext("failing-client");
+        fixture.connectSeeingEverything(sink);
+
+        fixture.cycle();
+        fixture.cycle();
+        assertEquals(limit, sink.received.size());
+
+        sink.completeAll(new java.io.IOException("connection reset"));
+        fixture.cycle();
+        fixture.cycle();
+
+        assertEquals(4, sink.received.size(), "Failed sends must free their slots so skipped regions flow");
+    }
+
+    /**
+     * Test 17: Pin/unpin only when no clients viewing (Fix 1) (Luciferase-mz3qi).
      * <p>
-     * Implementation in unpinRegionsNotVisibleToAnyClient():
-     * <pre>
-     * var allVisible = viewportTracker.allVisibleRegions();
-     * for (var regionId : removed) {
-     *     if (!allVisible.contains(regionId)) {
-     *         regionCache.unpin(cacheKey);
-     *     }
-     * }
-     * </pre>
+     * A region a client is viewing is pinned and survives eviction pressure; it is unpinned (and so
+     * evictable) only when the last viewer leaves its viewport.
      */
     @Test
     void testPinUnpin_UnpinsOnlyWhenNoClients() {
-        // Day 7: Validate with multi-client scenario
+        var fixture = new StreamingFixture(20);
+        fixture.addRegions(1);
+        var a = new SlowSinkContext("viewer-a");
+        var b = new SlowSinkContext("viewer-b");
+        fixture.connectSeeingEverything(a);
+        fixture.connectSeeingEverything(b);
+
+        fixture.cycle();
+
+        assertEquals(1, fixture.cache.getStats().pinnedCount(), "A region in view must be pinned");
+
+        fixture.fillWithEvictionPressure();
+        assertTrue(fixture.cache.get(fixture.regionKeys.get(0)).isPresent(),
+                   "Pinned region must survive eviction pressure");
+        assertTrue(fixture.cache.getStats().caffeineEvictionCount() > 0,
+                   "Control: the same pressure must evict unpinned entries, or surviving proves nothing");
+
+        fixture.lookAway(a);
+        fixture.cycle();
+        assertEquals(1, fixture.cache.getStats().pinnedCount(),
+                     "Region stays pinned while another client still views it");
+
+        fixture.lookAway(b);
+        fixture.cycle();
+        assertEquals(0, fixture.cache.getStats().pinnedCount(), "Last viewer leaving must unpin the region");
+        assertEquals(0, fixture.cache.getPinnedMemoryBytes());
+    }
+
+    /**
+     * A viewer that disconnects (rather than looking away) must release its pin too.
+     */
+    @Test
+    void testPinUnpin_DisconnectOfLastViewerUnpins() {
+        var fixture = new StreamingFixture(20);
+        fixture.addRegions(1);
+        var a = new SlowSinkContext("viewer-a");
+        fixture.connectSeeingEverything(a);
+        fixture.cycle();
+        assertEquals(1, fixture.cache.getStats().pinnedCount());
+
+        fixture.streamer.onCloseInternal(a, 1000, "bye");
+
+        assertEquals(0, fixture.cache.getStats().pinnedCount(), "Disconnect of the last viewer must unpin");
+    }
+
+    /**
+     * A build completing between two viewport updates must not consume the viewport diff. onRegionBuilt
+     * used to call visibleRegions(), which overwrites the tracker's last-visible set: a region that left
+     * the viewport was then never reported removed (its pin leaked), and one that entered was never
+     * reported added (never sent).
+     */
+    @Test
+    void testOnRegionBuilt_doesNotConsumeViewportDiff_removedRegionIsUnpinned() {
+        var fixture = new StreamingFixture(20);
+        fixture.addRegions(2);
+        var sink = new SlowSinkContext("viewer");
+        fixture.connectSeeingEverything(sink);
+        fixture.cycle();
+        assertEquals(2, fixture.cache.getStats().pinnedCount());
+
+        fixture.lookAway(sink);
+        fixture.streamer.onRegionBuilt(fixture.regionKeys.get(0).regionId(), fixture.builtFor(0));
+        fixture.cycle();
+
+        assertEquals(0, fixture.cache.getStats().pinnedCount(),
+                     "Regions that left the viewport must be unpinned even if a build completed in between");
+    }
+
+    @Test
+    void testOnRegionBuilt_doesNotConsumeViewportDiff_enteredRegionIsSent() {
+        var fixture = new StreamingFixture(20);
+        fixture.addRegions(2);
+        var sink = new SlowSinkContext("viewer");
+        fixture.connectSeeingEverything(sink);
+        fixture.lookAway(sink);
+        fixture.cycle();
+        assertEquals(0, sink.received.size());
+
+        fixture.lookAt(sink);
+        fixture.streamer.onRegionBuilt(fixture.regionKeys.get(0).regionId(), fixture.builtFor(0));
+        fixture.cycle();
+        fixture.cycle();
+        sink.completeAll(null);
+
+        assertEquals(2, new java.util.HashSet<>(sink.receivedMortonCodes).size(),
+                     "Both regions that entered the viewport must be sent, not only the one that was built");
+    }
+
+    /**
+     * A region deferred by another thread (onRegionBuilt on the build thread) while the streaming cycle is
+     * between reading the deferred set and draining it must survive the drain and be sent on a later cycle.
+     * Draining with clear() erased it.
+     */
+    @Test
+    void testDeferredRegionAddedDuringDrain_isStillDelivered() {
+        var fixture = new StreamingFixture(1);
+        fixture.addRegions(3);
+        var sink = new SlowSinkContext("drain-client");
+        fixture.connectSeeingEverything(sink);
+
+        fixture.cycle();               // sends the nearest region, defers the other two
+        sink.completeAll(null);
+        var deferred = fixture.streamer.sessions.get("drain-client").deferred;
+        assertEquals(2, deferred.size());
+        var late = deferred.values().iterator().next();
+        deferred.remove(late.regionId());  // as if the build thread had not deferred it yet
+
+        // The build thread defers it exactly between the cycle's read and its drain.
+        fixture.streamer.deferredDrainHook = () -> deferred.put(late.regionId(), late);
+        for (int i = 0; i < 6; i++) {
+            fixture.cycle();
+            sink.completeAll(null);
+        }
+
+        assertEquals(3, new java.util.HashSet<>(sink.receivedMortonCodes).size(),
+                     "A region deferred during the drain must not be lost");
+    }
+
+    /**
+     * A build completing for a client that closes in the middle of it must not pin the region: the pin
+     * would have no viewer left to release it.
+     */
+    @Test
+    void testCloseRacingBuild_leavesNoPin() {
+        var fixture = new StreamingFixture(20);
+        fixture.addRegions(1);
+        var sink = new SlowSinkContext("racing-client");
+        fixture.connectSeeingEverything(sink);
+
+        fixture.streamer.buildNotifyHook = () -> fixture.streamer.onCloseInternal(sink, 1000, "bye");
+        fixture.streamer.onRegionBuilt(fixture.regionKeys.get(0).regionId(), fixture.builtFor(0));
+
+        assertEquals(0, fixture.cache.getStats().pinnedCount(), "A closed client must not leave a pin behind");
+    }
+
+    // ===== Pooled buffer lifecycle (Luciferase-mz3qi) =====
+
+    /** A frame's pooled buffer goes back to the pool only once the send completes, and exactly once. */
+    @Test
+    void testPooledBuffer_notReturnedBeforeSendCompletes_thenReturnedOnce_onSuccess() {
+        var fixture = new StreamingFixture(20);
+        fixture.addRegions(1);
+        var sink = new SlowSinkContext("pool-client");
+        fixture.connectSeeingEverything(sink);
+        fixture.cycle();
+        fixture.cycle();   // flushed to the sink, not completed
+        assertEquals(1, sink.inFlight.size());
+
+        var stats = fixture.streamer.bufferPool.getStats();
+        assertEquals(1, stats.borrowCount());
+        assertEquals(0, stats.returnCount(), "Buffer must stay out of the pool while the send is in flight");
+
+        var completion = sink.inFlight.get(0);
+        completion.accept(null);
+        completion.accept(null);   // a sink that reports twice must not double-return
+        assertEquals(1, fixture.streamer.bufferPool.getStats().returnCount(), "Returned exactly once on success");
+    }
+
+    @Test
+    void testPooledBuffer_returnedOnce_onFailedSend() {
+        var fixture = new StreamingFixture(20);
+        fixture.addRegions(1);
+        var sink = new SlowSinkContext("pool-fail");
+        fixture.connectSeeingEverything(sink);
+        fixture.cycle();
+        fixture.cycle();
+        assertEquals(0, fixture.streamer.bufferPool.getStats().returnCount());
+
+        var completion = sink.inFlight.get(0);
+        completion.accept(new java.io.IOException("reset"));
+        completion.accept(new java.io.IOException("reset again"));
+
+        assertEquals(1, fixture.streamer.bufferPool.getStats().returnCount(), "Returned exactly once on failure");
+    }
+
+    /** Frames still buffered when the client closes are flushed to the sink, then returned once on completion. */
+    @Test
+    void testPooledBuffer_returnedOnce_afterClose() {
+        var fixture = new StreamingFixture(20);
+        fixture.addRegions(1);
+        var sink = new SlowSinkContext("pool-close");
+        fixture.connectSeeingEverything(sink);
+        fixture.streamer.streamingCycle();   // clock not advanced: the frame stays in the session buffer
+        assertEquals(0, sink.received.size());
+
+        fixture.streamer.onCloseInternal(sink, 1006, "gone");
+        assertEquals(1, sink.inFlight.size(), "Close flushes the buffered frame to the sink");
+        assertEquals(0, fixture.streamer.bufferPool.getStats().returnCount(), "Still in flight after close");
+
+        sink.completeAll(new java.io.IOException("closed"));
+        assertEquals(1, fixture.streamer.bufferPool.getStats().returnCount(), "Returned exactly once after close");
     }
 
     /**
@@ -922,6 +1148,128 @@ class RegionStreamerTest {
     }
 
     // Fake WsContextWrapper for testing
+    /**
+     * Sink whose sends do not complete until the test says so. The async-completion entry point is
+     * sendBinary(ByteBuffer, Consumer); the single-argument form records too, so a streamer that still
+     * uses it is seen delivering everything at once.
+     */
+    private static class SlowSinkContext implements RegionStreamer.WsContextWrapper {
+        final String id;
+        final List<java.nio.ByteBuffer> received = new ArrayList<>();
+        final List<Long> receivedMortonCodes = new ArrayList<>();
+        final List<java.util.function.Consumer<Throwable>> inFlight = new ArrayList<>();
+
+        SlowSinkContext(String id) {
+            this.id = id;
+        }
+
+        @Override public String sessionId() { return id; }
+        @Override public void send(String message) { }
+        @Override public void closeSession(int statusCode, String reason) { }
+
+        @Override
+        public void sendBinary(java.nio.ByteBuffer data) {
+            received.add(data.asReadOnlyBuffer());
+            receivedMortonCodes.add(data.getLong(8));  // frame header bytes 8-15: region morton code
+        }
+
+        @Override
+        public void sendBinary(java.nio.ByteBuffer data, java.util.function.Consumer<Throwable> onComplete) {
+            received.add(data.asReadOnlyBuffer());
+            receivedMortonCodes.add(data.getLong(8));
+            inFlight.add(onComplete);
+        }
+
+        void completeAll(Throwable failure) {
+            var pending = new ArrayList<>(inFlight);
+            inFlight.clear();
+            pending.forEach(c -> c.accept(failure));
+        }
+    }
+
+    /** A streamer over a real cache and region manager, with N cached regions all visible to the client. */
+    private static class StreamingFixture {
+        final TestClock clock = new TestClock();
+        final RegionCache cache = new RegionCache(2_000, java.time.Duration.ofMinutes(5));
+        final AdaptiveRegionManager regions = new AdaptiveRegionManager(RenderingServerConfig.testing());
+        final List<RegionCache.CacheKey> regionKeys = new ArrayList<>();
+        final RegionStreamer streamer;
+
+        StreamingFixture(int maxPendingSends) {
+            clock.setTime(1000L);
+            regions.setClock(clock);
+            var base = StreamingConfig.testing();
+            var cfg = new StreamingConfig(base.streamingIntervalMs(), base.maxClientsPerServer(), maxPendingSends,
+                                          base.lodThresholds(), base.maxLodLevel(), base.clientTimeoutMs(),
+                                          base.maxViewportUpdatesPerSecond(), base.rateLimitEnabled(),
+                                          base.maxMessagesPerSecond(), base.maxMessageSizeBytes());
+            var tracker = new ViewportTracker(regions, cfg);
+            tracker.setClock(clock);
+            streamer = new RegionStreamer(tracker, cache, regions, cfg);
+            streamer.setClock(clock);
+        }
+
+        /** Regions are 256 wide (level 2): spread entities across x then y so each lands in its own region. */
+        void addRegions(int n) {
+            for (int i = 0; i < n; i++) {
+                float x = 32f + 256f * (i % 4);
+                float y = 32f + 256f * (i / 4);
+                regions.updateEntity("entity-" + i, x, y, 32f, "PREY");
+                var id = regions.regionForPosition(x, y, 32f);
+                var built = new RegionBuilder.BuiltRegion(id, 0, RegionBuilder.BuildType.ESVO,
+                                                          new byte[100], false, 1L, 1000L, 1L);
+                var key = new RegionCache.CacheKey(id, 0);
+                cache.put(key, RegionCache.CachedRegion.from(built, 1000L));
+                regionKeys.add(key);
+            }
+        }
+
+        void connectSeeingEverything(RegionStreamer.WsContextWrapper ctx) {
+            streamer.onConnectInternal(ctx);
+            streamer.onMessageInternal(ctx, viewportJson("REGISTER_CLIENT", -1500f, 128f));
+        }
+
+        void lookAt(RegionStreamer.WsContextWrapper ctx) {
+            streamer.onMessageInternal(ctx, viewportJson("UPDATE_VIEWPORT", -1500f, 128f));
+        }
+
+        RegionBuilder.BuiltRegion builtFor(int index) {
+            return new RegionBuilder.BuiltRegion(regionKeys.get(index).regionId(), 0, RegionBuilder.BuildType.ESVO,
+                                                 new byte[100], false, 1L, 1000L, 1L);
+        }
+
+        void lookAway(RegionStreamer.WsContextWrapper ctx) {
+            streamer.onMessageInternal(ctx, viewportJson("UPDATE_VIEWPORT", -1500f, -3000f));
+        }
+
+        /** One streaming cycle, 60ms after the previous one so the 50ms buffer-flush window has elapsed. */
+        void cycle() {
+            clock.advance(60L);
+            streamer.streamingCycle();
+        }
+
+        /** Put enough 1KB regions in to push the unpinned tier over its limit, then force maintenance. */
+        void fillWithEvictionPressure() {
+            for (int i = 0; i < 5; i++) {
+                var id = new RegionId(1000L + i, 2);
+                var built = new RegionBuilder.BuiltRegion(id, 0, RegionBuilder.BuildType.ESVO,
+                                                          new byte[1000], false, 1L, 1000L, 1L);
+                cache.put(new RegionCache.CacheKey(id, 0), RegionCache.CachedRegion.from(built, 1000L));
+            }
+            cache.getUnpinnedMemoryBytes(true);
+        }
+
+        private static String viewportJson(String type, float eyeZ, float lookAtZ) {
+            return """
+                {"type": "%s", "clientId": "c",
+                 "viewport": {"eye": {"x": 512, "y": 256, "z": %f},
+                              "lookAt": {"x": 512, "y": 256, "z": %f},
+                              "up": {"x": 0, "y": 1, "z": 0},
+                              "fovY": 1.5, "aspectRatio": 1.0, "nearPlane": 1.0, "farPlane": 4000.0}}
+                """.formatted(type, eyeZ, lookAtZ);
+        }
+    }
+
     private static class FakeWsContext implements RegionStreamer.WsContextWrapper {
         final String sessionIdValue;
         final List<String> sentMessages = new ArrayList<>();
