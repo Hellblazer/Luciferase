@@ -27,6 +27,8 @@ import com.hellblazer.luciferase.lucien.octree.Octree;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
@@ -44,7 +46,7 @@ import static org.junit.jupiter.api.Assertions.*;
 public class TraversalOrderAndLevelTest {
 
     private static final byte ROOT_LEVEL = 3;
-    private static final byte DEEPEST    = 5;
+    private static final byte DEEPEST    = 7;
 
     /** Records every node visit in call order, with the level and parent the traversal reported. */
     private static final class Recorder<K extends SpatialKey<K>> extends AbstractTreeVisitor<K, LongEntityID, String> {
@@ -199,5 +201,76 @@ public class TraversalOrderAndLevelTest {
             }
         }
         assertEquals(1, startsAtDeepest, "the lone level-" + DEEPEST + " node is its own region start and reports " + DEEPEST);
+    }
+
+    // ===== maxDepth is depth below the start node, whatever level the start node reports =====
+
+    private static <K extends SpatialKey<K>> void assertTraverseFromMaxDepth(
+    AbstractSpatialIndex<K, LongEntityID, String> index, TraversalStrategy strategy) {
+        var full = new Recorder<K>();
+        index.traverse(full, TraversalStrategy.PRE_ORDER);
+        K start = null;
+        for (var key : full.order) {
+            if (key.getLevel() == ROOT_LEVEL + 1) {
+                start = key;
+                break;
+            }
+        }
+        assertNotNull(start);
+        var k = (int) start.getLevel();
+        assertTrue(k > 3, "start level must exceed maxDepth + 2 to expose absolute-level comparison");
+
+        var from = new Recorder<K>();
+        from.setMaxDepth(1);
+        index.traverseFrom(from, strategy, start);
+
+        assertFalse(from.order.isEmpty(), "start node and its children must be visited with maxDepth 1");
+        assertTrue(from.order.contains(start));
+        assertTrue(from.order.size() >= 2, "children of the start node must be visited");
+        for (var i = 0; i < from.order.size(); i++) {
+            var level = from.levels.get(i);
+            assertTrue(level == k || level == k + 1, "maxDepth 1 allows only levels " + k + " and " + (k + 1)
+                                                      + ", got " + level);
+            assertEquals((int) from.order.get(i).getLevel(), level);
+        }
+        assertTrue(from.levels.contains(k) && from.levels.contains(k + 1));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = TraversalStrategy.class, names = { "PRE_ORDER", "POST_ORDER" })
+    void octreeTraverseFromMaxDepthIsRelativeToStart(TraversalStrategy strategy) {
+        var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator(), 10, (byte) 10);
+        populate(octree);
+        assertTraverseFromMaxDepth(octree, strategy);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = TraversalStrategy.class, names = { "PRE_ORDER", "POST_ORDER" })
+    void tetreeTraverseFromMaxDepthIsRelativeToStart(TraversalStrategy strategy) {
+        var tetree = new Tetree<LongEntityID, String>(new SequentialLongIDGenerator(), 10, (byte) 10);
+        populate(tetree);
+        assertTraverseFromMaxDepth(tetree, strategy);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = TraversalStrategy.class, names = { "PRE_ORDER", "POST_ORDER" })
+    void octreeTraverseRegionMaxDepthIsRelativeToEachStart(TraversalStrategy strategy) {
+        var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator(), 10, (byte) 10);
+        populate(octree);
+
+        var region = new Recorder<MortonKey>();
+        region.setMaxDepth(1);
+        octree.traverseRegion(region, new Spatial.Cube(0f, 0f, 0f, 2_000_000f), strategy);
+
+        assertFalse(region.order.isEmpty(), "region nodes must be visited with maxDepth 1");
+        assertReportedLevelsAreKeyLevels(region);
+        assertTrue(region.levels.contains((int) ROOT_LEVEL), "level-" + ROOT_LEVEL + " start must be visited");
+        // a node reached as a child of a node that itself had a parent would be at depth 2
+        for (var parent : region.parents) {
+            if (parent != null) {
+                assertNull(region.parents.get(region.order.indexOf(parent)),
+                           "depth below a start must not exceed maxDepth 1");
+            }
+        }
     }
 }
