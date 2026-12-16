@@ -125,7 +125,7 @@ public class TetreeView extends Group {
         // Create a visitor that emits visualizations dynamically during traversal
         TetreeVisualizationVisitor<ID, Content> visitor = new TetreeVisualizationVisitor<>(this);
         
-        // Traverse the tree in post-order to ensure we process children before parents
+        // Rendering happens in leaveNode and does not depend on visit order
         tetree.traverse(visitor, TraversalStrategy.POST_ORDER);
         
         log.debug("TetreeView: Added {} visual elements", getChildren().size());
@@ -188,7 +188,7 @@ public class TetreeView extends Group {
         @Override
         public boolean visitNode(SpatialIndex.SpatialNode<TetreeKey<? extends TetreeKey<?>>, ID> node, 
                                int level, TetreeKey<? extends TetreeKey<?>> parentIndex) {
-            // In post-order, just continue traversal - we'll process in leaveNode
+            // Nothing to do on entry; nodes are rendered in leaveNode
             return true;
         }
         

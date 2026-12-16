@@ -1370,7 +1370,7 @@ implements SpatialIndex<Key, ID, Content>,
                 if (context.isCancelled()) {
                     break;
                 }
-                traverseNode(rootIndex, visitor, strategy, context, null, 0);
+                traverseNode(rootIndex, visitor, strategy, context, null, 0, 0);
             }
 
             visitor.endTraversal(context.getNodesVisited(), context.getEntitiesVisited());
@@ -1392,7 +1392,8 @@ implements SpatialIndex<Key, ID, Content>,
             visitor.beginTraversal(-1, -1); // Unknown totals
 
             var context = new TraversalContext<Key, ID>();
-            traverseNode(startNodeIndex, visitor, strategy, context, null, 0);
+            traverseNode(startNodeIndex, visitor, strategy, context, null, startNodeIndex.getLevel(),
+                         startNodeIndex.getLevel());
 
             visitor.endTraversal(context.getNodesVisited(), context.getEntitiesVisited());
         } finally {
@@ -1426,7 +1427,7 @@ implements SpatialIndex<Key, ID, Content>,
                 }
 
                 if (!context.isVisited(nodeIndex)) {
-                    traverseNode(nodeIndex, visitor, strategy, context, null, 0);
+                    traverseNode(nodeIndex, visitor, strategy, context, null, nodeIndex.getLevel(), nodeIndex.getLevel());
                 }
             }
 
@@ -2521,28 +2522,32 @@ implements SpatialIndex<Key, ID, Content>,
      * Process nodes in breadth-first order
      */
     private void processBreadthFirstQueue(TreeVisitor<Key, ID, Content> visitor, TraversalStrategy strategy,
-                                          TraversalContext<Key, ID> context) {
+                                          TraversalContext<Key, ID> context, int startLevel) {
         Key nodeIndex;
         while ((nodeIndex = context.popNode()) != null) {
             var level = context.getNodeLevel(nodeIndex);
-            traverseNode(nodeIndex, visitor, strategy, context, null, level);
+            traverseNode(nodeIndex, visitor, strategy, context, null, level, startLevel);
         }
     }
 
     // RDR-008 P6: shouldUseStackBasedBuilder moved into EntityLifecycleManager.
 
     /**
-     * Traverse a single node and its children recursively
+     * Traverse a single node and its children recursively.
+     *
+     * @param level      the level reported to the visitor for this node
+     * @param startLevel the level reported for the node the traversal started from; {@code level - startLevel} is the
+     *                   depth below the start, which is what {@link TreeVisitor#getMaxDepth()} limits
      */
     private void traverseNode(Key nodeIndex, TreeVisitor<Key, ID, Content> visitor, TraversalStrategy strategy,
-                              TraversalContext<Key, ID> context, Key parentIndex, int level) {
+                              TraversalContext<Key, ID> context, Key parentIndex, int level, int startLevel) {
 
         if (context.isCancelled() || context.isVisited(nodeIndex)) {
             return;
         }
 
         // Check max depth
-        if (visitor.getMaxDepth() >= 0 && level > visitor.getMaxDepth()) {
+        if (visitor.getMaxDepth() >= 0 && level - startLevel > visitor.getMaxDepth()) {
             return;
         }
 
@@ -2560,6 +2565,30 @@ implements SpatialIndex<Key, ID, Content>,
 
         // Mark as visited
         context.markVisited(nodeIndex);
+
+        // Post-order: descend first, then visit this node (Luciferase-o9kvx)
+        if (strategy == TraversalStrategy.POST_ORDER) {
+            var childCount = 0;
+            for (Key childIndex : getChildNodes(nodeIndex)) {
+                if (context.isCancelled()) {
+                    break;
+                }
+                traverseNode(childIndex, visitor, strategy, context, nodeIndex, level + 1, startLevel);
+                childCount++;
+            }
+            // The children are already visited, so visitNode's result cannot prune them; it only gates this
+            // node's entity visits and leaveNode.
+            if (visitor.visitNode(spatialNode, level, parentIndex)) {
+                if (visitor.shouldVisitEntities()) {
+                    for (ID entityId : node.getEntityIds()) {
+                        visitor.visitEntity(entityId, entityManager.getEntityContent(entityId), nodeIndex, level);
+                        context.incrementEntitiesVisited();
+                    }
+                }
+                visitor.leaveNode(spatialNode, level, childCount);
+            }
+            return;
+        }
 
         // Pre-order visit
         var shouldContinue = visitor.visitNode(spatialNode, level, parentIndex);
@@ -2586,21 +2615,16 @@ implements SpatialIndex<Key, ID, Content>,
                 // Apply traversal strategy
                 switch (strategy) {
                     case DEPTH_FIRST, PRE_ORDER -> {
-                        traverseNode(childIndex, visitor, strategy, context, nodeIndex, level + 1);
+                        traverseNode(childIndex, visitor, strategy, context, nodeIndex, level + 1, startLevel);
                         childCount++;
                     }
                     case BREADTH_FIRST, LEVEL_ORDER -> {
                         context.pushNode(childIndex, level + 1);
                         childCount++;
                     }
-                    case POST_ORDER -> {
-                        // Queue for post-order processing
-                        context.pushNode(childIndex, level + 1);
-                        childCount++;
-                    }
                     case IN_ORDER -> {
                         // For spatial trees, treat as pre-order
-                        traverseNode(childIndex, visitor, strategy, context, nodeIndex, level + 1);
+                        traverseNode(childIndex, visitor, strategy, context, nodeIndex, level + 1, startLevel);
                         childCount++;
                     }
                 }
@@ -2608,7 +2632,7 @@ implements SpatialIndex<Key, ID, Content>,
 
             // Process breadth-first queue
             if (strategy == TraversalStrategy.BREADTH_FIRST || strategy == TraversalStrategy.LEVEL_ORDER) {
-                processBreadthFirstQueue(visitor, strategy, context);
+                processBreadthFirstQueue(visitor, strategy, context, startLevel);
             }
 
             // Post-order visit

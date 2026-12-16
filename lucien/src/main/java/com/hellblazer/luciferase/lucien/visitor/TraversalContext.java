@@ -62,10 +62,10 @@ public class TraversalContext<Key extends SpatialKey<Key>, ID extends EntityID> 
     }
 
     /**
-     * Get the level of a node.
+     * Get the reported level of a node (see {@link TreeVisitor}) as queued by {@link #pushNode}.
      *
      * @param nodeIndex The spatial index of the node
-     * @return The depth level, or -1 if not found
+     * @return The reported level, or -1 if not found
      */
     public int getNodeLevel(Key nodeIndex) {
         return nodeLevels.getOrDefault(nodeIndex, -1);
@@ -164,7 +164,7 @@ public class TraversalContext<Key extends SpatialKey<Key>, ID extends EntityID> 
      * Push a node onto the traversal stack.
      *
      * @param nodeIndex The spatial index of the node
-     * @param level     The depth level of the node
+     * @param level     The reported level of the node (see {@link TreeVisitor})
      */
     public void pushNode(Key nodeIndex, int level) {
         nodeStack.push(nodeIndex);
