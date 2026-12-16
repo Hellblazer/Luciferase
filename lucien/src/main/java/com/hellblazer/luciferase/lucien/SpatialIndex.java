@@ -532,7 +532,8 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
     void setCollisionShape(ID entityId, CollisionShape shape);
 
     /**
-     * Traverse the spatial tree using the visitor pattern.
+     * Traverse the spatial tree using the visitor pattern. The visitor's {@code level} is the depth from the root:
+     * each root node reports 0, whatever its key level. {@link TreeVisitor#getMaxDepth()} limits depth below the roots.
      *
      * @param visitor  The visitor to apply to each node
      * @param strategy The traversal strategy to use
@@ -540,7 +541,9 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
     void traverse(TreeVisitor<Key, ID, Content> visitor, TraversalStrategy strategy);
 
     /**
-     * Traverse the spatial tree starting from a specific node.
+     * Traverse the spatial tree starting from a specific node. The start node reports its own key level
+     * ({@code SpatialKey#getLevel()}) as the visitor's {@code level} and its descendants one more per generation.
+     * {@link TreeVisitor#getMaxDepth()} limits the depth below the start node, not the reported level.
      *
      * @param visitor        The visitor to apply to each node
      * @param strategy       The traversal strategy to use
@@ -549,7 +552,10 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
     void traverseFrom(TreeVisitor<Key, ID, Content> visitor, TraversalStrategy strategy, Key startNodeIndex);
 
     /**
-     * Traverse only nodes that intersect with the given region.
+     * Traverse only nodes that intersect with the given region. Each node of the region that is not already visited
+     * as a descendant of an earlier one starts a traversal and reports its own key level as the visitor's
+     * {@code level}. {@link TreeVisitor#getMaxDepth()} limits depth below each such start node, so a node pruned by
+     * it can still be visited as a start of its own.
      *
      * @param visitor  The visitor to apply to each node
      * @param region   The spatial region to constrain traversal

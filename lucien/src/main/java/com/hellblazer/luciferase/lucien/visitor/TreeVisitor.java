@@ -23,6 +23,16 @@ import com.hellblazer.luciferase.lucien.entity.EntityID;
 /**
  * Visitor interface for traversing spatial tree structures. Supports both pre-order and post-order traversal patterns.
  *
+ * <p>Two quantities are easy to confuse:
+ * <ul>
+ *   <li><b>level</b> is the number passed to {@link #visitNode}, {@link #visitEntity} and {@link #leaveNode}. For
+ *   {@code traverse}, it is the depth from the root: each root node (the minimum-level nodes) reports 0, its children
+ *   1, and so on, whatever their key level. For {@code traverseFrom} and {@code traverseRegion}, the start node
+ *   reports its own key level ({@code SpatialKey#getLevel()}) and its descendants report one more per generation.</li>
+ *   <li><b>depth</b> is the number of generations below the start node of the traversal (0 for the start node). It is
+ *   what {@link #getMaxDepth()} limits, in every traversal method; it is independent of the reported level.</li>
+ * </ul>
+ *
  * @param <Key>     The type of spatial key used in the index
  * @param <ID>      The type of EntityID used for entity identification
  * @param <Content> The type of content stored with each entity
@@ -51,7 +61,9 @@ public interface TreeVisitor<Key extends SpatialKey<Key>, ID extends EntityID, C
     }
 
     /**
-     * Controls the maximum depth to traverse.
+     * Controls the maximum depth to traverse. Depth is counted in generations below the start node of the traversal
+     * (0 = the start node), not in reported {@code level}: with {@code traverseFrom} a start node at key level 10 and
+     * a maximum depth of 1 visits that node and its children, which report levels 10 and 11.
      *
      * @return maximum depth to traverse (-1 for unlimited)
      */
@@ -63,7 +75,7 @@ public interface TreeVisitor<Key extends SpatialKey<Key>, ID extends EntityID, C
      * Called when leaving a node after all children have been visited. Only called if visitNode returned true.
      *
      * @param node       The spatial node being left
-     * @param level      The depth level of this node
+     * @param level      The reported level of this node (see the class comment)
      * @param childCount Number of child nodes that were visited
      */
     default void leaveNode(SpatialIndex.SpatialNode<Key, ID> node, int level, int childCount) {
@@ -85,7 +97,7 @@ public interface TreeVisitor<Key extends SpatialKey<Key>, ID extends EntityID, C
      * @param entityId  The entity ID
      * @param content   The entity content
      * @param nodeIndex The spatial index of the containing node
-     * @param level     The depth level of the containing node
+     * @param level     The reported level of the containing node (see the class comment)
      */
     default void visitEntity(ID entityId, Content content, Key nodeIndex, int level) {
         // Default: do nothing
@@ -95,8 +107,9 @@ public interface TreeVisitor<Key extends SpatialKey<Key>, ID extends EntityID, C
      * Called when entering a node during traversal.
      *
      * @param node        The spatial node being visited
-     * @param level       The depth level of this node (0 = root of a full {@code traverse}; for {@code traverseFrom}
-     *                    and {@code traverseRegion} the start node reports its own key level, Luciferase-230pk)
+     * @param level       The reported level of this node (see the class comment): the depth from the root, 0 for each
+     *                    root, in {@code traverse}; the node's own key level in {@code traverseFrom} and
+     *                    {@code traverseRegion} (Luciferase-230pk)
      * @param parentIndex The parent node's spatial index (null for root)
      * @return true to continue traversing children, false to skip children
      */
