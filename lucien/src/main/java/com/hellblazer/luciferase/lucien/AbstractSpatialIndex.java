@@ -2561,6 +2561,30 @@ implements SpatialIndex<Key, ID, Content>,
         // Mark as visited
         context.markVisited(nodeIndex);
 
+        // Post-order: descend first, then visit this node (Luciferase-o9kvx)
+        if (strategy == TraversalStrategy.POST_ORDER) {
+            var childCount = 0;
+            for (Key childIndex : getChildNodes(nodeIndex)) {
+                if (context.isCancelled()) {
+                    break;
+                }
+                traverseNode(childIndex, visitor, strategy, context, nodeIndex, level + 1);
+                childCount++;
+            }
+            // The children are already visited, so visitNode's result cannot prune them; it only gates this
+            // node's entity visits and leaveNode.
+            if (visitor.visitNode(spatialNode, level, parentIndex)) {
+                if (visitor.shouldVisitEntities()) {
+                    for (ID entityId : node.getEntityIds()) {
+                        visitor.visitEntity(entityId, entityManager.getEntityContent(entityId), nodeIndex, level);
+                        context.incrementEntitiesVisited();
+                    }
+                }
+                visitor.leaveNode(spatialNode, level, childCount);
+            }
+            return;
+        }
+
         // Pre-order visit
         var shouldContinue = visitor.visitNode(spatialNode, level, parentIndex);
 
@@ -2590,11 +2614,6 @@ implements SpatialIndex<Key, ID, Content>,
                         childCount++;
                     }
                     case BREADTH_FIRST, LEVEL_ORDER -> {
-                        context.pushNode(childIndex, level + 1);
-                        childCount++;
-                    }
-                    case POST_ORDER -> {
-                        // Queue for post-order processing
                         context.pushNode(childIndex, level + 1);
                         childCount++;
                     }

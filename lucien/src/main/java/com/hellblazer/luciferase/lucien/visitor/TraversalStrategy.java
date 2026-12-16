@@ -43,7 +43,9 @@ public enum TraversalStrategy {
     PRE_ORDER,
 
     /**
-     * Post-order traversal. Visit children, then node.
+     * Post-order traversal. Visit children, then node. Because children are visited before the node, the result of
+     * {@link TreeVisitor#visitNode} cannot prune them; returning false only suppresses that node's entity visits and
+     * its {@link TreeVisitor#leaveNode} call.
      */
     POST_ORDER,
 
