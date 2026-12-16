@@ -422,6 +422,8 @@ class RegionStreamerTest {
         sink.completeAll(null);
 
         assertEquals(6, sink.received.size(), "Regions skipped under backpressure must be delivered after the sink drains");
+        assertEquals(6, new java.util.HashSet<>(sink.receivedMortonCodes).size(),
+                     "All six distinct regions must arrive: a skip that is not deferred loses them for good");
     }
 
     /**
@@ -496,6 +498,49 @@ class RegionStreamerTest {
         fixture.streamer.onCloseInternal(a, 1000, "bye");
 
         assertEquals(0, fixture.cache.getStats().pinnedCount(), "Disconnect of the last viewer must unpin");
+    }
+
+    /**
+     * A build completing between two viewport updates must not consume the viewport diff. onRegionBuilt
+     * used to call visibleRegions(), which overwrites the tracker's last-visible set: a region that left
+     * the viewport was then never reported removed (its pin leaked), and one that entered was never
+     * reported added (never sent).
+     */
+    @Test
+    void testOnRegionBuilt_doesNotConsumeViewportDiff_removedRegionIsUnpinned() {
+        var fixture = new StreamingFixture(20);
+        fixture.addRegions(2);
+        var sink = new SlowSinkContext("viewer");
+        fixture.connectSeeingEverything(sink);
+        fixture.cycle();
+        assertEquals(2, fixture.cache.getStats().pinnedCount());
+
+        fixture.lookAway(sink);
+        fixture.streamer.onRegionBuilt(fixture.regionKeys.get(0).regionId(), fixture.builtFor(0));
+        fixture.cycle();
+
+        assertEquals(0, fixture.cache.getStats().pinnedCount(),
+                     "Regions that left the viewport must be unpinned even if a build completed in between");
+    }
+
+    @Test
+    void testOnRegionBuilt_doesNotConsumeViewportDiff_enteredRegionIsSent() {
+        var fixture = new StreamingFixture(20);
+        fixture.addRegions(2);
+        var sink = new SlowSinkContext("viewer");
+        fixture.connectSeeingEverything(sink);
+        fixture.lookAway(sink);
+        fixture.cycle();
+        assertEquals(0, sink.received.size());
+
+        fixture.lookAt(sink);
+        fixture.streamer.onRegionBuilt(fixture.regionKeys.get(0).regionId(), fixture.builtFor(0));
+        fixture.cycle();
+        fixture.cycle();
+        sink.completeAll(null);
+
+        assertEquals(2, new java.util.HashSet<>(sink.receivedMortonCodes).size(),
+                     "Both regions that entered the viewport must be sent, not only the one that was built");
     }
 
     /**
@@ -1004,6 +1049,7 @@ class RegionStreamerTest {
     private static class SlowSinkContext implements RegionStreamer.WsContextWrapper {
         final String id;
         final List<java.nio.ByteBuffer> received = new ArrayList<>();
+        final List<Long> receivedMortonCodes = new ArrayList<>();
         final List<java.util.function.Consumer<Throwable>> inFlight = new ArrayList<>();
 
         SlowSinkContext(String id) {
@@ -1017,11 +1063,13 @@ class RegionStreamerTest {
         @Override
         public void sendBinary(java.nio.ByteBuffer data) {
             received.add(data.asReadOnlyBuffer());
+            receivedMortonCodes.add(data.getLong(8));  // frame header bytes 8-15: region morton code
         }
 
         @Override
         public void sendBinary(java.nio.ByteBuffer data, java.util.function.Consumer<Throwable> onComplete) {
             received.add(data.asReadOnlyBuffer());
+            receivedMortonCodes.add(data.getLong(8));
             inFlight.add(onComplete);
         }
 
@@ -1072,6 +1120,15 @@ class RegionStreamerTest {
         void connectSeeingEverything(RegionStreamer.WsContextWrapper ctx) {
             streamer.onConnectInternal(ctx);
             streamer.onMessageInternal(ctx, viewportJson("REGISTER_CLIENT", -1500f, 128f));
+        }
+
+        void lookAt(RegionStreamer.WsContextWrapper ctx) {
+            streamer.onMessageInternal(ctx, viewportJson("UPDATE_VIEWPORT", -1500f, 128f));
+        }
+
+        RegionBuilder.BuiltRegion builtFor(int index) {
+            return new RegionBuilder.BuiltRegion(regionKeys.get(index).regionId(), 0, RegionBuilder.BuildType.ESVO,
+                                                 new byte[100], false, 1L, 1000L, 1L);
         }
 
         void lookAway(RegionStreamer.WsContextWrapper ctx) {
