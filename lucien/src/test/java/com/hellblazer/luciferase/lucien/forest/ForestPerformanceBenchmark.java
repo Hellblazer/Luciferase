@@ -37,6 +37,7 @@ import org.junit.jupiter.api.Tag;
  * they run under -Pperformance only.
  */
 @Tag("performance")
+@Tag("performance-long")
 public class ForestPerformanceBenchmark {
     
     private static final int WARMUP_ITERATIONS = 5;

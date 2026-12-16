@@ -861,7 +861,9 @@
              carry @Tag("performance-long"). PerformanceTagGuardTest (lucien, render)
              fails the build for a performance-named class without the tag.
 
-             The timeout is a JUnit one, run in a separate thread so a CPU-bound test
+             The timeout is a JUnit one (junit.jupiter.execution.timeout.default, passed
+             as a surefire system property; surefire 3.0.0-M9 ignored the same keys given
+             as <configurationParameters>), run in a separate thread so a CPU-bound test
              is abandoned and reported as failed. surefire's
              forkedProcessTimeoutInSeconds does NOT stop a fork that is inside a running
              test (measured: surefire 3.0.0-M9, 25 s timeout, 150 s busy test, forkCount
@@ -898,10 +900,10 @@
                             </includes>
                             <groups>performance</groups>
                             <excludes combine.self="override"/>
-                            <configurationParameters>
-                                junit.jupiter.execution.timeout.default = 10m
-                                junit.jupiter.execution.timeout.thread.mode.default = SEPARATE_THREAD
-                            </configurationParameters>
+                            <systemPropertyVariables>
+                                <junit.jupiter.execution.timeout.default>10m</junit.jupiter.execution.timeout.default>
+                                <junit.jupiter.execution.timeout.thread.mode.default>SEPARATE_THREAD</junit.jupiter.execution.timeout.thread.mode.default>
+                            </systemPropertyVariables>
                         </configuration>
                     </plugin>
                 </plugins>
@@ -927,10 +929,10 @@
                             </includes>
                             <groups>performance-long</groups>
                             <excludes combine.self="override"/>
-                            <configurationParameters>
-                                junit.jupiter.execution.timeout.default = 4h
-                                junit.jupiter.execution.timeout.thread.mode.default = SEPARATE_THREAD
-                            </configurationParameters>
+                            <systemPropertyVariables>
+                                <junit.jupiter.execution.timeout.default>4h</junit.jupiter.execution.timeout.default>
+                                <junit.jupiter.execution.timeout.thread.mode.default>SEPARATE_THREAD</junit.jupiter.execution.timeout.thread.mode.default>
+                            </systemPropertyVariables>
                         </configuration>
                     </plugin>
                 </plugins>
