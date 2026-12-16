@@ -27,10 +27,14 @@ import static com.hellblazer.sentry.V.*;
 /**
  * A Delaunay tetrahedralization. This implementation is optimized for Luciferase, not for any other particular use. As
  * such, it is based on floats, not doubles - although predicates are evaluated with doubles to ensure nothing horrible
- * blows up. The extent of the "Big Tetrahedron" that defines the maximum extent of the universe for this
- * tetrahedralization is thus {-32k, +32k}. This implementation also uses the "fast" version of the inSphere predicate,
- * rather than the exact. The exact version is most expensive so made the call here. The result is that the generated
- * mesh isn't precisely exact. As long as it doesn't blow up, for the purposes of kinetic point tracking, we're happy.
+ * blows up. The "Big Tetrahedron" that defines the maximum extent of the universe for this tetrahedralization has its
+ * corners at (&plusmn;1, &plusmn;1, &plusmn;1) &times; {@code SCALE}, where {@code SCALE} is 2<sup>24</sup>
+ * (16,777,216), so tracked points must lie inside a tetrahedron inscribed in the cube [-2<sup>24</sup>, +2<sup>24</sup>]
+ * on each axis. The inSphere predicate is evaluated through {@code Vertex.inSphere}, which calls
+ * {@code GeometryAdaptive.inSphereAdaptive}: a fast double-precision determinant, with a fall back to
+ * {@code Geometry.inSphere} (the exact version) when the fast result is within a computed error bound. The vertex
+ * coordinates are floats, so the mesh is built from float-rounded positions. For the purposes of kinetic point
+ * tracking that is sufficient.
  * <p>
  * We are largely concerned with the topology of the tracked points, and their relative location, not the precise form
  * of the mesh that encodes the topology. Because we throw the tetrahedra away on every rebuild, there's really little
