@@ -6,10 +6,11 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * TDD tests for {@link Tet#intersectsTet12DOP(Tet)}.
+ * TDD tests for {@link Tet#mayIntersectTet12DOP(Tet)}.
  * <p>
- * Two tets intersect iff their projections overlap on all 6 axes: the 3 AABB axes and the
- * 3 difference axes (d_xy = x-y, d_xz = x-z, d_yz = y-z).
+ * Two tets can intersect only if their projections overlap on all 6 axes: the 3 AABB axes and the
+ * 3 difference axes (d_xy = x-y, d_xz = x-z, d_yz = y-z). Overlap on all six is necessary, not
+ * sufficient: the test is conservative (see {@code Tet12DOPTetVsTetCorrectnessTest}).
  * <p>
  * Global slab for type with sign s (0 = [0,h], 1 = [-h,0]) at anchor a with cell size h:
  * <pre>
@@ -43,10 +44,10 @@ public class Tet12DOPTetIntersectionTest {
     void sameCubeSameTypeSameLevel_intersects() {
         for (byte type = 0; type < 6; type++) {
             var tet = new Tet(0, 0, 0, LEVEL, type);
-            assertTrue(tet.intersectsTet12DOP(tet), "S" + type + " must intersect itself");
+            assertTrue(tet.mayIntersectTet12DOP(tet), "S" + type + " must intersect itself");
             // also a fresh copy with same params
             var copy = new Tet(0, 0, 0, LEVEL, type);
-            assertTrue(tet.intersectsTet12DOP(copy), "S" + type + " must intersect identical copy");
+            assertTrue(tet.mayIntersectTet12DOP(copy), "S" + type + " must intersect identical copy");
         }
     }
 
@@ -65,7 +66,7 @@ public class Tet12DOPTetIntersectionTest {
             for (byte t2 = 0; t2 < 6; t2++) {
                 var a = new Tet(0, 0, 0, LEVEL, t1);
                 var b = new Tet(0, 0, 0, LEVEL, t2);
-                assertTrue(a.intersectsTet12DOP(b),
+                assertTrue(a.mayIntersectTet12DOP(b),
                            "S" + t1 + " vs S" + t2 + " in same cube should intersect (face-contact)");
             }
         }
@@ -87,7 +88,7 @@ public class Tet12DOPTetIntersectionTest {
         for (byte type = 0; type < 6; type++) {
             var a = new Tet(0, 0, 0, LEVEL, type);
             var b = new Tet(H, 0, 0, LEVEL, type);
-            assertTrue(a.intersectsTet12DOP(b),
+            assertTrue(a.mayIntersectTet12DOP(b),
                        "S" + type + " adjacent on x-face should intersect");
         }
     }
@@ -97,7 +98,7 @@ public class Tet12DOPTetIntersectionTest {
         for (byte type = 0; type < 6; type++) {
             var a = new Tet(0, 0, 0, LEVEL, type);
             var b = new Tet(0, H, 0, LEVEL, type);
-            assertTrue(a.intersectsTet12DOP(b),
+            assertTrue(a.mayIntersectTet12DOP(b),
                        "S" + type + " adjacent on y-face should intersect");
         }
     }
@@ -107,7 +108,7 @@ public class Tet12DOPTetIntersectionTest {
         for (byte type = 0; type < 6; type++) {
             var a = new Tet(0, 0, 0, LEVEL, type);
             var b = new Tet(0, 0, H, LEVEL, type);
-            assertTrue(a.intersectsTet12DOP(b),
+            assertTrue(a.mayIntersectTet12DOP(b),
                        "S" + type + " adjacent on z-face should intersect");
         }
     }
@@ -123,7 +124,7 @@ public class Tet12DOPTetIntersectionTest {
             var a = new Tet(0, 0, 0, LEVEL, type);
             // gap of one full cell size: [0,H] vs [3H,4H], AABB x-gap = 2H > 0
             var b = new Tet(3 * H, 0, 0, LEVEL, type);
-            assertFalse(a.intersectsTet12DOP(b),
+            assertFalse(a.mayIntersectTet12DOP(b),
                         "S" + type + " separated by gap on x should not intersect");
         }
     }
@@ -132,14 +133,14 @@ public class Tet12DOPTetIntersectionTest {
     void distantCubesOnY_noIntersection() {
         var a = new Tet(0, 0, 0, LEVEL, (byte) 0);
         var b = new Tet(0, 3 * H, 0, LEVEL, (byte) 0);
-        assertFalse(a.intersectsTet12DOP(b));
+        assertFalse(a.mayIntersectTet12DOP(b));
     }
 
     @Test
     void distantCubesOnZ_noIntersection() {
         var a = new Tet(0, 0, 0, LEVEL, (byte) 0);
         var b = new Tet(0, 0, 3 * H, LEVEL, (byte) 0);
-        assertFalse(a.intersectsTet12DOP(b));
+        assertFalse(a.mayIntersectTet12DOP(b));
     }
 
     // ------ different levels (parent-child) ------
@@ -155,8 +156,8 @@ public class Tet12DOPTetIntersectionTest {
         var parent = new Tet(0, 0, 0, parentLevel, (byte) 0);
         // child S0 at origin (fits inside parent's cube)
         var child = new Tet(0, 0, 0, LEVEL, (byte) 0);
-        assertTrue(parent.intersectsTet12DOP(child), "Parent S0 should intersect child S0 at same anchor");
-        assertTrue(child.intersectsTet12DOP(parent), "Child S0 should intersect parent S0 (symmetry)");
+        assertTrue(parent.mayIntersectTet12DOP(child), "Parent S0 should intersect child S0 at same anchor");
+        assertTrue(child.mayIntersectTet12DOP(parent), "Child S0 should intersect parent S0 (symmetry)");
     }
 
     /**
@@ -168,7 +169,7 @@ public class Tet12DOPTetIntersectionTest {
         byte parentLevel = 9; // h = 4096
         var parent = new Tet(0, 0, 0, parentLevel, (byte) 0);
         var child = new Tet(H, 0, 0, LEVEL, (byte) 0); // inside parent
-        assertTrue(parent.intersectsTet12DOP(child), "Parent should intersect child offset inside it");
+        assertTrue(parent.mayIntersectTet12DOP(child), "Parent should intersect child offset inside it");
     }
 
     /**
@@ -182,13 +183,13 @@ public class Tet12DOPTetIntersectionTest {
         int parentH = 1 << (21 - parentLevel);
         // [0, parentH] vs [3*parentH, 4*parentH]: gap of 2*parentH
         var distant = new Tet(3 * parentH, 0, 0, LEVEL, (byte) 0);
-        assertFalse(parent.intersectsTet12DOP(distant), "Distant small tet should not intersect parent");
+        assertFalse(parent.mayIntersectTet12DOP(distant), "Distant small tet should not intersect parent");
     }
 
     // ------ symmetry ------
 
     /**
-     * intersectsTet12DOP must be symmetric: A.intersects(B) == B.intersects(A).
+     * mayIntersectTet12DOP must be symmetric: A.intersects(B) == B.intersects(A).
      */
     @Test
     void symmetry_sameCube() {
@@ -196,7 +197,7 @@ public class Tet12DOPTetIntersectionTest {
             for (byte t2 = 0; t2 < 6; t2++) {
                 var a = new Tet(0, 0, 0, LEVEL, t1);
                 var b = new Tet(0, 0, 0, LEVEL, t2);
-                assertEquals(a.intersectsTet12DOP(b), b.intersectsTet12DOP(a),
+                assertEquals(a.mayIntersectTet12DOP(b), b.mayIntersectTet12DOP(a),
                              "Symmetry violated: S" + t1 + " vs S" + t2);
             }
         }
@@ -206,7 +207,7 @@ public class Tet12DOPTetIntersectionTest {
     void symmetry_differentLevels() {
         var big = new Tet(0, 0, 0, (byte) 8, (byte) 3);
         var small = new Tet(H, H, H, LEVEL, (byte) 2);
-        assertEquals(big.intersectsTet12DOP(small), small.intersectsTet12DOP(big),
+        assertEquals(big.mayIntersectTet12DOP(small), small.mayIntersectTet12DOP(big),
                      "Symmetry must hold across different levels");
     }
 
@@ -224,7 +225,7 @@ public class Tet12DOPTetIntersectionTest {
     void s0InOriginCube_vs_s3InAdjacentX_intersects() {
         var s0 = new Tet(0, 0, 0, LEVEL, (byte) 0);
         var s3 = new Tet(H, 0, 0, LEVEL, (byte) 3);
-        assertTrue(s0.intersectsTet12DOP(s3), "S0 at origin vs S3 in adjacent-x cube should intersect");
+        assertTrue(s0.mayIntersectTet12DOP(s3), "S0 at origin vs S3 in adjacent-x cube should intersect");
     }
 
     /**
@@ -236,6 +237,6 @@ public class Tet12DOPTetIntersectionTest {
         var a = new Tet(0, 0, 0, LEVEL, (byte) 0);
         var b = new Tet(2 * H, 0, 0, LEVEL, (byte) 0);
         // AABB: [0,H] vs [2H,3H] — gap of H between them, no touch
-        assertFalse(a.intersectsTet12DOP(b), "S0 two cubes away should not intersect");
+        assertFalse(a.mayIntersectTet12DOP(b), "S0 two cubes away should not intersect");
     }
 }

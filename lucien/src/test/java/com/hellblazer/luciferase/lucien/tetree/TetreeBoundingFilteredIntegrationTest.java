@@ -29,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * <p>These tests verify:
  * <ul>
  *   <li>Correctness of {@code boundingFiltered} — entities in a tet's AABB-and-SAT region
- *       are found; every returned node genuinely passes SAT.</li>
+ *       are found; every returned node passes the post-filter, and no exactly intersecting node is dropped.</li>
  *   <li>Correctness of {@code findCollisionsInRegion} with a {@link Tet} query — collisions
  *       between entities whose positions are within the query tet are reported.</li>
  *   <li>The aabt path is a subset of (or equal to) the AABB path — no false positives
@@ -69,8 +69,9 @@ public class TetreeBoundingFilteredIntegrationTest {
     }
 
     @Test
-    void boundingFiltered_everyReturnedNodePassesSAT() {
-        // Insert several entities scattered across space
+    void boundingFiltered_everyReturnedNodePassesIntersectsBound() {
+        // Self-consistency of the post-filter: every returned node satisfies the filter predicate.
+        // This does not check geometry; see boundingFiltered_keepsEveryExactlyIntersectingNode.
         tetree.insert(new Point3f(100, 100, 100), (byte) 10, "e1");
         tetree.insert(new Point3f(200, 200, 200), (byte) 10, "e2");
         tetree.insert(new Point3f(500, 500, 500), (byte) 10, "e3");
@@ -79,11 +80,33 @@ public class TetreeBoundingFilteredIntegrationTest {
         Tet queryTet = Tet.locatePointBeyRefinementFromRoot(100, 100, 100, (byte) 10);
         assertNotNull(queryTet);
 
-        // Every node returned by boundingFiltered must genuinely intersect the query tet
         tetree.boundingFiltered(queryTet).forEach(node -> {
             Tet nodeTet = Tet.tetrahedron(node.sfcIndex());
             assertTrue(nodeTet.intersectsBound(queryTet),
-                       "Node tet " + nodeTet + " must intersect query tet " + queryTet);
+                       "Node tet " + nodeTet + " must pass intersectsBound for query tet " + queryTet);
+        });
+    }
+
+    @Test
+    void boundingFiltered_keepsEveryExactlyIntersectingNode() {
+        // Soundness against an independent oracle: any node of the AABB path whose tet exactly
+        // intersects the query tet (exact SAT) must survive the post-filter. The filter is conservative,
+        // so the returned set may also hold disjoint nodes.
+        for (int i = 0; i < 12; i++) {
+            tetree.insert(new Point3f(100 + 40 * i, 100 + 25 * i, 100 + 33 * i), (byte) 10, "e" + i);
+        }
+        Tet queryTet = Tet.locatePointBeyRefinementFromRoot(200, 150, 180, (byte) 9);
+        assertNotNull(queryTet);
+
+        Set<TetreeKey<?>> filtered = tetree.boundingFiltered(queryTet)
+                                           .map(SpatialIndex.SpatialNode::sfcIndex)
+                                           .collect(Collectors.toSet());
+        tetree.bounding(queryTet).forEach(node -> {
+            Tet nodeTet = Tet.tetrahedron(node.sfcIndex());
+            if (TetExactIntersection.intersects(nodeTet, queryTet)) {
+                assertTrue(filtered.contains(node.sfcIndex()),
+                           "node " + nodeTet + " exactly intersects query " + queryTet + " but was filtered out");
+            }
         });
     }
 
