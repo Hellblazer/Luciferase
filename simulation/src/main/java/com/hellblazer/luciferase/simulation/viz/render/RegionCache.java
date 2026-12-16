@@ -179,16 +179,14 @@ public class RegionCache implements AutoCloseable {
 
         // A pinned key keeps its pin: replace the pinned entry in place. get() reads the pinned tier first,
         // so writing only to the unpinned tier would leave a stale version served while the region stays
-        // pinned (Luciferase-mz3qi).
-        var replacedPinned = new boolean[1];
-        pinnedCache.computeIfPresent(key, (k, old) -> {
-            replacedPinned[0] = true;
-            pinnedMemoryBytes.addAndGet(region.sizeBytes() - old.sizeBytes());
-            return region;
+        // pinned. Done under the unpinned map's per-key lock so it serialises with pin() (Luciferase-mz3qi).
+        unpinnedCache.asMap().compute(key, (k, old) -> {
+            var replacedPinned = pinnedCache.computeIfPresent(k, (pk, oldPinned) -> {
+                pinnedMemoryBytes.addAndGet(region.sizeBytes() - oldPinned.sizeBytes());
+                return region;
+            });
+            return replacedPinned != null ? null : region;
         });
-        if (!replacedPinned[0]) {
-            unpinnedCache.put(key, region);
-        }
 
         log.debug("Cached region {} LOD {} ({} bytes)",
                 key.regionId(), key.lodLevel(), region.sizeBytes());
@@ -221,28 +219,30 @@ public class RegionCache implements AutoCloseable {
             return true;
         }
 
-        // Get from unpinned cache
-        var region = unpinnedCache.getIfPresent(key);
-        if (region != null) {
+        // Move the entry under the unpinned map's per-key lock, the same lock put() takes. A put() that lands
+        // before this runs is the entry we move; one that lands after finds the key pinned and replaces the
+        // pinned copy. Either way the newest version survives (Luciferase-mz3qi).
+        var moved = new boolean[1];
+        unpinnedCache.asMap().computeIfPresent(key, (k, region) -> {
             var hook = pinHook;
             if (hook != null) {
                 hook.run();
             }
-            // Atomic claim - only one thread wins the race
-            var winner = pinnedCache.putIfAbsent(key, region);
-            if (winner == null) {
-                // Only the winner invalidates unpinned cache and updates memory
-                unpinnedCache.invalidate(key);
-                unpinnedCache.cleanUp(); // Force immediate weight update
+            // putIfAbsent: a concurrent pin() of the same key claims it at most once
+            if (pinnedCache.putIfAbsent(k, region) == null) {
                 pinnedMemoryBytes.addAndGet(region.sizeBytes());
-
-                log.debug("Pinned region {} LOD {} ({} bytes)",
-                        key.regionId(), key.lodLevel(), region.sizeBytes());
+                log.debug("Pinned region {} LOD {} ({} bytes)", k.regionId(), k.lodLevel(), region.sizeBytes());
             }
+            moved[0] = true;
+            return null;  // remove from the unpinned tier
+        });
+        if (moved[0]) {
+            unpinnedCache.cleanUp(); // Force immediate weight update
             return true;
         }
 
-        return false;
+        // Not in the unpinned tier: pinned by a concurrent pin() in the meantime, or not cached
+        return pinnedCache.containsKey(key);
     }
 
     /**
