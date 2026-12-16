@@ -11,7 +11,8 @@ import java.util.Random;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Correctness tests for {@link Tet#intersectsTet12DOP(Tet)} covering the full 6×6 type matrix.
+ * Correctness tests for {@link Tet#mayIntersectTet12DOP(Tet)} (a conservative overlap test, never a
+ * false negative, some false positives) covering the full 6×6 type matrix.
  *
  * <p>Key invariants under the closed-slab (≥) convention:
  * <ul>
@@ -29,7 +30,7 @@ public class Tet12DOPTetVsTetCorrectnessTest {
 
     /**
      * For levels 5, 10, and 15 and all 36 (type_a, type_b) pairs at the same anchor,
-     * intersectsTet12DOP must return true and must be symmetric.
+     * mayIntersectTet12DOP must return true and must be symmetric.
      */
     @Test
     void sameCubeFull6x6Matrix_multipleLevel() {
@@ -38,10 +39,10 @@ public class Tet12DOPTetVsTetCorrectnessTest {
                 for (byte tb = 0; tb < 6; tb++) {
                     var a = new Tet(0, 0, 0, level, ta);
                     var b = new Tet(0, 0, 0, level, tb);
-                    assertTrue(a.intersectsTet12DOP(b),
+                    assertTrue(a.mayIntersectTet12DOP(b),
                                "level=" + level + " S" + ta + " vs S" + tb + " same cube should intersect");
                     // Symmetry
-                    assertEquals(a.intersectsTet12DOP(b), b.intersectsTet12DOP(a),
+                    assertEquals(a.mayIntersectTet12DOP(b), b.mayIntersectTet12DOP(a),
                                  "level=" + level + " S" + ta + " vs S" + tb + " symmetry violated");
                 }
             }
@@ -58,7 +59,7 @@ public class Tet12DOPTetVsTetCorrectnessTest {
         for (byte level : new byte[] { 1, 5, 10, 15, 20 }) {
             for (byte type = 0; type < 6; type++) {
                 var tet = new Tet(0, 0, 0, level, type);
-                assertTrue(tet.intersectsTet12DOP(tet),
+                assertTrue(tet.mayIntersectTet12DOP(tet),
                            "level=" + level + " S" + type + " must intersect itself");
             }
         }
@@ -78,8 +79,8 @@ public class Tet12DOPTetVsTetCorrectnessTest {
             for (byte tb = 0; tb < 6; tb++) {
                 var a = new Tet(0, 0, 0, level, ta);
                 var b = new Tet(h, 0, 0, level, tb);
-                boolean ab = a.intersectsTet12DOP(b);
-                boolean ba = b.intersectsTet12DOP(a);
+                boolean ab = a.mayIntersectTet12DOP(b);
+                boolean ba = b.mayIntersectTet12DOP(a);
                 assertEquals(ab, ba,
                              "x-adjacent level=" + level + " S" + ta + " vs S" + tb + " symmetry violated");
             }
@@ -94,8 +95,8 @@ public class Tet12DOPTetVsTetCorrectnessTest {
             for (byte tb = 0; tb < 6; tb++) {
                 var a = new Tet(0, 0, 0, level, ta);
                 var b = new Tet(0, h, 0, level, tb);
-                boolean ab = a.intersectsTet12DOP(b);
-                boolean ba = b.intersectsTet12DOP(a);
+                boolean ab = a.mayIntersectTet12DOP(b);
+                boolean ba = b.mayIntersectTet12DOP(a);
                 assertEquals(ab, ba,
                              "y-adjacent level=" + level + " S" + ta + " vs S" + tb + " symmetry violated");
             }
@@ -110,8 +111,8 @@ public class Tet12DOPTetVsTetCorrectnessTest {
             for (byte tb = 0; tb < 6; tb++) {
                 var a = new Tet(0, 0, 0, level, ta);
                 var b = new Tet(0, 0, h, level, tb);
-                boolean ab = a.intersectsTet12DOP(b);
-                boolean ba = b.intersectsTet12DOP(a);
+                boolean ab = a.mayIntersectTet12DOP(b);
+                boolean ba = b.mayIntersectTet12DOP(a);
                 assertEquals(ab, ba,
                              "z-adjacent level=" + level + " S" + ta + " vs S" + tb + " symmetry violated");
             }
@@ -130,7 +131,7 @@ public class Tet12DOPTetVsTetCorrectnessTest {
             for (int[] offset : offsets) {
                 var a = new Tet(0, 0, 0, level, type);
                 var b = new Tet(offset[0], offset[1], offset[2], level, type);
-                assertTrue(a.intersectsTet12DOP(b),
+                assertTrue(a.mayIntersectTet12DOP(b),
                            "S" + type + " adjacent cubes offset " + offset[0] + "," + offset[1] + "," + offset[2]
                            + " must intersect");
             }
@@ -140,7 +141,7 @@ public class Tet12DOPTetVsTetCorrectnessTest {
     // ------ Test 4: Different levels (parent-child) ------
 
     /**
-     * Soundness test for parent-child intersection: if intersectsTet12DOP says false for a
+     * Soundness test for parent-child intersection: if mayIntersectTet12DOP says false for a
      * parent-child pair, then no point inside the child (via contains12DOP) should be inside the
      * parent. This verifies the 12-DOP has no false negatives for Bey parent-child pairs.
      *
@@ -165,7 +166,7 @@ public class Tet12DOPTetVsTetCorrectnessTest {
             // If 12-DOP says false, point-sample to verify there is truly no intersection
             for (int i = 0; i < 8; i++) {
                 var child = children[i];
-                boolean dopSays = parent.intersectsTet12DOP(child);
+                boolean dopSays = parent.mayIntersectTet12DOP(child);
 
                 if (!dopSays) {
                     // Soundness: no point inside child should be in parent
@@ -182,7 +183,7 @@ public class Tet12DOPTetVsTetCorrectnessTest {
                     }
                 }
                 // Symmetry of the result
-                assertEquals(dopSays, child.intersectsTet12DOP(parent),
+                assertEquals(dopSays, child.mayIntersectTet12DOP(parent),
                              "Symmetry violated for parent S" + parentType + " vs child[" + i + "]");
             }
         }
@@ -209,7 +210,7 @@ public class Tet12DOPTetVsTetCorrectnessTest {
                 var ci = children[i];
                 var cj = children[j];
                 if (!aabbOverlap(ci, cj)) {
-                    assertFalse(ci.intersectsTet12DOP(cj),
+                    assertFalse(ci.mayIntersectTet12DOP(cj),
                                 "Siblings [" + i + "] and [" + j + "] with non-overlapping AABB must not intersect");
                 }
             }
@@ -232,16 +233,16 @@ public class Tet12DOPTetVsTetCorrectnessTest {
 
             // Separate along each axis by a clear gap: [0,h] vs [h+gap, h+gap+h]
             var farX = new Tet(h + gap, 0, 0, level, type);
-            assertFalse(origin.intersectsTet12DOP(farX),
+            assertFalse(origin.mayIntersectTet12DOP(farX),
                         "S" + type + " distant on x by gap " + gap + " must not intersect");
-            assertFalse(farX.intersectsTet12DOP(origin), "symmetry: S" + type + " distant on x");
+            assertFalse(farX.mayIntersectTet12DOP(origin), "symmetry: S" + type + " distant on x");
 
             var farY = new Tet(0, h + gap, 0, level, type);
-            assertFalse(origin.intersectsTet12DOP(farY),
+            assertFalse(origin.mayIntersectTet12DOP(farY),
                         "S" + type + " distant on y by gap " + gap + " must not intersect");
 
             var farZ = new Tet(0, 0, h + gap, level, type);
-            assertFalse(origin.intersectsTet12DOP(farZ),
+            assertFalse(origin.mayIntersectTet12DOP(farZ),
                         "S" + type + " distant on z by gap " + gap + " must not intersect");
         }
     }
@@ -259,9 +260,9 @@ public class Tet12DOPTetVsTetCorrectnessTest {
             for (byte tb = 0; tb < 6; tb++) {
                 var a = new Tet(0, 0, 0, level, ta);
                 var b = new Tet(h + gap, 0, 0, level, tb);
-                assertFalse(a.intersectsTet12DOP(b),
+                assertFalse(a.mayIntersectTet12DOP(b),
                             "S" + ta + " vs S" + tb + " with gap " + gap + " must not intersect");
-                assertFalse(b.intersectsTet12DOP(a),
+                assertFalse(b.mayIntersectTet12DOP(a),
                             "S" + tb + " vs S" + ta + " with gap " + gap + " must not intersect (symmetry)");
             }
         }
@@ -271,11 +272,11 @@ public class Tet12DOPTetVsTetCorrectnessTest {
 
     /**
      * If a random point P is inside both tet A and tet B (via contains12DOP), then
-     * A and B must intersect (via intersectsTet12DOP).
+     * A and B must intersect (via mayIntersectTet12DOP).
      *
      * <p>We sample 1000 points uniformly within a reference cube and, for each point,
      * collect all tets (6 types × 3 levels at origin) that contain it. For every pair
-     * (A, B) in the collected set, A.intersectsTet12DOP(B) must be true.
+     * (A, B) in the collected set, A.mayIntersectTet12DOP(B) must be true.
      */
     @Test
     void containmentImpliesIntersection_1000RandomPoints() {
@@ -317,12 +318,12 @@ public class Tet12DOPTetVsTetCorrectnessTest {
                 for (int j = i + 1; j < containing.size(); j++) {
                     var a = containing.get(i);
                     var b = containing.get(j);
-                    assertTrue(a.intersectsTet12DOP(b),
+                    assertTrue(a.mayIntersectTet12DOP(b),
                                "Point (" + px + "," + py + "," + pz + ") in both "
                                + "level=" + a.l() + " S" + a.type()
                                + " and level=" + b.l() + " S" + b.type()
                                + " but they do not intersect");
-                    assertTrue(b.intersectsTet12DOP(a),
+                    assertTrue(b.mayIntersectTet12DOP(a),
                                "Symmetry violated for pair containing point (" + px + "," + py + "," + pz + ")");
                     coinsuredPairs++;
                 }

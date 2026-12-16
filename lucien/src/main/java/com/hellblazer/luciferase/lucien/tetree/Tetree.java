@@ -885,14 +885,14 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
      *       the query bound's envelope.</li>
      *   <li><b>Phase 2 — AABT post-filter</b>: removes candidates whose actual tet geometry
      *       does not intersect the query bound, using
-     *       {@link Tet#intersectsBound(Spatial.aabt)} (full tet-vs-tet SAT for
-     *       {@link Tet} queries; AABB fallback for {@link Spatial.aabt.Box} queries).</li>
+     *       {@link Tet#intersectsBound(Spatial.aabt)} (conservative 12-DOP tet-vs-tet test for
+     *       {@link Tet} queries; exact 12-DOP box-vs-tet test for {@link Spatial.aabt.Box} queries).</li>
      * </ol>
      *
-     * <p>For {@link Spatial.aabt.Box} queries the SAT test degenerates to the same AABB check
-     * that {@link #bounding(Spatial)} already performs, so results are identical.
-     * For {@link Tet} queries the full tet-vs-tet SAT removes false positives — benchmarks
-     * showed 50-80% candidate reduction for tet-shaped queries.</p>
+     * <p>For {@link Tet} queries the 12-DOP tet-vs-tet test removes most AABB false positives —
+     * benchmarks showed 50-80% candidate reduction for tet-shaped queries — but it is conservative, not
+     * exact: it never drops a truly intersecting node, and it may keep some disjoint ones because the
+     * edge-edge separating axes are not tested (see {@link Tet#mayIntersectTet12DOP(Tet)}).</p>
      *
      * <p>This method does NOT replace the existing AABB traversal — it is an opt-in path for
      * callers that hold a {@code Spatial.aabt} query bound and want tighter filtering.</p>
