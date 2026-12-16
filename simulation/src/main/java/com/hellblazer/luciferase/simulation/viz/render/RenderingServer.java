@@ -164,6 +164,13 @@ public class RenderingServer implements AutoCloseable {
         if (!started.compareAndSet(false, true)) {
             throw new IllegalStateException("RenderingServer already started");
         }
+        // A concurrent start() that failed releases `started` only after setting `failed`; a thread that
+        // passed the check above before that and won the CAS afterwards must not run on the rolled-back instance.
+        if (failed.get()) {
+            started.set(false);
+            throw new IllegalStateException(
+                "RenderingServer is single-use; construct a new instance after a failed start()");
+        }
 
         log.info("Starting RenderingServer");
 
@@ -172,9 +179,14 @@ public class RenderingServer implements AutoCloseable {
         try {
             startResources();
         } catch (RuntimeException | Error e) {
-            failed.set(true);
-            started.set(false);
-            rollbackStart();
+            // Roll back BEFORE releasing `started`: a concurrent start() that wins the CAS mid-rollback would
+            // have its fields nulled by rollbackStart(). `failed` goes up before `started` comes down.
+            try {
+                rollbackStart();
+            } finally {
+                failed.set(true);
+                started.set(false);
+            }
             throw e;
         }
         startTimeMs = clock.currentTimeMillis();
@@ -185,8 +197,9 @@ public class RenderingServer implements AutoCloseable {
     /**
      * Sub-protocol marker for browser WebSocket authentication. A browser cannot set an Authorization
      * header on a WebSocket, so it offers {@code [WS_AUTH_SUBPROTOCOL, base64url(apiKey)]} in
-     * Sec-WebSocket-Protocol. Javalin echoes the first offered protocol (the marker), so the key is never
-     * echoed back, and it never appears in the URL or the access log (Luciferase-fd59k).
+     * Sec-WebSocket-Protocol. Javalin echoes the first offered protocol before auth runs, so the marker
+     * MUST be offered first: the key is then never echoed back, and it never appears in the URL or the
+     * access log. A handshake whose first protocol is not the marker is refused with 400 (Luciferase-fd59k).
      */
     static final String WS_AUTH_SUBPROTOCOL = "luciferase.bearer";
 
@@ -412,6 +425,19 @@ public class RenderingServer implements AutoCloseable {
         app.get("/api/health", this::handleHealth);
         app.get("/api/info", this::handleInfo);
         app.get("/api/metrics", this::handleMetrics);  // M2: New metrics endpoint
+
+        // Javalin echoes the first offered Sec-WebSocket-Protocol before auth runs. A client that offers the
+        // key first would get it echoed back, so refuse that handshake and drop the echo.
+        if (config.security().apiKey() != null) {
+            app.wsBeforeUpgrade("/ws/render", ctx -> {
+                var offered = ctx.header("Sec-WebSocket-Protocol");
+                if (offered != null && !WS_AUTH_SUBPROTOCOL.equals(offered.split(",")[0].trim())) {
+                    ctx.res().setHeader("Sec-WebSocket-Protocol", null);
+                    throw new io.javalin.http.BadRequestResponse(
+                        "The first offered Sec-WebSocket-Protocol must be " + WS_AUTH_SUBPROTOCOL);
+                }
+            });
+        }
 
         // WebSocket endpoint - Phase 3 streaming
         app.ws("/ws/render", ws -> {
