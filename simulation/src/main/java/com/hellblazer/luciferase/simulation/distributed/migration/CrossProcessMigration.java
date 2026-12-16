@@ -690,6 +690,9 @@ public class CrossProcessMigration implements AutoCloseable {
                     recordDuplicateRejection.run();
                     log.debug("Duplicate migration for entity {} from {} to {}, rejecting",
                              entityId, source.getBubbleId(), dest.getBubbleId());
+                    // Luciferase-2yer2: the key belongs to the migration that stored it. Drop our
+                    // reference so failAndUnlock does not release it and let the next duplicate through.
+                    token = null;
                     failAndUnlock("ALREADY_APPLIED");
                 }
             } else {
@@ -992,6 +995,12 @@ public class CrossProcessMigration implements AutoCloseable {
          * Complete migration successfully and unlock.
          */
         private void succeedAndUnlock(long latency) {
+            // Luciferase-2yer2: the (entity, source, dest) key guards a migration while it is in flight.
+            // Release it on success, before the lock, so a legitimate later migration of the same entity
+            // between the same pair (A->B, B->A, A->B) is not rejected until the token expires.
+            if (token != null) {
+                dedup.removeMigration(token);
+            }
             // Luciferase-zwyf2: guarantee the result future is completed even if unlock() throws
             // (e.g. IllegalMonitorStateException when a PrimeMover continuation resumes on a
             // different thread than the one that locked). The previous single try/catch swallowed

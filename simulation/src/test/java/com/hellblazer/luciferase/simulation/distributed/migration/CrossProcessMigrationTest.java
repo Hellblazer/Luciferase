@@ -143,38 +143,36 @@ class CrossProcessMigrationTest {
     }
 
     /**
-     * Test 2: Idempotent migration (same token, no-op).
+     * Test 2: Repeating a completed migration is a no-op.
      * <p>
-     * Verifies:
-     * - Duplicate token rejected
-     * - No state changes
-     * - Metrics track duplicate rejection
-     * - Result indicates already applied
+     * The idempotency key guards a migration only while it is in flight (Luciferase-2yer2): it is released
+     * on success so A->B, B->A, A->B works. Repeating a completed A->B is therefore stopped by PREPARE (the
+     * entity is no longer at the source), not by the key, and must change nothing. Rejection of a duplicate
+     * of an in-flight migration is covered by {@code CrossProcessMigrationIdempotencyTest}.
      */
     @Test
     @Timeout(5)
     void testIdempotentMigration() throws Exception {
         var entityId = "test-entity-2";
-        var sourceId = UUID.randomUUID();
-        var destId = UUID.randomUUID();
-
-        var source = createMockBubbleReference(sourceId, true);
-        var dest = createMockBubbleReference(destId, true);
+        var clock = new com.hellblazer.luciferase.simulation.distributed.integration.TestClock(1_000L);
+        var source = new ClockedBubble(clock);
+        var dest = new ClockedBubble(clock);
+        source.put(entityId);
 
         // First migration
         var result1 = migration.migrate(entityId, source, dest).get(2, TimeUnit.SECONDS);
         assertTrue(result1.success());
 
-        // Second migration with same parameters (duplicate token)
+        // Repeat of the completed migration
         var result2 = migration.migrate(entityId, source, dest).get(2, TimeUnit.SECONDS);
 
-        // Should be rejected as duplicate
         assertFalse(result2.success());
-        assertEquals("ALREADY_APPLIED", result2.reason());
+        assertEquals("PREPARE_FAILED", result2.reason());
+        assertTrue(dest.holds(entityId) && !source.holds(entityId), "entity must stay at the destination");
 
         // Verify metrics
         assertEquals(1, metrics.getSuccessfulMigrations());
-        assertEquals(1, metrics.getDuplicatesRejected());
+        assertEquals(0, metrics.getDuplicatesRejected());
     }
 
     /**
