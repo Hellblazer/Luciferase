@@ -178,4 +178,24 @@ class CrossProcessMigrationTimeoutSafetyTest {
         assertTrue(dest.holds(ENTITY));
         assertFalse(source.holds(ENTITY));
     }
+
+    /**
+     * A refused COMMIT that arrives after the total timeout has already elapsed (here through untimed
+     * snapshot work) must still return the entity to the source: the total-timeout guard in abort()
+     * is a log line, never a reason to skip the restore.
+     */
+    @Test
+    void refusedCommitAfterTotalTimeoutStillRestoresToSource() throws Exception {
+        source.snapshotCostMs = 350; // > 300ms total timeout before COMMIT even starts
+        dest.rejectAdds = true;
+
+        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+
+        assertFalse(result.success());
+        assertEquals("COMMIT_FAILED", result.reason());
+        assertTrue(source.holds(ENTITY), "abort after the total timeout must still restore the entity");
+        assertFalse(dest.holds(ENTITY));
+        assertTrue(migration.getOrphanedEntities().isEmpty());
+        assertEquals(0, metrics.getRollbackFailures());
+    }
 }

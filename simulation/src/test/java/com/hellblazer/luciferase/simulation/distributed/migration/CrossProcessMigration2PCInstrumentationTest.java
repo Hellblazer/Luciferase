@@ -82,6 +82,7 @@ class CrossProcessMigration2PCInstrumentationTest {
         private final UUID           bubbleId;
         private final EntitySnapshot stored;
         final AtomicReference<EntitySnapshot> restored = new AtomicReference<>();
+        volatile boolean addSucceeds = true;
 
         Source(UUID bubbleId, EntitySnapshot stored) {
             this.bubbleId = bubbleId;
@@ -99,7 +100,7 @@ class CrossProcessMigration2PCInstrumentationTest {
             return stored.entityId().equals(entityId) ? stored : null;
         }
         @Override public boolean removeEntity(String entityId) { return true; }
-        @Override public boolean addEntity(EntitySnapshot snapshot) { restored.set(snapshot); return true; }
+        @Override public boolean addEntity(EntitySnapshot snapshot) { restored.set(snapshot); return addSucceeds; }
     }
 
     private static final class Dest implements BubbleReference, TestableEntityStore {
@@ -192,41 +193,61 @@ class CrossProcessMigration2PCInstrumentationTest {
     }
 
     @Test
-    void timedOutMigrationLeavesPrepareIncompleteForRecovery(@TempDir Path tempDir) throws Exception {
-        // Pins the production contract behind the f5nj7 flake: when the 2PC exceeds its timeout budget
-        // (forced deterministically here with a fast-advancing clock, mimicking a slow CI runner), the
-        // migration fails and DELIBERATELY leaves the PREPARE record incomplete — it does NOT write a
-        // false ABORT/COMMIT — so crash recovery (loadIncomplete) resolves the dangling transaction.
-        // This is exactly the state abortedMigrationWritesPrepareThenAbortToWal was accidentally landing
-        // in under load; making it explicit documents the behavior as intended, not a WAL bug, and proves
-        // the root cause (real/fast clock vs the 100ms/300ms budget → a timeout branch that skips ABORT).
+    void prepareTimeoutWithSuccessfulRestoreWritesAbort(@TempDir Path tempDir) throws Exception {
+        // A PREPARE that overruns its budget after removing the entity restores it to the source
+        // (Luciferase-icedt). The entity is home, so the WAL must say so with an ABORT record; a dangling
+        // PREPARE would make crash recovery roll back an entity that is already at the source.
         var processId = UUID.randomUUID();
         var wal = new TestWal(processId, tempDir);
         var entityId = UUID.randomUUID().toString();
         var sourceId = UUID.randomUUID();
-        var destId = UUID.randomUUID();
 
         var migration = new CrossProcessMigration(new IdempotencyStore(), new MigrationMetrics(),
                                                   MigrationConfig.defaults(), wal);
-        // 500ms per clock read >> 100ms phase budget → the PREPARE-phase timeout guard (CrossProcessMigration
-        // :768) fires right after PREPARE is durably written (:747) but before COMMIT is entered, completing
-        // the future via failAndUnlock("TIMEOUT") with no COMMIT/ABORT record. (The ABORT-phase timeout
-        // :891 is a sibling branch with the same PREPARE-only outcome; the contract pinned here — a timed-out
-        // 2PC leaves the txn incomplete for recovery — holds for any timeout branch.)
+        // 500ms per clock read >> 100ms phase budget -> the PREPARE-phase timeout fires right after
+        // PREPARE is durably written, before COMMIT is entered.
         migration.setClock(new TickingClock(1000L, 500L));
         var source = new Source(sourceId, snapshotFor(entityId, sourceId));
-        // dest outcome is never consulted: the PREPARE timeout fires before commit() reads it.
-        var dest = new Dest(destId, true);
+        var dest = new Dest(UUID.randomUUID(), true);
 
         var result = migration.migrate(entityId, source, dest).get(5, TimeUnit.SECONDS);
         assertFalse(result.success(), "a migration that blows its timeout budget must fail");
+        assertNotNull(source.restored.get(), "the entity must have been restored to the source");
         wal.close();
 
         var recovered = new TestWal(processId, tempDir);
         var incomplete = recovered.loadIncomplete();
         recovered.close();
-        assertFalse(incomplete.isEmpty(),
-                    "a timed-out 2PC must leave the PREPARE incomplete for crash recovery (no false ABORT)");
+        assertTrue(incomplete.isEmpty(),
+                   "a PREPARE timeout whose restore succeeded must be resolved by an ABORT record, got: "
+                   + incomplete);
+    }
+
+    @Test
+    void prepareTimeoutWithFailedRestoreLeavesPrepareIncompleteAndOrphan(@TempDir Path tempDir) throws Exception {
+        // Failed restore: the entity is in neither bubble, so the PREPARE must stay incomplete for
+        // recovery and the entity is recorded as orphaned. WAL tombstones for this case are jv5rh.
+        var processId = UUID.randomUUID();
+        var wal = new TestWal(processId, tempDir);
+        var entityId = UUID.randomUUID().toString();
+        var sourceId = UUID.randomUUID();
+
+        var migration = new CrossProcessMigration(new IdempotencyStore(), new MigrationMetrics(),
+                                                  MigrationConfig.defaults(), wal);
+        migration.setClock(new TickingClock(1000L, 500L));
+        var source = new Source(sourceId, snapshotFor(entityId, sourceId));
+        source.addSucceeds = false;
+        var dest = new Dest(UUID.randomUUID(), true);
+
+        var result = migration.migrate(entityId, source, dest).get(5, TimeUnit.SECONDS);
+        assertFalse(result.success());
+        assertTrue(migration.getOrphanedEntities().contains(entityId), "a failed restore must record an orphan");
+        wal.close();
+
+        var recovered = new TestWal(processId, tempDir);
+        var incomplete = recovered.loadIncomplete();
+        recovered.close();
+        assertFalse(incomplete.isEmpty(), "a failed restore must leave the PREPARE incomplete for recovery");
         assertTrue(incomplete.stream().allMatch(t -> t.phase() == TransactionState.MigrationPhase.PREPARE),
                    "the dangling transaction(s) must be in PREPARE phase, got: " + incomplete);
         assertTrue(incomplete.stream().anyMatch(t -> entityId.equals(t.entityId())),
@@ -277,7 +298,7 @@ class CrossProcessMigration2PCInstrumentationTest {
     // ---- .31: abort total-timeout guard measures from transaction start ----
 
     @Test
-    void abortTotalTimeoutGuardMeasuresFromTransactionStart() throws Exception {
+    void abortAfterTotalTimeoutStillRestoresToSource() throws Exception {
         // A tiny totalTimeoutMs combined with an advancing clock: by the time abort() runs, the
         // transaction has already consumed more than totalTimeoutMs of clock reads since txn start.
         // With the bug (measuring from ABORT-phase start) the guard would never fire because
@@ -298,12 +319,13 @@ class CrossProcessMigration2PCInstrumentationTest {
         var result = migration.migrate(entityId, source, dest).get(5, TimeUnit.SECONDS);
         assertFalse(result.success());
 
-        // The abort total-timeout branch fires only when measuring from txn start. It records a
-        // rollback failure and an orphaned entity, and returns ABORT_TIMEOUT.
-        assertEquals("ABORT_TIMEOUT", result.reason(),
-                     "abort() must report ABORT_TIMEOUT when total 2PC time exceeds totalTimeoutMs "
-                     + "measured from the transaction start");
-        assertTrue(metrics.getRollbackFailures() >= 1,
-                   "total-timeout abort must record a rollback failure");
+        // Total time since txn start exceeds totalTimeoutMs, but the rollback must still run: the guard
+        // is logged, never a reason to skip the restore (that would turn a recoverable entity into a
+        // lost one). The original failure reason is reported and no orphan is recorded.
+        assertEquals("COMMIT_FAILED", result.reason(),
+                     "abort() must report the original failure even when total 2PC time exceeded the total");
+        assertNotNull(source.restored.get(), "the entity must be restored to the source despite the overrun");
+        assertEquals(0, metrics.getRollbackFailures(), "a restore that succeeds is not a rollback failure");
+        assertTrue(migration.getOrphanedEntities().isEmpty(), "no orphan when the restore succeeded");
     }
 }
