@@ -52,7 +52,7 @@ public class BulkOperationProcessor<Key extends SpatialKey<Key>, ID extends Enti
 
         // Calculate spatial bounds
         float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE, minZ = Float.MAX_VALUE;
-        float maxX = Float.MIN_VALUE, maxY = Float.MIN_VALUE, maxZ = Float.MIN_VALUE;
+        float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
 
         for (var entity : entities) {
             Point3f pos = entity.position;

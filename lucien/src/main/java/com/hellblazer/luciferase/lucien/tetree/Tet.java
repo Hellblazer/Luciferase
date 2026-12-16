@@ -715,15 +715,16 @@ public class Tet implements Spatial.aabt, HybridElement {
     /**
      * Answer true if this tetrahedron intersects the given bounding volume.
      * <ul>
-     *   <li>If {@code other} is a {@link Tet}, uses the 12-DOP tet-vs-tet test via
-     *       {@link #intersectsTet12DOP}.</li>
-     *   <li>Otherwise uses the 12-DOP AABB-vs-tet test via {@link #intersects12DOP}.</li>
+     *   <li>If {@code other} is a {@link Tet}, uses the conservative 12-DOP tet-vs-tet test
+     *       {@link #mayIntersectTet12DOP}: never a false negative, but may report disjoint tets as
+     *       intersecting.</li>
+     *   <li>Otherwise uses the exact 12-DOP AABB-vs-tet test via {@link #intersects12DOP}.</li>
      * </ul>
      */
     @Override
     public boolean intersectsBound(Spatial.aabt other) {
         if (other instanceof Tet otherTet) {
-            return intersectsTet12DOP(otherTet);
+            return mayIntersectTet12DOP(otherTet);
         }
         var b = other.toVolumeBounds();
         return intersects12DOP(b.minX(), b.minY(), b.minZ(), b.maxX(), b.maxY(), b.maxZ());
@@ -810,16 +811,20 @@ public class Tet implements Spatial.aabt, HybridElement {
     }
 
     /**
-     * AABT-based range query: walks the grid at this tet's level and returns keys for all tetrahedra that
-     * pass SAT-based intersection with the given bounding volume. Compared to the AABB path (which emits all
-     * 6 tet types per qualifying grid cell), this method tests each tet individually using
-     * {@link Spatial.aabt#intersectsBound(Spatial.aabt)} and only emits those that pass.
+     * AABT-based range query: walks the grid at this tet's level and returns keys for all tetrahedra whose
+     * exact 12-DOP box-vs-tet test ({@link #intersects12DOPStatic}) passes against the bounding box of the
+     * query volume. Compared to the AABB path (which emits all 6 tet types per qualifying grid cell), this
+     * method tests each tet individually and only emits those that pass. The test is made against
+     * {@code queryBound.toVolumeBounds()}, the query's AABB, not against the query's own geometry. For a
+     * {@link Tet} query the result is therefore a superset of the tets that intersect the query tet: the
+     * extra tets come from the AABB envelope of the query. This method never calls
+     * {@link #mayIntersectTet12DOP}.
      *
      * <p>This is the AABT spike implementation — it adds a parallel path alongside the existing AABB traversal.
      * It does NOT replace the AABB path.</p>
      *
      * @param queryBound the query volume as an aabt (may be a Box or a Tet)
-     * @return stream of TetreeKeys for tets that intersect the query bound via SAT
+     * @return stream of TetreeKeys for tets that intersect the AABB of the query bound
      */
     public Stream<TetreeKey<?>> intersectingBound(Spatial.aabt queryBound) {
         return aabtSpatialRangeQueryKeys(queryBound);
@@ -827,7 +832,8 @@ public class Tet implements Spatial.aabt, HybridElement {
 
     /**
      * Hierarchical AABT traversal: like the AABB path but filters individual tet types per cell
-     * using {@link Tet#intersects12DOPStatic} (SAT) instead of emitting all 6 per cell.
+     * using the exact 12-DOP box-vs-tet test {@link Tet#intersects12DOPStatic} against the AABB of the query
+     * (not the query's own geometry) instead of emitting all 6 per cell.
      * <p>
      * Allocation profile: 0 Tet allocations for rejected cells; 1 Tet allocation per passing type
      * (required for tmIndex). The 12-DOP rejection is done allocation-free via the static helper.
@@ -862,7 +868,7 @@ public class Tet implements Spatial.aabt, HybridElement {
                     // Quick AABB cell reject on Z
                     if (cz + length < qMinZ || cz > qMaxZ)
                         continue;
-                    // SAT per-tet filter — allocation-free
+                    // 12-DOP per-tet filter — allocation-free
                     for (int t = 0; t < 6; t++) {
                         if (intersects12DOPStatic(cx, cy, cz, this.l, t, qMinX, qMinY, qMinZ, qMaxX, qMaxY, qMaxZ)) {
                             keys.add(new Tet(cx, cy, cz, this.l, (byte) t).tmIndex());
@@ -1095,8 +1101,29 @@ public class Tet implements Spatial.aabt, HybridElement {
     }
 
     /**
-     * 12-DOP tet-vs-tet intersection test. Two tetrahedra intersect iff their projections overlap
-     * on all 6 axes: 3 AABB axes and 3 difference axes (d_xy, d_xz, d_yz).
+     * Conservative 12-DOP tet-vs-tet overlap test. Returns false only when the two tetrahedra are provably
+     * disjoint; it never returns a false negative, but it may return true for disjoint tetrahedra (false
+     * positives).
+     * <p>
+     * The test checks the overlap of the two tetrahedra's projections on 6 axes: 3 AABB axes and 3
+     * difference axes (d_xy, d_xz, d_yz). Overlap on those six directions is necessary for intersection but
+     * not sufficient. A separating-axis test for two tetrahedra also needs the edge-edge axes (cross products
+     * of one edge of each tetrahedron), and those are not all among the six directions tested here. Example:
+     * two type-0 tets of the same level anchored at (0,0,0) and (h,h,0) are disjoint, yet all six
+     * projections overlap or touch, so this method returns true (pinned in
+     * {@code Tet12DOPTetVsTetCorrectnessTest}).
+     * <p>
+     * Contrast {@link #intersects12DOP(float, float, float, float, float, float)} (box vs tet), which is
+     * exact. For a box and a tet the separating-axis candidates are the box face normals (the coordinate
+     * axes), the tet face normals, and the cross products of box edges (again the coordinate axes) with tet
+     * edges. From {@link #coordinates()}, a tet whose axis permutation is (i, j, k) has the six edges
+     * e_i, e_j, e_k, e_i+e_j, e_j+e_k and (1,1,1) (type 0: (1,0,0), (1,0,1), (1,1,1), (0,0,1), (0,1,1),
+     * (0,1,0)). Crossing the three coordinate axes with those edges gives only e_x, e_y, e_z and the
+     * directions x-y, x-z, y-z, which are exactly the six tested directions, and the tet face normals fall
+     * among them too. No separating axis is missed. For two tets the edge-edge cross products include
+     * directions outside that set, for example (1,0,1) x (0,1,1) = (-1,-1,1), so the argument does not
+     * carry over. The derivation is checked by
+     * {@code Tet12DOPTetVsTetCorrectnessTest.boxVsTet_separatingAxesReduceToSixTestedDirections}.
      * <p>
      * Each t8code dtet type's difference-axis slab is either {@code [0,h]} (+, sign 0) or
      * {@code [-h,0]} (-, sign 1). RDR-010 Luciferase-4pd type numbering — this table mirrors
@@ -1117,9 +1144,10 @@ public class Tet implements Spatial.aabt, HybridElement {
      * as intersecting.
      *
      * @param other the other tetrahedron
-     * @return true if the two tetrahedra intersect (including face/edge/vertex contact)
+     * @return false if the tetrahedra are provably disjoint; true if they intersect (including
+     *         face/edge/vertex contact) or if they are disjoint but not separable on the six tested axes
      */
-    public boolean intersectsTet12DOP(Tet other) {
+    public boolean mayIntersectTet12DOP(Tet other) {
         final int h1 = 1 << (Constants.getMaxRefinementLevel() - l);
         final int h2 = 1 << (Constants.getMaxRefinementLevel() - other.l);
         // AABB overlap (3 axes, 6 comparisons)
@@ -1160,7 +1188,7 @@ public class Tet implements Spatial.aabt, HybridElement {
         // sign encoding: 0 means slab [0,h] (lo=diff, hi=diff+h)
         //                1 means slab [-h,0] (lo=diff-h, hi=diff)
         // RDR-010 Luciferase-4pd: t8code dtet typing — per-type signs are the canonical t8code dtet
-        // type-k slab signs (see the table on intersectsTet12DOP).
+        // type-k slab signs (see the table on mayIntersectTet12DOP).
         return switch (type) {
             case 0 -> // d_xy=+, d_xz=+, d_yz=-
                 new int[]{ dxy,     dxy + h, dxz,     dxz + h, dyz - h, dyz     };
@@ -1205,7 +1233,7 @@ public class Tet implements Spatial.aabt, HybridElement {
         // Local slab [0,h] or [-h,0] is shifted by anchor differences (axy = x-y, etc.)
         int axy = x - y, axz = x - z, ayz = y - z;
         // RDR-010 Luciferase-4pd: t8code dtet typing — per-type slabs are the canonical t8code dtet
-        // type-k slabs (see the table on intersectsTet12DOP).
+        // type-k slabs (see the table on mayIntersectTet12DOP).
         return switch (type) {
             case 0 ->
                 dxyMax >= axy && dxyMin <= axy + h && dxzMax >= axz && dxzMin <= axz + h && dyzMax >= ayz - h
@@ -1262,7 +1290,7 @@ public class Tet implements Spatial.aabt, HybridElement {
         // Step 3: Compute tet's global slab ranges and check overlap (6 comparisons)
         int axy = x - y, axz = x - z, ayz = y - z;
         // RDR-010 Luciferase-4pd: t8code dtet typing — per-type slabs are the canonical t8code dtet
-        // type-k slabs (see the table on intersectsTet12DOP).
+        // type-k slabs (see the table on mayIntersectTet12DOP).
         return switch (type) {
             case 0 ->
                 dxyMax >= axy && dxyMin <= axy + h && dxzMax >= axz && dxzMin <= axz + h && dyzMax >= ayz - h

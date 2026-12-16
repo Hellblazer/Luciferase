@@ -85,7 +85,7 @@ public class TetreeInspector extends Application {
         
         // Create and configure CameraView
         cameraView = new CameraView(subScene);
-        cameraView.setFirstPersonNavigationEabled(true);
+        cameraView.setFirstPersonNavigationEnabled(true);
         cameraView.startViewing();
         
         // Bind the camera view size to the window

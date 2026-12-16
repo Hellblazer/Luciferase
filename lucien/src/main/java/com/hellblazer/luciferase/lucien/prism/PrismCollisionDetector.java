@@ -336,9 +336,9 @@ public class PrismCollisionDetector {
     /**
      * Project prism vertices onto an axis and return min/max values.
      */
-    private static float[] projectPrismOntoAxis(float[][] vertices, Vector3f axis) {
+    static float[] projectPrismOntoAxis(float[][] vertices, Vector3f axis) {
         float min = Float.MAX_VALUE;
-        float max = Float.MIN_VALUE;
+        float max = Float.NEGATIVE_INFINITY;
         
         for (float[] vertex : vertices) {
             float projection = vertex[0] * axis.x + vertex[1] * axis.y + vertex[2] * axis.z;

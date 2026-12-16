@@ -485,9 +485,9 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
             }
 
             // Calculate bounding box around all reference entities
-            float minX = Float.MAX_VALUE, maxX = Float.MIN_VALUE;
-            float minY = Float.MAX_VALUE, maxY = Float.MIN_VALUE;
-            float minZ = Float.MAX_VALUE, maxZ = Float.MIN_VALUE;
+            float minX = Float.MAX_VALUE, maxX = Float.NEGATIVE_INFINITY;
+            float minY = Float.MAX_VALUE, maxY = Float.NEGATIVE_INFINITY;
+            float minZ = Float.MAX_VALUE, maxZ = Float.NEGATIVE_INFINITY;
 
             for (Point3f pos : referencePositions) {
                 minX = Math.min(minX, pos.x);
@@ -679,9 +679,9 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
             var minX = Float.MAX_VALUE;
             var minY = Float.MAX_VALUE;
             var minZ = Float.MAX_VALUE;
-            var maxX = Float.MIN_VALUE;
-            var maxY = Float.MIN_VALUE;
-            var maxZ = Float.MIN_VALUE;
+            var maxX = Float.NEGATIVE_INFINITY;
+            var maxY = Float.NEGATIVE_INFINITY;
+            var maxZ = Float.NEGATIVE_INFINITY;
 
             for (var pos : positions) {
                 minX = Math.min(minX, pos.x);
@@ -885,14 +885,16 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
      *       the query bound's envelope.</li>
      *   <li><b>Phase 2 — AABT post-filter</b>: removes candidates whose actual tet geometry
      *       does not intersect the query bound, using
-     *       {@link Tet#intersectsBound(Spatial.aabt)} (full tet-vs-tet SAT for
-     *       {@link Tet} queries; AABB fallback for {@link Spatial.aabt.Box} queries).</li>
+     *       {@link Tet#intersectsBound(Spatial.aabt)} (conservative 12-DOP tet-vs-tet test for
+     *       {@link Tet} queries; exact 12-DOP box-vs-tet test for {@link Spatial.aabt.Box} queries).</li>
      * </ol>
      *
-     * <p>For {@link Spatial.aabt.Box} queries the SAT test degenerates to the same AABB check
-     * that {@link #bounding(Spatial)} already performs, so results are identical.
-     * For {@link Tet} queries the full tet-vs-tet SAT removes false positives — benchmarks
-     * showed 50-80% candidate reduction for tet-shaped queries.</p>
+     * <p>For {@link Tet} queries the 12-DOP tet-vs-tet test removes most AABB false positives —
+     * benchmarks showed 50-80% candidate reduction for tet-shaped queries — but it is conservative, not
+     * exact: it never drops a truly intersecting node, and it may keep some disjoint ones because the
+     * edge-edge separating axes are not tested (see {@link Tet#mayIntersectTet12DOP(Tet)}). The returned
+     * node set is therefore a superset of the nodes that truly intersect a {@link Tet} query, and the nodes
+     * are not refined further here; {@link #findCollisionsInRegion(Spatial)} refines each entity exactly.</p>
      *
      * <p>This method does NOT replace the existing AABB traversal — it is an opt-in path for
      * callers that hold a {@code Spatial.aabt} query bound and want tighter filtering.</p>
@@ -1487,9 +1489,9 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         var vertices = tet.coordinates();
 
         // Calculate bounding box of the tetrahedron
-        float minX = Float.MAX_VALUE, maxX = Float.MIN_VALUE;
-        float minY = Float.MAX_VALUE, maxY = Float.MIN_VALUE;
-        float minZ = Float.MAX_VALUE, maxZ = Float.MIN_VALUE;
+        float minX = Float.MAX_VALUE, maxX = Float.NEGATIVE_INFINITY;
+        float minY = Float.MAX_VALUE, maxY = Float.NEGATIVE_INFINITY;
+        float minZ = Float.MAX_VALUE, maxZ = Float.NEGATIVE_INFINITY;
 
         for (var vertex : vertices) {
             minX = Math.min(minX, vertex.x);

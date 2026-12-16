@@ -69,6 +69,24 @@ public class RegionStreamer implements AutoCloseable {
     private volatile Thread streamingThread;
     private final AtomicBoolean closed;  // Luciferase-gzte: Idempotent close() support
 
+    // --- Test seams (package-private, fire once): deterministic interleaving of two threads' steps ---
+    volatile Runnable deferredDrainHook;  // between reading and draining a session's deferred set
+    volatile Runnable buildNotifyHook;    // in onRegionBuilt, after a session is found to need the region
+
+    private static void runOnce(Runnable hook, java.util.function.Consumer<Runnable> clear) {
+        if (hook != null) {
+            clear.accept(hook);
+            hook.run();
+        }
+    }
+
+    // --- Pin ownership: sessions viewing each region (Luciferase-mz3qi) ---
+    private final ConcurrentHashMap<RegionId, java.util.Set<String>> viewers = new ConcurrentHashMap<>();
+
+    // --- Backpressure (Luciferase-mz3qi) ---
+    // Sends skipped because a client already had maxPendingSendsPerClient frames queued or in flight.
+    private final AtomicLong backpressureSkips = new AtomicLong();
+
     // --- Clock ---
     private volatile Clock clock = Clock.system();
 
@@ -233,7 +251,9 @@ public class RegionStreamer implements AutoCloseable {
         var sessionId = ctx.sessionId();
         var session = sessions.remove(sessionId);
         if (session != null) {
-            // Luciferase-r2ky: Flush buffer before disconnect
+            // Luciferase-r2ky: Flush buffer before disconnect. A frame buffered by a send that races this
+            // close can land after the flush: it is dropped with the session and its pooled buffer is left
+            // to the GC, by design (the pool only recycles, it does not own the buffers).
             synchronized (session) {
                 flushBuffer(session);
             }
@@ -243,6 +263,8 @@ public class RegionStreamer implements AutoCloseable {
 
             session.state = ClientSessionState.DISCONNECTING;
             viewportTracker.removeClient(sessionId);
+            // Luciferase-mz3qi: regions only this client was viewing lose their pin with it
+            releaseAllViewers(session);
             log.info("Client disconnected: {} (code={}, reason={})", sessionId, statusCode, reason);
         }
     }
@@ -537,16 +559,36 @@ public class RegionStreamer implements AutoCloseable {
         // Compute viewport diff
         var diff = viewportTracker.diffViewport(session.sessionId);
 
-        if (diff.isEmpty()) {
+        if (diff.isEmpty() && session.deferred.isEmpty()) {
             return; // No changes since last cycle
         }
 
-        // Handle added regions (new regions or closer regions with higher LOD)
-        for (var visibleRegion : diff.added()) {
-            // Backpressure check
+        // A region that left the viewport no longer needs its deferred send.
+        for (var removedId : diff.removed()) {
+            session.deferred.remove(removedId);
+        }
+
+        // Regions skipped under backpressure earlier are retried first: the viewport diff reports a region
+        // as added only once, so a skipped region would otherwise never be sent (Luciferase-mz3qi).
+        var toSend = new java.util.ArrayList<VisibleRegion>(session.deferred.size() + diff.added().size());
+        var snapshot = new java.util.ArrayList<Map.Entry<RegionId, VisibleRegion>>(session.deferred.size());
+        session.deferred.forEach((id, region) -> snapshot.add(Map.entry(id, region)));
+        runOnce(deferredDrainHook, h -> deferredDrainHook = null);
+        // Drain entry by entry: onRegionBuilt defers from another thread, and clear() would erase a region it
+        // added after the snapshot. remove(key, value) takes only what was read, and a value replaced since
+        // stays for the next cycle.
+        for (var entry : snapshot) {
+            if (session.deferred.remove(entry.getKey(), entry.getValue())) {
+                toSend.add(entry.getValue());
+            }
+        }
+        toSend.addAll(diff.added());
+        java.util.Collections.sort(toSend);  // closest first
+
+        for (var visibleRegion : toSend) {
+            // Backpressure check: pendingSends counts frames queued or in flight, released on completion
             if (session.pendingSends.get() >= config.maxPendingSendsPerClient()) {
-                log.debug("Skipping region {} for client {} - backpressure (pending: {})",
-                    visibleRegion.regionId(), session.sessionId, session.pendingSends.get());
+                deferForBackpressure(session, visibleRegion);
                 continue;
             }
 
@@ -559,6 +601,7 @@ public class RegionStreamer implements AutoCloseable {
                 var cached = regionCache.get(cacheKey);
 
                 if (cached.isPresent()) {
+                    addViewer(session, visibleRegion.regionId());  // in view: pinned against eviction
                     sendBinaryFrameAsync(session, cached.get());
                 } else {
                     // A.1 (Luciferase-06qb): Cache miss — trigger an on-demand build.
@@ -576,6 +619,7 @@ public class RegionStreamer implements AutoCloseable {
         // Handle LOD-changed regions (same region, different LOD)
         for (var visibleRegion : diff.lodChanged()) {
             if (session.pendingSends.get() >= config.maxPendingSendsPerClient()) {
+                deferForBackpressure(session, visibleRegion);
                 continue;
             }
 
@@ -588,13 +632,35 @@ public class RegionStreamer implements AutoCloseable {
                 var cached = regionCache.get(cacheKey);
 
                 if (cached.isPresent()) {
+                    addViewer(session, visibleRegion.regionId());
                     sendBinaryFrameAsync(session, cached.get());
                 }
             }
         }
 
         // Handle removed regions - unpin if no other clients viewing (Fix 1)
-        unpinRegionsNotVisibleToAnyClient(diff.removed());
+        for (var removedId : diff.removed()) {
+            removeViewer(session, removedId);
+        }
+    }
+
+    /**
+     * Remember a region the client could not take because it was at its pending-send limit, and count it.
+     */
+    private void deferForBackpressure(ClientSession session, VisibleRegion region) {
+        session.deferred.put(region.regionId(), region);
+        // Still in view, so still protected from eviction until the retry sends it.
+        addViewer(session, region.regionId());
+        backpressureSkips.incrementAndGet();
+        log.debug("Deferring region {} for client {} - backpressure (pending: {})",
+            region.regionId(), session.sessionId, session.pendingSends.get());
+    }
+
+    /**
+     * Number of sends deferred so far because a client was at its pending-send limit.
+     */
+    public long backpressureSkipCount() {
+        return backpressureSkips.get();
     }
 
     /**
@@ -610,7 +676,11 @@ public class RegionStreamer implements AutoCloseable {
      * @param cachedRegion Cached region to send
      */
     void sendBinaryFrameAsync(ClientSession session, RegionCache.CachedRegion cachedRegion) {
+        // The slot is held from here until the sink reports the frame complete (see flushBuffer), so
+        // pendingSends counts frames that are buffered or in flight.
         session.pendingSends.incrementAndGet();
+        java.nio.ByteBuffer frame = null;
+        boolean buffered = false;
 
         try {
             var builtRegion = cachedRegion.builtRegion();
@@ -618,7 +688,7 @@ public class RegionStreamer implements AutoCloseable {
             // Luciferase-8db0: Borrow buffer from pool
             var data = builtRegion.serializedData();
             int requiredSize = com.hellblazer.luciferase.simulation.viz.render.protocol.ProtocolConstants.FRAME_HEADER_SIZE + data.length;
-            var frame = bufferPool.borrow(requiredSize);
+            frame = bufferPool.borrow(requiredSize);
 
             // Encode to binary WebSocket frame using pooled buffer
             com.hellblazer.luciferase.simulation.viz.render.protocol.BinaryFrameCodec.encode(
@@ -628,6 +698,7 @@ public class RegionStreamer implements AutoCloseable {
             // Luciferase-r2ky: Add to buffer instead of sending immediately
             synchronized (session) {
                 session.messageBuffer.add(frame);
+                buffered = true;
 
                 // Flush if buffer reaches 10 messages
                 if (session.messageBuffer.size() >= 10) {
@@ -635,14 +706,18 @@ public class RegionStreamer implements AutoCloseable {
                 }
             }
 
-            log.trace("Buffered binary frame for region {} LOD {} to client {} ({} bytes, buffer size: {})",
-                builtRegion.regionId(), builtRegion.lodLevel(), session.sessionId, frame.remaining(),
-                session.messageBuffer.size());
+            log.trace("Buffered binary frame for region {} LOD {} to client {} ({} bytes)",
+                builtRegion.regionId(), builtRegion.lodLevel(), session.sessionId, frame.remaining());
 
         } catch (Exception e) {
             log.error("Failed to buffer binary frame for client {}: {}", session.sessionId, e.getMessage());
-        } finally {
-            session.pendingSends.decrementAndGet();
+            if (!buffered) {
+                // The frame never reached the buffer, so flushBuffer will never complete it: release here.
+                session.pendingSends.decrementAndGet();
+                if (frame != null) {
+                    bufferPool.returnBuffer(frame);
+                }
+            }
         }
     }
 
@@ -667,50 +742,101 @@ public class RegionStreamer implements AutoCloseable {
 
         try {
             for (var frame : session.messageBuffer) {
-                session.wsContext.sendBinary(frame);
-                // Luciferase-8db0: Return buffer to pool after send
-                bufferPool.returnBuffer(frame);
+                // Completion releases the client's send slot and returns the pooled buffer. It runs at most
+                // once per frame, whether the send succeeds, fails, or throws before the sink accepts it
+                // (Luciferase-mz3qi). The buffer must not go back to the pool before the sink is done with it.
+                var done = new AtomicBoolean();
+                java.util.function.Consumer<Throwable> onComplete = failure -> {
+                    if (!done.compareAndSet(false, true)) {
+                        return;
+                    }
+                    session.pendingSends.decrementAndGet();
+                    bufferPool.returnBuffer(frame);
+                    if (failure != null) {
+                        log.debug("Binary frame send failed for client {}: {}", session.sessionId, failure.toString());
+                    }
+                };
+                try {
+                    session.wsContext.sendBinary(frame, onComplete);
+                } catch (Exception e) {
+                    onComplete.accept(e);
+                }
             }
 
             log.trace("Flushed {} buffered messages to client {} (elapsed: {}ms)",
                 count, session.sessionId, now - session.lastFlushMs.get());
 
-        } catch (Exception e) {
-            log.error("Failed to flush buffer for client {}: {}", session.sessionId, e.getMessage());
-            // Return buffers on error path too
-            for (var frame : session.messageBuffer) {
-                bufferPool.returnBuffer(frame);
-            }
         } finally {
             session.messageBuffer.clear();
             session.lastFlushMs.set(now);
         }
     }
 
-    /**
-     * Unpin regions that are no longer visible to ANY client (Fix 1).
-     * <p>
-     * Uses viewportTracker.allVisibleRegions() to check if other clients still need the region.
-     * Only unpins if no clients are viewing.
-     *
-     * @param removed Regions removed from this client's viewport
-     */
-    private void unpinRegionsNotVisibleToAnyClient(java.util.Set<RegionId> removed) {
-        if (regionCache == null || removed.isEmpty()) {
+    // --- Pin ownership (Luciferase-mz3qi) ---
+    //
+    // The streamer owns which sessions view each region. A region is pinned while it has at least one viewer
+    // and unpinned when the last viewer leaves, whether by looking away or by closing. All changes to one
+    // session's viewing set take that session's pinLock, so a session that has closed (closing = true) can
+    // never gain a pin from a late build or deferral on another thread.
+
+    /** Record that {@code session} is viewing {@code regionId} and pin it if cached. No-op once closed. */
+    private void addViewer(ClientSession session, RegionId regionId) {
+        if (regionCache == null) {
             return;
         }
+        var key = new RegionCache.CacheKey(regionId, PIPELINE_CANONICAL_LOD);
+        synchronized (session.pinLock) {
+            if (session.closing) {
+                return;
+            }
+            viewers.compute(regionId, (id, set) -> {
+                var viewing = set != null ? set : new java.util.HashSet<String>();
+                viewing.add(session.sessionId);
+                // pin() reports false while the region is not built yet; the build completing pins it
+                regionCache.pin(key);
+                return viewing;
+            });
+            session.viewing.add(regionId);
+        }
+    }
 
-        var allVisible = viewportTracker.allVisibleRegions();
-
-        for (var regionId : removed) {
-            if (!allVisible.contains(regionId)) {
-                // No clients need this region - safe to unpin.
-                // A.2 invariant: only LOD 0 entries are ever stored in the cache,
-                // so only one unpin call is needed.
-                regionCache.unpin(new RegionCache.CacheKey(regionId, PIPELINE_CANONICAL_LOD));
-                log.debug("Unpinned region {} - no longer visible to any client", regionId);
+    /** {@code session} stopped viewing {@code regionId}; unpin it if that was the last viewer. */
+    private void removeViewer(ClientSession session, RegionId regionId) {
+        if (regionCache == null) {
+            return;
+        }
+        synchronized (session.pinLock) {
+            if (session.viewing.remove(regionId)) {
+                releaseViewer(session.sessionId, regionId);
             }
         }
+    }
+
+    /** The session closed: release every region it viewed and refuse further pins for it. */
+    private void releaseAllViewers(ClientSession session) {
+        if (regionCache == null) {
+            return;
+        }
+        synchronized (session.pinLock) {
+            session.closing = true;
+            for (var regionId : session.viewing) {
+                releaseViewer(session.sessionId, regionId);
+            }
+            session.viewing.clear();
+        }
+    }
+
+    private void releaseViewer(String sessionId, RegionId regionId) {
+        viewers.computeIfPresent(regionId, (id, set) -> {
+            set.remove(sessionId);
+            if (set.isEmpty()) {
+                // A.2 invariant: only LOD 0 entries are ever stored in the cache, so one unpin is enough.
+                regionCache.unpin(new RegionCache.CacheKey(regionId, PIPELINE_CANONICAL_LOD));
+                log.debug("Unpinned region {} - no remaining viewer", regionId);
+                return null;
+            }
+            return set;
+        });
     }
 
     // --- Lifecycle Methods ---
@@ -747,11 +873,20 @@ public class RegionStreamer implements AutoCloseable {
             // A.2 (Luciferase-ct58): Do NOT filter by lodLevel. The build pipeline only
             // produces LOD 0 entries. A client viewing this region at LOD 3 still needs
             // the LOD 0 frame — matching only on regionId is correct.
-            var visible = viewportTracker.visibleRegions(session.sessionId);
+            // peek, not visibleRegions(): this runs on the build thread and must not advance the baseline
+            // the streaming cycle diffs against (a region that entered or left would be missed).
+            var visible = viewportTracker.peekVisibleRegions(session.sessionId);
             var needsRegion = visible.stream()
                 .anyMatch(vr -> vr.regionId().equals(regionId));
 
-            if (needsRegion && session.pendingSends.get() < config.maxPendingSendsPerClient()) {
+            if (needsRegion) {
+                runOnce(buildNotifyHook, h -> buildNotifyHook = null);
+            }
+            if (needsRegion && session.pendingSends.get() >= config.maxPendingSendsPerClient()) {
+                // Luciferase-mz3qi: no slot now; retry on the next streaming cycle rather than drop it.
+                visible.stream().filter(vr -> vr.regionId().equals(regionId)).findFirst()
+                       .ifPresent(vr -> deferForBackpressure(session, vr));
+            } else if (needsRegion) {
                 // Send immediately without waiting for next streaming cycle
                 if (regionCache != null) {
                     // A.2 invariant: the build pipeline only stores LOD 0 entries,
@@ -766,7 +901,10 @@ public class RegionStreamer implements AutoCloseable {
                     }
                     var cacheKey = new RegionCache.CacheKey(regionId, PIPELINE_CANONICAL_LOD);
                     var cached = regionCache.get(cacheKey);
-                    cached.ifPresent(cachedRegion -> sendBinaryFrameAsync(session, cachedRegion));
+                    cached.ifPresent(cachedRegion -> {
+                        addViewer(session, regionId);
+                        sendBinaryFrameAsync(session, cachedRegion);
+                    });
                 }
             }
         }
@@ -829,6 +967,15 @@ public class RegionStreamer implements AutoCloseable {
         final AtomicInteger pendingSends;
         volatile ClientViewport lastViewport;  // Day 6: Track last viewport for diffing
 
+        // Luciferase-mz3qi: regions skipped under backpressure, retried each cycle until the sink has room
+        final ConcurrentHashMap<RegionId, VisibleRegion> deferred = new ConcurrentHashMap<>();
+
+        // Luciferase-mz3qi: regions this session is pinned as a viewer of; closing refuses further pins.
+        // Both guarded by pinLock.
+        final Object pinLock = new Object();
+        final java.util.Set<RegionId> viewing = new java.util.HashSet<>();
+        boolean closing;
+
         // Luciferase-r2ky: Message batching optimization
         final java.util.List<java.nio.ByteBuffer> messageBuffer;
         final AtomicLong lastFlushMs;
@@ -868,6 +1015,22 @@ public class RegionStreamer implements AutoCloseable {
         String sessionId();
         void send(String message);
         void sendBinary(java.nio.ByteBuffer data);  // Day 6: Binary frame delivery
+
+        /**
+         * Send a binary frame and report completion. {@code onComplete} receives null on success or the
+         * failure; it must be invoked exactly once per frame, and the buffer stays untouched until then.
+         * The default sends synchronously and completes immediately; the real wrapper completes when the
+         * WebSocket has written (or failed to write) the frame (Luciferase-mz3qi).
+         */
+        default void sendBinary(java.nio.ByteBuffer data, java.util.function.Consumer<Throwable> onComplete) {
+            try {
+                sendBinary(data);
+            } catch (Exception e) {
+                onComplete.accept(e);
+                return;
+            }
+            onComplete.accept(null);
+        }
         void closeSession(int statusCode, String reason);
 
         /**
@@ -888,6 +1051,21 @@ public class RegionStreamer implements AutoCloseable {
                 @Override
                 public void sendBinary(java.nio.ByteBuffer data) {
                     ctx.send(data);
+                }
+
+                @Override
+                public void sendBinary(java.nio.ByteBuffer data, java.util.function.Consumer<Throwable> onComplete) {
+                    ctx.session.getRemote().sendBytes(data, new org.eclipse.jetty.websocket.api.WriteCallback() {
+                        @Override
+                        public void writeFailed(Throwable x) {
+                            onComplete.accept(x);
+                        }
+
+                        @Override
+                        public void writeSuccess() {
+                            onComplete.accept(null);
+                        }
+                    });
                 }
 
                 @Override

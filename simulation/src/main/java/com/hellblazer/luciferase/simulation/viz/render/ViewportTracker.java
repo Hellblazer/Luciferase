@@ -163,6 +163,29 @@ public class ViewportTracker {
      * @return Visible regions sorted by distance, empty list if client has no viewport
      */
     public List<VisibleRegion> visibleRegions(String clientId) {
+        var visible = peekVisibleRegions(clientId);
+
+        // Update client state with new visible set
+        clients.computeIfPresent(clientId, (id, oldState) ->
+            oldState.frustum == null ? oldState : new ClientViewportState(
+                id, oldState.viewport, oldState.frustum,
+                List.copyOf(visible), oldState.lastUpdateMs
+            ));
+
+        return visible;
+    }
+
+    /**
+     * Compute visible regions for a client without recording them as the client's last-visible set.
+     * <p>
+     * {@link #visibleRegions} and {@link #diffViewport} advance the baseline the next diff is measured
+     * against; a caller that only needs to know what is visible now (for example a build-completion
+     * callback) must use this instead, or the next diff misses regions that entered or left the viewport.
+     *
+     * @param clientId Client identifier
+     * @return Visible regions sorted by distance, empty list if client has no viewport
+     */
+    public List<VisibleRegion> peekVisibleRegions(String clientId) {
         var state = clients.get(clientId);
         if (state == null || state.frustum == null) {
             return List.of();
@@ -194,13 +217,6 @@ public class ViewportTracker {
 
         // Sort by distance (closest first) for priority delivery
         Collections.sort(visible); // Uses VisibleRegion.compareTo (distance-based)
-
-        // Update client state with new visible set
-        clients.computeIfPresent(clientId, (id, oldState) ->
-            new ClientViewportState(
-                id, oldState.viewport, oldState.frustum,
-                List.copyOf(visible), oldState.lastUpdateMs
-            ));
 
         return visible;
     }

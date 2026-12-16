@@ -315,4 +315,31 @@ class IdempotencyStoreTest {
         assertEquals(2, finalStats.tokensStored());
         assertEquals(1, finalStats.duplicatesRejected());
     }
+
+    /**
+     * Luciferase-icedt: releasing a migration key is conditional on the token that acquired it. A migration
+     * whose key expired and was re-acquired by a newer migration must not delete the newer one's key.
+     */
+    @Test
+    void testReleaseByExpiredOwnerLeavesNewerMigrationsKey() {
+        var clock = new com.hellblazer.luciferase.simulation.distributed.integration.TestClock(1_000L);
+        var shortLived = new IdempotencyStore(100);
+        shortLived.setClock(clock);
+        var source = UUID.randomUUID();
+        var dest = UUID.randomUUID();
+        var tokenA = new IdempotencyToken("entity-1", source, dest, 1_000L, UUID.randomUUID());
+        var tokenB = new IdempotencyToken("entity-1", source, dest, 1_200L, UUID.randomUUID());
+
+        assertTrue(shortLived.checkAndStoreMigration(tokenA));
+        clock.advance(200);
+        shortLived.cleanup(); // A's key expires
+        assertTrue(shortLived.checkAndStoreMigration(tokenB), "B acquires the same key");
+
+        assertFalse(shortLived.removeMigration(tokenA), "A no longer owns the key");
+
+        assertFalse(shortLived.checkAndStoreMigration(
+                        new IdempotencyToken("entity-1", source, dest, 1_300L, UUID.randomUUID())),
+                    "B's key must still be in place");
+        assertTrue(shortLived.removeMigration(tokenB), "the owner can release its own key");
+    }
 }

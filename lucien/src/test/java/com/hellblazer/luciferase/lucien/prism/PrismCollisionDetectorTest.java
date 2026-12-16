@@ -196,6 +196,25 @@ public class PrismCollisionDetectorTest {
         assertTrue(result.penetrationDepth > 0);
     }
     
+    /**
+     * projectPrismOntoAxis must return the true min and max even when every projection is negative.
+     * With the maximum seeded at Float.MIN_VALUE (smallest positive float) it reports ~1.4e-45.
+     * Reachability through the public API is covered by {@link PrismCollisionSweepTest}.
+     */
+    @Test
+    public void projectionOntoAxisWithAllNegativeProjectionsReturnsTrueMax() {
+        float[][] vertices = {
+            {1f, 0f, 0f}, {2f, 0f, 0f}, {3f, 0f, 0f},
+            {1f, 1f, 0f}, {2f, 1f, 0f}, {3f, 1f, 0f}
+        };
+        var axis = new javax.vecmath.Vector3f(-1f, 0f, 0f);
+
+        float[] range = PrismCollisionDetector.projectPrismOntoAxis(vertices, axis);
+
+        assertEquals(-3f, range[0], EPSILON, "min projection");
+        assertEquals(-1f, range[1], EPSILON, "max projection must be -1, not Float.MIN_VALUE");
+    }
+
     @Test
     @Tag("performance")
     public void testCollisionPerformance() {

@@ -166,8 +166,8 @@ public class RegionCache implements AutoCloseable {
     /**
      * Put region into cache.
      *
-     * <p>Stores in unpinned Caffeine cache (subject to LRU eviction).
-     * Use pin() to exempt from eviction.
+     * <p>Stores in unpinned Caffeine cache (subject to LRU eviction), or replaces the entry in place if
+     * the key is currently pinned. Use pin() to exempt from eviction.
      *
      * @param key Cache key
      * @param region Built region to cache
@@ -177,11 +177,23 @@ public class RegionCache implements AutoCloseable {
             throw new IllegalStateException("RegionCache is closed");
         }
 
-        unpinnedCache.put(key, region);
+        // A pinned key keeps its pin: replace the pinned entry in place. get() reads the pinned tier first,
+        // so writing only to the unpinned tier would leave a stale version served while the region stays
+        // pinned. Done under the unpinned map's per-key lock so it serialises with pin() (Luciferase-mz3qi).
+        unpinnedCache.asMap().compute(key, (k, old) -> {
+            var replacedPinned = pinnedCache.computeIfPresent(k, (pk, oldPinned) -> {
+                pinnedMemoryBytes.addAndGet(region.sizeBytes() - oldPinned.sizeBytes());
+                return region;
+            });
+            return replacedPinned != null ? null : region;
+        });
 
         log.debug("Cached region {} LOD {} ({} bytes)",
                 key.regionId(), key.lodLevel(), region.sizeBytes());
     }
+
+    /** Test seam: runs in pin() after the unpinned entry is read and before it is moved. */
+    volatile Runnable pinHook;
 
     /**
      * Pin region to prevent eviction.
@@ -207,24 +219,30 @@ public class RegionCache implements AutoCloseable {
             return true;
         }
 
-        // Get from unpinned cache
-        var region = unpinnedCache.getIfPresent(key);
-        if (region != null) {
-            // Atomic claim - only one thread wins the race
-            var winner = pinnedCache.putIfAbsent(key, region);
-            if (winner == null) {
-                // Only the winner invalidates unpinned cache and updates memory
-                unpinnedCache.invalidate(key);
-                unpinnedCache.cleanUp(); // Force immediate weight update
-                pinnedMemoryBytes.addAndGet(region.sizeBytes());
-
-                log.debug("Pinned region {} LOD {} ({} bytes)",
-                        key.regionId(), key.lodLevel(), region.sizeBytes());
+        // Move the entry under the unpinned map's per-key lock, the same lock put() takes. A put() that lands
+        // before this runs is the entry we move; one that lands after finds the key pinned and replaces the
+        // pinned copy. Either way the newest version survives (Luciferase-mz3qi).
+        var moved = new boolean[1];
+        unpinnedCache.asMap().computeIfPresent(key, (k, region) -> {
+            var hook = pinHook;
+            if (hook != null) {
+                hook.run();
             }
+            // putIfAbsent: a concurrent pin() of the same key claims it at most once
+            if (pinnedCache.putIfAbsent(k, region) == null) {
+                pinnedMemoryBytes.addAndGet(region.sizeBytes());
+                log.debug("Pinned region {} LOD {} ({} bytes)", k.regionId(), k.lodLevel(), region.sizeBytes());
+            }
+            moved[0] = true;
+            return null;  // remove from the unpinned tier
+        });
+        if (moved[0]) {
+            unpinnedCache.cleanUp(); // Force immediate weight update
             return true;
         }
 
-        return false;
+        // Not in the unpinned tier: pinned by a concurrent pin() in the meantime, or not cached
+        return pinnedCache.containsKey(key);
     }
 
     /**
@@ -248,7 +266,8 @@ public class RegionCache implements AutoCloseable {
         var region = pinnedCache.remove(key);
         if (region != null) {
             pinnedMemoryBytes.addAndGet(-region.sizeBytes());
-            unpinnedCache.put(key, region);
+            // putIfAbsent: a put() that landed after the pinned entry was removed is newer than this one
+            unpinnedCache.asMap().putIfAbsent(key, region);
 
             log.debug("Unpinned region {} LOD {} ({} bytes)",
                     key.regionId(), key.lodLevel(), region.sizeBytes());

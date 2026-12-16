@@ -101,7 +101,7 @@ public class AutoScalingGroup extends Group {
         if (autoScale) {
             List<Node> children = getChildren();
             double minX = Double.MAX_VALUE, minY = Double.MAX_VALUE, minZ = Double.MAX_VALUE;
-            double maxX = Double.MIN_VALUE, maxY = Double.MIN_VALUE, maxZ = Double.MIN_VALUE;
+            double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
             boolean first = true;
             for (int i = 0, max = children.size(); i < max; i++) {
                 final Node node = children.get(i);

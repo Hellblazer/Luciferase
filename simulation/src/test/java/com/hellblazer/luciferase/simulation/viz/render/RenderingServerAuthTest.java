@@ -511,6 +511,142 @@ class RenderingServerAuthTest {
         assertEquals(10, unauthorizedCount.get(), "After successful auth, rate limiter should be reset");
     }
 
+    // ─────────── Browser-compatible credential path (Luciferase-fd59k) ───────────
+    //
+    // A browser WebSocket cannot set an Authorization header. The browser path carries the key in the
+    // Sec-WebSocket-Protocol offer: ["luciferase.bearer", base64url(apiKey)]. The server echoes the first
+    // protocol (the marker), never the key, and never reads the URL query.
+
+    private static final String AUTH_MARKER = "luciferase.bearer";
+
+    private static String b64url(String key) {
+        return java.util.Base64.getUrlEncoder().withoutPadding()
+                               .encodeToString(key.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    /** Outcome of one connection attempt: the close frame, if any, and the server's first text reply. */
+    private static final class Attempt {
+        final CountDownLatch closed = new CountDownLatch(1);
+        final CountDownLatch replied = new CountDownLatch(1);
+        final AtomicInteger closeStatus = new AtomicInteger(-1);
+        volatile String closeReason;
+        volatile String reply;
+        volatile String negotiatedSubprotocol;
+    }
+
+    /** Connect, then probe with an unknown message type so an accepted session answers with an ERROR frame. */
+    private Attempt attempt(String path, String authHeader, String... subprotocols) throws Exception {
+        var a = new Attempt();
+        var builder = HttpClient.newHttpClient().newWebSocketBuilder();
+        if (authHeader != null) {
+            builder.header("Authorization", authHeader);
+        }
+        if (subprotocols.length > 0) {
+            builder.subprotocols(subprotocols[0], java.util.Arrays.copyOfRange(subprotocols, 1, subprotocols.length));
+        }
+        var ws = builder.buildAsync(URI.create("ws://localhost:" + port + path), new WebSocket.Listener() {
+            @Override
+            public void onOpen(WebSocket webSocket) {
+                webSocket.sendText("{\"type\": \"PROBE\"}", true);
+                WebSocket.Listener.super.onOpen(webSocket);
+            }
+
+            @Override
+            public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
+                a.reply = data.toString();
+                a.replied.countDown();
+                return WebSocket.Listener.super.onText(webSocket, data, last);
+            }
+
+            @Override
+            public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
+                a.closeStatus.set(statusCode);
+                a.closeReason = reason;
+                a.closed.countDown();
+                return null;
+            }
+        }).get(5, TimeUnit.SECONDS);
+        a.negotiatedSubprotocol = ws.getSubprotocol();
+        // Either the server answers the probe (accepted) or closes the session (rejected).
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (a.reply == null && a.closeStatus.get() == -1 && System.nanoTime() < deadline) {
+            a.replied.await(20, TimeUnit.MILLISECONDS);
+        }
+        if (a.reply != null) {
+            ws.sendClose(1000, "done");
+        }
+        return a;
+    }
+
+    @Test
+    void testSubprotocolAuth_CorrectKeyAccepted() throws Exception {
+        var a = attempt("/ws/render", null, AUTH_MARKER, b64url(API_KEY));
+
+        assertEquals(-1, a.closeStatus.get(), "Browser-path credential must not be closed with 4003");
+        assertNotNull(a.reply, "Accepted session must answer the probe");
+        assertTrue(a.reply.contains("ERROR"), "Probe of unknown type yields an ERROR frame: " + a.reply);
+        assertEquals(AUTH_MARKER, a.negotiatedSubprotocol, "Server must echo the marker, never the key");
+    }
+
+    @Test
+    void testAuthorizationHeader_StillAccepted() throws Exception {
+        var a = attempt("/ws/render", "Bearer " + API_KEY);
+
+        assertEquals(-1, a.closeStatus.get());
+        assertNotNull(a.reply, "Header path must still authenticate non-browser clients");
+    }
+
+    @Test
+    void testSubprotocolAuth_WrongKeyRejected() throws Exception {
+        var a = attempt("/ws/render", null, AUTH_MARKER, b64url(WRONG_API_KEY));
+
+        assertEquals(4003, a.closeStatus.get());
+        assertEquals("Unauthorized", a.closeReason);
+        assertNull(a.reply);
+    }
+
+    @Test
+    void testSubprotocolAuth_MalformedTokenRejected() throws Exception {
+        var a = attempt("/ws/render", null, AUTH_MARKER, "not$base64");
+
+        assertEquals(4003, a.closeStatus.get());
+        assertEquals("Unauthorized", a.closeReason);
+    }
+
+    @Test
+    void testQueryParamCredential_NotAccepted() throws Exception {
+        // The key must never travel in the URL (it lands in access logs and history).
+        var a = attempt("/ws/render?apiKey=" + API_KEY, null);
+
+        assertEquals(4003, a.closeStatus.get());
+        assertNull(a.reply);
+    }
+
+    @Test
+    void testKeyOfferedBeforeMarker_HandshakeRejected() {
+        // Javalin echoes the FIRST offered protocol before auth runs, so [key, marker] would echo the key.
+        // The handshake must be refused instead.
+        assertThrows(java.util.concurrent.ExecutionException.class,
+                     () -> attempt("/ws/render", null, b64url(API_KEY), AUTH_MARKER));
+    }
+
+    @Test
+    void testWrongKeyOnEitherPath_CountedOnceEach() throws Exception {
+        // 5 wrong via subprotocol + 5 wrong via header = 10 failures, each reported "Unauthorized";
+        // the 11th is the first to be blocked. A double count on either path would block earlier.
+        for (int i = 0; i < 5; i++) {
+            var a = attempt("/ws/render", null, AUTH_MARKER, b64url("wrong-" + i));
+            assertEquals("Unauthorized", a.closeReason, "subprotocol attempt " + i);
+        }
+        for (int i = 0; i < 5; i++) {
+            var a = attempt("/ws/render", "Bearer wrong-" + i);
+            assertEquals("Unauthorized", a.closeReason, "header attempt " + i);
+        }
+        var eleventh = attempt("/ws/render", null, AUTH_MARKER, b64url("wrong-11"));
+        assertEquals(4003, eleventh.closeStatus.get());
+        assertEquals("Too many failed authentication attempts", eleventh.closeReason);
+    }
+
     // ─────────── WS ip-keyed limiter tests (Luciferase-7wzml.42 H1) ───────────
 
     /**

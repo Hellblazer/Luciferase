@@ -37,7 +37,8 @@ import com.hellblazer.luciferase.common.time.Clock;
  * <p><b>Status Transition Logic</b>:
  * <ul>
  *   <li>HEALTHY → SUSPECTED: After 2 consecutive barrier timeouts</li>
- *   <li>SUSPECTED → FAILED: After failureConfirmationMs elapses</li>
+ *   <li>SUSPECTED → FAILED: After failureConfirmationMs elapses, but only when a caller invokes
+ *       {@link #checkTimeouts()}; nothing in main code schedules it (see {@link #startMonitoring()})</li>
  * </ul>
  *
  * <p><b>Clock Injection</b>: Uses the common-module {@link Clock} type, enabling deterministic testing.
@@ -164,6 +165,13 @@ public class DefaultFaultHandler implements FaultHandler {
 
     /**
      * Start monitoring (Phase 4.2 convenience method).
+     * <p>
+     * This only sets the monitoring flag and initializes health state for the registered
+     * partitions. It starts no timer or thread. SUSPECTED&rarr;FAILED transitions happen only
+     * when a caller invokes {@link #checkTimeouts()}, and nothing in main code schedules that
+     * call (see {@code NodeBootstrap.assembleFaultTolerance} in the simulation module and
+     * {@link SimpleFaultHandler}, which escalates per report instead). A deployment that wants
+     * timeout-driven failure detection from this handler must supply its own periodic poller.
      */
     public void startMonitoring() {
         monitoring = true;

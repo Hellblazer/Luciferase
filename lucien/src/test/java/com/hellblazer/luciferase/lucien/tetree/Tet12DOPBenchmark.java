@@ -104,14 +104,14 @@ class Tet12DOPBenchmark {
             tetsB[i] = new Tet(rng.nextInt(4) * h, rng.nextInt(4) * h, rng.nextInt(4) * h, LEVEL, (byte) rng.nextInt(6));
         }
 
-        // Warmup + measure intersectsTet12DOP
+        // Warmup + measure mayIntersectTet12DOP
         for (int w = 0; w < WARMUP; w++) {
-            for (int i = 0; i < TETS_PER_ITER; i++) tetsA[i].intersectsTet12DOP(tetsB[i]);
+            for (int i = 0; i < TETS_PER_ITER; i++) tetsA[i].mayIntersectTet12DOP(tetsB[i]);
         }
         long start = System.nanoTime();
         int hits12 = 0;
         for (int m = 0; m < MEASURE; m++) {
-            for (int i = 0; i < TETS_PER_ITER; i++) if (tetsA[i].intersectsTet12DOP(tetsB[i])) hits12++;
+            for (int i = 0; i < TETS_PER_ITER; i++) if (tetsA[i].mayIntersectTet12DOP(tetsB[i])) hits12++;
         }
         long dop12Ns = System.nanoTime() - start;
 
@@ -119,6 +119,6 @@ class Tet12DOPBenchmark {
         double dopNsOp = (double) dop12Ns / totalOps;
 
         System.out.println("--- Tet-vs-Tet Intersection (18 ops) ---");
-        System.out.printf("  intersectsTet12DOP: %5.1f ns/op  (hits=%d)%n", dopNsOp, hits12);
+        System.out.printf("  mayIntersectTet12DOP: %5.1f ns/op  (hits=%d)%n", dopNsOp, hits12);
     }
 }

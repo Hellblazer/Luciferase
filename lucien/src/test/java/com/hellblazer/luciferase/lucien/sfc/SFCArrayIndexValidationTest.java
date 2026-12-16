@@ -416,11 +416,10 @@ public class SFCArrayIndexValidationTest {
         var bounds = new VolumeBounds(0, 0, 0, 9000, 9000, 9000);
         var intervals = sfcIndex.cellsQ(bounds, LEVEL);
 
-        // Note: The theoretical ≤8 interval guarantee from de Berg paper requires
-        // optimal interval computation. Our current implementation produces more
-        // intervals for large regions but still provides correct results.
-        // This is a known optimization opportunity.
-        System.out.printf("Large query produced %d intervals (optimal would be ≤8)%n", intervals.size());
+        // Note: cells(Q) has no small cap on the interval count (it is the number of Morton runs in the
+        // box), so a ≤8 bound would hold only for tiny boxes such as 2x2x2. This test asserts nothing
+        // about the count; it only prints it.
+        System.out.printf("Large query produced %d intervals%n", intervals.size());
 
         // Verify query still works correctly
         var results = sfcIndex.entitiesInRegionSFC(bounds, LEVEL);

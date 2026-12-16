@@ -85,6 +85,111 @@ public class LevelSelectorTest {
     }
 
     @Test
+    public void testSelectOptimalLevelAllAtOrigin() {
+        // Every entity at (0,0,0): extent is exactly zero, so the same-location branch applies.
+        List<Point3f> positions = new ArrayList<>();
+        for (int i = 0; i < 1000; i++) {
+            positions.add(new Point3f(0, 0, 0));
+        }
+        assertEquals(15, LevelSelector.selectOptimalLevel(positions, 100),
+                     "All points at the origin should return the same-location level");
+    }
+
+    @Test
+    public void testSelectOptimalLevelSheetAtZeroMatchesSheetAtOne() {
+        // A zero-thickness sheet is sized by entity count over its two extended dimensions. The
+        // plane's position must not matter: x == 0 and x == 1 give the same level, and it is the
+        // count-derived level, not the same-location level 15.
+        for (int count : new int[] { 5000, 200_000 }) {
+            List<Point3f> atZero = new ArrayList<>();
+            List<Point3f> atOne = new ArrayList<>();
+            Random rand = new Random(42);
+            for (int i = 0; i < count; i++) {
+                float y = rand.nextFloat() * 100;
+                float z = rand.nextFloat() * 100;
+                atZero.add(new Point3f(0, y, z));
+                atOne.add(new Point3f(1, y, z));
+            }
+            byte levelAtZero = LevelSelector.selectOptimalLevel(atZero, 100);
+            byte levelAtOne = LevelSelector.selectOptimalLevel(atOne, 100);
+            assertEquals(levelAtOne, levelAtZero, "Sheet position must not change the level, n=" + count);
+            // 5000: ceil(log4(50)) = 3, clamped to 5.  200000: ceil(log4(2000)) = 6.
+            assertEquals(count == 5000 ? 5 : 6, levelAtZero, "Sheet level must be count-derived, n=" + count);
+        }
+    }
+
+    @Test
+    public void testSelectOptimalLevelSheetAtZ0AndZ1AreEqual() {
+        List<Point3f> atZ0 = new ArrayList<>();
+        List<Point3f> atZ1 = new ArrayList<>();
+        Random rand = new Random(7);
+        for (int i = 0; i < 200_000; i++) {
+            float x = rand.nextFloat() * 100;
+            float y = rand.nextFloat() * 100;
+            atZ0.add(new Point3f(x, y, 0));
+            atZ1.add(new Point3f(x, y, 1));
+        }
+        assertEquals(6, LevelSelector.selectOptimalLevel(atZ0, 100));
+        assertEquals(6, LevelSelector.selectOptimalLevel(atZ1, 100));
+    }
+
+    @Test
+    public void testSelectOptimalLevelLineIsSizedByCountAlongOneDimension() {
+        // 100,000 points on a line: target cells 1000, ceil(log2(1000)) = 10 along one axis.
+        List<Point3f> onAxis = new ArrayList<>();
+        List<Point3f> offAxis = new ArrayList<>();
+        Random rand = new Random(11);
+        for (int i = 0; i < 100_000; i++) {
+            float x = rand.nextFloat() * 100;
+            onAxis.add(new Point3f(x, 0, 0));
+            offAxis.add(new Point3f(x, 1, 1));
+        }
+        assertEquals(10, LevelSelector.selectOptimalLevel(onAxis, 100));
+        assertEquals(10, LevelSelector.selectOptimalLevel(offAxis, 100));
+    }
+
+    @Test
+    public void testSelectOptimalLevelTinyNonZeroExtentsAreNotSameLocation() {
+        // Extents of 1e-20 are non-zero; their float product underflows to 0. They must be sized
+        // as a 3D batch, not mistaken for a single location.
+        List<Point3f> cluster = new ArrayList<>();
+        Random rand = new Random(5);
+        for (int i = 0; i < 5000; i++) {
+            cluster.add(new Point3f(rand.nextFloat() * 1e-20f, rand.nextFloat() * 1e-20f, rand.nextFloat() * 1e-20f));
+        }
+        assertEquals(5, LevelSelector.selectOptimalLevel(cluster, 100));
+    }
+
+    @Test
+    public void testSelectOptimalLevelThinSlabIsSizedAsVolume() {
+        List<Point3f> slab = new ArrayList<>();
+        Random rand = new Random(9);
+        for (int i = 0; i < 5000; i++) {
+            slab.add(new Point3f(rand.nextFloat() * 100, rand.nextFloat() * 100, rand.nextFloat() * 1e-6f));
+        }
+        assertEquals(5, LevelSelector.selectOptimalLevel(slab, 100));
+    }
+
+    @Test
+    public void testSelectOptimalLevelRegularVolumePinned() {
+        // Levels the 3D path produced before the degenerate-extent rule changed; must not move.
+        assertEquals(5, levelForCube(1000, 500f, 1));
+        assertEquals(5, levelForCube(5000, 500f, 2));
+        assertEquals(6, levelForCube(5000, 5000f, 3));   // avg extent > 1000: max(6, level - 1)
+        assertEquals(5, levelForCube(5000, 50000f, 4));  // avg extent > 10000: max(5, level - 2)
+        assertEquals(5, levelForCube(200_000, 500f, 5));
+    }
+
+    private static byte levelForCube(int count, float extent, long seed) {
+        List<Point3f> positions = new ArrayList<>();
+        Random rand = new Random(seed);
+        for (int i = 0; i < count; i++) {
+            positions.add(new Point3f(rand.nextFloat() * extent, rand.nextFloat() * extent, rand.nextFloat() * extent));
+        }
+        return LevelSelector.selectOptimalLevel(positions, 100);
+    }
+
+    @Test
     public void testSelectOptimalLevelEmptyList() {
         List<Point3f> positions = new ArrayList<>();
         byte level = LevelSelector.selectOptimalLevel(positions, 100);

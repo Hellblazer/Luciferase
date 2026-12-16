@@ -30,7 +30,6 @@ package com.hellblazer.luciferase.simulation.distributed.migration;
  * Validation ensures:
  * - All timeouts are positive
  * - Total timeout >= 3 × phase timeout (room for prepare + commit + abort)
- * - Lock timeout < phase timeout (lock must resolve before phase times out)
  * - Lock retry interval > 0
  * - Max lock retries > 0
  * <p>
@@ -43,21 +42,22 @@ package com.hellblazer.luciferase.simulation.distributed.migration;
  * var migration = new CrossProcessMigration(dedup, metrics, MigrationConfig.forHighLatency());
  *
  * // Custom config for specific requirements
- * var config = new MigrationConfig(200, 600, 100, 10_000_000, 20);
+ * var config = new MigrationConfig(200, 600, 10_000_000, 20);
  * var migration = new CrossProcessMigration(dedup, metrics, config);
  * </pre>
  *
  * @param phaseTimeoutMs      Timeout for each migration phase (prepare/commit/abort) in milliseconds
- * @param totalTimeoutMs      Total timeout for entire migration in milliseconds
- * @param lockTimeoutMs       Timeout for acquiring entity migration lock in milliseconds
+ * @param totalTimeoutMs      Total timeout for entire migration in milliseconds. Checked in ABORT only: it
+ *                            decides whether a rollback may still run. It does not fail a migration that has
+ *                            reached the destination (see {@link CrossProcessMigration}).
  * @param lockRetryIntervalNs Retry interval for lock acquisition attempts in nanoseconds
- * @param maxLockRetries      Maximum number of lock acquisition retry attempts
+ * @param maxLockRetries      Maximum number of lock acquisition retry attempts; together with
+ *                            {@code lockRetryIntervalNs} this bounds the lock wait (retries x interval)
  * @author hal.hildebrand
  */
 public record MigrationConfig(
     long phaseTimeoutMs,
     long totalTimeoutMs,
-    long lockTimeoutMs,
     long lockRetryIntervalNs,
     int maxLockRetries
 ) {
@@ -76,9 +76,6 @@ public record MigrationConfig(
         if (totalTimeoutMs <= 0) {
             throw new IllegalArgumentException("totalTimeoutMs must be > 0, got: " + totalTimeoutMs);
         }
-        if (lockTimeoutMs <= 0) {
-            throw new IllegalArgumentException("lockTimeoutMs must be > 0, got: " + lockTimeoutMs);
-        }
         if (lockRetryIntervalNs <= 0) {
             throw new IllegalArgumentException("lockRetryIntervalNs must be > 0, got: " + lockRetryIntervalNs);
         }
@@ -92,13 +89,6 @@ public record MigrationConfig(
                 String.format("totalTimeoutMs (%d) must be >= 3 × phaseTimeoutMs (%d) to accommodate prepare+commit+abort",
                              totalTimeoutMs, phaseTimeoutMs));
         }
-
-        // Lock timeout must be less than phase timeout to avoid deadlock
-        if (lockTimeoutMs >= phaseTimeoutMs) {
-            throw new IllegalArgumentException(
-                String.format("lockTimeoutMs (%d) must be < phaseTimeoutMs (%d) to avoid phase timeout during lock wait",
-                             lockTimeoutMs, phaseTimeoutMs));
-        }
     }
 
     /**
@@ -107,7 +97,6 @@ public record MigrationConfig(
      * Profile characteristics:
      * - Phase timeout: 100ms (suitable for local bubble operations)
      * - Total timeout: 300ms (prepare + commit + abort)
-     * - Lock timeout: 50ms (fast conflict resolution)
      * - Lock retry: 5ms interval, 10 retries (50ms total lock wait)
      *
      * @return Configuration optimized for LAN with typical network and storage latency
@@ -116,7 +105,6 @@ public record MigrationConfig(
         return new MigrationConfig(
             100,        // phaseTimeoutMs
             300,        // totalTimeoutMs
-            50,         // lockTimeoutMs
             5_000_000,  // lockRetryIntervalNs (5ms)
             10          // maxLockRetries
         );
@@ -128,7 +116,6 @@ public record MigrationConfig(
      * Profile characteristics:
      * - Phase timeout: 500ms (accommodates high network latency)
      * - Total timeout: 1500ms (prepare + commit + abort with headroom)
-     * - Lock timeout: 250ms (tolerates slow lock acquisition)
      * - Lock retry: 10ms interval, 25 retries (250ms total lock wait)
      * <p>
      * Use this profile when:
@@ -142,7 +129,6 @@ public record MigrationConfig(
         return new MigrationConfig(
             500,         // phaseTimeoutMs (5x defaults)
             1500,        // totalTimeoutMs (5x defaults)
-            250,         // lockTimeoutMs (5x defaults)
             10_000_000,  // lockRetryIntervalNs (10ms)
             25           // maxLockRetries (2.5x defaults)
         );
@@ -154,7 +140,6 @@ public record MigrationConfig(
      * Profile characteristics:
      * - Phase timeout: 50ms (assumes low network and storage latency)
      * - Total timeout: 150ms (prepare + commit + abort)
-     * - Lock timeout: 25ms (fast conflict resolution)
      * - Lock retry: 2.5ms interval, 10 retries (25ms total lock wait)
      * <p>
      * Use this profile when:
@@ -170,7 +155,6 @@ public record MigrationConfig(
         return new MigrationConfig(
             50,         // phaseTimeoutMs (0.5x defaults)
             150,        // totalTimeoutMs (0.5x defaults)
-            25,         // lockTimeoutMs (0.5x defaults)
             2_500_000,  // lockRetryIntervalNs (2.5ms)
             10          // maxLockRetries (same as defaults)
         );
@@ -179,8 +163,8 @@ public record MigrationConfig(
     @Override
     public String toString() {
         return String.format(
-            "MigrationConfig{phase=%dms, total=%dms, lock=%dms, retry=%dns×%d}",
-            phaseTimeoutMs, totalTimeoutMs, lockTimeoutMs, lockRetryIntervalNs, maxLockRetries
+            "MigrationConfig{phase=%dms, total=%dms, retry=%dns×%d}",
+            phaseTimeoutMs, totalTimeoutMs, lockRetryIntervalNs, maxLockRetries
         );
     }
 }
