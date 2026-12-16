@@ -391,19 +391,59 @@ class RegionStreamerTest {
     }
 
     /**
-     * Test 16: Backpressure - skip send when pendingSends >= maxPendingSendsPerClient.
+     * Test 16: Backpressure - skip send when pendingSends >= maxPendingSendsPerClient (Luciferase-mz3qi).
      * <p>
-     * Implementation in streamToClient():
-     * <pre>
-     * if (session.pendingSends.get() >= config.maxPendingSendsPerClient()) {
-     *     log.debug("Skipping region - backpressure");
-     *     continue;
-     * }
-     * </pre>
+     * The sink accepts frames but never completes them. After the limit is reached the streamer must stop
+     * handing frames to the sink; regions it skipped are not lost, they are sent once the sink drains.
      */
     @Test
     void testBackpressure_SkipsSendWhenFull() {
-        // Day 7: Validate with simulated backpressure scenario
+        final int limit = 3;
+        var fixture = new StreamingFixture(limit);
+        fixture.addRegions(6);
+        var sink = new SlowSinkContext("slow-client");
+        fixture.connectSeeingEverything(sink);
+
+        // Cycle 1 buffers frames; cycle 2 (past the 50ms flush window) hands them to the sink.
+        fixture.cycle();
+        fixture.cycle();
+
+        assertEquals(limit, sink.received.size(),
+                     "Sink that never completes must receive at most maxPendingSendsPerClient frames");
+
+        // The sink drains: the skipped regions must now be delivered, not lost.
+        sink.completeAll(null);
+        fixture.cycle();
+        fixture.cycle();
+        sink.completeAll(null);
+        fixture.cycle();
+        fixture.cycle();
+        sink.completeAll(null);
+
+        assertEquals(6, sink.received.size(), "Regions skipped under backpressure must be delivered after the sink drains");
+    }
+
+    /**
+     * A send that fails must release its slot just like one that succeeds, otherwise a failing sink leaks
+     * the counter and the client is starved permanently.
+     */
+    @Test
+    void testBackpressure_FailedSendReleasesSlot() {
+        final int limit = 2;
+        var fixture = new StreamingFixture(limit);
+        fixture.addRegions(4);
+        var sink = new SlowSinkContext("failing-client");
+        fixture.connectSeeingEverything(sink);
+
+        fixture.cycle();
+        fixture.cycle();
+        assertEquals(limit, sink.received.size());
+
+        sink.completeAll(new java.io.IOException("connection reset"));
+        fixture.cycle();
+        fixture.cycle();
+
+        assertEquals(4, sink.received.size(), "Failed sends must free their slots so skipped regions flow");
     }
 
     /**
@@ -922,6 +962,115 @@ class RegionStreamerTest {
     }
 
     // Fake WsContextWrapper for testing
+    /**
+     * Sink whose sends do not complete until the test says so. The async-completion entry point is
+     * sendBinary(ByteBuffer, Consumer); the single-argument form records too, so a streamer that still
+     * uses it is seen delivering everything at once.
+     */
+    private static class SlowSinkContext implements RegionStreamer.WsContextWrapper {
+        final String id;
+        final List<java.nio.ByteBuffer> received = new ArrayList<>();
+        final List<java.util.function.Consumer<Throwable>> inFlight = new ArrayList<>();
+
+        SlowSinkContext(String id) {
+            this.id = id;
+        }
+
+        @Override public String sessionId() { return id; }
+        @Override public void send(String message) { }
+        @Override public void closeSession(int statusCode, String reason) { }
+
+        @Override
+        public void sendBinary(java.nio.ByteBuffer data) {
+            received.add(data.asReadOnlyBuffer());
+        }
+
+        public void sendBinary(java.nio.ByteBuffer data, java.util.function.Consumer<Throwable> onComplete) {
+            received.add(data.asReadOnlyBuffer());
+            inFlight.add(onComplete);
+        }
+
+        void completeAll(Throwable failure) {
+            var pending = new ArrayList<>(inFlight);
+            inFlight.clear();
+            pending.forEach(c -> c.accept(failure));
+        }
+    }
+
+    /** A streamer over a real cache and region manager, with N cached regions all visible to the client. */
+    private static class StreamingFixture {
+        final TestClock clock = new TestClock();
+        final RegionCache cache = new RegionCache(2_000, java.time.Duration.ofMinutes(5));
+        final AdaptiveRegionManager regions = new AdaptiveRegionManager(RenderingServerConfig.testing());
+        final List<RegionCache.CacheKey> regionKeys = new ArrayList<>();
+        final RegionStreamer streamer;
+
+        StreamingFixture(int maxPendingSends) {
+            clock.setTime(1000L);
+            regions.setClock(clock);
+            var base = StreamingConfig.testing();
+            var cfg = new StreamingConfig(base.streamingIntervalMs(), base.maxClientsPerServer(), maxPendingSends,
+                                          base.lodThresholds(), base.maxLodLevel(), base.clientTimeoutMs(),
+                                          base.maxViewportUpdatesPerSecond(), base.rateLimitEnabled(),
+                                          base.maxMessagesPerSecond(), base.maxMessageSizeBytes());
+            var tracker = new ViewportTracker(regions, cfg);
+            tracker.setClock(clock);
+            streamer = new RegionStreamer(tracker, cache, regions, cfg);
+            streamer.setClock(clock);
+        }
+
+        /** Regions are 256 wide (level 2): spread entities across x then y so each lands in its own region. */
+        void addRegions(int n) {
+            for (int i = 0; i < n; i++) {
+                float x = 32f + 256f * (i % 4);
+                float y = 32f + 256f * (i / 4);
+                regions.updateEntity("entity-" + i, x, y, 32f, "PREY");
+                var id = regions.regionForPosition(x, y, 32f);
+                var built = new RegionBuilder.BuiltRegion(id, 0, RegionBuilder.BuildType.ESVO,
+                                                          new byte[100], false, 1L, 1000L, 1L);
+                var key = new RegionCache.CacheKey(id, 0);
+                cache.put(key, RegionCache.CachedRegion.from(built, 1000L));
+                regionKeys.add(key);
+            }
+        }
+
+        void connectSeeingEverything(RegionStreamer.WsContextWrapper ctx) {
+            streamer.onConnectInternal(ctx);
+            streamer.onMessageInternal(ctx, viewportJson("REGISTER_CLIENT", -1500f, 128f));
+        }
+
+        void lookAway(RegionStreamer.WsContextWrapper ctx) {
+            streamer.onMessageInternal(ctx, viewportJson("UPDATE_VIEWPORT", -1500f, -3000f));
+        }
+
+        /** One streaming cycle, 60ms after the previous one so the 50ms buffer-flush window has elapsed. */
+        void cycle() {
+            clock.advance(60L);
+            streamer.streamingCycle();
+        }
+
+        /** Put enough 1KB regions in to push the unpinned tier over its limit, then force maintenance. */
+        void fillWithEvictionPressure() {
+            for (int i = 0; i < 5; i++) {
+                var id = new RegionId(1000L + i, 2);
+                var built = new RegionBuilder.BuiltRegion(id, 0, RegionBuilder.BuildType.ESVO,
+                                                          new byte[1000], false, 1L, 1000L, 1L);
+                cache.put(new RegionCache.CacheKey(id, 0), RegionCache.CachedRegion.from(built, 1000L));
+            }
+            cache.getUnpinnedMemoryBytes(true);
+        }
+
+        private static String viewportJson(String type, float eyeZ, float lookAtZ) {
+            return """
+                {"type": "%s", "clientId": "c",
+                 "viewport": {"eye": {"x": 512, "y": 256, "z": %f},
+                              "lookAt": {"x": 512, "y": 256, "z": %f},
+                              "up": {"x": 0, "y": 1, "z": 0},
+                              "fovY": 1.5, "aspectRatio": 1.0, "nearPlane": 1.0, "farPlane": 4000.0}}
+                """.formatted(type, eyeZ, lookAtZ);
+        }
+    }
+
     private static class FakeWsContext implements RegionStreamer.WsContextWrapper {
         final String sessionIdValue;
         final List<String> sentMessages = new ArrayList<>();
