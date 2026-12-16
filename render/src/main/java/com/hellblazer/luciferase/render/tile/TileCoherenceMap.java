@@ -106,7 +106,7 @@ public class TileCoherenceMap {
      */
     private CoherenceStatistics getStatistics(double threshold) {
         double min = Double.MAX_VALUE;
-        double max = Double.MIN_VALUE;
+        double max = Double.NEGATIVE_INFINITY;
         double sum = 0.0;
         int totalTiles = 0;
         int tilesAbove = 0;

@@ -301,8 +301,8 @@ public class PrismDebugger<ID extends EntityID, Content>
         }
 
         // Find bounds for the slice
-        float minX = Float.MAX_VALUE, maxX = Float.MIN_VALUE;
-        float minY = Float.MAX_VALUE, maxY = Float.MIN_VALUE;
+        float minX = Float.MAX_VALUE, maxX = Float.NEGATIVE_INFINITY;
+        float minY = Float.MAX_VALUE, maxY = Float.NEGATIVE_INFINITY;
         
         for (var node : nodesAtZ) {
             minX = Math.min(minX, node.minX);

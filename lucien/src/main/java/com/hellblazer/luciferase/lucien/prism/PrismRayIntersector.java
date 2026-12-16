@@ -51,7 +51,7 @@ public class PrismRayIntersector {
         public IntersectionResult() {
             this.hit = false;
             this.tNear = Float.MAX_VALUE;
-            this.tFar = Float.MIN_VALUE;
+            this.tFar = Float.NEGATIVE_INFINITY;
             this.nearPoint = null;
             this.farPoint = null;
             this.nearFace = -1;
@@ -87,7 +87,7 @@ public class PrismRayIntersector {
         
         // Track closest and farthest intersections
         float tMin = Float.MAX_VALUE;
-        float tMax = Float.MIN_VALUE;
+        float tMax = Float.NEGATIVE_INFINITY;
         int minFace = -1;
         int maxFace = -1;
         

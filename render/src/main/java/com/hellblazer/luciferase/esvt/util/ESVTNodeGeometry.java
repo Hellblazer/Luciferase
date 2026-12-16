@@ -388,7 +388,7 @@ public final class ESVTNodeGeometry {
         var vertices = getVertices(tetType, origin, scale);
 
         float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE, minZ = Float.MAX_VALUE;
-        float maxX = Float.MIN_VALUE, maxY = Float.MIN_VALUE, maxZ = Float.MIN_VALUE;
+        float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
 
         for (var v : vertices) {
             minX = Math.min(minX, v.x);

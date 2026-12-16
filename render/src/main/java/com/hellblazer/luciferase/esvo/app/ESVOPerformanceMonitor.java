@@ -109,7 +109,7 @@ public class ESVOPerformanceMonitor {
         var count = frameTimeBufferFull ? FPS_WINDOW_SIZE : frameTimeIndex;
         var sum = 0.0;
         var min = Double.MAX_VALUE;
-        var max = Double.MIN_VALUE;
+        var max = Double.NEGATIVE_INFINITY;
         
         for (int i = 0; i < count; i++) {
             var frameTime = recentFrameTimes[i];
