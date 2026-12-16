@@ -28,9 +28,9 @@ import static com.hellblazer.sentry.V.*;
  * A Delaunay tetrahedralization. This implementation is optimized for Luciferase, not for any other particular use. As
  * such, it is based on floats, not doubles - although predicates are evaluated with doubles to ensure nothing horrible
  * blows up. The "Big Tetrahedron" that defines the maximum extent of the universe for this tetrahedralization has its
- * corners at (&plusmn;1, &plusmn;1, &plusmn;1) &times; {@code SCALE}, where {@code SCALE} is 2<sup>24</sup>
- * (16,777,216), so tracked points must lie inside a tetrahedron inscribed in the cube [-2<sup>24</sup>, +2<sup>24</sup>]
- * on each axis. The inSphere predicate is evaluated through {@code Vertex.inSphere}, which calls
+ * four corners at (-1, 1, -1), (1, 1, 1), (1, -1, -1) and (-1, -1, 1) &times; {@code SCALE}, where {@code SCALE} is
+ * 2<sup>24</sup> (16,777,216), so tracked points must lie inside a tetrahedron inscribed in the cube
+ * [-2<sup>24</sup>, +2<sup>24</sup>] on each axis. The inSphere predicate is evaluated through {@code Vertex.inSphere}, which calls
  * {@code GeometryAdaptive.inSphereAdaptive}: a fast double-precision determinant, with a fall back to
  * {@code Geometry.inSphere} (the exact version) when the fast result is within a computed error bound. The vertex
  * coordinates are floats, so the mesh is built from float-rounded positions. For the purposes of kinetic point
