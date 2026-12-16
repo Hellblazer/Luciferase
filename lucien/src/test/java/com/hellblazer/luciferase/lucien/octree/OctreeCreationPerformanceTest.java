@@ -9,12 +9,14 @@ import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.performance.SpatialIndexCreationPerformanceTest;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Octree-specific creation performance tests
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 @DisplayName("Octree Creation Performance Tests")
 public class OctreeCreationPerformanceTest
 extends SpatialIndexCreationPerformanceTest<MortonKey, LongEntityID, String> {

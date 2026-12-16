@@ -13,6 +13,7 @@ import javax.vecmath.Point3f;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Dedicated benchmark for k-NN SFC range pruning optimization.
@@ -22,6 +23,8 @@ import java.util.Random;
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
+@Tag("performance-long")
 @DisplayName("k-NN SFC Range Pruning Benchmark")
 public class KNNSFCPruningBenchmark {
 

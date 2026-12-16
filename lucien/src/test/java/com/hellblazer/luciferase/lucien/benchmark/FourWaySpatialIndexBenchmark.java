@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Comprehensive 3-way performance comparison of spatial index implementations:
@@ -35,6 +36,7 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 public class FourWaySpatialIndexBenchmark {
 
     private static final int WARMUP_ITERATIONS = 3;

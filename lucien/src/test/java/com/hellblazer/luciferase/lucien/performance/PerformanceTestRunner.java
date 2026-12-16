@@ -8,32 +8,15 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Simple test to verify performance test infrastructure is working
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 public class PerformanceTestRunner {
-
-    @Test
-    @DisplayName("Verify performance test environment variable")
-    void testEnvironmentVariable() {
-        boolean runPerfTests = Boolean.parseBoolean(
-        System.getenv().getOrDefault("RUN_SPATIAL_INDEX_PERF_TESTS", "false"));
-
-        System.out.println("RUN_SPATIAL_INDEX_PERF_TESTS = " + runPerfTests);
-
-        if (runPerfTests) {
-            System.out.println("Performance tests are ENABLED");
-        } else {
-            System.out.println("Performance tests are DISABLED (default)");
-            System.out.println("To enable, set environment variable: RUN_SPATIAL_INDEX_PERF_TESTS=true");
-        }
-
-        // This test always passes - it's just informational
-        assertTrue(true);
-    }
 
     @Test
     @DisplayName("Test PerformanceMetrics calculations")

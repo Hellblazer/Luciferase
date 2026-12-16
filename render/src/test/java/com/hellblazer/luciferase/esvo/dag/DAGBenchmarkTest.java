@@ -27,6 +27,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Performance benchmark tests for DAG compression.
@@ -45,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 class DAGBenchmarkTest {
 
     // ==================== Compression Time Benchmarks ====================

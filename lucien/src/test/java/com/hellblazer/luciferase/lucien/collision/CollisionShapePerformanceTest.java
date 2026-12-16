@@ -20,6 +20,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Performance benchmarks for collision shape detection.
@@ -27,6 +28,7 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 public class CollisionShapePerformanceTest {
 
     private Random random;

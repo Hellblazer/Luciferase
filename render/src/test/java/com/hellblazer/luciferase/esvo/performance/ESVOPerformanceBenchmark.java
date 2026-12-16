@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * 
  * Tests various workload sizes to identify the crossover point where GPU becomes beneficial.
  */
+@Tag("performance")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public class ESVOPerformanceBenchmark {
     private static final Logger log = LoggerFactory.getLogger(ESVOPerformanceBenchmark.class);

@@ -9,11 +9,13 @@ import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
 import java.util.Random;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Benchmark for Tetree.locate() performance.
  * Compares S0-S5 cube partition (old) vs S0 Bey tree traversal (new).
  */
+@Tag("performance")
 class LocateBenchmark {
 
     private static final int WARMUP_ITERATIONS = 10_000;

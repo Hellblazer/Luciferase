@@ -3,19 +3,19 @@ package com.hellblazer.luciferase.lucien.tetree;
 import com.hellblazer.luciferase.lucien.Ray3D;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Performance comparison test between standard and enhanced tetrahedral geometry implementations. Run with:
- * RUN_SPATIAL_INDEX_PERF_TESTS=true
+ * -Pperformance
  */
-@EnabledIfEnvironmentVariable(named = "RUN_SPATIAL_INDEX_PERF_TESTS", matches = "true")
+@Tag("performance")
 public class TetrahedralGeometryPerformanceTest {
 
     private static final int WARMUP_ITERATIONS = 1000;

@@ -25,6 +25,7 @@ import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 import javax.vecmath.Point3f;
 
 import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Benchmark test for k-NN cache performance validation.
@@ -36,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 @DisabledIfEnvironmentVariable(named = "CI", matches = "true")
 public class KNNCacheBenchmarkTest {
 

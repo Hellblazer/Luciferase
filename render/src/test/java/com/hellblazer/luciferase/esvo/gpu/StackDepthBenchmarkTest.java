@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.DisplayName;
 
 import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Benchmarks for ESVO Stack Depth Optimization validation (Phase 5 Stream A Days 4-5).
@@ -33,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
         disabledReason = "Requires OpenCL/GPU hardware not available in CI (native OpenCL renderer context) — Luciferase-41a")
+@Tag("performance")
 class StackDepthBenchmarkTest {
 
     @Test

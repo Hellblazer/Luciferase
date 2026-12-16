@@ -22,7 +22,6 @@ import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
@@ -32,6 +31,7 @@ import java.util.Random;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Performance benchmarks for tetrahedral forest subdivision operations.
@@ -58,7 +58,7 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
  *
  * @author hal.hildebrand
  */
-@Disabled("Performance benchmark - enable manually or run with -Pperformance")
+@Tag("performance")
 public class SubdivisionPerformanceBenchmark {
 
     // Benchmark configuration

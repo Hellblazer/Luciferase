@@ -20,13 +20,13 @@ import com.hellblazer.luciferase.esvt.core.ESVTNodeUnified;
 import com.hellblazer.luciferase.lucien.tetree.TetreeConnectivity;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Random;
+import org.junit.jupiter.api.Tag;
 
 /**
  * CPU Performance Benchmark for ESVT (Efficient Sparse Voxel Tetrahedra) traversal.
@@ -34,7 +34,7 @@ import java.util.Random;
  * <p>Measures rays/ms baseline for CPU-based ray traversal to establish
  * performance targets for GPU implementation.
  *
- * <p><b>Run with:</b> {@code RUN_PERFORMANCE_TESTS=true mvn test -Dtest=ESVTTraversalBenchmark}
+ * <p><b>Run with:</b> {@code mvn test -Pperformance -Dtest=ESVTTraversalBenchmark}
  *
  * <p><b>Key Metrics:</b>
  * <ul>
@@ -46,6 +46,7 @@ import java.util.Random;
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 class ESVTTraversalBenchmark {
 
     // Benchmark configuration
@@ -89,10 +90,9 @@ class ESVTTraversalBenchmark {
 
     /**
      * Comprehensive CPU performance benchmark.
-     * Run with: RUN_PERFORMANCE_TESTS=true mvn test -Dtest=ESVTTraversalBenchmark#benchmarkCPUTraversal
+     * Run with: mvn test -Pperformance -Dtest=ESVTTraversalBenchmark#benchmarkCPUTraversal
      */
     @Test
-    @EnabledIfEnvironmentVariable(named = "RUN_PERFORMANCE_TESTS", matches = "true")
     void benchmarkCPUTraversal() {
         System.out.println("\n" + "=".repeat(70));
         System.out.println("ESVT CPU Traversal Performance Benchmark");
@@ -153,7 +153,6 @@ class ESVTTraversalBenchmark {
      * Benchmark with varying ray coherence (important for GPU performance).
      */
     @Test
-    @EnabledIfEnvironmentVariable(named = "RUN_PERFORMANCE_TESTS", matches = "true")
     void benchmarkRayCoherence() {
         System.out.println("\n" + "=".repeat(70));
         System.out.println("ESVT Ray Coherence Benchmark");
@@ -198,7 +197,6 @@ class ESVTTraversalBenchmark {
      * Single-threaded vs multi-threaded comparison.
      */
     @Test
-    @EnabledIfEnvironmentVariable(named = "RUN_PERFORMANCE_TESTS", matches = "true")
     void benchmarkParallelTraversal() {
         System.out.println("\n" + "=".repeat(70));
         System.out.println("ESVT Parallel Traversal Benchmark");
@@ -550,7 +548,6 @@ class ESVTTraversalBenchmark {
      * Compares traversal with and without beam optimization.
      */
     @Test
-    @EnabledIfEnvironmentVariable(named = "RUN_PERFORMANCE_TESTS", matches = "true")
     void benchmarkBeamOptimization() {
         System.out.println("\n" + "=".repeat(70));
         System.out.println("ESVT Beam Optimization Benchmark");

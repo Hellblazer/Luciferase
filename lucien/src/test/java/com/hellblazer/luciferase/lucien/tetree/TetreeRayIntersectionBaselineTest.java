@@ -8,7 +8,6 @@ import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
-import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Point3i;
@@ -16,15 +15,16 @@ import javax.vecmath.Vector3f;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Baseline performance and correctness tests for ray-tetrahedron intersection. Run with:
- * RUN_SPATIAL_INDEX_PERF_TESTS=true
+ * -Pperformance
  *
  * This test establishes baseline metrics before implementing enhanced ray-tetrahedron intersection.
  */
+@Tag("performance")
 @DisabledIfEnvironmentVariable(named = "CI", matches = "true")
-@EnabledIfEnvironmentVariable(named = "RUN_SPATIAL_INDEX_PERF_TESTS", matches = "true")
 public class TetreeRayIntersectionBaselineTest {
 
     private static final int  ENTITY_COUNT      = 100_000;

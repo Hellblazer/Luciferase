@@ -68,7 +68,7 @@ run_test() {
     
     cd "$PROJECT_DIR"
     
-    if mvn test -Dtest="$test_class" -DRUN_SPATIAL_INDEX_PERF_TESTS=true > "$output_file" 2>&1; then
+    if mvn test -Dtest="$test_class" > "$output_file" 2>&1; then
         log_success "$test_name completed successfully"
         
         # Extract key metrics if available
@@ -241,7 +241,6 @@ main() {
     log_info "Performance Test Suite Starting"
     
     # Set environment variables
-    export RUN_SPATIAL_INDEX_PERF_TESTS=true
     export MAVEN_OPTS="-Xmx8g -XX:MaxMetaspaceSize=512m"
     
     # Execute phases

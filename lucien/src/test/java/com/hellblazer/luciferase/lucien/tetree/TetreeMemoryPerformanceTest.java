@@ -9,12 +9,15 @@ import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.performance.SpatialIndexMemoryPerformanceTest;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Tetree-specific memory performance tests
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
+@Tag("performance-long")
 @DisplayName("Tetree Memory Performance Tests")
 public class TetreeMemoryPerformanceTest extends SpatialIndexMemoryPerformanceTest<TetreeKey<?>, LongEntityID, String> {
 

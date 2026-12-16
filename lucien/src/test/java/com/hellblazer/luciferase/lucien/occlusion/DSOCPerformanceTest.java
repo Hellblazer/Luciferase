@@ -23,7 +23,6 @@ import com.hellblazer.luciferase.lucien.Frustum3D;
 import com.hellblazer.luciferase.lucien.FrustumIntersection;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Tag;
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
@@ -34,6 +33,7 @@ import java.util.*;
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 public class DSOCPerformanceTest {
     
     private EntityIDGenerator<LongEntityID> idGenerator;
@@ -44,8 +44,6 @@ public class DSOCPerformanceTest {
     }
     
     @Test
-    @Disabled("Performance test - run manually with -Dtest=DSOCPerformanceTest")
-    @Tag("performance")
     public void testDSOCPerformanceComparison() {
         System.out.println("\n=== DSOC Performance Comparison ===\n");
         
@@ -225,8 +223,6 @@ public class DSOCPerformanceTest {
     }
     
     @Test
-    @Disabled("Performance test - run manually with -Dtest=DSOCPerformanceTest")
-    @Tag("performance")
     public void testDynamicScenePerformance() {
         System.out.println("\n=== Dynamic Scene Performance Test ===\n");
         

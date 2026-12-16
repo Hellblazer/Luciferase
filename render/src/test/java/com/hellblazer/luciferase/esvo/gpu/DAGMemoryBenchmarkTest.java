@@ -21,6 +21,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Stream A: Memory Optimization Benchmarking and Validation Tests (Luciferase-99s3)
@@ -46,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @DisplayName("Stream A: Memory Optimization Benchmarking")
 @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
         disabledReason = "Requires OpenCL/GPU hardware not available in CI (native OpenCL renderer context) — Luciferase-41a")
+@Tag("performance")
 class DAGMemoryBenchmarkTest {
 
     // ==================== Cache Configuration Tests ====================

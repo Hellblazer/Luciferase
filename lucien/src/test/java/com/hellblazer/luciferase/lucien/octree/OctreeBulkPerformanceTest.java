@@ -15,12 +15,14 @@ import java.util.List;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Simple bulk performance test to track optimization progress
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 public class OctreeBulkPerformanceTest {
 
     @Test

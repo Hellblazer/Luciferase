@@ -19,6 +19,7 @@ import java.util.Random;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Performance benchmarks for Tetree ray intersection functionality. Tests scalability and performance characteristics
@@ -27,6 +28,7 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 public class TetreeRayPerformanceTest {
 
     private final Random                       random = new Random(12345); // Fixed seed for reproducible tests

@@ -11,12 +11,14 @@ import java.lang.management.MemoryMXBean;
 import java.util.ArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Performance tests focusing on memory usage characteristics of spatial indices.
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 public abstract class SpatialIndexMemoryPerformanceTest<Key extends com.hellblazer.luciferase.lucien.SpatialKey<Key>, ID extends com.hellblazer.luciferase.lucien.entity.EntityID, Content>
 extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
 

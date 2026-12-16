@@ -22,7 +22,6 @@ import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -36,23 +35,19 @@ import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Tests for concurrent access to spatial indices
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 public class SpatialIndexConcurrencyTest {
 
     private static final int THREAD_COUNT          = 8;
     private static final int OPERATIONS_PER_THREAD = 1000;
     private static final int TEST_TIMEOUT_SECONDS  = 30;
-
-    @BeforeAll
-    public static void beforeAll() {
-        assumeTrue(Boolean.parseBoolean(System.getenv().getOrDefault("RUN_SPATIAL_INDEX_PERF_TESTS", "false")));
-    }
 
     static Stream<SpatialIndex<?, LongEntityID, String>> spatialIndexProvider() {
         var spanningPolicy = EntitySpanningPolicy.withSpanning();

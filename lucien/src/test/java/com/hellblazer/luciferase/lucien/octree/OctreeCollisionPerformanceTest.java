@@ -20,6 +20,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Performance benchmarks for Octree collision detection. Tests scalability and performance characteristics under
@@ -27,6 +28,7 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 public class OctreeCollisionPerformanceTest {
 
     private Octree<LongEntityID, String> octree;

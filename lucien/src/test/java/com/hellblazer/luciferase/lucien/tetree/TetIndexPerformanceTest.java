@@ -2,10 +2,12 @@ package com.hellblazer.luciferase.lucien.tetree;
 
 import com.hellblazer.luciferase.lucien.Constants;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Simple performance test comparing index() vs tmIndex() methods
  */
+@Tag("performance")
 public class TetIndexPerformanceTest {
 
     @Test
