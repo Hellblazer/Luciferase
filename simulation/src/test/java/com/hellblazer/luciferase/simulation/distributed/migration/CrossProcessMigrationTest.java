@@ -143,38 +143,36 @@ class CrossProcessMigrationTest {
     }
 
     /**
-     * Test 2: Idempotent migration (same token, no-op).
+     * Test 2: Repeating a completed migration is a no-op.
      * <p>
-     * Verifies:
-     * - Duplicate token rejected
-     * - No state changes
-     * - Metrics track duplicate rejection
-     * - Result indicates already applied
+     * The idempotency key guards a migration only while it is in flight (Luciferase-2yer2): it is released
+     * on success so A->B, B->A, A->B works. Repeating a completed A->B is therefore stopped by PREPARE (the
+     * entity is no longer at the source), not by the key, and must change nothing. Rejection of a duplicate
+     * of an in-flight migration is covered by {@code CrossProcessMigrationIdempotencyTest}.
      */
     @Test
     @Timeout(5)
     void testIdempotentMigration() throws Exception {
         var entityId = "test-entity-2";
-        var sourceId = UUID.randomUUID();
-        var destId = UUID.randomUUID();
-
-        var source = createMockBubbleReference(sourceId, true);
-        var dest = createMockBubbleReference(destId, true);
+        var clock = new com.hellblazer.luciferase.simulation.distributed.integration.TestClock(1_000L);
+        var source = new ClockedBubble(clock);
+        var dest = new ClockedBubble(clock);
+        source.put(entityId);
 
         // First migration
         var result1 = migration.migrate(entityId, source, dest).get(2, TimeUnit.SECONDS);
         assertTrue(result1.success());
 
-        // Second migration with same parameters (duplicate token)
+        // Repeat of the completed migration
         var result2 = migration.migrate(entityId, source, dest).get(2, TimeUnit.SECONDS);
 
-        // Should be rejected as duplicate
         assertFalse(result2.success());
-        assertEquals("ALREADY_APPLIED", result2.reason());
+        assertEquals("PREPARE_FAILED", result2.reason());
+        assertTrue(dest.holds(entityId) && !source.holds(entityId), "entity must stay at the destination");
 
         // Verify metrics
         assertEquals(1, metrics.getSuccessfulMigrations());
-        assertEquals(1, metrics.getDuplicatesRejected());
+        assertEquals(0, metrics.getDuplicatesRejected());
     }
 
     /**
@@ -210,31 +208,35 @@ class CrossProcessMigrationTest {
     /**
      * Test 4: COMMIT timeout handling.
      * <p>
-     * Verifies:
-     * - Timeout detected after 100ms
-     * - Transaction aborted
-     * - Rollback executed
-     * - Metrics track failure
+     * The destination's add completes but takes longer than the phase timeout (Luciferase-icedt).
+     * The destination ack is the commit point, so the migration completes forward rather than
+     * aborting (an abort would re-add the entity to the source while the destination keeps its copy).
+     * The refused-add abort path is asserted in {@code CrossProcessMigrationTimeoutSafetyTest}.
      */
     @Test
     @Timeout(5)
     void testCommitTimeout() throws Exception {
         var entityId = "test-entity-4";
-        var sourceId = UUID.randomUUID();
-        var destId = UUID.randomUUID();
-
-        var source = createMockBubbleReference(sourceId, true);
-        // Destination that delays response beyond timeout
-        var dest = createDelayedBubbleReference(destId, 150);
+        // Stateful bubbles on an injected clock: the late add advances the clock past the phase timeout
+        // and the test can see where the entity ends up.
+        var clock = new com.hellblazer.luciferase.simulation.distributed.integration.TestClock(1_000L);
+        migration.setClock(clock);
+        var source = new ClockedBubble(clock);
+        var dest = new ClockedBubble(clock);
+        source.put(entityId);
+        dest.addCostMs = 150; // > 100ms phase timeout, but the add succeeds
 
         var result = migration.migrate(entityId, source, dest).get(2, TimeUnit.SECONDS);
 
-        assertFalse(result.success());
-        assertTrue(result.reason().contains("TIMEOUT") || result.reason().contains("COMMIT_FAILED"));
+        assertTrue(result.success(), "A completed destination add commits even when late, got " + result.reason());
+        assertEquals(dest.getBubbleId(), result.destProcessId());
+        assertTrue(dest.holds(entityId), "the destination must hold the entity");
+        assertFalse(source.holds(entityId), "the source must not hold it: no rollback after a committed add");
 
-        // Verify abort executed
-        assertEquals(0, metrics.getSuccessfulMigrations());
-        assertEquals(1, metrics.getFailedMigrations());
+        // No abort: the entity must not be rolled back to the source
+        assertEquals(1, metrics.getSuccessfulMigrations());
+        assertEquals(0, metrics.getFailedMigrations());
+        assertEquals(0, metrics.getAborts());
     }
 
     /**
@@ -536,10 +538,12 @@ class CrossProcessMigrationTest {
 
         // First attempt: destination partitioned (timeout)
         var source = createMockBubbleReference(sourceId, true);
-        var destPartitioned = createDelayedBubbleReference(destId, 150);
+        // A partition is a slow add that never succeeds: a late positive ack would commit (Luciferase-icedt).
+        var destPartitioned = new TestBubbleReference(destId, true, 150, true);
 
         var result1 = migration.migrate(entityId, source, destPartitioned).get(2, TimeUnit.SECONDS);
         assertFalse(result1.success());
+        assertEquals("COMMIT_TIMEOUT", result1.reason());
 
         // Second attempt: destination recovered
         var destRecovered = createMockBubbleReference(destId, true);

@@ -209,30 +209,35 @@ class CrossProcessMigrationEntityLifecycleTest {
     }
 
     /**
-     * Test: Duplicate migration doesn't leak (entity cleaned up on ALREADY_APPLIED).
+     * Test: A repeated migration doesn't leak (entity cleaned up when the repeat fails). The idempotency
+     * key is released on success (Luciferase-2yer2), so the repeat is stopped by PREPARE, not the key.
      */
     @Test
     void testDuplicateMigrationCleansUp() throws Exception {
         var entityId = "entity1";
+        var clock = new com.hellblazer.luciferase.simulation.distributed.integration.TestClock(1_000L);
+        var trackedSource = new ClockedBubble(clock);
+        var trackedDest = new ClockedBubble(clock);
+        trackedSource.put(entityId);
 
         // First migration
-        var future1 = migration.migrate(entityId, source, dest);
+        var future1 = migration.migrate(entityId, trackedSource, trackedDest);
         var result1 = future1.get(2, TimeUnit.SECONDS);
         assertTrue(result1.success(), "First migration should succeed");
 
         Thread.sleep(50);
         assertEquals(0, migration.getActiveEntityCount(), "First migration cleaned up");
 
-        // Second migration (duplicate, should be rejected)
-        var future2 = migration.migrate(entityId, source, dest);
+        // Second migration of the same triple: the entity is already at the destination
+        var future2 = migration.migrate(entityId, trackedSource, trackedDest);
         var result2 = future2.get(2, TimeUnit.SECONDS);
-        assertFalse(result2.success(), "Duplicate migration should fail");
-        assertEquals("ALREADY_APPLIED", result2.reason(), "Should reject duplicate");
+        assertFalse(result2.success(), "Repeated migration should fail");
+        assertEquals("PREPARE_FAILED", result2.reason(), "Entity is no longer at the source");
 
         // Cleanup should still occur
         Thread.sleep(50);
         assertEquals(0, migration.getActiveEntityCount(),
-                    "Duplicate migration should also be cleaned up");
+                    "Repeated migration should also be cleaned up");
     }
 
     /**
@@ -243,10 +248,14 @@ class CrossProcessMigrationEntityLifecycleTest {
         var entityId = "entity1";
 
         // Start two migrations of same entity concurrently
-        var future1 = migration.migrate(entityId, source, dest);
-        var future2 = migration.migrate(entityId, source, dest);
+        var clock = new com.hellblazer.luciferase.simulation.distributed.integration.TestClock(1_000L);
+        var trackedSource = new ClockedBubble(clock);
+        var trackedDest = new ClockedBubble(clock);
+        trackedSource.put(entityId);
+        var future1 = migration.migrate(entityId, trackedSource, trackedDest);
+        var future2 = migration.migrate(entityId, trackedSource, trackedDest);
 
-        // One should succeed, one should fail with ALREADY_MIGRATING
+        // One should succeed, the other fails (the entity can only leave the source once)
         var result1 = future1.get(2, TimeUnit.SECONDS);
         var result2 = future2.get(2, TimeUnit.SECONDS);
 

@@ -65,8 +65,10 @@ public class IdempotencyStore {
      * Token entry with expiration timestamp.
      *
      * @param storedAt Timestamp when token was stored (milliseconds)
+     * @param owner    For migration keys, the {@link IdempotencyToken#toUUID()} of the token that acquired the
+     *                 key (so only it can release it); null for plain token entries
      */
-    private record TokenEntry(long storedAt) {
+    private record TokenEntry(long storedAt, UUID owner) {
         boolean isExpired(long ttlMs, long currentTime) {
             return (currentTime - storedAt) > ttlMs;
         }
@@ -136,7 +138,7 @@ public class IdempotencyStore {
      */
     public boolean checkAndStore(IdempotencyToken token) {
         var tokenId = token.toUUID();
-        var entry = new TokenEntry(clock.currentTimeMillis());
+        var entry = new TokenEntry(clock.currentTimeMillis(), null);
 
         // Atomic check-and-store: putIfAbsent returns null if key was absent
         var existing = tokens.putIfAbsent(tokenId, entry);
@@ -178,7 +180,7 @@ public class IdempotencyStore {
      */
     public boolean checkAndStoreMigration(IdempotencyToken token) {
         var migrationKey = token.migrationKey();
-        var entry = new TokenEntry(clock.currentTimeMillis());
+        var entry = new TokenEntry(clock.currentTimeMillis(), token.toUUID());
 
         // Atomic check-and-store using migration key
         var existing = tokens.putIfAbsent(migrationKey, entry);
@@ -197,19 +199,29 @@ public class IdempotencyStore {
     }
 
     /**
-     * Remove a migration by migration key (for retry after failure).
+     * Release the migration key that {@code token} acquired (for retry after failure, or on success).
+     * <p>
+     * Conditional on ownership: the key is removed only if it was stored by this very token. A migration
+     * whose key expired and was re-acquired by a newer migration therefore cannot delete the newer one's key.
      *
      * @param token Idempotency token containing migration key
-     * @return true if migration was removed, false if not found
+     * @return true if the key was removed, false if it was not found or belongs to another token
      */
     public boolean removeMigration(IdempotencyToken token) {
         var migrationKey = token.migrationKey();
-        var removed = tokens.remove(migrationKey);
-        if (removed != null) {
+        var owner = token.toUUID();
+        var removedHere = new boolean[1];
+        tokens.computeIfPresent(migrationKey, (k, entry) -> {
+            if (owner.equals(entry.owner())) {
+                removedHere[0] = true;
+                return null;
+            }
+            return entry;
+        });
+        if (removedHere[0]) {
             log.debug("Removed migration key: {}", migrationKey);
-            return true;
         }
-        return false;
+        return removedHere[0];
     }
 
     /**
