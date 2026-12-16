@@ -131,12 +131,6 @@ public class AutoScalingGroup extends Group {
                 }
             }
 
-            if (first) {
-                // No visible child with valid bounds: nothing to scale, and the infinite seed
-                // maximum must not flow into the transform arithmetic below.
-                return;
-            }
-
             final double w = maxX - minX;
             final double h = maxY - minY;
             final double d = maxZ - minZ;

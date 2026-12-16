@@ -68,13 +68,14 @@ public class LevelSelector {
             maxZ = Math.max(maxZ, p.z);
         }
 
-        // Calculate volume and density
+        // Count the dimensions that actually extend. A zero extent does not mean "same location":
+        // it means a flat batch (sheet or line), which is sized over the remaining dimensions.
         float dx = maxX - minX;
         float dy = maxY - minY;
         float dz = maxZ - minZ;
-        float volume = dx * dy * dz;
+        int dimensions = (dx > 0 ? 1 : 0) + (dy > 0 ? 1 : 0) + (dz > 0 ? 1 : 0);
 
-        if (volume == 0) {
+        if (dimensions == 0) {
             return 15; // All points at same location
         }
 
@@ -83,8 +84,9 @@ public class LevelSelector {
         targetCells = Math.max(1, Math.min(targetCells, positions.size() / MIN_ENTITIES_PER_NODE));
 
         // Calculate level based on cell count
-        // At each level, we have 8^level cells
-        int level = (int) Math.ceil(Math.log(targetCells) / Math.log(8));
+        // At each level, we have 2^(dimensions*level) cells over the extended dimensions
+        // (8^level for a volume). No extent product is formed, so tiny extents cannot underflow.
+        int level = (int) Math.ceil(Math.log(targetCells) / Math.log(1 << dimensions));
 
         // Adjust based on spatial distribution
         float avgDimension = (dx + dy + dz) / 3.0f;
