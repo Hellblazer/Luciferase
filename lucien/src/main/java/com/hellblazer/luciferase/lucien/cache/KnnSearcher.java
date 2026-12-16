@@ -155,7 +155,8 @@ implements KnnProvider<Key, ID> {
         var currentVersion = core.spatialVersion().get();
         var cached = knnCache.get(queryKey, currentVersion);
         if (cached != null) {
-            // Cache hit: return cached entity IDs (0.05-0.1ms vs 0.3-0.5ms)
+            // Cache hit: return cached entity IDs (performance targets: 0.05-0.1ms hit vs 0.3-0.5ms miss,
+            // see KNNCacheBenchmarkTest; not measured results)
             knnCacheHits.incrementAndGet();
             log.debug("k-NN cache hit: returning {} entities", cached.entityIds().size());
             return cached.entityIds();
