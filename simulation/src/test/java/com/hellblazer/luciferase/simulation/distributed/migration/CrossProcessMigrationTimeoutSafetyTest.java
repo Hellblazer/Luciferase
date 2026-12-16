@@ -157,4 +157,25 @@ class CrossProcessMigrationTimeoutSafetyTest {
         assertExactlyOneHolder("after a refused slow COMMIT");
         assertEquals(1, metrics.getAborts());
     }
+
+    /**
+     * Luciferase-2yer2: totalTimeoutMs is checked in abort() only. Untimed work (snapshot, WAL) can push a
+     * migration whose PREPARE and COMMIT each stay under the phase timeout past the total; once the
+     * destination has acknowledged, failing the migration would mean undoing a committed add, so it
+     * completes. This pins that documented behavior: 150ms snapshot + 90ms PREPARE + 90ms COMMIT = 330ms,
+     * over the 300ms total.
+     */
+    @Test
+    void totalTimeoutBoundsTheAbortPathOnlyNotACommittedMigration() throws Exception {
+        source.snapshotCostMs = 150; // untimed: not covered by the phase timeout
+        source.removeCostMs = 90;
+        dest.addCostMs = 90;
+
+        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+
+        assertTrue(result.success(), "a committed migration is not failed by totalTimeoutMs, got " + result.reason());
+        assertEquals(330L, result.latencyMs(), "end-to-end latency spans the snapshot, PREPARE and COMMIT");
+        assertTrue(dest.holds(ENTITY));
+        assertFalse(source.holds(ENTITY));
+    }
 }

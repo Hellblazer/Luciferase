@@ -55,14 +55,24 @@ import java.util.function.LongSupplier;
  * 2. PREPARE: Remove entity from source bubble
  *    - Timeout: 100ms
  *    - On failure: Release lock, fail fast
+ *    - On timeout after the removal: restore the entity to the source (Luciferase-icedt)
  * 3. COMMIT: Add entity to destination bubble
  *    - Timeout: 100ms
  *    - On failure: ABORT (rollback to source)
+ *    - A destination add that returned true is the commit point: if it exceeded the phase timeout
+ *      the migration still completes, since aborting would leave the entity in both bubbles
  * 4. ABORT (if needed): Restore entity to source
  *    - Timeout: 100ms
  *    - On failure: Log critical error and metrics (C3)
  * 5. Release migration lock
  * </pre>
+ * <p>
+ * The total timeout ({@link MigrationConfig#totalTimeoutMs()}) is checked in ABORT only, to decide whether a
+ * rollback may still run. A migration that has reached the destination is not failed for exceeding it; untimed
+ * work (snapshot, WAL write) can push such a migration past the total (Luciferase-2yer2).
+ * <p>
+ * The idempotency key (entity, source, dest) is held only while a migration is in flight and released on
+ * success or failure, so the same entity can later migrate between the same pair again.
  * <p>
  * Architecture Decision D6B.8: Remove-then-commit ordering eliminates duplicates.
  * <p>
