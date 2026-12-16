@@ -1392,7 +1392,7 @@ implements SpatialIndex<Key, ID, Content>,
             visitor.beginTraversal(-1, -1); // Unknown totals
 
             var context = new TraversalContext<Key, ID>();
-            traverseNode(startNodeIndex, visitor, strategy, context, null, 0);
+            traverseNode(startNodeIndex, visitor, strategy, context, null, startNodeIndex.getLevel());
 
             visitor.endTraversal(context.getNodesVisited(), context.getEntitiesVisited());
         } finally {
@@ -1426,7 +1426,7 @@ implements SpatialIndex<Key, ID, Content>,
                 }
 
                 if (!context.isVisited(nodeIndex)) {
-                    traverseNode(nodeIndex, visitor, strategy, context, null, 0);
+                    traverseNode(nodeIndex, visitor, strategy, context, null, nodeIndex.getLevel());
                 }
             }
 

@@ -95,7 +95,8 @@ public interface TreeVisitor<Key extends SpatialKey<Key>, ID extends EntityID, C
      * Called when entering a node during traversal.
      *
      * @param node        The spatial node being visited
-     * @param level       The depth level of this node (0 = root)
+     * @param level       The depth level of this node (0 = root of a full {@code traverse}; for {@code traverseFrom}
+     *                    and {@code traverseRegion} the start node reports its own key level, Luciferase-230pk)
      * @param parentIndex The parent node's spatial index (null for root)
      * @return true to continue traversing children, false to skip children
      */
