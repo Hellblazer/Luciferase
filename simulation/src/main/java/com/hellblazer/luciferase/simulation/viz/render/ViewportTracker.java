@@ -296,6 +296,20 @@ public class ViewportTracker {
     }
 
     /**
+     * Regions last computed visible for one client, without recomputing visibility.
+     *
+     * @param clientId Client identifier
+     * @return Region ids from the client's last visibility computation; empty if the client is unknown
+     */
+    public Set<RegionId> lastVisibleRegionIds(String clientId) {
+        var state = clients.get(clientId);
+        if (state == null) {
+            return Set.of();
+        }
+        return state.lastVisible.stream().map(VisibleRegion::regionId).collect(Collectors.toSet());
+    }
+
+    /**
      * Get all regions currently visible to at least one client.
      * <p>
      * Union of all client visible sets.

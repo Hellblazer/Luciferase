@@ -246,7 +246,10 @@ public class RegionStreamer implements AutoCloseable {
             rateLimiters.remove(sessionId);
 
             session.state = ClientSessionState.DISCONNECTING;
+            // Luciferase-mz3qi: regions only this client was viewing lose their pin with it
+            var held = viewportTracker.lastVisibleRegionIds(sessionId);
             viewportTracker.removeClient(sessionId);
+            unpinRegionsNotVisibleToAnyClient(held);
             log.info("Client disconnected: {} (code={}, reason={})", sessionId, statusCode, reason);
         }
     }
@@ -574,6 +577,7 @@ public class RegionStreamer implements AutoCloseable {
                 var cached = regionCache.get(cacheKey);
 
                 if (cached.isPresent()) {
+                    regionCache.pin(cacheKey);  // Luciferase-mz3qi: a region in view must not be evicted
                     sendBinaryFrameAsync(session, cached.get());
                 } else {
                     // A.1 (Luciferase-06qb): Cache miss — trigger an on-demand build.
@@ -604,6 +608,7 @@ public class RegionStreamer implements AutoCloseable {
                 var cached = regionCache.get(cacheKey);
 
                 if (cached.isPresent()) {
+                    regionCache.pin(cacheKey);
                     sendBinaryFrameAsync(session, cached.get());
                 }
             }
@@ -618,6 +623,10 @@ public class RegionStreamer implements AutoCloseable {
      */
     private void deferForBackpressure(ClientSession session, VisibleRegion region) {
         session.deferred.put(region.regionId(), region);
+        if (regionCache != null) {
+            // Still in view, so still protected from eviction until the retry sends it.
+            regionCache.pin(new RegionCache.CacheKey(region.regionId(), PIPELINE_CANONICAL_LOD));
+        }
         backpressureSkips.incrementAndGet();
         log.debug("Deferring region {} for client {} - backpressure (pending: {})",
             region.regionId(), session.sessionId, session.pendingSends.get());
@@ -822,7 +831,10 @@ public class RegionStreamer implements AutoCloseable {
                     }
                     var cacheKey = new RegionCache.CacheKey(regionId, PIPELINE_CANONICAL_LOD);
                     var cached = regionCache.get(cacheKey);
-                    cached.ifPresent(cachedRegion -> sendBinaryFrameAsync(session, cachedRegion));
+                    cached.ifPresent(cachedRegion -> {
+                        regionCache.pin(cacheKey);
+                        sendBinaryFrameAsync(session, cachedRegion);
+                    });
                 }
             }
         }

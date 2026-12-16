@@ -166,8 +166,8 @@ public class RegionCache implements AutoCloseable {
     /**
      * Put region into cache.
      *
-     * <p>Stores in unpinned Caffeine cache (subject to LRU eviction).
-     * Use pin() to exempt from eviction.
+     * <p>Stores in unpinned Caffeine cache (subject to LRU eviction), or replaces the entry in place if
+     * the key is currently pinned. Use pin() to exempt from eviction.
      *
      * @param key Cache key
      * @param region Built region to cache
@@ -177,7 +177,18 @@ public class RegionCache implements AutoCloseable {
             throw new IllegalStateException("RegionCache is closed");
         }
 
-        unpinnedCache.put(key, region);
+        // A pinned key keeps its pin: replace the pinned entry in place. get() reads the pinned tier first,
+        // so writing only to the unpinned tier would leave a stale version served while the region stays
+        // pinned (Luciferase-mz3qi).
+        var replacedPinned = new boolean[1];
+        pinnedCache.computeIfPresent(key, (k, old) -> {
+            replacedPinned[0] = true;
+            pinnedMemoryBytes.addAndGet(region.sizeBytes() - old.sizeBytes());
+            return region;
+        });
+        if (!replacedPinned[0]) {
+            unpinnedCache.put(key, region);
+        }
 
         log.debug("Cached region {} LOD {} ({} bytes)",
                 key.regionId(), key.lodLevel(), region.sizeBytes());
@@ -248,7 +259,8 @@ public class RegionCache implements AutoCloseable {
         var region = pinnedCache.remove(key);
         if (region != null) {
             pinnedMemoryBytes.addAndGet(-region.sizeBytes());
-            unpinnedCache.put(key, region);
+            // putIfAbsent: a put() that landed after the pinned entry was removed is newer than this one
+            unpinnedCache.asMap().putIfAbsent(key, region);
 
             log.debug("Unpinned region {} LOD {} ({} bytes)",
                     key.regionId(), key.lodLevel(), region.sizeBytes());
