@@ -892,7 +892,9 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
      * <p>For {@link Tet} queries the 12-DOP tet-vs-tet test removes most AABB false positives —
      * benchmarks showed 50-80% candidate reduction for tet-shaped queries — but it is conservative, not
      * exact: it never drops a truly intersecting node, and it may keep some disjoint ones because the
-     * edge-edge separating axes are not tested (see {@link Tet#mayIntersectTet12DOP(Tet)}).</p>
+     * edge-edge separating axes are not tested (see {@link Tet#mayIntersectTet12DOP(Tet)}). The returned
+     * node set is therefore a superset of the nodes that truly intersect a {@link Tet} query, and the nodes
+     * are not refined further here; {@link #findCollisionsInRegion(Spatial)} refines each entity exactly.</p>
      *
      * <p>This method does NOT replace the existing AABB traversal — it is an opt-in path for
      * callers that hold a {@code Spatial.aabt} query bound and want tighter filtering.</p>

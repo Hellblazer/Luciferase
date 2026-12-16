@@ -811,18 +811,20 @@ public class Tet implements Spatial.aabt, HybridElement {
     }
 
     /**
-     * AABT-based range query: walks the grid at this tet's level and returns keys for all tetrahedra that
-     * pass SAT-based intersection with the given bounding volume. Compared to the AABB path (which emits all
-     * 6 tet types per qualifying grid cell), this method tests each tet individually using
-     * {@link Spatial.aabt#intersectsBound(Spatial.aabt)} and only emits those that pass. For a {@link Tet}
-     * query that test is conservative (see {@link #mayIntersectTet12DOP}), so the result is a superset of
-     * the truly intersecting tets.
+     * AABT-based range query: walks the grid at this tet's level and returns keys for all tetrahedra whose
+     * exact 12-DOP box-vs-tet test ({@link #intersects12DOPStatic}) passes against the bounding box of the
+     * query volume. Compared to the AABB path (which emits all 6 tet types per qualifying grid cell), this
+     * method tests each tet individually and only emits those that pass. The test is made against
+     * {@code queryBound.toVolumeBounds()}, the query's AABB, not against the query's own geometry. For a
+     * {@link Tet} query the result is therefore a superset of the tets that intersect the query tet: the
+     * extra tets come from the AABB envelope of the query. This method never calls
+     * {@link #mayIntersectTet12DOP}.
      *
      * <p>This is the AABT spike implementation — it adds a parallel path alongside the existing AABB traversal.
      * It does NOT replace the AABB path.</p>
      *
      * @param queryBound the query volume as an aabt (may be a Box or a Tet)
-     * @return stream of TetreeKeys for tets that pass the intersection test against the query bound
+     * @return stream of TetreeKeys for tets that intersect the AABB of the query bound
      */
     public Stream<TetreeKey<?>> intersectingBound(Spatial.aabt queryBound) {
         return aabtSpatialRangeQueryKeys(queryBound);
@@ -830,7 +832,8 @@ public class Tet implements Spatial.aabt, HybridElement {
 
     /**
      * Hierarchical AABT traversal: like the AABB path but filters individual tet types per cell
-     * using {@link Tet#intersects12DOPStatic} (SAT) instead of emitting all 6 per cell.
+     * using the exact 12-DOP box-vs-tet test {@link Tet#intersects12DOPStatic} against the AABB of the query
+     * (not the query's own geometry) instead of emitting all 6 per cell.
      * <p>
      * Allocation profile: 0 Tet allocations for rejected cells; 1 Tet allocation per passing type
      * (required for tmIndex). The 12-DOP rejection is done allocation-free via the static helper.
@@ -865,7 +868,7 @@ public class Tet implements Spatial.aabt, HybridElement {
                     // Quick AABB cell reject on Z
                     if (cz + length < qMinZ || cz > qMaxZ)
                         continue;
-                    // SAT per-tet filter — allocation-free
+                    // 12-DOP per-tet filter — allocation-free
                     for (int t = 0; t < 6; t++) {
                         if (intersects12DOPStatic(cx, cy, cz, this.l, t, qMinX, qMinY, qMinZ, qMaxX, qMaxY, qMaxZ)) {
                             keys.add(new Tet(cx, cy, cz, this.l, (byte) t).tmIndex());
@@ -1111,9 +1114,16 @@ public class Tet implements Spatial.aabt, HybridElement {
      * {@code Tet12DOPTetVsTetCorrectnessTest}).
      * <p>
      * Contrast {@link #intersects12DOP(float, float, float, float, float, float)} (box vs tet), which is
-     * exact: the edges of an axis-aligned box are the coordinate axes, and crossing them with the tet's
-     * edges (the Kuhn edge directions e_x, e_y, e_z, e_x-e_y, e_x-e_z, e_y-e_z) yields only directions among
-     * the six tested, so no separating axis is missed.
+     * exact. For a box and a tet the separating-axis candidates are the box face normals (the coordinate
+     * axes), the tet face normals, and the cross products of box edges (again the coordinate axes) with tet
+     * edges. From {@link #coordinates()}, a tet whose axis permutation is (i, j, k) has the six edges
+     * e_i, e_j, e_k, e_i+e_j, e_j+e_k and (1,1,1) (type 0: (1,0,0), (1,0,1), (1,1,1), (0,0,1), (0,1,1),
+     * (0,1,0)). Crossing the three coordinate axes with those edges gives only e_x, e_y, e_z and the
+     * directions x-y, x-z, y-z, which are exactly the six tested directions, and the tet face normals fall
+     * among them too. No separating axis is missed. For two tets the edge-edge cross products include
+     * directions outside that set, for example (1,0,1) x (0,1,1) = (-1,-1,1), so the argument does not
+     * carry over. The derivation is checked by
+     * {@code Tet12DOPTetVsTetCorrectnessTest.boxVsTet_separatingAxesReduceToSixTestedDirections}.
      * <p>
      * Each t8code dtet type's difference-axis slab is either {@code [0,h]} (+, sign 0) or
      * {@code [-h,0]} (-, sign 1). RDR-010 Luciferase-4pd type numbering — this table mirrors
