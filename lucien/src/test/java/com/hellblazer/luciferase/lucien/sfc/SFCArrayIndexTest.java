@@ -155,29 +155,83 @@ public class SFCArrayIndexTest {
 
     // ===== cells(Q) Algorithm Tests =====
 
+    /**
+     * cells(Q) has no cap on the interval count. For a box of grid cells the count equals the number of maximal runs
+     * of consecutive Morton codes among the box's cells: 1 for a power-of-two aligned cube, and for other boxes a
+     * value that grows with the box (13 for 3x3x3 at the origin, 42 for 4x4x4 at 1, 104 for 6x6x6 at 1, 194 for 8x8x8
+     * at 1). The oracle encodes every cell, sorts, and counts runs.
+     */
     @Test
-    void testCellsQProducesMaxEightIntervals() {
-        // Create random query regions and verify ≤8 intervals
-        var random = new Random(42);
+    void testCellsQIntervalCountMatchesBruteForceRuns() {
         var level = (byte) 10;
+        var cellSize = com.hellblazer.luciferase.lucien.Constants.lengthAtLevel(level);
 
-        for (var i = 0; i < 100; i++) {
-            var minX = random.nextFloat() * 1000;
-            var minY = random.nextFloat() * 1000;
-            var minZ = random.nextFloat() * 1000;
-            var width = random.nextFloat() * 500 + 1;
-            var height = random.nextFloat() * 500 + 1;
-            var depth = random.nextFloat() * 500 + 1;
-
-            var bounds = new VolumeBounds(minX, minY, minZ,
-                                          minX + width, minY + height, minZ + depth);
-
-            var intervals = sfcIndex.cellsQ(bounds, level);
-
-            // cells(Q) should produce at most 2^d = 8 intervals for 3D
-            assertTrue(intervals.size() <= 8,
-                "cells(Q) produced " + intervals.size() + " intervals, expected ≤8");
+        // {minX, minY, minZ, sizeX, sizeY, sizeZ} in grid cells
+        int[][] boxes = {
+            {0, 0, 0, 1, 1, 1},   // single cell
+            {0, 0, 0, 2, 2, 2},   // aligned power-of-two cube
+            {0, 0, 0, 8, 8, 8},   // aligned power-of-two cube
+            {1, 1, 1, 2, 2, 2},   // straddles every split plane
+            {0, 0, 0, 3, 3, 3},
+            {1, 1, 1, 4, 4, 4},
+            {1, 1, 1, 6, 6, 6},
+            {3, 3, 3, 6, 6, 6},
+            {1, 1, 1, 8, 8, 8},
+            {5, 2, 7, 9, 4, 6},
+        };
+        for (var box : boxes) {
+            assertIntervalCountMatchesBruteForce(box, cellSize, level);
         }
+
+        // Seeded random boxes
+        var random = new Random(42);
+        for (var i = 0; i < 25; i++) {
+            var origin = new int[] { random.nextInt(200), random.nextInt(200), random.nextInt(200) };
+            var box = new int[] { origin[0], origin[1], origin[2],
+                                  1 + random.nextInt(10), 1 + random.nextInt(10), 1 + random.nextInt(10) };
+            assertIntervalCountMatchesBruteForce(box, cellSize, level);
+        }
+
+        // The old "at most 8" claim is false: pin one box that exceeds it.
+        var intervals = sfcIndex.cellsQ(boundsOf(new int[] { 1, 1, 1, 6, 6, 6 }, cellSize), level);
+        assertEquals(104, intervals.size(), "6x6x6 box at cell (1,1,1) decomposes into 104 intervals");
+    }
+
+    private void assertIntervalCountMatchesBruteForce(int[] box, int cellSize, byte level) {
+        var codes = new java.util.ArrayList<Long>();
+        for (var x = box[0]; x < box[0] + box[3]; x++) {
+            for (var y = box[1]; y < box[1] + box[4]; y++) {
+                for (var z = box[2]; z < box[2] + box[5]; z++) {
+                    codes.add(com.hellblazer.luciferase.geometry.MortonCurve.encode(x, y, z));
+                }
+            }
+        }
+        java.util.Collections.sort(codes);
+        var expectedRuns = 1;
+        for (var i = 1; i < codes.size(); i++) {
+            if (codes.get(i) != codes.get(i - 1) + 1) {
+                expectedRuns++;
+            }
+        }
+
+        var intervals = sfcIndex.cellsQ(boundsOf(box, cellSize), level);
+        var label = java.util.Arrays.toString(box);
+        assertEquals(expectedRuns, intervals.size(), "interval count for box " + label);
+
+        // The intervals must also cover exactly the box's cells.
+        long covered = 0;
+        for (var interval : intervals) {
+            covered += interval.end().getMortonCode() - interval.start().getMortonCode() + 1;
+        }
+        assertEquals(codes.size(), covered, "cells covered by intervals for box " + label);
+    }
+
+    /** Bounds whose floor(x / cellSize) maps to exactly the cell range [min, min + size - 1] on each axis. */
+    private static VolumeBounds boundsOf(int[] box, int cellSize) {
+        return new VolumeBounds((float) box[0] * cellSize, (float) box[1] * cellSize, (float) box[2] * cellSize,
+                                (float) (box[0] + box[3] - 1) * cellSize,
+                                (float) (box[1] + box[4] - 1) * cellSize,
+                                (float) (box[2] + box[5] - 1) * cellSize);
     }
 
     @Test
