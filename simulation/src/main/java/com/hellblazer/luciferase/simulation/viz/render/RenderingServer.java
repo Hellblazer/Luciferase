@@ -155,12 +155,56 @@ public class RenderingServer implements AutoCloseable {
             throw new IllegalStateException(
                 "RenderingServer is single-use; construct a new instance after a failed start()");
         }
+
+        // Fail fast on configuration errors, before the lifecycle flag flips or any resource (executor,
+        // pool, cache) is created: a rejected configuration leaves the server stopped with nothing to
+        // release (Luciferase-fd59k).
+        validateStartConfig();
+
         if (!started.compareAndSet(false, true)) {
             throw new IllegalStateException("RenderingServer already started");
         }
 
         log.info("Starting RenderingServer");
 
+        // Everything below creates resources. Any failure rolls all of them back (single-use guard,
+        // Luciferase-7wzml.207 S1; full rollback, Luciferase-fd59k).
+        try {
+            startResources();
+        } catch (RuntimeException | Error e) {
+            failed.set(true);
+            started.set(false);
+            rollbackStart();
+            throw e;
+        }
+        startTimeMs = clock.currentTimeMillis();
+
+        log.info("RenderingServer started on port {}", port());
+    }
+
+    /**
+     * Check settings that make start() impossible, without creating anything.
+     */
+    private void validateStartConfig() {
+        var security = config.security();
+        if (security.tlsEnabled()) {
+            var path = security.keystorePath();
+            if (path == null || path.isBlank()) {
+                throw new IllegalStateException(
+                    "TLS is enabled but keystorePath is not set. Configure SecurityConfig.keystorePath "
+                    + "(and keystorePassword/keyManagerPassword), or disable TLS.");
+            }
+            // wwi6: Validate keystore path exists before Jetty starts (for clear error messages)
+            if (!Files.exists(Paths.get(path))) {
+                throw new IllegalStateException(
+                    "Keystore file not found: " + path +
+                    ". Ensure the keystore file exists and the path is correct."
+                );
+            }
+        }
+    }
+
+    private void startResources() {
         // Create Phase 2 components
         var ttl = java.time.Duration.ofMillis(config.performance().regionCacheTtlMs());
         regionBuilder = new RegionBuilder(config.build());
@@ -235,17 +279,6 @@ public class RenderingServer implements AutoCloseable {
             .expireAfterAccess(Duration.ofHours(1))
             .maximumSize(10_000)
             .build();
-
-        // wwi6: Validate keystore path exists before Jetty starts (for clear error messages)
-        if (config.security().tlsEnabled()) {
-            var keystorePath = Paths.get(config.security().keystorePath());
-            if (!Files.exists(keystorePath)) {
-                throw new IllegalStateException(
-                    "Keystore file not found: " + config.security().keystorePath() +
-                    ". Ensure the keystore file exists and the path is correct."
-                );
-            }
-        }
 
         app = Javalin.create(javalinConfig -> {
             javalinConfig.showJavalinBanner = false;
@@ -407,32 +440,42 @@ public class RenderingServer implements AutoCloseable {
         // regionStreamer.start() would reach an unstarted streamer. Both start() calls are
         // outbound-only (gRPC reconnect loop + daemon thread) — neither requires the
         // listener to be open first, so this reorder is safe.
-        //
-        // Partial-startup rollback (Luciferase-7wzml.207 I2): if app.start() throws (e.g.
-        // port already in use), entityConsumer and regionStreamer are already running but
-        // `started` stays false, so stop() would no-op and leak the reconnect loop + daemon
-        // thread. Roll them back on failure so the caller sees a clean state.
-        try {
-            entityConsumer.start();
+        entityConsumer.start();
 
-            // Start Phase 3 streaming
-            regionStreamer.start();
+        // Start Phase 3 streaming
+        regionStreamer.start();
 
-            app.start(config.port());
-        } catch (Exception e) {
-            // Mark this instance permanently failed (single-use guard, Luciferase-7wzml.207 S1).
-            // A second start() will throw IllegalStateException rather than re-submitting work
-            // to the now-shutdown entityConsumer executor pool.
-            failed.set(true);
-            started.set(false);
-            try { entityConsumer.close(); } catch (Exception ignored) {}
+        app.start(config.port());
+    }
+
+    /**
+     * Release everything startResources() may have created. Safe at any point of a partial start:
+     * each step tolerates a component that was never created or never started.
+     */
+    private void rollbackStart() {
+        if (backfillRetryExecutor != null) {
+            backfillRetryExecutor.shutdownNow();
+            backfillRetryExecutor = null;
+        }
+        try { entityConsumer.close(); } catch (Exception ignored) {}
+        if (regionStreamer != null) {
             try { regionStreamer.stop();  } catch (Exception ignored) {}
             try { regionStreamer.close(); } catch (Exception ignored) {}
-            throw e;
+            regionStreamer = null;
         }
-        startTimeMs = clock.currentTimeMillis();
-
-        log.info("RenderingServer started on port {}", port());
+        if (regionBuilder != null) {
+            try { regionBuilder.close(); } catch (Exception ignored) {}
+            regionBuilder = null;
+        }
+        if (regionCache != null) {
+            try { regionCache.close(); } catch (Exception ignored) {}
+            regionCache = null;
+        }
+        if (app != null) {
+            try { app.stop(); } catch (Exception ignored) {}
+            app = null;
+        }
+        viewportTracker = null;
     }
 
     /**
