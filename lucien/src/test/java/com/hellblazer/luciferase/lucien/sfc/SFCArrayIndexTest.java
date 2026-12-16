@@ -16,6 +16,8 @@
  */
 package com.hellblazer.luciferase.lucien.sfc;
 
+import com.hellblazer.luciferase.geometry.MortonCurve;
+import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.VolumeBounds;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
@@ -24,6 +26,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -164,7 +170,7 @@ public class SFCArrayIndexTest {
     @Test
     void testCellsQIntervalCountMatchesBruteForceRuns() {
         var level = (byte) 10;
-        var cellSize = com.hellblazer.luciferase.lucien.Constants.lengthAtLevel(level);
+        var cellSize = Constants.lengthAtLevel(level);
 
         // {minX, minY, minZ, sizeX, sizeY, sizeZ} in grid cells
         int[][] boxes = {
@@ -191,39 +197,38 @@ public class SFCArrayIndexTest {
                                   1 + random.nextInt(10), 1 + random.nextInt(10), 1 + random.nextInt(10) };
             assertIntervalCountMatchesBruteForce(box, cellSize, level);
         }
-
-        // The old "at most 8" claim is false: pin one box that exceeds it.
-        var intervals = sfcIndex.cellsQ(boundsOf(new int[] { 1, 1, 1, 6, 6, 6 }, cellSize), level);
-        assertEquals(104, intervals.size(), "6x6x6 box at cell (1,1,1) decomposes into 104 intervals");
     }
 
     private void assertIntervalCountMatchesBruteForce(int[] box, int cellSize, byte level) {
-        var codes = new java.util.ArrayList<Long>();
+        var codes = new ArrayList<Long>();
         for (var x = box[0]; x < box[0] + box[3]; x++) {
             for (var y = box[1]; y < box[1] + box[4]; y++) {
                 for (var z = box[2]; z < box[2] + box[5]; z++) {
-                    codes.add(com.hellblazer.luciferase.geometry.MortonCurve.encode(x, y, z));
+                    codes.add(MortonCurve.encode(x, y, z));
                 }
             }
         }
-        java.util.Collections.sort(codes);
-        var expectedRuns = 1;
+        Collections.sort(codes);
+
+        // Oracle: maximal runs of consecutive codes, as (start, end) pairs
+        var expected = new ArrayList<List<Long>>();
+        var runStart = codes.get(0);
+        var previous = runStart;
         for (var i = 1; i < codes.size(); i++) {
-            if (codes.get(i) != codes.get(i - 1) + 1) {
-                expectedRuns++;
+            var code = codes.get(i);
+            if (code != previous + 1) {
+                expected.add(List.of(runStart, previous));
+                runStart = code;
             }
+            previous = code;
         }
+        expected.add(List.of(runStart, previous));
 
-        var intervals = sfcIndex.cellsQ(boundsOf(box, cellSize), level);
-        var label = java.util.Arrays.toString(box);
-        assertEquals(expectedRuns, intervals.size(), "interval count for box " + label);
-
-        // The intervals must also cover exactly the box's cells.
-        long covered = 0;
-        for (var interval : intervals) {
-            covered += interval.end().getMortonCode() - interval.start().getMortonCode() + 1;
+        var actual = new ArrayList<List<Long>>();
+        for (var interval : sfcIndex.cellsQ(boundsOf(box, cellSize), level)) {
+            actual.add(List.of(interval.start().getMortonCode(), interval.end().getMortonCode()));
         }
-        assertEquals(codes.size(), covered, "cells covered by intervals for box " + label);
+        assertEquals(expected, actual, "intervals for box " + Arrays.toString(box));
     }
 
     /** Bounds whose floor(x / cellSize) maps to exactly the cell range [min, min + size - 1] on each axis. */
