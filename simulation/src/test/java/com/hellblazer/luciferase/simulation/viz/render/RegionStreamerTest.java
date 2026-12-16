@@ -544,6 +544,53 @@ class RegionStreamerTest {
     }
 
     /**
+     * A region deferred by another thread (onRegionBuilt on the build thread) while the streaming cycle is
+     * between reading the deferred set and draining it must survive the drain and be sent on a later cycle.
+     * Draining with clear() erased it.
+     */
+    @Test
+    void testDeferredRegionAddedDuringDrain_isStillDelivered() {
+        var fixture = new StreamingFixture(1);
+        fixture.addRegions(3);
+        var sink = new SlowSinkContext("drain-client");
+        fixture.connectSeeingEverything(sink);
+
+        fixture.cycle();               // sends the nearest region, defers the other two
+        sink.completeAll(null);
+        var deferred = fixture.streamer.sessions.get("drain-client").deferred;
+        assertEquals(2, deferred.size());
+        var late = deferred.values().iterator().next();
+        deferred.remove(late.regionId());  // as if the build thread had not deferred it yet
+
+        // The build thread defers it exactly between the cycle's read and its drain.
+        fixture.streamer.deferredDrainHook = () -> deferred.put(late.regionId(), late);
+        for (int i = 0; i < 6; i++) {
+            fixture.cycle();
+            sink.completeAll(null);
+        }
+
+        assertEquals(3, new java.util.HashSet<>(sink.receivedMortonCodes).size(),
+                     "A region deferred during the drain must not be lost");
+    }
+
+    /**
+     * A build completing for a client that closes in the middle of it must not pin the region: the pin
+     * would have no viewer left to release it.
+     */
+    @Test
+    void testCloseRacingBuild_leavesNoPin() {
+        var fixture = new StreamingFixture(20);
+        fixture.addRegions(1);
+        var sink = new SlowSinkContext("racing-client");
+        fixture.connectSeeingEverything(sink);
+
+        fixture.streamer.buildNotifyHook = () -> fixture.streamer.onCloseInternal(sink, 1000, "bye");
+        fixture.streamer.onRegionBuilt(fixture.regionKeys.get(0).regionId(), fixture.builtFor(0));
+
+        assertEquals(0, fixture.cache.getStats().pinnedCount(), "A closed client must not leave a pin behind");
+    }
+
+    /**
      * Test 18: Binary frame encoding uses BinaryFrameCodec.
      * <p>
      * Implementation in sendBinaryFrameAsync():

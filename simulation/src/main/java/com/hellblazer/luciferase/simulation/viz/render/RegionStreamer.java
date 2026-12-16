@@ -69,6 +69,17 @@ public class RegionStreamer implements AutoCloseable {
     private volatile Thread streamingThread;
     private final AtomicBoolean closed;  // Luciferase-gzte: Idempotent close() support
 
+    // --- Test seams (package-private, fire once): deterministic interleaving of two threads' steps ---
+    volatile Runnable deferredDrainHook;  // between reading and draining a session's deferred set
+    volatile Runnable buildNotifyHook;    // in onRegionBuilt, after a session is found to need the region
+
+    private static void runOnce(Runnable hook, java.util.function.Consumer<Runnable> clear) {
+        if (hook != null) {
+            clear.accept(hook);
+            hook.run();
+        }
+    }
+
     // --- Backpressure (Luciferase-mz3qi) ---
     // Sends skipped because a client already had maxPendingSendsPerClient frames queued or in flight.
     private final AtomicLong backpressureSkips = new AtomicLong();
@@ -557,6 +568,7 @@ public class RegionStreamer implements AutoCloseable {
         // as added only once, so a skipped region would otherwise never be sent (Luciferase-mz3qi).
         var toSend = new java.util.ArrayList<VisibleRegion>(session.deferred.size() + diff.added().size());
         toSend.addAll(session.deferred.values());
+        runOnce(deferredDrainHook, h -> deferredDrainHook = null);
         session.deferred.clear();
         toSend.addAll(diff.added());
         java.util.Collections.sort(toSend);  // closest first
@@ -814,6 +826,9 @@ public class RegionStreamer implements AutoCloseable {
             var needsRegion = visible.stream()
                 .anyMatch(vr -> vr.regionId().equals(regionId));
 
+            if (needsRegion) {
+                runOnce(buildNotifyHook, h -> buildNotifyHook = null);
+            }
             if (needsRegion && session.pendingSends.get() >= config.maxPendingSendsPerClient()) {
                 // Luciferase-mz3qi: no slot now; retry on the next streaming cycle rather than drop it.
                 visible.stream().filter(vr -> vr.regionId().equals(regionId)).findFirst()

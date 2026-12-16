@@ -194,6 +194,9 @@ public class RegionCache implements AutoCloseable {
                 key.regionId(), key.lodLevel(), region.sizeBytes());
     }
 
+    /** Test seam: runs in pin() after the unpinned entry is read and before it is moved. */
+    volatile Runnable pinHook;
+
     /**
      * Pin region to prevent eviction.
      *
@@ -221,6 +224,10 @@ public class RegionCache implements AutoCloseable {
         // Get from unpinned cache
         var region = unpinnedCache.getIfPresent(key);
         if (region != null) {
+            var hook = pinHook;
+            if (hook != null) {
+                hook.run();
+            }
             // Atomic claim - only one thread wins the race
             var winner = pinnedCache.putIfAbsent(key, region);
             if (winner == null) {

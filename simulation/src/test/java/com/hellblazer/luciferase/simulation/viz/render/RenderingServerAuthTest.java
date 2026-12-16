@@ -623,6 +623,14 @@ class RenderingServerAuthTest {
     }
 
     @Test
+    void testKeyOfferedBeforeMarker_HandshakeRejected() {
+        // Javalin echoes the FIRST offered protocol before auth runs, so [key, marker] would echo the key.
+        // The handshake must be refused instead.
+        assertThrows(java.util.concurrent.ExecutionException.class,
+                     () -> attempt("/ws/render", null, b64url(API_KEY), AUTH_MARKER));
+    }
+
+    @Test
     void testWrongKeyOnEitherPath_CountedOnceEach() throws Exception {
         // 5 wrong via subprotocol + 5 wrong via header = 10 failures, each reported "Unauthorized";
         // the 11th is the first to be blocked. A double count on either path would block earlier.

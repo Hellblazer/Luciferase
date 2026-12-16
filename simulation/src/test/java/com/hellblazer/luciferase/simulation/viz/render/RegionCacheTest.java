@@ -981,6 +981,39 @@ class RegionCacheTest {
                      "Pinned memory tracks the replacement");
     }
 
+    /**
+     * pin() reads the unpinned entry, then moves it. A put() landing between the read and the move must not
+     * be lost: the pin used to move the old copy and drop the new one. The interleaving is forced
+     * deterministically: the put runs on another thread inside pin()'s test hook and pin() resumes only
+     * once the put has either finished or is blocked behind pin()'s per-key lock.
+     */
+    @Test
+    void testPutBetweenPinReadAndMove_isNotLost() throws Exception {
+        var regionId = new RegionId(1L, 0);
+        var key = new RegionCache.CacheKey(regionId, 0);
+        cache.put(key, RegionCache.CachedRegion.from(createTestRegion(regionId, 1000), 1000L));
+        var v2 = new RegionBuilder.BuiltRegion(regionId, 0, RegionBuilder.BuildType.ESVO, new byte[1000],
+                                               false, 1_000_000L, 2000L, 2L);
+        var putter = new Thread(() -> cache.put(key, RegionCache.CachedRegion.from(v2, 2000L)), "racing-put");
+        cache.pinHook = () -> {
+            putter.start();
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+            while (putter.getState() != Thread.State.BLOCKED && putter.getState() != Thread.State.TERMINATED
+                   && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+        };
+
+        assertTrue(cache.pin(key));
+        cache.pinHook = null;
+        putter.join(5000);
+
+        assertEquals(2L, cache.get(key).orElseThrow().builtRegion().buildVersion(),
+                     "The put that raced the pin must win");
+        var stats = cache.getStats();
+        assertEquals(1, stats.pinnedCount() + stats.unpinnedCount(), "Exactly one copy of the region");
+    }
+
     private RegionBuilder.BuiltRegion createTestRegion(RegionId regionId, int dataSize) {
         byte[] data = new byte[dataSize];
         return new RegionBuilder.BuiltRegion(
