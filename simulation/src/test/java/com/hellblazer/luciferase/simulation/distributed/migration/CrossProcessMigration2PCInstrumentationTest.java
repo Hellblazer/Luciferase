@@ -171,9 +171,8 @@ class CrossProcessMigration2PCInstrumentationTest {
         var migration = new CrossProcessMigration(new IdempotencyStore(), new MigrationMetrics(),
                                                   MigrationConfig.defaults(), wal);
         // Deterministic clock (constant: delta-per-read 0) so the 2PC timeout guards never fire under
-        // CI load. Without it, a slow runner blows the 100ms/300ms budget and abort() takes the
-        // ABORT_TIMEOUT branch, which (correctly) leaves the txn for recovery WITHOUT writing ABORT —
-        // the exact flake this fixes (Luciferase-f5nj7). With the clock pinned, the clean
+        // CI load: a slow runner blows the 100ms/300ms budget and the 2PC fails with a timeout reason
+        // instead of COMMIT_FAILED (Luciferase-f5nj7). With the clock pinned, the
         // COMMIT_FAILED → successful-rollback → walRecordAbort path is taken deterministically.
         migration.setClock(new TickingClock(1000L, 0L));
         var source = new Source(sourceId, snapshotFor(entityId, sourceId));

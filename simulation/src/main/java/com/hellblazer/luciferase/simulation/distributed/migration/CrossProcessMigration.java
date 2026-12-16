@@ -787,8 +787,8 @@ public class CrossProcessMigration implements AutoCloseable {
                     if (removed) {
                         restoreToSource();
                     }
-                    // No WAL ABORT tombstone is written on timeout — see the no-tombstone note on abort()
-                    // (Luciferase-9kjpt). The dangling PREPARE is left for recovery to roll back.
+                    // ABORT is written only when the restore succeeded (restoreToSource). A failed restore
+                    // leaves the PREPARE dangling — see the no-tombstone note on abort() (Luciferase-9kjpt).
                     failAndUnlock("TIMEOUT");
                     return;
                 }
@@ -833,6 +833,11 @@ public class CrossProcessMigration implements AutoCloseable {
                           snapshot.epoch(), snapshot.position());
                 recordRollbackFailure.run();
                 recordOrphanedEntity.accept(entityId);
+                // PREPARE stays incomplete in the WAL for recovery (tombstones: Luciferase-jv5rh).
+            } else {
+                // Entity is home: resolve the PREPARE exactly as a successful abort() does, so recovery
+                // does not roll back an entity that is already at the source.
+                walRecordAbort.accept(txnId);
             }
         }
 
@@ -911,11 +916,11 @@ public class CrossProcessMigration implements AutoCloseable {
          * the entity's String content (and identity/position/epoch), not any richer in-memory
          * content type that may have existed before serialization.
          * <p>
-         * <b>No-tombstone-on-failure (Luciferase-9kjpt) — deliberate, deferred.</b> Only a SUCCESSFUL
-         * rollback writes a WAL ABORT record ({@code walRecordAbort} below). The ABORT_TIMEOUT branch
-         * and the catch (ROLLBACK_FAILED), like PREPARE_TIMEOUT in {@code prepare()}, complete the
+         * <b>No-tombstone-on-failure (Luciferase-9kjpt) — deliberate, deferred.</b> A successful rollback
+         * writes a WAL ABORT record ({@code walRecordAbort} below), as does a successful restore after a
+         * PREPARE timeout. The catch (ROLLBACK_FAILED) and a failed PREPARE-timeout restore complete the
          * migration WITHOUT a WAL resolution record — so {@code MigrationLogPersistence.loadIncomplete()}
-         * returns the dangling PREPARE for a timed-out / failed-rollback / orphaned transaction. No production
+         * returns the dangling PREPARE for a failed-rollback / orphaned transaction. No production
          * code consumes {@code loadIncomplete()} yet, so that dangling PREPARE is currently inert (nothing
          * acts on it); leaving it is the correct shape for a FUTURE recovery consumer (uncertainty should
          * bias toward re-attempting rollback once such a consumer exists).
@@ -924,8 +929,11 @@ public class CrossProcessMigration implements AutoCloseable {
          * consumer of {@code loadIncomplete()} that re-attempts rollback, and the cross-process add path is
          * still stubbed ({@code added = true}). Designing the tombstone format before its recovery consumer
          * exists would be speculative; it is deferred to migration productionization (tracked by 9kjpt).
-         * The current no-tombstone behavior is pinned by
-         * {@code CrossProcessMigration2PCInstrumentationTest.timedOutMigrationLeavesPrepareIncompleteForRecovery}.
+         * The failed-restore state is pinned by
+         * {@code CrossProcessMigration2PCInstrumentationTest.prepareTimeoutWithFailedRestoreLeavesPrepareIncompleteAndOrphan}.
+         * <p>
+         * The total timeout does not gate the rollback: an ABORT that starts past it logs the overrun and
+         * still restores the entity.
          */
         private void abort() {
             try {
@@ -934,22 +942,16 @@ public class CrossProcessMigration implements AutoCloseable {
                          entityId, source.getBubbleId(), txnId, abortReason,
                          snapshot.epoch(), snapshot.position());
 
-                // Check total timeout
-                // Luciferase-0frcy.31: measure against the transaction start time, not the
-                // ABORT-phase start (phaseStartTime was just reset at the COMMIT→ABORT
-                // transition), otherwise the total-2PC-duration guard can never fire.
+                // Total timeout: observability only. Luciferase-0frcy.31 measures it from the transaction
+                // start so the overrun is detected; Luciferase-icedt: it must never skip the restore,
+                // because skipping turns a recoverable entity (removed from the source, snapshot in hand)
+                // into a lost one. Always attempt the rollback and log the overrun.
                 var totalElapsed = clockSupplier.getAsLong() - txnStartTime;
                 if (totalElapsed > config.totalTimeoutMs()) {
-                    // Phase 2C: Enhanced error logging with full state
-                    log.error("ABORT timed out for entity {} - CRITICAL: Entity may be lost " +
-                              "(txn={}, source={}, dest={}, elapsed={}ms, snapshot=[epoch={}, position={}], reason={})",
+                    log.error("ABORT started past the total timeout for entity {} - restoring anyway " +
+                              "(txn={}, source={}, dest={}, elapsed={}ms > {}ms, reason={})",
                               entityId, txnId, source.getBubbleId(), dest.getBubbleId(), totalElapsed,
-                              snapshot.epoch(), snapshot.position(), abortReason);
-                    recordRollbackFailure.run();
-                    recordOrphanedEntity.accept(entityId); // Phase 2C: Track orphaned entity
-                    recordAbort.accept("TIMEOUT");  // metrics only — NOT a WAL tombstone (see abort() note, 9kjpt)
-                    failAndUnlock("ABORT_TIMEOUT");
-                    return;
+                              config.totalTimeoutMs(), abortReason);
                 }
 
                 // Re-add entity to source from snapshot
