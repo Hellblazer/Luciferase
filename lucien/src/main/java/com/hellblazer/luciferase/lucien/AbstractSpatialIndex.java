@@ -128,7 +128,7 @@ implements SpatialIndex<Key, ID, Content>,
     protected       SubdivisionStrategy<Key, ID, Content>            subdivisionStrategy;
     protected       StackBasedTreeBuilder<Key, ID, Content>          treeBuilder;
     
-    // k-NN caching (Phase 2: 20-30× speedup for cached hits)
+    // k-NN caching (Phase 2 design target: 20-30× speedup for cached hits; see KNNCacheBenchmarkTest, not a measured result)
     private final   java.util.concurrent.atomic.AtomicLong           spatialVersion = new java.util.concurrent.atomic.AtomicLong(0);
     private final   com.hellblazer.luciferase.lucien.cache.KNNCache<Key, ID> knnCache;
     // RDR-008: shared storage+concurrency nucleus handed to feature-object collaborators. Additive view over the six

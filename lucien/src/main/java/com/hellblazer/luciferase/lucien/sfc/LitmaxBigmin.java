@@ -40,7 +40,10 @@ import java.util.List;
  *
  * <h2>Key Properties</h2>
  * <ul>
- *   <li>For a 2×2×2 query box, at most 8 intervals are produced</li>
+ *   <li>An aligned power-of-two cube yields 1 interval. Any other box yields
+ *       one interval per maximal run of consecutive Morton codes among its
+ *       cells; the count has no small constant bound (13 for a 3×3×3 box at the
+ *       origin, 104 for 6×6×6 at (1,1,1), 194 for 8×8×8 at (1,1,1))</li>
  *   <li>Intervals are non-overlapping and together provide complete coverage</li>
  *   <li>Significantly faster than naive enumeration for large query boxes</li>
  * </ul>

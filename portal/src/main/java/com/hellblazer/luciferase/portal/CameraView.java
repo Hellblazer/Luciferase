@@ -133,7 +133,7 @@ public final class CameraView extends ImageView {
         viewTimer.stop();
     }
 
-    public void setFirstPersonNavigationEabled(boolean b) {
+    public void setFirstPersonNavigationEnabled(boolean b) {
         if (b) {
             // Navigation
             setMouseTransparent(false);

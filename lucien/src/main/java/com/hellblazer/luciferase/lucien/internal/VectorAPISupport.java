@@ -28,7 +28,7 @@ import org.slf4j.LoggerFactory;
  * This class provides:
  * <ul>
  *   <li>Runtime detection of Vector API availability</li>
- *   <li>CPU capability detection (AVX512, AVX2, scalar)</li>
+ *   <li>CPU capability detection (ARM NEON, x86_64 AVX2, scalar; AVX512 is declared but never detected)</li>
  *   <li>Dynamic enable/disable of SIMD optimizations</li>
  *   <li>Graceful fallback to scalar implementations</li>
  * </ul>
@@ -119,8 +119,13 @@ public class VectorAPISupport {
 
     /**
      * Gets the detected CPU vector capability level.
+     * <p>
+     * Detection is conservative and infers the level from {@code os.arch}: it
+     * returns {@link VectorCapability#ARM_NEON} on ARM64, {@link VectorCapability#AVX2}
+     * on any x86_64, and {@link VectorCapability#SCALAR} otherwise. It never returns
+     * {@link VectorCapability#AVX512}, even on a CPU that supports it.
      *
-     * @return CPU capability (AVX512, AVX2, or SCALAR)
+     * @return CPU capability (ARM_NEON, AVX2, or SCALAR)
      */
     public static VectorCapability getCPUCapability() {
         return CPU_CAPABILITY;
@@ -157,8 +162,12 @@ public class VectorAPISupport {
     /**
      * Detects CPU vector capabilities.
      * <p>
-     * Uses os.arch and java.vm.name to infer CPU capabilities.
-     * This is a heuristic - actual capabilities may vary.
+     * Uses os.arch to infer CPU capabilities (java.vm.name is read but both
+     * x86_64 branches return AVX2). This is a heuristic and is
+     * deliberately conservative: it stops at AVX2 on x86_64 and never returns
+     * {@link VectorCapability#AVX512}, because it does not probe the CPU's
+     * feature flags. Nothing in main code branches on the result, so the
+     * under-reporting does not change behavior.
      *
      * @return detected vector capability level
      */
@@ -172,10 +181,9 @@ public class VectorAPISupport {
             return VectorCapability.ARM_NEON;
         }
 
-        // x86_64 - try to detect AVX512 vs AVX2
+        // x86_64 - no AVX512 probe; report AVX2 (see method javadoc)
         if (arch.contains("amd64") || arch.contains("x86_64")) {
-            // Heuristic: Xeon Scalable, EPYC Milan+ typically have AVX512
-            // This is conservative - may miss some AVX512 CPUs
+            // Xeon Scalable and EPYC Zen 4+ have AVX512, but it is not probed here
             if (vmName.contains("graal") || vmName.contains("native")) {
                 // GraalVM Native Image - conservative assumption
                 log.debug("Detected x86_64 with GraalVM - assuming AVX2");
@@ -219,7 +227,13 @@ public class VectorAPISupport {
         /** x86_64 AVX2 (256-bit vectors) - Intel Haswell 2013+, AMD Excavator 2015+ */
         AVX2("AVX2 (256-bit)", 4),
 
-        /** x86_64 AVX-512 (512-bit vectors) - Intel Xeon Scalable, AMD Zen 4+ */
+        /**
+         * x86_64 AVX-512 (512-bit vectors) - Intel Xeon Scalable, AMD Zen 4+.
+         * <p>
+         * Declared but never returned: {@link #getCPUCapability()} detection is
+         * conservative and stops at {@link #AVX2}. Nothing in main code branches
+         * on this value.
+         */
         AVX512("AVX-512 (512-bit)", 8),
 
         /** ARM NEON (128-bit vectors) - ARM Cortex-A series, Apple M-series */

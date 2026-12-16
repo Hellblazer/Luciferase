@@ -28,8 +28,9 @@ import java.util.stream.Collectors;
  * "all queries on Tetree" design and found per-candidate {@code getEntity}
  * cost dominated {@link #findWithinRadius} for VoN's typical radii — the
  * dual-store dispatcher was introduced, routing range queries via flat-map
- * linear scan but keeping {@link #findKNearest} on the Tetree for its k-NN
- * cache benefit (0.5 μs lookup latency for cycled-query workloads).
+ * linear scan but keeping k-NN on the Tetree for its k-NN cache benefit
+ * (0.5 μs lookup latency for cycled-query workloads). That intermediate
+ * design is gone: {@link #findKNearest} now scans the flat map too.
  * <p>
  * The cold-cache benchmark
  * ({@code simulation/src/test/java/.../TetreeKNearestColdCacheBenchmark.java})
@@ -76,18 +77,20 @@ import java.util.stream.Collectors;
  * <p>
  * <b>Behavioral contract change vs the pre-mj7 implementation.</b>
  * {@link #updatePosition(UUID, Point3d)} is no longer a no-op — it propagates
- * the new centroid to the {@code Tetree} so the {@link #findKNearest} /
- * {@link #findClosestTo} path sees correct spatial bucketing. The flat map's
- * stored {@link Node} reference is unchanged since the {@link Node} reads
- * its position dynamically.
+ * the new centroid to the {@code Tetree} mirror. No query reads that mirror
+ * ({@link #findKNearest} and {@link #findClosestTo} scan the flat map, which
+ * reads each {@link Node}'s position dynamically), so the call only keeps the
+ * mirror consistent for a future Tetree-backed read path. The flat map's
+ * stored {@link Node} reference is unchanged.
  * <p>
  * <b>Coordinate domain.</b> {@link Tetree} requires non-negative coordinates
  * (tetrahedral SFC root is the positive octant). Callers must supply positions
  * in {@code [0, +&infin;)}<sup>3</sup>. Negative components produce an
- * {@link IllegalArgumentException} from the Tetree path.
+ * {@link IllegalArgumentException} from the Tetree mirror write in
+ * {@link #insert} / {@link #updatePosition}.
  * <p>
- * Thread-safe: {@link ConcurrentHashMap} for the flat store, {@link Tetree}'s
- * internal read/write locking for the spatial path.
+ * Thread-safe: {@link ConcurrentHashMap} for the flat store (all reads),
+ * {@link Tetree}'s internal read/write locking for the mirror (writes only).
  *
  * @author hal.hildebrand
  */
@@ -106,8 +109,9 @@ public class SpatialNeighborIndex {
      * {@link SpatialLevelHeuristic#computeDefault(float)} from {@code aoiRadius}. For
      * the canonical VoN configuration ({@code aoiRadius = 50}, world extent
      * {@code 200}) this resolves to level {@code 18} (cell-edge 8 units). The level
-     * is consumed by the Tetree path ({@link #findKNearest}); the flat-map path
-     * ({@link #findWithinRadius}) is level-agnostic.
+     * is used only when writing the Tetree mirror ({@link #insert},
+     * {@link #updatePosition}); every query ({@link #findKNearest},
+     * {@link #findWithinRadius}, ...) scans the flat map and ignores it.
      *
      * @param aoiRadius      Area of Interest radius
      * @param boundaryBuffer Additional buffer for boundary detection
@@ -120,9 +124,8 @@ public class SpatialNeighborIndex {
      * Create a spatial neighbor index with an explicit Tetree refinement level.
      * <p>
      * Use this constructor when the deployment's AoI distribution diverges from the
-     * heuristic-derived default. The level only affects the Tetree path
-     * ({@link #findKNearest} / {@link #findClosestTo}); the flat-map path is
-     * unaffected.
+     * heuristic-derived default. The level only affects where entities are
+     * stored in the write-only Tetree mirror; no query result depends on it.
      *
      * @param aoiRadius      Area of Interest radius
      * @param boundaryBuffer Additional buffer for boundary detection
@@ -169,13 +172,14 @@ public class SpatialNeighborIndex {
     }
 
     /**
-     * Update a node's spatial bucketing in the Tetree to reflect a new centroid.
+     * Update the Tetree mirror to reflect a new centroid.
      * <p>
      * The flat map's stored {@link Node} reference is unchanged (the {@link Node}
-     * reads its position dynamically). The Tetree's spatial pruning depends on
-     * the entity being stored at its current centroid, so callers that move a
-     * node's centroid MUST invoke this so subsequent {@link #findKNearest} /
-     * {@link #findClosestTo} queries see the correct spatial neighborhood.
+     * reads its position dynamically), and every query scans the flat map, so
+     * query results do not depend on this call. It keeps the write-only Tetree
+     * mirror at the node's current centroid; callers that move a node's centroid
+     * should still invoke it so a future Tetree-backed read path starts from a
+     * consistent mirror.
      *
      * @param nodeId      Node UUID
      * @param newPosition New centroid position (must have non-negative coordinates)

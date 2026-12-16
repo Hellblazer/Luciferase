@@ -19,9 +19,13 @@ import java.util.concurrent.locks.ReentrantLock;
  * - Cache k-NN results using composite query key (position + k + maxDistance)
  * - Version tracking for invalidation
  * - LRU eviction for memory management
- * - 20-30× speedup for cache hits (0.05-0.1ms vs 0.3-0.5ms)
+ * - Performance targets, not measured results: 20-30× speedup for cache hits
+ *   (0.05-0.1ms vs 0.3-0.5ms). {@code KNNCacheBenchmarkTest} states them but
+ *   asserts only looser upper bounds (hit under 0.2ms, miss under 2ms), and it
+ *   is skipped when {@code CI=true}.
  * 
- * Target hit rate: 50-70% for typical motion planning scenarios
+ * Target hit rate: 50-70% for typical motion planning scenarios (also a
+ * target, not a measurement)
  *
  * @author hal.hildebrand
  * @param <Key> Spatial key type (MortonKey or TetreeKey)
