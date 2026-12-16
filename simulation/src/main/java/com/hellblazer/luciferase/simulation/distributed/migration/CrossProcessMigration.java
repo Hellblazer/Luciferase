@@ -769,6 +769,11 @@ public class CrossProcessMigration implements AutoCloseable {
                     log.warn("PREPARE phase timed out for entity {} ({}ms > {}ms)",
                             entityId, prepareElapsed, config.phaseTimeoutMs());
                     recordFailure.accept("PREPARE_TIMEOUT");
+                    // Luciferase-icedt: PREPARE precedes the commit point, so aborting is free — but only
+                    // if the entity that removeEntity already took out of the source goes back.
+                    if (removed) {
+                        restoreToSource();
+                    }
                     // No WAL ABORT tombstone is written on timeout — see the no-tombstone note on abort()
                     // (Luciferase-9kjpt). The dangling PREPARE is left for recovery to roll back.
                     failAndUnlock("TIMEOUT");
@@ -797,6 +802,28 @@ public class CrossProcessMigration implements AutoCloseable {
         }
 
         /**
+         * Put the entity back into the source after a PREPARE that overran its timeout (Luciferase-icedt).
+         * A failed restore is reported the same way as a failed ABORT rollback.
+         */
+        private void restoreToSource() {
+            boolean restored;
+            try {
+                restored = !(source instanceof EntityStoreOperations testSource) || testSource.addEntity(snapshot);
+            } catch (Exception e) {
+                log.error("PREPARE-timeout restore threw for entity {}: {}", entityId, e.getMessage(), e);
+                restored = false;
+            }
+            if (!restored) {
+                log.error("PREPARE-timeout restore FAILED for entity {} - CRITICAL: Manual intervention required "
+                          + "(txn={}, source={}, dest={}, snapshot=[epoch={}, position={}])",
+                          entityId, txnId, source.getBubbleId(), dest.getBubbleId(),
+                          snapshot.epoch(), snapshot.position());
+                recordRollbackFailure.run();
+                recordOrphanedEntity.accept(entityId);
+            }
+        }
+
+        /**
          * COMMIT state: Add entity to destination.
          */
         private void commit() {
@@ -812,24 +839,23 @@ public class CrossProcessMigration implements AutoCloseable {
                 }
                 var commitElapsed = clockSupplier.getAsLong() - commitStart;
 
-                // Check per-phase timeout
-                if (commitElapsed > config.phaseTimeoutMs()) {
-                    log.warn("COMMIT phase timed out for entity {} ({}ms > {}ms)",
-                            entityId, commitElapsed, config.phaseTimeoutMs());
-                    recordFailure.accept("COMMIT_TIMEOUT");
-                    // COMMIT failed, need to ABORT
-                    abortReason = "COMMIT_TIMEOUT";
-                    currentState = State.ABORT;
-                    phaseStartTime = clockSupplier.getAsLong();
-                    abort();
-                    return;
+                // Luciferase-icedt: the destination's add is the commit point. An add that returned
+                // true is a positive ack, so a late ack still completes the migration forward;
+                // aborting would re-add the entity to the source while the destination keeps its copy.
+                // Only a refused add is aborted, and a slow refusal reports COMMIT_TIMEOUT.
+                var timedOut = commitElapsed > config.phaseTimeoutMs();
+                if (timedOut) {
+                    log.warn("COMMIT phase exceeded its timeout for entity {} ({}ms > {}ms); destination add {}",
+                            entityId, commitElapsed, config.phaseTimeoutMs(),
+                            added ? "completed, committing" : "was refused, aborting");
                 }
 
                 if (!added) {
-                    log.warn("Failed to add entity {} to destination", entityId);
-                    recordFailure.accept("COMMIT_FAILED");
+                    var reason = timedOut ? "COMMIT_TIMEOUT" : "COMMIT_FAILED";
+                    log.warn("Failed to add entity {} to destination ({})", entityId, reason);
+                    recordFailure.accept(reason);
                     // COMMIT failed, need to ABORT
-                    abortReason = "COMMIT_FAILED";
+                    abortReason = reason;
                     currentState = State.ABORT;
                     phaseStartTime = clockSupplier.getAsLong();
                     abort();

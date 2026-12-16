@@ -210,11 +210,11 @@ class CrossProcessMigrationTest {
     /**
      * Test 4: COMMIT timeout handling.
      * <p>
-     * Verifies:
-     * - Timeout detected after 100ms
-     * - Transaction aborted
-     * - Rollback executed
-     * - Metrics track failure
+     * The destination's add completes but takes longer than the phase timeout (Luciferase-icedt).
+     * The destination ack is the commit point, so the migration completes forward rather than
+     * aborting (an abort would re-add the entity to the source while the destination keeps its copy).
+     * Where the entity ends up is asserted against a tracking store in
+     * {@code CrossProcessMigrationTimeoutSafetyTest}; the refused-add abort path is asserted there too.
      */
     @Test
     @Timeout(5)
@@ -224,17 +224,18 @@ class CrossProcessMigrationTest {
         var destId = UUID.randomUUID();
 
         var source = createMockBubbleReference(sourceId, true);
-        // Destination that delays response beyond timeout
+        // Destination that acknowledges the add only after the phase timeout
         var dest = createDelayedBubbleReference(destId, 150);
 
         var result = migration.migrate(entityId, source, dest).get(2, TimeUnit.SECONDS);
 
-        assertFalse(result.success());
-        assertTrue(result.reason().contains("TIMEOUT") || result.reason().contains("COMMIT_FAILED"));
+        assertTrue(result.success(), "A completed destination add commits even when late, got " + result.reason());
+        assertEquals(destId, result.destProcessId());
 
-        // Verify abort executed
-        assertEquals(0, metrics.getSuccessfulMigrations());
-        assertEquals(1, metrics.getFailedMigrations());
+        // No abort: the entity must not be rolled back to the source
+        assertEquals(1, metrics.getSuccessfulMigrations());
+        assertEquals(0, metrics.getFailedMigrations());
+        assertEquals(0, metrics.getAborts());
     }
 
     /**
@@ -536,10 +537,12 @@ class CrossProcessMigrationTest {
 
         // First attempt: destination partitioned (timeout)
         var source = createMockBubbleReference(sourceId, true);
-        var destPartitioned = createDelayedBubbleReference(destId, 150);
+        // A partition is a slow add that never succeeds: a late positive ack would commit (Luciferase-icedt).
+        var destPartitioned = new TestBubbleReference(destId, true, 150, true);
 
         var result1 = migration.migrate(entityId, source, destPartitioned).get(2, TimeUnit.SECONDS);
         assertFalse(result1.success());
+        assertEquals("COMMIT_TIMEOUT", result1.reason());
 
         // Second attempt: destination recovered
         var destRecovered = createMockBubbleReference(destId, true);
