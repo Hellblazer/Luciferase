@@ -471,6 +471,8 @@ class RegionStreamerTest {
         fixture.fillWithEvictionPressure();
         assertTrue(fixture.cache.get(fixture.regionKeys.get(0)).isPresent(),
                    "Pinned region must survive eviction pressure");
+        assertTrue(fixture.cache.getStats().caffeineEvictionCount() > 0,
+                   "Control: the same pressure must evict unpinned entries, or surviving proves nothing");
 
         fixture.lookAway(a);
         fixture.cycle();
@@ -588,6 +590,64 @@ class RegionStreamerTest {
         fixture.streamer.onRegionBuilt(fixture.regionKeys.get(0).regionId(), fixture.builtFor(0));
 
         assertEquals(0, fixture.cache.getStats().pinnedCount(), "A closed client must not leave a pin behind");
+    }
+
+    // ===== Pooled buffer lifecycle (Luciferase-mz3qi) =====
+
+    /** A frame's pooled buffer goes back to the pool only once the send completes, and exactly once. */
+    @Test
+    void testPooledBuffer_notReturnedBeforeSendCompletes_thenReturnedOnce_onSuccess() {
+        var fixture = new StreamingFixture(20);
+        fixture.addRegions(1);
+        var sink = new SlowSinkContext("pool-client");
+        fixture.connectSeeingEverything(sink);
+        fixture.cycle();
+        fixture.cycle();   // flushed to the sink, not completed
+        assertEquals(1, sink.inFlight.size());
+
+        var stats = fixture.streamer.bufferPool.getStats();
+        assertEquals(1, stats.borrowCount());
+        assertEquals(0, stats.returnCount(), "Buffer must stay out of the pool while the send is in flight");
+
+        var completion = sink.inFlight.get(0);
+        completion.accept(null);
+        completion.accept(null);   // a sink that reports twice must not double-return
+        assertEquals(1, fixture.streamer.bufferPool.getStats().returnCount(), "Returned exactly once on success");
+    }
+
+    @Test
+    void testPooledBuffer_returnedOnce_onFailedSend() {
+        var fixture = new StreamingFixture(20);
+        fixture.addRegions(1);
+        var sink = new SlowSinkContext("pool-fail");
+        fixture.connectSeeingEverything(sink);
+        fixture.cycle();
+        fixture.cycle();
+        assertEquals(0, fixture.streamer.bufferPool.getStats().returnCount());
+
+        var completion = sink.inFlight.get(0);
+        completion.accept(new java.io.IOException("reset"));
+        completion.accept(new java.io.IOException("reset again"));
+
+        assertEquals(1, fixture.streamer.bufferPool.getStats().returnCount(), "Returned exactly once on failure");
+    }
+
+    /** Frames still buffered when the client closes are flushed to the sink, then returned once on completion. */
+    @Test
+    void testPooledBuffer_returnedOnce_afterClose() {
+        var fixture = new StreamingFixture(20);
+        fixture.addRegions(1);
+        var sink = new SlowSinkContext("pool-close");
+        fixture.connectSeeingEverything(sink);
+        fixture.streamer.streamingCycle();   // clock not advanced: the frame stays in the session buffer
+        assertEquals(0, sink.received.size());
+
+        fixture.streamer.onCloseInternal(sink, 1006, "gone");
+        assertEquals(1, sink.inFlight.size(), "Close flushes the buffered frame to the sink");
+        assertEquals(0, fixture.streamer.bufferPool.getStats().returnCount(), "Still in flight after close");
+
+        sink.completeAll(new java.io.IOException("closed"));
+        assertEquals(1, fixture.streamer.bufferPool.getStats().returnCount(), "Returned exactly once after close");
     }
 
     /**

@@ -968,10 +968,23 @@ class RenderingServerTest {
         }
     }
 
-    private static long liveBackfillThreads() {
+    private static java.util.Set<Thread> liveBackfillThreads() {
         return Thread.getAllStackTraces().keySet().stream()
                      .filter(t -> t.isAlive() && "backfill-retry".equals(t.getName()))
-                     .count();
+                     .collect(java.util.stream.Collectors.toSet());
+    }
+
+    /**
+     * shutdownNow() returns before the worker thread has exited, so a bare count taken right after a failed
+     * start() can still see it. Join every backfill thread that was not there before, then assert it is gone.
+     */
+    private static void assertNoNewBackfillThreads(java.util.Set<Thread> before) throws InterruptedException {
+        for (var t : liveBackfillThreads()) {
+            if (!before.contains(t)) {
+                t.join(5_000);
+                assertFalse(t.isAlive(), "Backfill executor thread must not outlive a failed start()");
+            }
+        }
     }
 
     /**
@@ -981,14 +994,14 @@ class RenderingServerTest {
      * setting, leave the server stopped, and leave no executor thread behind.
      */
     @Test
-    void testSecureDefaultsWithoutKeystoreFailsCleanly() {
+    void testSecureDefaultsWithoutKeystoreFailsCleanly() throws InterruptedException {
         var secure = RenderingServerConfig.secureDefaults("a-key");
         var config = new RenderingServerConfig(
             0, secure.upstreams(), secure.regionLevel(), secure.security(), secure.cache(), secure.build(),
             secure.maxEntitiesPerRegion(), secure.streaming(), secure.performance(),
             secure.worldMin(), secure.worldMax());
         server = new RenderingServer(config);
-        long threadsBefore = liveBackfillThreads();
+        var threadsBefore = liveBackfillThreads();
 
         var ex = assertThrows(IllegalStateException.class, () -> server.start(),
                               "TLS without a keystore must fail with a configuration exception, not an NPE");
@@ -996,14 +1009,14 @@ class RenderingServerTest {
                    "Message must name the missing setting: " + ex.getMessage());
 
         assertFalse(server.isStarted(), "Server must be left stopped");
-        assertEquals(threadsBefore, liveBackfillThreads(), "No backfill executor thread may remain");
+        assertNoNewBackfillThreads(threadsBefore);
         assertDoesNotThrow(() -> server.stop(), "stop() on a never-started server is a no-op");
 
         // start() is not wedged: a retry reports the same configuration error, not 'already started'
         var retry = assertThrows(IllegalStateException.class, () -> server.start());
         assertTrue(retry.getMessage().contains("keystorePath"),
                    "Retry must report the configuration error again: " + retry.getMessage());
-        assertEquals(threadsBefore, liveBackfillThreads());
+        assertNoNewBackfillThreads(threadsBefore);
     }
 
     /**
@@ -1018,13 +1031,12 @@ class RenderingServerTest {
                 BuildConfig.testing(), 1_000, StreamingConfig.testing(), PerformanceConfig.testing(),
                 0.0f, 1024.0f);
             server = new RenderingServer(config);
-            long threadsBefore = liveBackfillThreads();
+            var threadsBefore = liveBackfillThreads();
 
             assertThrows(Exception.class, () -> server.start());
 
             assertFalse(server.isStarted());
-            assertEquals(threadsBefore, liveBackfillThreads(),
-                         "Failed start() must shut down the backfill executor");
+            assertNoNewBackfillThreads(threadsBefore);
             assertDoesNotThrow(() -> server.stop());
         }
     }
