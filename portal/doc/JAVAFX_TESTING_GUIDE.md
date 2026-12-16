@@ -1,8 +1,8 @@
 # JavaFX Testing Guide
 
-**Date**: 2025-12-09
-**Task**: Luciferase-c3l (Phase 0.5)
-**Author**: Phase 0 Infrastructure - ESVO Inspector
+**Last Updated**: 2026-12-16
+**Status**: Current
+**Owner**: Project Maintainers
 
 ## Overview
 
@@ -91,16 +91,18 @@ public void testInitialization() {
 To run tests in headless mode without a display:
 
 ```bash
-mvn test -Dtestfx.headless=true
+mvn test -pl portal -Dtestfx.headless=true
 ```
 
-This automatically configures:
+When the `testfx.headless` system property is true, `JavaFXTestBase.ensureStarted` sets these properties before the toolkit starts:
 
 - `java.awt.headless=true`
 - `prism.order=sw` (software rendering)
 - `prism.text=t2k`
 - `glass.platform=Monocle`
 - `monocle.platform=Headless`
+
+The Monocle platform needs the Monocle jar on the test classpath. No `pom.xml` in this repository declares it, so a headless run that selects `glass.platform=Monocle` fails with the dependency missing unless the jar is added. Check this before relying on headless mode in CI.
 
 ### CI/CD Integration
 
@@ -133,7 +135,7 @@ For persistent headless configuration, add to `portal/pom.xml`:
 ### 1. Always Use runOnFxThreadAndWait()
 
 ```java
-// ✓ GOOD
+// Good
 @Test
 public void testGood() throws Exception {
     runOnFxThreadAndWait(() -> {
@@ -142,7 +144,7 @@ public void testGood() throws Exception {
     });
 }
 
-// ✗ BAD - May fail with threading issues
+// Bad: may fail with threading issues
 @Test
 public void testBad() {
     var box = new Box(1.0, 1.0, 1.0); // Not on FX thread!
@@ -182,7 +184,7 @@ public void testTransforms() throws Exception {
     runOnFxThreadAndWait(() -> {
         var box = new Box(1.0, 1.0, 1.0);
         box.setTranslateX(10.0);
-        assertEquals(10.0, box.getTranslateX()); // ✓ Test property
+        assertEquals(10.0, box.getTranslateX()); // Checks the property
         // Don't test actual pixels on screen
     });
 }
@@ -279,16 +281,9 @@ public void testMaterialProperties() throws Exception {
 }
 ```
 
-## Example Tests
+## Example tests
 
-See `JavaFXTestBaseExample.java` for comprehensive examples of:
-
-- Basic node creation
-- Scene graph operations
-- Material properties
-- Transform manipulation
-- Hierarchical structures
-- Batch node creation
+Seven test classes in `portal/src/test` extend `JavaFXTestBase`. The overlay tests (`overlay/GPUMemoryPaneTest`, `overlay/BeamMetricsOverlayTest`) are a good starting point. `JavaFXTestBaseExample.java` does not exist.
 
 ## Troubleshooting
 
@@ -305,13 +300,13 @@ If tests hang, check:
 This means you're creating JavaFX nodes outside of `runOnFxThreadAndWait()`:
 
 ```java
-// ✗ WRONG
+// Wrong
 @Test
 public void test() {
     var box = new Box(1.0, 1.0, 1.0); // Error!
 }
 
-// ✓ CORRECT
+// Correct
 @Test
 public void test() throws Exception {
     runOnFxThreadAndWait(() -> {
@@ -345,7 +340,7 @@ The following dependencies are configured in `portal/pom.xml`:
 </dependency>
 ```
 
-TestFX version is managed in the root `pom.xml`: **4.0.18**
+TestFX version is managed in the root `pom.xml` (`testfx-core` and `testfx-junit5`, 4.0.18).
 
 ## Architecture
 
@@ -373,27 +368,16 @@ JavaFX initialization happens once per JVM using:
 
 ## Performance Notes
 
-- JavaFX initialization adds ~500ms overhead per test class
-- Each test execution is fast (<10ms typically)
-- Headless mode is faster than headed mode
-- Consider grouping related tests in one class to amortize init cost
+- Group related tests in one class, since toolkit startup is paid once per JVM through `JavaFXTestBase`.
 
-## Future Enhancements
+## Not implemented
 
-Potential improvements for Phase 1+:
-
-- Add TestFX robot support for interaction testing
-- Screenshot capture for visual regression testing
-- Performance benchmarking helpers
-- Custom assertions for JavaFX properties
+The base class has no TestFX robot helpers, no screenshot comparison, no benchmarking helpers and no property assertion helpers.
 
 ## References
 
 - **TestFX Documentation**: https://github.com/TestFX/TestFX
 - **JavaFX Documentation**: https://openjfx.io/
 - **JavaFXTestBase**: `portal/src/test/java/com/hellblazer/luciferase/portal/JavaFXTestBase.java`
-- **Example Tests**: `portal/src/test/java/com/hellblazer/luciferase/portal/JavaFXTestBaseExample.java`
 
----
 
-*This guide completes Luciferase-c3l (Phase 0.5: Set up JavaFX testing infrastructure)*

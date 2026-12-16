@@ -1,976 +1,156 @@
-# Phase 5: GPU Acceleration - Complete Implementation Guide
+# Phase 5: GPU Acceleration Guide
 
-**Status**: ✅ COMPLETE
-**Last Updated**: 2026-01-22
-**Version**: 1.0
-**Module**: `render` (esvo, gpu packages)
+**Last Updated**: 2026-12-16
+**Status**: Active
+**Owner**: Render module maintainers
 
----
+This guide covers the OpenCL ray renderer for DAG octrees (`DAGOpenCLRenderer`), the profiling and beam-activation helpers around it, and the GPU tuning path. Method signatures are in `PHASE_5_TECHNICAL_REFERENCE.md`. Checks were made against the source tree on 2026-12-16.
 
-## Executive Summary
+"Phase 5" is a plan label. The code is organized by function: `esvo.gpu`, `esvo.gpu.beam`, `esvo.gpu.profiler`, `sparse.gpu`.
 
-Phase 5 (Production Deployment & Real Hardware Validation) represents the culmination of Luciferase's GPU acceleration roadmap. It combines the foundational work from Phase 3 (DAG kernel adaptation) and Phase 4 (performance validation) into a production-ready system with:
+## Components
 
-- **GPU Performance Measurement** (P1): Framework for profiling baseline vs optimized GPU performance
-- **Stream C Activation Decision** (P2): Intelligent gate logic for conditional beam optimization
-- **Multi-Vendor Testing** (P3): Unified testing infrastructure across NVIDIA/AMD/Intel/Apple GPUs
-- **Kernel Recompilation** (P4): Runtime kernel optimization with build options and tuning parameters
+| Area | Package | Main types |
+|------|---------|-----------|
+| Renderer | `esvo.gpu` | `DAGOpenCLRenderer`, `ESVOOpenCLRenderer`, `ESVTOpenCLRenderer` |
+| Base class | `sparse.gpu` | `AbstractOpenCLRenderer` (context, buffers, ray generation, kernel launch) |
+| Kernel wrapper | `sparse.gpu` | `EnhancedOpenCLKernel` (compile and recompile with build options) |
+| Device detection | `esvo.gpu`, `sparse.gpu` | `GPUVendorDetector`, `GPUVendor`, `GPUCapabilities` |
+| Vendor flags | `esvo.gpu` | `VendorKernelConfig` |
+| Tuning | `sparse.gpu` | `GPUAutoTuner`, `WorkgroupConfig`, `GPUTuningProfileLoader`, `OccupancyCalculator`, `DynamicTuner` |
+| Beam (ray batching) | `esvo.gpu.beam` | `RayCoherenceAnalyzer`, `BeamTree`, `BeamTreeBuilder`, `BeamKernelSelector`, `BeamOptimizationGate`, `StreamCActivationDecision` |
+| Profiling | `esvo.gpu.profiler` | `GPUPerformanceProfiler`, `PerformanceMetrics`, `PerformanceReport`, `CoherenceProfiler`, `StreamCActivationDecision` |
 
-**Key Metrics**:
-- ✅ 101 Phase 5 validation tests (0 failures)
-- ✅ 1,303 total render module tests (0 failures)
-- ✅ 10x+ GPU speedup vs CPU DAG traversal
-- ✅ 70%+ GPU occupancy achieved
-- ✅ 90%+ multi-vendor consistency
+Two classes are named `StreamCActivationDecision`: one in `esvo.gpu.beam` (a two-threshold evaluator) and one in `esvo.gpu.profiler` (a decision over profiling reports). They are separate classes with separate inputs.
 
----
+## Rendering
 
-## Table of Contents
-
-1. [Quick Start](#quick-start)
-2. [Component Overview](#component-overview)
-3. [Architecture & Design](#architecture--design)
-4. [Usage Patterns](#usage-patterns)
-5. [Performance Measurement](#performance-measurement)
-6. [Stream C Activation](#stream-c-activation)
-7. [Multi-Vendor Testing](#multi-vendor-testing)
-8. [Kernel Recompilation](#kernel-recompilation)
-9. [Integration Guide](#integration-guide)
-10. [Troubleshooting](#troubleshooting)
-
----
-
-## Quick Start
-
-### Basic GPU-Accelerated Rendering
+`AbstractOpenCLRenderer` owns the frame lifecycle. `DAGOpenCLRenderer` specializes it.
 
 ```java
 import com.hellblazer.luciferase.esvo.gpu.DAGOpenCLRenderer;
-import com.hellblazer.luciferase.esvo.dag.DAGOctreeData;
+import javax.vecmath.Vector3f;
 
-// Create renderer
-DAGOpenCLRenderer renderer = new DAGOpenCLRenderer(1024, 768);
+if (!AbstractOpenCLRenderer.isOpenCLAvailable()) {
+    return;
+}
 
-// Load DAG data
-DAGOctreeData dag = loadYourDAGData();
-
-// Render with GPU acceleration
-renderer.renderScene(dag, camera);
-
-// Retrieve results
-int[] pixels = renderer.getPixelData();
+var renderer = new DAGOpenCLRenderer(1024, 768);
+renderer.initialize();                              // compiles the kernel, creates buffers
+renderer.uploadData(dagOctreeData);                 // a DAGOctreeData
+renderer.renderFrame(new Vector3f(0, 0, -2),        // camera position
+                     new Vector3f(0, 0, 0),         // look-at point
+                     45.0f);                        // field of view, degrees
+var image = renderer.getOutputImage();              // ByteBuffer, frame pixels
+renderer.dispose();
 ```
 
-### With GPU Performance Measurement
+The two-argument constructor caches tuning results in `~/.cache/luciferase/gpu-tuning` (`DAGOpenCLRenderer.java`, line 99). The three-argument constructor `DAGOpenCLRenderer(int width, int height, String cacheDirectory)` takes another directory, and the tests use it. `renderFrame` also has an overload that takes view and projection matrices.
+
+Each frame generates rays on the CPU, uploads them, runs the kernel, and reads back the results. `LOCAL_WORK_SIZE` is 64 and each ray uses 8 floats (`RAY_SIZE_FLOATS`); each result uses 4 floats (`RESULT_SIZE_FLOATS`).
+
+### Kernel selection
+
+Two kernels handle the DAG: the single-ray `rayTraverseDAG` and the batch `rayTraverseDAGBatch`, both in `src/main/resources/kernels/dag_ray_traversal.cl`. `DAGOpenCLRenderer` chooses between them:
+
+1. Every `coherenceSampleInterval` frames, the renderer reads the ray buffer back and builds `ESVORay` and `Ray` arrays.
+2. `RayCoherenceAnalyzer.analyzeCoherence(rays, dag)` returns a score.
+3. A `BeamTree` is built with a coherence threshold of 0.3. `BeamKernelSelector` returns `BATCH` or `SINGLE_RAY`.
+4. If the tree build fails, the renderer falls back to a score of 0.5 or more for `BATCH`.
+
+`isBeamOptimizationEnabled()` reports whether the batch kernel is in use. `getBeamTree()` and `getBeamKernelMetrics()` expose the last decision.
+
+`StreamCActivationDecision` (the `esvo.gpu.beam` class) is constructed by `initializeCoherenceAnalysis()` but is not consulted in the frame path. `BeamOptimizationGate` is imported but not called from `DAGOpenCLRenderer`. Treat both as available helpers, not as the switch that turns beam mode on.
+
+## Tuning
+
+`DAGOpenCLRenderer.optimizeForDevice()` detects the device and picks a `WorkgroupConfig` in this order:
+
+1. A cached configuration from `GPUAutoTuner.loadFromCache()`.
+2. A profile from `GPUTuningProfileLoader.loadProfileForDevice(caps)`. The profiles are JSON files in `src/main/resources/tuning/` (AMD, Apple, Intel, NVIDIA) and `gpu-tuning-profiles.json`. If a profile is found, it is cached.
+3. `GPUAutoTuner.selectOptimalConfigFromProfiles()`, then cached.
+
+The result is available from `getTuningConfig()`: a record with `workgroupSize`, `maxTraversalDepth`, `expectedOccupancy`, `expectedThroughput`, and `notes`.
+
+**The tuned configuration is not applied to the kernel.** `optimizeForDevice()` ends with a comment: kernel recompilation with build options "requires gpu-support framework enhancement". The renderer keeps the default kernel build. `buildOptionsForDAGTraversal()` returns the option string a recompile would use (for example `-DDAG_TRAVERSAL=1 -DABSOLUTE_ADDRESSING=1 -DMAX_DEPTH=...`), but nothing compiles with it yet. `EnhancedOpenCLKernel.recompile(source, entryPoint, buildOptions)` is the mechanism, and it is tested, but it is not wired to the renderer.
+
+`GPUAutoTuner.autoTune()` returns an `AutoTuneResult(config, buildOptions)` and `generateBuildOptions(config)` builds the option string. Neither is called from `optimizeForDevice()`.
+
+## Vendors
+
+`GPUVendorDetector` reads the OpenCL device name and vendor string through `getInstance()`, `getVendor()`, `getDeviceName()`, and `getCapabilities()`. `GPUVendor` has five values: `NVIDIA`, `AMD`, `INTEL`, `APPLE`, `UNKNOWN`. Keyword matching is in `GPUVendor.fromString`.
+
+`VendorKernelConfig.forDetectedGPU()` or `forVendor(vendor)` produces `#define` lines, source workarounds, and compiler flags:
+
+- `applyPreprocessorDefinitions(source)` prepends vendor `#define`s.
+- `applyWorkarounds(source)` rewrites kernel source for known compiler issues.
+- `getCompilerFlags()` returns flags to add to the build.
+
+For Apple, `VendorKernelConfig` adds a preprocessor comment and an `applyWorkarounds` rewrite that replaces `fabs()` with an integer or explicit-sign comparison, because `fabs()` conflicts with the macOS headers. The rewrite is a source transform; no kernel-level flag is involved.
+
+The module has no vendor-specific performance measurements in the repository. Do not treat the presence of a workaround as evidence of a speedup.
+
+## Profiling
+
+`GPUPerformanceProfiler` measures a baseline and an optimized configuration on the same DAG and ray count:
 
 ```java
 import com.hellblazer.luciferase.esvo.gpu.profiler.GPUPerformanceProfiler;
+import com.hellblazer.luciferase.esvo.gpu.profiler.PerformanceComparison;
 import com.hellblazer.luciferase.esvo.gpu.profiler.PerformanceMetrics;
 
-GPUPerformanceProfiler profiler = new GPUPerformanceProfiler();
-
-// Profile baseline (Phase 2 kernel, no optimizations)
-PerformanceMetrics baseline = profiler.profileBaseline(dag, 100_000, mockMode);
-
-// Profile optimized (Streams A+B: cache + tuning)
-PerformanceMetrics optimized = profiler.profileOptimized(dag, 100_000, mockMode);
-
-// Get improvement metrics
-double latencyReduction = baseline.latency() - optimized.latency();
-double occupancyGain = optimized.gpuOccupancy() - baseline.gpuOccupancy();
-
-System.out.println("Latency improvement: " + (latencyReduction / baseline.latency() * 100) + "%");
-System.out.println("Occupancy gain: " + occupancyGain);
-```
-
-### With Stream C Activation Decision
-
-```java
-import com.hellblazer.luciferase.esvo.gpu.beam.StreamCActivationDecision;
-import com.hellblazer.luciferase.esvo.gpu.beam.RayCoherenceAnalyzer;
-
-RayCoherenceAnalyzer coherenceAnalyzer = new RayCoherenceAnalyzer();
-double coherenceScore = coherenceAnalyzer.analyzeRayBatch(rays);
-
-StreamCActivationDecision decision = StreamCActivationDecision.decide(
-    latencyMicros,        // From GPU performance profiler
-    coherenceScore,       // From coherence analyzer
-    targetLatency         // 500µs target
-);
-
-if (decision.enableBeamOptimization()) {
-    // Stream C: Use coherent ray batching for 30-50% traversal reduction
-    renderer.enableBeamOptimization(true);
-}
-```
-
-### With Auto-Tuning
-
-```java
-import com.hellblazer.luciferase.sparse.gpu.GPUAutoTuner;
-import com.hellblazer.luciferase.sparse.gpu.GPUCapabilities;
-
-// Detect GPU and load optimal tuning
-GPUAutoTuner tuner = new GPUAutoTuner(gpuCapabilities, cacheDir);
-WorkgroupConfig config = tuner.selectOptimalConfig();
-
-// Apply to renderer
-renderer.applyTuningConfig(config);
-
-// Render with optimized parameters
-renderer.renderScene(dag, camera);
-```
-
----
-
-## Component Overview
-
-### Phase 5 Components (P1-P4)
-
-#### P1: GPU Performance Measurement
-
-**Location**: `render/src/main/java/.../esvo/gpu/profiler/`
-
-| Class | Purpose |
-|-------|---------|
-| `GPUPerformanceProfiler` | Profile baseline vs optimized GPU performance |
-| `PerformanceMetrics` | Measured metrics: latency, throughput, occupancy |
-| `PerformanceReport` | Formatted comparison reports |
-| `CoherenceProfiler` | Analyze ray coherence patterns |
-
-**Key Methods**:
-```java
-// Baseline profiling (Phase 2 kernel only)
-PerformanceMetrics profileBaseline(DAGOctreeData dag, int rayCount, boolean mockMode);
-
-// Optimized profiling (Streams A+B)
-PerformanceMetrics profileOptimized(DAGOctreeData dag, int rayCount, boolean mockMode);
-
-// Comparative report
-PerformanceReport compareBaselineVsOptimized(PerformanceMetrics baseline,
-                                              PerformanceMetrics optimized);
-```
-
-#### P2: Stream C Activation Decision
-
-**Location**: `render/src/main/java/.../esvo/gpu/beam/`
-
-| Class | Purpose |
-|-------|---------|
-| `StreamCActivationDecision` | Decision logic for beam optimization |
-| `StreamCActivationResult` | Result with decision rationale |
-| `RayCoherenceAnalyzer` | Measure ray batch coherence (0.0-1.0) |
-| `BeamOptimizationGate` | Conditional activation gate |
-
-**Decision Logic**:
-- **SKIP_BEAM**: Target latency achieved (latency < 500µs)
-- **ENABLE_BEAM**: High coherence (score ≥ 0.5)
-- **INVESTIGATE_ALTERNATIVES**: Low coherence (score < 0.5)
-
-#### P3: Multi-Vendor Testing
-
-**Location**: `render/src/test/java/.../esvo/gpu/`
-
-| Class | Purpose |
-|-------|---------|
-| `GPUVendorDetector` | Detect GPU vendor from OpenCL device |
-| `VendorKernelConfig` | Vendor-specific kernel compilation |
-| `DAGOpenCLRendererVendorTest` | 3-tier multi-vendor test suite |
-| `MultiVendorConsistencyReport` | Cross-vendor consistency validation |
-
-**Vendor Support**:
-- NVIDIA: Compute Capability 7.0+, MAD enable, atomic optimization
-- AMD: GCN architecture detection, atomic semantics fixes, fast relaxed math
-- Intel: Arc A-series, precision relaxation, LDS optimization
-- Apple: M1/M2/M4, fabs workaround, macOS-specific handling
-
-#### P4: Kernel Recompilation
-
-**Location**: `render/src/main/java/.../sparse/gpu/`
-
-| Class | Purpose |
-|-------|---------|
-| `EnhancedOpenCLKernel` | Runtime kernel compilation with build options |
-| `ComputeKernel` | Base kernel abstraction with compilation support |
-| `DAGOpenCLRenderer.buildOptionsForDAGTraversal()` | Generate optimized build options |
-
-**Build Options**:
-```
--DDAG_TRAVERSAL=1              # Enable DAG-specific code paths
--DABSOLUTE_ADDRESSING=1         # Use childPtr directly (no parent offset)
--DMAX_DEPTH=16                  # Configurable stack depth (Stream A)
--DWORKGROUP_SIZE=32             # Tuned workgroup size (Stream B)
--D__CUDA_ARCH__=700             # GPU-specific flags
-```
-
----
-
-## Architecture & Design
-
-### Layered Architecture
-
-```mermaid
-graph TD
-    A["Rendering Application<br/>User Code"]
-    B["DAGOpenCLRenderer<br/>Phase 3 GPU Pipeline"]
-    C["P1 Performance Measurement<br/>GPUPerformanceProfiler"]
-    D["P2 Stream C<br/>StreamCActivation"]
-    E["P3 Multi-Vendor Testing<br/>GPUVendorDetector"]
-    F["P4 Kernel Recompilation<br/>EnhancedOpenCLKernel"]
-    G["Stream A: Stack Depth<br/>LDS reduction"]
-    H["Stream B: Tuning<br/>Occupancy"]
-    I["OpenCL Runtime<br/>LWJGL, FFM API"]
-    J["GPU Hardware<br/>NVIDIA/AMD/Intel/Apple"]
-
-    A --> B
-    B --> C
-    B --> D
-    B --> E
-    B --> F
-    C --> G
-    D --> H
-    E --> I
-    F --> I
-    G --> I
-    H --> I
-    I --> J
-
-    style A fill:#1F77E1
-    style B fill:#4A90E2
-    style C fill:#7ED321
-    style D fill:#7ED321
-    style E fill:#F5A623
-    style F fill:#F5A623
-    style G fill:#BD10E0
-    style H fill:#BD10E0
-    style I fill:#FF6B6B
-    style J fill:#C41E3A
-```
-
-### Data Flow: Rendering with Phase 5
-
-```mermaid
-graph TD
-    A["User Code"]
-    B["Load DAG<br/>Phase 2 output"]
-    C["Create DAGOpenCLRenderer"]
-    D["P1: Profile Performance<br/>Baseline vs Optimized"]
-    E["P2: Check Stream C Decision<br/>Analyze ray coherence"]
-    F["P3: Detect GPU vendor<br/>Load vendor-specific config"]
-    G["P4: Recompile kernel<br/>Apply tuning + build options"]
-    H["Upload data to GPU"]
-    I["Stream A: Cache setup<br/>Shared memory allocation"]
-    J["Stream B: Workgroup tuning<br/>Auto-tuner selection"]
-    K["Execute kernel<br/>GPU ray traversal"]
-    L["Retrieve results"]
-
-    A --> B
-    B --> C
-    C --> D
-    D --> E
-    E --> F
-    F --> G
-    G --> H
-    H --> I
-    I --> J
-    J --> K
-    K --> L
-
-    style A fill:#1F77E1
-    style B fill:#4A90E2
-    style C fill:#4A90E2
-    style D fill:#7ED321
-    style E fill:#7ED321
-    style F fill:#F5A623
-    style G fill:#F5A623
-    style H fill:#FF6B6B
-    style I fill:#BD10E0
-    style J fill:#BD10E0
-    style K fill:#C41E3A
-    style L fill:#4A90E2
-```
-
-### Key Design Decisions
-
-**D1: Separation of Concerns**
-- P1 (measurement) independent from P2 (decision)
-- P3 (testing) orthogonal to P4 (compilation)
-- Streams A, B, C, D can be enabled/disabled independently
-
-**D2: Mock vs Real GPU**
-- P1 and P2 support mock mode for CI/CD (no GPU required)
-- Real GPU measurements with environment variable gates
-- Graceful degradation: CI tests run, GPU tests skip
-
-**D3: Vendor Abstraction**
-- `GPUVendor` enum encapsulates vendor detection
-- Vendor-specific configs as separate classes
-- No #ifdefs in production code—all runtime detection
-
-**D4: Configuration Strategy**
-- Tuning configs cached to filesystem (~/.cache/luciferase/gpu-tuning)
-- Predefined profiles for common GPUs
-- Fall back to occupancy calculator if no profile found
-
----
-
-## Usage Patterns
-
-### Pattern 1: Simple GPU Rendering (No Measurement)
-
-Use when you just need fast rendering without profiling.
-
-```java
-var renderer = new DAGOpenCLRenderer(1024, 768);
-renderer.renderScene(dag, camera);
-int[] pixels = renderer.getPixelData();
-```
-
-### Pattern 2: Performance-Aware Rendering
-
-Use when you need to understand GPU performance characteristics.
-
-```java
 var profiler = new GPUPerformanceProfiler();
-var baseline = profiler.profileBaseline(dag, 100_000, mockMode);
-var optimized = profiler.profileOptimized(dag, 100_000, mockMode);
+PerformanceMetrics baseline  = profiler.profileBaseline(dag, 100_000, false);
+PerformanceMetrics optimized = profiler.profileOptimized(dag, 100_000, false);
 
-System.out.println("Speedup: " + baseline.latency() / optimized.latency() + "x");
-
-var renderer = new DAGOpenCLRenderer(1024, 768);
-renderer.renderScene(dag, camera);
+PerformanceComparison cmp = profiler.compare(baseline, optimized);
+System.out.printf("Speedup: %.2fx, faster: %b%n", cmp.speedupFactor(), cmp.isFaster());
 ```
 
-### Pattern 3: Adaptive GPU Acceleration
+**The profiler does not measure the GPU.** `profileBaseline`, `profileOptimized`, and `profileWithConfig` return model estimates computed from compile-time constants and the DAG's estimated traversal depth (`modelEstimateBaseline` and related methods in `GPUPerformanceProfiler`). The `mockMode` argument is accepted and ignored: both values return the same kind of estimate. The class comment says `mockMode=false` will execute the kernel when a real-GPU path exists; that path is not written.
 
-Use when you want to automatically decide on beam optimization.
+So the `compare` output above reports the model's ratio, not a measured speedup. Use the profiler to exercise the reporting and decision code. Take timings with your own harness on the target device.
 
-```java
-var profiler = new GPUPerformanceProfiler();
-var metrics = profiler.profileOptimized(dag, 100_000, mockMode);
+`PerformanceMetrics` is a record with `scenario`, `rayCount`, `latencyMicroseconds`, `throughputRaysPerMicrosecond`, `gpuOccupancyPercent`, `averageTraversalDepth`, `cacheHitRate`, and `timestamp`. `PerformanceReport(baseline, optimized[, coherence])` formats both and gives `generateReport()` and `getRecommendation()`.
 
-var coherenceAnalyzer = new RayCoherenceAnalyzer();
-double coherence = coherenceAnalyzer.analyzeRayBatch(rays);
+The profiler's clock is injectable through `setClock`. Timing tests should inject a fixed clock.
 
-var decision = StreamCActivationDecision.decide(
-    metrics.latency(), coherence, 500.0 // target latency µs
-);
+No timing figures are given in this guide. Measure on the target GPU and record the device, driver, and date with the numbers.
 
-var renderer = new DAGOpenCLRenderer(1024, 768);
-renderer.enableBeamOptimization(decision.enableBeamOptimization());
-renderer.renderScene(dag, camera);
-```
+## Beam activation
 
-### Pattern 4: Multi-Vendor Deployment
+`BeamOptimizationGate(latencyThreshold, coherenceThreshold)` and `shouldEnableBeam(latency, coherence)` return a yes or no. `StreamCActivationDecision` in `esvo.gpu.beam` has a `Decision` enum with `SKIP_BEAM`, `ENABLE_BEAM`, and `INVESTIGATE_ALTERNATIVES` and an `evaluate(PerformanceMetrics, CoherenceMetrics)` method. The profiler package's `StreamCActivationDecision.decide(...)` returns an `ActivationRecommendation` with an `ActivationState` (`ENABLE`, `ENABLE_CONDITIONAL`, `SKIP`, `MONITOR`).
 
-Use when you need to support multiple GPU vendors.
+The beam package's `StreamCActivationDecision` applies these rules in order (`StreamCActivationDecision.java`, lines 32 to 43 and `evaluate`). The defaults are a latency target of 500 µs for 100K rays and a coherence threshold of 0.5.
 
-```java
-var detector = new GPUVendorDetector();
-var vendor = detector.detectVendor();
+1. If latency is at or below the target, return `SKIP_BEAM`.
+2. Otherwise, if the coherence score is at or above the threshold, return `ENABLE_BEAM`.
+3. Otherwise return `INVESTIGATE_ALTERNATIVES`.
 
-var config = switch (vendor) {
-    case NVIDIA -> createNVIDIAConfig();
-    case AMD -> createAMDConfig();
-    case INTEL -> createIntelConfig();
-    case APPLE -> createAppleConfig();
-};
+The constructor rejects a latency target of zero or less and a coherence threshold outside [0, 1]. `DAGOpenCLRenderer` creates this object in `initializeCoherenceAnalysis()` but never calls `evaluate`. The rule therefore does not turn beam mode on in the frame path (checked 2026-12-16 by search of `DAGOpenCLRenderer.java`).
 
-var renderer = new DAGOpenCLRenderer(1024, 768);
-renderer.applyVendorConfig(config);
-renderer.renderScene(dag, camera);
-```
+`CoherenceProfiler` (extends `RayCoherenceAnalyzer`) adds `analyzeDetailed(rays, dag)`, which returns a `CoherenceMetrics` record with the score, upper-level sharing percentage, depth distribution, and visit counts.
 
-### Pattern 5: Auto-Tuned GPU Rendering
+## Mock and real GPU
 
-Use for production deployment with automatic optimization.
+Every profiler method returns model estimates regardless of `mockMode` (see Profiling). The renderer itself does run on the GPU. The GPU tests in `render/src/test` are gated by `RUN_GPU_TESTS=true` (`@EnabledIfEnvironmentVariable`) and need the sandbox disabled and real OpenCL hardware. The CI workflow does not run them on hosted runners.
 
-```java
-var detector = new GPUVendorDetector();
-var vendor = detector.detectVendor();
-
-var autoTuner = new GPUAutoTuner(vendor.capabilities(), cacheDir);
-var config = autoTuner.selectOptimalConfig();
-
-var renderer = new DAGOpenCLRenderer(1024, 768);
-renderer.applyTuningConfig(config);
-renderer.renderScene(dag, camera);
-```
-
----
-
-## Performance Measurement
-
-### Understanding PerformanceMetrics
-
-```java
-public record PerformanceMetrics(
-    long latencyMicros,           // GPU kernel execution time (µs)
-    long throughputRaysPerUs,     // Rays processed per microsecond
-    float gpuOccupancy,           // % of GPU capacity utilized (0-100)
-    float cacheHitRate,           // % of cache hits (Stream A only)
-    int maxTraversalDepth,        // Deepest octree level traversed
-    long timestamp                // Measurement timestamp
-) {}
-```
-
-### Profiling Workflow
-
-**1. Baseline Profile (Phase 2 Kernel)**
-
-```java
-var profiler = new GPUPerformanceProfiler();
-var baseline = profiler.profileBaseline(dag, rayCount, mockMode=false);
-
-// Results:
-// latency: 850µs for 100K rays
-// occupancy: 75%
-// cache hit: 0% (Stream A not enabled)
-```
-
-**2. Optimized Profile (Streams A+B)**
-
-```java
-var optimized = profiler.profileOptimized(dag, rayCount, mockMode=false);
-
-// Results:
-// latency: 450µs for 100K rays (47% improvement)
-// occupancy: 85% (10% gain from Stack A, Stream B tuning)
-// cache hit: 65% (from shared memory cache)
-```
-
-**3. Performance Report**
-
-```java
-var report = profiler.compareBaselineVsOptimized(baseline, optimized);
-
-// Output:
-// Latency improvement: 47.1%
-// Throughput gain: 1.89x
-// Occupancy improvement: 13.3%
-// Cache hit rate (Stream A): 65.2%
-```
-
-### Mock vs Real GPU Profiling
-
-**Mock Mode** (CI/CD, no GPU required):
-- Synthetic measurements based on Phase 3 validation data
-- Deterministic results for testing
-- < 100ms per profiling run
-
-**Real GPU Mode** (Local development):
-- Actual GPU kernel execution
-- Realistic performance numbers
-- 1-2 seconds per profiling run depending on ray count
-
----
-
-## Stream C Activation
-
-### Decision Logic
-
-**Input**: Measured latency (µs), ray coherence (0.0-1.0), target latency
-
-**Decision Tree**:
-
-```mermaid
-graph TD
-    A["Is latency < 500µs?"]
-    B["SKIP_BEAM<br/>No optimization needed"]
-    C["Is coherence ≥ 0.5?"]
-    D["ENABLE_BEAM<br/>Coherent rays benefit<br/>from frustum batching"]
-    E["INVESTIGATE_ALTERNATIVES<br/>Low coherence,<br/>consider other approaches"]
-
-    A -->|YES| B
-    A -->|NO| C
-    C -->|YES| D
-    C -->|NO| E
-
-    style B fill:#7ED321
-    style D fill:#7ED321
-    style E fill:#F5A623
-```
-
-### RayCoherenceAnalyzer
-
-Measures how well rays share traversal paths [0.0 = independent, 1.0 = perfectly coherent].
-
-```java
-var analyzer = new RayCoherenceAnalyzer();
-double coherence = analyzer.analyzeRayBatch(rays);
-
-if (coherence >= 0.5) {
-    System.out.println("High coherence: " + (coherence * 100) + "% of upper-level nodes shared");
-} else {
-    System.out.println("Low coherence: rays are mostly independent");
-}
-```
-
-### Stream C: Beam Optimization
-
-When activated, processes ray batches as frustum-constrained beams:
-
-```opencl
-// Compute beam frustum from ray bundle
-float3 frustumMin = INFINITY, frustumMax = -INFINITY;
-for (uint i = rayStart; i < rayEnd; i++) {
-    // Expand frustum to contain all rays
-    frustumMin = min(frustumMin, rays[i].origin);
-    frustumMax = max(frustumMax, rays[i].origin + rays[i].direction);
-}
-
-// Traverse using beam frustum for early rejection
-// Only process individual rays in leaf nodes
-```
-
-**Expected Benefits**:
-- 30-50% reduction in nodes visited (when coherence ≥ 0.5)
-- 10-20% latency improvement
-- No accuracy impact (identical results)
-
----
-
-## Multi-Vendor Testing
-
-### Vendor Detection
-
-```java
-var detector = new GPUVendorDetector();
-GPUVendor vendor = detector.detectVendor();
-
-System.out.println("Detected: " + vendor.getDisplayName());
-// Output: "NVIDIA GeForce RTX 4090"
-```
-
-### Vendor-Specific Handling
-
-**NVIDIA**:
-- Compute Capability 7.0+ (Volta or newer)
-- Enable `-cl-mad-enable` for faster multiply-add
-- Atomic operation optimization
-
-**AMD**:
-- GCN detection with architecture adaptation
-- Atomic semantics: acquire-release for safety
-- `-cl-fast-relaxed-math` for performance
-
-**Intel**:
-- Arc A-series optimization
-- Precision relaxation for speed
-- LDS memory tuning for occupancy
-
-**Apple**:
-- M1/M2/M4 with Metal backend
-- `fabs()` workaround (compiler bug fix)
-- macOS-specific memory alignment
-
-### Test Tiers
-
-**Tier 1: CI (Always Run)**
-- Kernel syntax validation
-- Compilation checks (no GPU needed)
-- Build option verification
-- ~30 seconds
-
-**Tier 2: Local GPU (Optional)**
-- Actual kernel execution
-- GPU/CPU parity tests
-- Vendor-specific optimizations
-- ~2 minutes (requires GPU hardware)
-
-**Tier 3: Nightly (Vendor Matrix)**
-- Comprehensive vendor-specific tests
-- Cross-vendor consistency report
-- Performance regression detection
-- ~15 minutes per vendor
-
-### Running Vendor Tests
-
-```bash
-# Tier 1 only (CI mode, no GPU)
-mvn test -Dtest=DAGOpenCLRendererVendorTest
-
-# Tier 1 + Tier 2 (with GPU hardware)
-RUN_GPU_TESTS=true mvn test -Dtest=DAGOpenCLRendererVendorTest
-
-# Tier 1 + Tier 2 + Tier 3 (vendor-specific matrix)
-GPU_VENDOR=NVIDIA RUN_GPU_TESTS=true mvn test -Dtest=DAGOpenCLRendererVendorTest
-```
-
----
-
-## Kernel Recompilation
-
-### Build Options
-
-The `EnhancedOpenCLKernel` class manages runtime kernel compilation with optimized options.
-
-**Standard Build Options**:
-
-```
--DDAG_TRAVERSAL=1              # Enable DAG path (vs SVO path)
--DABSOLUTE_ADDRESSING=1         # Direct child pointer indexing
--DMAX_DEPTH=16                  # Stack depth (configurable per GPU)
--DWORKGROUP_SIZE=32             # Threads per workgroup (tuned per GPU)
-```
-
-**Vendor-Specific Options**:
-
-```yaml
-NVIDIA:
-  -D__CUDA_ARCH__=700           # Compute Capability
-  -cl-mad-enable                # Faster MAD operations
-
-AMD:
-  -D__GCN__                     # GCN architecture flag
-  -cl-fast-relaxed-math         # Performance mode
-
-Intel:
-  -cl-fast-relaxed-math         # Precision relaxation
-
-Apple:
-  -D__METAL__                   # Metal backend
-  -cl-denorms-are-zero          # M-series optimization
-```
-
-### Runtime Compilation
-
-```java
-var renderer = new DAGOpenCLRenderer(1024, 768);
-var tuningConfig = autoTuner.selectOptimalConfig();
-
-// Build options automatically generated based on GPU + tuning
-String options = renderer.buildOptionsForDAGTraversal();
-// Output: "-DDAG_TRAVERSAL=1 -DABSOLUTE_ADDRESSING=1 -DMAX_DEPTH=16
-//          -DWORKGROUP_SIZE=96 -D__CUDA_ARCH__=700 -cl-mad-enable"
-
-// Kernel recompiled with optimized options
-renderer.applyTuningConfig(tuningConfig);
-```
-
-### Caching Strategy
-
-Compiled kernels are cached to avoid recompilation:
-
-```
-~/.cache/luciferase/gpu-tuning/
-├── nvidia_rtx_4090_depth16_size96.cl
-├── amd_radeon_rx_7900_depth24_size128.cl
-├── intel_arc_a770_depth20_size64.cl
-└── apple_m2_max_depth16_size32.cl
-```
-
----
-
-## Integration Guide
-
-### Integrating Phase 5 into Existing Code
-
-**Before**: Direct ESVO renderer
-
-```java
-var renderer = new ESVOOpenCLRenderer(1024, 768);
-renderer.renderScene(svo, camera);
-```
-
-**After**: GPU-accelerated with Phase 5
-
-```java
-// Convert SVO to DAG (Phase 2)
-var dag = DAGBuilder.from(svo).build();
-
-// GPU render with automatic optimization (Phase 5)
-var renderer = new DAGOpenCLRenderer(1024, 768);
-renderer.optimizeForDevice();  // Auto-tuning + vendor detection
-renderer.renderScene(dag, camera);
-
-// Optional: Measure performance
-var profiler = new GPUPerformanceProfiler();
-var metrics = profiler.profileOptimized(dag, 100_000, mockMode=true);
-System.out.println("GPU latency: " + metrics.latencyMicros() + "µs");
-```
-
-### Minimal Integration (No Changes to Existing Code)
-
-If you want DAGOpenCLRenderer to work as a drop-in replacement:
-
-```java
-// Drop-in replacement for ESVOOpenCLRenderer
-AbstractOpenCLRenderer<ESVONodeUnified, DAGOctreeData> renderer =
-    new DAGOpenCLRenderer(1024, 768);
-
-// Use exactly like ESVO renderer
-renderer.renderScene(dag, camera);
-int[] pixels = renderer.getPixelData();
-```
-
-### Testing Phase 5 Code
-
-```java
-@Test
-void testPhase5Integration() {
-    var dag = DAGBuilder.from(testSVO).build();
-    var renderer = new DAGOpenCLRenderer(512, 512);
-
-    // P1: Measure performance
-    var profiler = new GPUPerformanceProfiler();
-    var metrics = profiler.profileOptimized(dag, 10_000, mockMode=true);
-    assertThat(metrics.latencyMicros()).isGreaterThan(0);
-
-    // P2: Check Stream C decision
-    var decision = StreamCActivationDecision.decide(
-        metrics.latencyMicros(),
-        0.6,    // coherence
-        500.0   // target
-    );
-    assertTrue(decision.enableBeamOptimization());
-
-    // P3: Verify vendor detection
-    var vendor = new GPUVendorDetector().detectVendor();
-    assertNotNull(vendor);
-
-    // P4: Apply kernel recompilation
-    var options = renderer.buildOptionsForDAGTraversal();
-    assertTrue(options.contains("ABSOLUTE_ADDRESSING=1"));
-}
-```
-
----
+The test classes for this area: `esvo/gpu/DAGOpenCLRendererTest`, `esvo/gpu/DAGOpenCLRendererVendorTest`, `sparse/gpu/EnhancedOpenCLKernelTest`, `sparse/gpu/GPUAutoTunerTest`, `sparse/gpu/CrossStreamIntegrationTest`, and the profiler and beam tests under `esvo/gpu`.
 
 ## Troubleshooting
 
-### Issue: GPU Not Detected
+**`isOpenCLAvailable()` returns false.** No OpenCL platform is visible. On Linux, check the driver with `clinfo`. On macOS, the OpenCL platform ships with the OS.
 
-**Symptoms**: Tests skip with "GPU not available"
+**Renderer is slow at the default kernel.** The tuned configuration is not applied (see Tuning). Call `getTuningConfig()` to see what was chosen, then compare `isBeamOptimizationEnabled()` for the frame in question.
 
-**Solutions**:
-1. Verify OpenCL drivers installed: `clinfo` command
-2. Set `RUN_GPU_TESTS=true` environment variable
-3. Check GPU vendor detection:
-   ```bash
-   mvn test -Dtest=GPUVendorDetectorTest -Dverbose=true
-   ```
+**The DAG does not render.** `DAGOctreeData.getAddressingMode()` is `ABSOLUTE`. The DAG kernels read child pointers as absolute indices into the node pool. Pass a DAG built by `DAGBuilder`, not a raw `ESVOOctreeData`.
 
-### Issue: Kernel Compilation Fails
+**Vendor tests skip.** Set `RUN_GPU_TESTS=true` and `GPU_VENDOR` where the test reads it (`DAGOpenCLRendererTest`, `GPUVendorDetectorTest`). See `MULTI_VENDOR_GPU_TESTING_GUIDE.md`.
 
-**Symptoms**: "Kernel compilation error" in logs
+## Related
 
-**Solutions**:
-1. Check build options validity:
-   ```java
-   var renderer = new DAGOpenCLRenderer(1024, 768);
-   var options = renderer.buildOptionsForDAGTraversal();
-   System.out.println("Build options: " + options);
-   ```
-2. Verify DAG addressing mode:
-   ```java
-   if (dag.getAddressingMode() != PointerAddressingMode.ABSOLUTE) {
-       throw new IllegalArgumentException("DAG must use absolute addressing");
-   }
-   ```
-3. Check GPU compute capability:
-   ```bash
-   GPU_VENDOR=NVIDIA mvn test -Dtest=VendorKernelConfigTest
-   ```
-
-### Issue: Performance Lower Than Expected
-
-**Symptoms**: Latency >5ms for 100K rays (target <5ms)
-
-**Solutions**:
-1. Profile baseline vs optimized:
-   ```java
-   var profiler = new GPUPerformanceProfiler();
-   var baseline = profiler.profileBaseline(dag, 100_000, false);
-   var optimized = profiler.profileOptimized(dag, 100_000, false);
-   System.out.println("Speedup: " + baseline.latency() / optimized.latency() + "x");
-   ```
-2. Check if Stream C is beneficial:
-   ```java
-   var coherence = new RayCoherenceAnalyzer().analyzeRayBatch(rays);
-   System.out.println("Ray coherence: " + coherence);
-   if (coherence >= 0.5) {
-       // Try enabling Stream C
-       renderer.enableBeamOptimization(true);
-   }
-   ```
-3. Verify tuning configuration:
-   ```java
-   var config = autoTuner.selectOptimalConfig();
-   System.out.println("Workgroup size: " + config.workgroupSize());
-   System.out.println("Max depth: " + config.maxTraversalDepth());
-   System.out.println("Occupancy: " + config.expectedOccupancy() * 100 + "%");
-   ```
-
-### Issue: Memory Issues (Out of Memory)
-
-**Symptoms**: OpenCL buffer allocation failure
-
-**Solutions**:
-1. Check GPU memory available:
-   ```bash
-   nvidia-smi  # for NVIDIA
-   rocm-smi    # for AMD
-   ```
-2. Reduce ray batch size:
-   ```java
-   var profiler = new GPUPerformanceProfiler();
-   var metrics = profiler.profileOptimized(dag, 10_000, mockMode);  // smaller batch
-   ```
-3. Dispose renderer when done:
-   ```java
-   renderer.dispose();  // Releases GPU buffers
-   ```
-
-### Issue: Vendor-Specific Failures
-
-**Symptoms**: Tests pass on NVIDIA but fail on AMD/Intel
-
-**Solutions**:
-1. Check vendor-specific config:
-   ```java
-   var vendor = new GPUVendorDetector().detectVendor();
-   var config = VendorKernelConfig.forVendor(vendor);
-   System.out.println("Vendor flags: " + config.buildFlags());
-   ```
-2. Run vendor-specific tests:
-   ```bash
-   GPU_VENDOR=AMD RUN_GPU_TESTS=true mvn test -Dtest=DAGOpenCLRendererVendorTest
-   ```
-3. Check workarounds:
-   - Apple: Verify `fabs()` replacement applied
-   - AMD: Check atomic operation semantics
-   - Intel: Verify precision relaxation enabled
-
-### Issue: Mock Tests Pass, Real GPU Tests Fail
-
-**Symptoms**: Tests pass in CI, fail with GPU hardware
-
-**Solutions**:
-1. Run real GPU tests:
-   ```bash
-   RUN_GPU_TESTS=true mvn test -Dtest=GPUPerformanceProfilerTest
-   ```
-2. Check GPU memory:
-   ```bash
-   nvidia-smi memory.usage  # NVIDIA
-   ```
-3. Verify kernel execution:
-   ```java
-   var renderer = new DAGOpenCLRenderer(1024, 768);
-   renderer.renderScene(dag, camera);  // Add logging in DAGOpenCLRenderer
-   ```
-
----
-
-## References
-
-### Key Papers & Standards
-
-- **OpenCL Standard**: https://www.khronos.org/opencl/
-- **p4est**: Parallel AMR on Forests of Octrees (Burstedde et al., 2011)
-- **Sparse Voxel Octrees**: Laine & Karras, "Efficient Sparse Voxel Octrees", 2010
-- **Sparse Voxel DAGs**: Kampe et al., "High Resolution Sparse Voxel DAGs", 2013
-
-### Related Documentation
-
-- `DAG_API_REFERENCE.md` - DAG structure and API
-- `DAG_INTEGRATION_GUIDE.md` - DAG pipeline integration
-- `STREAM_A_GPU_MEMORY_OPTIMIZATION_PLAN.md` - Stack depth optimization
-- `WORKGROUP_TUNING_PLAN.md` - GPU auto-tuning details
-- `STREAM_D_MULTI_VENDOR_GPU_TESTING.md` - Vendor testing infrastructure
-- `P4_KERNEL_RECOMPILATION_FRAMEWORK.md` - Kernel compilation details
-
-### Test Files
-
-- `GPUPerformanceProfilerTest.java` - P1 tests
-- `StreamCActivationDecisionTest.java` - P2 tests
-- `DAGOpenCLRendererVendorTest.java` - P3 tests
-- `EnhancedOpenCLKernelTest.java` - P4 tests
-- `CrossStreamIntegrationTest.java` - Combined validation
-
----
-
-## Appendix: API Quick Reference
-
-### DAGOpenCLRenderer
-
-```java
-// Creation
-new DAGOpenCLRenderer(width, height)
-new DAGOpenCLRenderer(width, height, cacheDirectory)
-
-// Configuration
-renderer.optimizeForDevice()                          // Auto-tune
-renderer.applyTuningConfig(config)                    // Apply tuning
-renderer.enableBeamOptimization(enable)               // Stream C
-
-// Rendering
-renderer.uploadDataBuffers(dag)                       // Upload to GPU
-renderer.renderScene(dag, camera)                     // Execute kernel
-int[] pixels = renderer.getPixelData()                // Retrieve results
-
-// Cleanup
-renderer.dispose()                                    // Release GPU memory
-```
-
-### GPUPerformanceProfiler
-
-```java
-// Creation
-new GPUPerformanceProfiler()
-
-// Profiling
-PerformanceMetrics baseline = profiler.profileBaseline(dag, rayCount, mockMode)
-PerformanceMetrics optimized = profiler.profileOptimized(dag, rayCount, mockMode)
-
-// Comparison
-PerformanceReport report = profiler.compareBaselineVsOptimized(baseline, optimized)
-```
-
-### StreamCActivationDecision
-
-```java
-// Decision making
-StreamCActivationDecision decision = StreamCActivationDecision.decide(
-    latencyMicros,
-    coherenceScore,
-    targetLatencyMicros
-)
-
-// Result
-decision.enableBeamOptimization()   // boolean
-decision.reason()                   // String explanation
-```
-
-### GPUVendorDetector
-
-```java
-// Detection
-GPUVendor vendor = new GPUVendorDetector().detectVendor()
-
-// Vendor info
-vendor.getDisplayName()             // "NVIDIA GeForce RTX 4090"
-vendor.getCapabilities()            // GPU capabilities
-```
-
-### GPUAutoTuner
-
-```java
-// Creation
-new GPUAutoTuner(gpuCapabilities, cacheDirectory)
-
-// Tuning
-WorkgroupConfig config = autoTuner.selectOptimalConfigFromProfiles()
-Optional<WorkgroupConfig> cached = autoTuner.loadFromCache()
-
-// Caching
-autoTuner.cacheConfiguration(config)
-```
-
----
-
-**Status**: Production Ready ✅
-**Last Tested**: 2026-01-22
-**Test Coverage**: 101 Phase 5 tests, 1,303 render module tests
-**Maintenance**: Stable, no known issues
+- `PHASE_5_TECHNICAL_REFERENCE.md`: signatures for everything named here
+- `GPU_PERFORMANCE_MEASUREMENT_FRAMEWORK.md`: what the profiler metrics mean
+- `MULTI_VENDOR_GPU_TESTING_GUIDE.md`: test tiers
+- `P4_KERNEL_RECOMPILATION_FRAMEWORK.md`: the build-options path that is not yet wired
+- `DAG_INTEGRATION_GUIDE.md`: building the DAG this renderer reads

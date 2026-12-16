@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-**Last Updated**: 2026-03-22
+**Last Updated**: 2026-12-16
 **Status**: Current
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
@@ -8,6 +8,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Session Initialization
 
 First, read the MCP guide: memory-bank-mcp:memory_bank_read({projectName: 'MCP_Documentation', fileName: 'complete-mcp-guide.md'})
+<!-- UNVERIFIED on 2026-12-16: no memory-bank-mcp server is configured in ~/.claude.json, ~/.claude/settings.json or the project .mcp.json, and no memory_bank tools are listed in this session. Confirm the server exists, then keep or delete this line. -->
+
 
 Spawn multiple parallel subtasks of claude whenever applicable. Leverage the capabilities of the configured MCP servers where applicable.
 
@@ -21,7 +23,7 @@ Spawn multiple parallel subtasks of claude whenever applicable. Leverage the cap
 ## Quick Commands
 
 - **Run specific module tests**: `mvn test -pl <module-name>`
-- **Performance benchmarks**: `mvn test -Pperformance`
+- **Performance benchmarks**: `mvn test -Pperformance` (excludes `performance-long`; `mvn test -Pperformance-long` runs those)
 - **Specific benchmark**: `mvn test -pl lucien -Dtest=OctreeVsTetreeVsPrismBenchmark`
 - **Single test without retries**: `mvn test -pl <module> -Dtest=TestName -Dsurefire.rerunFailingTestsCount=0`
 - **Check compilation errors**: Use `mcp jetbrains.findProjectProblems` (no need to compile when IDE is available)
@@ -33,14 +35,14 @@ The project uses **parallel GitHub Actions workflow** for fast feedback:
 
 - **Total Runtime**: 9-12 minutes (vs 20-30+ min sequential)
 - **Compile**: 54 seconds (Maven Central first optimization)
-- **Architecture**: 1 compile job + 6 parallel test batches + 1 aggregator
-- **Test Distribution**:
-  - test-batch-1: Fast unit tests (bubble/behavior/metrics) - 1 min
-  - test-batch-2: Von/transport integration tests - 8-9 min
-  - test-batch-3: Causality/migration state machines - 4-5 min
-  - test-batch-4: Distributed systems/network/Delos - 8-9 min
-  - test-batch-5: Consensus/ghost - 45-60 sec
-  - test-other-modules: grpc, common, lucien, sentry, render, portal, dyada-java - 3-4 min
+- **Architecture**: 1 compile job + 5 simulation test batches + test-other-modules (6 parallel test jobs) + 1 aggregator (`build-status`)
+- **Test Distribution** (batch contents in `TEST_FRAMEWORK_GUIDE.md`; durations from the 2026-01-13 runs in `.github/CI_PERFORMANCE_METRICS.md`):
+  - test-batch-1 (`-Pci-batch-1`): bubble, behavior, metrics, validation, tumbler, viz, spatial, lifecycle, config, events - 1 min
+  - test-batch-2 (`-Pci-batch-2`): von, transport, integration, topology, animation, entity, persistence, scheduling, tick - 8-9 min
+  - test-batch-3 (`-Pci-batch-3`): causality, distributed/migration, distributed/grid - 4-5 min
+  - test-batch-4 (`-Pci-batch-4`): distributed, distributed/integration, distributed/network, delos - 8-9 min
+  - test-batch-5 (`-Pci-batch-5`): consensus, ghost - 45-60 sec
+  - test-other-modules: grpc, common, lucien, lucien-distributed, sentry, render, portal, dyada-java - 3-4 min (the geometry module is in no job)
 
 **Performance Metrics**: See `.github/CI_PERFORMANCE_METRICS.md`
 **Implementation Details**: See `simulation/doc/TECHNICAL_DECISION_PARALLEL_CI.md`
@@ -49,7 +51,7 @@ The project uses **parallel GitHub Actions workflow** for fast feedback:
 
 ## Requirements
 
-- Java 25 (uses stable FFM API)
+- Java 25 (no `src/main` file imports `java.lang.foreign` as of 2026-12-16; the FFM API is not in use)
 - Maven 3.9.1+
 - JavaFX 25 (for visualization)
 - LWJGL 3 (for OpenGL rendering)
@@ -73,50 +75,58 @@ Luciferase is a 3D spatial data structure and visualization library with these c
 
 | Module | Description |
 | -------- | ------------- |
-| **common** | Optimized collections (`FloatArrayList`, `OaHashSet`), geometry utilities |
-| **grpc** | Protocol buffer definitions for serialization |
-| **lucien** | Core spatial indexing (Octree, Tetree, SFCArrayIndex, Prism) - 267 Java files, 28 packages |
-| **render** | ESVO implementation with LWJGL rendering, FFM integration |
+| **common** | `Clock` interface, `MortonCurve`, optimized collections (`FloatArrayList`, `OaHashSet`), geometry utilities |
+| **grpc** | Protocol buffer definitions (`src/main/proto/lucien`: balance, committee, ghost, migration); no Java sources |
+| **lucien** | Core spatial indexing (Octree, Tetree, SFCArrayIndex, Prism, Pyramid) - 299 Java files, 28 directories |
+| **lucien-distributed** | gRPC balancing and ghost-exchange clients and servers (12 Java files) |
+| **geometry** | RD coordinate utilities (one class) |
+| **render** | ESVO and ESVT rendering with LWJGL and OpenCL paths - 264 Java files |
 | **sentry** | Delaunay tetrahedralization for kinetic point tracking |
-| **portal** | JavaFX 3D visualization and mesh handling |
-| **simulation** | Distributed simulation with deterministic testing support (Clock interface) |
-| **dyada-java** | Mathematical utilities and data structures |
+| **portal** | JavaFX 3D visualization and mesh handling - 130 Java files |
+| **simulation** | Distributed simulation with deterministic testing support (Clock interface) - 321 Java files |
+| **dyada-java** | Mathematical utilities and data structures - 57 Java files |
+
+Counts are main-source `.java` files, recounted 2026-12-16. The module list is from the root `pom.xml` `<modules>` section.
 
 > **Note**: `von` is a package inside the simulation module (not a separate module). `gpu-test-framework` and `resource` are external dependencies from `com.hellblazer.gpu-support`. `e2e-test` does not exist in this repository.
 
 ### Lucien Module - Spatial Indexing
 
-**Total**: 267 Java files organized across 28 packages (recounted 2026-05-24; grew from the previously-documented 190+/18 as balancing/fault, balancing/grpc, forest/ghost/grpc, cache, and simd were added).
+**Total**: 299 Java files in 28 directories under `lucien/src/main/java` (recounted 2026-12-16 with find; the previous figure of 267 was from 2026-05-24).
 
-- **Root Package** (32 classes): Core abstractions, spatial types, geometry utilities, performance optimization
-- **Entity Management** (13 classes): Complete entity lifecycle management
-- **Octree** (5 + internal/1 = 6 classes): Morton curve-based cubic subdivision with O(1) operations
-- **Tetree** (33 + internal/1 = 34 classes): Tetrahedral subdivision with S0-S5 characteristic tetrahedra, 21-level support
-- **Prism** (9 classes): Anisotropic spatial subdivision with triangular/linear elements
-- **SFC** (5 classes): SFCArrayIndex flat Morton-sorted array, LITMAX/BIGMIN optimization
-- **Collision** (18 + ccd/4 + physics/4 + physics/constraints/3 = 29 classes): Comprehensive collision detection with CCD and physics+constraints subpackages
-- **Balancing** (32 + fault/40 = 72 classes; counted 2026-06-03): Tree balancing strategies, fault-recovery subsystem. The gRPC balancing client (`balancing/grpc`, 3 classes: `GrpcBalanceExchange`, `BalanceCoordinatorClient`, `BalanceCoordinatorServer`) lives in the **lucien-distributed** module, not lucien.
-- **Visitor** (6 classes): Tree traversal visitor pattern
-- **Forest** (22 + ghost/13 = 35 classes; counted 2026-06-03): Multi-tree coordination, ghost layer, distributed support. The gRPC ghost client (`forest/ghost/grpc`, 9 classes incl. serdes + `ProtobufConverters` + service impl/client) lives in the **lucien-distributed** module, not lucien.
-- **Neighbor** (3 classes): Topological neighbor detection
-- **Cache** (2 classes): KNN result cache with version-tracked invalidation
-- **Occlusion** (11 classes): Dynamic Scene Occlusion Culling (DSOC) with adaptive Z-buffer
-- **Debug** (4 classes): Debugging utilities for all spatial index types
-- **Internal** (5 classes): Entity caching and object pool utilities
-- **Geometry** (1 class): AABB intersection utilities
-- **Migration** (1 class): Spatial index type conversion utilities
-- **Profiler** (1 class): Performance profiling utilities
-- **SIMD** (1 class): SIMD-accelerated geometry primitives
+Counts below are files per package tree, recounted 2026-12-16. The number after "+" is the files in the subpackage.
+
+- **Root Package** (39 classes): Core abstractions, spatial types, geometry utilities, performance optimization
+- **Entity Management** (`entity`, 16 classes): Complete entity lifecycle management
+- **Octree** (`octree`, 5 + internal/1 = 6 classes): Morton curve-based cubic subdivision
+- **Tetree** (`tetree`, 32 + internal/1 = 33 classes): Tetrahedral subdivision with six Kuhn types (0-5), 21-level support
+- **Prism** (`prism`, 9 classes): Anisotropic spatial subdivision with triangular/linear elements
+- **Pyramid** (`pyramid`, 10 classes): Hybrid pyramid cells that connect hexahedral and tetrahedral partitions (RDR-010)
+- **SFC** (`sfc`, 5 classes): SFCArrayIndex flat Morton-sorted array, LITMAX/BIGMIN optimization
+- **Collision** (`collision`, 20 direct, 31 with ccd, physics and physics/constraints): Collision detection with CCD and physics subpackages
+- **Balancing** (`balancing`, 32 direct + fault/40 = 72 classes): Tree balancing strategies and fault-recovery subsystem. The gRPC balancing client (`GrpcBalanceExchange`, `BalanceCoordinatorClient`, `BalanceCoordinatorServer`) lives in the **lucien-distributed** module, not lucien.
+- **Visitor** (`visitor`, 6 classes): Tree traversal visitor pattern
+- **Forest** (`forest`, 22 + ghost/13 = 35 classes): Multi-tree coordination, ghost layer, distributed support. The gRPC ghost client (`forest/ghost/grpc`) lives in the **lucien-distributed** module, not lucien.
+- **Neighbor** (`neighbor`, 3 classes): Topological neighbor detection
+- **Cache** (`cache`, 5 classes): KNN result cache with version-tracked invalidation
+- **Occlusion** (`occlusion`, 13 classes): Dynamic Scene Occlusion Culling (DSOC) with adaptive Z-buffer
+- **Cull** (`cull`, 3 classes): Frustum and visibility culling
+- **Debug** (`debug`, 4 classes): Debugging utilities for all spatial index types
+- **Internal** (`internal`, 5 classes): Entity caching and object pool utilities (`ObjectPools`)
+- **Geometry** (`geometry`, 1 class): AABB intersection utilities
+- **Migration** (`migration`, 1 class): Spatial index type conversion utilities
+- **Profiler** (`profiler`, 1 class): Performance profiling utilities
+- **SIMD** (`simd`, 1 class): SIMD-accelerated geometry primitives
 
 ### Key Architecture (Current State)
 
 - **Generic SpatialKey Design**: `AbstractSpatialIndex<Key extends SpatialKey<Key>, ID, Content>` with type-safe spatial keys
-- **Dual Key Types**: `MortonKey` for Octree and SFCArrayIndex, `TetreeKey` for Tetree - both extend `SpatialKey<Key>`
-- **Unified API**: 95% shared functionality across spatial index types via generics
-- **Thread-Safe**: ConcurrentSkipListMap for O(log n) operations with concurrent access
+- **Key Types**: `MortonKey` for Octree and SFCArrayIndex, `TetreeKey` for Tetree, `PrismKey` for Prism, `PyramidKey` for the pyramid index - all implement `SpatialKey<Key>`
+- **Shared logic**: most index logic lives in `AbstractSpatialIndex` (the former "95%" figure was not re-measured on 2026-12-16)
+- **Thread-Safe**: ConcurrentSkipListMap for ordered concurrent access (`AbstractSpatialIndex`)
 - **Multi-Entity Support**: Multiple entities per spatial location with CopyOnWriteArrayList
 - **Feature Complete**: Ray intersection, collision detection, frustum culling, spatial range queries, k-NN search
-- **12-DOP Exact Containment**: `contains12DOP` (11 ops), `intersects12DOP` (~21 ops), `intersectsTet12DOP` (~21 ops, 27.5x faster than old SAT); see `lucien/doc/AABT_12DOP_EXACT_CONTAINMENT.md` and `lucien/doc/12DOP_SLAB_RANGES.md`
+- **12-DOP tests**: `contains12DOP` (point in tet, exact, 11 ops) and `intersects12DOP` (AABB vs tet, exact, 21 ops: 12 comparisons and 9 subtractions) are exact. `mayIntersectTet12DOP` (tet vs tet, 18 ops) is a conservative filter: it never misses an intersection but reports some disjoint pairs as intersecting, because edge-edge separating axes are not tested (bead `Luciferase-qv0vf`). No speedup is claimed for it. See `lucien/doc/AABT_12DOP_EXACT_CONTAINMENT.md` and `lucien/doc/12DOP_SLAB_RANGES.md`
 
 ### Critical Context Files
 
@@ -129,22 +139,22 @@ The Java implementation uses a unified generic architecture:
 - **Shared Operations**: ConcurrentSkipListMap storage, k-NN search, range queries, collision detection
 - **Multi-Entity Support**: Built-in support for multiple entities per spatial location
 - **Update Operations**: Efficient entity movement and spatial reorganization
-- **Code Reuse**: ~95% of functionality shared through generic inheritance
+- **Code Reuse**: most functionality is shared through generic inheritance
 
 For accurate architecture documentation, see:
 
 - `lucien/doc/LUCIEN_ARCHITECTURE.md` - Complete architecture overview
 - `lucien/doc/ARCHITECTURE_SUMMARY.md` - Complete class inventory
 - `lucien/doc/PERFORMANCE_METRICS_MASTER.md` - Current performance metrics
-- `render/doc/ESVO_COMPLETION_SUMMARY.md` - ESVO implementation status
+- `render/src/test/java/com/hellblazer/luciferase/esvo/ESVO_COMPLETION_SUMMARY.md` - ESVO implementation status (this file is in the test tree; `render/doc/` does not exist)
 
 Active remediation backlog:
 
-- `lucien/doc/SUBSTANTIVE_CRITIQUE_2026-06-02.md` - Full reference for the 2026-06-02 8-agent substantive critique of lucien (20 Critical / 38 Significant). Tracking epic `Luciferase-yzrg0`, bead label `critique-2026-06-02` (`bd list --label=critique-2026-06-02 --limit 0`). Cross-cutting themes: Clock-injection violations (~70+ sites, bead `mt7hi`), hollow balancing/fault recovery stubs (`yogvu`), vacuous tests, RDR-004-class ghost silent-data-loss (`c1ka5`/`7pias`). Indexed in T3 (knowledge) + catalog (tumbler 1.36.1).
+- `lucien/doc/SUBSTANTIVE_CRITIQUE_2026-06-02.md` - Full reference for the 2026-06-02 8-agent substantive critique of lucien (20 Critical / 38 Significant). Tracking epic `Luciferase-yzrg0`, bead label `critique-2026-06-02` (`bd list --label=critique-2026-06-02 --limit 0`). Cross-cutting themes: Clock-injection violations (175 direct system-time call sites across src/main outside common on 2026-12-16, 48 in lucien; bead `mt7hi`), hollow balancing/fault recovery stubs (`yogvu`), vacuous tests, RDR-004-class ghost silent-data-loss (`c1ka5`/`7pias`). The T3 indexing and catalog tumbler are not verified here.
 
 Historical reference:
 
-- `HISTORICAL_FIXES_REFERENCE.md` - Complete archive of bug fixes and optimizations from June-August 2025
+- `HISTORICAL_FIXES_REFERENCE.md` is not in the repository as of 2026-12-16. Restore it or remove this entry.
 
 ### Dependencies
 
@@ -182,11 +192,13 @@ Historical reference:
 ## Performance Testing
 
 - **Process**: Follow `lucien/doc/PERFORMANCE_METRICS_MASTER.md` for standardized benchmarking
-- **Run benchmarks**: `mvn clean test -Pperformance`
-- **Full workflow**: `mvn clean verify -Pperformance-full` (runs tests, extracts metrics, updates docs)
+- **Run benchmarks**: `mvn clean test -Pperformance` (tagged `performance` classes except `performance-long`; about 8 minutes on 16 cores, some tests currently fail)
+- **Long classes**: `mvn test -Pperformance-long` (tagged `performance-long`, 4 hour timeout)
+- **One class**: `mvn test -pl lucien -Dtest=ClassName` runs a tagged class with no profile
+- **Full workflow**: `mvn clean verify -Pperformance-full` is known not to produce metrics (bead `ro3k6`)
 - **Key benchmark**: Run `OctreeVsTetreeBenchmark` for comparative metrics
 - **Important**: Disable Java assertions when running performance tests to reduce overhead
-- **Current Performance**: Tetree 1.9x-6.2x faster for insertions, Octree better for queries (see PERFORMANCE_METRICS_MASTER.md)
+- **Last recorded comparison** (2025-08-03 table in PERFORMANCE_METRICS_MASTER.md, not re-measured since): Tetree 1.8x-5.7x faster for insertion, Octree 3.2x-8.3x faster for range queries
 
 ## Critical Architecture Notes
 
@@ -208,8 +220,7 @@ Historical reference:
 - **Containment**: Uses `contains12DOP()` — 11-op coordinate ordering test based on Kuhn simplex vertex geometry; no mirroring needed, each type is a simple 2-comparison ordering test
 - **Reference**: `lucien/doc/AABT_12DOP_EXACT_CONTAINMENT.md`
 - **Location**: Tet.java coordinates() method
-- **Validation**: TetS0S5SubdivisionTest validates implementation
-- **Result**: 100% containment rate with perfect cube tiling (no gaps/overlaps)
+- **Validation**: No test named `TetS0S5SubdivisionTest` exists (checked 2026-12-16). The subdivision is checked by `T8codeDtetOracleTest` (`lucien/src/test/java/com/hellblazer/luciferase/lucien/tetree/`), an independent t8code port.
 
 ### TET SFC Level Encoding
 
@@ -239,10 +250,9 @@ Historical reference:
 ### Concurrent Architecture
 
 - **Storage**: Single ConcurrentSkipListMap for thread-safe operations
-- **Memory Savings**: 54-61% reduction vs dual HashMap/TreeSet approach
-- **Entity Storage**: CopyOnWriteArrayList for thread-safe iteration
-- **Lock-Free**: Optimistic concurrency control for entity updates
-- **ObjectPool**: Used for k-NN, collision, ray intersection, frustum culling to reduce GC pressure
+- **Entity Storage**: CopyOnWriteArrayList for thread-safe iteration (15 files in lucien/src/main use it)
+- **ObjectPools** (`lucien/internal/ObjectPools.java`): object reuse to reduce GC pressure. The list of callers (k-NN, collision, ray intersection, frustum culling) was not re-verified.
+- The "54-61% memory savings" and "lock-free entity updates" statements were removed on 2026-12-16: neither figure nor the lock-free design appears in the sources checked.
 
 ### T8code Partition Limitation — CLOSED via PyramidIndex (RDR-010)
 
@@ -252,11 +262,10 @@ Historical reference:
 
 ### DSOC (Dynamic Spatial Occlusion Culling)
 
-- **Default**: Disabled by default (use `DSOCConfiguration.defaultConfig().withEnabled(true)` to enable)
-- **Auto-disable**: Monitors performance, prevents >20% overhead
-- **Lazy Allocation**: 3+ occluder threshold for Z-buffer allocation
-- **Adaptive Sizing**: Z-buffer scales from 128x128 to 2048x2048 based on scene
-- **Performance**: Provides 2.0x speedup when properly configured with sufficient occlusion
+- **Default**: Disabled by default (`DSOCConfiguration.enabled = false`; use `DSOCConfiguration.defaultConfig().withEnabled(true)` to enable)
+- **Auto-disable**: `DsocController` disables DSOC when it costs more than 20% overhead (`PERFORMANCE_THRESHOLD_MULTIPLIER = 1.2`)
+- **Adaptive Sizing**: Z-buffer ranges from 128x128 (`AdaptiveZBufferConfig.MINIMAL`) to 2048x2048 (`AdaptiveZBufferConfig.MAXIMUM`)
+- Removed on 2026-12-16 as unverified: the "3+ occluder lazy allocation" rule (no such threshold found in the occlusion package) and the "2.0x speedup" figure (no source found).
 
 ## Fireflies Virtual Synchrony
 
@@ -336,13 +345,13 @@ var ack = ackFuture.get(500, TimeUnit.MILLISECONDS);  // Waits for view stabilit
 **Quick Reference**:
 - **Dynamic Ports**: Always use dynamic (random) listening ports in tests to avoid port conflicts
 - **GPU Tests**: Require `dangerouslyDisableSandbox: true` since sandbox blocks GPU/OpenCL access
-- **Test Output**: Use `VERBOSE_TESTS` env var to enable test output (suppressed by default)
+- **Test Output**: Output is suppressed only in tests that use `TestOutputSuppressor` (lucien). Use `VERBOSE_TESTS=true` to show it (`1` does not work).
 - **Port Conflicts**: Design interfaces/functions so dynamic port assignments are easily configured
 - **Deterministic Testing**: Use Clock interface injection instead of System.currentTimeMillis() or System.nanoTime()
 
 **Recent Performance Test Adjustments** (PrimeMover 1.0.6):
 - ForestConcurrencyTest: Reduced to 5 threads, 30 ops/thread (high lock contention)
-- VolumeAnimatorGhostTest: Disabled in CI (189% overhead under test load)
+- VolumeAnimatorGhostTest: `testNoPerformanceRegression` is disabled in CI (the class is not; 189% overhead recorded under test load)
 - MultiBubbleLoadTest: P99 threshold relaxed to 50ms from 25ms (system contention)
 
 See TEST_FRAMEWORK_GUIDE.md for full threshold values and justifications.
@@ -370,23 +379,9 @@ public class MyService {
 }
 ```
 
-**Record Class Pattern (VonMessageFactory)**:
+**Record Classes**:
 
-```java
-public record JoinRequest(UUID joinerId, Point3D position, BubbleBounds bounds, long timestamp) {
-    // Factory injects timestamp - no constructor logic needed
-}
-
-// Production usage:
-var factory = VonMessageFactory.system();
-var msg = factory.createJoinRequest(joinerId, position, bounds);  // timestamp injected
-
-// In tests:
-var testClock = new TestClock();
-testClock.setTime(1000L);  // Absolute time mode
-var factory = new VonMessageFactory(testClock);
-var msg = factory.createJoinRequest(id, pos, bounds);  // timestamp from testClock
-```
+`VonMessageFactory` does not exist in the tree (checked 2026-12-16). Records take a `timestamp` component, and an overloaded constructor takes a `Clock`, as in `simulation/.../von/MigrationProtocolMessages.java` (`PrepareRequest`). Tests pass a `TestClock`, for example `new TestClock(1000L)` in the simulation copy.
 
 **Benefits**:
 
@@ -414,9 +409,10 @@ void testProbabilisticBehavior() {
 ```
 
 **Real examples from codebase**:
-- VolumeAnimatorGhostTest: "Ghost animation performance test: 189% overhead varies with CI runner speed"
-- MultiBubbleLoadTest::testHeavyLoad500Entities: "P99 tick latency exceeds required <25ms threshold in CI environment"
-- testFailureRecovery: "Flaky: probabilistic test with 30% packet loss"
+- VolumeAnimatorGhostTest::testNoPerformanceRegression: "Flaky performance test: Ghost animation overhead varies with CI runner performance"
+- MultiBubbleLoadTest::testHeavyLoad500Entities: "Flaky performance test: P99 tick latency exceeds required <25ms threshold in CI environment"
+- ForestConcurrencyTest::testConcurrentEntityOperations (lock contention)
+- (A `testFailureRecovery` example, which earlier revisions cited, does not exist in the tree.)
 
 **When to use**:
 - Probabilistic tests (random failure injection, packet loss)
@@ -445,19 +441,19 @@ When adding dependencies to this multi-module project:
 ### JavaFX Applications
 
 - **Always use Launcher inner class pattern** for Application.launch()
-- **Never use -XstartOnFirstThread** in module-level configuration (conflicts with JavaFX threading)
+- **Never use -XstartOnFirstThread** in module-level configuration (conflicts with JavaFX threading). Note: `render/pom.xml` line 216 sets it in a macOS-only GPU test profile for GLFW, which this rule does not cover.
 
 ### Correctness Validation
 
 - **Morton Curve**: Use `MortonValidationTest` to validate SFC constraints before doubting implementation
 - **Tetrahedral Geometry**: Use tetrahedral geometry, not AABB approximations for Tet and Tetree
-- **Documentation**: Refer to `TETREE_CUBE_ID_GAP_ANALYSIS_CORRECTED.md` for Tet.cubeId correctness proof
+- **Documentation**: `TETREE_CUBE_ID_GAP_ANALYSIS_CORRECTED.md` is not in the tree (checked 2026-12-16); the Tet.cubeId correctness proof reference is unresolved.
 
 ## Historical Reference
 
 For detailed historical bug fixes and implementation notes (not essential for day-to-day development), see:
 
-- **HISTORICAL_FIXES_REFERENCE.md** - Complete archive of dated bug fixes and optimizations
+- **HISTORICAL_FIXES_REFERENCE.md** - not present in the repository as of 2026-12-16 (see Architecture Overview)
 
 This includes detailed information about:
 

@@ -1,300 +1,86 @@
 # Collision Visualization Guide
 
-## Overview
+**Last Updated**: 2026-12-16
+**Status**: Current
+**Owner**: Project Maintainers
 
-The collision visualization system provides comprehensive tools for debugging and analyzing collision detection in real-time. It supports all collision shape types and offers various visualization modes for different debugging scenarios.
+This guide shows how to use the collision debugging tools in `portal/src/main/java/com/hellblazer/luciferase/portal/collision` for a debugging session. The class reference is in `collision/README.md`. Names below were checked against the sources on 2026-12-16.
 
-## Core Components
+## Workflow
 
-### CollisionVisualizer
+A typical session has four steps: draw the shapes, profile the test, record the events, and replay a recording.
 
-The main visualization engine that provides real-time rendering of collision data:
+### 1. Draw the shapes
+
+`CollisionVisualizer` draws the shapes and rigid bodies it holds. Add the root group to a scene, then call `update()` after each change:
 
 ```java
-
-CollisionVisualizer visualizer = new CollisionVisualizer();
-
-// Configure visualization options
-visualizer.showShapes.set(true);
-visualizer.showContacts.set(true);
-visualizer.showPenetrationVectors.set(true);
-visualizer.showAABBs.set(false);
-visualizer.showVelocityVectors.set(true);
-
-// Add to scene
-scene.getChildren().add(visualizer.getVisualization());
-
+var visualizer = new CollisionVisualizer();
+visualizer.addShape(sphere);
+visualizer.addShape(box);
+visualizer.addRigidBody(body);
+scene.getRoot().getChildren().add(visualizer.getRootGroup());
+visualizer.update();
 ```
 
-### CollisionDebugViewer
+Show or hide each layer through its property. For example, `showContactPointsProperty()` controls the contact markers and `showAABBsProperty()` controls the bounding boxes. Colours and scales are properties too (`wireframeColorProperty()`, `vectorScaleProperty()`).
 
-A complete application for interactive collision testing:
+For a spatial index view, use `SpatialIndexDebugVisualizer`. Call `setSpatialIndex(...)`, register each shape with `addCollisionShape(shape, entityId)`, then `refresh()`. `minLevelProperty()` and `maxLevelProperty()` select which index levels are drawn.
+
+### 2. Profile the test
+
+Wrap each collision test in a timing context and record the pair result:
 
 ```java
-
-public class MyCollisionTest extends CollisionDebugViewer {
-    @Override
-    protected void setupInitialShapes() {
-        // Add test shapes
-        addShape(new Sphere(1.0f), new Vector3f(0, 5, 0));
-        addShape(new Box(2, 1, 2), new Vector3f(0, 0, 0));
-    }
-}
-
+var profiler = CollisionProfiler.getInstance();
+var frame = profiler.startFrame();
+var timing = profiler.startTiming("collision_detection");
+boolean collided = runCollisionTest();
+timing.stop();
+profiler.recordCollisionPair("Sphere", "Box", collided);
+profiler.endFrame(frame);
 ```
 
-## Supported Shape Types
+`getHotPaths()` lists operations over 1 ms. `generateReport()` returns the text report with timing and pair statistics. `reset()` clears the counters before a new run.
 
-All collision shapes can be visualized:
-
-### Basic Shapes
-
-- **Sphere**: Wireframe sphere with adjustable segments
-- **Box**: Axis-aligned bounding box
-- **OrientedBox**: Rotated box with orientation
-- **Capsule**: Cylinder with hemisphere caps
-
-### Complex Shapes
-
-- **Mesh**: Triangle mesh visualization
-- **ConvexHull**: Convex hull wireframe
-- **Heightmap**: Terrain visualization
-
-## Visualization Features
-
-### Shape Rendering
+### 3. Record the events
 
 ```java
-
-// Customize shape appearance
-visualizer.setShapeColor(Color.GREEN);
-visualizer.setShapeOpacity(0.7);
-visualizer.setWireframeLineWidth(2.0);
-
-```
-
-### Contact Points
-
-Contact points are shown as small spheres with normal vectors:
-
-```java
-
-// Configure contact visualization
-visualizer.showContacts.set(true);
-visualizer.setContactColor(Color.RED);
-visualizer.setNormalLength(0.5); // Length of normal arrows
-
-```
-
-### Penetration Vectors
-
-Shows penetration depth and direction for overlapping shapes:
-
-```java
-
-visualizer.showPenetrationVectors.set(true);
-visualizer.setPenetrationColor(Color.YELLOW);
-
-```
-
-### Velocity Vectors
-
-Displays velocity and force vectors for moving objects:
-
-```java
-
-visualizer.showVelocityVectors.set(true);
-visualizer.setVelocityScale(0.1); // Scale factor for vector length
-
-```
-
-## Spatial Index Visualization
-
-The SpatialIndexDebugVisualizer shows spatial partitioning:
-
-```java
-
-SpatialIndexDebugVisualizer<MortonKey, UUID, Entity> indexViz =
-    new SpatialIndexDebugVisualizer<>(octree);
-
-// Configure level display
-indexViz.setMinLevel(0);
-indexViz.setMaxLevel(10);
-indexViz.setNodeOpacity(0.3);
-
-// Show collision hotspots
-indexViz.showHotspots.set(true);
-indexViz.setHotspotThreshold(10); // Min collisions for hotspot
-
-```
-
-## Performance Monitoring
-
-### CollisionProfiler
-
-Track performance metrics:
-
-```java
-
-CollisionProfiler profiler = new CollisionProfiler();
-
-// Start profiling
-profiler.startOperation("broadPhase");
-// ... perform operation
-profiler.endOperation("broadPhase");
-
-// Get statistics
-String report = profiler.generateReport();
-System.out.println(report);
-
-```
-
-### Performance Visualization
-
-Real-time performance display:
-
-```java
-
-PerformanceVisualization perfViz = new PerformanceVisualization();
-perfViz.showFPS.set(true);
-perfViz.showTimings.set(true);
-perfViz.showMemoryUsage.set(true);
-
-// Add to overlay
-overlayGroup.getChildren().add(perfViz.getOverlay());
-
-```
-
-## Debug Recording
-
-Record and replay collision scenarios:
-
-```java
-
-CollisionEventRecorder recorder = new CollisionEventRecorder();
-
-// Start recording
+var recorder = new CollisionEventRecorder();
 recorder.startRecording();
-
-// Run simulation...
-
-// Stop and save
+// For each collision found:
+recorder.recordCollision(shapeA, shapeB, contactPoint, normal, depth);
+recorder.nextFrame();
 recorder.stopRecording();
-recorder.saveSession("debug_session.json");
+recorder.saveSession(new File("session.bin"));
+```
 
-// Load and replay
-recorder.loadSession("debug_session.json");
+`exportAsText()` gives the same events as text for a diff or a spreadsheet. `saveSession` and `loadSession` throw `IOException`, and `loadSession` also throws `ClassNotFoundException`.
+
+### 4. Replay
+
+```java
+recorder.loadSession(new File("session.bin"));
 recorder.startReplay();
-
+recorder.stepReplay();        // one frame forward
+recorder.seekToFrame(120);    // jump to a frame
+recorder.stopReplay();
 ```
 
-## Interactive Controls
+Observe `currentFrameProperty()` and `totalFramesProperty()` to show progress. A `ReplayListener` added with `addReplayListener` is told about each step.
 
-The CollisionDebugViewer provides these controls:
+## Demo
 
-### Keyboard
+`CollisionDebugViewer` puts the visualizers into a working scene. Run it with:
 
-- **Space**: Pause/resume simulation
-- **R**: Reset simulation
-- **G**: Toggle gravity
-- **W**: Toggle wireframe
-- **C**: Toggle contacts
-- **P**: Toggle penetration vectors
-- **V**: Toggle velocity vectors
-- **B**: Toggle AABBs
-
-### Mouse
-
-- **Left Click**: Select shape
-- **Ctrl+Click**: Multi-select
-- **Right Drag**: Add force to selected shape
-- **Scroll**: Zoom camera
-
-## Common Usage Patterns
-
-### Basic Setup
-
-```java
-
-// Create visualization components
-CollisionVisualizer visualizer = new CollisionVisualizer();
-CollisionProfiler profiler = new CollisionProfiler();
-
-// Configure visualization
-visualizer.showShapes.set(true);
-visualizer.showContacts.set(true);
-
-// Add to collision system
-collisionSystem.addListener(new CollisionListener() {
-    @Override
-    public void onCollision(CollisionEvent event) {
-        visualizer.addCollision(event);
-        profiler.recordCollision(event);
-    }
-});
-
+```bash
+mvn exec:java -pl portal -Dexec.mainClass="com.hellblazer.luciferase.portal.collision.CollisionDebugViewer"
 ```
 
-### Custom Shape Rendering
+Read its source for a complete example of a scene that uses these classes.
 
-```java
+## Limits
 
-// Add custom shape renderer
-visualizer.addShapeRenderer(MyCustomShape.class,
-    (shape, material) -> {
-        // Create custom wireframe
-        Group wireframe = new Group();
-        // ... build wireframe
-        wireframe.setMaterial(material);
-        return wireframe;
-    }
-);
-
-```
-
-### Debugging Specific Collisions
-
-```java
-
-// Highlight specific collision pairs
-visualizer.setHighlightFilter((shapeA, shapeB) -> {
-    return shapeA.getType() == ShapeType.SPHERE &&
-           shapeB.getType() == ShapeType.BOX;
-});
-
-// Color code by collision frequency
-visualizer.setColorMapper((collision) -> {
-    int frequency = profiler.getCollisionFrequency(collision);
-    return Color.hsb(120 - Math.min(frequency, 120), 1, 1);
-});
-
-```
-
-## Performance Tips
-
-1. **Limit Visualization Range**: Only visualize shapes within camera view
-2. **Use Level Filtering**: For spatial indices, limit displayed levels
-3. **Batch Updates**: Update visualization once per frame, not per collision
-4. **Disable Unused Features**: Turn off visualization features you don't need
-5. **Use Recording**: Record complex scenarios for offline analysis
-
-## Troubleshooting
-
-### Common Issues
-
-1. **Performance Impact**: Visualization can slow down simulations
-   - Solution: Use sampling (visualize every Nth collision)
-
-2. **Visual Clutter**: Too many shapes make debugging difficult
-   - Solution: Use filters to show only relevant collisions
-
-3. **Missing Collisions**: Some collisions not visualized
-   - Solution: Check update frequency and ensure listener is registered
-
-### Debug Workflow
-
-1. Start with basic shape visualization
-2. Enable contact points to verify collision detection
-3. Add penetration vectors to debug resolution
-4. Use recording for complex scenarios
-5. Profile to identify performance bottlenecks
+- Scene changes belong on the JavaFX Application Thread.
+- Only the seven shape types that `CollisionShapeRenderer` handles are drawn: sphere, box, oriented box, capsule, mesh, convex hull and heightmap.
+- The profiler's hot-path threshold is fixed at 1 ms. It is not a property.

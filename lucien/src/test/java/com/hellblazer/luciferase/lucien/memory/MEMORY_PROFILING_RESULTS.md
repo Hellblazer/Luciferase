@@ -2,7 +2,8 @@
 
 Date: July 11, 2025  
 JVM: Java 24  
-Test Environment: 4GB heap
+Test Environment: 4GB heap  
+Source: the harness that produced these figures is not in the tree. As of 2026-12-16, no class under `lucien/src/test` reproduces the HashMap+TreeSet versus ConcurrentSkipListMap comparison, so these numbers cannot be re-run from this repository. The figures are kept as a dated record.
 
 ## Executive Summary
 

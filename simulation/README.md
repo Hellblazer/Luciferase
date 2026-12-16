@@ -1,112 +1,91 @@
 # Simulation Module
 
-**Last Updated**: 2026-01-12
-**Status**: Implementation Complete + Deterministic Testing (31.9% H3 Complete)
+**Last Updated**: 2026-12-16
+**Status**: Active. Bubbles, ghost layer, migration and the von overlay are implemented. Multi-node productionization is not finished; see the open beads (`bd list --status open --limit 0`).
 
-Distributed animation framework for 3D spatial systems with causal consistency. Built on PrimeMover discrete event simulation with Tetree spatial indexing.
+Distributed animation framework for 3D spatial systems with causal consistency. Built on PrimeMover discrete event simulation with Tetree spatial indexing (from the lucien module).
 
-**New**: Deterministic testing with Clock interface - 36 of 113 System.* calls converted (H3.7 Phase 1 complete).
+Counts as of 2026-12-16, from the tree: 321 main Java files in 36 package directories under `src/main/java`; 454 test Java files under `src/test/java`; 6 files under `src/integration-test`.
 
 ## Features
 
 ### Simulation Bubbles
 
-Massively distributed animation using emergent consistency boundaries:
+The animation is split into consistency regions called bubbles. The wired runtime is `von.Manager` and `von.Bubble`, with the in-process transport; `EnhancedBubble` builds a `BubbleGhostCoordinator` for ghost state. See [doc/ARCHITECTURE_DISTRIBUTED.md](doc/ARCHITECTURE_DISTRIBUTED.md) for which components are wired.
 
-- **BucketScheduler**: 100ms time bucket coordination across nodes
-- **CausalRollback**: Bounded rollback (GGPO-style) for divergence correction
-- **BubbleDynamicsManager**: Entity clustering and bubble management
-- **Consistency Model**: Causal consistency within interaction range, eventual across bubbles
+The following classes have tests and no construction site in `src/main/java`. They are library components, not part of the running bubble runtime:
+
+- `scheduling.BucketScheduler` (time bucket coordination) and `scheduling.CausalRollback` (bounded rollback). `BucketScheduler` takes a `CausalRollback` in its constructor, so the two are only used together by tests.
+- `causality.EventReprocessor` (bounded lookahead queue for out-of-order events).
+- `topology.TopologyConsensusCoordinator` (topology change proposals).
+- `bubble.BubbleDynamicsManager` (entity clustering and bubble management).
+
+The intended consistency model is causal consistency within the interaction range and eventual consistency across bubbles. The rollback and scheduler classes above are the planned mechanisms for it. They are not wired into the runtime yet.
 
 ### Core Animation Framework
 
-Frame-rate controlled animation loop using PrimeMover discrete event simulation:
+Frame-rate controlled animation loop using PrimeMover discrete event simulation. `VolumeAnimator` runs its frame loop at 100 frames per second (`new AnimationFrame(100)`).
 
 ```java
 var animator = new VolumeAnimator("scene");
-animator.start(); // Begins 100 FPS frame loop
+animator.start(); // Starts the RealTimeController frame loop
 
-// Track entities with optional sharding
+// Track an entity; the returned Cursor is backed by a Tetree
 Cursor cursor = animator.track(new Point3f(x, y, z));
 cursor.moveTo(newPosition);
+animator.close();
 ```
 
-**Features**:
-
-- Tetree spatial indexing for O(log n) operations
-- Multi-entity support per spatial location
-- Precise timing control via Kronos
-- Frame statistics tracking
+`VolumeAnimator` builds its index as a Tetree with 16 entities per node and max depth 21. It supports several entities per spatial location and reports frame statistics through `VolumeAnimator.AnimationFrame`. It owns a PrimeMover `RealTimeController`. `close()` must be called on the thread that called `start()`, because the Kairos binding is thread-local.
 
 ### Entity Interfaces
 
-- **Locatable**: `position()` - query entity location
-- **Moveable**: `moveBy(delta)`, `moveTo(position)` - entity movement
-- **Cursor**: Movement tracking with spatial index integration
+- `facets.Locatable` returns the entity position from `position()`.
+- `facets.Moveable` provides `moveBy(delta)` and `moveTo(position)`.
+- `spatial.Cursor` provides `getLocation()`, `moveBy`, `moveTo` and neighbor queries, and is backed by the spatial index.
 
-### Deterministic Testing (H3.7 - In Progress)
+### Deterministic Testing
 
-**Status**: Phase 1 Complete (31.9% of 113 System.* calls converted)
-
-Clock interface enables deterministic control of time in tests:
+Clock injection lets tests control time. The `Clock` interface lives in the `common` module (`com.hellblazer.luciferase.common.time.Clock`). `Clock.system()` delegates to the system clock; `Clock.fixed(long)` does not support `nanoTime()`.
 
 ```java
-// Setup deterministic clock
-var testClock = new TestClock();
-testClock.setMillis(1000L);  // Start at T=1000ms
-
-// Inject into components
+// Test clock: implemented in src/test/java/.../distributed/integration/TestClock.java
+var testClock = new TestClock(1000L);   // T=1000ms
 var migration = new CrossProcessMigration(dedup, metrics);
 migration.setClock(testClock);
 
-// Control time progression
-testClock.advance(500);  // Advance to T=1500ms
+testClock.advance(500);                 // T=1500ms
 ```
 
-**Benefits**:
-- Eliminates timing-dependent test flakiness
-- Enables reproducible debugging
-- Supports deterministic simulation replay
-- Zero behavioral change in production (Clock.system() ≡ System.currentTimeMillis())
+Four raw time calls remain in `src/main/java`, all `System.nanoTime()` calls outside comments and all in `examples/`: `TwoNodeExample.java:382`, `examples/benchmarks/SimpleMigrationNode.java:91`, and `examples/benchmarks/SimpleCapacityNode.java:52` and `:82`. There are none in the other packages. Checked with grep on 2026-12-16.
 
-**See**: [H3_DETERMINISM_EPIC.md](doc/H3_DETERMINISM_EPIC.md) for complete documentation.
+**See**: [H3_DETERMINISM_EPIC.md](doc/H3_DETERMINISM_EPIC.md) for the conversion work.
 
 ## Architecture
 
 **See Complete Documentation**:
 
-- [doc/ARCHITECTURE_DISTRIBUTED.md](doc/ARCHITECTURE_DISTRIBUTED.md) - Complete distributed architecture
-- doc/SIMULATION_BUBBLES.md - Distributed simulation design
-- [doc/H3_DETERMINISM_EPIC.md](doc/H3_DETERMINISM_EPIC.md) - Deterministic testing architecture
-- [doc/TESTING_PATTERNS.md](doc/TESTING_PATTERNS.md) - Testing best practices
+- [doc/ARCHITECTURE_DISTRIBUTED.md](doc/ARCHITECTURE_DISTRIBUTED.md): distributed architecture, with the wired and library-only components listed
+- [doc/H3_DETERMINISM_EPIC.md](doc/H3_DETERMINISM_EPIC.md): deterministic testing architecture
+- [doc/TESTING_PATTERNS.md](doc/TESTING_PATTERNS.md): testing practices
 
 **Key Concepts**:
 
-- **Simulation Bubble**: Emergent connected components of interacting entities
-- **Causal Consistency**: Bounded rollback within interaction range (100-200ms window)
-- **Ghost Layer**: Boundary entity synchronization using Lucien's GhostBoundaryDetector / GhostCoordinator
-- **Bucket Scheduler**: Time-based coordination for distributed animation
-- **Clock Interface**: Deterministic time control for testing (H3.7)
+- Simulation bubble: a connected component of interacting entities.
+- Causal consistency: the design target for ordering within the interaction range. The rollback mechanism (`CausalRollback`) is not wired yet.
+- Ghost layer: boundary entity synchronization. It uses Lucien's `GhostBoundaryDetector` and `GhostCoordinator` (`lucien`, package `forest.ghost`), with `GhostBoundarySync` and `GhostLayerHealth` in this module.
+- Bucket scheduler: time-based coordination for the animation. `BucketScheduler` is a library component (see Simulation Bubbles).
+- Clock interface: deterministic time control for testing.
 
-## Implementation Status
+## Packages
 
-**Completed** (PR #63, merged 2026-01-04):
-
-- ✅ Simulation Bubbles (6 phases, 18 main classes, 11+ test classes)
-- ✅ Integration with Lucien ghost layer
-- ✅ 275+ tests passing
-- ✅ Complete architecture documentation
-
-**Components**:
-
-- Bubbles: BucketScheduler, CausalRollback, Bubble, AffinityTracker
-- Dynamics: BubbleDynamicsManager, GhostBoundarySync, GhostLayerHealth
-- Core: VolumeAnimator, Cursor, AnimationFrame
+Main source packages (under `com.hellblazer.luciferase.simulation`): `animation`, `behavior`, `bubble`, `causality`, `config`, `consensus`, `delos` (Fireflies membership), `distributed` (grid, integration, migration, network), `entity`, `events`, `examples`, `facets`, `ghost`, `lifecycle`, `metrics`, `persistence`, `scheduling`, `spatial`, `tick`, `topology`, `tumbler`, `viz`, and `von`. The `von` package is the Voronoi overlay network. It is a package in this module, not a separate module.
 
 ## Dependencies
 
-- **PrimeMover 1.0.6**: Discrete event simulation (`RealTimeController`, `Kronos`, `@Entity`) with improved virtual time, clock drift fixes, and enhanced bytecode transformation
-- **Lucien**: `Tetree` spatial indexing, `GhostBoundaryDetector`/`GhostCoordinator` ghost layer, `Forest` multi-tree support
+- PrimeMover 1.0.6: discrete event simulation (`RealTimeController`, `Kronos`, `@Entity`).
+- Lucien: `Tetree` spatial indexing, the `GhostBoundaryDetector` and `GhostCoordinator` ghost layer, and `Forest` multi-tree support.
+- common: the `Clock` interface.
 
 ## Usage
 
@@ -114,15 +93,21 @@ testClock.advance(500);  // Advance to T=1500ms
 # Run all simulation tests
 mvn test -pl simulation
 
-# Run bubble tests only
+# Run bubble and scheduler tests only (name patterns)
 mvn test -pl simulation -Dtest=*Bucket*,*Bubble*
 ```
 
+Single test: `mvn test -pl simulation -Dtest=ClassName`.
+
 ## Performance Targets
 
-- **Bucket Processing**: < 100ms per time bucket
-- **Rollback Window**: 100-200ms (2 buckets)
-- **Ghost Sync**: Sub-frame boundary synchronization
+These are design targets. This document has no measurements for them. The bucket and rollback targets refer to classes that are not wired into the runtime.
+
+- Bucket processing: under 100 ms per time bucket.
+- Rollback window: 100-200 ms (2 buckets).
+- Ghost sync: sub-frame boundary synchronization.
+
+For measured figures see the performance documents under `doc/`.
 
 ## License
 

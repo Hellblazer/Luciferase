@@ -1,166 +1,119 @@
 # H3 Determinism Epic
 
-**Status**: Complete (documentation consolidated)
-**Last Updated**: 2026-02-08
+**Last Updated**: 2026-12-16
+**Status**: Complete for the components listed below
 **Epic ID**: H3
-**Scope**: Deterministic testing infrastructure for Luciferase simulation
+**Scope**: Clock injection and deterministic test support in the `simulation` module
 
 ---
 
 ## Overview
 
-The H3 Determinism Epic established a comprehensive deterministic testing architecture for Luciferase simulation, enabling reproducible time-dependent tests and eliminating timing-based flakiness in CI/CD pipelines.
-
-**Key Achievement**: All simulation components now use the `Clock` interface abstraction, allowing tests to control time advancement and achieve deterministic execution.
+The H3 epic moved time queries in the simulation module behind the `Clock` interface, so that tests can control time and run without wall-clock dependence. Production classes default to `Clock.system()`. Tests replace the clock with `TestClock` or with `Clock.fixed(...)`.
 
 ---
 
-## Documentation Index
+## Documentation index
 
-This epic's implementation is documented across several specialized documents:
+### Clock design
 
-### Core Architecture
+**[ADR_002_CLOCK_FIXED_NANOTIME.md](ADR_002_CLOCK_FIXED_NANOTIME.md)** records the design of `Clock.fixed()`. Its description of `nanoTime()` predates the current code; see [Key decisions](#key-decisions).
 
-**[ADR_002_CLOCK_FIXED_NANOTIME.md](ADR_002_CLOCK_FIXED_NANOTIME.md)**
-- Complete `Clock` interface specification
-- Implementation patterns (system(), fixed(), TestClock)
-- `nanoTime()` behavior for fixed clocks
-- Migration guide for existing code
-- **When to read**: Understanding Clock abstraction, implementing new time-dependent code
+**[ARCHITECTURE_DISTRIBUTED.md](ARCHITECTURE_DISTRIBUTED.md)** describes where the clock is used in the bubble runtime and the migration and ghost layers.
 
-**[ARCHITECTURE_DISTRIBUTED.md](ARCHITECTURE_DISTRIBUTED.md)**
-- Distributed simulation architecture with Clock integration
-- Time management across bubbles
-- Causal consistency and time synchronization
-- **When to read**: Understanding distributed simulation timing, multi-bubble coordination
+### Testing
 
-### Testing Patterns
+**[TESTING_PATTERNS.md](TESTING_PATTERNS.md)** covers test patterns with the clock, `TestClock` usage and flaky-test diagnosis.
 
-**[TESTING_PATTERNS.md](TESTING_PATTERNS.md)**
-- Deterministic testing patterns with Clock interface
-- TestClock usage examples
-- Time advancement strategies
-- Flaky test diagnostics and fixes
-- **When to read**: Writing new tests, fixing timing-dependent test failures
+**[TEST_FRAMEWORK_GUIDE.md](../../TEST_FRAMEWORK_GUIDE.md)** (repository root) is the project-wide test reference, including the flaky-test policy in its "Flaky Test Handling" section.
 
-**[TEST_FRAMEWORK_GUIDE.md](../../TEST_FRAMEWORK_GUIDE.md)** (root)
-- Authoritative test framework reference
-- Performance test thresholds
-- CI/CD configuration
-- **When to read**: Comprehensive test framework guidance, CI/CD tuning
+### Source
 
-### Implementation Details
-
-**[Clock.java](../../common/src/main/java/com/hellblazer/luciferase/common/time/Clock.java)**
-- Production implementation
-- Factory methods: `system()`, `fixed(long)`, `TestClock`
-- Javadoc with usage examples
-- **When to read**: Implementing Clock injection, creating custom clock implementations
+- `common/src/main/java/com/hellblazer/luciferase/common/time/Clock.java`: the `Clock` interface, `Clock.system()` and `Clock.fixed(long)`.
+- `simulation/src/test/java/com/hellblazer/luciferase/simulation/distributed/integration/TestClock.java`: the test clock (test source only).
 
 ---
 
-## Quick Start
+## Quick start
 
-### For New Production Code
+### Production code
 
-Always inject `Clock` dependency instead of using `System.currentTimeMillis()` or `System.nanoTime()`:
+Inject a `Clock` and default it to the system clock:
 
 ```java
 public class MyService {
-    private volatile Clock clock = Clock.system();  // Default to system clock
+    private volatile Clock clock = Clock.system();
 
     public void setClock(Clock clock) {
         this.clock = clock;
     }
 
     public void doWork() {
-        long now = clock.currentTimeMillis();  // NOT System.currentTimeMillis()
-        // ... business logic
+        long now = clock.currentTimeMillis();  // Not System.currentTimeMillis()
     }
 }
 ```
 
-### For Tests
+### Tests
 
-Use `TestClock` for deterministic time control:
+Use `TestClock` when time must advance:
 
 ```java
 @Test
 void testTimeAdvancement() {
-    var clock = new TestClock(1000L);  // Start at t=1000ms
+    var clock = new TestClock(1000L);
     var service = new MyService();
     service.setClock(clock);
 
-    service.doWork();  // Executes at t=1000ms
+    service.doWork();    // t = 1000 ms
 
-    clock.advance(500);  // Advance to t=1500ms
-    service.doWork();    // Executes at t=1500ms
-
-    // Deterministic, reproducible behavior
+    clock.advance(500);
+    service.doWork();    // t = 1500 ms
 }
 ```
 
----
-
-## Key Decisions
-
-### ADR-002: Clock.fixed() nanoTime() Behavior
-
-**Decision**: `Clock.fixed(long)` returns constant for both `currentTimeMillis()` and `nanoTime()`.
-
-**Rationale**:
-- Simpler implementation (no hidden state)
-- Predictable behavior for snapshot testing
-- Forces explicit use of `TestClock` when time advancement is needed
-
-**Alternative**: Use `TestClock` for tests requiring time progression.
-
-See [ADR_002_CLOCK_FIXED_NANOTIME.md](ADR_002_CLOCK_FIXED_NANOTIME.md) for complete analysis.
+`TestClock` has a no-argument constructor and one that takes an initial time in milliseconds.
 
 ---
 
-## Migration Status
+## Key decisions
 
-**Complete**: All simulation components migrated to Clock interface.
+### `Clock.fixed()` and `nanoTime()`
 
-**Production Components**:
-- ✅ RealTimeController (Clock injection)
-- ✅ VonMessageFactory (record pattern with Clock)
-- ✅ SocketTransport (Clock injection)
-- ✅ BubbleScheduler (Clock injection)
-- ✅ CrossProcessMigration (Clock injection)
+`Clock.fixed(long)` returns a constant `currentTimeMillis()`. Its `nanoTime()` throws `UnsupportedOperationException`, with a message that points to `TestClock`. This is the behavior in `Clock.java` at HEAD. ADR-002 describes an earlier version in which `nanoTime()` returned a constant. That ADR is a dated record and has not been changed.
 
-**Test Infrastructure**:
-- ✅ TestClock implementation
-- ✅ InjectableClockTest validation suite
-- ✅ All flaky timing tests fixed with Clock injection
+Code that measures elapsed time must use a `TestClock` or the system clock, not a fixed clock.
 
 ---
 
-## Benefits Achieved
+## Migration status
 
-1. **Deterministic Tests**: Time-dependent behavior is now reproducible
-2. **Zero Flakiness**: Eliminated timing-based test failures in CI/CD
-3. **Time-Travel Debugging**: Tests can simulate arbitrary time sequences
-4. **Zero Production Impact**: `Clock.system()` ≡ `System.currentTimeMillis()`
-5. **Simple Testing**: `TestClock` provides intuitive time control
+The components that take a `Clock` in the simulation module, checked on 2026-12-16:
 
----
+- `bubble/RealTimeController.java` (and `lifecycle/RealTimeControllerAdapter.java`)
+- `von/MessageFactory.java`, which stamps protocol messages
+- `von/transport/SocketTransport.java`
+- `distributed/migration/CrossProcessMigration.java` (`setClock`)
+- `distributed/migration/IdempotencyStore.java` and `ghost/GhostStateManager.java` (`setClock`, default `Clock.system()`)
 
-## Related Beads
-
-- **Luciferase-d15x** (BUG-003): Clock.fixed() nanoTime() behavior
-- **H3.7**: Phase 1 completion (all components migrated)
+Tests that check the clock injection include `InjectableClockTest` and the `RealTimeController*` clock tests in the `simulation` test tree.
 
 ---
 
-## See Also
+## Benefits
 
-- **DISABLED_TESTS_POLICY.md** - Flaky test handling and CI exclusion policy
-- **RUNBOOK_ROLLBACK_RECOVERY.md** - Operational procedures including Clock rollback
-- **V3_GHOST_MANAGER_DECISION.md** - Ghost layer architecture (uses Clock)
+- Tests that depend on time can run with a fixed sequence of times.
+- Production behavior is unchanged: `Clock.system()` delegates to `System.currentTimeMillis()` and `System.nanoTime()`.
 
 ---
 
-**Last Review**: 2026-02-08
-**Next Review**: When adding new time-dependent features (ensure Clock injection)
+## Related beads
+
+- Luciferase-d15x (BUG-003): `Clock.fixed()` `nanoTime()` behavior.
+
+---
+
+## See also
+
+- [DISABLED_TESTS_POLICY.md](DISABLED_TESTS_POLICY.md): the module's list of disabled tests.
+- [GHOST_LAYER_CONSOLIDATION.md](GHOST_LAYER_CONSOLIDATION.md): ghost layer implementation details.

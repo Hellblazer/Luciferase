@@ -1,71 +1,49 @@
 # Distributed Examples (Multi-Process)
 
-**Purpose**: Entity migration and topology operations across multiple JVM processes
+**Purpose**: Entity migration between JVM processes over gRPC
 
-**Last Updated**: 2026-02-10
+**Last Updated**: 2026-12-16
 
 ---
 
 ## Overview
 
-Distributed examples demonstrate Luciferase's core value proposition: **distributed volumetric animation with seamless entity migration between processes**.
-
-### Available Examples
-
-| Example | Nodes | Network | Status | Purpose |
-|---------|-------|---------|--------|---------|
-| **TwoNodeExample** | 2 | gRPC | ✅ Production Ready | Entity migration between processes |
-| **MultiNodeExample** | 3-5 | gRPC | 🚧 Coming Soon | Topology operations (split/merge) |
+| Example | Nodes | Network | Status | Source |
+|---------|-------|---------|--------|--------|
+| **TwoNodeExample** | 2 | gRPC | Working example. Its test is disabled when `CI=true` (flaky under CI load, per the test's `@DisabledIfEnvironmentVariable` reason) | `simulation/src/main/java/com/hellblazer/luciferase/simulation/examples/TwoNodeExample.java` |
+| **MultiNodeExample** | 3-5 | gRPC | Not implemented. No `MultiNodeExample.java` exists in the tree (checked 2026-12-16) | none |
 
 ---
 
-## TwoNodeExample (2 Processes)
+## TwoNodeExample (2 processes)
 
-**Location**: `simulation/src/main/java/.../examples/TwoNodeExample.java`
-**Test**: `simulation/src/test/java/.../examples/TwoNodeExampleTest.java`
+**Test**: `simulation/src/test/java/com/hellblazer/luciferase/simulation/examples/TwoNodeExampleTest.java`
 
 ### Architecture
 
 ```mermaid
 graph LR
-    A["Node 1 Bubble A<br/>Bounds: 0-50³<br/>Spawns 50 entities<br/>Port: Dynamic"]
-    B["Node 2 Bubble B<br/>Bounds: 50-100³<br/>Receives entities<br/>Port: Dynamic"]
-    
-    A <-->|gRPC| B
+    A["Node 1<br/>EnhancedBubble<br/>x in 0-50<br/>spawns 50 entities"]
+    B["Node 2<br/>EnhancedBubble<br/>x in 50-100<br/>receives entities"]
+
+    A <-->|GrpcBubbleNetworkChannel| B
 ```
 
-**Migration Boundary**: x = 50
-**Network Protocol**: gRPC/Netty
-**Simulation Rate**: 20 TPS (50ms ticks)
+- Migration boundary: x = 50 (Node 1 owns 0-50, Node 2 owns 50-100 on the x axis; y and z range 0-50).
+- Simulation tick: 50 ms (20 TPS), `TICK_INTERVAL_NS = 50_000_000`.
+- Each bubble holds entities in a Tetree index (`EnhancedBubble` uses `TetreeKey`).
 
-### Quick Start
+### Running the test
 
-**Option 1: Integration Test** (Easiest)
 ```bash
 mvn test -Dtest=TwoNodeExampleTest -pl simulation
 ```
 
-**Expected Output**:
-```
-Starting TwoNodeExample test:
-  Node 1: port 12345 (bounds: 0-50)
-  Node 2: port 12346 (bounds: 50-100)
-✓ Both nodes ready
-✓ Entities spawned in Node 1
-✓ Entity migration detected
-Entity distribution:
-  Node 1: 26 entities
-  Node 2: 24 entities
-  Total:  50 (expected: 50)
-✓ Entity accounting consistent
-✓ TwoNodeExample test PASSED
-```
+The test starts two child JVMs with `ProcessBuilder` on dynamic ports (`findAvailablePort()`), waits for `READY` on both, checks `ENTITIES_SPAWNED` on node 1, waits up to 30 seconds for `ENTITY_ARRIVED` on node 2, and then checks entity accounting across the two nodes. The test has a 60-second timeout. Console output and timings vary by machine; this README does not record a sample run.
 
-**Time**: ~12 seconds
+### Running manually (two terminals)
 
-**Option 2: Manual (2 Terminals)**
-
-Terminal 1 (Node1):
+Terminal 1:
 ```bash
 cd simulation
 mvn process-classes exec:java \
@@ -73,7 +51,7 @@ mvn process-classes exec:java \
   -Dexec.args="Node1 9000 9001"
 ```
 
-Terminal 2 (Node2):
+Terminal 2:
 ```bash
 cd simulation
 mvn process-classes exec:java \
@@ -81,268 +59,62 @@ mvn process-classes exec:java \
   -Dexec.args="Node2 9001 9000"
 ```
 
-**Arguments**: `<nodeName> <myPort> <peerPort>`
+Arguments: `<nodeName> <myPort> <peerPort>`. Start both nodes; each one waits for its peer before the simulation runs.
 
-### What You'll See
+### What the example does
 
-**Console Output** (Node1):
-```
-Node1 starting on port 9000...
-✓ gRPC server started
-✓ Bubble created (bounds: 0-50)
-✓ Connected to peer at localhost:9001
-✓ Spawning 50 entities...
-✓ Entities spawned
-Tick 10: 50 entities in Node1
-Tick 20: 48 entities in Node1 (2 migrated to Node2)
-Tick 30: 45 entities in Node1 (5 migrated to Node2)
-...
-Tick 100: 26 entities in Node1 (24 migrated to Node2)
-Simulation complete
-```
+- Node 1 creates `EnhancedBubble` and spawns 50 entities; Node 2 starts with none.
+- Each node creates `new GrpcBubbleNetworkChannel(true)`, calls `initialize(nodeId, "localhost:<myPort>")`, and calls `registerNode(peerId, "localhost:<peerPort>")`.
+- When an entity leaves the bubble's x range, the source sends an `EntityDepartureEvent` through `sendEntityDeparture`. If the send returns true, the source calls `bubble.removeEntity` and drops the local velocity. Acknowledgement and rollback use `sendViewSynchronyAck` and `sendEntityRollback`.
+- The example prints `READY` once its peer is reachable and `ENTITY_ARRIVED` when an entity arrives. The test matches these markers.
 
-**Console Output** (Node2):
-```
-Node2 starting on port 9001...
-✓ gRPC server started
-✓ Bubble created (bounds: 50-100)
-✓ Connected to peer at localhost:9000
-✓ Waiting for entities from Node1...
-Tick 20: 2 entities received from Node1
-Tick 30: 5 entities received from Node1
-...
-Tick 100: 24 entities in Node2
-Simulation complete
-```
+### Related code
 
-### What This Demonstrates
-
-**Core Distributed Capabilities**:
-
-1. **Multi-Process Execution**
-   - 2 separate JVM processes
-   - ProcessBuilder spawning pattern
-   - Independent execution contexts
-
-2. **gRPC Network Communication**
-   - `GrpcBubbleNetworkChannel` for inter-node communication
-   - Netty-based async I/O
-   - Bidirectional streaming
-
-3. **Entity Migration Protocol**
-   - 2-phase commit (prepare/commit)
-   - Entity serialization via Protobuf
-   - Automatic boundary detection
-
-4. **Entity Conservation**
-   - No duplication (entity exists in exactly one node)
-   - No loss (total entity count preserved)
-   - Validated with `EntityAccountant`
-
-5. **Spatial Indexing**
-   - Tetree spatial subdivision
-   - Boundary-aware containment checks
-   - Efficient migration candidate detection
-
-### Implementation Highlights
-
-**Network Channel Setup**:
-```java
-// Create gRPC server for receiving entities
-var server = NettyServerBuilder.forPort(myPort)
-    .addService(new BubbleServiceImpl(bubble))
-    .build()
-    .start();
-
-// Create gRPC client for sending entities
-var channel = NettyChannelBuilder.forAddress("localhost", peerPort)
-    .usePlaintext()
-    .build();
-
-var networkChannel = new GrpcBubbleNetworkChannel(channel);
-```
-
-**Entity Migration**:
-```java
-// Detect boundary crossing
-if (entity.position.x > 50.0f && currentBubbleId == node1) {
-    // Prepare migration
-    var migration = new EntityMigration(
-        entityId,
-        entity.position,
-        entity.velocity,
-        targetBubbleId
-    );
-
-    // Send to peer via gRPC
-    networkChannel.sendMigration(migration);
-
-    // Remove from local bubble (2PC commit)
-    bubble.removeEntity(entityId);
-}
-```
-
-### Performance
-
-**Validated Performance** (from PERFORMANCE_DISTRIBUTED.md):
-- **Migration throughput**: 105-596 migrations/sec per node
-- **Network latency**: ~1ms (localhost gRPC)
-- **Entity capacity**: 25,600 entities tested (peak: 1193 migrations/sec)
-
-See `simulation/doc/PERFORMANCE_DISTRIBUTED.md` for complete benchmarks.
-
-### Full Documentation
-
-**Deployment Guide**: `../DEPLOYMENT_GUIDE.md`
-- Complete startup/shutdown procedures
-- Network configuration
-- Troubleshooting guide
-- Production deployment considerations
+- `GrpcBubbleNetworkChannel` (`simulation/src/main/java/.../distributed/network/`): gRPC transport, departure/ack/rollback sends, node reachability, optional plaintext and credentials.
+- `EntityAccountant` (`simulation/src/main/java/.../distributed/integration/`): entity accounting class. `TwoNodeExampleTest` does its own count in `verifyEntityAccountingConsistent` and does not reference this class by name.
 
 ---
 
-## MultiNodeExample (3-5 Processes)
+## MultiNodeExample (3-5 processes): not implemented
 
-**Status**: 🚧 **Coming Soon**
-
-**Planned Architecture**:
-```mermaid
-graph TD
-    N1["Node 1"]
-    N2["Node 2"]
-    N3["Node 3"]
-    N4["Node 4"]
-    
-    N1 --> N2
-    N1 --> N3
-    N2 --> N4
-    N3 --> N4
-```
-
-**Planned Features**:
-1. **3-5 JVM Processes**
-   - Spatial subdivision across multiple nodes
-   - Dynamic topology configuration
-
-2. **Topology Operations**
-   - **Split**: Node disconnects, entities redistribute
-   - **Merge**: Node reconnects, topology rebalances
-   - **Join**: New node joins cluster dynamically
-   - **Leave**: Node gracefully exits cluster
-
-3. **Network Partition Recovery**
-   - Detect network partition
-   - Queue migrations during partition
-   - Reconcile state on reconnection
-
-4. **Load Balancing**
-   - Entity distribution across nodes
-   - Dynamic rebalancing based on load
-   - Hotspot detection and mitigation
-
-### Planned Implementation
-
-**Main Method**:
-```java
-public static void main(String[] args) {
-    // Parse: java MultiNodeExample <nodeId> <port> <peer1:port1> <peer2:port2> ...
-    var config = parseArgs(args);
-
-    // Create bubble with network channel
-    var bubble = createDistributedBubble(config);
-
-    // Register peers
-    for (var peer : config.peers()) {
-        bubble.addPeer(peer.id(), peer.address());
-    }
-
-    // Start simulation
-    bubble.start();
-
-    // Shutdown hook
-    Runtime.getRuntime().addShutdownHook(new Thread(bubble::stop));
-
-    // Wait for completion
-    bubble.awaitTermination();
-}
-```
-
-**Run Example** (5 nodes):
-```bash
-# Terminal 1: Node 1 (hub)
-mvn exec:java -Dexec.args="1 9001"
-
-# Terminal 2: Node 2
-mvn exec:java -Dexec.args="2 9002 localhost:9001"
-
-# Terminal 3: Node 3
-mvn exec:java -Dexec.args="3 9003 localhost:9001"
-
-# Terminal 4: Node 4
-mvn exec:java -Dexec.args="4 9004 localhost:9001,localhost:9002"
-
-# Terminal 5: Node 5
-mvn exec:java -Dexec.args="5 9005 localhost:9001,localhost:9003"
-```
-
-### Timeline
-
-**Estimated Effort**: 3-5 days
-- Day 1-2: Multi-peer network channel implementation
-- Day 3: Topology operations (split/merge)
-- Day 4: Integration testing and validation
-- Day 5: Documentation and examples
-
-**Prerequisites**:
-- TwoNodeExample serves as foundation
-- Network partition recovery patterns from Delos consensus
+No `MultiNodeExample.java` exists. The planned design (multi-peer channel, split/merge/join/leave, partition recovery, load rebalancing) is not in the code. The topology operations that do exist are in the `topology` package and are not wired to a multi-process example; see `simulation/src/test/java/.../topology/README.md`.
 
 ---
 
-## Common Issues
+## Common issues
 
-### Port Already in Use
+### Port already in use
+
+Choose free ports and pass the same pair in reverse to the peer:
+
 ```bash
-# Use different ports:
-mvn exec:java -Dexec.args="Node1 9100 9101"
-mvn exec:java -Dexec.args="Node2 9101 9100"
+mvn process-classes exec:java -Dexec.mainClass="...TwoNodeExample" -Dexec.args="Node1 9100 9101"
+mvn process-classes exec:java -Dexec.mainClass="...TwoNodeExample" -Dexec.args="Node2 9101 9100"
 ```
 
-### Connection Timeout
-```bash
-# Ensure both nodes start within 10 seconds
-# Start Node2 first, then Node1
+### Peer not reachable
 
-# Check if port is listening:
-lsof -i :9000
-```
+Start both nodes close together. Check whether the port is already bound with `lsof -i :9000`.
 
-### PrimeMover Transformation Error
-```bash
-# Always use process-classes phase:
-mvn process-classes exec:java ...  # CORRECT
-mvn compile exec:java ...          # WRONG
-```
+### PrimeMover transformation error
 
-### Entity Duplication
-```bash
-# Check logs for migration errors
-# Verify 2PC commit completed
-# Check EntityAccountant validation
-```
+Use the `process-classes` phase. `mvn compile exec:java` skips the bytecode transformation.
+
+### Entity count does not add up
+
+Check the node logs for `Failed to migrate entity` warnings, which the example logs when a departure send returns false.
 
 ---
 
-## Next Steps
+## Next steps
 
-1. **Run TwoNodeExample**: Get familiar with distributed migration
-2. **Read Deployment Guide**: Production considerations ([../DEPLOYMENT_GUIDE.md](../DEPLOYMENT_GUIDE.md))
-3. **Review Architecture**: Distributed design patterns (`simulation/doc/ARCHITECTURE_DISTRIBUTED.md`)
-4. **Check Performance**: Validated benchmarks (`simulation/doc/PERFORMANCE_DISTRIBUTED.md`)
-5. **Explore Integration Tests**: Multi-process test suite (`simulation/src/integration-test/java/.../multiprocess/`)
+1. Run the test or the manual pair.
+2. Read the deployment guide (`../DEPLOYMENT_GUIDE.md`) for configuration and troubleshooting.
+3. Read `simulation/doc/ARCHITECTURE_DISTRIBUTED.md` for the design.
+4. Read `simulation/doc/PERFORMANCE_DISTRIBUTED.md` for measured figures, and check their source and date there.
 
 ---
 
-**Document Version**: 1.0
-**Last Updated**: 2026-02-10
-**Status**: TwoNodeExample production ready, MultiNodeExample planned
+**Document Version**: 2.0
+**Last Updated**: 2026-12-16
+**Status**: TwoNodeExample present; MultiNodeExample not implemented

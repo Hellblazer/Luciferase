@@ -1,141 +1,59 @@
-# DSOC Testing Guide
+# DSOC testing guide
 
-This guide provides an overview of testing strategies for the Dynamic Scene Occlusion Culling (DSOC) system.
+**Last Updated**: 2026-12-16
+**Status**: Current
+**Owner**: Project Maintainers
 
-## Testing Documentation
+This guide lists the DSOC test classes, how to run them, and what each group covers. The test sources are in
+`lucien/src/test/java/com/hellblazer/luciferase/lucien/occlusion/` and `.../benchmark/`.
 
-### 1. Performance Testing
+## Test documents
 
-- **[DSOC_PERFORMANCE_TESTING_GUIDE.md](DSOC_PERFORMANCE_TESTING_GUIDE.md)** - Java performance tests and benchmarks
-  - JUnit performance tests (disabled by default)
-  - JMH benchmarks for detailed performance analysis
-  - Instructions for running performance tests
+- [DSOC_PERFORMANCE_TESTING_GUIDE.md](DSOC_PERFORMANCE_TESTING_GUIDE.md): the disabled performance tests and the JMH
+  benchmark, with how to run them.
+- [DSOC_TESTING_COMPREHENSIVE.md](DSOC_TESTING_COMPREHENSIVE.md): the wider test plan. Check it against the test sources
+  before relying on it.
 
-### 2. Comprehensive Testing
+## Test classes
 
-- **[DSOC_TESTING_COMPREHENSIVE.md](DSOC_TESTING_COMPREHENSIVE.md)** - Complete testing strategies
-  - Unit testing examples (C++)
-  - Integration testing patterns
-  - Edge case validation
-  - Validation strategies
+Classes in `occlusion` (names as in the source tree, 2026-12-16):
 
-## Quick Test Commands
+| Class | Covers |
+| ----- | ------ |
+| `DSOCIntegrationTest` | DSOC inside an index (integration) |
+| `DSOCAwareSpatialIndexTest` | index-level DSOC behavior |
+| `DSOCAutoDisableTest` | the auto-disable path |
+| `DSOCConfigurationTest` | `DSOCConfiguration` defaults and `with...` methods |
+| `DSOCEdgeCaseTest` | edge cases |
+| `DSOCMemoryStressTest` | memory behavior under load |
+| `DSOCPerformanceRegressionTest` | regression checks |
+| `DSOCZBufferAdaptationTest` | Z-buffer sizing |
+| `DSOCPerformanceTest` | performance, disabled by default |
 
-### Run DSOC Performance Tests
+Other occlusion tests in the same package cover the culler and the other index types (for example `CrossIndexDSOCTest`,
+`HierarchicalOcclusionCullerTest` and `PrismDSOCTest`).
 
-```bash
-
-# Enable performance tests temporarily
-
-export RUN_DSOC_PERF_TESTS=true
-
-# Run basic performance tests
-
-mvn test -Dtest=DSOCPerformanceTest
-
-# Run JMH benchmarks (takes longer)
-
-mvn test -Dtest=DSOCBenchmarkRunner
-
-```
-
-### Run Integration Tests
+## Running
 
 ```bash
-
-# Run DSOC integration tests
-
-mvn test -Dtest=*DSOCIntegrationTest
-
-# Run with specific configuration
-
-mvn test -Dtest=*DSOCIntegrationTest -DdsocEnabled=true
-
+mvn test -Dtest='DSOC*Test'
+mvn test -Dtest=DSOCIntegrationTest
 ```
 
-## Test Categories
+The performance and benchmark classes are `@Disabled`. Run them as described in
+[DSOC_PERFORMANCE_TESTING_GUIDE.md](DSOC_PERFORMANCE_TESTING_GUIDE.md).
 
-### 1. Unit Tests
+## What the tests should cover
 
-- TBV (Temporal Bounding Volume) creation and validation
-- Z-buffer operations
-- Occlusion query logic
-- Configuration validation
+- Temporal bounding volume creation and expiry, through the `occlusion` classes.
+- Z-buffer sizing, through `DSOCZBufferAdaptationTest` and `HierarchicalZBuffer`.
+- Configuration defaults and validation, through `DSOCConfigurationTest`.
+- Auto-disable when DSOC costs more than it saves, through `DSOCAutoDisableTest`.
+- Memory growth under many entities, through `DSOCMemoryStressTest`.
+- Culling results for occluded and visible entities, through the integration tests.
 
-### 2. Integration Tests
+## Practice
 
-- DSOC with spatial indices (Octree, Tetree)
-- Auto-disable mechanism
-- Performance monitoring
-- Memory management
-
-### 3. Performance Tests
-
-- Throughput benchmarks
-- Memory usage analysis
-- Scalability testing
-- Overhead measurement
-
-### 4. Edge Cases
-
-- Empty scenes
-- Extreme entity counts
-- Rapid movement scenarios
-- Configuration edge cases
-
-## Key Test Scenarios
-
-### Scenario 1: Basic Occlusion
-
-```java
-
-// Test that DSOC correctly culls occluded entities
-spatialIndex.enableDSOC(config, 512, 512);
-// Add occluders and test entities
-// Verify culling results
-
-```
-
-### Scenario 2: Performance Protection
-
-```java
-
-// Test auto-disable kicks in when performance degrades
-// Create scenario with poor occlusion
-// Verify DSOC auto-disables
-
-```
-
-### Scenario 3: Dynamic Scenes
-
-```java
-
-// Test with moving entities
-// Verify TBV updates correctly
-// Check performance metrics
-
-```
-
-## Best Practices
-
-1. **Always test with DSOC disabled first** - Establish baseline performance
-2. **Test multiple entity counts** - 1K, 10K, 50K, 100K entities
-3. **Vary occlusion ratios** - 10%, 50%, 90% occlusion
-4. **Include dynamic entities** - 0%, 20%, 50% moving
-5. **Monitor memory usage** - Check for leaks and excessive allocation
-6. **Verify auto-disable** - Ensure protection mechanisms work
-
-## Common Issues to Test
-
-1. **Memory leaks** in Z-buffer allocation
-2. **Performance degradation** without occlusion
-3. **Incorrect culling** results
-4. **TBV expiration** handling
-5. **Thread safety** in concurrent scenarios
-
-## Test Data Requirements
-
-- **Occluder geometry**: Large static objects (walls, buildings)
-- **Test entities**: Various sizes and positions
-- **Camera paths**: Predictable movement patterns
-- **Performance baselines**: Non-DSOC reference times
+- Run the same scene with DSOC disabled and enabled before trusting a result.
+- Use fixed seeds and fixed clocks so a failure can be reproduced. Inject a `Clock` rather than reading system time.
+- Use dynamic ports if a test starts a server.

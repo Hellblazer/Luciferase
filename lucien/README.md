@@ -1,191 +1,130 @@
 # Lucien Module
 
-**Last Updated**: 2026-01-04
+**Last Updated**: 2026-12-16
 **Status**: Current
+**Owner**: Project Maintainers
 
-Core spatial indexing and collision detection for Luciferase
+Spatial indexing for Luciferase: Octree, Tetree, Prism, SFCArrayIndex and PyramidIndex, with collision
+detection, tree balancing, forests, ghost layers and occlusion culling.
 
 ## Overview
 
-Lucien provides the fundamental spatial data structures and algorithms for 3D spatial indexing, including both Octree (cubic) and Tetree (tetrahedral) implementations with unified APIs through Java generics.
+Lucien provides five spatial index types behind one generic base class, `AbstractSpatialIndex<Key, ID, Content>`.
+Each index uses its own key type (`MortonKey`, `TetreeKey`, `PrismKey`, `PyramidKey`). The key type is part of the
+generic signature, so indexes with incompatible keys cannot be mixed by accident.
 
-## Features
+Counts are from `lucien/src/main/java` on 2026-12-16: 299 `.java` files in 28 packages. See
+[doc/LUCIEN_ARCHITECTURE.md](doc/LUCIEN_ARCHITECTURE.md) for the full layout.
 
-### Spatial Index Types
+## Index types
 
-- **Octree**: Morton curve-based cubic subdivision
-  - 21-level depth support (~2 billion nodes)
-  - O(1) Morton encoding/decoding
-  - Optimal for axis-aligned queries
+- Octree: Morton-key cubic subdivision. Use it for general 3D data and for range queries.
+- Tetree: tetrahedral subdivision with `TetreeKey`. All coordinates must be positive.
+  Tet type numbering follows t8code (RDR-010).
+- Prism: anisotropic triangle-and-line subdivision with `PrismKey`, for height-stratified data.
+  Constructor: `Prism(idGenerator, worldSize, maxLevel)`.
+- SFCArrayIndex: flat array sorted by Morton key. Suited to high insertion rates and range-heavy loads.
+- PyramidIndex: pyramid and tet hybrid with `PyramidKey` (RDR-010). The live path is the shallow
+  pyramid-tet boundary.
 
-- **Tetree**: Tetrahedral space-filling curve subdivision  
-  - 21-level depth matching Octree capacity
-  - TM-index curve navigation
-  - Better space utilization for irregular data
+`SpatialIndexFactory.createForWorkload(WorkloadType)` picks Octree or SFCArrayIndex from a workload type.
 
-### Core Capabilities
-
-- **Unified Generic Architecture**: `AbstractSpatialIndex<Key extends SpatialKey<Key>, ID, Content>`
-- **Multi-Entity Support**: Multiple entities per spatial location
-- **Thread-Safe Operations**: Fine-grained locking with ReadWriteLock
-- **Advanced Queries**:
-  - K-nearest neighbor search
-  - Range queries
-  - Ray intersection
-  - Frustum culling
-  - Collision detection
-
-### Performance Features
-
-- HashMap-based O(1) node access
-- Object pooling for GC reduction
-- Lock-free entity movement
-- Adaptive tree balancing
-- Bulk operation support
-
-## Package Structure
+## Package structure
 
 ```
-
 com.hellblazer.luciferase.lucien/
-├── core/           # Core spatial index classes (27 classes)
-├── entity/         # Entity management (12 classes)
-├── grid/           # Octree implementation (5 classes)
-├── tetree/         # Tetree implementation (32 classes)
-├── collision/      # Collision detection (12 classes)
-├── balancing/      # Tree balancing strategies (3 classes)
-├── visitor/        # Visitor pattern traversal (6 classes)
-└── index/          # TM-index implementation (1 class)
-
+├── (root)          39 classes   AbstractSpatialIndex, SpatialIndex, SpatialIndexFactory, bulk operations
+├── balancing/      32 classes   tree balancing; fault/ has 40 more (failure detection; partition recovery is simulated only, see doc/FAULT_TOLERANCE.md)
+├── cache/           5 classes   KNN cache and k-NN searcher
+├── collision/      20 classes   CollisionSystem and shapes; ccd/ (4), physics/ (4), physics/constraints/ (3)
+├── cull/            3 classes   frustum culling
+├── debug/           4 classes   per-index debuggers
+├── entity/         16 classes   entities, IDs, EntityManager
+├── forest/         22 classes   multi-tree coordination; ghost/ has 13 more
+├── geometry/        1 class     AABBIntersector
+├── internal/        5 classes   pools and helpers
+├── migration/       1 class     index type conversion
+├── neighbor/        3 classes   neighbour detection
+├── occlusion/      13 classes   DSOC
+├── octree/          5 classes   Octree, MortonKey; internal/ has 1 more
+├── prism/           9 classes   Prism and its helpers
+├── profiler/        1 class     profiling
+├── pyramid/        10 classes   PyramidIndex, PyramidKey, Pyramid
+├── sfc/             5 classes   SFCArrayIndex and LITMAX/BIGMIN helpers
+├── simd/            1 class     SIMD Morton encoding
+├── tetree/         32 classes   Tetree, Tet, TetreeKey; internal/ has 1 more
+└── visitor/         6 classes   tree traversal visitors
 ```
 
-## Usage Examples
+## Usage
 
-### Basic Octree Operations
+Create an index, insert an entity, and query it. The entity ID is a `LongEntityID`, and the content type is
+`String` in this example.
 
 ```java
+import com.hellblazer.luciferase.lucien.octree.Octree;
+import com.hellblazer.luciferase.lucien.entity.LongEntityID;
+import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
+import javax.vecmath.Point3f;
 
-// Create an Octree
-var octree = new Octree();
-octree.setMaxDepth(10);
+var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator(), 10, (byte) 20);
 
-// Insert entity
-var entityId = UUID.randomUUID();
-var position = new Point3f(10, 20, 30);
-var bounds = new Bounds3f(position, 1.0f);
-octree.insert(entityId, bounds, position);
+var id = new LongEntityID(1);
+octree.insert(id, new Point3f(10, 20, 30), (byte) 10, "entity data");
 
-// Find neighbors
-var neighbors = octree.findKNearestNeighborsAtPosition(position, 5);
-
-// Update entity position
-var newPosition = new Point3f(15, 25, 35);
-octree.update(entityId, newPosition);
-
-// Remove entity
-octree.remove(entityId);
-
+var neighbors = octree.kNearestNeighbors(new Point3f(10, 20, 30), 5, 1000.0f);
 ```
 
-### Tetree with Collision Detection
+Range query over a cube (`Spatial.Cube` is a record with origin and extent):
 
 ```java
-
-// Create Tetree with collision system
-var tetree = new Tetree();
-var collisionSystem = new CollisionSystem<>(tetree);
-
-// Add collision shape
-var shape = new SphereShape(5.0f);
-collisionSystem.addCollisionShape(entityId, shape);
-
-// Detect collisions
-var collisions = collisionSystem.detectCollisions();
-for (var collision : collisions) {
-    System.out.println("Collision between " + 
-        collision.getEntityA() + " and " + collision.getEntityB());
-}
-
+var nodes = octree.boundedBy(new Spatial.Cube(0, 0, 0, 500));
 ```
 
-### Advanced Queries
+`Tetree` and `SFCArrayIndex` use the same constructor and `insert` shape. `Tetree` requires positive coordinates.
 
-```java
+## Performance
 
-// Ray intersection
-var ray = new Ray3f(origin, direction);
-var hits = octree.intersectRay(ray, maxDistance);
+Performance figures are kept in one place: [doc/PERFORMANCE_METRICS_MASTER.md](doc/PERFORMANCE_METRICS_MASTER.md).
+Each figure there names its source benchmark and date.
 
-// Frustum culling
-var frustum = camera.getFrustum();
-var visible = octree.queryFrustum(frustum);
+## Thread safety
 
-// Range query
-var center = new Point3f(0, 0, 0);
-var radius = 50.0f;
-var inRange = octree.findEntitiesInRadius(center, radius);
+The node map is a `ConcurrentNavigableMap` (a `ConcurrentSkipListMap`). The per-node entity lists in
+`SpatialNodeImpl` use `CopyOnWriteArrayList`. `FineGrainedLockingStrategy` provides finer-grained locking. The details of each
+operation are in the class javadoc.
 
-```
+## Dependencies
 
-## Performance Benchmarks
+From `lucien/pom.xml`:
 
-Results for 10,000 entities on Apple M1:
+- `common`: optimised collections and geometry helpers. It also brings in `javax.vecmath`.
+- `h2-mvstore`, `guava`, `slf4j-api`
+- Test scope: `logback-classic`, `junit-jupiter`, `mockito-core`, `assertj-core`, JMH, Jackson, LWJGL
 
-| Operation | Octree | Tetree |
-| ----------- | -------- | -------- |
-| Insert | 285K ops/sec | 541K ops/sec |
-| Update | 189K ops/sec | 364K ops/sec |
-| Remove | 298K ops/sec | 476K ops/sec |
-| k-NN (k=10) | 5.5K ops/sec | 3.1K ops/sec |
-| Ray Cast | 26K ops/sec | 15K ops/sec |
-| Collision | 419 ops/sec | 312 ops/sec |
-
-## Thread Safety
-
-All spatial index operations are thread-safe through:
-
-- ConcurrentSkipListMap for node storage
-- CopyOnWriteArrayList for entity lists
-- Fine-grained locking strategies
-- Lock-free movement protocols
-
-## Memory Management
-
-- Object pooling reduces GC pressure
-- Typical memory usage: 187 bytes per entity
-- Bulk operations minimize allocations
-- Configurable node capacity limits
+`lucien-distributed` depends on this module and adds the gRPC transport. `geometry` is not a dependency.
 
 ## Testing
 
 ```bash
-
-# Run all Lucien tests
-
+# All lucien tests
 mvn test -pl lucien
 
-# Run specific test
-
+# One test class
 mvn test -pl lucien -Dtest=OctreeTest
 
-# Run performance benchmarks
-
+# Benchmark profile (see lucien/pom.xml for the profile definitions)
 mvn test -pl lucien -Pperformance
-
 ```
 
-## Dependencies
-
-- `common` module for optimized collections
-- `javax.vecmath` for 3D mathematics
-- SLF4J/Logback for logging
-- JUnit 5 for testing
+`lucien/src/test/java` has 528 `.java` files (counted 2026-12-16).
 
 ## Documentation
 
-- [Architecture Overview](doc/LUCIEN_ARCHITECTURE.md)
-- [Performance Metrics](doc/PERFORMANCE_METRICS_MASTER.md)
+- [Architecture](doc/LUCIEN_ARCHITECTURE.md)
+- [Performance metrics](doc/PERFORMANCE_METRICS_MASTER.md)
+- [Documentation index](doc/README.md)
 
 ## License
 
-AGPL-3.0 - See [LICENSE](../LICENSE) for details
+AGPL-3.0. See [LICENSE](../LICENSE).

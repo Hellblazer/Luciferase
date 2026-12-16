@@ -1,458 +1,198 @@
-# Performance Testing & Documentation Maintenance Process
+# Performance Testing and Documentation Maintenance Process
 
-**Purpose**: Standardized process for collecting, validating, and updating spatial index performance data across the Luciferase codebase.
+**Purpose**: Procedure for collecting, validating and recording spatial index performance data in the lucien module documentation.
 
 **Owner**: Development Team
 **Review Frequency**: Monthly or after significant performance-impacting changes
-**Last Updated**: 2025-12-08
+**Last Updated**: 2026-12-16
 **Status**: Current
 
 ## Overview
 
-This document defines the standardized process for maintaining accurate, consistent performance data across all Luciferase documentation. It eliminates ad-hoc performance data collection and prevents documentation inconsistencies.
+This document describes how performance data is collected and where it is recorded. All current figures live in [PERFORMANCE_METRICS_MASTER.md](PERFORMANCE_METRICS_MASTER.md). Other documents link to that file and do not copy its numbers.
 
-## When to Execute This Process
+## When to Run This Process
 
 ### Mandatory Triggers
 
-- **Before major releases** - Ensure release notes have current data
-- **After performance optimizations** - Document improvements/regressions
-- **After spatial index changes** - Validate impact on all indices
-- **Monthly maintenance** - Keep data current with latest builds
+- Before a release, so release notes carry current data
+- After a performance optimization, to record the change
+- After a spatial index change, to check its effect on every index type
+- Monthly, to keep the data current
 
 ### Optional Triggers
 
-- **Before performance presentations** - Ensure accuracy
-- **When performance questions arise** - Provide authoritative answers
-- **After JVM/infrastructure changes** - Validate consistent performance
+- Before a performance presentation
+- When a performance question needs an authoritative answer
+- After a JVM or infrastructure change
 
-## Process Workflow
+## Process
 
-### Phase 1: Pre-Test Validation
+### Phase 1: Pre-test checks
 
-**Time Required**: 2 minutes
-
-1. **Environment Check**
+1. Check the toolchain and heap:
 
    ```bash
-
-   # Verify Java version and system info
-   mvn --version  # Shows both Java and Maven versions
-
-   # Check available memory
+   mvn --version
    java -XX:+PrintFlagsFinal -version | grep MaxHeapSize
+   ```
 
-```
+2. The `performance` and `performance-full` profiles in `lucien/pom.xml` do not run a separate clean build step. Run `mvn clean` yourself if the build output is stale. The `performance` profile binds a `maven-clean-plugin` execution to `pre-integration-test`.
 
-2. **Clean Build** (Automatic)
+### Phase 2: Collect data
 
-   ```bash
+Performance tests are selected by JUnit tag. The environment variables `RUN_SPATIAL_INDEX_PERF_TESTS` and `RUN_PERFORMANCE_TESTS` no longer exist, and no code reads them.
 
-   # The performance profile handles clean build automatically
-   # No manual steps required
-
-```
-
-### Phase 2: Core Performance Data Collection
-
-**Time Required**: 15-30 minutes (configured with 30-minute timeout for comprehensive tests)
-
-**Option A: Quick Performance Testing** (Most Common)
+**Option A: one benchmark**
 
 ```bash
-
-# Run core benchmark for quick comparison data
-
-mvn test -Dtest=OctreeVsTetreeBenchmark -DRUN_SPATIAL_INDEX_PERF_TESTS=true
-
-# For full performance suite (may require 30+ minutes):
-
-mvn clean test -Pperformance
-
-# Results saved to: performance-results/
-# Surefire reports: target/surefire-reports/
-
+mvn test -pl lucien -Dtest=OctreeVsTetreeBenchmark
 ```
 
-**Option B: Full Workflow** (Complete Process)
+A `-Dtest=<Class>` run names the class, so it runs without a profile, whatever its tag.
+
+**Option B: the performance profile**
 
 ```bash
-
-# Run tests + extract data + update documentation in one command
-
-mvn clean verify -Pperformance-full
-
-# This automatically:
-# 1. Runs all performance benchmarks
-# 2. Extracts performance data to CSV/markdown
-# 3. Updates documentation files
-# 4. Creates summary report
-
+mvn clean test -pl lucien -Pperformance
 ```
 
-**Option C: Individual Components** (For Debugging)
+This runs the classes tagged `performance` and excludes those tagged `performance-long`. It takes about 8 minutes on a 16-core host, and some tests in it currently fail. Each test has a 10 minute JUnit timeout. The output goes to `lucien/target/performance-output`.
+
+**Option B2: the long classes**
 
 ```bash
-
-# Just run performance tests
-
-mvn clean test -Pperformance
-
-# Just extract data from existing test results
-
-mvn compile -Pperformance-extract
-
-# Just update documentation from existing data
-
-mvn compile -Pperformance-docs
-
+mvn test -Pperformance-long
 ```
 
-### Supported Performance Tests (Automatically Included)
+This runs only the `performance-long` classes, with a 4 hour timeout.
 
-The Maven profiles automatically run all performance benchmarks:
+**Option C: full workflow**
 
-- **OctreeVsTetreeBenchmark** - Primary comparison
-- **SpatialIndexStressTest** - Large scale testing
-- **BaselinePerformanceBenchmark** - Optimization analysis
-- **PrismStressTest** - Prism performance validation
-- **PrismVsOctreeComparisonTest** - Cross-index comparison
-- **PrismVsTetreeComparisonTest** - Cross-index comparison
-- **LockFreePerformanceTest** - Concurrent performance
-- **All *PerformanceTest.java files** - Comprehensive coverage
-
-### Phase 3: Data Extraction & Validation
-
-**Time Required**: 10 minutes
-
-1. **Extract Key Metrics**
-
-   From benchmark outputs, extract these standardized metrics:
-
-   **Insertion Performance**:
-
+```bash
+mvn clean verify -pl lucien -Pperformance-full
 ```
 
-   Entity Count | Octree Time | Tetree Time | Prism Time | Units
-   100         | X.XXX ms    | X.XXX ms    | X.XXX ms   | milliseconds
-   1,000       | X.XXX ms    | X.XXX ms    | X.XXX ms   | milliseconds
-   10,000      | X.XXX ms    | X.XXX ms    | X.XXX ms   | milliseconds
+This profile is known not to produce metrics (bead `ro3k6`).
 
+**Option D: separate steps**
+
+```bash
+mvn clean test -pl lucien -Pperformance        # run the tests
+mvn compile -pl lucien -Pperformance-extract   # extract data from existing results
+mvn compile -pl lucien -Pperformance-docs      # update documentation from existing data
 ```
 
-   **k-NN Search Performance**:
+The `performance-archive` profile copies results to `lucien/performance-results/`. The profile list is in `lucien/pom.xml`.
 
-```
+### Tests that the performance profile runs
 
-   Entity Count | k=10 Octree | k=10 Tetree | k=10 Prism | Units
-   100         | X.XXX μs    | X.XXX μs    | X.XXX μs   | microseconds
-   1,000       | X.XXX μs    | X.XXX μs    | X.XXX μs   | microseconds
-   10,000      | X.XXX μs    | X.XXX μs    | X.XXX μs   | microseconds
+Selection is by tag. The root `pom.xml` sets the `performance` profile's surefire group to `performance` and excludes `performance-long`. Each class carries `@Tag("performance")`, or `@Tag("performance-long")` for the long ones. The file-name patterns that earlier versions of this section listed do not select tests any more. `PerformanceTagGuardTest` fails the build for a performance-named class without the tag.
 
-```
+`OctreeVsTetreeBenchmark` matches `*Benchmark.java`. The `Prism*ComparisonTest` pattern matches `PrismVsOctreeComparisonTest` and `PrismVsTetreeComparisonTest`. The pom also lists `**/LockFreePerformanceTest.java`, but no file of that name exists in the tree.
 
-   **Memory Usage**:
+### Phase 3: Extract and validate data
 
-```
+1. Read the standard metrics from the benchmark output:
 
-   Entity Count | Octree MB | Tetree MB | Prism MB | Tetree/Octree | Prism/Octree
-   100         | X.XX MB   | X.XX MB   | X.XX MB  | XX%           | XX%
-   1,000       | X.XX MB   | X.XX MB   | X.XX MB  | XX%           | XX%
-   10,000      | X.XX MB   | X.XX MB   | X.XX MB  | XX%           | XX%
+   - Insertion: entity count, Octree, Tetree and Prism times in milliseconds, at 100, 1,000 and 10,000 entities
+   - k-NN search (k=10): entity count and the three index times
+   - Memory: entity count, the three memory figures in MB, and the Tetree/Octree and Prism/Octree ratios
 
-```
+2. Sanity checks:
 
-2. **Data Validation**
+   - Every timing is greater than zero.
+   - Memory grows with entity count.
+   - No index changes by more than 10x from the previous run.
+   - The ratio between two indexes stays under 10x unless the cause is known.
 
-   **Sanity Checks**:
-   - ✅ All timing values > 0
-   - ✅ Memory usage increases with entity count
-   - ✅ No unexpected 10x+ performance changes from previous run
-   - ✅ Performance ratios are reasonable (< 10x difference between indices)
+3. Historical comparison: compare with the previous run. Investigate any change above 25 percent, and record known causes (optimizations, regressions).
 
-   **Historical Comparison**:
-   - Compare with previous month's data
-   - Flag significant changes (>25% difference) for investigation
-   - Document known performance changes (optimizations, regressions)
+### Phase 4: Update documents
 
-### Phase 4: Document Updates
-
-**Time Required**: 15 minutes
-
-Update documents in this specific order to maintain consistency:
-
-1. **PERFORMANCE_METRICS_MASTER.md** (Primary Source of Truth)
+1. `PERFORMANCE_METRICS_MASTER.md` is the source of truth. Update its header (date, environment, benchmark version) and replace its tables with the new data. Add a "Historical Context" entry when a change is significant. `scripts/update-performance-docs.sh` at the repository root updates this file from benchmark output. Read the script before you run it.
+2. `SPATIAL_INDEX_PERFORMANCE_COMPARISON.md`: make its tables and insight text agree with the master.
+3. `PERFORMANCE_INDEX.md`: keep its workload guidance pointed at the master. Do not add figures.
+4. Find documents that carry numbers and replace them with a link to the master:
 
    ```bash
+   grep -rnE "[0-9]+(\.[0-9]+)? ?(ms|μs|MB)|[0-9]+(\.[0-9]+)?x (faster|slower)" lucien/doc/ --exclude=PERFORMANCE_METRICS_MASTER.md
+   ```
 
-   # Update header with current date and environment
+   Each match is either a dated record, a historical note, or a figure to replace with a reference.
 
-   **Last Updated**: $(date '+%B %d, %Y')
-   **Environment**: $(uname -s) $(uname -m), Java $(java -version 2>&1 | head -n1 | cut -d'"' -f2)
-   **Benchmark Version**: OctreeVsTetreeBenchmark v$(date +%Y.%m)
+### Phase 5: Quality checks
 
-   # Replace all performance tables with extracted data
-   # Update "Historical Context" section if significant changes occurred
+1. Cross-reference check: search the docs for figures that do not match the master. No script performs this check in the tree. Run the grep from Phase 4 by hand.
+2. Documentation review: check that the header dates are current and that each performance claim names the master or a dated benchmark.
 
-```
+## Automation
 
-2. **SPATIAL_INDEX_PERFORMANCE_COMPARISON.md**
+Nothing in this section exists in the tree. These are proposals.
 
-   ```bash
+- A run-everything script and a data extraction script under `scripts/`. `scripts/` holds `update-performance-docs.sh` and no other performance script.
+- A Maven plugin for performance tracking.
+- A scheduled GitHub Actions workflow that runs the suite and opens a pull request.
+- Automatic regression alerts, a metric history store, and a release gate.
 
-   # Update cross-reference tables
-   # Ensure all numbers match PERFORMANCE_METRICS_MASTER.md exactly
-   # Update "Key Insights" section with current performance characteristics
+## File Inventory
 
-```
+### Files to update on every run
 
-3. **PERFORMANCE_INDEX.md**
+- `PERFORMANCE_METRICS_MASTER.md`: all metrics
+- `SPATIAL_INDEX_PERFORMANCE_COMPARISON.md`: cross-index comparison
+- `PERFORMANCE_INDEX.md`: navigation and workload guidance
 
-   ```bash
+### Files to update as needed
 
-   # Update "Quick Reference" section
-   # Verify all document links are current
-   # Update "Last Validation" timestamp
+- `README.md` in the repository root, if it carries a performance summary
+- Release notes, for performance highlights
+- Architecture documents, where a design decision depends on a performance figure
 
-```
+### Files to audit
 
-4. **Update Cross-References**
-
-   ```bash
-
-   # Find and update all files referencing performance data
-   grep -r "faster\|slower\|ms\|μs\|MB" lucien/doc/ | grep -v PERFORMANCE_METRICS_MASTER.md
-
-   # Replace hardcoded numbers with references to master document:
-   # "See PERFORMANCE_METRICS_MASTER.md for current performance data"
-
-```
-
-### Phase 5: Quality Assurance
-
-**Time Required**: 5 minutes
-
-1. **Cross-Reference Validation**
-
-   ```bash
-
-   # Ensure no conflicting performance numbers exist
-   ./scripts/validate_performance_consistency.sh  # Create this script
-
-   # Manual check: Search for hardcoded performance numbers
-   grep -r "\d+\.\d+.*ms\|\d+x.*faster" lucien/doc/ --exclude="*PERFORMANCE_METRICS_MASTER.md"
-
-```
-
-2. **Documentation Review**
-
-   ```bash
-
-   # Verify document timestamps are current
-   # Check that all performance claims reference the master document
-   # Ensure README.md and high-level docs have current performance summaries
-
-```
-
-## Automation Opportunities
-
-### Short-term Automation (Low-hanging fruit)
-
-1. **Performance Test Runner Script**
-
-   ```bash
-
-   #!/bin/bash
-   # scripts/run_performance_suite.sh
-   # Executes all performance tests in correct order
-   # Captures output to timestamped files
-   # Validates basic sanity checks
-
-```
-
-2. **Data Extraction Script**
-
-   ```bash
-
-   #!/bin/bash
-   # scripts/extract_performance_data.sh
-   # Parses benchmark outputs
-   # Generates CSV/JSON with standardized metrics
-   # Compares with historical data
-
-```
-
-### Medium-term Automation
-
-1. **Maven Plugin Integration**
-
-   ```xml
-
-   <!-- Add to pom.xml -->
-   <plugin>
-     <groupId>com.hellblazer.luciferase</groupId>
-     <artifactId>performance-tracking-maven-plugin</artifactId>
-     <version>1.0</version>
-     <executions>
-       <execution>
-         <phase>verify</phase>
-         <goals>
-           <goal>benchmark</goal>
-           <goal>update-docs</goal>
-         </goals>
-       </execution>
-     </executions>
-   </plugin>
-
-```
-
-2. **GitHub Actions Integration**
-
-   ```yaml
-
-   # .github/workflows/performance-tracking.yml
-   name: Monthly Performance Update
-   on:
-     schedule:
-
-       - cron: '0 0 1 * *'  # First day of each month
-
-     workflow_dispatch:  # Manual trigger
-
-   jobs:
-     performance-update:
-       steps:
-
-         - name: Run Performance Suite
-         - name: Update Documentation
-         - name: Create Pull Request
-
-```
-
-### Long-term Automation
-
-1. **Performance Regression Detection** - Automatic alerting for performance changes
-2. **Historical Trend Tracking** - Database of performance metrics over time
-3. **Release Integration** - Automatic performance validation before releases
-
-## File Inventory & Responsibilities
-
-### Primary Files (Must Update Every Time)
-
-- ✅ `PERFORMANCE_METRICS_MASTER.md` - Single source of truth for all metrics
-- ✅ `SPATIAL_INDEX_PERFORMANCE_COMPARISON.md` - Cross-index comparison tables
-- ✅ `PERFORMANCE_INDEX.md` - Quick reference and navigation
-
-### Secondary Files (Update As Needed)
-
-- `README.md` - High-level performance summary (if present)
-- Release notes - Performance highlights for releases
-- Architecture docs - Performance considerations for design decisions
-
-### Files to Audit (Check for Hardcoded Numbers)
-
-- All `doc/*.md` files
-- Code comments referencing specific performance numbers
-- Test class comments with performance expectations
+- All `lucien/doc/*.md` files
+- Code comments that quote a performance figure
+- Test class comments that state a performance expectation
 
 ## Success Criteria
 
-**Process is successful when**:
-- ✅ All performance numbers across documentation are consistent
-- ✅ Performance data is current (< 30 days old)
-- ✅ No conflicting performance claims exist
-- ✅ Clear historical context for any performance changes
-- ✅ Reproducible benchmark results (< 10% variation between runs)
+The process has worked when:
 
-**Process needs improvement when**:
-- ❌ Conflicting numbers found in documentation
-- ❌ Performance data is stale (> 60 days old)
-- ❌ Large unexplained performance changes (> 25% without documented cause)
-- ❌ Benchmark failures or inconsistent results
+- Every performance figure in the documentation matches the master.
+- The master data is less than 30 days old.
+- Every change above 25 percent has a documented cause.
+- Repeat runs agree within 10 percent.
+
+The process needs work when:
+
+- Two documents give different figures for the same measurement.
+- The master data is more than 60 days old.
+- A change above 25 percent has no documented cause.
+- Benchmarks fail or give inconsistent results.
 
 ## Troubleshooting
 
-### Common Issues
+**A tagged performance class runs nothing.** Name it with `-Dtest=<Class>`, as in Option A, or use the profile that matches its tag. Check that `CI` is not set in the environment. `CIEnvironmentCheck.java` in the `benchmark` package reads CI settings.
 
-**"Performance tests are being skipped"**
+**Results differ widely between runs.** Close other programs that use CPU or memory. Run the test several times and average the results. On a laptop, check for thermal throttling.
 
-```bash
-
-# Solution: Check CI detection
-
-export RUN_SPATIAL_INDEX_PERF_TESTS=true
-unset CI  # If incorrectly detected as CI environment
-
-```
-
-**"Wildly different results between runs"**
+**Out of memory during large tests.** Raise the heap:
 
 ```bash
-
-# Solution: Ensure consistent test environment
-# Close other applications consuming CPU/memory
-# Run tests multiple times and average results
-# Check for thermal throttling on laptops
-
-```
-
-**"Out of memory errors during large tests"**
-
-```bash
-
-# Solution: Increase JVM heap size
-
 export MAVEN_OPTS="-Xmx8g -XX:MaxMetaspaceSize=512m"
-
 ```
 
-**"Tests take too long"**
+**The run takes too long.** Use a smaller configuration for routine checks, and keep the full suite for releases. Surefire `-Dtest` takes a class or a pattern, for example `-Dtest='OctreeQueryPerformanceTest'`. The full profile is limited to 1800 seconds per forked process.
 
-```bash
+### Emergency procedures
 
-# Solution: Use smaller test configurations for routine updates
-# Reserve full test suite for major releases
-# Run subsets: mvn test -Dtest="*Performance*" -Dtest.include="Basic*"
-# Note: Full performance suite is configured with 30-minute timeout (1800 seconds)
+If the benchmarks fail completely, keep the previous data in the master and label it with its date, for example "Data from [DATE]; current benchmarks under investigation". Record the failure and a date for its resolution.
 
-```
-
-### Emergency Procedures
-
-**If benchmarks completely fail**:
-1. Use previous month's data with notation: "Data from [DATE] - current benchmarks under investigation"
-2. Document the failure and investigation status
-3. Set timeline for resolution
-
-**If major performance regression discovered**:
-1. Immediately document in PERFORMANCE_METRICS_MASTER.md with red flag notation
-2. Create GitHub issue for investigation
-3. Bisect recent commits to identify cause
-4. Consider reverting if regression is severe
+If a major regression is found, record it in `PERFORMANCE_METRICS_MASTER.md` with a visible flag, open an issue, bisect recent commits, and consider a revert if the regression is severe.
 
 ## Process Maintenance
 
-### Monthly Review
-
-- Review process effectiveness
-- Update automation scripts if needed
-- Check for new performance tests that should be included
-- Validate that all team members can execute the process
-
-### Quarterly Review
-
-- Evaluate automation opportunities
-- Review historical trends for insights
-- Update benchmarking methodology if needed
-- Consider new metrics or comparisons to track
-
-### Annual Review
-
-- Major process improvements
-- Tool/infrastructure updates
-- Historical data archival
-- Performance target setting for next year
-
----
-
-**Next Steps**: Create the automation scripts referenced in this document and integrate this process into the development workflow.
+- Monthly: review the process, check that the tests it names still exist, and confirm that a team member can run it.
+- Quarterly: review trends and the benchmark method.
+- Yearly: review the process and the tooling, and archive historical data.

@@ -1,683 +1,253 @@
 # Simulation Module Testing Patterns
 
-**Last Updated**: 2026-02-08
+**Last Updated**: 2026-12-16
 **Status**: Current
-**Scope**: Simulation module-specific patterns and best practices
+**Scope**: Simulation-module testing patterns. General test framework guidance is in `TEST_FRAMEWORK_GUIDE.md` at the repository root.
 
-This document catalogs **simulation-specific** testing patterns and best practices. For general test framework guidance, performance test thresholds, and flaky test handling, see the authoritative reference: **TEST_FRAMEWORK_GUIDE.md** in the repository root.
+This document covers the patterns the simulation tests use for time, the network fake, migration, ghost state and concurrency. For performance thresholds, flaky-test policy and CI batching, see the guide. For the list of disabled tests, see `DISABLED_TESTS_POLICY.md`.
 
----
-
-## Table of Contents
-
-1. [Deterministic Testing with Clock Interface](#deterministic-testing-with-clock-interface) *(General pattern - reference TEST_FRAMEWORK_GUIDE.md)*
-2. [Flaky Test Handling](#flaky-test-handling) *(General pattern - reference TEST_FRAMEWORK_GUIDE.md)*
-3. [Network Simulation Testing](#network-simulation-testing) ⭐ *Simulation-specific*
-4. [Migration Testing Patterns](#migration-testing-patterns) ⭐ *Simulation-specific*
-5. [Ghost Layer Testing](#ghost-layer-testing) ⭐ *Simulation-specific*
-6. [CI-Specific Testing Considerations](#ci-specific-testing-considerations) *(General guidance - reference TEST_FRAMEWORK_GUIDE.md)*
-7. [Concurrency Testing Patterns](#concurrency-testing-patterns) ⭐ *Simulation-specific*
+Test counts as of 2026-12-16: 454 test Java files under `simulation/src/test/java`.
 
 ---
 
-## Quick Reference
+## Table of contents
 
-For information on these topics, consult the authoritative **TEST_FRAMEWORK_GUIDE.md**:
-- [Test Execution commands](../../TEST_FRAMEWORK_GUIDE.md#test-execution)
-- [Performance Test Thresholds](../../TEST_FRAMEWORK_GUIDE.md#performance-test-thresholds)
-- [General Flaky Test Handling](../../TEST_FRAMEWORK_GUIDE.md#flaky-test-handling)
-- [Clock Interface Patterns](../../TEST_FRAMEWORK_GUIDE.md#deterministic-testing-patterns)
-- [Concurrent Test Constraints](../../TEST_FRAMEWORK_GUIDE.md#concurrent-test-constraints)
-- [CI/CD Test Distribution](../../TEST_FRAMEWORK_GUIDE.md#cicd-test-distribution)
+1. [Deterministic time with TestClock](#deterministic-time-with-testclock)
+2. [Flaky tests and CI](#flaky-tests-and-ci)
+3. [Network simulation with FakeNetworkChannel](#network-simulation-with-fakenetworkchannel)
+4. [Migration tests](#migration-tests)
+5. [Ghost layer tests](#ghost-layer-tests)
+6. [Concurrency tests](#concurrency-tests)
+7. [Do's and don'ts](#dos-and-donts)
 
 ---
 
-## Deterministic Testing with Clock Interface
+## Deterministic time with TestClock
 
-**See**: [Clock Interface Patterns in TEST_FRAMEWORK_GUIDE.md](../../TEST_FRAMEWORK_GUIDE.md#deterministic-testing-patterns)
+Production code takes a `Clock` (`com.hellblazer.luciferase.common.time.Clock`, in the `common` module). `Clock.system()` delegates to the system clock. Tests inject `TestClock`, which is in `simulation/src/test/java/com/hellblazer/luciferase/simulation/distributed/integration/TestClock.java`.
 
-The Clock interface enables deterministic control of time in tests. This is a **general pattern used project-wide**, not simulation-specific.
-
-**Location**: `simulation/src/main/java/.../distributed/integration/Clock.java`
-
-**Quick Reference**:
 ```java
-// Inject TestClock in tests
-@BeforeEach void setUp() {
-    testClock = new TestClock();
-    testClock.setTime(1000L);  // Absolute time mode
-    service.setClock(testClock);
+@BeforeEach
+void setUp() {
+    testClock = new TestClock(1000L);   // T=1000ms
+    service.setClock(testClock);        // any component with setClock(Clock)
 }
 
-@Test void testTimeBasedBehavior() {
-    var result1 = service.doWork();  // At T=1000ms
-    testClock.advance(500);           // Move to T=1500ms
-    var result2 = service.doWork();
-    assertEquals(500, result2.elapsedSince(result1));
+@Test
+void testTimeBasedBehavior() {
+    var first = service.doWork();       // at T=1000ms
+    testClock.advance(500);             // T=1500ms
+    var second = service.doWork();
+    // assert on the timestamps the component recorded
 }
 ```
 
-**Key Capabilities**:
-- `setTime(long)` - Set absolute milliseconds
-- `advance(long)` - Advance milliseconds by delta
-- `setSkew(long)` - Set time offset (hybrid mode)
-- Thread-safe via AtomicLong
+`TestClock` API (checked 2026-12-16):
 
-For complete patterns (timeout testing, time-windowed operations, TestClock modes), see **TEST_FRAMEWORK_GUIDE.md § Deterministic Testing Patterns**.
+- `new TestClock()` and `new TestClock(long initialTime)`
+- `setTime(long)`: set absolute milliseconds
+- `advance(long deltaMs)`: move forward by a delta
+- `currentTimeMillis()` and `nanoTime()`
+
+The class uses `AtomicLong` for its time, so reads and advances are safe across threads. It has no skew mode, and there is no `setSkew` method.
+
+Components that take a clock include `CrossProcessMigration`, `GhostStateManager`, `FakeNetworkChannel`, `GrpcBubbleNetworkChannel` and `VolumeAnimator`. Check for `setClock(Clock)` on the class before you use it.
 
 ---
 
-## Flaky Test Handling
+## Flaky tests and CI
 
-**See**: [Flaky Test Handling in TEST_FRAMEWORK_GUIDE.md](../../TEST_FRAMEWORK_GUIDE.md#flaky-test-handling)
-
-The @DisabledIfEnvironmentVariable pattern is a **general pattern used project-wide**, not simulation-specific.
-
-### Quick Reference
+Tests that are probabilistic, timing-sensitive or sensitive to CI load are disabled under CI with:
 
 ```java
 @DisabledIfEnvironmentVariable(
     named = "CI",
     matches = "true",
-    disabledReason = "Flaky: [specific reason]"
+    disabledReason = "Flaky: <specific reason>"
 )
 @Test
 void testProbabilisticBehavior() {
-    // Runs locally for development, skips in CI
+    // Runs locally, skipped when CI=true
 }
 ```
 
-**When to apply**:
-- Probabilistic tests (random failure injection, packet loss)
-- Timing-sensitive tests (race conditions, timeouts)
-- Tests that fail under CI load
-- Tests where determinism would defeat purpose
+The `disabledReason` should name the cause. The annotation is used per test method (for example the "Recovery from transient packet loss" test in `distributed/network/FailureRecoveryTest`, with 40% loss), and on the class for the multi-process tests in `src/integration-test`. The policy and the list of disabled tests are in `DISABLED_TESTS_POLICY.md`; the general guidance is in `TEST_FRAMEWORK_GUIDE.md` under "Flaky Test Handling".
 
-### Simulation-Specific Examples
+| Aspect | Local | CI (`CI=true`) |
+|--------|-------|----------------|
+| Tests with `@DisabledIfEnvironmentVariable` | Run | Skipped |
+| Other tests | Run | Run |
 
-**FailureRecoveryTest** (probability + network):
-```java
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-    disabledReason = "Flaky: probabilistic test with 30% packet loss")
-@Test
-void testFailureRecovery() {
-    fakeNetwork.setPacketLoss(0.3);
-    var result = service.executeWithRetry();
-    assertTrue(result.isSuccess());
-}
-```
-
-**TwoNodeDistributedMigrationTest** (timing + distribution):
-```java
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-    disabledReason = "Flaky: timing-sensitive distributed migration simulation")
-@Test
-void testTwoNodeMigration() {
-    // Network simulation with timing dependencies
-    // Race conditions between nodes
-}
-```
-
-For complete guidance (decision criteria, diagnostic procedure, best practices), see **TEST_FRAMEWORK_GUIDE.md § Flaky Test Handling**.
-
----
-
-## Network Simulation Testing
-
-### Overview
-
-FakeNetworkChannel enables controlled network simulation for testing distributed systems.
-
-**Location**: `simulation/src/main/java/.../distributed/network/FakeNetworkChannel.java`
-
-### Pattern: Deterministic Network Testing
-
-```java
-@Test
-void testReliableNetworkBehavior() {
-    var testClock = new TestClock();
-    var fakeNetwork = new FakeNetworkChannel("node1", "node2");
-    fakeNetwork.setClock(testClock);
-
-    // Configure reliable network (0% packet loss, 0ms latency)
-    fakeNetwork.setPacketLoss(0.0);
-    fakeNetwork.setLatency(0);
-
-    // Send message
-    fakeNetwork.send(message);
-
-    // Verify delivery (deterministic)
-    var received = fakeNetwork.receive();
-    assertEquals(message, received);
-}
-```
-
-### Pattern: Network Failure Simulation (Local Development Only)
-
-```java
-@DisabledIfEnvironmentVariable(
-    named = "CI",
-    matches = "true",
-    disabledReason = "Flaky: probabilistic test with 30% packet loss"
-)
-@Test
-void testNetworkFailureRecovery() {
-    var fakeNetwork = new FakeNetworkChannel("node1", "node2");
-
-    // Simulate 30% packet loss
-    fakeNetwork.setPacketLoss(0.3);
-
-    // Verify retry logic works
-    var result = service.sendWithRetry(message, maxRetries = 5);
-    assertTrue(result.isSuccess());
-}
-```
-
-### Pattern: Network Latency Testing
-
-```java
-@Test
-void testLatencyHandling() {
-    var testClock = new TestClock();
-    testClock.setTime(0L);  // Start at T=0
-
-    var fakeNetwork = new FakeNetworkChannel("node1", "node2");
-    fakeNetwork.setClock(testClock);
-    fakeNetwork.setLatency(100);  // 100ms latency
-
-    // Send at T=0
-    fakeNetwork.send(message);
-
-    // Advance to T=50ms (message in flight)
-    testClock.advance(50);
-    assertNull(fakeNetwork.receive());  // Not delivered yet
-
-    // Advance to T=100ms (message delivered)
-    testClock.advance(50);  // Total 100ms
-    assertNotNull(fakeNetwork.receive());  // Now delivered
-}
-```
-
----
-
-## Migration Testing Patterns
-
-### Overview
-
-Migration tests verify entity migration between bubbles using 2PC protocol.
-
-### Pattern: Deterministic Migration Timeout Testing
-
-```java
-@Test
-void testMigrationTimeout() {
-    var testClock = new TestClock(1000L);  // Start at T=1000ms
-
-    var migration = new CrossProcessMigration(dedup, metrics);
-    migration.setClock(testClock);
-
-    // Start migration
-    var tx = migration.startMigration(entityId, source, destination);
-
-    // Simulate timeout (PHASE_TIMEOUT_MS = 100ms)
-    testClock.advance(150);
-
-    // Verify timeout detection
-    assertTrue(migration.checkTimeout(tx));
-}
-```
-
-### Pattern: Idempotency Testing
-
-```java
-@Test
-void testIdempotentMigration() {
-    var migration = new CrossProcessMigration(dedup, metrics);
-
-    var token = UUID.randomUUID();
-
-    // Execute migration twice with same token
-    var result1 = migration.migrate(entityId, source, destination, token);
-    var result2 = migration.migrate(entityId, source, destination, token);
-
-    // Verify second call was idempotent (no duplicate)
-    assertTrue(result1.isSuccess());
-    assertTrue(result2.isIdempotent());
-}
-```
-
-### Pattern: Rollback Testing
-
-```java
-@Test
-void testMigrationRollback() {
-    var migration = new CrossProcessMigration(dedup, metrics);
-
-    // Configure destination to fail
-    destination.setFailOnAdd(true);
-
-    // Execute migration (will fail at commit phase)
-    var result = migration.migrate(entityId, source, destination, token);
-
-    // Verify rollback executed
-    assertTrue(result.isRolledBack());
-    assertTrue(source.contains(entityId));  // Entity restored
-    assertFalse(destination.contains(entityId));  // Not in destination
-}
-```
-
----
-
-## Ghost Layer Testing
-
-### Overview
-
-Ghost layer synchronization requires careful time control for boundary updates.
-
-### Pattern: Ghost State Lifecycle Testing
-
-```java
-@Test
-void testGhostStateLifecycle() {
-    var testClock = new TestClock(1000L);  // Start at T=1000ms
-
-    var ghostManager = new GhostStateManager();
-    ghostManager.setClock(testClock);
-
-    // Entity enters ghost zone at T=1000ms
-    ghostManager.markAsGhost(entityId, timestamp = 1000L);
-
-    // Advance time by 50ms
-    testClock.advance(50);
-
-    // Entity leaves ghost zone at T=1050ms
-    ghostManager.markAsLocal(entityId, timestamp = 1050L);
-
-    // Verify ghost duration
-    assertEquals(50L, ghostManager.getGhostDuration(entityId));
-}
-```
-
-### Pattern: Ghost Boundary Synchronization
-
-```java
-@Test
-void testGhostBoundarySynchronization() {
-    var testClock = new TestClock();
-    var ghostManager = new GhostStateManager();
-    ghostManager.setClock(testClock);
-
-    // Configure ghost zone boundary
-    ghostManager.setGhostBoundary(boundary);
-
-    // Entity at T=1000ms moves into ghost zone
-    testClock.setTime(1000L);
-    ghostManager.updatePosition(entityId, insideGhostZone);
-
-    // Verify ghost state activated
-    assertTrue(ghostManager.isGhost(entityId));
-}
-```
-
----
-
-## CI-Specific Testing Considerations
-
-**See**: [CI/CD Test Distribution in TEST_FRAMEWORK_GUIDE.md](../../TEST_FRAMEWORK_GUIDE.md#cicd-test-distribution)
-
-Tests automatically detect CI environment via `CI=true` environment variable set in GitHub Actions.
-
-### CI vs Local Behavior
-
-| Aspect | Local | CI |
-|--------|-------|-----|
-| Flaky tests | Run (development value) | Skip (@DisabledIfEnvironmentVariable) |
-| Probabilistic tests | Run (verify behavior) | Skip |
-| Timing-sensitive tests | Run (may pass) | Skip (contention) |
-| Full test suite | Always runs | Always runs (except @Disabled) |
-
-### Running Skipped Tests Locally
+To run a CI-skipped test locally, run it with `CI` unset or set to something other than `true`:
 
 ```bash
-# Run with local behavior (tests marked @DisabledIfEnvironmentVariable run)
-mvn test -pl simulation
-
-# Simulate CI behavior locally
-CI=true mvn test -pl simulation
-
-# Force run specific skipped test
-CI=false mvn test -Dtest=FlakyTest -pl simulation
+mvn test -pl simulation -Dtest=FailureRecoveryTest
+CI=true mvn test -pl simulation     # reproduce CI skipping
 ```
 
-### Simulation-Specific CI Stability Tips
+Simulation-specific tips:
 
-1. **Use TestClock**: Don't rely on System time (general rule - see TEST_FRAMEWORK_GUIDE.md)
-2. **FakeNetworkChannel timing**: Account for latency simulation in assertions
-3. **GhostStateManager sync**: Allow time for ghost boundary updates to propagate
-4. **Migration 2PC timing**: Use TestClock for deterministic timeout testing
-
-For complete CI/CD architecture and test distribution, see **TEST_FRAMEWORK_GUIDE.md § CI/CD Test Distribution**.
+1. Use `TestClock`, not the system time.
+2. `FakeNetworkChannel` delivers queued messages when `flushPendingMessages()` runs and the clock has reached their delivery time. Assert after advancing the clock and flushing.
+3. Ghost updates are applied in `GhostStateManager.tick(currentTime)`. Advance the clock and call `tick` before asserting.
 
 ---
 
-## Concurrency Testing Patterns
+## Network simulation with FakeNetworkChannel
 
-### Overview
+`FakeNetworkChannel` (`simulation/src/main/java/com/hellblazer/luciferase/simulation/distributed/network/FakeNetworkChannel.java`) implements `BubbleNetworkChannel` in memory. It supports:
 
-Concurrency tests validate thread-safe behavior under multi-threaded access. These tests are particularly susceptible to race conditions and timing issues that manifest differently in CI vs local environments.
+- `setClock(Clock)`: delivery times come from the injected clock
+- `setNetworkLatency(long latencyMs)`: fixed delivery delay
+- `setPacketLoss(double lossRate)`: drop rate
+- `setSeed(long seed)`: fixed seed for the loss decisions
+- `sendEntityDeparture`, `sendViewSynchronyAck`, `sendEntityRollback`: the send calls, with listeners set through `setEntityDepartureListener` and related methods
+- `flushPendingMessages()`, `getPendingMessageCount()`: deliver or count queued messages
+- `FakeNetworkChannel.getOrCreate(UUID)` and `clearNetwork()`: a shared in-process registry
 
-**Key Challenge**: Ensuring test assertions see consistent state after concurrent operations complete.
+A deterministic reliable-network test:
 
-### Pattern: State Stabilization After CountDownLatch
+```java
+var testClock = new TestClock(0L);
+var node1 = new FakeNetworkChannel(node1Id);
+node1.setClock(testClock);
+node1.setNetworkLatency(0);
+node1.setPacketLoss(0.0);
+node1.initialize(node1Id, "node1");
+node1.registerNode(node2Id, "node2");
 
-**Problem**: `CountDownLatch.await()` only waits for threads to call `countDown()`, not for internal state updates to propagate through concurrent data structures.
+node1.sendEntityDeparture(node2Id, event);
+node1.flushPendingMessages();
+// assert on the listener registered on node 2's channel
+```
 
-**Anti-Pattern** (AVOID):
+Tests with packet loss should call `setSeed` so the outcome is the same on each run, or be disabled under CI as flaky. Existing tests in `distributed/network` (for example `FakeNetworkChannelIsolationTest`, `FakeNetworkChannelVolatileListenerTest`) show the setup.
+
+---
+
+## Migration tests
+
+`CrossProcessMigration` (`simulation/src/main/java/com/hellblazer/luciferase/simulation/distributed/migration/`) runs migrations and returns a future:
+
+```java
+public CompletableFuture<MigrationResult> migrate(String entityId, BubbleReference source, BubbleReference dest)
+```
+
+Its constructors take an `IdempotencyStore` and `MigrationMetrics`, and it accepts a clock through `setClock`:
+
+```java
+var migration = new CrossProcessMigration(dedup, metrics);
+migration.setClock(testClock);
+var result = migration.migrate(entityId, source, dest).get(5, TimeUnit.SECONDS);
+```
+
+Test points:
+
+- **Timeouts**: the phase timeout is measured with the injected clock. Find the timeout constant in `CrossProcessMigration` before writing a timeout test, then advance the clock past it.
+- **Idempotency**: `IdempotencyToken` (a record in the same package) identifies a migration. `IdempotencyStore` records tokens that have been applied. Send the same token twice and assert that the second call is a no-op.
+- **Rollback**: failure injection for a destination depends on the test double used. Check the existing migration tests for the double before you write one.
+
+---
+
+## Ghost layer tests
+
+`GhostStateManager` (`simulation/src/main/java/com/hellblazer/luciferase/simulation/ghost/`) holds ghost copies of entities that live in neighboring bubbles. The public methods include:
+
+- `updateGhost(UUID sourceBubbleId, EntityUpdateEvent event)`: apply an update from another bubble
+- `tick(long currentTime)`: expire stale ghosts
+- `isStale(entityId, currentTime)`, `getGhostPosition(entityId, currentTime)`, `getActiveGhostCount()`
+- `removeGhost(entityId)`, `getActiveGhosts()`
+- `setClock(Clock)` for deterministic time
+
+Pattern:
+
+```java
+var testClock = new TestClock(1000L);
+var ghosts = new GhostStateManager(bounds, 100);  // (BubbleBounds, maxGhosts)
+ghosts.setClock(testClock);
+
+ghosts.updateGhost(sourceBubbleId, event);        // event created at T=1000
+testClock.advance(500);
+ghosts.tick(testClock.currentTimeMillis());
+assertTrue(ghosts.isStale(entityId, testClock.currentTimeMillis()));
+```
+
+Ghost boundary detection lives in lucien (`GhostBoundaryDetector`, `GhostCoordinator`, package `forest.ghost`), not in this module.
+
+---
+
+## Concurrency tests
+
+Concurrency tests check thread-safe behavior under concurrent access. The usual setup:
+
 ```java
 @Test
 void testConcurrentOperations() throws InterruptedException {
-    var latch = new CountDownLatch(10);
-    var executor = Executors.newFixedThreadPool(10);
-
-    // Spawn 10 threads that modify shared state
-    for (int i = 0; i < 10; i++) {
-        executor.submit(() -> {
-            try {
-                sharedObject.modify();  // Updates ConcurrentHashMap
-            } finally {
-                latch.countDown();
-            }
-        });
-    }
-
-    latch.await(5, TimeUnit.SECONDS);
-    executor.shutdown();
-
-    // RACE CONDITION: May read stale values!
-    assertEquals(10, sharedObject.getCount());
-}
-```
-
-**Correct Pattern**:
-```java
-@Test
-void testConcurrentOperations() throws InterruptedException {
-    var latch = new CountDownLatch(10);
-    var executor = Executors.newFixedThreadPool(10);
-
-    for (int i = 0; i < 10; i++) {
-        executor.submit(() -> {
-            try {
-                sharedObject.modify();
-            } finally {
-                latch.countDown();
-            }
-        });
-    }
-
-    latch.await(5, TimeUnit.SECONDS);
-    executor.shutdown();
-
-    // Wait for state stabilization (cache coherency propagation)
-    Thread.sleep(50);
-
-    // Now safe to check assertions
-    assertEquals(10, sharedObject.getCount());
-}
-```
-
-**Why This Works**:
-1. `latch.await()` ensures threads have finished executing
-2. `Thread.sleep(50)` allows ConcurrentHashMap updates to propagate across CPU caches
-3. Main thread reads consistent state after propagation completes
-
-**When to Use**:
-- Testing concurrent state machines
-- Verifying outcomes after multi-threaded operations
-- Assertions check shared mutable state (ConcurrentHashMap, AtomicInteger, etc.)
-
-**Timing Guidance**:
-- **50ms**: Standard wait for most concurrency tests
-- **100ms**: For complex state machines with deep update chains
-- **10ms**: Minimum for simple atomic operations
-
-**Why Different in CI**:
-- **CI Environment**: High CPU contention, multi-socket CPUs, slower cache coherency
-- **Local Environment**: Lower contention, single-socket CPU, faster propagation
-- **Result**: Race window wider in CI, more likely to catch issues
-
-### Pattern: Polling for Expected State (Alternative)
-
-For tests where exact timing matters, poll for expected state instead of fixed wait:
-
-```java
-@Test
-void testEventualConsistency() throws InterruptedException {
-    // Trigger concurrent operations
-    triggerOperations();
-
-    // Poll up to 1 second for expected state
-    long deadline = System.currentTimeMillis() + 1000;
-    while (sharedObject.getCount() != 10 && System.currentTimeMillis() < deadline) {
-        Thread.sleep(10);  // Check every 10ms
-    }
-
-    // Verify reached expected state
-    assertEquals(10, sharedObject.getCount());
-}
-```
-
-**When to Use**:
-- Testing eventually consistent systems
-- Operations with variable completion time
-- When fixed wait is too long for fast cases
-
-**Trade-offs**:
-- Pro: More robust, waits only as long as needed
-- Con: More complex, changes test semantics to "eventual consistency"
-- Con: Can mask underlying synchronization bugs
-
-### Pattern: Verify No Deadlocks
-
-Concurrency tests should verify that operations don't deadlock:
-
-```java
-@Test
-void testNoDeadlocks() throws InterruptedException {
-    int threads = 20;
-    var executor = Executors.newFixedThreadPool(threads);
+    int threads = 10;
     var latch = new CountDownLatch(threads);
-
-    // Many threads performing overlapping operations
-    for (int i = 0; i < threads; i++) {
-        executor.submit(() -> {
-            try {
-                // Operations that might deadlock
-                sharedObject.complexOperation();
-            } finally {
-                latch.countDown();
-            }
-        });
-    }
-
-    // If this times out, potential deadlock
-    assertTrue(latch.await(10, TimeUnit.SECONDS),
-               "Operations should complete without deadlock");
-    executor.shutdown();
-}
-```
-
-### Pattern: Verify Thread Safety Invariants
-
-```java
-@Test
-void testThreadSafetyInvariants() throws InterruptedException {
-    var queryResults = Collections.synchronizedList(new ArrayList<Integer>());
-    var latch = new CountDownLatch(10);
-    var executor = Executors.newFixedThreadPool(10);
-
-    // Query threads read state while modification threads write
-    for (int i = 0; i < 10; i++) {
-        executor.submit(() -> {
-            try {
-                for (int j = 0; j < 100; j++) {
-                    var count = sharedObject.getCount();
-                    queryResults.add(count);
+    var executor = Executors.newFixedThreadPool(threads);
+    try {
+        for (int i = 0; i < threads; i++) {
+            executor.submit(() -> {
+                try {
+                    sharedObject.modify();
+                } finally {
+                    latch.countDown();
                 }
-            } finally {
-                latch.countDown();
-            }
-        });
-    }
-
-    latch.await(10, TimeUnit.SECONDS);
-    executor.shutdown();
-    Thread.sleep(50);  // State stabilization
-
-    // Verify invariants held during concurrent access
-    for (var count : queryResults) {
-        assertTrue(count >= 0, "Count should never be negative");
-        assertTrue(count <= 100, "Count should not exceed max");
-    }
-}
-```
-
-### Common Pitfalls
-
-**Pitfall 1: Assuming Immediate Visibility**
-```java
-// WRONG: Assumes updates visible immediately
-latch.await(...);
-assertEquals(expected, actual);  // May fail
-```
-
-**Pitfall 2: Using Thread.sleep() Before Latch**
-```java
-// WRONG: Sleep before latch doesn't help
-Thread.sleep(100);
-latch.await(...);  // Threads may still be running!
-assertEquals(expected, actual);
-```
-
-**Pitfall 3: Not Shutting Down Executor**
-```java
-// WRONG: Executor threads keep running
-latch.await(...);
-// No executor.shutdown() - threads still active!
-assertEquals(expected, actual);  // Interference from running threads
-```
-
-### Real-World Example: EntityMigrationStateMachine
-
-**File**: `simulation/.../causality/EntityMigrationStateMachineConcurrencyTest.java`
-
-This test suite validates thread-safe state machine behavior under high concurrency. It applies the state stabilization pattern:
-
-```java
-@Test
-void testConcurrentInitializeAndTransition() throws InterruptedException {
-    // Setup entities and transitions
-    var latch = new CountDownLatch(6);
-    var executor = Executors.newFixedThreadPool(6);
-
-    // Initialize and transition entities concurrently
-    executor.submit(() -> {
-        try {
-            fsm.initializeOwned(entity2);
-            fsm.initializeOwned(entity3);
-        } finally {
-            latch.countDown();
+            });
         }
-    });
-
-    // More threads transitioning entities...
-
-    assertTrue(latch.await(5, TimeUnit.SECONDS));
-    executor.shutdown();
-
-    // CRITICAL: Wait for FSM state to stabilize
-    Thread.sleep(50);
-
-    // Verify consistent state after concurrent operations
-    assertEquals(3, fsm.getEntityCount());
-    assertEquals(2, fsm.getEntitiesInMigration());
+        assertTrue(latch.await(5, TimeUnit.SECONDS), "operations did not complete");
+    } finally {
+        executor.shutdownNow();
+        executor.awaitTermination(5, TimeUnit.SECONDS);
+    }
+    assertEquals(threads, sharedObject.getCount());
 }
 ```
 
-**History**: This test failed intermittently in CI (66% failure rate) before adding the 50ms stabilization wait. After fix: 100% pass rate (verified 10/10 local runs).
+Points that matter:
 
-### Best Practices for Concurrency Tests
+- `countDown()` in a `finally` block and a bounded `await` make the test fail fast instead of hanging.
+- A `countDown()` that happens-before the `await()` return makes the worker's writes visible to the asserting thread. No sleep is needed for that. A `Thread.sleep` before an assertion does not add visibility; it only hides a missing ordering edge.
+- Shut the executor down and wait for it to stop before asserting, so no worker touches the state during the check.
+- Use a poll for an expected state only when the test is about eventual consistency. Poll with a bounded number of iterations or with the injected clock. Do not poll on `System.currentTimeMillis()`.
 
-1. **Always wait for state stabilization** after latch/executor shutdown
-2. **Use 50ms as default wait** (adjust if needed for complex state)
-3. **Run locally 10x** before CI submission to catch flakiness
-4. **Document timing assumptions** in test comments
-5. **Shut down executors** before assertions
-6. **Use meaningful timeouts** (5-10 seconds for latch, not infinite)
+### Sleep in existing concurrency tests
 
-### When NOT to Use Stabilization Wait
+`EntityMigrationStateMachineConcurrencyTest` (`causality/`) calls `Thread.sleep(50)` before some assertions. The sleep is a timing workaround that the current test history does not justify, and it conflicts with the "no sleep in tests" rule below. Replace it with a join on the executor, a bounded `awaitTermination`, or a latch that counts the final transitions. The file is not changed by this document.
 
-- Testing atomic operations only (no state machine updates)
-- Testing lock-free algorithms with immediate visibility guarantees
-- Testing where timing IS the behavior being tested (use TestClock instead)
+### Common mistakes
 
----
-
-## Best Practices Summary
-
-### Do's
-
-- ✅ Use Clock interface for all time queries
-- ✅ Inject TestClock in tests for deterministic time
-- ✅ Apply @DisabledIfEnvironmentVariable to probabilistic tests
-- ✅ Document flaky test rationale clearly
-- ✅ Test timeouts and time windows with TestClock
-- ✅ Use FakeNetworkChannel for network simulation
-- ✅ Verify idempotency with duplicate operations
-- ✅ Add 50ms stabilization wait after CountDownLatch in concurrency tests
-- ✅ Run concurrency tests 10x locally before CI submission
-- ✅ Shut down executors before checking assertions
-
-### Don'ts
-
-- ❌ Use System.currentTimeMillis() or System.nanoTime() in new code
-- ❌ Use Thread.sleep() in tests (use TestClock.advance() instead)
-- ❌ Allow non-deterministic tests in CI
-- ❌ Hide flaky tests without documentation
-- ❌ Use fixed ports in tests (use dynamic allocation)
-- ❌ Assume CI environment matches local environment
-- ❌ Check assertions immediately after CountDownLatch (add stabilization wait)
-- ❌ Forget to shut down executors in concurrency tests
+1. Asserting right after `await` without `countDown()` in a `finally`, so a failed worker is silently counted as finished.
+2. Calling `executor.shutdown()` after the assertions, so workers are still running during the check.
+3. Using a fixed sleep to wait for a worker instead of waiting on the worker.
 
 ---
 
-## Related Documentation
+## Do's and don'ts
 
-- [H3_DETERMINISM_EPIC.md](H3_DETERMINISM_EPIC.md) - Complete H3 determinism work
-- H3.7_PHASE1_COMPLETION.md - Phase 1 execution report
-- [ARCHITECTURE_DISTRIBUTED.md](ARCHITECTURE_DISTRIBUTED.md) - Distributed simulation architecture
-- TECHNICAL_DECISION_CONCURRENCY_TEST_FIX.md - Concurrency test flakiness resolution
-- SPRINT_A_RESTART_STATUS.md - Sprint A restart after test fix
+Do:
 
----
+- Use the `Clock` interface for all time reads in production code, and inject `TestClock` in tests.
+- Use `FakeNetworkChannel` for in-memory network tests, with `setSeed` when loss is involved.
+- Use dynamic ports in tests (port 0, or `findAvailablePort()` as the multi-process tests do).
+- Give every `@DisabledIfEnvironmentVariable` a `disabledReason` that names the cause.
+- Bound every `await` with a timeout.
 
----
+Don't:
 
-## Document Organization
-
-**This document** (TESTING_PATTERNS.md in simulation/doc/):
-- ✅ Simulation-specific patterns (network, migration, ghost, concurrency)
-- ✅ Domain-specific code examples and considerations
-- ✅ References to general patterns in authoritative guide
-
-**Related documents**:
-- **TEST_FRAMEWORK_GUIDE.md** (root) - Authoritative reference for all test framework guidance
-- **DISABLED_TESTS_POLICY.md** (this directory) - Inventory of disabled tests and policy
-- **H3_DETERMINISM_EPIC.md** - Detailed Clock interface implementation plan
+- Call `System.currentTimeMillis()` or `System.nanoTime()` in production code or new tests.
+- Use `Thread.sleep()` to wait for work. Wait on the work, or advance a `TestClock`.
+- Hardcode ports.
+- Leave executors running at the end of a test.
+- Hide a flaky test without recording why.
 
 ---
 
-**Document Version**: 2.1 (Refactored for clarity, duplication removed)
-**Last Updated**: 2026-02-08
-**Maintainer**: Simulation Module Team
-**Status**: ✅ Focused on simulation-specific patterns, general patterns reference TEST_FRAMEWORK_GUIDE.md
+## References
+
+- `TEST_FRAMEWORK_GUIDE.md` (repository root): test execution, performance thresholds, flaky tests, concurrent test constraints, CI test distribution
+- `DISABLED_TESTS_POLICY.md`: inventory and policy for disabled tests
+- `H3_DETERMINISM_EPIC.md`: the Clock conversion work
+- `ARCHITECTURE_DISTRIBUTED.md`: distributed design
+- `TECHNICAL_DECISION_PARALLEL_CI.md`: how CI runs the test batches

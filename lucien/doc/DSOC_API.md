@@ -1,306 +1,140 @@
-# DSOC (Dynamic Scene Occlusion Culling) API Documentation
+# DSOC (dynamic scene occlusion culling) API
 
-**Last Updated**: 2026-01-04
+**Last Updated**: 2026-12-16
 **Status**: Current
+**Owner**: Project Maintainers
 
 ## Overview
 
-The DSOC system provides efficient occlusion culling for dynamic scenes by maintaining Temporal Bounding Volumes (TBVs) for moving entities. DSOC is integrated at the AbstractSpatialIndex level, making it available for all spatial index implementations (Octree, Tetree, etc.).
+DSOC culls entities that a closer occluder hides from the camera. Each moving entity can carry a temporal bounding volume
+(TBV), a box that is valid for a number of frames, so the occlusion test does not have to run every frame. The public
+entry points are on `AbstractSpatialIndex`, so every index type that extends it has them (`Octree`, `Tetree`, `Prism`,
+`SFCArrayIndex`, `PyramidIndex`). The machinery is in the `occlusion` package, and `DsocController` ties it together.
 
-## Core Components
+## Configuration
 
-### 1. DSOCConfiguration
+`DSOCConfiguration` (package `occlusion`) holds the settings. Its factory methods are:
 
-Configures all aspects of the DSOC system with a fluent API pattern.
+- `DSOCConfiguration.defaultConfig()`
+- `DSOCConfiguration.highPerformance()`
+- `DSOCConfiguration.highQuality()`
+- `DSOCConfiguration.staticScene()`
+- `DSOCConfiguration.dynamicScene()`
+
+Each setting has a `with...` method that returns the configuration, for example `withEnabled(boolean)`,
+`withTBVStrategy(TBVStrategy)`, `withMaxTBVsPerEntity(int)`, `withTBVRefreshThreshold(float)`,
+`withBatchUpdateSize(int)`, `withUpdateCheckInterval(int)`, `withPredictiveUpdates(boolean)`,
+`withPredictiveUpdateLookahead(int)`, `withAggressiveCleanup(boolean)`, `withEnableHierarchicalOcclusion(boolean)` and
+`withZPyramidLevels(int)`.
 
 ```java
-
-// Create default configuration
-DSOCConfiguration config = DSOCConfiguration.defaultConfig();
-
-// Create high-performance configuration
-DSOCConfiguration config = DSOCConfiguration.highPerformance()
-    .withMaxTBVsPerEntity(1)
-    .withUpdateCheckInterval(30)
-    .withAggressiveCleanup(true);
-
-// Create high-quality configuration
-DSOCConfiguration config = DSOCConfiguration.highQuality()
-    .withTBVRefreshThreshold(0.5f)
-    .withPredictiveUpdates(true)
-    .withPredictiveUpdateLookahead(60);
-
-// Custom configuration
-DSOCConfiguration config = new DSOCConfiguration()
+DSOCConfiguration config = DSOCConfiguration.defaultConfig()
     .withEnabled(true)
-    .withTBVStrategy(AdaptiveTBVStrategy.defaultStrategy())
-    .withMaxTBVsPerEntity(2)
-    .withBatchUpdateSize(1000)
     .withEnableHierarchicalOcclusion(true)
-    .withZPyramidLevels(6);
-
+    .withTBVStrategy(AdaptiveTBVStrategy.defaultStrategy())
+    .withUpdateCheckInterval(10);
 ```
 
-#### Key Configuration Options
+Configuration fields are set in the constructor and the `with` methods. Read `DSOCConfiguration.java` for the defaults;
+this document does not repeat them.
 
-- **enabled**: Enable/disable DSOC functionality
-- **tbvStrategy**: Strategy for TBV creation and management
-- **maxTBVsPerEntity**: Maximum TBVs allowed per entity
-- **maxTotalTBVs**: Global TBV limit
-- **tbvRefreshThreshold**: Quality threshold for TBV refresh (0.0-1.0)
-- **updateCheckInterval**: Frames between update checks
-- **enableHierarchicalOcclusion**: Use hierarchical Z-buffer
-- **zPyramidLevels**: Number of levels in Z-buffer pyramid
-
-### 2. Enabling DSOC
-
-DSOC is enabled on a spatial index instance:
+## Enabling DSOC
 
 ```java
+index.enableDSOC(config, 1280, 720);   // width and height of the Z-buffer
+index.enableDSOC(config);              // uses a 1024 x 1024 buffer
+boolean on = index.isDSOCEnabled();
+```
 
-// Create spatial index with DSOC
-Octree<LongEntityID, String> octree = new Octree<>(idGenerator);
-octree.enableDSOC(config, 1024, 768); // width, height for Z-buffer
+## Per-frame calls
 
-// Check if DSOC is enabled
-if (octree.isDSOCEnabled()) {
-    // DSOC operations available
+```java
+index.updateCamera(viewMatrix, projectionMatrix, cameraPosition);  // float[] matrices, Point3f position
+long frame = index.nextFrame();      // advances the frame counter and returns it
+long current = index.getCurrentFrame();
+```
+
+Call `updateCamera` before the culling call in each frame. `nextFrame` and `getCurrentFrame` are on `AbstractSpatialIndex`.
+
+## Culling
+
+```java
+Frustum3D frustum = Frustum3D.createPerspective(
+    cameraPosition, lookAt, up, fovy, aspectRatio, nearDistance, farDistance);
+
+List<FrustumIntersection<LongEntityID, String>> visible =
+    index.frustumCullVisible(frustum, cameraPosition);
+```
+
+`frustumCullVisible(Frustum3D, Point3f)` returns `FrustumIntersection` records. Each record has `entityId()`,
+`content()`, `distanceFromCamera()`, `closestPoint()`, `visibilityType()` and `bounds()`.
+The overload `frustumCullVisible(Frustum3D)` returns a `List<ID>` and takes no camera position.
+
+## Statistics
+
+```java
+Map<String, Object> stats = index.getDSOCStatistics();
+index.resetDSOCStatistics();
+```
+
+When DSOC is enabled, `DsocController.getStatistics()` returns at least these keys: `dsocEnabled`, `currentFrame`,
+`dsocFrameCount`, `standardFrameCount`, `shadowSampleCount`, `shadowDsocTotalTime`, `shadowStandardTotalTime` and
+`totalEntities`. The visibility manager and the occlusion culler add more keys: `activeTBVs`, `entitiesVisible`,
+`entitiesOccluded`, `tbvsTested`, `tbvsExpired`, and the rates `entityOcclusionRate` and `tbvHitRate` (the last two only
+once the culler has tested entities). When DSOC is disabled, the map holds `dsocEnabled` set to `false`.
+
+## TBV strategies
+
+`TBVStrategy` is the interface. The implementations in `occlusion` are:
+
+- `AdaptiveTBVStrategy` (constructor takes minimum and maximum validity duration, a velocity threshold, a size influence
+  factor, a base expansion factor and an adaptive expansion rate). Factories: `defaultStrategy()`,
+  `staticSceneStrategy()`, `dynamicSceneStrategy()`.
+- `FixedDurationTBVStrategy` (constructor takes the validity duration in frames, optionally with an expansion factor).
+  Factories: `defaultStrategy()`, `conservativeStrategy(int)`, `aggressiveStrategy(int)`.
+
+```java
+TBVStrategy strategy = new FixedDurationTBVStrategy(60);   // 60 frames
+```
+
+## Forcing an update
+
+The index does not expose a per-entity force-update method. An entity's TBV is refreshed when it moves through
+`updateEntity`. `DsocController.getEntitiesNeedingUpdate()` returns the IDs that the controller reports as needing an
+update. That method is on `DsocController`, not on the index.
+
+## Example loop
+
+```java
+Octree<LongEntityID, String> index = new Octree<>(idGenerator);
+index.enableDSOC(DSOCConfiguration.defaultConfig().withEnabled(true), 1280, 720);
+
+for (int i = 0; i < 1000; i++) {
+    index.insert(idGenerator.generateID(), randomPosition(), (byte) 10, "Entity" + i);
 }
 
-```
-
-### 3. Camera Updates
-
-Update camera matrices for occlusion testing:
-
-```java
-
-float[] viewMatrix = /* 4x4 view matrix */;
-float[] projectionMatrix = /* 4x4 projection matrix */;
-Point3f cameraPosition = new Point3f(x, y, z);
-
-octree.updateCamera(viewMatrix, projectionMatrix, cameraPosition);
-
-```
-
-### 4. Frame Management
-
-DSOC tracks frames for temporal coherence:
-
-```java
-
-// Advance to next frame
-long currentFrame = octree.nextFrame();
-
-// Get current frame
-long frame = octree.getCurrentFrame();
-
-```
-
-### 5. Frustum Culling with DSOC
-
-When DSOC is enabled, frustum culling automatically performs occlusion culling:
-
-```java
-
-// Create frustum
-Frustum3D frustum = Frustum3D.createPerspective(
-    cameraPos, lookAt, up,
-    fov, aspectRatio, near, far
-);
-
-// Perform frustum culling with DSOC occlusion testing
-List<FrustumIntersection<ID, Content>> visible = 
-    octree.frustumCullVisible(frustum, cameraPosition);
-
-```
-
-### 6. Entity Visibility Management
-
-Force immediate visibility updates for specific entities:
-
-```java
-
-// Force entity to be checked on next frame
-octree.forceEntityUpdate(entityId);
-
-```
-
-### 7. Statistics and Monitoring
-
-Get detailed DSOC performance statistics:
-
-```java
-
-Map<String, Object> stats = octree.getDSOCStatistics();
-
-// Available statistics:
-// - dsocEnabled: Whether DSOC is active
-// - currentFrame: Current frame number
-// - totalEntities: Total entity count
-// - visibleEntities: Currently visible entities
-// - hiddenWithTBV: Entities tracked by TBVs
-// - activeTBVs: Number of active TBVs
-// - entityOcclusionRate: Percentage of entities occluded
-// - nodeOcclusionRate: Percentage of nodes occluded
-// - tbvHitRate: TBV prediction accuracy
-// - avgFrameTimeMs: Average frame processing time
-
-// Reset statistics
-octree.resetDSOCStatistics();
-
-```
-
-## TBV Strategies
-
-### 1. AdaptiveTBVStrategy
-
-Adapts TBV parameters based on entity behavior:
-
-```java
-
-TBVStrategy strategy = AdaptiveTBVStrategy.defaultStrategy();
-// Or with custom parameters
-TBVStrategy strategy = new AdaptiveTBVStrategy(
-    minDuration: 30,
-    maxDuration: 300,
-    expansionFactor: 1.2f
-);
-
-```
-
-### 2. FixedDurationTBVStrategy
-
-Uses fixed duration for all TBVs:
-
-```java
-
-TBVStrategy strategy = new FixedDurationTBVStrategy(60); // 60 frames
-
-```
-
-### 3. VelocityBasedTBVStrategy
-
-Calculates TBV size based on entity velocity:
-
-```java
-
-TBVStrategy strategy = new VelocityBasedTBVStrategy(
-    velocityMultiplier: 1.5f,
-    minDuration: 20,
-    maxDuration: 200
-);
-
-```
-
-## Complete Example
-
-```java
-
-public class DSOCExample {
-    public void demonstrateDSOC() {
-        // Create spatial index
-        EntityIDGenerator<LongEntityID> idGenerator = new SequentialLongIDGenerator();
-        Octree<LongEntityID, String> octree = new Octree<>(idGenerator);
-        
-        // Configure and enable DSOC
-        DSOCConfiguration config = DSOCConfiguration.defaultConfig()
-            .withEnabled(true)
-            .withEnableHierarchicalOcclusion(true)
-            .withTBVStrategy(AdaptiveTBVStrategy.defaultStrategy())
-            .withUpdateCheckInterval(10);
-            
-        octree.enableDSOC(config, 1280, 720);
-        
-        // Add entities
-        for (int i = 0; i < 1000; i++) {
-            LongEntityID id = idGenerator.generateID();
-            Point3f position = new Point3f(
-                (float)(Math.random() * 1000),
-                (float)(Math.random() * 1000),
-                (float)(Math.random() * 1000)
-            );
-            octree.insert(id, position, (byte)10, "Entity" + i);
-        }
-        
-        // Render loop
-        while (rendering) {
-            // Update camera
-            float[] viewMatrix = calculateViewMatrix();
-            float[] projMatrix = calculateProjectionMatrix();
-            Point3f cameraPos = getCameraPosition();
-            
-            octree.updateCamera(viewMatrix, projMatrix, cameraPos);
-            
-            // Advance frame
-            octree.nextFrame();
-            
-            // Create frustum
-            Frustum3D frustum = createViewFrustum();
-            
-            // Get visible entities with occlusion culling
-            List<FrustumIntersection<LongEntityID, String>> visible = 
-                octree.frustumCullVisible(frustum, cameraPos);
-            
-            // Render visible entities
-            for (FrustumIntersection<LongEntityID, String> item : visible) {
-                renderEntity(item.getEntityId(), item.getContent());
-            }
-            
-            // Update moving entities
-            for (LongEntityID movingId : movingEntities) {
-                Point3f newPos = calculateNewPosition(movingId);
-                octree.updateEntity(movingId, newPos, (byte)10);
-            }
-            
-            // Periodically check statistics
-            if (frame % 100 == 0) {
-                Map<String, Object> stats = octree.getDSOCStatistics();
-                logPerformance(stats);
-            }
-        }
+while (rendering) {
+    index.updateCamera(viewMatrix(), projectionMatrix(), cameraPos);
+    index.nextFrame();
+    List<FrustumIntersection<LongEntityID, String>> visible =
+        index.frustumCullVisible(viewFrustum(), cameraPos);
+    for (var hit : visible) {
+        render(hit.entityId(), hit.content());
+    }
+    for (LongEntityID id : movingEntities) {
+        index.updateEntity(id, nextPosition(id), (byte) 10);
     }
 }
-
 ```
 
-## Performance Considerations
+## Threading
 
-1. **Z-Buffer Resolution**: Higher resolution provides better occlusion accuracy but uses more memory
-2. **Update Frequency**: Balance between accuracy and performance with updateCheckInterval
-3. **TBV Strategy**: Choose based on scene characteristics:
-   - Static scenes: Use longer durations
-   - Highly dynamic: Use velocity-based or adaptive strategies
-4. **Batch Operations**: Process multiple entities together for better performance
+`DsocController` and the index use the index's locks. Calls from a render thread and from an update thread can
+interleave. This document does not state a locking guarantee beyond what the code says; read `DsocController` before
+relying on one.
 
-## Thread Safety
+## Related
 
-- All DSOC operations are thread-safe when the spatial index uses appropriate locking
-- Statistics can be read concurrently with rendering
-- Camera updates should be synchronized with frame advancement
-
-## Memory Usage
-
-- Z-Buffer: `width * height * levels * 4 bytes`
-- Per-Entity overhead: ~200 bytes for visibility tracking
-- Per-TBV overhead: ~300 bytes including bounding volume
-
-## Integration with Existing Code
-
-DSOC integrates seamlessly with existing spatial index operations:
-
-```java
-
-// All standard operations work with DSOC enabled
-octree.insert(id, position, level, content);
-octree.removeEntity(id);
-octree.updateEntity(id, newPosition, level);
-octree.findKNearestNeighbors(position, k);
-octree.frustumCull(frustum); // Automatically includes occlusion
-
-// DSOC-specific operations
-octree.updateCamera(view, proj, pos);
-octree.nextFrame();
-octree.getDSOCStatistics();
-
-```
+- [DSOC_TESTING_GUIDE.md](DSOC_TESTING_GUIDE.md): tests for this API
+- [DSOC_CURRENT_STATUS.md](DSOC_CURRENT_STATUS.md): status of the work
+- [FRUSTUM_CULLING_API.md](FRUSTUM_CULLING_API.md): frustum culling without occlusion

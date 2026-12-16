@@ -1,343 +1,261 @@
 # Configuration Guide
 
 **Version:** 1.0.0
-**Date:** 2026-02-18
-**Status:** Production-Ready
+**Last Updated**: 2026-12-16
 
 ## Overview
 
-`RenderingServerConfig` is an immutable record composed of five sub-records: `SecurityConfig`, `CacheConfig`, `BuildConfig`, `StreamingConfig`, and `PerformanceConfig`. This design makes configuration explicit, type-safe, and testable.
+`RenderingServerConfig` is an immutable record. It holds the listen port, the upstream list, the region level, and five sub-records: `SecurityConfig`, `CacheConfig`, `BuildConfig`, `StreamingConfig` and `PerformanceConfig`. The record also has `maxEntitiesPerRegion`, `worldMin` and `worldMax`. Sub-records have no `with*` methods. To change one value, construct a new record.
 
-## Quick Start
+## Factory methods
 
-### Production (Secure)
+| Method | Port | Security | Notes |
+|--------|------|----------|-------|
+| `RenderingServerConfig.secureDefaults(apiKey)` | 7090 | `SecurityConfig.secure(apiKey, true)` | Keystore fields are null. `start()` throws `IllegalStateException` until a keystore is supplied. Calls `validate()`. |
+| `RenderingServerConfig.defaults()` | 7090 | `SecurityConfig.permissive()` | `@Deprecated(since = "2026-02-14")`. No authentication, no TLS. |
+| `RenderingServerConfig.testing()` | 0 (dynamic) | `SecurityConfig.permissive()` | Small grid, short TTLs, rate limiting disabled. |
 
-```java
-var config = RenderingServerConfig.secureDefaults("your-api-key-here");
-var server = new RenderingServer(config);
-server.start();
-// Server listening on port 7090 with TLS + API key auth
-```
+Each factory sets `regionLevel`, `maxEntitiesPerRegion` and the sub-records as shown below. `worldMin` is 0.0 and `worldMax` is 1024.0 in all three.
 
-### Development (No Auth)
-
-```java
-var config = RenderingServerConfig.defaults();  // @Deprecated - use secureDefaults for production
-var server = new RenderingServer(config);
-server.start();
-```
-
-### Testing (Dynamic Port, Small Parameters)
-
-```java
-var config = RenderingServerConfig.testing();
-var server = new RenderingServer(config);
-server.start();
-int port = server.port();  // Dynamic port assignment
-```
-
-## Top-Level Config
+## Top-level record
 
 ```java
 public record RenderingServerConfig(
-    int port,                    // Listen port (0 = dynamic)
-    List<UpstreamConfig> upstreams,
-    int regionLevel,             // Octree depth (3-6)
+    int port,                        // listen port; 0 = dynamic
+    List<UpstreamConfig> upstreams,  // simulation servers to read entities from
+    int regionLevel,                 // region grid is 2^regionLevel per axis
     SecurityConfig security,
     CacheConfig cache,
     BuildConfig build,
-    int maxEntitiesPerRegion,
+    int maxEntitiesPerRegion,        // new entities beyond this per region are rejected
     StreamingConfig streaming,
-    PerformanceConfig performance
+    PerformanceConfig performance,
+    float worldMin,                  // world bounds, applied to all axes
+    float worldMax
 )
 ```
 
-### Cross-Field Validation
+| Field | `secureDefaults` | `testing` | Enforced |
+|-------|------------------|-----------|----------|
+| `port` | 7090 | 0 | Yes |
+| `regionLevel` | 4 (16 per axis) | 2 (4 per axis) | Yes. No range check in code. |
+| `maxEntitiesPerRegion` | 10,000 | 1,000 | Yes. Enforced by `AdaptiveRegionManager.updateEntity`. |
+| `worldMin` / `worldMax` | 0.0 / 1024.0 | 0.0 / 1024.0 | Yes |
 
-```java
-config.validate();  // Called automatically by secureDefaults()
-// Throws IllegalArgumentException if API key set but TLS disabled
-```
+### Region grid
 
-### `regionLevel` Explained
+`regionsPerAxis = 2^regionLevel`, so the total region count is that value cubed. For the 1024-unit world:
 
-| `regionLevel` | Regions per axis | Total regions | Region size (1024-unit world) |
-|--------------|-----------------|---------------|-------------------------------|
-| 2 | 4 | 64 | 256 units |
-| 3 | 8 | 512 | 128 units |
-| **4 (default)** | **16** | **4096** | **64 units** |
-| 5 | 32 | 32768 | 32 units |
-| 6 | 64 | 262144 | 16 units |
+| `regionLevel` | Regions per axis | Total regions | Region size (units) |
+|---------------|------------------|---------------|---------------------|
+| 2 | 4 | 64 | 256 |
+| 3 | 8 | 512 | 128 |
+| 4 | 16 | 4,096 | 64 |
+| 5 | 32 | 32,768 | 32 |
+| 6 | 64 | 262,144 | 16 |
 
-Higher levels = finer spatial granularity, more regions, higher memory and build cost.
+Higher levels give finer regions with more builds and more memory. The code does not restrict the level.
 
-### `maxEntitiesPerRegion`
+### Validation
 
-Hard cap on entities per region. When exceeded, new entity updates for that region are dropped. Default: 10,000 (prod), 1,000 (test). Prevents unbounded memory growth in dense scenes.
+`RenderingServerConfig.validate()` throws `IllegalArgumentException` when an API key is set and TLS is off. The sub-record compact constructors check their own ranges (listed below). `secureDefaults()` calls `validate()`. `RenderingServer` does not call it, so a caller that builds the record directly must call `validate()` to get the TLS check.
 
 ## SecurityConfig
 
 ```java
 public record SecurityConfig(
-    String apiKey,                   // null = no authentication
+    String apiKey,              // null = no authentication
+    boolean redactSensitiveInfo,// hide upstream URIs in /api/info
     boolean tlsEnabled,
-    String keystorePath,             // Path to JKS keystore
+    String keystorePath,       // JKS keystore; required when tlsEnabled
     String keystorePassword,
     String keyManagerPassword,
-    int globalRateLimitPerMinute,
-    int maxMessagesPerSecond,        // Per-client WebSocket rate limit
-    int maxAuthAttempts,             // Before lockout (default: 3)
-    int authLockoutSeconds,          // Lockout duration (default: 60)
-    boolean redactSensitiveInfo      // Redact upstreams in /api/info
+    boolean rateLimitEnabled,  // global HTTP rate limit
+    int rateLimitRequestsPerMinute
 )
 ```
 
-**Factory methods:**
+Factory methods:
+
+- `SecurityConfig.secure(apiKey, tlsEnabled)`: rejects a null or blank key. Sets `redactSensitiveInfo` to true, leaves the three keystore fields null, enables the rate limit at 100 requests per minute.
+- `SecurityConfig.permissive()`: no key, no TLS, no redaction, rate limit off.
+
+| Field | `secureDefaults` | `testing` (`permissive`) |
+|-------|------------------|--------------------------|
+| `apiKey` | caller's key | null |
+| `redactSensitiveInfo` | true | false |
+| `tlsEnabled` | true | false |
+| `keystorePath`, `keystorePassword`, `keyManagerPassword` | null | null |
+| `rateLimitEnabled` | true | false |
+| `rateLimitRequestsPerMinute` | 100 | 0 |
+
+`start()` with `tlsEnabled` true checks that `keystorePath` names an existing file, then builds the HTTPS connector. A null path throws `IllegalStateException` before the port opens. Otherwise only file existence is checked, not readability.
+
+To run TLS, build the record with the keystore fields set:
 
 ```java
-SecurityConfig.secure("api-key", true)    // API key + TLS enabled
-SecurityConfig.permissive()               // No auth (dev/test only)
+var security = new SecurityConfig(apiKey, true, true,
+    "/etc/render/keystore.jks", "keystore-password", "key-password",
+    true, 100);
 ```
-
-| Parameter | Prod (secure) | Test (permissive) |
-|-----------|---------------|-------------------|
-| `apiKey` | user-provided | `null` |
-| `tlsEnabled` | `true` | `false` |
-| `maxMessagesPerSecond` | 100 | 1000 |
-| `maxAuthAttempts` | 3 | 10 |
-| `authLockoutSeconds` | 60 | 5 |
-| `redactSensitiveInfo` | `true` | `false` |
 
 ## CacheConfig
 
 ```java
-public record CacheConfig(
-    long maxCacheMemoryBytes   // Total cache memory limit
-)
+public record CacheConfig(long maxCacheMemoryBytes)
 ```
 
-**Factory methods:**
+| Factory | Value |
+|---------|-------|
+| `defaults()` | 256 MiB (268,435,456 bytes) |
+| `testing()` | 16 MiB |
 
-```java
-CacheConfig.defaults()   // 256 MB
-CacheConfig.testing()    // 16 MB
-```
-
-| Parameter | Production | Test |
-|-----------|-----------|------|
-| `maxCacheMemoryBytes` | 256 MB | 16 MB |
-
-**Tuning guidance:**
-- Increase memory if `memoryPressure` is high and you have available RAM
-- Emergency eviction triggers at 90% of limit, targets 75%
-- Region cache TTL is in `PerformanceConfig.regionCacheTtlMs`
+`RegionCache` uses this value as the total memory limit. Its Caffeine tier is weighted to 90% of the limit. Above 90% of the limit the cache evicts down to 75% (emergency eviction). The region cache TTL is `PerformanceConfig.regionCacheTtlMs`.
 
 ## BuildConfig
 
 ```java
 public record BuildConfig(
-    int buildPoolSize,                  // RegionBuilder thread pool (concurrent builds)
-    int maxBuildDepth,                  // Maximum octree/tetree depth within a region
-    int gridResolution,                 // Voxel grid resolution per region (e.g., 64 for 64³)
-    int maxQueueDepth,                  // Build queue depth before backpressure
-    long circuitBreakerTimeoutMs,       // Circuit open duration
-    int circuitBreakerFailureThreshold  // Consecutive failures before circuit opens
+    int buildPoolSize,                   // threads in RegionBuilder's pool
+    int maxBuildDepth,                   // octree or tetree depth within a region
+    int gridResolution,                  // voxels per axis within a region
+    int maxQueueDepth,                   // pending builds before admission is refused
+    long circuitBreakerTimeoutMs,        // how long a failing region stays blocked
+    int circuitBreakerFailureThreshold   // consecutive failures that open the circuit
 )
 ```
 
-**Factory methods:**
-
-```java
-BuildConfig.defaults()   // 1 thread, depth 8, 64³ grid, queue 100, circuit: 3 failures / 60s
-BuildConfig.testing()    // 1 thread, depth 4, 16³ grid, queue 50,  circuit: 3 failures / 10s
-```
-
-| Parameter | Production | Test |
-|-----------|-----------|------|
+| Field | `defaults()` | `testing()` |
+|-------|--------------|-------------|
 | `buildPoolSize` | 1 | 1 |
 | `maxBuildDepth` | 8 | 4 |
 | `gridResolution` | 64 | 16 |
 | `maxQueueDepth` | 100 | 50 |
+| `circuitBreakerTimeoutMs` | 60,000 | 10,000 |
 | `circuitBreakerFailureThreshold` | 3 | 3 |
-| `circuitBreakerTimeoutMs` | 60000 ms | 10000 ms |
 
-**Tuning guidance:**
-- Increase `buildPoolSize` if `builder.queueDepth` is high and CPU has headroom
-- Decrease `maxQueueDepth` to apply tighter backpressure to clients
-- Decrease `maxBuildDepth` or `gridResolution` if builds are too slow
+Used by `RegionBuilder`. A full queue rejects an invisible build. A visible build evicts the lowest-priority invisible build if one is queued. A region whose failure count is at or above the threshold is blocked for `circuitBreakerTimeoutMs` after its last failure.
+
+`secureDefaults()` uses `BuildConfig.defaults()`, so the build pool has one thread unless the caller sets a larger value.
 
 ## StreamingConfig
 
 ```java
 public record StreamingConfig(
-    long streamingIntervalMs,       // Streaming cycle frequency (ms, min 16)
-    int maxClientsPerServer,        // Maximum concurrent WebSocket clients
-    int maxPendingSendsPerClient,   // Backpressure threshold per client
-    float[] lodThresholds,          // Distance thresholds in world units (ascending)
-    int maxLodLevel,                // Maximum LOD level (must equal lodThresholds.length)
-    long clientTimeoutMs,           // Disconnect inactive clients after this duration
-    int maxViewportUpdatesPerSecond,// Throttle viewport update frequency
-    boolean rateLimitEnabled,       // Enable per-client rate limiting
-    int maxMessagesPerSecond,       // Max WebSocket messages per second per client
-    int maxMessageSizeBytes         // Max JSON message size in bytes (DoS protection)
+    long streamingIntervalMs,        // streaming cycle period; minimum 16
+    int maxClientsPerServer,         // session limit; minimum 1
+    int maxPendingSendsPerClient,    // backpressure threshold; minimum 1
+    float[] lodThresholds,           // strictly ascending distances, world units
+    int maxLodLevel,                 // must equal lodThresholds.length
+    long clientTimeoutMs,            // minimum 1000; see note
+    int maxViewportUpdatesPerSecond, // minimum 1; see note
+    boolean rateLimitEnabled,        // per-session message rate limit
+    int maxMessagesPerSecond,        // minimum 1
+    int maxMessageSizeBytes          // minimum 1024
 )
 ```
 
-**Factory methods:**
-
-```java
-StreamingConfig.defaults()   // 100ms, 50 clients, 50 pending, LOD [100,300,700], 30s timeout
-StreamingConfig.testing()    // 50ms,  10 clients, 20 pending, LOD [50,150,350],  5s timeout
-```
-
-| Parameter | Production | Test |
-|-----------|-----------|------|
-| `streamingIntervalMs` | 100 ms | 50 ms |
+| Field | `defaults()` | `testing()` |
+|-------|--------------|-------------|
+| `streamingIntervalMs` | 100 | 50 |
 | `maxClientsPerServer` | 50 | 10 |
 | `maxPendingSendsPerClient` | 50 | 20 |
 | `lodThresholds` | [100, 300, 700] | [50, 150, 350] |
 | `maxLodLevel` | 3 | 3 |
-| `clientTimeoutMs` | 30000 ms | 5000 ms |
+| `clientTimeoutMs` | 30,000 | 5,000 |
 | `maxViewportUpdatesPerSecond` | 30 | 60 |
-| `rateLimitEnabled` | `true` | `false` |
+| `rateLimitEnabled` | true | false |
 | `maxMessagesPerSecond` | 100 | 100 |
-| `maxMessageSizeBytes` | 65536 (64KB) | 65536 (64KB) |
+| `maxMessageSizeBytes` | 65,536 | 65,536 |
 
-**Note:** `lodThresholds` are in world coordinates and scale-dependent. Default thresholds
-assume a [0, 1024] world. Recalibrate proportionally if world scale changes.
-`maxLodLevel` must equal `lodThresholds.length` (validated at construction).
+Which fields take effect:
+
+- `streamingIntervalMs`: the sleep between streaming cycles.
+- `maxClientsPerServer`: the session limit (4001 when exceeded).
+- `maxPendingSendsPerClient`: the backpressure threshold. The counter covers frames that are buffered or in flight. A region at the limit is deferred to a later cycle, not dropped.
+- `lodThresholds` and `maxLodLevel`: distance to LOD mapping in `ViewportTracker`.
+- `rateLimitEnabled` and `maxMessagesPerSecond`: per-session message limit.
+- `maxMessageSizeBytes`: message size limit (4002 when exceeded).
+- `clientTimeoutMs` and `maxViewportUpdatesPerSecond`: validated but not read. No idle timeout or viewport throttle runs.
+
+`lodThresholds` are in world units. The defaults assume a 1024-unit world. Scale them when the world size changes.
 
 ## PerformanceConfig
 
 ```java
 public record PerformanceConfig(
-    long regionCacheTtlMs,         // TTL for unpinned regions in RegionCache (ms)
-    long endpointCacheExpireSec,   // REST endpoint cache TTL (seconds)
-    int endpointCacheMaxSize,      // Maximum number of cached endpoint responses
-    long httpConnectTimeoutSec,    // EntityStreamConsumer connect timeout (seconds)
-    int decompressionBufferSize    // Buffer size for GZIP decompression (bytes)
+    long regionCacheTtlMs,         // minimum 1000
+    long endpointCacheExpireSec,   // minimum 1
+    int endpointCacheMaxSize,      // minimum 1
+    long httpConnectTimeoutSec,    // minimum 1
+    int decompressionBufferSize,   // minimum 1024; not read by any code
+    int maxUpstreamMessageBytes    // minimum 1024
 )
 ```
 
-**Factory methods:**
+| Field | `defaults()` | `testing()` |
+|-------|--------------|-------------|
+| `regionCacheTtlMs` | 30,000 | 5,000 |
+| `endpointCacheExpireSec` | 1 | 1 |
+| `endpointCacheMaxSize` | 10 | 5 |
+| `httpConnectTimeoutSec` | 10 | 5 |
+| `decompressionBufferSize` | 8,192 | 4,096 |
+| `maxUpstreamMessageBytes` | 1,048,576 | 65,536 |
 
-```java
-PerformanceConfig.defaults()   // 30s region TTL, 1s endpoint cache, 8KB decomp buffer
-PerformanceConfig.testing()    // 5s region TTL,  1s endpoint cache, 4KB decomp buffer
-```
-
-| Parameter | Production | Test | Description |
-|-----------|-----------|------|-------------|
-| `regionCacheTtlMs` | 30000 ms | 5000 ms | Unpinned region TTL in cache |
-| `endpointCacheExpireSec` | 1 s | 1 s | REST endpoint response cache TTL |
-| `endpointCacheMaxSize` | 10 | 5 | Max cached endpoint responses |
-| `httpConnectTimeoutSec` | 10 s | 5 s | Upstream WebSocket connect timeout |
-| `decompressionBufferSize` | 8192 (8KB) | 4096 (4KB) | GZIP decompression buffer |
-
-**Tuning guidance:**
-- Increase `regionCacheTtlMs` if `caffeineHitRate` is low and scenes change infrequently
-- Increase `decompressionBufferSize` if handling large ESVO payloads (> 64KB before compression)
+- `regionCacheTtlMs`: expiry of unpinned regions in `RegionCache`.
+- `endpointCacheExpireSec` and `endpointCacheMaxSize`: the health and metrics response cache.
+- `httpConnectTimeoutSec`: connect timeout for upstream WebSocket connections in `EntityStreamConsumer`.
+- `maxUpstreamMessageBytes`: the cap on buffered text from one upstream connection.
+- `decompressionBufferSize`: validated and not read.
 
 ## UpstreamConfig
 
-Configures each upstream simulation server that EntityStreamConsumer connects to:
-
 ```java
-public record UpstreamConfig(
-    URI uri,     // WebSocket URI, e.g. ws://simulation:8080/entities
-    String label // Human-readable label, used to namespace entity IDs
-)
+public record UpstreamConfig(URI uri, String label)
 ```
 
-**Example:**
+`uri` is the upstream WebSocket endpoint, for example `ws://simulation:8080/entities`. `label` prefixes the entity ids from that upstream, so `bubble-1` produces ids like `bubble-1:<entityId>`.
 
-```java
-var upstreams = List.of(
-    new UpstreamConfig(URI.create("ws://sim1:8080/entities"), "bubble-1"),
-    new UpstreamConfig(URI.create("ws://sim2:8080/entities"), "bubble-2")
-);
-var config = new RenderingServerConfig(7090, upstreams, 4, ...);
-```
-
-Entity IDs from `bubble-1` are namespaced as `bubble-1:entityId`, preventing collisions across upstreams.
-
-## Complete Configuration Example (Production)
-
-All sub-records are immutable. Customize by supplying values directly to constructors:
+## Complete production example
 
 ```java
 var upstreams = List.of(
     new UpstreamConfig(URI.create("wss://sim1.internal:8080/entities"), "bubble-1"),
-    new UpstreamConfig(URI.create("wss://sim2.internal:8080/entities"), "bubble-2")
-);
+    new UpstreamConfig(URI.create("wss://sim2.internal:8080/entities"), "bubble-2"));
+
+var security = new SecurityConfig("secret-api-key", true, true,
+    "/etc/rendering/keystore.jks", "keystore-password", "key-password",
+    true, 100);
 
 var config = new RenderingServerConfig(
     7090,
     upstreams,
-    4,                                           // 16^3 = 4096 regions
-    new SecurityConfig("secret-api-key", true,
-        "/etc/rendering/keystore.jks",
-        "keystore-password", "key-password",
-        1000, 100, 3, 60, true),
-    new CacheConfig(512L * 1024 * 1024),         // 512 MB cache
-    new BuildConfig(4, 8, 64, 100, 60_000L, 3), // 4 threads, depth 8, 64^3
-    10_000,                                      // Max entities per region
-    new StreamingConfig(50, 50, 50,              // 50ms interval, 50 clients
+    4,                                           // 16 x 16 x 16 regions
+    security,
+    new CacheConfig(512L * 1024 * 1024),         // 512 MiB
+    new BuildConfig(4, 8, 64, 100, 60_000L, 3),  // 4 build threads
+    10_000,                                      // entities per region
+    new StreamingConfig(100, 50, 50,
         new float[]{100f, 300f, 700f}, 3,
-        30_000L, 30, true, 100, 65536),
-    PerformanceConfig.defaults()
-);
+        30_000L, 30, true, 100, 65_536),
+    PerformanceConfig.defaults(),
+    0.0f, 1024.0f);
 config.validate();
 
-var server = new RenderingServer(config);
-server.start();
+new RenderingServer(config).start();
 ```
 
-## Environment-Specific Profiles
+## Profiles
 
-### Local Development
+Local development:
 
 ```java
-// No authentication, dynamic port, verbose logging
-var config = RenderingServerConfig.testing();
+var config = RenderingServerConfig.testing();   // no authentication, port 0
 ```
 
-### Staging
-
-```java
-// Authentication but permissive limits; TLS terminated at load balancer
-var stagingStreaming = new StreamingConfig(
-    100, 100, 20,                     // 100ms, 100 clients, 20 pending
-    new float[]{50f, 150f, 350f}, 3,
-    5_000L, 60, false, 100, 65536);
-var config = new RenderingServerConfig(
-    7090, upstreams, 3,               // Fewer regions for faster builds
-    SecurityConfig.secure("staging-key", false),
-    new CacheConfig(64L << 20),       // 64 MB
-    BuildConfig.testing(),
-    1_000,
-    stagingStreaming,
-    PerformanceConfig.testing()
-);
-```
-
-### Production
-
-```java
-var config = RenderingServerConfig.secureDefaults("prod-api-key");
-// Customize from defaults as needed
-```
-
-## References
-
-- **Architecture Overview:** `ARCHITECTURE.md`
-- **Security Architecture:** `SECURITY.md`
-- **Performance Design:** `PERFORMANCE.md`
-- **API Documentation:** `API.md`
+Staging or production: build the record as in the example above. An API key requires `tlsEnabled` to be true. `validate()` rejects the combination of a key and TLS off, but only when the caller calls it.
 
 ---
 
 **Document Version:** 1.0.0
-**Last Updated:** 2026-02-18
-**Maintained By:** Platform Team
-**Review Cycle:** Quarterly
+**Last Updated**: 2026-12-16

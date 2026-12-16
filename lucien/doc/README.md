@@ -1,76 +1,63 @@
 # Lucien Documentation
 
-Welcome to the Lucien spatial indexing module documentation.
+**Last Updated**: 2026-12-16
+**Status**: Current
+**Owner**: Project Maintainers
 
-## 📚 Documentation Structure
+Documentation index for the lucien spatial indexing module. Start with the module
+[README](../README.md) for the overview.
 
-### Getting Started
+## Architecture
 
-- **[PROJECT_STATUS.md](PROJECT_STATUS.md)** - Current project state and features
-- **[ARCHITECTURE_SUMMARY.md](ARCHITECTURE_SUMMARY.md)** - High-level architecture overview
-- **[LUCIEN_ARCHITECTURE.md](LUCIEN_ARCHITECTURE.md)** - Detailed architecture reference
+- [LUCIEN_ARCHITECTURE.md](LUCIEN_ARCHITECTURE.md): package layout, class hierarchy, index types
+- [ARCHITECTURE_SUMMARY.md](ARCHITECTURE_SUMMARY.md): class inventory
+- [PROJECT_STATUS.md](PROJECT_STATUS.md): current state of features
+- [API_DOCUMENTATION_INDEX.md](API_DOCUMENTATION_INDEX.md): index of the per-feature API documents
 
-### API Documentation
+## API references
 
-- **[API_DOCUMENTATION_INDEX.md](API_DOCUMENTATION_INDEX.md)** - Complete API reference (16 APIs)
-  - Core APIs (Spatial Index, Entity Management, Bulk Operations, Prism)
-  - Query APIs (k-NN, Ray, Plane, Frustum)
-  - Advanced APIs (Collision, Lock-Free, Tree Operations, DSOC)
-  - Forest APIs (Multi-tree, Ghost)
+- Core: [CORE_SPATIAL_INDEX_API.md](CORE_SPATIAL_INDEX_API.md), [ENTITY_MANAGEMENT_API.md](ENTITY_MANAGEMENT_API.md), [BULK_OPERATIONS_API.md](BULK_OPERATIONS_API.md)
+- Index types: [PRISM_API.md](PRISM_API.md), [TREE_TRAVERSAL_API.md](TREE_TRAVERSAL_API.md), [TREE_BALANCING_API.md](TREE_BALANCING_API.md)
+- Queries: [K_NEAREST_NEIGHBORS_API.md](K_NEAREST_NEIGHBORS_API.md), [RAY_INTERSECTION_API.md](RAY_INTERSECTION_API.md), [PLANE_INTERSECTION_API.md](PLANE_INTERSECTION_API.md), [FRUSTUM_CULLING_API.md](FRUSTUM_CULLING_API.md), [NEIGHBOR_DETECTION_API.md](NEIGHBOR_DETECTION_API.md)
+- Collision and physics: [COLLISION_DETECTION_API.md](COLLISION_DETECTION_API.md), [PHYSICS_RESPONSE_SYSTEM.md](PHYSICS_RESPONSE_SYSTEM.md)
+- Concurrency: [LOCKFREE_OPERATIONS_API.md](LOCKFREE_OPERATIONS_API.md)
+- Occlusion: [DSOC_API.md](DSOC_API.md), [DSOC_CURRENT_STATUS.md](DSOC_CURRENT_STATUS.md)
+- Forest and ghost: [FOREST_MANAGEMENT_API.md](FOREST_MANAGEMENT_API.md), [GHOST_API.md](GHOST_API.md)
 
-### Performance Documentation
+## Implementation guides
 
-- **[PERFORMANCE_INDEX.md](PERFORMANCE_INDEX.md)** - Performance documentation guide
-- **[PERFORMANCE_METRICS_MASTER.md](PERFORMANCE_METRICS_MASTER.md)** - Master performance metrics
-- **[SPATIAL_INDEX_PERFORMANCE_COMPARISON.md](SPATIAL_INDEX_PERFORMANCE_COMPARISON.md)** - Octree vs Tetree vs Prism
-- **[SPATIAL_INDEX_PERFORMANCE_GUIDE.md](SPATIAL_INDEX_PERFORMANCE_GUIDE.md)** - Performance tuning guide
+- [TETREE_IMPLEMENTATION_GUIDE.md](TETREE_IMPLEMENTATION_GUIDE.md): Tetree details
+- [S0_S5_TETRAHEDRAL_SUBDIVISION.md](S0_S5_TETRAHEDRAL_SUBDIVISION.md): tetrahedral geometry reference
+- [BEY_TETRAHEDRAL_SUBDIVISION.md](BEY_TETRAHEDRAL_SUBDIVISION.md): Bey subdivision
+- [TETRAHEDRAL_HIERARCHICAL_FOREST.md](TETRAHEDRAL_HIERARCHICAL_FOREST.md): tetrahedral hierarchical forest
+- [TM_INDEX_LIMITATIONS_AND_SOLUTIONS.md](TM_INDEX_LIMITATIONS_AND_SOLUTIONS.md): known TM-index limitations
+- [TM_SFC_NONCONFORMING_MESH_EXTRACTION.md](TM_SFC_NONCONFORMING_MESH_EXTRACTION.md): mesh extraction from the non-conforming SFC
+- [LAZY_EVALUATION_USAGE_GUIDE.md](LAZY_EVALUATION_USAGE_GUIDE.md): lazy range evaluation
+- [SIMD_INFRASTRUCTURE.md](SIMD_INFRASTRUCTURE.md): SIMD Morton encoding
 
-### Implementation Guides
+## Performance
 
-- **[TETREE_IMPLEMENTATION_GUIDE.md](TETREE_IMPLEMENTATION_GUIDE.md)** - Tetrahedral spatial index details
-- **[S0_S5_TETRAHEDRAL_SUBDIVISION.md](S0_S5_TETRAHEDRAL_SUBDIVISION.md)** - Tetrahedral geometry reference
-- **[BEY_TETRAHEDRAL_SUBDIVISION.md](BEY_TETRAHEDRAL_SUBDIVISION.md)** - Bey subdivision algorithm
+- [PERFORMANCE_METRICS_MASTER.md](PERFORMANCE_METRICS_MASTER.md): all performance figures, each with source and date
+- [PERFORMANCE_INDEX.md](PERFORMANCE_INDEX.md): guide to the performance documents
+- [SPATIAL_INDEX_PERFORMANCE_COMPARISON.md](SPATIAL_INDEX_PERFORMANCE_COMPARISON.md): comparison of index types
+- [SPATIAL_INDEX_PERFORMANCE_GUIDE.md](SPATIAL_INDEX_PERFORMANCE_GUIDE.md): tuning guide
+- [PERFORMANCE_TESTING_PROCESS.md](PERFORMANCE_TESTING_PROCESS.md): how benchmarks are run
 
-### Advanced Topics
+## Testing
 
-- **[LAZY_EVALUATION_USAGE_GUIDE.md](LAZY_EVALUATION_USAGE_GUIDE.md)** - Lazy range evaluation patterns
-- **[TM_INDEX_LIMITATIONS_AND_SOLUTIONS.md](TM_INDEX_LIMITATIONS_AND_SOLUTIONS.md)** - Known limitations
-- **[PHYSICS_RESPONSE_SYSTEM.md](PHYSICS_RESPONSE_SYSTEM.md)** - Physics integration details
-- **[DSOC_API.md](DSOC_API.md)** - Dynamic Scene Occlusion Culling API
-- **[DSOC_CURRENT_STATUS.md](DSOC_CURRENT_STATUS.md)** - DSOC system status and configuration
+- [FOREST_TEST_COVERAGE.md](FOREST_TEST_COVERAGE.md): forest test coverage
+- [DSOC_TESTING_GUIDE.md](DSOC_TESTING_GUIDE.md): DSOC testing overview
+- [DSOC_PERFORMANCE_TESTING_GUIDE.md](DSOC_PERFORMANCE_TESTING_GUIDE.md): DSOC performance testing
+- [DSOC_TESTING_COMPREHENSIVE.md](DSOC_TESTING_COMPREHENSIVE.md): DSOC testing patterns
 
-### Testing & Processes
+## Where to start
 
-- **[FOREST_TEST_COVERAGE.md](FOREST_TEST_COVERAGE.md)** - Test coverage analysis
-- **[PERFORMANCE_TESTING_PROCESS.md](PERFORMANCE_TESTING_PROCESS.md)** - Performance testing workflow
-- **T8CODE_TESTING_INFRASTRUCTURE_ANALYSIS.md** - T8code integration
-- **[DSOC_TESTING_GUIDE.md](DSOC_TESTING_GUIDE.md)** - DSOC testing overview
-- **[DSOC_PERFORMANCE_TESTING_GUIDE.md](DSOC_PERFORMANCE_TESTING_GUIDE.md)** - DSOC performance testing
-- **[DSOC_TESTING_COMPREHENSIVE.md](DSOC_TESTING_COMPREHENSIVE.md)** - Comprehensive DSOC testing patterns
+- New to the module: [PROJECT_STATUS.md](PROJECT_STATUS.md), then [ARCHITECTURE_SUMMARY.md](ARCHITECTURE_SUMMARY.md).
+- Choosing an index or tuning: [PERFORMANCE_METRICS_MASTER.md](PERFORMANCE_METRICS_MASTER.md) and [SPATIAL_INDEX_PERFORMANCE_GUIDE.md](SPATIAL_INDEX_PERFORMANCE_GUIDE.md).
+- Implementing against Tetree: [TETREE_IMPLEMENTATION_GUIDE.md](TETREE_IMPLEMENTATION_GUIDE.md).
 
-## 🚀 Quick Links
+## Conventions
 
-### For New Users
-
-1. Start with [PROJECT_STATUS.md](PROJECT_STATUS.md) to understand capabilities
-2. Read [ARCHITECTURE_SUMMARY.md](ARCHITECTURE_SUMMARY.md) for system overview
-3. Browse [API_DOCUMENTATION_INDEX.md](API_DOCUMENTATION_INDEX.md) for specific APIs
-
-### For Performance Tuning
-
-1. Check [PERFORMANCE_METRICS_MASTER.md](PERFORMANCE_METRICS_MASTER.md) for current metrics
-2. Read [SPATIAL_INDEX_PERFORMANCE_GUIDE.md](SPATIAL_INDEX_PERFORMANCE_GUIDE.md) for optimization
-3. See [SPATIAL_INDEX_PERFORMANCE_COMPARISON.md](SPATIAL_INDEX_PERFORMANCE_COMPARISON.md) for comparisons
-
-### For Implementation
-
-1. Use [TETREE_IMPLEMENTATION_GUIDE.md](TETREE_IMPLEMENTATION_GUIDE.md) for tetrahedral details
-2. Reference API docs for specific operations
-3. Check test coverage in [FOREST_TEST_COVERAGE.md](FOREST_TEST_COVERAGE.md)
-
-## 📝 Documentation Standards
-
-- **Tone**: Professional, matter-of-fact, technical
-- **Updates**: Performance metrics updated with each optimization
-- **Cross-references**: All links verified and maintained
-- **Last Updated**: August 2025
+Each document carries its own **Last Updated** date. Performance figures are kept only in
+[PERFORMANCE_METRICS_MASTER.md](PERFORMANCE_METRICS_MASTER.md). Other documents link to it rather than copy numbers.
+Dated review and critique records, such as `SUBSTANTIVE_CRITIQUE_2026-06-02.md`, are historical and are not updated.

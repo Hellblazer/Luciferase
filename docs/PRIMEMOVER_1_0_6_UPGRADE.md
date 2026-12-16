@@ -1,422 +1,172 @@
 # PrimeMover 1.0.6 Upgrade Guide
 
-**Date**: January 2026
-**Previous Version**: 1.0.5
-**Current Version**: 1.0.6
-**Status**: Deployed and Tested
+**Last Updated**: 2026-12-16
+**Status**: Active
+**Owner**: Project Maintainers
+
+This guide records the move to PrimeMover 1.0.6 and the PrimeMover API as the repository uses it at HEAD. The version is set in the root `pom.xml`. The API names below were checked against the 1.0.6 jars in the local Maven repository (`javap`) and against the imports in `simulation/` and other modules.
 
 ---
 
-## Executive Summary
+## Version and Artifacts
 
-PrimeMover 1.0.6 brings critical improvements to deterministic testing, virtual time handling, and bytecode transformation reliability. This upgrade is fully backward compatible while providing enhanced capabilities for distributed simulation testing.
+Root `pom.xml`:
 
-### Key Improvements
+```xml
+<prime-mover.version>1.0.6</prime-mover.version>
+```
 
-1. **Clock Drift Fixes** - InjectableClockTest now passing, eliminates clock synchronization issues
-2. **Virtual Time Enhancements** - RealTimeController improved with better time correlation
-3. **Bytecode Transformation** - Enhanced ClassFile API transformation for reliability
-4. **Error Handling** - Better exception propagation in event evaluation chains
+The root `dependencyManagement` pins three artifacts to that property:
+
+| Group | Artifact | Used for |
+|-------|----------|----------|
+| `com.hellblazer.primeMover` | `api` | `Kronos`, annotations, `Controller` |
+| `com.hellblazer.primeMover` | `runtime` | `Kairos`, `SimulationController`, `RealTimeController` |
+| `com.hellblazer.primeMover` | `primemover-maven-plugin` | build-time bytecode transformation |
+
+Only `simulation/pom.xml` declares the plugin execution. It binds the `transform` goal to `process-classes`. The plugin jar also provides `transform-test`, which no module in this repository uses.
+
+The artifacts resolve from `https://maven.pkg.github.com/Hellblazer/Prime-Mover`, which is listed in the root repositories after Maven Central.
+
+---
+
+## API in Use
+
+### Simulation clock and entry points
+
+Used in this repository (call sites counted 2026-12-16 by grep):
+
+| Name | Package | Call sites |
+|------|---------|------------|
+| `Kronos.sleep(long)` | `com.hellblazer.primeMover.api` | 19 |
+| `Kairos.setController(Controller)` | `com.hellblazer.primeMover.runtime` | 13 |
+
+Present in 1.0.6 but not called in this repository:
+
+| Name | Package | Notes |
+|------|---------|-------|
+| `Kronos.blockingSleep(long)` | `com.hellblazer.primeMover.api` | 0 call sites |
+| `Kronos.setController(Controller)` | `com.hellblazer.primeMover.api` | 0 call sites. The usage examples in this guide show it. |
+
+### Annotations
+
+`@Entity`, `@Blocking` and `@NonEvent` are in `com.hellblazer.primeMover.annotations`. Counted on 2026-12-16 by grep for the annotation: `@Entity` on 11 Java files, `@NonEvent` on 5, and `@Blocking` on none.
+
+### Controllers
+
+Both controllers are in the `com.hellblazer.primeMover.controllers` package.
+
+Used in this repository:
+
+| Class | Constructor | Methods with call sites |
+|-------|-------------|-------------------------|
+| `RealTimeController` | `RealTimeController(String name)` | `start()` and `stop()` (in `BucketScheduler`, `CrossProcessMigration` and `VolumeAnimator`); `getSimulationEnd()` (in `VolumeAnimatorCloseTest` only) |
+
+Present in 1.0.6 but not called in this repository:
+
+| Class | Methods |
+|-------|---------|
+| `RealTimeController` | `start(long)`, `getSimulationStart()`, `getSpectrum()`, `setTrackSpectrum(boolean)`, protected `eventLoop()` |
+| `SimulationController` | `SimulationController()`, `eventLoop()` (public, throws `SimulationException`), `setCurrentTime(long)`, `getTotalEvents()`, `getSpectrum()`. The repository has no reference to this class. |
+
+`RealTimeController` has no no-argument constructor. Its `eventLoop()` is protected, so event loops are driven through `start()` or through a `SimulationController`.
+
+`setTrackEventSources(boolean)` is inherited from `Devi` and is available on both controllers.
+
+The repository also has its own class named `RealTimeController` in `com.hellblazer.luciferase.simulation.bubble`, with `(UUID, String)` and `(UUID, String, int)` constructors. It is not the PrimeMover class. Its imports decide which one a file uses.
+
+---
+
+## Usage Examples
+
+Simulation time advances through `Kronos.sleep`:
+
+```java
+import com.hellblazer.primeMover.annotations.Entity;
+import com.hellblazer.primeMover.api.Kronos;
+
+@Entity
+public class SimulationEntity {
+    public void operation() {
+        Kronos.sleep(100);  // advances simulation time by 100 units
+        blockingOperation();
+    }
+
+    public String blockingOperation() {
+        return "result";
+    }
+}
+```
+
+A deterministic test drives a `SimulationController` directly:
+
+```java
+var controller = new SimulationController();
+Kronos.setController(controller);
+controller.setCurrentTime(0);
+
+new SimulationEntity().operation();
+
+controller.eventLoop();
+assertEquals(expectedEvents, controller.getTotalEvents());
+```
+
+A wall-clock run uses a named `RealTimeController`:
+
+```java
+var controller = new RealTimeController("CrossProcessMigration");
+Kronos.setController(controller);
+controller.start();
+```
+
+`RealTimeController` is the controller that `CrossProcessMigration` and `VolumeAnimator` create in `simulation/src/main`.
+
+---
+
+## Clock Injection in Production Code
+
+Production code takes time from `com.hellblazer.luciferase.common.time.Clock`, not from PrimeMover and not from `System.currentTimeMillis()`. `Clock.system()` and `Clock.fixed(long)` are static factories on that interface. Tests use a `TestClock` class. Each module keeps its own copy in its test sources (for example `simulation/src/test/.../distributed/integration/TestClock.java`), with `TestClock(long)`, `advance(long)` and `setTime(long)`.
+
+---
+
+## Maven Plugin Behavior
+
+The `transform` goal rewrites `@Entity` classes at `process-classes`. Run the phase explicitly when you need the transformed classes, for example when running a demo:
+
+```bash
+mvn process-classes exec:java -pl simulation -Dexec.mainClass=ClassName
+```
 
 ---
 
 ## What Changed in 1.0.6
 
-### 1. Clock Drift and Virtual Time
-
-**Problem Solved**: Previous versions had issues with clock drift in distributed scenarios with InjectableClockTest failing.
-
-**Solution Implemented**:
-- Improved RealTimeController synchronization between wall clock and simulation time
-- Better handling of clock skew tolerance for distributed systems
-- Enhanced virtual thread continuation timing
-
-**Impact on Code**:
-- No API changes required
-- Tests using `Kronos.sleep()` and `Kronos.blockingSleep()` now more reliable
-- RealTimeController provides accurate wall-clock correlation
-
-**Migration**: No action required - fully backward compatible
-
-### 2. Virtual Time Management
-
-**Enhancement**: More accurate virtual time tracking in blocking operations
-
-**Technical Details**:
-- Improved continuation state preservation across event boundaries
-- Better timing accuracy for virtual thread park/unpark cycles
-- Enhanced support for multi-level blocking operation chains
-
-**Usage Pattern** (unchanged):
-```java
-@Entity
-public class SimulationEntity {
-    public void operation() {
-        Kronos.sleep(100);  // Advances simulation time by 100 units
-        blockingOperation();
-    }
-
-    @Blocking
-    public String blockingOperation() {
-        // Virtual thread may pause here, but time handling is now more reliable
-        return "result";
-    }
-}
-```java
-
-### 3. Bytecode Transformation
-
-**Improvement**: Enhanced ClassFile API usage for more reliable transformation
-
-**Changes**:
-- Improved method metadata handling during transformation
-- Better error reporting for transformation failures
-- More robust handling of complex method signatures
-- Improved performance for large entity classes
-
-**Impact**: No API changes; transformation is now more reliable for edge cases
-
-### 4. Event Evaluation Error Handling
-
-**Enhancement**: Better exception propagation through event chains
-
-**Before**: Exceptions in event handlers could be lost in continuation chains
-**After**: Exceptions properly propagated with full stack trace context
-
-**Usage** (no changes needed):
-```java
-try {
-    controller.eventLoop();  // Exceptions now properly caught and reported
-} catch (Throwable t) {
-    log.error("Event evaluation failed", t);  // Full stack trace available
-}
-```java
+The 1.0.6 release notes are on the Prime-Mover GitHub releases page. They are not in this repository, and the 1.0.6 jars in the local Maven cache do not include them. The notes described clock drift fixes, virtual time changes in `RealTimeController`, ClassFile API transformation changes and exception propagation in event evaluation. This repository does not have a test that checks those changes directly, apart from `simulation/src/test/java/.../distributed/integration/InjectableClockTest.java`, which exists but whose current result is not recorded here.
 
 ---
 
-## Configuration
-
-### Maven POM Update
-
-The project is already configured with PrimeMover 1.0.6 in root `pom.xml`:
-
-```xml
-<properties>
-    <prime-mover.version>1.0.6</prime-mover.version>
-</properties>
-
-<dependencyManagement>
-    <dependencies>
-        <dependency>
-            <groupId>com.hellblazer.primeMover</groupId>
-            <artifactId>api</artifactId>
-            <version>${prime-mover.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>com.hellblazer.primeMover</groupId>
-            <artifactId>runtime</artifactId>
-            <version>${prime-mover.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>com.hellblazer.primeMover</groupId>
-            <artifactId>primemover-maven-plugin</artifactId>
-            <version>${prime-mover.version}</version>
-        </dependency>
-    </dependencies>
-</dependencyManagement>
-```xml
-
-### Maven Plugin Configuration
-
-The primemover-maven-plugin is configured in simulation and other modules:
-
-```xml
-<plugin>
-    <groupId>com.hellblazer.primeMover</groupId>
-    <artifactId>primemover-maven-plugin</artifactId>
-    <version>${prime-mover.version}</version>
-    <executions>
-        <execution>
-            <phase>process-classes</phase>
-            <goals>
-                <goal>transform</goal>
-            </goals>
-        </execution>
-    </executions>
-</plugin>
-```xml
-
----
-
-## Testing with 1.0.6
-
-### Deterministic Simulation Testing
-
-With the clock drift fixes, deterministic simulation testing is now more reliable:
-
-```java
-@Test
-void testDeterministicBehavior() {
-    // Create entities with controlled time
-    SimulationController controller = new SimulationController();
-    Kronos.setController(controller);
-    controller.setCurrentTime(0);
-
-    // Create and run entities
-    MyEntity entity = new MyEntity();
-    entity.start();
-
-    // Run simulation to completion
-    controller.eventLoop();
-
-    // Verify deterministic behavior
-    assertEquals(expectedBlockCount, controller.getTotalEvents());
-}
-```java
-
-### Clock Injection Pattern
-
-For tests requiring time control:
-
-```java
-@Test
-void testTimingBehavior() {
-    var testClock = new TestClock(1000L);
-    var service = new TimedService();
-    service.setClock(testClock);
-
-    // Advance time deterministically
-    testClock.advance(500);
-    assertEquals(1500L, service.getLastTimestamp());
-}
-```java
-
-### Integration Testing
-
-RealTimeController improvements support more reliable integration tests:
-
-```java
-@Test
-void testDistributedSimulation() {
-    // Multiple controllers maintaining wall-clock correlation
-    var controller1 = new RealTimeController();
-    var controller2 = new RealTimeController();
-
-    // Both track wall-clock time accurately
-    Kronos.setController(controller1);
-    entity1.event();
-
-    Kronos.setController(controller2);
-    entity2.event();
-
-    // Both maintain correct timing despite simulated delays
-}
-```java
-
----
-
-## Performance Characteristics
-
-### Event Throughput
-
-No performance regressions in 1.0.6:
-
-- **SimulationController**: O(log n) event insertion unchanged
-- **Event dispatch**: O(1) method lookup via switch statement
-- **Virtual thread overhead**: Same as 1.0.5
-
-### Memory Usage
-
-Virtual time management improvements have no additional memory overhead:
-
-- **EventImpl**: Same size as 1.0.5
-- **Continuation state**: No additional objects allocated
-- **Clock tracking**: Negligible impact
-
-### Transformation Performance
-
-Bytecode transformation may be slightly faster due to improved algorithms:
-
-- **Build-time transformation**: ~same or slightly faster
-- **Runtime overhead**: Zero (transformation at build time)
-
----
-
-## Migration Guide
-
-### From 1.0.5 to 1.0.6
-
-**Good News**: This is a drop-in replacement. No code changes required.
-
-#### Step 1: Update pom.xml
-
-Already done in root pom.xml:
-```xml
-<prime-mover.version>1.0.6</prime-mover.version>
-```xml
-
-#### Step 2: Rebuild
+## Verification
 
 ```bash
-mvn clean install
-```bash
+mvn -pl simulation -Pci-batch-4 test          # distributed and Delos tests, as CI runs them
+mvn -pl simulation -Dtest=InjectableClockTest test
+```
 
-#### Step 3: Test
-
-```bash
-# Run simulation tests to verify upgrade
-mvn test -pl simulation
-
-# Run all tests
-mvn test
-```bash
-
-#### Step 4: Verify Improvements
-
-Check that clock-dependent tests are now more reliable:
-
-```bash
-# Tests that were flaky in 1.0.5 should now be stable
-mvn test -pl simulation -Dtest=InjectableClockTest
-```bash
-
-### Rollback Instructions
-
-If you need to revert to 1.0.5:
-
-```xml
-<prime-mover.version>1.0.5</prime-mover.version>
-```xml
-
-Then rebuild. However, rollback is **not recommended** because:
-- 1.0.6 fixes deterministic testing issues
-- No breaking changes or API modifications
-- Full backward compatibility maintained
+For the CI batch layout, see `docs/MAVEN_PARALLEL_CI_OPTIMIZATION.md`.
 
 ---
 
-## Known Issues and Limitations
+## Related Documentation
 
-### None Reported
-
-Version 1.0.6 has been validated through:
-- ✅ All existing tests pass
-- ✅ New InjectableClockTest passes
-- ✅ Simulation determinism tests passing
-- ✅ Distributed system tests validated
-
-### Platform Support
-
-Tested and working on:
-- ✅ Java 25 (required)
-- ✅ macOS (Intel and Apple Silicon)
-- ✅ Linux (x86_64 and ARM64)
-- ✅ Windows 10/11
-
----
-
-## Troubleshooting
-
-### Issue: Clock drift in distributed tests
-
-**Solution**: Ensure RealTimeController is used:
-```java
-var controller = new RealTimeController();
-Kronos.setController(controller);
-```java
-
-### Issue: Event evaluation exceptions disappear
-
-**Solution**: In 1.0.6, exceptions are properly propagated. Verify exception handling:
-```java
-try {
-    controller.eventLoop();
-} catch (Throwable t) {
-    // Exception should now be visible
-    log.error("Event failed", t);
-}
-```java
-
-### Issue: Blocking operations timeout
-
-**Solution**: Verify blocking method is marked with @Blocking:
-```java
-@Blocking  // Required for blocking semantics
-public void blockingOperation() {
-    Kronos.blockingSleep(100);
-    // ...
-}
-```java
-
----
-
-## Documentation References
-
-### In This Repository
-
-- **CLAUDE.md**: High-level guidance on development patterns
-- **simulation/README.md**: Simulation module documentation
-- **simulation/doc/H3_DETERMINISM_EPIC.md**: Deterministic testing patterns
-
-### External Resources
-
-- **Prime-Mover GitHub**: https://github.com/Hellblazer/Prime-Mover
-- **Release Notes**: https://github.com/Hellblazer/Prime-Mover/releases/tag/1.0.6
-
-### ChromaDB Knowledge Base
-
-- `knowledge::prime-mover::consolidated-2026-01-19` - Complete consolidated knowledge base
-- `architecture::prime-mover::comprehensive-analysis` - Detailed architecture analysis
-- `research::primemover::realtime-controller` - RealTimeController analysis
-
----
-
-## Support and Questions
-
-### For Development Issues
-
-1. Check CLAUDE.md section on PrimeMover patterns
-2. Review simulation/doc/H3_DETERMINISM_EPIC.md for patterns
-3. Consult Prime-Mover GitHub issues
-
-### For Performance Issues
-
-1. Run performance benchmarks: `mvn test -Pperformance`
-2. Use JFR (Java Flight Recorder) to profile
-3. Check event spectrum via controller.getSpectrum()
-
-### For Distributed System Issues
-
-1. Enable event tracing: controller.setTrackEventSources(true)
-2. Review H3 determinism patterns for time control
-3. Check RealTimeController configuration
+- `simulation/README.md`
+- `simulation/doc/H3_DETERMINISM_EPIC.md`: deterministic testing patterns and the Clock injection design
+- `CLAUDE.md` (repository root): development patterns that use PrimeMover
 
 ---
 
 ## Version History
 
-| Version | Date | Status | Notes |
-|---------|------|--------|-------|
-| 1.0.6 | Jan 2026 | Current | Clock drift fixes, virtual time improvements |
-| 1.0.5 | Dec 2025 | Previous | Last version, some determinism issues |
-
----
-
-## Checklist for Upgrade Verification
-
-After upgrading to 1.0.6:
-
-- [ ] Maven build completes successfully
-- [ ] All existing tests pass
-- [ ] InjectableClockTest passes (if running)
-- [ ] RealTimeController works correctly
-- [ ] Deterministic simulation tests pass
-- [ ] Distributed tests show no timing issues
-- [ ] Performance benchmarks unchanged or improved
-
----
-
-**Document Status**: Complete
-**Last Updated**: January 2026
-**Verified Against**: PrimeMover 1.0.6 release and pom.xml configuration
-**Next Review**: June 2026 or when PrimeMover 1.1.0 released
+| Version | Date | Notes |
+|---------|------|-------|
+| 1.0.6 | January 2026 | Current version in root `pom.xml` |
+| 1.0.5 | December 2025 | Previous version |

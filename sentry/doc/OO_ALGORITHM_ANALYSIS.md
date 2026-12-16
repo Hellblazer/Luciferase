@@ -1,156 +1,105 @@
 # Object-Oriented Delaunay Algorithm Analysis
 
-## Core Data Structures
+**Last Updated**: 2026-12-16
+**Status**: Current
+**Owner**: Project Maintainers
 
-### 1. Vertex
+This describes the object model of the `sentry` mesh at HEAD and the algorithms that run on it. Field and method names are from `sentry/src/main/java/com/hellblazer/sentry`.
 
-- **Purpose**: Represents a 3D point in the tetrahedralization
-- **Key Fields**:
-  - `x, y, z`: Coordinates (extends Vector3f)
-  - `adjacent`: One tetrahedron that contains this vertex
-  - `next`: Linked list pointer for vertex iteration
-- **Key Methods**:
-  - `getStar()`: Returns all tetrahedra containing this vertex
-  - `locate()`: Find tetrahedron containing a point starting from this vertex
+## Core data structures
 
-### 2. Tetrahedron
+### Vertex
 
-- **Purpose**: Represents a tetrahedron in the mesh
-- **Key Fields**:
-  - `a, b, c, d`: Four vertices (ordered for positive orientation)
-  - `nA, nB, nC, nD`: Four neighboring tetrahedra (opposite each vertex)
-- **Key Methods**:
-  - `orientationWrt()`: Test which side of a face a point lies on
-  - `locate()`: Walk through mesh to find containing tetrahedron
-  - `flip1to4()`: Split tetrahedron by inserting vertex
-  - `patch()`: Update neighbor relationships
+- **Purpose**: A tracked point. Extends `javax.vecmath.Vector3f`, so `x`, `y` and `z` are public `float` fields.
+- **Fields**: `adjacent`, one `Tetrahedron` that contains the vertex. There is no per-vertex linked-list pointer.
+- **Methods used by the algorithms**: `getAdjacent()`, `getStar()` (the faces around the vertex), `locate(query, entropy)`, `visitNeighbors(StarVisitor)`, `getVoronoiRegion()`, `moveTo` and `moveBy` (coordinate changes only).
 
-### 3. OrientedFace
+### Tetrahedron
 
-- **Purpose**: Represents a face of a tetrahedron with orientation
-- **Key Information**:
-  - Which tetrahedron it belongs to
-  - Which vertex it's opposite to
-  - Methods to check convexity/reflexivity for flips
+- **Purpose**: One cell of the mesh.
+- **Fields**: `a`, `b`, `c`, `d` (private `Vertex`), and `nA`, `nB`, `nC`, `nD` (private `Tetrahedron`, the neighbour across the face opposite each vertex).
+- **Methods used by the algorithms**: `orientationWrt(V face, Tuple3f query)`, `locate(query, entropy)`, `flip1to4(Vertex, List<OrientedFace>)`, `patch(...)`, `getNeighbor(V)`, `inSphere(Vertex)`, `reset(a, b, c, d)`, `clearForReuse()`.
 
-### 4. Grid/MutableGrid
+### OrientedFace
 
-- **Purpose**: Container for the entire tetrahedralization
-- **Key Fields**:
-  - `fourCorners`: The 4 vertices of the encompassing tetrahedron
-  - `head`: Linked list of tracked vertices
-  - `last`: Last accessed tetrahedron (optimization)
-  - `size`: Number of tracked vertices
+- **Purpose**: One face of a tetrahedron, seen from a known side.
+- **Form**: `abstract class OrientedFace implements Iterable<Vertex>`. Four concrete inner classes of `Tetrahedron` extend it: `FaceADB`, `FaceBCA`, `FaceCBD` and `FaceDAC`.
+- **Methods**: `getAdjacent()` (abstract), `flip2to3()`, `flip3to2(int reflexEdge)`, and the reflex-edge tests.
 
-## Algorithm Flow
+### Grid and MutableGrid
+
+- **Grid** fields: `fourCorners` (the four corners of the bounding tetrahedron at ±2^24), `head` (a vertex from which iteration starts), and `size`. `Grid` implements `Iterable<Vertex>`. Iteration walks the mesh from `head.getAdjacent()` and collects its vertices.
+- **MutableGrid** fields: `vertices` (a list), `last` (the most recent tetrahedron, used as a walk hint), `landmarkIndex` (a `LandmarkIndex`, optional), and the allocator.
+
+## Algorithm flow
 
 ### Initialization
 
-1. Create 4 corner vertices at ±SCALE (2^24) to form encompassing tetrahedron
-2. Create initial tetrahedron from these 4 corners
-3. This ensures all reasonable points fall inside the mesh
+1. Create four corner vertices at (±1, ±1, ±1) scaled by 2^24, forming the bounding tetrahedron (`Grid.java`).
+2. Create the initial tetrahedron from these four corners.
+3. Every point inside the bounding tetrahedron can be inserted.
 
-### Point Insertion (track)
+### Point insertion: `track`
 
-1. **Check bounds**: Verify point is inside fourCorners tetrahedron
-2. **Locate**: Find tetrahedron containing the point
-   - Start from `last` tetrahedron (spatial locality optimization)
-   - Walk through mesh following faces the point is "outside" of
-3. **Insert**: Add vertex to mesh
-   - Perform flip1to4 on containing tetrahedron
-   - Process "ears" - faces that might violate Delaunay property
-   - Cascade flips until Delaunay property restored
+1. **Bounds**: `contains(p)` checks the bounding tetrahedron. If it fails, `track` returns `null`.
+2. **Locate**: `MutableGrid.locate` tries the `LandmarkIndex` first. If that returns nothing, it calls `Tetrahedron.locate` from `last`.
+3. **Insert**: `flip1to4` splits the located tetrahedron. The outer faces it creates go into an ear list. The ear loop calls `FlipOptimizer.flipOptimized` on each ear until the list is empty. Each ear is flipped with `flip2to3` or `flip3to2` when it is non-Delaunay.
 
-### Locate Algorithm
+### Locate
 
-```
+`Tetrahedron.locate` tests the faces in `Grid.VERTICES` order. The first face with the query on its negative side is the exit face. The walk moves across it. The face order for each step is chosen with the caller's `Random`. The walk returns `null` when it reaches a hull face. Full detail is in `ALGORITHM_DETAILED_FLOW.md`.
 
-locate(point, startTet):
-  current = startTet
-  loop:
-    for each face of current:
-      if point is on negative side of face:
-        neighbor = current.getNeighbor(face)
-        if neighbor is null:
-          return null  // outside convex hull
-        current = neighbor
-        continue loop
-    return current  // point is inside current
+### Flip operations
 
-```
+- **`flip1to4`** (`Tetrahedron.java`): one tetrahedron becomes four around the new vertex. The original is released to the allocator. The method returns one of the new tetrahedra and adds the outer faces to the ear list.
+- **`flip2to3`** (`OrientedFace.java`): two tetrahedra sharing a face become three sharing an edge.
+- **`flip3to2`** (`OrientedFace.java`): three tetrahedra sharing an edge become two sharing a face.
+- **`flip4to1`** (`MutableGrid.java`, protected): four tetrahedra around a vertex become one. Only the tests call it.
 
-### Flip Operations
+## Invariants
 
-#### flip1to4 (Point in Tetrahedron)
+### Mesh connectivity
 
-- Split one tetrahedron into four by adding vertex at center
-- Creates 4 new tetrahedra sharing the new vertex
-- Original tetrahedron is deleted
-- Returns list of potentially non-Delaunay faces ("ears")
+- Each tetrahedron has four neighbour slots. A slot is `null` only on the convex hull.
+- Neighbour links are symmetric. `patch` maintains them during flips.
+- Pooled tetrahedra are cleared with `clearForReuse` (`TetrahedronPool.java`) when they are returned to the pool.
 
-#### flip2to3 (Edge Flip)
+### Delaunay property
 
-- Two tetrahedra sharing a face become three sharing an edge
-- Used when vertex is on a face
+No vertex lies strictly inside the circumsphere of any tetrahedron. The ear loop after each insertion restores the property for the faces it visits. `DELAUNAY_INVARIANTS.md` lists the checks.
 
-#### flip3to2 (Inverse of 2to3)
+### Orientation
 
-- Three tetrahedra sharing an edge become two sharing a face
-- Used to restore Delaunay property
+Each tetrahedron's vertices are set by `reset(a, b, c, d)`, which runs on creation and on pool reuse.
 
-## Critical Invariants
+### Encompassing
 
-### 1. Mesh Connectivity
+The four corners of the bounding tetrahedron enclose every point that `track` accepts. Flips inside the mesh keep the mesh inside that tetrahedron.
 
-- Every tetrahedron has exactly 4 neighbors (or null at convex hull boundary)
-- Neighbor relationships are bidirectional: if A neighbors B, then B neighbors A
-- No dangling references to deleted tetrahedra
+### Vertex-tetrahedron adjacency
 
-### 2. Delaunay Property
+Each vertex keeps one adjacent tetrahedron that contains it. `GridValidator` repairs references that have gone stale.
 
-- No vertex lies inside the circumsphere of any tetrahedron
-- Maintained by flip operations after insertion
+## Memory
 
-### 3. Orientation Consistency
+- Tetrahedra come from a `TetrahedronAllocator`. The default is `PooledAllocator` over `TetrahedronPool`. `DirectAllocator` allocates directly.
+- Tetrahedra released by flips and clears go back to the allocator. A pooled allocator keeps them for reuse.
+- `TetrahedronPoolContext` gives flip code the allocator for the current thread.
 
-- Vertices {a,b,c} are positively oriented with respect to d
-- Neighbor patching must maintain consistent orientations
+## Edge cases
 
-### 4. Encompassing Property
+- Points exactly on a face or edge are not handled as separate cases. See `ALGORITHM_DETAILED_FLOW.md`.
+- Coplanar points can produce zero-volume tetrahedra. They are flagged, not removed.
+- Duplicate points are not checked on insertion.
+- Floating-point error in the predicates is bounded by `GeometryAdaptive`'s filter but not eliminated (see `DELAUNAY_ALGORITHMS.md`).
 
-- The fourCorners tetrahedron logically contains all tracked points
-- Even after flips, the mesh covers the original space
+## Hypothetical structure-of-arrays port
 
-### 5. Vertex-Tetrahedron Adjacency
+The points below apply to a port of this design to flat arrays. No such port exists in this repository at HEAD.
 
-- Every vertex maintains a reference to at least one containing tetrahedron
-- This enables efficient local searches
-
-## Key Insights
-
-### Memory Management
-
-- Tetrahedra are pooled for efficiency
-- Deleted tetrahedra are returned to pool
-- Vertices are linked in a list for iteration
-
-### Optimization Strategies
-
-- `last` tetrahedron provides spatial locality for searches
-- Random walk in locate() avoids worst-case behavior
-- Vertex adjacency enables local operations
-
-### Edge Cases
-
-- Points exactly on faces/edges require special handling
-- Coplanar points can create degenerate tetrahedra
-- Numerical precision issues near boundaries
-
-## Translation Challenges for SoA
-
-1. **Object Identity**: OO uses object references; SoA must use indices
-2. **Bidirectional Updates**: Updating neighbors requires finding reverse references
-3. **Deletion Handling**: Must maintain referential integrity with indices
-4. **Face Representations**: OrientedFace objects must become index+face pairs
-5. **Memory Locality**: Must organize data for cache efficiency
-6. **Thread Safety**: Must handle concurrent access appropriately
+1. Object references would become indices, and each neighbour link would be a pair of index and face.
+2. Bidirectional updates would need a lookup from a tetrahedron to the tetrahedron that points back to it.
+3. Deletion would need a free list, because indices must stay valid.
+4. Face objects would become an index and a face number.
+5. Memory layout would be chosen for cache access, not for object identity.
+6. Concurrent access would need a locking or snapshot design (see `LIMITATION_ANALYSIS.md`, section 5).

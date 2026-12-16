@@ -1,144 +1,57 @@
-# S0-S5 Tetrahedral Subdivision of a Cube
+# Tetrahedral Subdivision of a Cube
+
+**Last Updated**: 2026-12-16
+**Status**: Active
+**Owner**: Project Maintainers
 
 ## Overview
 
-The S0-S5 subdivision divides a cube into 6 tetrahedra that completely tile the space with no gaps or overlaps. This
-subdivision is fundamental to the Tetree spatial index implementation and was fixed in July 2025 to achieve 100%
-geometric containment.
+A cube splits into six tetrahedra that tile it with no gaps or overlaps. Each tetrahedron is a Kuhn simplex: it contains the cube's anchor corner v0 and its opposite corner v3, and its two middle vertices step along the three axes in a fixed order. The Tetree uses these six shapes as its cell types.
 
-## Cube Vertex Numbering
+Luciferase `Tet` type k is the t8code dtet type k, in both geometry and connectivity (RDR-010, Luciferase-4pd). The S0-S5 labels and the `T8_TO_LUC` / `LUC_TO_T8` translation tables are not in the code. Code and tests use the numeric types. The S0-S5 names appear only in the History section.
 
-```
+## Vertices by type
 
-      6 -------- 7
-     /|         /|
-    / |        / |
-   4 -------- 5  |
-   |  |       |  |
-   |  2 ------|--3
-   | /        | /
-   |/         |/
-   0 -------- 1
+`Tet.coordinates()` (tetree/Tet.java) computes the vertices from the type. With `ei = type / 2` and `ej = (ei + (type % 2 == 0 ? 2 : 1)) % 3`, v1 is the anchor plus h along ei, v2 is v1 plus h along ej, and v3 is the opposite cube corner. For a cell of edge h at the anchor (x, y, z):
 
-Vertex coordinates (for cube with size h at origin):
-V0 = (0, 0, 0)    V4 = (0, 0, h)
-V1 = (h, 0, 0)    V5 = (h, 0, h)
-V2 = (0, h, 0)    V6 = (0, h, h)
-V3 = (h, h, 0)    V7 = (h, h, h)
+| Type | v0 | v1 | v2 | v3 | Interior ordering (local u, v, w) |
+|------|----|----|----|----|-----------------------------------|
+| 0 | (0,0,0) | (h,0,0) | (h,0,h) | (h,h,h) | u >= w >= v |
+| 1 | (0,0,0) | (h,0,0) | (h,h,0) | (h,h,h) | u >= v >= w |
+| 2 | (0,0,0) | (0,h,0) | (h,h,0) | (h,h,h) | v >= u >= w |
+| 3 | (0,0,0) | (0,h,0) | (0,h,h) | (h,h,h) | v >= w >= u |
+| 4 | (0,0,0) | (0,0,h) | (0,h,h) | (h,h,h) | w >= v >= u |
+| 5 | (0,0,0) | (0,0,h) | (h,0,h) | (h,h,h) | w >= u >= v |
 
-```
+The ordering column is the condition for a point at local offset (u, v, w) from the anchor to lie in that type. It is the same ordering `Tet.contains12DOP` tests.
 
-## The 6 Tetrahedra
+## Containment
 
-All tetrahedra share vertices V0 (origin) and V7 (opposite corner):
+`Tet.contains12DOP(float px, float py, float pz)` first rejects points outside the cell's axis-aligned box (six comparisons). It then applies the type's ordering test, which is two comparisons in a switch on the type. The test is closed: a point on a shared face or edge counts as inside for both tetrahedra that share it.
 
-| Type | Name | Vertices  | Vertex Coordinates                 |
-| ------ | ------ | ----------- | ------------------------------------ |
-| 0    | S0   | {0,1,3,7} | (0,0,0), (h,0,0), (h,h,0), (h,h,h) |
-| 1    | S1   | {0,2,3,7} | (0,0,0), (0,h,0), (h,h,0), (h,h,h) |
-| 2    | S2   | {0,4,5,7} | (0,0,0), (0,0,h), (h,0,h), (h,h,h) |
-| 3    | S3   | {0,4,6,7} | (0,0,0), (0,0,h), (0,h,h), (h,h,h) |
-| 4    | S4   | {0,1,5,7} | (0,0,0), (h,0,0), (h,0,h), (h,h,h) |
-| 5    | S5   | {0,2,6,7} | (0,0,0), (0,h,0), (0,h,h), (h,h,h) |
+Tetrahedron-against-box and tetrahedron-against-tetrahedron tests use the 12-DOP slab method: `Tet.intersects12DOP(6 floats)`, the static `Tet.intersects12DOPStatic(...)`, and `Tet.mayIntersectTet12DOP(Tet)`, which is conservative. The derivation is in `AABT_12DOP_EXACT_CONTAINMENT.md` and `12DOP_SLAB_RANGES.md` in this directory.
 
-## Deterministic Point Classification
+## Point classification
 
-Points within the cube can be deterministically assigned to exactly one tetrahedron using a two-level classification:
+`Tet.locatePointS0Tree(float px, float py, float pz, byte targetLevel)` returns the tetrahedron at a target level that contains a point. The method name is historical. It takes the point's offset inside its grid cell and picks the type with the private helper `typeForOrdering`, which checks the orderings above in branch order. Points on a shared boundary can satisfy two orderings. The helper returns one of them, so boundary points get a single deterministic type.
 
-### Algorithm
+Deeper types come from an upward walk through `TetreeConnectivity.CID_TYPE_TO_PARENTTYPE[cubeId][type]`. Do not replace this with a top-down trace through the Bey table. That version mis-indexed the table by parent type and produced wrong types at depth 2 and below.
 
-```java
+## Children and parents
 
-private static byte classifyPointInCube(float x, float y, float z) {
-    // Coordinates normalized to [0,1] within cube
-    
-    // Primary: Which coordinate dominates?
-    boolean xDominant = (x >= y && x >= z);
-    boolean yDominant = (y >= x && y >= z);
-    // zDominant is the remaining case
-    
-    // Secondary: Which side of diagonal?
-    boolean upperDiagonal = (x + y + z >= 1.5f);
-    
-    if (xDominant) {
-        return upperDiagonal ? (byte)0 : (byte)4; // S0 or S4
-    } else if (yDominant) {
-        return upperDiagonal ? (byte)1 : (byte)5; // S1 or S5
-    } else {
-        return upperDiagonal ? (byte)2 : (byte)3; // S2 or S3
-    }
-}
+`BeySubdivision.subdivide(Tet)` returns the eight children of a tetrahedron. The Tet types of children follow `TetreeConnectivity.PARENT_TYPE_TO_CHILD_TYPE`. See `BEY_TETRAHEDRAL_SUBDIVISION.md` for the refinement itself.
 
-```
+## Geometric properties
 
-### Classification Rules
+- Each type has volume h³/6, so the six together have volume h³.
+- All six contain the diagonal from v0 to v3.
 
-1. **Primary Classification - Coordinate Dominance**:
-    - **X-dominant** (x ≥ y and x ≥ z): Types S0 or S4
-    - **Y-dominant** (y ≥ x and y ≥ z): Types S1 or S5
-    - **Z-dominant** (z > x and z > y): Types S2 or S3
+## Tests
 
-2. **Secondary Classification - Diagonal Split**:
-    - **Upper diagonal** (x + y + z ≥ 1.5): Types S0, S1, S2
-    - **Lower diagonal** (x + y + z < 1.5): Types S3, S4, S5
+`T8codeDtetOracleTest` (lucien/src/test/java/com/hellblazer/luciferase/lucien/tetree/) checks coordinates, child and parent relations against an independent port of t8code over a depth-first walk. `Tet12DOPBeyContainmentTest` and `TetGeometricSubdivisionTest` in the same package cover containment and subdivision.
 
-### Boundary Handling
+## History
 
-- **Equal coordinates**: X-dominance takes precedence over Y, which takes precedence over Z
-- **Diagonal boundary** (sum = 1.5): Assigned to upper diagonal group
-- **Shared faces/edges**: Points on boundaries belong to multiple tetrahedra geometrically but are assigned to exactly
+The July 2025 record reports a containment rate of about 35% for the earlier ei/ej vertex formula, and 100% after the S0-S5 split. The S0-S5 types were defined by ordering. A determinant-based containment test was replaced by the ordering test, and in the RDR-002 revision (March 2026) `contains12DOP` replaced `containsUltraFast`.
 
-  one by the algorithm
-
-## Geometric Properties
-
-### Volume Distribution
-
-- Each tetrahedron has volume = h³/6
-- Total volume of 6 tetrahedra = h³ (the cube volume)
-
-### Shared Structure
-
-- All 6 tetrahedra share the main diagonal from V0 to V7
-- Adjacent tetrahedra share triangular faces
-- No gaps or overlaps in the interior
-
-### Visual Patterns
-
-- **Types 0,1**: Share bottom-top face diagonal
-- **Types 2,3**: Share left-right face diagonal
-- **Types 4,5**: Share front-back face diagonal
-
-## Implementation in Tetree
-
-The S0-S5 subdivision is implemented in:
-
-- `Tet.coordinates()`: Returns actual S0-S5 vertices based on type
-- `Tet.contains12DOP()`: Primary containment method — 11 ops via 12-DOP slab test (replaced the old determinant-based `containsUltraFast()`)
-- `Tetree.locate()`: Uses deterministic classification for point location
-
-## 12-DOP Containment and the S0-S5 Ordering Test
-
-The S0-S5 type ordering test **is** the 12-DOP containment test for Kuhn tetrahedra. Each type is characterised by a
-strict coordinate ordering that corresponds directly to a pair of 12-DOP slab half-spaces:
-
-| Type | Ordering condition |
-|------|--------------------|
-| S0   | x ≥ y ≥ z          |
-| S1   | y ≥ x ≥ z          |
-| S2   | z ≥ x ≥ y          |
-| S3   | z ≥ y ≥ x          |
-| S4   | x ≥ z ≥ y          |
-| S5   | y ≥ z ≥ x          |
-
-`Tet.contains12DOP()` tests these ordering inequalities directly — 11 scalar comparisons total — replacing the
-previous determinant-based `containsUltraFast()` which required up to 84 floating-point operations. The result is
-exact (not approximate) because Kuhn tetrahedra have axis-aligned slab boundaries. See
-`AABT_12DOP_EXACT_CONTAINMENT.md` and `12DOP_SLAB_RANGES.md` for the full derivation.
-
-## Historical Note
-
-Prior to July 2025, the implementation used an ei/ej algorithm that resulted in only 35% containment rate. The S0-S5 fix
-achieved 100% containment and proper cube tiling, resolving long-standing visualization and spatial query issues.
-`containsUltraFast()` (determinant method, ~84 ops) was subsequently replaced by `contains12DOP()` (11 ops) in the
-RDR-002 revision (March 2026).
+Under RDR-010 the numbering moved to t8code. Old S-label to new type, matched by ordering: S0 is type 1, S1 is type 2, S2 is type 5, S3 is type 4, S4 is type 0, and S5 is type 3. Records written before the change use the S-labels. The earlier `classifyPointInCube` helper described in those records is no longer in the tree.

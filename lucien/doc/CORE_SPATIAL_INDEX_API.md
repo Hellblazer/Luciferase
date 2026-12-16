@@ -1,884 +1,219 @@
-# Core Spatial Index API Documentation
+# Core spatial index API
 
-**Last Updated**: 2026-01-04
+**Last Updated**: 2026-12-16
 **Status**: Current
+**Owner**: Project Maintainers
 
-This document provides a comprehensive reference for the core spatial index operations including entity management, spatial queries, and node operations. It combines all fundamental functionality for working with Octree, Tetree, and Prism spatial indices.
+This document covers the operations every spatial index supports: insert, lookup, update, remove, region and node
+queries, entity positions and bounds, collision shape assignment, and statistics. It applies to `Octree`, `Tetree`,
+`SFCArrayIndex`, `Prism` and `PyramidIndex`, which all extend `AbstractSpatialIndex`. The method declarations are in
+`SpatialIndex.java` (package `lucien`). Signatures below were checked against that file at HEAD on 2026-12-16.
 
-## Overview
+Where a method is used on a type-specific index, the key type is named in the example. Index types differ in key class
+(`MortonKey` for `Octree` and `SFCArrayIndex`, `TetreeKey` for `Tetree`, `PrismKey` for `Prism`, `PyramidKey` for
+`PyramidIndex`).
 
-The Core Spatial Index API provides:
+## Contents
 
-- **Entity Management**: Creation, updates, removal, and lifecycle management
-- **Spatial Queries**: Region searches, nearest neighbors, and spatial relationships
-- **Node Operations**: Direct node access and manipulation
-- **Entity Properties**: Position, bounds, and collision shape management
-- **Statistics**: Performance monitoring and index health metrics
+1. Insertion
+2. Lookup by ID
+3. Updates and removal
+4. Spatial queries
+5. Node access
+6. Entity positions and bounds
+7. Spanning
+8. Collision shapes
+9. Statistics
+10. Entity IDs
 
-## Table of Contents
-
-1. [Entity Insertion](#entity-insertion)
-2. [Entity Retrieval](#entity-retrieval)
-3. [Entity Updates](#entity-updates)
-4. [Entity Removal](#entity-removal)
-5. [Spatial Queries](#spatial-queries)
-6. [Node Operations](#node-operations)
-7. [Entity Properties](#entity-properties)
-8. [Entity Bounds and Spanning](#entity-bounds-and-spanning)
-9. [Collision Shapes](#collision-shapes)
-10. [Statistics and Monitoring](#statistics-and-monitoring)
-11. [Advanced Topics](#advanced-topics)
-
-## Entity Insertion
-
-### Insert with Auto-Generated ID
+## Insertion
 
 ```java
-
 ID insert(Point3f position, byte level, Content content)
-
-```
-
-Inserts content at a position with an automatically generated entity ID.
-
-**Parameters:**
-- `position` - The 3D position
-- `level` - Spatial refinement level (0-20)
-- `content` - The content to store
-
-**Returns:**
-- Generated entity ID
-
-**Example:**
-
-```java
-
-// Insert a game object
-Point3f position = new Point3f(100, 50, 200);
-GameObject gameObject = new GameObject("Player");
-ID playerId = spatialIndex.insert(position, (byte) 10, gameObject);
-
-```
-
-### Insert with Explicit ID
-
-```java
-
 void insert(ID entityId, Point3f position, byte level, Content content)
-
-```
-
-Inserts content with a specific entity ID.
-
-**Example:**
-
-```java
-
-// Use custom ID
-ID customId = new LongEntityID(12345L);
-spatialIndex.insert(customId, position, (byte) 10, gameObject);
-
-// Or with UUID
-UUID uuid = UUID.randomUUID();
-ID uuidId = new UUIDEntityID(uuid);
-spatialIndex.insert(uuidId, position, (byte) 10, gameObject);
-
-```
-
-### Insert with Bounds (Spanning)
-
-```java
-
 void insert(ID entityId, Point3f position, byte level, Content content, EntityBounds bounds)
-
 ```
 
-Inserts a bounded entity that may span multiple spatial nodes.
-
-**Example:**
+The first form generates an ID with the index's `EntityIDGenerator`. The third form stores the entity with its bounds;
+how many nodes it occupies follows the index's spanning policy (see Spanning).
 
 ```java
+ID playerId = index.insert(new Point3f(100, 50, 200), (byte) 10, player);
 
-// Insert a large building that spans multiple nodes
-EntityBounds buildingBounds = new EntityBounds(
-    0, 0, 0,      // min corner
-    50, 100, 50   // max corner
-);
-
-Building building = new Building("Skyscraper");
-ID buildingId = new LongEntityID(12345L);
-
-spatialIndex.insert(buildingId, buildingCenter, (byte) 8, building, buildingBounds);
-
+LongEntityID buildingId = new LongEntityID(12345L);
+EntityBounds footprint = new EntityBounds(new Point3f(0, 0, 0), new Point3f(50, 100, 50));
+index.insert(buildingId, new Point3f(25, 50, 25), (byte) 8, building, footprint);
 ```
 
-## Entity Retrieval
+`level` is a refinement level. Its valid range depends on the index's maximum depth; the maximum for the key classes is
+`MortonCurve.MAX_REFINEMENT_LEVEL`.
 
-### Check Entity Existence
+## Lookup by ID
 
-```java
-
-boolean containsEntity(ID entityId)
-
-```
-
-Checks if an entity exists in the spatial index.
-
-**Example:**
+| Method | Returns |
+| ------ | ------- |
+| `boolean containsEntity(ID)` | whether the ID is in the index |
+| `Content getEntity(ID)` | the stored content |
+| `List<Content> getEntities(List<ID>)` | content for each ID, in order |
+| `List<ID> lookup(Point3f position, byte level)` | entity IDs at that position and level |
 
 ```java
-
-if (spatialIndex.containsEntity(playerId)) {
-    // Entity exists
-}
-
-```
-
-### Get Single Entity
-
-```java
-
-Content getEntity(ID entityId)
-
-```
-
-Retrieves the content associated with an entity ID.
-
-**Returns:**
-- Content object or null if not found
-
-**Example:**
-
-```java
-
-GameObject player = spatialIndex.getEntity(playerId);
-if (player != null) {
-    player.update();
-}
-
-```
-
-### Get Multiple Entities
-
-```java
-
-List<Content> getEntities(List<ID> entityIds)
-
-```
-
-Efficiently retrieves content for multiple entities.
-
-**Example:**
-
-```java
-
-List<ID> teamIds = getTeamMemberIds();
-List<GameObject> teamMembers = spatialIndex.getEntities(teamIds);
-
-// Process team (null entries for not found)
-for (int i = 0; i < teamMembers.size(); i++) {
-    GameObject member = teamMembers.get(i);
+List<Content> team = index.getEntities(teamIds);
+for (Content member : team) {
     if (member != null) {
         member.applyTeamBonus();
     }
 }
-
 ```
 
-### Lookup at Position
+## Updates and removal
 
 ```java
-
-List<ID> lookup(Point3f position, byte level)
-
-```
-
-Finds all entities at a specific position and level.
-
-**Example:**
-
-```java
-
-// Find entities at click position
-Point3f clickPos = screenToWorld(mouseX, mouseY);
-List<ID> entitiesAtClick = spatialIndex.lookup(clickPos, (byte) 10);
-
-```
-
-## Entity Updates
-
-### Update Entity Position
-
-```java
-
 void updateEntity(ID entityId, Point3f newPosition, byte level)
-
-```
-
-Moves an entity to a new position efficiently.
-
-**Example:**
-
-```java
-
-// Update player position each frame
-Point3f newPos = calculatePlayerPosition(deltaTime);
-spatialIndex.updateEntity(playerId, newPos, (byte) 10);
-
-```
-
-**Note:** This is equivalent to remove + insert but more efficient.
-
-## Entity Removal
-
-### Remove Entity
-
-```java
-
 boolean removeEntity(ID entityId)
-
 ```
 
-Removes an entity from all spatial nodes.
-
-**Returns:**
-- true if entity was removed, false if not found
-
-**Example:**
+`updateEntity` moves an entity to a new position and level. `removeEntity` returns `true` when the entity was present.
 
 ```java
-
-// Remove destroyed object
-if (gameObject.isDestroyed()) {
-    boolean removed = spatialIndex.removeEntity(gameObject.getId());
-    if (removed) {
-        cleanupResources(gameObject);
-    }
+index.updateEntity(playerId, newPosition, (byte) 10);
+if (index.removeEntity(enemyId)) {
+    cleanup(enemyId);
 }
-
 ```
 
-## Spatial Queries
+## Spatial queries
 
-### Find Entities in Region
+| Method | Returns |
+| ------ | ------- |
+| `List<ID> entitiesInRegion(Spatial.Cube region)` | IDs of entities in an axis-aligned cube |
+| `Stream<SpatialNode<Key, ID>> bounding(Spatial volume)` | nodes that intersect the volume |
+| `Stream<SpatialNode<Key, ID>> boundedBy(Spatial volume)` | nodes wholly inside the volume |
+| `SpatialNode<Key, ID> enclosing(Spatial volume)` | smallest node containing the volume |
+| `SpatialNode<Key, ID> enclosing(Tuple3i point, byte level)` | node at a discrete position and level |
+| `List<ID> kNearestNeighbors(Point3f queryPoint, int k, float maxDistance)` | see [K_NEAREST_NEIGHBORS_API.md](K_NEAREST_NEIGHBORS_API.md) |
+
+`Spatial` is an interface with the records `Spatial.Cube(float originX, float originY, float originZ, float extent)` and
+`Spatial.Sphere(float centerX, float centerY, float centerZ, float radius)`.
 
 ```java
+List<ID> room = index.entitiesInRegion(new Spatial.Cube(0, 0, 0, 10));
 
-List<ID> entitiesInRegion(Spatial.Cube region)
-
+index.bounding(new Spatial.Sphere(cx, cy, cz, radius))
+     .forEach(node -> process(node));
 ```
 
-Finds all entities within an axis-aligned bounding box.
+`SpatialNode<Key, ID>` is a record with `sfcIndex()` (the key) and `entityIds()` (a `Set<ID>`).
 
-**Example:**
+## Node access
+
+| Method | Returns |
+| ------ | ------- |
+| `boolean hasNode(Key sfcIndex)` | whether a node exists for the key |
+| `Stream<SpatialNode<Key, ID>> nodes()` | every node |
 
 ```java
-
-// Find entities in a room
-Spatial.Cube room = new Spatial.Cube(
-    0, 0, 0,      // min corner
-    10, 5, 10     // max corner
-);
-
-List<ID> entitiesInRoom = spatialIndex.entitiesInRegion(room);
-
+MortonKey key = MortonKey.fromCoordinates(x, y, z, (byte) 10);
+boolean present = index.hasNode(key);
 ```
 
-### Find Bounding Nodes
+`MortonKey.fromCoordinates(int, int, int, byte)` is the factory checked here. Other key types have their own factories.
 
 ```java
-
-Stream<SpatialNode<Key, ID>> bounding(Spatial volume)
-
+Map<MortonKey, Integer> perNode = index.nodes()
+    .collect(Collectors.toMap(SpatialNode::sfcIndex, n -> n.entityIds().size()));
 ```
 
-Finds all nodes that intersect with a volume.
+## Entity positions and bounds
 
-**Example:**
+| Method | Returns |
+| ------ | ------- |
+| `Point3f getEntityPosition(ID)` | the entity's position |
+| `Map<ID, Point3f> getEntitiesWithPositions()` | every entity with its position |
+| `EntityBounds getEntityBounds(ID)` | the entity's bounds, or null |
+| `int getEntitySpanCount(ID)` | number of nodes the entity occupies |
 
-```java
+## EntityBounds
 
-// Find all nodes intersecting a sphere
-Spatial.Sphere sphere = new Spatial.Sphere(center, radius);
-List<SpatialNode<Key, ID>> intersectingNodes = spatialIndex.bounding(sphere)
-    .collect(Collectors.toList());
+`EntityBounds` (package `entity`) is an axis-aligned box. Its constructors are:
 
-```
+- `EntityBounds(Point3f min, Point3f max)`
+- `EntityBounds(Point3f center, float radius)`
+- `EntityBounds(Point3f center, float halfWidth, float halfHeight, float halfDepth)`
 
-### Find Bounded Nodes
-
-```java
-
-Stream<SpatialNode<Key, ID>> boundedBy(Spatial volume)
-
-```
-
-Finds nodes completely contained within a volume.
-
-**Example:**
+Accessors include `getMinX()`, `getMaxX()` (and Y and Z), `getMin()`, `getMax()`, `getCenter()` and `volume()`. The method
+`intersectsCube(float cubeX, float cubeY, float cubeZ, float cubeSize)` tests against a cube.
 
 ```java
-
-// Find nodes completely inside a region
-Spatial.Cube region = new Spatial.Cube(min, max);
-spatialIndex.boundedBy(region)
-    .forEach(node -> processNode(node));
-
-```
-
-### Find Enclosing Node
-
-```java
-
-SpatialNode<Key, ID> enclosing(Spatial volume)
-
-```
-
-Finds the smallest node that completely contains a volume.
-
-**Example:**
-
-```java
-
-// Find node containing an object
-EntityBounds objectBounds = getObjectBounds();
-SpatialNode<Key, ID> containingNode = spatialIndex.enclosing(objectBounds);
-
-```
-
-### Find Node at Position
-
-```java
-
-SpatialNode<Key, ID> enclosing(Tuple3i point, byte level)
-
-```
-
-Finds the node at a specific discrete position and level.
-
-**Example:**
-
-```java
-
-// Find node at grid position
-Tuple3i gridPos = worldToGrid(worldPos);
-SpatialNode<Key, ID> node = spatialIndex.enclosing(gridPos, (byte) 10);
-
-```
-
-## Node Operations
-
-### Check Node Existence
-
-```java
-
-boolean hasNode(Key sfcIndex)
-
-```
-
-Checks if a node exists at a spatial key index.
-
-**Example:**
-
-```java
-
-// For Octree, create a MortonKey
-MortonKey key = MortonKey.fromCoordinates(x, y, z, level);
-if (spatialIndex.hasNode(key)) {
-    // Node exists at this location
-}
-
-// For Tetree, create a TetreeKey
-TetreeKey key = TetreeKey.fromCoordinates(x, y, z, level);
-if (spatialIndex.hasNode(key)) {
-    // Node exists at this location
-}
-
-```
-
-### Get All Nodes
-
-```java
-
-Stream<SpatialNode<Key, ID>> nodes()
-
-```
-
-Streams all nodes in the spatial index.
-
-**Example:**
-
-```java
-
-// Count entities per node
-Map<Key, Integer> entitiesPerNode = spatialIndex.nodes()
-    .collect(Collectors.toMap(
-        SpatialNode::sfcIndex, 
-        node -> node.entityIds().size()
-    ));
-
-```
-
-## Entity Properties
-
-### Get Entity Position
-
-```java
-
-Point3f getEntityPosition(ID entityId)
-
-```
-
-Gets the current position of an entity.
-
-**Example:**
-
-```java
-
-Point3f playerPos = spatialIndex.getEntityPosition(playerId);
-Point3f enemyPos = spatialIndex.getEntityPosition(enemyId);
-float distance = playerPos.distance(enemyPos);
-
-```
-
-### Get All Entities with Positions
-
-```java
-
-Map<ID, Point3f> getEntitiesWithPositions()
-
-```
-
-Retrieves all entities and their positions efficiently.
-
-**Example:**
-
-```java
-
-// Render all entities
-Map<ID, Point3f> allEntities = spatialIndex.getEntitiesWithPositions();
-
-for (Map.Entry<ID, Point3f> entry : allEntities.entrySet()) {
-    ID entityId = entry.getKey();
-    Point3f position = entry.getValue();
-    Content content = spatialIndex.getEntity(entityId);
-    
-    renderer.drawEntity(content, position);
-}
-
-```
-
-## Entity Bounds and Spanning
-
-### Get Entity Bounds
-
-```java
-
-EntityBounds getEntityBounds(ID entityId)
-
-```
-
-Retrieves the bounding box of an entity (if set).
-
-**Example:**
-
-```java
-
-EntityBounds bounds = spatialIndex.getEntityBounds(buildingId);
+EntityBounds bounds = index.getEntityBounds(buildingId);
 if (bounds != null) {
-    float width = bounds.getMaxX() - bounds.getMinX();
-    float height = bounds.getMaxY() - bounds.getMinY();
-    float depth = bounds.getMaxZ() - bounds.getMinZ();
-    float volume = width * height * depth;
-    
-    log.info("Building volume: {}", volume);
+    log.info("Building volume: {}", bounds.volume());
 }
-
 ```
 
-### EntityBounds Class
+## Spanning
+
+`EntitySpanningPolicy` (package `entity`) controls which nodes an entity with bounds is stored in. Its nested enum
+`SpanningStrategy` has the constants `SINGLE_NODE_ONLY`, `SPAN_TO_OVERLAPPING` and `SPAN_TO_LEAVES_ONLY`.
+Factory methods: `adaptive()`, `memoryOptimized()`, `performanceOptimized()`, `withSpanning()`.
+
+`AbstractSpatialIndex` keeps the policy in its `spanningPolicy` field, set at construction.
 
 ```java
-
-public class EntityBounds {
-    private final float minX, minY, minZ;
-    private final float maxX, maxY, maxZ;
-    
-    // Constructors
-    public EntityBounds(float minX, float minY, float minZ,
-                       float maxX, float maxY, float maxZ);
-    
-    public EntityBounds(Point3f center, float halfSize);
-    
-    // Utility methods
-    public float getVolume();
-    public Point3f getCenter();
-    public boolean contains(Point3f point);
-    public boolean intersects(EntityBounds other);
+int span = index.getEntitySpanCount(buildingId);
+if (span > 10) {
+    log.warn("Entity {} spans {} nodes", buildingId, span);
 }
-
 ```
 
-**Example Usage:**
+## Collision shapes
 
 ```java
-
-// Create bounds from center and half-size
-Point3f center = new Point3f(50, 25, 50);
-float halfSize = 10;
-EntityBounds cubeBounds = new EntityBounds(center, halfSize);
-
-// Create bounds from min/max corners  
-EntityBounds customBounds = new EntityBounds(
-    40, 15, 40,  // min corner
-    60, 35, 60   // max corner
-);
-
-// Check intersection
-if (cubeBounds.intersects(customBounds)) {
-    handleOverlap();
-}
-
-```
-
-### Get Entity Span Count
-
-```java
-
-int getEntitySpanCount(ID entityId)
-
-```
-
-Returns the number of nodes an entity spans.
-
-**Example:**
-
-```java
-
-int spanCount = spatialIndex.getEntitySpanCount(buildingId);
-if (spanCount > 10) {
-    log.warn("Entity {} spans {} nodes - consider optimization", 
-             buildingId, spanCount);
-}
-
-```
-
-### Spanning Policies
-
-The `EntitySpanningPolicy` enum defines how entities span multiple nodes:
-
-```java
-
-public enum EntitySpanningPolicy {
-    STRICT,      // Entity exists only in containing node
-    OVERLAP,     // Entity spans all overlapping nodes
-    ADAPTIVE     // Automatic based on entity size
-}
-
-```
-
-**Note**: The spanning policy is configured during spatial index construction.
-
-## Collision Shapes
-
-### Set Collision Shape
-
-```java
-
 void setCollisionShape(ID entityId, CollisionShape shape)
-
-```
-
-Sets a custom collision shape for accurate collision detection.
-
-**Example:**
-
-```java
-
-// Set sphere collision for ball
-SphereShape ballShape = new SphereShape(2.5f); // radius
-spatialIndex.setCollisionShape(ballId, ballShape);
-
-// Set box collision for crate
-BoxShape crateShape = new BoxShape(1.0f, 1.0f, 1.0f); // half extents
-spatialIndex.setCollisionShape(crateId, crateShape);
-
-// Set mesh collision for complex object
-MeshShape terrainShape = new MeshShape(terrainMesh);
-spatialIndex.setCollisionShape(terrainId, terrainShape);
-
-```
-
-### Get Collision Shape
-
-```java
-
 CollisionShape getCollisionShape(ID entityId)
-
 ```
 
-Retrieves the collision shape for an entity.
-
-**Example:**
+Shape constructors: `SphereShape(Point3f center, float radius)`, `BoxShape(Point3f center, Vector3f halfExtents)` (or
+the four-float form), `CapsuleShape(Point3f endpoint1, Point3f endpoint2, float radius)`, and
+`MeshShape(Point3f position, TriangleMeshData meshData)`. See [COLLISION_DETECTION_API.md](COLLISION_DETECTION_API.md).
 
 ```java
-
-CollisionShape shape = spatialIndex.getCollisionShape(entityId);
-if (shape instanceof SphereShape) {
-    SphereShape sphere = (SphereShape) shape;
-    float radius = sphere.getRadius();
-    // Use sphere-specific collision
-} else if (shape == null) {
-    // Default to AABB collision using bounds
+index.setCollisionShape(ballId, new SphereShape(ballCenter, 2.5f));
+CollisionShape shape = index.getCollisionShape(ballId);
+if (shape == null) {
+    // no shape: collision uses the entity bounds
 }
-
 ```
 
-## Statistics and Monitoring
+## Statistics
 
-### Get Entity Count
+| Method | Returns |
+| ------ | ------- |
+| `int entityCount()` | number of distinct entities |
+| `int nodeCount()` | number of nodes |
+| `EntityStats getStats()` | snapshot of counts |
+
+`EntityStats` (nested in `SpatialIndex`) is a record with `nodeCount()`, `entityCount()`, `totalEntityReferences()` and
+`maxDepth()`, plus the derived methods `averageEntitiesPerNode()` and `entitySpanningFactor()`.
+
+## Entity IDs
+
+`EntityID` is the ID interface. The implementations in `entity` are:
+
+- `LongEntityID(long)`, from `SequentialLongIDGenerator` or supplied by the caller
+- `UUIDEntityID` with constructors `()`, `(UUID)` and `(String)`
+
+`EntityIDGenerator<T extends EntityID>` has one abstract method, `T generateID()`, and a default `reset()`.
+`SequentialLongIDGenerator` is the sequential implementation; it has a no-argument constructor and one that takes a start
+value.
 
 ```java
-
-int entityCount()
-
+Octree<LongEntityID, Content> index = new Octree<>(new SequentialLongIDGenerator(), 10, (byte) 20);
 ```
 
-Gets the total number of unique entities.
+## Related
 
-**Example:**
-
-```java
-
-int totalEntities = spatialIndex.entityCount();
-System.out.println("Total entities: " + totalEntities);
-
-```
-
-### Get Node Count
-
-```java
-
-int nodeCount()
-
-```
-
-Gets the total number of spatial nodes.
-
-**Example:**
-
-```java
-
-int nodes = spatialIndex.nodeCount();
-double avgEntitiesPerNode = (double) entityCount() / nodeCount();
-
-```
-
-### Get Comprehensive Stats
-
-```java
-
-EntityStats getStats()
-
-```
-
-Gets detailed statistics about the spatial index.
-
-**Example:**
-
-```java
-
-EntityStats stats = spatialIndex.getStats();
-
-System.out.println("Nodes: " + stats.nodeCount());
-System.out.println("Entities: " + stats.entityCount());
-System.out.println("Total references: " + stats.totalEntityReferences());
-System.out.println("Max depth: " + stats.maxDepth());
-System.out.println("Avg entities/node: " + stats.averageEntitiesPerNode());
-System.out.println("Spanning factor: " + stats.entitySpanningFactor());
-
-```
-
-## Advanced Topics
-
-### Entity ID Types
-
-The system supports different ID types:
-
-```java
-
-// Long-based IDs (sequential)
-public class LongEntityID implements EntityID {
-    private final long id;
-}
-
-// UUID-based IDs (globally unique)
-public class UUIDEntityID implements EntityID {
-    private final UUID uuid;
-}
-
-// Custom ID implementation
-public class CustomEntityID implements EntityID {
-    private final String prefix;
-    private final int sequence;
-    
-    @Override
-    public int compareTo(EntityID other) {
-        // Custom comparison logic
-    }
-}
-
-```
-
-### Entity ID Generation
-
-```java
-
-public interface EntityIDGenerator<ID extends EntityID> {
-    ID generateID();
-    ID createID(String representation);
-}
-
-// Sequential generator
-public class SequentialLongIDGenerator implements EntityIDGenerator<LongEntityID> {
-    private final AtomicLong counter = new AtomicLong(0);
-    
-    @Override
-    public LongEntityID generateID() {
-        return new LongEntityID(counter.incrementAndGet());
-    }
-}
-
-```
-
-## Complete Examples
-
-### Entity Lifecycle Example
-
-```java
-
-// 1. Insert entity
-Point3f startPos = new Point3f(0, 0, 0);
-Enemy enemy = new Enemy("Goblin");
-ID enemyId = spatialIndex.insert(startPos, (byte) 10, enemy);
-
-// 2. Update position over time
-for (int frame = 0; frame < 100; frame++) {
-    Point3f newPos = enemy.calculateMovement(frame);
-    spatialIndex.updateEntity(enemyId, newPos, (byte) 10);
-}
-
-// 3. Query nearby entities
-List<ID> nearby = spatialIndex.kNearestNeighbors(
-    spatialIndex.getEntityPosition(enemyId), 5, 50.0f);
-
-// 4. Remove when defeated
-if (enemy.isDefeated()) {
-    spatialIndex.removeEntity(enemyId);
-}
-
-```
-
-### Spatial Region Query Example
-
-```java
-
-// Define search region
-Point3f min = new Point3f(100, 0, 100);
-Point3f max = new Point3f(200, 50, 200);
-Spatial.Cube searchRegion = new Spatial.Cube(min, max);
-
-// Find all entities in region
-List<ID> entitiesInRegion = spatialIndex.entitiesInRegion(searchRegion);
-
-// Process each entity
-for (ID entityId : entitiesInRegion) {
-    Content content = spatialIndex.getEntity(entityId);
-    Point3f position = spatialIndex.getEntityPosition(entityId);
-    
-    processEntity(entityId, content, position);
-}
-
-```
-
-### Dynamic Entity System Example
-
-```java
-
-public class DynamicEntitySystem {
-    private final SpatialIndex<ID, DynamicEntity> spatialIndex;
-    
-    public void updateEntities(float deltaTime) {
-        Map<ID, Point3f> allPositions = spatialIndex.getEntitiesWithPositions();
-        
-        for (Map.Entry<ID, Point3f> entry : allPositions.entrySet()) {
-            ID entityId = entry.getKey();
-            Point3f oldPos = entry.getValue();
-            DynamicEntity entity = spatialIndex.getEntity(entityId);
-            
-            if (entity.isMoving()) {
-                Point3f newPos = entity.updatePosition(oldPos, deltaTime);
-                spatialIndex.updateEntity(entityId, newPos, entity.getLevel());
-            }
-        }
-    }
-}
-
-```
-
-### Large Entity Management Example
-
-```java
-
-public class LargeEntityManager {
-    
-    public void insertLargeStructure(Structure structure) {
-        // Calculate bounds from structure geometry
-        EntityBounds bounds = calculateStructureBounds(structure);
-        
-        // Check spanning impact
-        ID tempId = new LongEntityID(-1);
-        spatialIndex.insert(tempId, structure.getCenter(), (byte) 8, structure, bounds);
-        
-        int spanCount = spatialIndex.getEntitySpanCount(tempId);
-        spatialIndex.removeEntity(tempId);
-        
-        if (spanCount > 50) {
-            // Too much spanning - use hierarchical representation
-            insertHierarchical(structure);
-        } else {
-            // Acceptable spanning
-            ID structureId = generateId();
-            spatialIndex.insert(structureId, structure.getCenter(), 
-                              (byte) 8, structure, bounds);
-        }
-    }
-}
-
-```
-
-## Best Practices
-
-1. **Choose Appropriate Level**: Higher levels = smaller cells = more precision
-2. **Use Bounds for Large Entities**: Entities larger than a single cell should use bounds
-3. **Batch Operations**: Use bulk operations for multiple entities
-4. **Cache Positions**: Store positions locally if accessing frequently
-5. **Clean Up**: Always remove entities when no longer needed
-6. **ID Generation Strategy**:
-   - Use sequential IDs for performance
-   - Use UUIDs for distributed systems
-   - Implement custom IDs for domain-specific needs
-7. **Spanning Optimization**:
-   - Monitor span counts for performance impact
-   - Use adaptive policy for mixed entity sizes
-   - Consider LOD for large spanning entities
-
-## Performance Tips
-
-- `updateEntity()` is more efficient than remove + insert
-- Use `getEntities()` for batch lookups instead of multiple `getEntity()` calls
-- Stream operations (`nodes()`, `bounding()`) are memory efficient for large datasets
-- Pre-calculate spatial keys for repeated spatial queries
-- Long IDs are faster than UUID comparisons
-- Simple collision shapes (sphere, box) are faster than mesh shapes
-- Monitor entity spanning factor - more spanning = more memory and update overhead
+- [BULK_OPERATIONS_API.md](BULK_OPERATIONS_API.md): batch insertion
+- [ENTITY_MANAGEMENT_API.md](ENTITY_MANAGEMENT_API.md): entity lifecycle
+- [K_NEAREST_NEIGHBORS_API.md](K_NEAREST_NEIGHBORS_API.md): proximity queries
+- [COLLISION_DETECTION_API.md](COLLISION_DETECTION_API.md): collision queries

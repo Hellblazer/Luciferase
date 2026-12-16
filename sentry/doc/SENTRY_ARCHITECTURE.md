@@ -1,242 +1,166 @@
 # Sentry Module Architecture
 
-**Last Updated**: 2026-01-04
+**Last Updated**: 2026-12-16
 **Status**: Current
+**Owner**: Project Maintainers
+
+This document describes the classes in `sentry/src/main/java/com/hellblazer/sentry` as they are at HEAD and the sequence of operations that insert a point. Class and file counts were taken on 2026-12-16.
 
 ## Overview
 
-The Sentry module implements a 3D Delaunay tetrahedralization data structure optimized for kinetic point tracking and spatial awareness systems. It provides a spatial publish/subscribe framework for higher-level applications.
+Sentry keeps a 3D Delaunay tetrahedralization of tracked points. `MutableGrid` is the public entry point. It inserts points with `track`, rebuilds the mesh with `rebuild`, and exposes the mesh through `Grid`, `Vertex` and `Tetrahedron`. The `cast` package holds location and radius classes for publish and subscribe. Nothing in the core depends on it, and nothing outside the module uses it.
 
-## Module Structure
+## Class structure
 
+```mermaid
+classDiagram
+    class Grid {
+        +locate(Tuple3f, Tetrahedron, Random) Tetrahedron
+        +size() int
+        +iterator() Iterator~Vertex~
+    }
+    class MutableGrid {
+        +track(Point3f, Random) Vertex
+        +track(Point3f, Vertex, Random) Vertex
+        +rebuild(Random)
+        +vertices() List~Vertex~
+    }
+    class Vertex {
+        +getAdjacent() Tetrahedron
+        +visitNeighbors(StarVisitor)
+        +inSphere(Tuple3f, Tuple3f, Tuple3f, Tuple3f) double
+    }
+    class HilbertVertex
+    class Tetrahedron {
+        +flip1to4(Vertex, List~OrientedFace~) Tetrahedron
+        +locate(Tuple3f, Random) Tetrahedron
+        +inSphere(Vertex) boolean
+    }
+    class OrientedFace {
+        <<abstract>>
+        +flip2to3() Tetrahedron[]
+        +flip3to2(int) Tetrahedron[]
+        +getAdjacent() Tetrahedron
+    }
+    class FaceADB
+    class FaceBCA
+    class FaceCBD
+    class FaceDAC
+    class FlipOptimizer {
+        +flipOptimized(OrientedFace, Vertex, List~OrientedFace~) Tetrahedron$
+    }
+    class LandmarkIndex
+    class TetrahedronAllocator {
+        <<interface>>
+    }
+    class PooledAllocator
+    class DirectAllocator
+    class TetrahedronPool
+    class TetrahedronPoolContext {
+        <<static>>
+    }
+    class Cursor {
+        <<interface>>
+    }
+    class AbstractSpatial
+    class SpatialPublish
+    class SphericalPublish
+    class SpatialSubscription
+    class SphericalSubscription
+
+    Grid <|-- MutableGrid
+    Vertex <|-- HilbertVertex
+    Vertex ..|> Cursor
+    Tetrahedron o-- Vertex : a b c d
+    Tetrahedron o-- Tetrahedron : neighbours
+    Tetrahedron ..> OrientedFace : returns faces
+    OrientedFace <|-- FaceADB : inner class of Tetrahedron
+    OrientedFace <|-- FaceBCA : inner class of Tetrahedron
+    OrientedFace <|-- FaceCBD : inner class of Tetrahedron
+    OrientedFace <|-- FaceDAC : inner class of Tetrahedron
+    MutableGrid o-- Tetrahedron : last
+    MutableGrid o-- LandmarkIndex
+    MutableGrid --> TetrahedronAllocator
+    FlipOptimizer ..> OrientedFace
+    TetrahedronPoolContext ..> TetrahedronAllocator
+    TetrahedronAllocator <|.. PooledAllocator
+    TetrahedronAllocator <|.. DirectAllocator
+    PooledAllocator --> TetrahedronPool
+    AbstractSpatial <|-- SpatialPublish
+    AbstractSpatial <|-- SpatialSubscription
+    SpatialPublish <|-- SphericalPublish
+    SpatialSubscription <|-- SphericalSubscription
 ```
 
-sentry/
-├── src/main/java/com/hellblazer/sentry/
-│   ├── cast/              # Spatial publish/subscribe framework
-│   └── (core classes)     # Base Delaunay tetrahedralization
-└── doc/                   # Documentation
+`Tetrahedron` has four private vertex fields (`a`, `b`, `c`, `d`) and four private neighbour fields (`nA` to `nD`). Its four face classes (`FaceADB`, `FaceBCA`, `FaceCBD`, `FaceDAC`) are private inner classes that extend `OrientedFace`. The diagram shows the main relationships; it is not a full listing.
 
-```
+## Core classes
 
-## Core Architecture
+- **Grid**: Holds the four corner vertices of the bounding tetrahedron (`fourCorners`, scale 2^24), the head vertex, and a size. `iterator()` walks the mesh from `head` and collects its vertices.
+- **MutableGrid**: Adds the insertion path, the `vertices` list, the `last` tetrahedron used as a walk hint, the allocation strategy, and an optional `LandmarkIndex`. It is not thread-safe.
+- **Vertex**: A `Vector3f` with one adjacent tetrahedron. Its star is computed from that tetrahedron by traversal. It implements `Cursor` for location and neighbour access.
+- **Tetrahedron**: Four vertices, four neighbours, and the geometric predicates. `flip1to4` is defined here.
+- **OrientedFace**: One face of a tetrahedron, with the incident and adjacent tetrahedra and the reflex-edge test. `flip2to3` and `flip3to2` are defined here.
+- **FlipOptimizer**: Decides the flip for an ear face and performs it through `OrientedFace`. Scratch state is held in a `ThreadLocal`.
+- **LandmarkIndex**: A set of landmark tetrahedra that `MutableGrid.locate` tries before the walk from `last`.
+- **GridValidator** and **ValidationManager**: Consistency checks. `GridValidator.validateAndRepairVertexReferences` repairs vertex-to-tetrahedron references.
 
-### 1. Base Delaunay Tetrahedralization
+## Insertion
 
-The module implements incremental 3D Delaunay tetrahedralization with dynamic updates:
+`MutableGrid.track(Point3f, Random)` runs this sequence:
 
-#### Core Classes
-
-- **Grid**: Immutable base class representing a Delaunay tetrahedralization
-  - Maintains a "Big Tetrahedron" defining universe bounds: {-32768, +32768}
-  - Uses randomized jump-and-walk algorithm for point location
-  - Provides tetrahedra traversal and Voronoi dual extraction
-
-- **MutableGrid**: Dynamic extension supporting insertions and deletions
-  - Implements incremental Delaunay algorithm
-  - Maintains Delaunay property through bistellar flips
-  - Supports complete rebuilding when necessary
-
-- **Tetrahedron**: Single tetrahedron with 4 vertices
-  - Maintains neighbor relationships (4 adjacent tetrahedra)
-  - Implements geometric predicates (orientation, insphere tests)
-  - Supports Voronoi region computation
-
-- **Vertex**: 3D point extending Vector3f
-  - Linked list node for vertex management
-  - Reference to one adjacent tetrahedron
-  - Implements Cursor interface for movement tracking
-
-- **OrientedFace**: Abstract triangular face representation
-  - Manages incident/adjacent tetrahedra relationships
-  - Implements bistellar flip operations
-  - Four concrete implementations for each orientation
-
-### 2. Bistellar Flip Operations
-
-The Delaunay property is maintained through local topological operations:
-
-#### Flip Types
-
-1. **1→4 flip**: Point insertion inside tetrahedron
-2. **2→3 flip**: Edge-case handling during insertion
-3. **3→2 flip**: Complex edge-case handling
-4. **4→1 flip**: Vertex removal (star collapse)
-
-#### Flip Algorithm
+1. `contains(p)` checks the point against the bounding tetrahedron. A point outside it returns `null`.
+2. `locate(p, entropy)` finds a tetrahedron that contains `p`. It tries the `LandmarkIndex` first and then walks from `last`. If both fail for a contained point, the method throws `IllegalStateException`.
+3. `add(v, located)` runs `insertCore`, which sets the thread's allocator and calls `Tetrahedron.flip1to4` on the located tetrahedron. That call replaces it with four tetrahedra around the new vertex and adds the faces that may violate the Delaunay property to the `ears` list.
+4. The ear loop pops a face and calls `FlipOptimizer.flipOptimized(face, v, ears)` until `ears` is empty.
 
 ```mermaid
 flowchart TD
-    A["1. Insert point<br/>creating initial tetrahedra"]
-    B["2. Check Delaunay property<br/>for each new face"]
-    C{"Non-Delaunay<br/>faces?"}
-    D["3. Flip non-Delaunay faces<br/>recursively"]
-    E["4. Done - all faces satisfy<br/>Delaunay property"]
-
-    A --> B
-    B --> C
-    C -->|Yes| D
-    D --> B
-    C -->|No| E
+    A["track(p): contains(p)?"] -->|no| R["return null"]
+    A -->|yes| B["locate(p) via LandmarkIndex, then walk from last"]
+    B --> C["flip1to4: four tetrahedra around v; ears = external faces"]
+    C --> D{"ears empty?"}
+    D -->|no| E["pop face; FlipOptimizer.flipOptimized(face, v, ears)"]
+    E --> F{"incident.inSphere(adjacent vertex)?"}
+    F -->|no| D
+    F -->|yes| G{"reflex edges of face"}
+    G -->|0| H["flip2to3; new faces pushed to ears"]
+    G -->|1, shared neighbour| I["flip3to2; new faces pushed to ears"]
+    G -->|other| D
+    H --> D
+    I --> D
+    D -->|yes| J["done: v is in the mesh"]
 ```
 
-### 3. Spatial Publish/Subscribe Framework
+The initial flip is always `flip1to4`, because `locate` returns a tetrahedron that contains the point. `flip2to3` and `flip3to2` run only inside the ear loop, to restore the Delaunay property. The `flip2to3` method returns fewer than three tetrahedra when a degenerate pair is involved (`OrientedFace.java`, near line 70).
 
-The `cast` package provides spatial awareness abstractions:
+## Rebuild
 
-#### Components
+`MutableGrid.rebuild(Random)` copies the current vertex list and calls `rebuild(List<Vertex>, Random)`, which calls `rebuildOptimized`. For 256 vertices or fewer, or when `sentry.rebuild.direct` is `true`, it uses direct allocation (`MutableGrid.java`, near line 271). Rebuild discards the tetrahedra and inserts the vertices again from their current coordinates.
 
-- **AbstractSpatial**: Base class with 3D location tracking
-- **SpatialPublish**: Entities publishing spatial presence
-- **SpatialSubscription**: Entities subscribing to spatial regions
-- **SphericalPublish/Subscription**: Radius-based variants
+## Vertex removal
 
-#### Design Pattern
+Not implemented as an operation. `MutableGrid` has no public removal method. `MutableGrid.flip4to1(Vertex)` is `protected`, and only the test sources call it (`VertexTest`, `TetrahedralizationTest`, `FlipAlgorithmValidationTest`).
 
-Publishers announce their location/influence zones while subscribers monitor regions of interest. The framework enables proximity-based interactions and spatial queries.
+## Spatial publish and subscribe (cast)
 
-## Key Algorithms
+The `cast` package has five classes. `AbstractSpatial` holds a `Point3f` location with `getLocation`, `moveBy` and `setLocation`. `SpatialPublish` and `SpatialSubscription` extend it, and `SphericalPublish` and `SphericalSubscription` add a radius. `SpatialSubscription` is abstract. The classes import only `javax.vecmath` and have no dependency on the mesh.
 
-### Point Location
+## Design decisions
 
-Uses a randomized jump-and-walk algorithm:
+- **Float coordinates**: Vertices store `float` coordinates. The predicates are evaluated in `double` through `GeometryAdaptive`.
+- **Random-walk location with a landmark index**: `Tetrahedron.locate` walks through faces. `LandmarkIndex` supplies a start point near the query.
+- **Thread confinement**: `MutableGrid` documents single-threaded use. `FlipOptimizer` and `TetrahedronPoolContext` keep per-thread state.
 
-```mermaid
-flowchart TD
-    A["1. Start from random/known<br/>tetrahedron"]
-    B["2. Test which face the target<br/>point is outside"]
-    C{"Containing<br/>tetrahedron<br/>found?"}
-    D["3. Move to adjacent tetrahedron<br/>through that face"]
-    E["4. Return containing<br/>tetrahedron"]
+## Known gaps
 
-    A --> B
-    B --> C
-    C -->|No| D
-    D --> B
-    C -->|Yes| E
+- Symbolic perturbation is not implemented. Degenerate tetrahedra are detected (`isDegenerate`, `isNearDegenerate`) but not prevented.
+- Vertex removal is not implemented.
+- No parallel construction, GPU predicates, persistence, or serialization exist in the module.
 
-    F["Expected time: O(n^1/3)<br/>for uniformly distributed points"]
-    E --> F
-```
+## Related documents
 
-### Incremental Construction
-
-```mermaid
-flowchart TD
-    A["1. Create initial Big Tetrahedron<br/>containing universe"]
-    B["2. For each point to insert:"]
-    C["a. Locate containing<br/>tetrahedron"]
-    D["b. Split tetrahedron<br/>1→4 flip"]
-    E["c. Restore Delaunay property<br/>via flips"]
-    F{"All flips<br/>converged?"}
-    G["d. Propagate flips<br/>until convergence"]
-    H["Done - next point"]
-
-    A --> B
-    B --> C
-    C --> D
-    D --> E
-    E --> F
-    F -->|No| G
-    G --> F
-    F -->|Yes| H
-```
-
-### Vertex Deletion
-
-Uses ear-based algorithm:
-
-```mermaid
-flowchart TD
-    A["1. Find star set<br/>all tetrahedra incident to vertex"]
-    B["2. Identify ears<br/>convex boundary triangles"]
-    C["3. Remove ears<br/>iteratively"]
-    D{"More than<br/>4 faces?"}
-    E["4. Fill final hole<br/>when only 4 faces remain"]
-    F["Done - vertex deleted"]
-
-    A --> B
-    B --> C
-    C --> D
-    D -->|Yes| C
-    D -->|No| E
-    E --> F
-```
-
-## Performance Characteristics
-
-### Time Complexity
-
-- Point location: O(n^(1/3)) expected
-- Insertion: O(1) expected for random points
-- Deletion: O(k) where k is star size
-- Nearest neighbor: O(n^(1/3)) expected
-
-### Space Complexity
-
-- Object-oriented: O(n) objects, ~200 bytes per vertex
-- Neighbor storage: 4 references per tetrahedron
-
-## Design Decisions
-
-### Float vs Double Precision
-
-- Uses float coordinates for memory efficiency
-- Universe bounded to prevent precision issues
-- Suitable for spatial indexing, not exact geometry
-
-### No Spatial Index
-
-- Relies on walking from known vertices
-- Assumes locality of reference in queries
-- Avoids index maintenance overhead
-
-### Incremental vs Batch
-
-- Optimized for dynamic updates
-- Supports streaming point insertion
-- Local repairs maintain consistency
-
-## Usage Patterns
-
-### Basic Tetrahedralization
-
-```java
-
-MutableGrid grid = new MutableGrid();
-Vertex v = grid.add(new Point3f(x, y, z));
-grid.delete(v);
-
-```
-
-### Spatial Awareness
-
-```java
-
-SphericalPublish publisher = new SphericalPublish();
-publisher.setLocation(new Point3f(0, 0, 0));
-publisher.setRadius(10.0f);
-
-SphericalSubscription subscriber = new SphericalSubscription();
-subscriber.setLocation(new Point3f(5, 5, 5));
-subscriber.setRadius(5.0f);
-
-```
-
-## Integration with Luciferase
-
-The Sentry module provides:
-
-1. Foundation for Voronoi-based spatial partitioning
-2. Dynamic neighbor queries for moving entities
-3. Topology maintenance for spatial relationships
-4. Efficient proximity detection via Delaunay properties
-5. Kinetic data structure support for motion tracking
-
-## Future Enhancements
-
-1. Parallel construction algorithms
-2. GPU acceleration for predicates
-3. Hierarchical representations for massive datasets
-4. Exact predicate options for robustness
-5. Persistence and serialization support
+- `DELAUNAY_ALGORITHMS.md` for the algorithms and the predicate definitions
+- `DELAUNAY_INVARIANTS.md` for the invariants the tests check
+- `ALGORITHM_DETAILED_FLOW.md` for the flip and locate code paths
+- `OO_ALGORITHM_ANALYSIS.md` for the object model

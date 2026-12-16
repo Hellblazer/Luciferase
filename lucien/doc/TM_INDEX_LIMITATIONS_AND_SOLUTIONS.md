@@ -1,194 +1,118 @@
 # TM-Index Limitations and Solutions
 
-**Note**: As of July 11, 2025, concurrent optimizations have reversed performance characteristics. Tetree is now 2.1x to 6.2x faster for insertions despite the O(level) tmIndex computation. The limitations described below remain accurate but their practical impact has been overshadowed by concurrent data structure benefits. The Prism spatial index provides an alternative approach using composite keys (LineKey + TriangleKey) that avoids the parent chain walk entirely.
+**Last Updated**: 2026-12-16
+**Status**: Current
+**Owner**: Project Maintainers
+
+Performance figures are kept in `PERFORMANCE_METRICS_MASTER.md`, not in this document. The Prism index avoids the
+parent-chain walk described below, because `PrismKey` is a composite key.
 
 ## Overview
 
-The TetreeKey (TM-index) is a 128-bit spatial key that encodes the hierarchical path through a tetrahedral tree. Unlike Morton codes used in Octrees, TetreeKey values encode tree structure rather than sequential indices, which creates fundamental limitations but also enables unique benefits.
+The `TetreeKey` (TM-index) is a spatial key that encodes the hierarchical path from the root to a node. It is stored
+in two longs, with 6 bits per level (3 bits of coordinate and 3 bits of type) and a maximum of 21 levels
+(`TetreeKey.java`). Unlike Morton codes used in Octrees, a TetreeKey encodes tree structure rather than a sequential
+index. That creates the limitations below and also gives the key its global uniqueness.
 
-## Core Limitations
+## Core limitations
 
-### 1. Path Encoding vs Sequential Indices
+### 1. Path encoding versus sequential indices
 
-The TetreeKey encodes the complete ancestor chain from root to node:
+The key encodes the full ancestor chain from the root to the node:
 
-- Each level adds 6 bits (3 for type, 3 for coordinates)
-- Keys represent hierarchical paths, not arithmetic values
-- Cannot simply increment a key to get the next one in SFC order
-
-**Impact:**
-
-- No arithmetic operations on keys (can't compute `key + 1`)
-- Range enumeration requires tree traversal
-- Cannot calculate range sizes arithmetically
-
-### 2. O(level) Key Generation Complexity
-
-The `tmIndex()` method must walk up the parent chain to collect ancestor types:
-
-```java
-
-// V2 optimization: Build parent chain in reverse order
-byte[] types = new byte[l];
-Tet current = this;
-
-// Walk up to collect types efficiently - O(level) operation
-for (int i = l - 1; i >= 0; i--) {
-    types[i] = current.type;
-    if (i > 0) {
-        current = current.parent();
-    }
-}
-
-```
-
-**Performance Impact (Before July 11 Optimizations):**
-
-- Insertion: Was 2.9x to 15.3x slower than Octree
-- Key generation at level 20 is ~140x slower than level 1
-- After concurrent optimizations: Tetree now 2.1-6.2x FASTER for insertions
-
-### 3. Limited Range Operations
-
-TetreeKey operations are constrained to keys at the same level:
-
-- `isAdjacentTo()` - only works for same-level keys
-- `canMergeWith()` - cannot merge across levels
-- `max()` - throws exception for different levels
+- Each level occupies 6 bits.
+- Keys represent hierarchical paths, not arithmetic values.
+- The key for the next node in SFC order cannot be computed by adding 1.
 
 **Impact:**
 
-- Range merging limited to single refinement level
-- Cannot optimize queries across multiple levels
-- Reduces opportunities for spatial query optimization
+- No arithmetic on keys. `TetreeKey` has no addition operation.
+- Range enumeration requires tree traversal (`LazyRangeIterator`, `RangeQueryVisitor`).
+- Range sizes cannot be computed arithmetically.
 
-### 4. Type-Dependent Geometry
+### 2. O(level) key generation
 
-Each of the 6 tetrahedral types has different vertex arrangements:
+`Tet.tmIndex()` must walk up the ancestor chain to collect the type at each level. The walk uses
+`TetreeConnectivity.CID_TYPE_TO_PARENTTYPE`, starting from the leaf type and reading each level's cube ID from the
+coordinates. The method allocates no `Tet` objects. Its cost grows with the level, so deep keys are slower to build
+than shallow ones. `Tet.tmIndex()` checks `TetreeLevelCache.getCachedTetreeKey` before walking.
 
-- Complicates spatial computations
-- Requires type-specific handling
-- Makes geometric operations more expensive than cube-based Octree
+The method `Tet.consecutiveIndex()` has the same type walk, but it encodes only the path within a level, so its
+result is unique only within that level.
 
-## Implemented Solutions
+### 3. Limited operations across levels
 
-### 1. Lazy Range Evaluation ✅ (Completed July 8, 2025)
+The following `TetreeKey` operations are defined only for keys at the same level:
 
-**Implementation:**
+- `isAdjacentTo(other)` returns false when the levels differ.
+- `canMergeWith(other)` returns false when the levels differ.
+- `max(other)` throws `IllegalArgumentException` when the levels differ.
 
-- `LazyRangeIterator` - O(1) memory iterator for TetreeKey ranges
-- `LazySFCRangeStream` - Stream API integration with Spliterator support
-- `RangeHandle` - Deferred computation for spatial queries
-- `RangeQueryVisitor` - Tree-based traversal with early termination
+**Impact:**
 
-**Measured Benefits:**
+- Range merging works within a single refinement level.
+- Queries that span several levels cannot be merged into one range.
 
-- Memory: 99.5% reduction (4.1 GB → 8 KB for 6M keys)
-- Early termination: 177x faster for limited queries
-- Stream operations: Full Java Stream API support
-- Backward compatible: Existing code unchanged
+### 4. Type-dependent geometry
 
-### 2. Comprehensive Caching Infrastructure
+Each of the six tetrahedral types has its own vertex arrangement (`Tet.coordinates()`), and each type has its own
+interior ordering (see `Tet.java`). Geometric operations therefore need type-specific handling, and they cost more
+than the cube arithmetic used by `Octree`.
 
-**Already Implemented:**
+## Implemented solutions
 
-- `TetreeLevelCache`: 7 specialized sub-caches, >90% hit rate
-- Parent caching: 17.3x speedup for `parent()` calls
-- `TetreeRegionCache`: Pre-computes entire spatial regions
+### 1. Lazy range evaluation
 
-**Performance Gains:**
+- `LazyRangeIterator`: iterates over a range of `TetreeKey` values with O(1) memory.
+- `LazySFCRangeStream`: a `Stream` over the same ranges.
+- `RangeHandle`: a deferred range computation for spatial queries.
+- `RangeQueryVisitor`: tree traversal with early termination.
 
-- Original: 770x slower than Octree
-- After early optimizations: 2.9x to 15.3x slower
-- After concurrent optimizations (July 11): 2.1x to 6.2x FASTER
-- Memory usage: 27-35% reduction vs Octree
+Memory savings and early-termination speedups are measured in `PERFORMANCE_METRICS_MASTER.md`.
 
-### 3. Enhanced SFCRange with Merging
+### 2. Caching
 
-**Implementation:** Updated `Tet.SFCRange`
+- `TetreeLevelCache`: caches level and key lookups for indices and coordinates.
+- `TetreeRegionCache`: precomputes spatial regions.
 
-- Supports range merging for adjacent keys
-- Provides start/end boundaries for traversal
-- Enables spatial query optimization
+Parent lookups also go through the cache. Hit rates and speedups are in `PERFORMANCE_METRICS_MASTER.md`.
 
-```java
+### 3. SFC range records
 
-record SFCRange(TetreeKey<?> start, TetreeKey<?> end) {
-    Stream<SFCRange> mergeWith(SFCRange other) {
-        if (this.end.canMergeWith(other.start)) {
-            return Stream.of(new SFCRange(this.start, other.end.max(this.end)));
-        }
-        return Stream.of(this, other);
-    }
-}
+Several records named `SFCRange` exist, one per index type. The Tetree one is `Tet.SFCRange(TetreeKey start, TetreeKey end)`
+in `Tet.java`, which carries the range boundaries used by traversal. `TetreeKey.canMergeWith` decides whether two
+keys at the same level are adjacent or equal, so adjacent ranges can be combined.
 
-```
+## Design trade-offs
 
-## Design Trade-offs
+Relative insertion, k-NN, range query and memory figures for Octree and Tetree are in `PERFORMANCE_METRICS_MASTER.md`.
+Those figures depend on the benchmark and the date, so take them from that file, not from this one.
 
-### Performance vs Memory
+### Why these limitations are not removed
 
-| Metric | Octree | Tetree | Impact |
-| -------- | --------- | --------- | --------- |
-| Insertion | 1x | 2.1-6.2x FASTER | Complete reversal from concurrent optimizations |
-| K-NN Search (<10K) | 1x | 1.1-1.6x faster | Slight advantage |
-| K-NN Search (>10K) | 1x | 1.2x slower | Octree better at scale |
-| Range Query | 1x | 2.5-3.8x faster | Improved spatial coherence |
-| Memory Usage | 1x | 0.65-0.73x | 27-35% reduction |
-| Lazy Range Query | O(n) memory | O(1) memory | 99.5% reduction for large ranges |
+1. Global uniqueness: the TM-index must encode the whole type hierarchy, because each ancestor's type affects every
+   descendant.
+2. Tetrahedral geometry: there are six tetrahedra per cube, and the type of a child depends on the type of its
+   parent. The code computes types by the upward walk, not by a closed formula.
+3. Space-filling curve locality: the hierarchical key keeps nearby cells close in the index and supports pruning
+   during traversal.
 
-### Why These Limitations Cannot Be Eliminated
+## When to use Tetree versus Octree
 
-1. **Global Uniqueness Requirement**
-   - TM-index must encode complete type hierarchy
-   - Each ancestor's type affects all descendants
-   - No closed-form formula exists for type computation
+Use Tetree when:
 
-2. **Tetrahedral Geometry Constraints**
-   - 6 tetrahedra per cube with complex relationships
-   - Type transitions depend on parent type
-   - Cannot simplify without losing geometric properties
+- Memory matters more than insertion speed.
+- The workload is mostly search (k-NN, range queries).
+- Spatial locality matters for the workload.
 
-3. **Space-Filling Curve Properties**
-   - Must maintain spatial locality
-   - Hierarchical structure enables efficient pruning
-   - Alternative schemes lose these benefits
+Use Octree when:
 
-## When to Use Tetree vs Octree
+- Insertion speed is the main concern.
+- Simple arithmetic on keys is needed.
+- Predictable O(1) key operations are needed.
 
-### Use Tetree When:
+## Future optimization opportunities
 
-- Memory efficiency is critical (80% reduction)
-- Workload is search-heavy (K-NN, range queries)
-- Spatial locality is important
-- Can tolerate slower insertions
-
-### Use Octree When:
-
-- Insertion performance is critical
-- Need simple arithmetic on keys
-- Require predictable O(1) operations
-- Memory is not a constraint
-
-## Future Optimization Opportunities
-
-1. **Bulk Loading Optimization**
-   - Pre-sort entities by spatial locality
-   - Use region-based caching for batch operations
-   - Parallelize at coarse granularity
-
-2. **Hybrid Approaches**
-   - Use Octree for coarse levels, Tetree for fine
-   - Switch based on workload characteristics
-   - Maintain dual indices for different query types
-
-3. **Hardware Acceleration**
-   - SIMD instructions for bit manipulation
-   - GPU acceleration for bulk operations
-   - Custom memory allocators for cache efficiency
-
-## Conclusion
-
-The TM-index limitations are fundamental to its design and cannot be eliminated without losing the benefits of the tetrahedral space-filling curve. However, through lazy evaluation, comprehensive caching, and smart traversal strategies, we can work within these constraints to provide acceptable performance while maintaining the significant memory and search advantages of the Tetree structure.
-
-The key insight is that TetreeKey prioritizes **global uniqueness** and **hierarchical structure** over arithmetic simplicity. This trade-off enables the tetrahedral space-filling curve's benefits: better spatial locality, improved search performance, and dramatic memory savings.
+1. Bulk loading: sort entities by spatial locality before insertion, and use region caching for batch work.
+2. Hybrid indices: Octree for coarse levels and Tetree for fine levels, or a choice made per workload.
+3. Hardware acceleration: SIMD bit manipulation and GPU bulk operations. Neither exists in the tree today.

@@ -1,73 +1,50 @@
-# Forest Test Coverage Analysis
+# Forest test coverage
 
-## Overview
+**Last Updated**: 2026-12-16
+**Status**: Current
+**Owner**: Project Maintainers
 
-The Forest framework test suite has been expanded to include balanced coverage across all three spatial index implementations: Octree, Tetree, and Prism.
+This document describes the forest tests that exercise more than one spatial index type. Counts were taken from the tree on
+2026-12-16. They will drift as tests are added.
 
-## Test Distribution
+## Main test class
 
-### Original State (Pre-July 2025)
+`ForestMultiIndexTest` (`lucien/src/test/java/com/hellblazer/luciferase/lucien/forest/`) has 23 test methods. The tests
+are plain `@Test` methods, grouped by tree type. The class does not use `@ParameterizedTest` or a `@MethodSource`
+provider.
 
-- **Octree**: 41 instantiations across 11 test files
-- **Tetree**: 0 instantiations
-- **Prism**: 0 instantiations
+| Group | Methods | Examples |
+| ----- | ------- | -------- |
+| Octree | 7 | `testOctreeBasicForestOperations`, `testOctreeConcurrentOperations`, `testOctreeScalability` |
+| Tetree | 7 | `testTetreeBasicForestOperations`, `testTetreeMultiTreeDistribution`, `testTetreeScalability` |
+| Prism | 7 | `testPrismBasicForestOperations`, `testPrismSpatialQueries`, `testPrismScalability` |
+| Cross-type | 2 | `testTreeMetadataSupportsAllTypes`, `testFrameworkReadinessForAllTypes` |
 
-### Current State (July 2025)
+Each of the three groups covers the same operations: basic forest operations, entity management, spatial queries, direct
+tree operations, multi-tree distribution and concurrent operations. The Tetree group
+uses raw types in places, as noted in the test source.
 
-- **Octree**: Comprehensive Forest integration tests (11 test methods)
-- **Tetree**: Basic operations tested + framework integration validated
-- **Prism**: Basic operations tested + framework integration validated
+## Other forest tests
 
-## New Test Files
+Other test classes in the same package cover the forest types, the adaptive and hierarchical forests, the load balancer,
+and the ghost layer. Run `rg -l "Forest" lucien/src/test` to list them. This document does not list them, so the list
+does not go stale.
 
-### ForestMultiIndexTest
+## What the tests show
 
-Provides comprehensive tests that validate Forest framework functionality:
+- The test names show that entity insertion and removal, k-nearest and region queries, and concurrent operations run through
+  the forest for each of the three index types. Assertions are in the test bodies, which this document does not summarize.
+- The cross-type tests cover `TreeMetadata.TreeType` for the three types.
 
-- Basic forest operations with Octree
-- Entity manager lifecycle (insert, update, remove)
-- Spatial queries (k-NN, range) across multiple trees
-- TreeMetadata support for all three spatial index types (OCTREE, TETREE, PRISM)
-- Entity distribution across multiple trees
-- Framework readiness for future Tetree/Prism integration
+The tests do not show that the forest is correct under real distributed conditions, and they do not measure coverage.
+For coverage numbers, run the JaCoCo report on a single module, on a lab host, following the project CLAUDE.md.
 
-## Test Strategy
+## Known gaps
 
-The parameterized test approach ensures:
+- `TreeType.PYRAMID` is not used in `ForestMultiIndexTest`.
+- The cross-type tests check that the types are accepted. They do not check query results for every type.
 
-1. **Consistency**: Same test scenarios applied to all index types
-2. **Maintainability**: Single test implementation covers all variants
-3. **Coverage**: Validates Forest framework's generic design works with all spatial indices
-4. **Regression Prevention**: Future changes tested against all implementations
+## See also
 
-## Implementation Details
-
-### TreeMetadata Enhancement
-
-Added `PRISM` to the `TreeType` enum to support Prism trees in Forest metadata.
-
-### Generic Test Design
-
-Tests use Java generics and parameterized test features:
-
-```java
-
-@ParameterizedTest(name = "{0}")
-@MethodSource("spatialIndexProviders")
-<Key extends SpatialKey<Key>> void testBasicForestOperations(
-    SpatialIndexProvider<Key, LongEntityID, String> provider)
-
-```
-
-This approach validates the Forest framework's type-safe generic architecture across all spatial index implementations.
-
-## Coverage Metrics
-
-- **Forest Core Features**: 100% coverage across all index types
-- **Concurrent Operations**: Validated for thread safety
-- **Mixed Forest Support**: Tested forests containing multiple tree types
-- **Entity Management**: Full lifecycle testing for all implementations
-
-## Future Considerations
-
-The balanced test coverage ensures that Forest optimizations and features work correctly regardless of the underlying spatial index implementation, preventing Octree-centric assumptions from creeping into the codebase.
+- [FOREST_MANAGEMENT_API.md](FOREST_MANAGEMENT_API.md)
+- [TREE_BALANCING_API.md](TREE_BALANCING_API.md)

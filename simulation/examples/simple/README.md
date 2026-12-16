@@ -1,255 +1,68 @@
 # Simple Local Demo (Single Process)
 
-**Purpose**: Baseline single-process animation with 3D visualization
+**Purpose**: Single-process predator-prey animation with a browser visualization
 
-**Last Updated**: 2026-02-10
+**Last Updated**: 2026-12-16
 
 ---
 
 ## Overview
 
-The Simple Local Demo demonstrates Luciferase's core spatial indexing and entity management capabilities without network communication. This serves as a baseline for understanding the framework before exploring distributed features.
+`PredatorPreyGridDemo` runs in one JVM. It creates a grid of 64 `EnhancedBubble` cells (4 x 4 x 4 on a `TetreeBubbleGrid`), places 1800 prey and 10 predators in them, and advances the simulation with PrimeMover's `RealTimeController` at 50 ms per tick (20 TPS). No network channel is used between the bubbles.
 
-**Example**: `PredatorPreyGridDemo`
-**Location**: `simulation/src/main/java/com/hellblazer/luciferase/simulation/viz/PredatorPreyGridDemo.java`
+The visualization is a web page served by `MultiBubbleVisualizationServer` over WebSocket. It is not a JavaFX window.
+
+**Source**: `simulation/src/main/java/com/hellblazer/luciferase/simulation/viz/PredatorPreyGridDemo.java`
 
 ---
 
-## Running the Demo
-
-### Quick Start
+## Running the demo
 
 ```bash
 cd simulation
 mvn process-classes exec:java \
-  -Dexec.mainClass="com.hellblazer.luciferase.simulation.viz.PredatorPreyGridDemo"
+  -Dexec.mainClass="com.hellblazer.luciferase.simulation.viz.PredatorPreyGridDemo" \
+  -Dexec.args="7081"
 ```
 
-**Time**: ~5-10 seconds to start
+The port argument is optional; it defaults to 7081. Then open `http://localhost:7081/predator-prey-grid.html` (the page is `src/main/resources/web/predator-prey-grid.html`).
 
-**Note**: `process-classes` phase is **required** for PrimeMover bytecode transformation.
+The `process-classes` phase is required. PrimeMover transforms `@Entity` classes in that phase, and `mvn exec:java` alone fails with a "should have been rewritten" error.
 
-### What You'll See
-
-**JavaFX 3D Visualization Window**:
-- Grid of spatial cells (tetrahedral subdivision)
-- Entities moving according to predator-prey dynamics
-- Real-time FPS counter
-- Entity count display
-- Spatial bounds indicators
-
-**Console Output**:
-```
-Starting PredatorPreyGridDemo...
-Bubble created with 100 entities
-Simulation running at 60 FPS
-Press Ctrl+C to stop
-```
-
-### Controls
-
-- **Mouse Drag**: Rotate view
-- **Scroll**: Zoom in/out
-- **Ctrl+C**: Stop simulation and exit
+Stop it with Ctrl+C.
 
 ---
 
-## What This Demonstrates
+## What the demo exercises
 
-### Core Concepts
-
-1. **Spatial Indexing** (`EnhancedBubble` with Tetree)
-   - Tetrahedral subdivision of 3D space
-   - O(log n) entity queries
-   - Automatic bounds management
-
-2. **Entity Behavior** (`EntityBehavior` interface)
-   - Predator-prey dynamics
-   - Velocity updates based on neighbors
-   - Boundary collision detection
-
-3. **Real-Time Simulation** (`RealTimeController`)
-   - 60 Hz tick loop
-   - Deterministic time advancement
-   - Frame rate monitoring
-
-4. **3D Visualization** (JavaFX `Group` and `Sphere`)
-   - Real-time entity rendering
-   - Spatial bounds visualization
-   - Performance-optimized rendering
-
-### Architecture Highlights
-
-**Single Process** (No Network):
-```
-┌──────────────────────────────┐
-│   PredatorPreyGridDemo       │
-│                              │
-│  ┌────────────────────────┐  │
-│  │   EnhancedBubble       │  │
-│  │                        │  │
-│  │  Tetree<StringID>      │  │
-│  │  + 100 entities        │  │
-│  │  + Behavior updates    │  │
-│  └────────────────────────┘  │
-│                              │
-│  ┌────────────────────────┐  │
-│  │   JavaFX Renderer      │  │
-│  │  + 3D Sphere meshes    │  │
-│  │  + Camera controls     │  │
-│  └────────────────────────┘  │
-└──────────────────────────────┘
-```
-
-**No Network Communication**: Everything runs in a single JVM.
+- **Spatial indexing**: each `EnhancedBubble` holds its entities in a Tetree index. The grid is a `TetreeBubbleGrid`.
+- **Behavior**: `PreyBehavior` and `PackHuntingBehavior` (in `behavior/`) compute the entity updates.
+- **Simulation loop**: `SimulationEntity` is a `@Entity` that calls `Kronos.sleep(TICK_INTERVAL_NS)` each tick.
+- **Accounting**: `EntityAccountant` (`distributed/integration/`) checks entity counts.
+- **Visualization**: bubble bounds and entity positions are sent to the browser through `MultiBubbleVisualizationServer`.
 
 ---
 
-## Code Walkthrough
+## Changing the demo
 
-### Main Method
+Constants at the top of `PredatorPreyGridDemo.java`:
 
-```java
-public static void main(String[] args) {
-    launch(args);  // JavaFX application launch
-}
-```
+- `PREY_COUNT` (1800) and `PREDATOR_COUNT` (10); `TOTAL_ENTITIES` is their sum.
+- `TICK_INTERVAL_NS` (50 ms).
 
-### Initialization
+The grid is built in `createSpatialGrid(bubbleGrid, 4, 50f, 10)`: grid size 4, cell size 50, target frame time 10 ms.
 
-```java
-@Override
-public void start(Stage primaryStage) {
-    // 1. Create bubble with spatial indexing
-    var bubble = new EnhancedBubble(
-        UUID.randomUUID(),
-        (byte) 10,          // Spatial level
-        50                  // Target frame time (ms)
-    );
-
-    // 2. Spawn entities
-    for (int i = 0; i < 100; i++) {
-        var position = randomPosition();
-        bubble.addEntity("entity-" + i, position, entityData);
-    }
-
-    // 3. Start simulation tick loop
-    bubble.start();
-
-    // 4. Set up JavaFX rendering
-    setupVisualization(primaryStage, bubble);
-}
-```
-
-### Entity Behavior (Predator-Prey)
-
-```java
-@Override
-public Vector3f computeVelocity(EntityRecord entity, List<EntityRecord> neighbors) {
-    var velocity = new Vector3f();
-
-    for (var neighbor : neighbors) {
-        if (neighbor.isPredator()) {
-            // Flee from predators
-            velocity.sub(directionTo(neighbor));
-        } else {
-            // Attract to prey
-            velocity.add(directionTo(neighbor));
-        }
-    }
-
-    velocity.normalize();
-    velocity.scale(5.0f);  // Speed = 5 units/sec
-    return velocity;
-}
-```
-
----
-
-## Customization
-
-### Change Entity Count
-
-Edit `PredatorPreyGridDemo.java`:
-```java
-private static final int ENTITY_COUNT = 200;  // Change from 100
-```
-
-### Change Spatial Level
-
-```java
-var bubble = new EnhancedBubble(
-    id,
-    (byte) 12,  // Higher = finer spatial subdivision
-    50
-);
-```
-
-### Change Simulation Speed
-
-```java
-var bubble = new EnhancedBubble(
-    id,
-    (byte) 10,
-    16  // 16ms = ~60 FPS, 33ms = ~30 FPS
-);
-```
-
----
-
-## Performance
-
-**Typical Performance** (MacBook Pro M1, 100 entities):
-- FPS: 58-60
-- Tick latency: 5-10ms (P99: 15ms)
-- Memory: ~200MB heap
-
-**Scaling** (based on entity count):
-| Entities | FPS | P99 Latency | Memory |
-|----------|-----|-------------|--------|
-| 100      | 60  | 15ms        | 200MB  |
-| 1000     | 60  | 25ms        | 400MB  |
-| 10000    | 55  | 50ms        | 1.2GB  |
-
----
-
-## Next Steps
-
-1. **Run TwoNode Demo**: See distributed entity migration ([../distributed/README.md](../distributed/README.md))
-2. **Modify Behavior**: Experiment with custom `EntityBehavior` implementations
-3. **Explore Spatial Indexing**: Read Tetree architecture docs (`lucien/doc/LUCIEN_ARCHITECTURE.md`)
-4. **Review Source Code**: Study `PredatorPreyGridDemo.java` for implementation details
+The class Javadoc gives a 2 x 2 x 2 grid with 900 prey and 100 predators. The constants in the code are the values the example uses.
 
 ---
 
 ## Troubleshooting
 
-### JavaFX Not Found
-```bash
-# Ensure Java 24+ with JavaFX included
-java --version
-```
-
-### PrimeMover Transformation Error
-```bash
-# Use process-classes, not compile:
-mvn process-classes exec:java -Dexec.mainClass=...
-```
-
-### Low FPS
-```bash
-# Reduce entity count or spatial level
-# Check CPU usage (should be <50% for 100 entities)
-```
-
-### Window Doesn't Appear
-```bash
-# Check if running in headless environment
-# JavaFX requires display/window system
-```
+- **Transformation error**: use `process-classes`, not `compile`.
+- **Browser shows nothing**: check the port in the console log, and that the URL uses the same port.
+- **Low frame rate**: the grid and entity counts set the load. The demo does not record performance figures.
 
 ---
 
-**Document Version**: 1.0
-**Last Updated**: 2026-02-10
-**Source**: `simulation/src/main/java/.../viz/PredatorPreyGridDemo.java`
+**Document Version**: 2.0
+**Last Updated**: 2026-12-16

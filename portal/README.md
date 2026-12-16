@@ -1,9 +1,10 @@
 # Luciferase Portal - Visualization Suite
 
-**Last Updated**: 2025-12-25
+**Last Updated**: 2026-12-16
 **Status**: Current
+**Owner**: Project Maintainers
 
-Interactive JavaFX visualization applications for spatial data structures, physics, and geometry.
+Interactive JavaFX visualization applications for spatial data structures, physics, and geometry. The module targets Java 25 and JavaFX 25.
 
 ## Quick Start
 
@@ -29,9 +30,9 @@ Interactive octree visualization with:
 - Procedural geometry generation (sphere, cube, torus, fractals)
 - Ray casting with visualization
 - LOD (Level of Detail) controls
-- Screenshot capture (S key)
+- Screenshot capture (the "Take Screenshot" button, labelled S)
 - Frame sequence recording
-- Real-time performance metrics
+- Performance metrics overlay
 
 **Direct launch**:
 
@@ -60,7 +61,7 @@ mvn exec:java -pl portal -Dexec.mainClass="com.hellblazer.luciferase.portal.coll
 
 ### 3. Tetree Inspector
 
-**Class**: `com.hellblazer.luciferase.portal.mesh.explorer.TetreeInspector`
+**Class**: `com.hellblazer.luciferase.portal.mesh.explorer.TetreeInspector` (extends `javafx.application.Application` directly, not `Abstract3DApp`)
 
 Tetrahedral space partitioning tree visualization.
 
@@ -74,7 +75,7 @@ mvn exec:java -pl portal -Dexec.mainClass="com.hellblazer.luciferase.portal.mesh
 
 **Class**: `com.hellblazer.luciferase.portal.mesh.explorer.grid.GridInspector`
 
-Cubic grid and neighborhood exploration.
+Cubic grid and neighborhood exploration. Extends `Abstract3DApp`.
 
 **Direct launch**:
 
@@ -86,7 +87,7 @@ mvn exec:java -pl portal -Dexec.mainClass="com.hellblazer.luciferase.portal.mesh
 
 **Class**: `com.hellblazer.luciferase.portal.mesh.explorer.GeometryViewer`
 
-3D geometry and mesh visualization.
+3D geometry and mesh visualization. Extends `Abstract3DApp`.
 
 **Direct launch**:
 
@@ -98,7 +99,7 @@ mvn exec:java -pl portal -Dexec.mainClass="com.hellblazer.luciferase.portal.mesh
 
 **Class**: `com.hellblazer.luciferase.portal.mesh.explorer.RDGridViewer`
 
-Reaction-diffusion grid visualization.
+Rhombic dodecahedron grid (`RDG`) visualization. Extends `Abstract3DApp`.
 
 **Direct launch**:
 
@@ -108,21 +109,22 @@ mvn exec:java -pl portal -Dexec.mainClass="com.hellblazer.luciferase.portal.mesh
 
 ## Common Controls
 
-Most demos support these common controls:
+The `MagicMirror` and `Abstract3DApp` demos share these controls:
 
-- **Mouse drag**: Rotate camera
-- **Mouse wheel**: Zoom in/out
-- **WASD keys**: Move camera (when first-person mode enabled)
+- **Primary drag**: Rotate
+- **Middle drag** (or primary and secondary together): Pan
+- **Secondary drag**: Move along Z
+- **Scroll wheel**: Zoom along Z
+- **Z**: Reset camera transform
 - **X**: Toggle axes
-- **G**: Toggle grid
-- **R**: Reset camera
+- **V**: Toggle the transforming group
 
-See individual demo help text for specific controls.
+The first-person `CameraView` uses W, A, S, D, Q and E to move, R to reset, and Space to toggle pan mode. The Tetree Inspector and the ESVO inspector have their own controls. See the demo's on-screen panel.
 
 ## Requirements
 
-- Java 24+
-- JavaFX 24
+- Java 25 (`java.target.version` in the root `pom.xml`)
+- JavaFX 25 (`javafx.version` follows the Java target)
 - Maven 3.9.1+
 
 ## Output Directories

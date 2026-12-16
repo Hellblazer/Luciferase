@@ -1,6 +1,6 @@
 # CI Performance Metrics
 
-**Last Updated**: 2026-01-13
+**Last Updated**: 2026-12-16
 **Purpose**: Track GitHub Actions workflow performance over time
 
 ---
@@ -21,10 +21,12 @@
 **Job Structure**:
 
 - 1 compile job (caches to SHA-specific key)
-- 6 parallel test jobs (restore from compile cache)
-- 1 aggregator job (collects results)
+- 6 parallel test jobs (restore from compile cache): `test-batch-1` to `test-batch-5` (each runs `-pl simulation -Pci-batch-N`) and `test-other-modules`
+- 1 aggregator job, `build-status` (collects results)
 
 **Total Jobs**: 8 (7 execution + 1 status)
+
+**Current `test-other-modules` module list** (`.github/workflows/maven.yml`, checked 2026-12-16): grpc, common, lucien, lucien-distributed, sentry, render, portal, dyada-java. The run records below list the modules as they were on their dates, and they do not include `lucien-distributed`. The `geometry` module is in no job. Batch contents are in [TEST_FRAMEWORK_GUIDE.md](../TEST_FRAMEWORK_GUIDE.md#cicd-test-distribution).
 
 ---
 
@@ -33,18 +35,18 @@
 ### Run 1/5: commit 94e31da (2026-01-13)
 
 **Title**: Fix CI: Remove non-existent modules from test-other-modules job
-**Result**: ✅ PASS
+**Result**: PASS
 **Total Runtime**: ~12 minutes
 
 ```
-✓ compile:             54s
-✓ test-batch-1:        1m7s   (bubble/behavior/metrics)
-✓ test-batch-2:        8m42s  (von/transport) ← longest pole
-✓ test-batch-3:        4m31s  (causality/migration)
-✓ test-batch-4:        8m28s  (distributed)
-✓ test-batch-5:        48s    (consensus/ghost)
-✓ test-other-modules:  3m15s  (grpc/common/lucien/sentry/render/portal/dyada-java)
-✓ build-status:        2s
+compile:             54s
+test-batch-1:        1m7s   (bubble/behavior/metrics)
+test-batch-2:        8m42s  (von/transport) ← longest pole
+test-batch-3:        4m31s  (causality/migration)
+test-batch-4:        8m28s  (distributed)
+test-batch-5:        48s    (consensus/ghost)
+test-other-modules:  3m15s  (grpc/common/lucien/sentry/render/portal/dyada-java)
+build-status:        2s
 ```
 
 **Notes**: First clean run after fixing non-existent module references (von, e2e-test, gpu-test-framework)
@@ -54,18 +56,18 @@
 ### Run 2/5: commit 8908d03 (2026-01-13)
 
 **Title**: Document parallel CI workflow implementation in TDR
-**Result**: ✅ PASS
+**Result**: PASS
 **Total Runtime**: ~12 minutes
 
 ```
-✓ compile:             54s
-✓ test-batch-1:        46s    (bubble/behavior/metrics)
-✓ test-batch-2:        8m41s  (von/transport) ← longest pole
-✓ test-batch-3:        4m28s  (causality/migration)
-✓ test-batch-4:        8m22s  (distributed)
-✓ test-batch-5:        55s    (consensus/ghost)
-✓ test-other-modules:  3m29s  (grpc/common/lucien/sentry/render/portal/dyada-java)
-✓ build-status:        3s
+compile:             54s
+test-batch-1:        46s    (bubble/behavior/metrics)
+test-batch-2:        8m41s  (von/transport) ← longest pole
+test-batch-3:        4m28s  (causality/migration)
+test-batch-4:        8m22s  (distributed)
+test-batch-5:        55s    (consensus/ghost)
+test-other-modules:  3m29s  (grpc/common/lucien/sentry/render/portal/dyada-java)
+build-status:        3s
 ```
 
 **Notes**: Consistent performance with Run 1/5
@@ -270,32 +272,32 @@ Achieve 5 consecutive clean CI runs to validate test stability.
 
 ### Progress
 
-- **Run 1/5**: commit 94e31da ✅ PASS (2026-01-13)
-- **Run 2/5**: commit 8908d03 ✅ PASS (2026-01-13)
+- **Run 1/5**: commit 94e31da PASS (2026-01-13)
+- **Run 2/5**: commit 8908d03 PASS (2026-01-13)
 - **Run 3/5**: Not documented
 - **Run 4/5**: Not documented
 - **Run 5/5**: Not documented
 
 ### Status
 
-⚠️ **Sprint A Tracking Incomplete**: Runs 3-5 were not documented. As of 2026-02-08, it's unclear if these runs were completed or if the sprint goal was superseded by other work. This goal should either be completed and documented, or formally closed.
+**Sprint A Tracking Incomplete**: Runs 3-5 were not documented. As of 2026-02-08, it's unclear if these runs were completed or if the sprint goal was superseded by other work. This goal should either be completed and documented, or formally closed.
 
 ### Historical Attempts
 
 **Original Sprint A Sequence** (before parallel workflow):
 
-- Run 1/5: ✅ PASS (TOCTTOU fix)
-- Run 2/5: ✅ PASS (Cache fix)
-- Run 3/5: ❌ FAIL (Flaky concurrency test)
-- Run 4/5: ❌ FAIL (Same flaky test)
-- Run 5/5: ✅ PASS (intermittent)
+- Run 1/5: PASS (TOCTTOU fix)
+- Run 2/5: PASS (Cache fix)
+- Run 3/5: FAIL (Flaky concurrency test)
+- Run 4/5: FAIL (Same flaky test)
+- Run 5/5: PASS (intermittent)
 
 **Outcome**: Only 1 consecutive clean run, restarted Sprint A
 
 **Restart Sequence** (with parallel workflow):
 
-- Run 1/5: ✅ PASS (Module fix)
-- Run 2/5: ✅ PASS (TDR documentation)
+- Run 1/5: PASS (Module fix)
+- Run 2/5: PASS (TDR documentation)
 - In progress...
 
 ---

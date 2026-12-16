@@ -1,11 +1,19 @@
 # VoN AoI Baseline Benchmarks
 
-**Last Updated**: 2026-05-23
+**Last Updated**: 2026-12-16
 **Status**: Current
 
 This directory archives JMH baseline results for RDR-003 Phase 0. Each file is the
 JMH native JSON output captured at a known code state, intended to be compared
-against by later phases.
+against by later phases. The measurements were taken on 2026-05-23. They are kept as
+records of that run; the tables are not re-measured.
+
+**At HEAD (checked 2026-12-16)**: `SpatialNeighborIndex.findKNearest`, `findClosestTo`
+and `findWithinRadius` all scan the flat `ConcurrentHashMap`. The Tetree k-NN cache path
+in the "Dual-store F" tables below is historical and is not used by these methods.
+Code references in this file to `AbstractSpatialIndex.java` line numbers are from the
+2026-05-23 tree. The file is 3198 lines at HEAD, so line 5096 is out of range and the
+other line numbers may point at different code. Use the method names instead.
 
 ## Files
 

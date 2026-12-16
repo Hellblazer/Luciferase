@@ -1,94 +1,104 @@
-# Plane Intersection - Internal Implementation
+# Plane Intersection API
 
-**Last Updated**: 2026-01-04
+**Last Updated**: 2026-12-16
 **Status**: Current
-
-**Note**: Plane intersection functionality is not part of the public `SpatialIndex` interface. This document describes internal classes that support plane-based geometric operations.
+**Owner**: Project Maintainers
 
 ## Overview
 
-The spatial index implementations contain internal support for plane operations through:
+Plane queries are available on every spatial index through the public methods of `AbstractSpatialIndex`. They are not
+part of the `SpatialIndex` interface, so code that holds a `SpatialIndex` reference cannot call them without a cast.
+The query logic is in `Culler`, which the index methods delegate to.
 
-- `Plane3D` class - Represents a plane in 3D space
-- `PlaneIntersection` class - Utility for plane-related calculations
-- Internal methods in concrete implementations (not exposed in public API)
+The supporting types are in package `com.hellblazer.luciferase.lucien`:
 
-## Internal Classes
+- `Plane3D`, a record `Plane3D(float a, float b, float c, float d)` for the plane `ax + by + cz + d = 0`
+- `PlaneIntersection`, a record that describes one entity's relation to a plane
 
-### Plane3D
+## Plane3D
 
-The `Plane3D` class represents an infinite plane in 3D space using the plane equation ax + by + cz + d = 0:
+Factories:
 
 ```java
+public static Plane3D fromPointAndNormal(Point3f point, Vector3f normal)
+public static Plane3D fromThreePoints(Point3f p1, Point3f p2, Point3f p3)
+public static Plane3D parallelToXY(float z)
+public static Plane3D parallelToXZ(float y)
+public static Plane3D parallelToYZ(float x)
+```
 
-public class Plane3D {
-    // Plane is defined by normal vector and distance from origin
-    private final Vector3f normal;
-    private final float distance;
-    
-    // Constructor and methods for geometric calculations
-    public float distanceToPoint(Point3f point);
-    public boolean isPointOnPositiveSide(Point3f point);
+Instance methods:
+
+```java
+public float distanceToPoint(Point3f point)          // signed; positive on the normal side
+public float absoluteDistanceToPoint(Point3f point)
+public boolean containsPoint(Point3f point)          // tolerance 1e-6
+public boolean containsPoint(Point3f point, float tolerance)
+public Vector3f getNormal()
+public boolean intersectsAABB(float minX, float minY, float minZ, float maxX, float maxY, float maxZ)
+public boolean intersectsCube(Spatial.Cube cube)
+```
+
+`Plane3D` is also the plane type of `Frustum3D`, whose fields such as `nearPlane`, `farPlane` and `leftPlane` hold `Plane3D` values.
+
+## PlaneIntersection
+
+```java
+public record PlaneIntersection<ID extends EntityID, Content>(
+    ID entityId, Content content, float distanceFromPlane,
+    Point3f closestPoint, IntersectionType intersectionType, EntityBounds bounds)
+implements Comparable<PlaneIntersection<ID, Content>>
+```
+
+`IntersectionType` has four values:
+
+- `POSITIVE_SIDE`: the entity lies on the side the normal points to
+- `NEGATIVE_SIDE`: the entity lies on the opposite side
+- `INTERSECTING`: the entity spans the plane
+- `ON_PLANE`: the entity lies on the plane within tolerance
+
+`actuallyIntersects()` returns true for `INTERSECTING` and `ON_PLANE`. `isOnPositiveSide()` and `isOnNegativeSide()`
+test the first two values.
+
+## Query methods
+
+Declared on `AbstractSpatialIndex`, each returns `List<PlaneIntersection<ID, Content>>`:
+
+```java
+public List<PlaneIntersection<ID, Content>> planeIntersectAll(Plane3D plane)
+public List<PlaneIntersection<ID, Content>> planeIntersectAll(Plane3D plane, float tolerance)
+public List<PlaneIntersection<ID, Content>> planeIntersectPositiveSide(Plane3D plane)
+public List<PlaneIntersection<ID, Content>> planeIntersectNegativeSide(Plane3D plane)
+public List<PlaneIntersection<ID, Content>> planeIntersectWithinDistance(Plane3D plane, float maxDistance)
+```
+
+Example:
+
+```java
+Plane3D ground = Plane3D.parallelToXY(10.0f);
+List<PlaneIntersection<LongEntityID, GameObject>> hits = octree.planeIntersectAll(ground, 0.5f);
+for (var hit : hits) {
+    if (hit.actuallyIntersects()) {
+        log.debug("entity {} crosses the plane at {}", hit.entityId(), hit.closestPoint());
+    }
 }
-
 ```
 
-### PlaneIntersection
+Here `octree` is an `Octree<LongEntityID, GameObject>`. The same calls work on `Tetree`, `SFCArrayIndex` and `Prism`.
 
-Internal utility class for plane-related calculations:
+## Alternatives for plane-adjacent queries
 
-```java
+The methods above cover entities that touch or lie near a plane. To work with a plane region in other ways:
 
-public class PlaneIntersection {
-    // Static methods for intersection tests
-    public static boolean intersectsAABB(Plane3D plane, Point3f min, Point3f max);
-    public static PlaneRelation classifyAABB(Plane3D plane, Point3f min, Point3f max);
-}
+1. Use `entitiesInRegion(Spatial.Cube)` with a cube that brackets the plane. Only cubes are accepted there.
+2. Use `rayIntersectAll` with a ray along the plane normal, which returns the entities that the ray meets.
+   See [RAY_INTERSECTION_API.md](RAY_INTERSECTION_API.md).
+3. Read the entities through `getEntityPosition` and test each one with `Plane3D.distanceToPoint`.
 
-```
+## Related source
 
-## Current Usage
-
-These classes are used internally for:
-
-1. **Frustum Culling** - Frustum planes are tested against spatial nodes
-2. **Node Classification** - Determining node relationships to planes
-3. **Geometric Utilities** - Supporting other spatial operations
-
-## Future Considerations
-
-While not currently exposed in the public API, plane intersection could be added in future versions for:
-
-- BSP tree operations
-- Portal rendering
-- Spatial partitioning
-- Clipping operations
-
-## Alternative Approaches
-
-For plane-based queries with the current API:
-
-```java
-
-// Use range queries to approximate plane intersection
-Spatial.Cube searchRegion = createRegionNearPlane(plane, thickness);
-List<ID> nearPlane = spatialIndex.entitiesInRegion(searchRegion);
-
-// Or use ray intersection for specific plane points
-Ray3D ray = new Ray3D(planePoint, planeNormal);
-List<RayIntersection<ID, Content>> hits = spatialIndex.rayIntersectAll(ray);
-
-```
-
-## Implementation Status
-
-- ✅ Internal `Plane3D` class implemented
-- ✅ Internal `PlaneIntersection` utilities implemented
-- ❌ Not exposed in public `SpatialIndex` interface
-- ❌ No public plane intersection methods available
-
-For applications requiring plane intersection, consider:
-
-1. Using range queries with appropriate bounds
-2. Implementing custom logic using ray intersection
-3. Accessing entities and testing against planes manually
+- `lucien/src/main/java/com/hellblazer/luciferase/lucien/Plane3D.java`
+- `lucien/src/main/java/com/hellblazer/luciferase/lucien/PlaneIntersection.java`
+- `lucien/src/main/java/com/hellblazer/luciferase/lucien/AbstractSpatialIndex.java` (the public plane methods)
+- `lucien/src/main/java/com/hellblazer/luciferase/lucien/cull/Culler.java` (the query logic)
+- `lucien/src/test/java/com/hellblazer/luciferase/lucien/Plane3DTest.java`

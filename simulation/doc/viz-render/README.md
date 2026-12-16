@@ -1,57 +1,69 @@
 # Multi-Client WebSocket Streaming Documentation
 
 **Version:** 1.0.0
-**Last Updated:** 2026-02-18
-**Status:** Production-Ready
+**Last Updated**: 2026-12-16
+**Status:** Implemented and unit/integration tested in the repository. No production deployment is documented here. Known gaps are listed in [ARCHITECTURE.md](ARCHITECTURE.md#known-gaps).
 
-## Quick Links
+## Quick links
 
-- **[Architecture](ARCHITECTURE.md)** - System design, components, data flow, performance characteristics
-- **[API Documentation](API.md)** - WebSocket protocol, REST endpoints, message formats
-- **Code Review Report** - Comprehensive quality assessment (see agent output)
+- [Architecture](ARCHITECTURE.md): components, wiring, data flow, known gaps
+- [API](API.md): WebSocket messages, binary frame layout, REST endpoints
+- [Configuration](CONFIGURATION.md): config records and their defaults
+- [Security](SECURITY.md): TLS, API key authentication, rate limits, input checks
+- [Performance](PERFORMANCE.md): batching, buffer pooling, cache tiers
+- [Development](DEVELOPMENT.md): layout, test patterns, adding components
 
-## What is This?
+## What this is
 
-An ESVO/ESVT voxel rendering server that streams region data to multiple concurrent browser clients over WebSocket connections. Built with comprehensive security, performance optimizations, and robust concurrency handling.
+The rendering server is an ESVO/ESVT voxel server. It reads entity position streams from upstream simulation servers over WebSocket, builds a voxel structure per spatial region on the CPU, and streams the binary region frames to browser or other WebSocket clients on `/ws/render`.
 
-## Key Features
+## Features as implemented
 
-- ✅ **Multi-client WebSocket streaming** (up to 1000 concurrent clients)
-- ✅ **CPU-based ESVO building** (RegionBuilder)
-- ✅ **Two-tier caching** (pinned/unpinned with TTL/LRU eviction)
-- ✅ **Frustum culling** (ViewportTracker)
-- ✅ **Message batching** (Luciferase-r2ky: 10 messages or 50ms timeout)
-- ✅ **ByteBuffer pooling** (Luciferase-8db0: reduces GC pressure)
-- ✅ **Triple-layer rate limiting** (global, per-client, auth attempts)
-- ✅ **TLS/HTTPS support** with API key authentication
-- ✅ **Comprehensive DoS protection** (message size limits, client limits, backpressure)
+- WebSocket streaming of region frames on `/ws/render`. The session limit is `StreamingConfig.maxClientsPerServer` (50 in `defaults()`, 10 in `testing()`).
+- CPU builds of ESVO and ESVT region structures in `RegionBuilder`, with a bounded build queue and a per-region failure circuit.
+- A region cache with a pinned map and a Caffeine-managed unpinned tier (`RegionCache`).
+- Frustum culling and viewport diffing in `ViewportTracker`.
+- Optional API key authentication (`Authorization: Bearer`) and optional TLS for both REST and WebSocket.
+- Rate limits: per-IP HTTP requests, per-session WebSocket messages, and failed authentication attempts per host.
+- REST endpoints `GET /api/health`, `GET /api/info` and `GET /api/metrics`.
 
-## Quick Start
+## Quick start
 
-### Development (No Authentication)
-
-```java
-var config = RenderingServerConfig.testing();  // Dynamic port, small params
-var server = new RenderingServer(config);
-server.start();
-
-System.out.println("Server started on port: " + server.port());
-```
-
-### Production (Secure)
+### Local development (no authentication, dynamic port)
 
 ```java
-var config = RenderingServerConfig.secureDefaults("your-api-key-here");
-var server = new RenderingServer(config);
+var server = new RenderingServer(RenderingServerConfig.testing());
 server.start();
-
-System.out.println("Secure server started on port 7090");
+int port = server.port();   // actual listening port
 ```
 
-### Client Connection (JavaScript)
+### Production-style configuration (API key and TLS)
+
+`RenderingServerConfig.secureDefaults(apiKey)` leaves the keystore fields null, and `RenderingServer.start()` then fails with a `NullPointerException`. Until that is fixed, build the security record with a keystore path:
+
+```java
+var security = new SecurityConfig(
+    apiKey,                       // Bearer token that clients must send
+    true,                         // redactSensitiveInfo
+    true,                         // tlsEnabled
+    "/etc/render/keystore.jks",   // JKS keystore; must exist before start()
+    keystorePassword,
+    keyManagerPassword,
+    true,                         // rateLimitEnabled
+    100);                         // HTTP requests per minute per client IP
+var config = new RenderingServerConfig(
+    7090, List.of(), 4, security,
+    CacheConfig.defaults(), BuildConfig.defaults(), 10_000,
+    StreamingConfig.defaults(), PerformanceConfig.defaults(),
+    0.0f, 1024.0f);
+new RenderingServer(config).start();
+```
+
+### Minimal client (no authentication)
 
 ```javascript
 const ws = new WebSocket('ws://localhost:7090/ws/render');
+ws.binaryType = 'arraybuffer';
 
 ws.onopen = () => {
   ws.send(JSON.stringify({
@@ -61,8 +73,8 @@ ws.onopen = () => {
       eye: { x: 10.0, y: 5.0, z: 20.0 },
       lookAt: { x: 0.0, y: 0.0, z: 0.0 },
       up: { x: 0.0, y: 1.0, z: 0.0 },
-      fovY: Math.PI / 3,  // 60 degrees in radians
-      aspectRatio: 1.777777,
+      fovY: Math.PI / 3,          // radians, must be in (0, pi)
+      aspectRatio: 16 / 9,
       nearPlane: 0.1,
       farPlane: 1000.0
     }
@@ -70,196 +82,112 @@ ws.onopen = () => {
 };
 
 ws.onmessage = (event) => {
-  if (event.data instanceof Blob) {
-    // Binary frame with ESVO region data
-    handleBinaryFrame(event.data);
+  if (typeof event.data === 'string') {
+    const msg = JSON.parse(event.data);   // ERROR messages
+    console.error('Server message:', msg);
   } else {
-    // JSON message (ERROR, etc.)
-    const msg = JSON.parse(event.data);
-    console.log('Server message:', msg);
+    // ArrayBuffer: one region frame (24-byte header, then payload)
   }
 };
 ```
 
-See [API.md](API.md) for complete client implementation.
+See [API.md](API.md) for the frame layout and the full message set.
 
-## Architecture at a Glance
+## Architecture at a glance
 
 ```mermaid
 graph TB
-    RS[RenderingServer<br/>Main coordinator]
-    RS --> RegionStreamer[RegionStreamer<br/>WebSocket session management]
-    RS --> ARM[AdaptiveRegionManager<br/>Region state tracking]
-    RS --> ESC[EntityStreamConsumer<br/>Upstream gRPC]
+    RS[RenderingServer]
+    RS --> RST[RegionStreamer]
+    RS --> ARM[AdaptiveRegionManager]
+    RS --> ESC[EntityStreamConsumer]
 
-    RegionStreamer --> VT[ViewportTracker<br/>Frustum culling]
-    RegionStreamer --> RC[RegionCache<br/>Two-tier caching]
-    RegionStreamer --> BBP[ByteBufferPool<br/>Memory optimization]
+    RST --> VT[ViewportTracker]
+    RST --> RC[RegionCache]
+    RST --> BBP[ByteBufferPool]
 
-    ARM --> RB[RegionBuilder<br/>ESVO/ESVT builds]
+    VT --> ARM
+    ESC --> ARM
+    ARM --> RB[RegionBuilder]
+    ARM --> RC
+    ARM -.->|build completion| RST
 ```
 
-**Data Flow:**
-1. Client connects via WebSocket
-2. Client sends REGISTER_CLIENT with viewport
-3. ViewportTracker computes visible regions (frustum culling)
-4. RegionStreamer checks RegionCache for built regions
-5. If not cached, RegionBuilder builds asynchronously (CPU-based)
-6. Binary frames streamed to client (batched, pooled buffers)
-7. Client updates viewport → viewport diff → incremental updates
+Data flow for one client:
+
+1. The client opens a WebSocket to `/ws/render`. If an API key is set, the server checks the key during connect: from the `Authorization` header, or from the `Sec-WebSocket-Protocol` offer for browsers.
+2. `RegionStreamer` admits the session if fewer than `maxClientsPerServer` sessions are open. Otherwise it closes the socket with 4001.
+3. The client sends `REGISTER_CLIENT` with a viewport. The session moves to STREAMING.
+4. `ViewportTracker` computes the visible regions with a frustum test.
+5. Every `streamingIntervalMs` the streaming cycle diffs the viewport. Cached regions are encoded and buffered. Uncached regions are queued for a build in `RegionBuilder`.
+6. When a build finishes, `RegionStreamer.onRegionBuilt` buffers the frame for each STREAMING client that views the region.
+7. Buffered frames go out when 10 are queued, or in a streaming cycle where at least 50 ms have passed since the last flush.
 
 ## Configuration
 
-### Key Parameters
+The full field list and defaults are in [CONFIGURATION.md](CONFIGURATION.md). The values most often changed:
 
-| Parameter | Production | Test | Description |
-|-----------|-----------|------|-------------|
-| `port` | 7090 | 0 (dynamic) | Server listen port |
-| `regionLevel` | 4 (16³) | 2 (4³) | Octree depth |
-| `maxClientsPerServer` | 50 | 10 | Concurrent clients (`StreamingConfig`) |
-| `maxMessageSizeBytes` | 64KB | 64KB | JSON message limit (`StreamingConfig`) |
-| `streamingIntervalMs` | 100 | 50 | Streaming frequency |
-| `regionCacheTtlMs` | 30s | 5s | Cache expiration (`PerformanceConfig`) |
-
-### Factory Methods
-
-```java
-// Production (secure with TLS + API key)
-RenderingServerConfig.secureDefaults("api-key")
-
-// Development (no auth)
-RenderingServerConfig.defaults()  // DEPRECATED
-
-// Testing (dynamic port, small params)
-RenderingServerConfig.testing()
-```
+| Parameter | `secureDefaults()` | `testing()` | Record |
+|-----------|--------------------|-------------|--------|
+| `port` | 7090 | 0 (dynamic) | `RenderingServerConfig` |
+| `regionLevel` | 4 (16 regions per axis) | 2 (4 per axis) | `RenderingServerConfig` |
+| `maxClientsPerServer` | 50 | 10 | `StreamingConfig` |
+| `maxMessageSizeBytes` | 65536 | 65536 | `StreamingConfig` |
+| `streamingIntervalMs` | 100 | 50 | `StreamingConfig` |
+| `regionCacheTtlMs` | 30000 | 5000 | `PerformanceConfig` |
 
 ## Monitoring
 
-**REST Endpoints:**
-- `GET /api/health` - Uptime, region count, entity count
-- `GET /api/info` - Server capabilities, configuration
-- `GET /api/metrics` - Build stats, cache stats, rate limiter
+REST endpoints, all under `/api/`:
 
-**Prometheus Integration:**
+- `GET /api/health`: status, uptime in milliseconds, region count, entity count
+- `GET /api/info`: version, port, grid and build settings, world bounds
+- `GET /api/metrics`: build counters, cache statistics, and the rate limiter rejection count
+
+When an API key is set, every `/api/` request needs the Bearer header. A Prometheus job that scrapes `/api/metrics` must send that header:
+
 ```yaml
 scrape_configs:
   - job_name: 'rendering-server'
+    scheme: https
     metrics_path: '/api/metrics'
+    authorization:
+      type: Bearer
+      credentials: '<api-key>'
     static_configs:
       - targets: ['localhost:7090']
 ```
 
-**Key Metrics:**
-- `builder.queueDepth` - Build queue backpressure
-- `cache.caffeineHitRate` - Cache effectiveness
-- `rateLimiter.rejectionCount` - Rate limiting activity
+Metric meanings are in [PERFORMANCE.md](PERFORMANCE.md#key-metrics).
 
 ## Security
 
-**Authentication:**
-- API key (Bearer token)
-- Constant-time comparison (prevents timing attacks)
-- TLS required when API key enabled
+- Bearer API key, compared in constant time.
+- TLS through a JKS keystore. The code does not require TLS when an API key is set unless the caller runs `RenderingServerConfig.validate()`.
+- Three rate limits: per-IP HTTP, per-session WebSocket messages, and failed authentication attempts per host.
+- Size and count limits: 64 KB default message size, client session cap, build queue cap, and a per-region entity cap.
 
-**Rate Limiting:**
-- Global: Configurable requests/minute
-- Per-client: 100 messages/second
-- Auth attempts: 3 failures → 60s lockout
-
-**DoS Protection:**
-- Message size limits (64KB default)
-- Client limits (1000 concurrent)
-- Backpressure (100 pending sends/client)
-
-## Performance
-
-**Message Batching (Luciferase-r2ky):**
-- Buffers up to 10 messages
-- Flushes on 50ms timeout
-- Reduces WebSocket send overhead
-
-**ByteBuffer Pooling (Luciferase-8db0):**
-- Reusable buffer pool
-- Reduces GC pressure
-- Returns buffers after send
-
-**Build Completion Callbacks:**
-- Push notifications (not polling)
-- Immediate frame delivery
-- Reduces latency
-
-## Known Issues
-
-All code review improvements from initial implementation have been resolved. See [ARCHITECTURE.md](ARCHITECTURE.md) for details.
+Details, including what is not enforced, are in [SECURITY.md](SECURITY.md).
 
 ## Testing
 
-**Test Categories:**
-- Unit: RegionStreamerTest, ViewportTrackerTest, RegionCacheTest
-- Integration: RenderingServerIntegrationTest, BuildIntegrationTest
-- Security: RenderingServerAuthTest, RegionStreamerJsonInjectionTest
-- Concurrency: RegionStreamerConcurrencyTest
-- Performance: RegionStreamerBatchingBenchmark, RegionStreamerPoolingBenchmark
+Tests are in `simulation/src/test/java/com/hellblazer/luciferase/simulation/viz/render/`. Counts as of 2026-12-16: 47 Java files (40 `*Test` classes, 3 `*Benchmark` classes, and 4 shared fixtures or helpers), including three in the `protocol/` subpackage. The `@Test` annotation appears 371 times in that tree.
 
-**Testability Features:**
-- WsContextWrapper abstraction (no Mockito needed)
-- Clock injection for deterministic tests
-- Package-private visibility for benchmarks
+Notable classes:
 
-## File Locations
+- `RegionStreamerTest`, `ViewportTrackerTest`, `RegionCacheTest`: unit tests
+- `RenderingServerIntegrationTest`, `RenderingServerStreamingTest`, `BuildIntegrationTest`: lifecycle, streaming and build wiring
+- `RenderingServerAuthTest`, `RegionStreamerJsonInjectionTest`, `RegionStreamerValidationTest`: authentication and input handling
+- `RegionStreamerConcurrencyTest`: concurrent session handling
+- `RegionStreamerBatchingBenchmark`, `RegionStreamerPoolingBenchmark`, `OctreeBuilderBenchmark`: benchmark-style classes. No benchmark results are recorded in these docs.
 
-**Main Source:**
-- `simulation/src/main/java/.../viz/render/`
-  - `RenderingServer.java` - Main server
-  - `RegionStreamer.java` - WebSocket handler
-  - `RenderingServerConfig.java` - Configuration
-  - `ViewportTracker.java` - Frustum culling
-  - `RegionCache.java` - Two-tier cache
-  - `RegionBuilder.java` - ESVO/ESVT builds
-  - `AdaptiveRegionManager.java` - Region state
-  - `EntityStreamConsumer.java` - Upstream gRPC
+Testability: `RegionStreamer.WsContextWrapper` is a nested interface, so tests use small fakes instead of Mockito. Time comes from `com.hellblazer.luciferase.common.time.Clock`. Tests inject `TestClock` from `com.hellblazer.luciferase.simulation.distributed.integration`.
 
-**Test Source:**
-- `simulation/src/test/java/.../viz/render/`
-  - `RegionStreamerTest.java`
-  - `RenderingServerIntegrationTest.java`
-  - `RenderingServerStreamingTest.java`
-  - `BuildIntegrationTest.java`
+## Known gaps
 
-## Bead Traceability
-
-All features and fixes reference originating beads:
-
-- **Luciferase-1026:** Atomic client limit enforcement
-- **Luciferase-r2ky:** Message batching
-- **Luciferase-8db0:** ByteBuffer pooling
-- **Luciferase-heam:** Rate limiting + message size limits
-- **Luciferase-us4t:** UTF-8 byte-accurate counting
-- **Luciferase-gzte:** Idempotent close()
-- **biom:** WebSocket authentication
-- **w1tk:** Global rate limiting
-- **vyik:** Auth attempt rate limiting
-- **jc5f, wwi6:** TLS configuration
-- **fr0y:** Safe JSON serialization
-- **mppj:** JSON null validation
-
-## Next Steps
-
-1. **Verify ByteBufferPool thread-safety** (High priority)
-2. **Implement Important Improvements #2-5** (see ARCHITECTURE.md)
-3. **Add batching effectiveness metrics**
-4. **Tune streaming parameters** based on production data
-5. **Plan horizontal scaling** (sticky sessions, shared cache)
-
-## Support
-
-- **Architecture Questions:** See [ARCHITECTURE.md](ARCHITECTURE.md)
-- **API Integration:** See [API.md](API.md)
-- **Code Review:** See `CODE_REVIEW_IMPROVEMENTS.md`
+The full list is in [ARCHITECTURE.md](ARCHITECTURE.md#known-gaps). The short version: horizontal scaling is not implemented, and the Phase B push protocol types in `protocol/` are not served on `/ws/render`.
 
 ---
 
-**Status:** Production-ready
-**Maintained By:** Rendering Team
-**Review Cycle:** Quarterly
+**Document Version:** 1.0.0
+**Last Updated**: 2026-12-16

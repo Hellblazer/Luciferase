@@ -1,6 +1,6 @@
 # Documentation Standards
 
-**Last Updated**: 2026-02-07
+**Last Updated**: 2026-12-16
 **Status**: Active
 **Owner**: Project Maintainers
 
@@ -96,7 +96,7 @@ Always use full URLs for external resources:
 Format: `ClassName.java:lineNumber` or `ClassName.java:methodName()`
 
 ```markdown
-See `CrossProcessMigration.java:257` for RecoveryState implementation.
+See `CrossProcessMigration.java` (`RecoveryState` record) for the implementation.
 See `Clock.fixed()` method for details.
 ```
 
@@ -194,13 +194,17 @@ Mark examples as:
 
 ### 7.1 Automated Checks
 
-The `scripts/validate-documentation.sh` script validates:
+The `scripts/validate-documentation.sh` script runs ten checks, numbered [1/10] to [10/10] in its output:
 1. Required headers present
 2. No broken internal links
-3. Performance docs updated (<6 months)
-4. No deprecated terminology
+3. Documents not modified in more than six months are reported as outdated
+4. No deprecated terminology ("distributed trees", "tree forest")
 5. Critical documents exist
-6. Java class references valid
+6. TODO and FIXME markers
+7. Java class references in the Markdown resolve
+8. API documentation index is consistent
+9. Markdown syntax, if markdownlint is installed (skipped otherwise)
+10. Documentation file sizes
 
 ### 7.2 Pre-Commit
 
@@ -235,7 +239,7 @@ ADRs are immutable once accepted. Create a new ADR to revise decisions.
 
 ### 8.2 Runbooks
 
-Follow the format in `simulation/doc/RUNBOOK_ROLLBACK_RECOVERY.md`:
+No runbook is in the repository as of 2026-12-16. When a runbook is written, it should contain:
 - Operational focus (detection → diagnosis → recovery)
 - Step-by-step procedures with commands
 - Alert configurations
@@ -254,7 +258,7 @@ Follow the format in `lucien/doc/LUCIEN_ARCHITECTURE.md`:
 
 ### 8.4 Test Framework Guides
 
-Follow the format in `simulation/doc/TEST_FRAMEWORK_GUIDE.md`:
+Follow the format in `TEST_FRAMEWORK_GUIDE.md` at the repository root:
 - Testing philosophy
 - Test patterns and anti-patterns
 - CI/CD integration
@@ -284,7 +288,7 @@ graph LR
 ```
 ````
 
-**External diagrams**: Place in `doc/diagrams/` directory as SVG or PNG.
+**External diagrams**: Place in a `doc/diagrams/` directory as SVG or PNG. No such directory exists yet.
 
 ---
 
@@ -339,7 +343,7 @@ Related: [RecoveryState API](#recoverystate-api)
 
 ````markdown
 ```java
-// From CrossProcessMigration.java:257
+// From CrossProcessMigration.java:515
 public record RecoveryState(
     Set<String> orphanedEntities,
     int activeTransactions,
@@ -356,9 +360,8 @@ public record RecoveryState(
 - **Validation Script**: `scripts/validate-documentation.sh`
 - **CI Workflow**: `.github/workflows/documentation-checks.yml`
 - **Example ADR**: `simulation/doc/ADR_001_MIGRATION_CONSENSUS_ARCHITECTURE.md`
-- **Example Runbook**: `simulation/doc/RUNBOOK_ROLLBACK_RECOVERY.md`
 - **Example Architecture**: `lucien/doc/LUCIEN_ARCHITECTURE.md`
-- **Example Test Guide**: `simulation/doc/TEST_FRAMEWORK_GUIDE.md`
+- **Example Test Guide**: `TEST_FRAMEWORK_GUIDE.md`
 
 ---
 
@@ -367,3 +370,4 @@ public record RecoveryState(
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-02-07 | Simulation Team | Initial version based on existing patterns |
+| 1.1 | 2026-12-16 | Documentation pass | Validation checks list, example paths and line numbers, runbook and diagram directory status |

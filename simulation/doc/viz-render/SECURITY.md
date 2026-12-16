@@ -1,28 +1,26 @@
 # Security Architecture
 
 **Version:** 1.0.0
-**Date:** 2026-02-18
-**Status:** Production-Ready
+**Last Updated**: 2026-12-16
+**Status:** Controls described below are implemented in code. Two startup checks are not enforced by default. Browser clients authenticate with the `Sec-WebSocket-Protocol` header. See [Gaps](#gaps).
 
 ## Overview
 
-The rendering server implements defense-in-depth security with five independent layers: TLS transport security, API key authentication, triple-layer rate limiting, DoS protection, and input validation. Each layer operates independently so that a failure in one does not cascade to others.
+The rendering server has five groups of controls: TLS, API key authentication, three rate limits, size and count limits, and input checks. Each group works on its own. A failure in one does not disable the others, except where a control is off by configuration.
 
-## Layer 1: Transport Security (TLS/HTTPS)
+The defaults that matter most are set by `RenderingServerConfig.secureDefaults(apiKey)`. The `defaults()` and `testing()` factories have no authentication, no TLS, and no rate limits.
 
-### Configuration (Beads: jc5f, wwi6)
+## Layer 1: TLS
 
-TLS is required when API key authentication is enabled (enforced at startup):
+### What the code does
 
-```java
-if (security.apiKey() != null && !security.tlsEnabled()) {
-    throw new IllegalArgumentException(
-        "TLS must be enabled when using API key authentication"
-    );
-}
-```
+When `SecurityConfig.tlsEnabled()` is true, `RenderingServer.start()`:
 
-**Keystore setup:**
+1. Checks that the file at `keystorePath` exists. If it does not, `start()` throws `IllegalStateException` before the port is opened.
+2. Builds a Jetty `SslContextFactory.Server` from the keystore path, keystore password and key manager password.
+3. Replaces the HTTP connector with an HTTPS connector. Plain `http://` and `ws://` connections are not served on that port.
+
+The keystore must be a JKS file made outside the server. The code does not create certificates.
 
 ```bash
 keytool -genkeypair -alias rendering-server \
@@ -32,41 +30,31 @@ keytool -genkeypair -alias rendering-server \
     -dname "CN=render.example.com"
 ```
 
-**Server configuration:**
+### Startup checks and their limits
 
-```java
-var config = RenderingServerConfig.secureDefaults("your-api-key-here");
-// Then configure keystore before calling server.start()
-```
-
-**Production recommendation:** Use Let's Encrypt certificates issued by a trusted CA, not self-signed keystores.
-
-### Fail-Fast Keystore Validation
-
-On startup, the server validates that the keystore path exists and is readable. A missing or unreadable keystore fails immediately, before binding the listen port. This prevents silent security degradation at runtime.
+- `RenderingServerConfig.validate()` throws `IllegalArgumentException` when an API key is set and TLS is off. `secureDefaults()` calls it. `RenderingServer` does not, so a record built with `new RenderingServerConfig(...)` and an API key starts without TLS unless the caller calls `validate()` itself.
+- `SecurityConfig.secure(apiKey, tlsEnabled)` accepts `tlsEnabled = false`. With the key check in `validate()` that combination is refused only when `validate()` is called.
+- `SecurityConfig.secure(...)` and `secureDefaults(...)` leave `keystorePath` null. `start()` with TLS on then throws `IllegalStateException` ("TLS is enabled but keystorePath is not set"). A keystore path must be set through the canonical `SecurityConfig` constructor.
+- The keystore check tests file existence only. It does not test that the file is readable.
 
 ### WebSocket TLS
 
-Use `wss://` (not `ws://`) for all production clients:
+Clients connect with `wss://`:
 
 ```javascript
 const ws = new WebSocket('wss://server:7090/ws/render');
 ```
 
-## Layer 2: API Key Authentication (Bead: biom)
+## Layer 2: API key authentication
 
-### Protocol
+### What the code does
 
-Two credential paths on the WebSocket upgrade, both carrying the same API key.
+When `SecurityConfig.apiKey()` is not null, the key is required on REST and on the WebSocket upgrade. Non-browser clients send it as a Bearer token in the upgrade request header.
 
-Non-browser clients send a Bearer token in the upgrade request header:
-
-```http
-GET /ws/render HTTP/1.1
-Host: server:7090
-Upgrade: websocket
-Authorization: Bearer YOUR_API_KEY_HERE
-```
+- Every `/api/` request must carry `Authorization: Bearer <key>`. Otherwise the response is 401 with `{"error":"Unauthorized"}`.
+- Every WebSocket upgrade to `/ws/render` must carry the same header. Otherwise the session closes with 4003 and reason `Unauthorized`.
+- The comparison is `MessageDigest.isEqual` between the full header value and `"Bearer " + key`. For equal-length values the comparison does not stop at the first differing byte. For different lengths, `MessageDigest.isEqual` returns false immediately, so the key length is not hidden.
+- A missing header, a malformed header and a wrong key all count as failed attempts for the auth limiter (Layer 3c).
 
 A browser WebSocket cannot set that header, so browsers offer the key in the `Sec-WebSocket-Protocol`
 header as two protocols, the marker first and `base64url(apiKey)` (no padding) second:
@@ -87,179 +75,168 @@ when TLS is off: the header path does not either, and gating it needs a new `Sec
 record has 14 positional call sites). A short-lived ticket exchanged over REST, as proposed in
 `PLAN-2026-02-19-viz-render-redesign.md`, is the intended replacement.
 
-The Bearer header authenticates REST endpoints:
+When the key is null, authentication is skipped. `SecurityConfig.permissive()` sets the key to null. That mode is for local development.
 
-```http
-GET /api/health HTTP/1.1
-Authorization: Bearer YOUR_API_KEY_HERE
-```
+### Limits
 
-### Timing-Attack Prevention
+- Browser WebSocket clients cannot send this header. They offer the key in the `Sec-WebSocket-Protocol` header instead, as `luciferase.bearer` followed by `base64url(apiKey)`, with the marker first. The server does not read a query parameter.
+- The Origin header of the upgrade request is not checked.
+- There is one shared key. The code has no per-client identity, no key rotation mechanism, and no key hashing. The key sits in the `SecurityConfig` record as plain text.
+- The code does not enforce a minimum key length.
 
-API key comparison uses `MessageDigest.isEqual()` (constant-time) rather than `String.equals()`. This prevents an attacker from inferring correct key bytes by measuring comparison latency.
+## Layer 3: Rate limits
 
-### Optional Authentication
+There are three independent limiters.
 
-When no API key is configured (`SecurityConfig.permissive()`), authentication is skipped. This is only appropriate for local development — never in production.
+### 3a. Global HTTP rate limit
 
-## Layer 3: Rate Limiting
+- Scope: HTTP requests, per client IP address.
+- Mechanism: `RateLimiter` keeps a sliding one-minute window of timestamps per IP. It counts requests and rejects when the count is at the limit.
+- Settings: `SecurityConfig.rateLimitEnabled()` and `rateLimitRequestsPerMinute()`. `secureDefaults()` uses 100. `permissive()` disables it.
+- Response: `429` with `{"error":"Too Many Requests"}`. The rejection count is reported at `/api/metrics` as `rateLimiter.rejectionCount`.
 
-Three independent rate limiters operate at different scope levels:
+### 3b. Per-session WebSocket message rate limit
 
-### 3a. Global HTTP Rate Limiting (Bead: w1tk)
+- Scope: JSON messages from one WebSocket session.
+- Mechanism: `ClientRateLimiter` counts messages in a one-second window.
+- Settings: `StreamingConfig.rateLimitEnabled()` and `maxMessagesPerSecond()`. The default is 100 messages per second. `testing()` disables it.
+- Response: the message is not processed. The server sends `{"type":"ERROR","message":"Rate limit exceeded"}`. The connection stays open.
 
-**Scope:** All HTTP requests from a given client IP
-**Mechanism:** `RateLimiter` per client IP (token bucket algorithm)
-**Default:** Configurable requests/minute
-**Response on violation:** `429 Too Many Requests`
+### 3c. Failed authentication attempts per host
 
-```json
-{"error": "Too Many Requests"}
-```
+- Scope: failed authentication attempts, per remote host. REST uses the client IP. WebSocket uses the remote socket address.
+- Mechanism: `AuthAttemptRateLimiter` counts failures in a 60-second window. The 11th failure in a window, and every attempt after it until the window resets, is blocked.
+- Responses: on REST, 429 with `{"error":"Too many failed authentication attempts"}`. On WebSocket, close 4003 with reason `Too many failed authentication attempts`.
+- A successful authentication clears the host's counter.
+- Storage: a Caffeine cache with one-hour idle expiry and a 10,000-entry bound, so a flood of hosts cannot grow it without limit.
 
-### 3b. Per-Client WebSocket Rate Limiting (Bead: Luciferase-heam)
+## Layer 4: Size and count limits
 
-**Scope:** JSON messages from a single WebSocket session
-**Default:** 100 messages/second
-**Response on violation:** ERROR message (connection remains open)
+### Message size
 
-```json
-{"type": "ERROR", "message": "Rate limit exceeded"}
-```
+- `StreamingConfig.maxMessageSizeBytes()`: 65,536 bytes by default.
+- Counted as UTF-8 bytes, not Java characters.
+- A larger message closes the session with 4002 and reason `Message size limit exceeded`.
+- The check runs before the rate limit and before JSON parsing.
 
-### 3c. Auth Attempt Rate Limiting (Bead: vyik)
+### Session count
 
-**Scope:** Authentication failures per client host
-**Default:** 3 failed attempts → 60-second lockout
-**Response on lockout:** Close with code 4003 (Unauthorized)
+- `StreamingConfig.maxClientsPerServer()`: 50 by default, 10 in `testing()`.
+- The count check and the insert are done under one lock, so concurrent connects cannot exceed the limit.
+- A connect over the limit is closed with 4001 and reason `Server full`.
 
-**Memory management:** Auth limiters are stored in a Caffeine cache with 1-hour idle expiration and a 10,000-entry hard cap. This prevents the slow memory leak that would occur with a plain `ConcurrentHashMap` in long-running deployments.
+### Build queue
 
-## Layer 4: DoS Protection
+- `BuildConfig.maxQueueDepth()`: 100 by default. Admission is serialized.
+- A full queue rejects an invisible build. A visible build evicts the lowest-priority invisible build when one is queued. If none is queued, the visible build is rejected.
+- `AdaptiveRegionManager.backfillDirtyRegions` stops retrying when the queue is above 80% of `maxQueueDepth`. A rejected region stays dirty and is retried by the backfill task, which runs every 10 seconds.
+- Per-region circuit breaker: after `circuitBreakerFailureThreshold` consecutive failures, builds for that region are refused for `circuitBreakerTimeoutMs`.
 
-### Message Size Limits (Bead: Luciferase-heam)
+### Entities per region
 
-**Default:** 64 KB per JSON message
-**Counting:** UTF-8 byte-accurate (not Java character count) — Bead: Luciferase-us4t
-**Response:** Close with code 4002
+- `RenderingServerConfig.maxEntitiesPerRegion()`: 10,000 by default, 1,000 in `testing()`.
+- A new entity that would exceed the limit causes `IllegalStateException` in `AdaptiveRegionManager.updateEntity`. `EntityStreamConsumer` logs and skips that entity.
 
-```
-4002: Message size limit exceeded
-```
+### Upstream message size
 
-### Client Connection Limits
+- `PerformanceConfig.maxUpstreamMessageBytes()`: 1 MiB by default.
+- When buffered text from one upstream would exceed the cap, the consumer logs a warning, clears the buffer, closes that upstream connection, and reconnects with backoff.
 
-**Default:** 1000 concurrent WebSocket clients
-**Enforcement:** Atomic synchronized check during `onConnect` — prevents TOCTOU race (Bead: Luciferase-1026)
+### Per-client backpressure
 
-```
-4001: Server full
-```
+- `StreamingConfig.maxPendingSendsPerClient()`: 50 by default, 20 in `testing()`.
+- The streaming path reads a per-session counter and defers a region to a later cycle when the counter is at or above the threshold. The region is not dropped.
+- The counter covers frames that are buffered or in flight. A frame's slot is released when its send completes, whether the send succeeds or fails, so a slow client's backlog is bounded by the threshold.
 
-### Build Queue Depth Limits
+## Layer 5: Input handling
 
-The `RegionBuilder` enforces a maximum build queue depth. Requests beyond the limit are dropped with backpressure signaling rather than queued indefinitely, preventing memory exhaustion from fast-moving clients.
+### JSON and viewport validation
 
-### Per-Client Backpressure
+- Messages are parsed with Jackson. A parse failure or a failure while handling a message produces `{"type":"ERROR","message":"Invalid JSON: ..."}`.
+- A message without `type` produces `Missing 'type' field`. An unknown type produces `Unknown message type: <type>`.
+- `clientId` and `viewport` must be present. Within the viewport, `eye`, `lookAt` and `up` must have `x`, `y` and `z`, and `fovY`, `aspectRatio`, `nearPlane` and `farPlane` must be present.
+- Numeric checks in `ClientViewport`: `fovY` in (0, pi), `aspectRatio` positive, `nearPlane` positive, `farPlane` greater than `nearPlane`.
+- Failures are reported as ERROR messages. The session state does not change.
 
-Each client session tracks `pendingSends` (AtomicInteger). Region delivery is skipped when this exceeds `maxPendingSendsPerClient` (default: 100). Fast clients do not accumulate unbounded in-flight frames.
+### Safe JSON output
 
-## Layer 5: Input Validation
+ERROR messages and REST bodies are built from Java maps and serialized with Jackson, so strings are escaped. The code does not build JSON by concatenating client input.
 
-### JSON Message Validation (Bead: mppj)
+### Information redaction
 
-All required fields are null-checked on receipt. Nested fields are validated individually:
+When `SecurityConfig.redactSensitiveInfo()` is true (true in `secureDefaults()`), `/api/info` reports `upstreamCount` and omits upstream URIs and labels.
 
-```
-Missing 'type' field
-Missing 'clientId' field
-Missing 'viewport' field
-Invalid viewport: missing eye.x
-Invalid viewport: missing eye.y
-... (each coordinate validated)
-```
+## Security configuration reference
 
-Unknown message types are rejected:
+### SecurityConfig record
 
-```json
-{"type": "ERROR", "message": "Unknown message type: XYZ"}
-```
+| Field | Type | Meaning |
+|-------|------|---------|
+| `apiKey` | `String` | Bearer key. Null disables authentication. |
+| `redactSensitiveInfo` | `boolean` | Hide upstream details in `/api/info`. |
+| `tlsEnabled` | `boolean` | Serve HTTPS and WSS from a JKS keystore. |
+| `keystorePath` | `String` | Path to the keystore file. Required when TLS is on. |
+| `keystorePassword` | `String` | Keystore password. |
+| `keyManagerPassword` | `String` | Key manager password. |
+| `rateLimitEnabled` | `boolean` | Enable the global HTTP rate limit (3a). |
+| `rateLimitRequestsPerMinute` | `int` | Limit for 3a. |
 
-### Safe JSON Serialization (Bead: fr0y)
+The per-session message limit (3b) is in `StreamingConfig`. The auth attempt limit (3c) is fixed in code: 10 failures per 60 seconds. It has no configuration setting.
 
-Server-side JSON responses (ERROR messages, REST responses) use Jackson's `ObjectMapper` with safe defaults. String values are escaped before serialization, preventing JSON injection attacks.
-
-### Sensitive Info Redaction (Bead: 1sa4)
-
-The `/api/info` endpoint redacts sensitive configuration when `redactSensitiveInfo=true` (default in production):
-
-- **Redacted:** Full upstream URIs
-- **Exposed:** Only upstream count (`upstreamCount: 3`)
-
-This prevents leaking internal network topology to authenticated-but-untrusted clients.
-
-## Security Configuration Reference
-
-### SecurityConfig Record
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `apiKey` | `String?` | API key for Bearer token auth (`null` = no auth) |
-| `tlsEnabled` | `boolean` | Whether TLS is enabled |
-| `keystorePath` | `String?` | Path to JKS keystore file |
-| `keystorePassword` | `String?` | Keystore password |
-| `keyManagerPassword` | `String?` | Key manager password |
-| `globalRateLimitPerMinute` | `int` | Global HTTP rate limit |
-| `maxMessagesPerSecond` | `int` | Per-client WebSocket rate limit (default: 100) |
-| `maxAuthAttempts` | `int` | Auth failures before lockout (default: 3) |
-| `authLockoutSeconds` | `int` | Lockout duration in seconds (default: 60) |
-| `redactSensitiveInfo` | `boolean` | Redact upstreams from /api/info |
-
-### Factory Methods
+### Factory methods
 
 ```java
-// Production: API key + TLS required
+// Key required, TLS flag as given (keystore fields still need to be set)
 SecurityConfig.secure("your-api-key", true)
 
-// Development: no authentication
+// No authentication, no TLS, no rate limit (development only)
 SecurityConfig.permissive()
 ```
 
-## Threat Model
+## Threat model
 
-| Threat | Mitigations |
-|--------|-------------|
-| Eavesdropping | TLS (Layer 1) |
-| API key brute force | Auth rate limiting (Layer 3c), constant-time comparison (Layer 2) |
-| Message flood (HTTP) | Global rate limit (Layer 3a) |
-| Message flood (WS) | Per-client rate limit (Layer 3b) |
-| Large message attack | Message size limit (Layer 4) |
-| Connection flood | Client limit (Layer 4) |
-| Memory exhaustion (builds) | Build queue depth limit (Layer 4) |
-| Memory exhaustion (slow clients) | Per-client backpressure (Layer 4) |
-| JSON injection | Safe serialization (Layer 5) |
-| Internal network exposure | Sensitive info redaction (Layer 5) |
-| IP-based auth limiter leak | Caffeine-bounded auth limiter map |
+| Threat | Control |
+|--------|---------|
+| Eavesdropping | TLS (Layer 1), when enabled and the keystore is set |
+| Brute force of the API key | Failed-attempt limiter (3c); constant-time comparison (Layer 2) |
+| HTTP request flood | Global HTTP rate limit (3a) |
+| WebSocket message flood | Per-session message rate limit (3b) |
+| Large message | Size limit, 4002 (Layer 4) |
+| Connection flood | Session limit, 4001 (Layer 4) |
+| Build memory growth | Build queue depth limit and per-region circuit breaker (Layer 4) |
+| Entity memory growth | `maxEntitiesPerRegion` (Layer 4) |
+| Oversized upstream message | Upstream size cap and reconnect (Layer 4) |
+| Slow client memory growth | Per-client backpressure (Layer 4) |
+| JSON injection in responses | Jackson serialization of maps (Layer 5) |
+| Upstream topology exposure through `/api/info` | Redaction (Layer 5) |
+| Auth limiter map growth | Caffeine bound: one-hour idle expiry, 10,000 entries |
 
-## Security Best Practices
+## Gaps
 
-1. **Always use TLS in production** (`wss://`, HTTPS)
-2. **Rotate API keys regularly** (recommended: 90-day cycle)
-3. **Monitor `rejectionCount`** in `/api/metrics` — sustained rejections indicate attack
-4. **Use strong API keys** (≥ 32 bytes of cryptographic randomness)
-5. **Do not expose `/api/info` upstream URIs** (`redactSensitiveInfo=true` is default)
-6. **Set appropriate `maxMessageSizeBytes`** for your use case; 64 KB may be excessive
-7. **Configure `maxClientsPerServer`** based on available server memory and thread capacity
+1. Browser clients must offer the key in the `Sec-WebSocket-Protocol` header (`luciferase.bearer`, then the base64url key). A client that puts the key in a URL is not authenticated.
+2. `RenderingServer` does not call `RenderingServerConfig.validate()`. An API key with TLS off starts without TLS unless the caller validates.
+3. `secureDefaults()` leaves the keystore path null, and `start()` with TLS then fails with `IllegalStateException`.
+4. The keystore check tests existence only.
+5. The Origin header is not checked.
+6. No key rotation, no per-client identity, and no minimum key length.
+7. Secrets (API key, keystore password) are held as plain strings in the configuration record.
+
+## Best practices
+
+1. Run with TLS. The server cannot serve `wss://` without a keystore, so set `keystorePath` through the canonical `SecurityConfig` constructor.
+2. Call `RenderingServerConfig.validate()` on any record you build by hand.
+3. Generate the API key from a cryptographic random source. The code does not check its length or entropy.
+4. Keep `redactSensitiveInfo` true for any server reachable by clients you do not run.
+5. Watch `rateLimiter.rejectionCount` in `/api/metrics`. A steady rise suggests a misbehaving or hostile client.
+6. Set `maxMessageSizeBytes` and `maxClientsPerServer` for the memory your host can spare.
 
 ## References
 
-- **Architecture Overview:** `ARCHITECTURE.md`
-- **Configuration Guide:** `CONFIGURATION.md`
-- **Bead Traceability:** See `ARCHITECTURE.md#bead-traceability`
+- [ARCHITECTURE.md](ARCHITECTURE.md): components and known gaps
+- [CONFIGURATION.md](CONFIGURATION.md): record fields and defaults
+- [API.md](API.md): close codes, error messages, and REST responses
 
 ---
 
 **Document Version:** 1.0.0
-**Last Updated:** 2026-02-18
-**Maintained By:** Security Team
-**Review Cycle:** Quarterly
+**Last Updated**: 2026-12-16

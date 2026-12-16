@@ -1,512 +1,139 @@
-# Entity Management API
+# Entity management API
 
-**Last Updated**: 2026-01-04
+**Last Updated**: 2026-12-16
 **Status**: Current
+**Owner**: Project Maintainers
 
-The Entity Management API provides centralized entity lifecycle management for spatial indexing operations. This API handles entity creation, identification, spatial bounds, and lifecycle operations across both single trees and forest configurations.
+This document describes the entity types in the `entity` package (package `com.hellblazer.luciferase.lucien.entity`) and
+the `EntityManager` that stores entity records. Index-level insert, update and remove calls are on the spatial index
+itself; see [CORE_SPATIAL_INDEX_API.md](CORE_SPATIAL_INDEX_API.md). The index delegates entity bookkeeping to
+`EntityLifecycleManager`.
 
-## Core Entity Classes
+## EntityManager
 
-### EntityManager<ID, Content>
-
-The central entity management class that handles entity lifecycle operations.
+`EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Content>` keeps the `Entity` record for each ID and
+answers queries about them.
 
 ```java
-
-// Create entity manager with ID generator
-SequentialLongIDGenerator idGenerator = new SequentialLongIDGenerator();
-EntityManager<LongEntityID, GameObject> entityManager = 
-    new EntityManager<>(spatialIndex, idGenerator);
-
-// Insert entity at position
-Point3f position = new Point3f(100, 50, 200);
-GameObject player = new GameObject("Player");
-LongEntityID playerId = entityManager.insertEntity(position, (byte) 10, player);
-
-// Insert entity with bounds (for spanning entities)
-EntityBounds bounds = new EntityBounds(-25, -50, -25, 25, 50, 25);
-LongEntityID buildingId = entityManager.insertEntity(position, (byte) 8, building, bounds);
-
-// Update entity position
-entityManager.updateEntity(playerId, newPosition, (byte) 10);
-
-// Remove entity
-entityManager.removeEntity(playerId);
-
+EntityManager<MortonKey, LongEntityID, GameObject> entities =
+    new EntityManager<>(new SequentialLongIDGenerator());
 ```
 
-**Key Methods:**
-- `insertEntity(Point3f, byte, Content)` - Insert point entity
-- `insertEntity(Point3f, byte, Content, EntityBounds)` - Insert bounded entity
-- `updateEntity(ID, Point3f, byte)` - Update entity position
-- `removeEntity(ID)` - Remove entity from spatial index
-- `getEntity(ID)` - Retrieve entity by ID
-- `getAllEntities()` - Get all managed entities
-- `getEntityPosition(ID)` - Get current entity position
-- `getEntityBounds(ID)` - Get entity spatial bounds
+Constructors: `EntityManager(EntityIDGenerator<ID>)` and `EntityManager(EntityIDGenerator<ID>, Map<ID, Entity<Key, Content>>)`
+(the second takes the storage map).
 
-### Entity<ID, Content>
+| Method | Purpose |
+| ------ | ------- |
+| `ID generateEntityId()` | next ID from the generator |
+| `Set<ID> getAllEntityIds()` | every stored ID |
+| `Entity<Key, Content> getEntity(ID)` | the record |
+| `Content getEntityContent(ID)` | content only |
+| `List<Content> getEntitiesContent(List<ID>)` | content for each ID |
+| `Point3f getEntityPosition(ID)` | position |
+| `Map<ID, Point3f> getEntitiesWithPositions()` | every position |
+| `EntityBounds getEntityBounds(ID)` / `setEntityBounds(ID, EntityBounds)` | bounds |
+| `CollisionShape getEntityCollisionShape(ID)` / `setEntityCollisionShape(ID, CollisionShape)` | collision shape |
+| `int getEntitySpanCount(ID)` | nodes the entity occupies |
+| `void updateEntityPosition(ID, Point3f)` | move the entity record |
+| `Entity<Key, Content> removeEntity(ID)` | remove and return the record |
+| `List<ID> findEntitiesInRegion(float minX, float maxX, float minY, float maxY, float minZ, float maxZ)` | IDs in a box |
+| `int getEntityCount()`, `boolean isEmpty()` | counts |
+| `void setFrameManager(FrameManager)` | frame source for timing |
 
-Represents a spatial entity with position, content, and optional bounds.
+## Entity
+
+`Entity<Key extends SpatialKey<Key>, Content>` is the stored record.
+
+- Constructors: `Entity(Content content, Point3f position)` and `Entity(Content content, Point3f position, EntityBounds bounds)`.
+- Accessors: `getContent()`, `getPosition()`, `getBounds()`, `getCollisionShape()`, `getLocations()`, `getSpanCount()`,
+  `getDynamics()`.
+- Predicates: `hasBounds()`, `hasCollisionShape()`, `hasLocations()`.
+- Mutators: `setPosition`, `setBounds`, `setCollisionShape`, `setDynamics`, `addLocation`, `removeLocation`, `clearLocations`.
+
+## EntityBounds
+
+`EntityBounds` is an axis-aligned box, in absolute coordinates.
+
+- Constructors: `EntityBounds(Point3f min, Point3f max)`, `EntityBounds(Point3f center, float radius)` and
+  `EntityBounds(Point3f center, float halfWidth, float halfHeight, float halfDepth)`.
+- Static factory: `EntityBounds.point(Point3f position)`, a zero-extent box at the position.
+- Accessors: `getMinX()`, `getMinY()`, `getMinZ()`, `getMaxX()`, `getMaxY()`, `getMaxZ()`, `getMin()`, `getMax()`,
+  `getCenter()`, `volume()`.
+- Tests: `intersectsCube(float cubeX, float cubeY, float cubeZ, float cubeSize)` and `containedInCube(...)` with the same
+  arguments.
 
 ```java
-
-// Create entity
-LongEntityID entityId = new LongEntityID(42L);
-Point3f position = new Point3f(10, 20, 30);
-String content = "Player Character";
-EntityBounds bounds = new EntityBounds(-1, -1, -1, 1, 1, 1);
-
-Entity<LongEntityID, String> entity = new Entity<>(entityId, position, content, bounds);
-
-// Entity properties
-Point3f pos = entity.getPosition();
-String data = entity.getContent();
-EntityBounds entityBounds = entity.getBounds();
-boolean hasCustomBounds = entity.hasCustomBounds();
-
+EntityBounds box = new EntityBounds(new Point3f(-25, -50, -25), new Point3f(25, 50, 25));
+EntityBounds ball = new EntityBounds(new Point3f(0, 0, 0), 3.0f);
 ```
 
-### EntityBounds
+## Entity IDs
 
-Defines spatial boundaries for entities that span multiple spatial cells.
+`EntityID` (package `entity`) is an interface that extends `Comparable<EntityID>`.
+
+- `LongEntityID(long)`: `getValue()` returns the `long`.
+- `UUIDEntityID()`, `UUIDEntityID(UUID)` and `UUIDEntityID(String)`: `getValue()` returns the `UUID`.
 
 ```java
-
-// Create entity bounds (relative to entity position)
-EntityBounds bounds = new EntityBounds(
-
-    -50.0f, -25.0f, -30.0f,  // min offsets (x, y, z)
-     50.0f,  25.0f,  30.0f   // max offsets (x, y, z)
-
-);
-
-// Check if point is within bounds (relative to entity position)
-boolean contains = bounds.contains(relativePoint);
-
-// Get absolute bounds for entity at position
-Point3f entityPos = new Point3f(100, 100, 100);
-Spatial.Cube absoluteBounds = bounds.getAbsoluteBounds(entityPos);
-
-// Bounds properties
-float width = bounds.getWidth();   // max.x - min.x
-float height = bounds.getHeight(); // max.y - min.y  
-float depth = bounds.getDepth();   // max.z - min.z
-float volume = bounds.getVolume(); // width * height * depth
-
+LongEntityID a = new LongEntityID(42L);
+UUIDEntityID b = new UUIDEntityID(UUID.randomUUID());
 ```
 
-**Common Bound Patterns:**
+## ID generators
+
+`EntityIDGenerator<T extends EntityID>` has one abstract method, `T generateID()`, and a default `reset()`.
+
+- `SequentialLongIDGenerator`: constructors `()` (starts at 0) and `(long startValue)`. Produces `LongEntityID`.
+- `UUIDGenerator`: produces `UUIDEntityID`.
 
 ```java
-
-// Point entity (no bounds)
-EntityBounds pointBounds = EntityBounds.POINT; // (0,0,0) to (0,0,0)
-
-// Cube entity
-EntityBounds cubeBounds = EntityBounds.cube(5.0f); // -5 to +5 in all dimensions
-
-// Box entity  
-EntityBounds boxBounds = EntityBounds.box(10.0f, 5.0f, 2.0f); // custom dimensions
-
-// Sphere entity (approximated as cube)
-EntityBounds sphereBounds = EntityBounds.sphere(3.0f); // radius 3.0
-
+SequentialLongIDGenerator gen = new SequentialLongIDGenerator(1000L);
+LongEntityID first = gen.generateID();   // LongEntityID(1000); the next call gives 1001
 ```
 
-## Entity Identification
+## Records
 
-### EntityID Hierarchy
+- `EntityData<ID, Content>(ID id, Point3f position, byte level, Content content, EntityBounds bounds)`. It has no
+  timestamp component.
+- `EntityDistance<ID>(ID entityId, float distance)`. A `Comparable` record that carries the ID and the distance only.
 
-```java
+## Spanning
 
-// Base interface
-public interface EntityID extends Comparable<EntityID> {
-    String asString();
-}
+`EntitySpanningPolicy` is a class (not an enum). It has the nested enum `SpanningStrategy` with the constants
+`SINGLE_NODE_ONLY`, `SPAN_TO_OVERLAPPING` and `SPAN_TO_LEAVES_ONLY`.
 
-// Implementations
-LongEntityID longId = new LongEntityID(12345L);
-UUIDEntityID uuidId = new UUIDEntityID(UUID.randomUUID());
+Factory methods: `EntitySpanningPolicy.adaptive()`, `memoryOptimized()`, `performanceOptimized()` and `withSpanning()`.
+Accessors include `getStrategy()`, `isSpanningEnabled()`, `requiresBounds()` and `getMaxSpanNodes()`.
 
-```
+The policy is given to the index at construction. Read `AbstractSpatialIndex` for the constructor that takes it.
 
-### LongEntityID
+## Forest entities
 
-Efficient long-based entity identification.
-
-```java
-
-// Create long-based ID
-LongEntityID id1 = new LongEntityID(42L);
-LongEntityID id2 = LongEntityID.of(100L);
-
-// Comparison and operations
-boolean equal = id1.equals(id2);
-int comparison = id1.compareTo(id2);
-String stringRep = id1.asString(); // "42"
-long value = id1.getValue();
-
-```
-
-### UUIDEntityID
-
-UUID-based entity identification for distributed systems.
+`ForestEntityManager<Key, ID, Content>` (package `forest`) places entities into the trees of a `Forest`.
 
 ```java
-
-// Create UUID-based ID
-UUIDEntityID id1 = new UUIDEntityID();                    // Random UUID
-UUIDEntityID id2 = new UUIDEntityID(UUID.randomUUID());   // Specific UUID
-UUIDEntityID id3 = UUIDEntityID.fromString("123e4567-e89b-12d3-a456-426614174000");
-
-// Properties
-UUID uuid = id1.getUUID();
-String stringRep = id1.asString();
-
-```
-
-## ID Generation
-
-### EntityIDGenerator<ID>
-
-Interface for ID generation strategies.
-
-```java
-
-public interface EntityIDGenerator<ID extends EntityID> {
-    ID generateID();
-    void reset();        // Reset generator state
-    long getCount();     // Get generation count
-}
-
-```
-
-### SequentialLongIDGenerator
-
-Generates sequential long-based IDs for high-performance scenarios.
-
-```java
-
-// Create sequential generator
-SequentialLongIDGenerator generator = new SequentialLongIDGenerator();
-
-// Generate IDs
-LongEntityID id1 = generator.generateID(); // ID: 1
-LongEntityID id2 = generator.generateID(); // ID: 2
-LongEntityID id3 = generator.generateID(); // ID: 3
-
-// Generator state
-long count = generator.getCount(); // 3
-generator.reset(); // Start over from 1
-
-// Start from specific value
-SequentialLongIDGenerator custom = new SequentialLongIDGenerator(1000L);
-LongEntityID id = custom.generateID(); // ID: 1001
-
-```
-
-**Thread Safety:**
-
-```java
-
-// Thread-safe sequential generation
-SequentialLongIDGenerator generator = new SequentialLongIDGenerator();
-
-ExecutorService executor = Executors.newFixedThreadPool(10);
-List<Future<LongEntityID>> futures = new ArrayList<>();
-
-for (int i = 0; i < 1000; i++) {
-    futures.add(executor.submit(() -> generator.generateID()));
-}
-
-// All IDs will be unique across threads
-
-```
-
-### UUIDGenerator
-
-Generates UUID-based IDs for distributed systems.
-
-```java
-
-// Create UUID generator  
-UUIDGenerator generator = new UUIDGenerator();
-
-// Generate unique IDs
-UUIDEntityID id1 = generator.generateID();
-UUIDEntityID id2 = generator.generateID();
-
-// UUIDs are globally unique
-assert !id1.equals(id2);
-
-```
-
-## Entity Operations
-
-### EntityData<ID, Content>
-
-Wrapper for entity data with metadata.
-
-```java
-
-// Create entity data
-EntityData<LongEntityID, String> data = new EntityData<>(
-    entityId, 
-    position, 
-    content, 
-    System.currentTimeMillis() // timestamp
-);
-
-// Access data
-LongEntityID id = data.getEntityId();
-Point3f pos = data.getPosition();
-String content = data.getContent();
-long timestamp = data.getTimestamp();
-
-```
-
-### EntityDistance<ID, Content>
-
-Entity with distance information for proximity queries.
-
-```java
-
-// Created by k-NN queries
-List<EntityDistance<LongEntityID, String>> nearest = 
-    spatialIndex.kNearestNeighborsWithDistance(queryPoint, 5);
-
-for (EntityDistance<LongEntityID, String> result : nearest) {
-    LongEntityID id = result.getEntityId();
-    String content = result.getContent();
-    float distance = result.getDistance();
-    Point3f position = result.getPosition();
-    
-    System.out.printf("Entity %s at distance %.2f%n", id, distance);
-}
-
-```
-
-## Entity Spanning Policies
-
-### EntitySpanningPolicy
-
-Controls how large entities are handled across multiple spatial cells.
-
-```java
-
-public enum EntitySpanningPolicy {
-    SINGLE_CELL,    // Entity placed in one cell only
-    SPAN_CELLS,     // Entity spans multiple cells
-    REPLICATE       // Entity replicated in all intersecting cells
-}
-
-// Configure spanning policy
-spatialIndex.setEntitySpanningPolicy(EntitySpanningPolicy.SPAN_CELLS);
-
-// Insert large entity that spans multiple cells
-EntityBounds largeBounds = new EntityBounds(-100, -100, -100, 100, 100, 100);
-entityManager.insertEntity(centerPosition, (byte) 5, largeBuilding, largeBounds);
-
-```
-
-**Policy Behaviors:**
-- **SINGLE_CELL**: Entity stored in one cell based on center position
-- **SPAN_CELLS**: Entity stored in all cells it intersects  
-- **REPLICATE**: Entity duplicated in each intersecting cell
-
-## Integration Examples
-
-### Basic Entity Lifecycle
-
-```java
-
-// Setup
-SequentialLongIDGenerator idGen = new SequentialLongIDGenerator();
-Octree<LongEntityID, GameObject> spatialIndex = new Octree<>(idGen, 10, (byte) 20);
-EntityManager<LongEntityID, GameObject> entityManager = 
-    new EntityManager<>(spatialIndex, idGen);
-
-// Create and insert entities
-GameObject player = new GameObject("Player");
-LongEntityID playerId = entityManager.insertEntity(
-    new Point3f(0, 0, 0), (byte) 10, player);
-
-GameObject building = new GameObject("Building");
-EntityBounds buildingBounds = new EntityBounds(-50, -25, -50, 50, 75, 50);
-LongEntityID buildingId = entityManager.insertEntity(
-    new Point3f(200, 0, 200), (byte) 8, building, buildingBounds);
-
-// Query nearby entities
-List<LongEntityID> nearby = spatialIndex.kNearestNeighbors(
-    new Point3f(10, 0, 10), 5, 100.0f);
-
-// Update entity position
-entityManager.updateEntity(playerId, new Point3f(10, 0, 10), (byte) 10);
-
-// Remove entity
-entityManager.removeEntity(buildingId);
-
-```
-
-### Forest Integration
-
-```java
-
-// Entity manager for forest operations
 Forest<MortonKey, LongEntityID, GameObject> forest = new Forest<>();
-ForestEntityManager<LongEntityID, GameObject> forestEM = 
-    new ForestEntityManager<>(forest);
-
-// Configure entity assignment strategy
-forestEM.setAssignmentStrategy(AssignmentStrategy.SPATIAL_BOUNDS);
-
-// Insert entities - automatically assigned to appropriate trees
-LongEntityID id1 = forestEM.insertEntity(new Point3f(100, 0, 100), player);
-LongEntityID id2 = forestEM.insertEntity(new Point3f(500, 0, 500), npc);
-
-// Cross-tree operations handled automatically
-forestEM.updateEntityPosition(id1, new Point3f(600, 0, 600)); // May migrate trees
-List<LongEntityID> nearbyAcrossTrees = forestEM.findKNearestNeighbors(
-    new Point3f(400, 0, 400), 10);
-
+ForestEntityManager<MortonKey, LongEntityID, GameObject> forestEntities =
+    new ForestEntityManager<>(forest, new SequentialLongIDGenerator());
+forestEntities.setAssignmentStrategy(strategy);   // a TreeAssignmentStrategy
+List<LongEntityID> ids = forestEntities.insertBatch(positions, contents, (byte) 10);
 ```
 
-### Batch Operations
+Constructors: `ForestEntityManager(Forest, EntityIDGenerator)` and `ForestEntityManager(Forest, EntityIDGenerator,
+TreeAssignmentStrategy)`. Its batch methods are `insertBatch`, `insertBatchParallel` and `insertBatchWithSpanning`. The
+`TreeAssignmentStrategy` interface (in `forest`) chooses the tree for an entity on insert and for a migration.
 
-```java
+## Batch loading
 
-// Bulk entity insertion for performance
-List<Point3f> positions = generatePositions(10000);
-List<GameObject> entities = generateEntities(10000);
+Batch insertion and bulk loading are on the index. See [BULK_OPERATIONS_API.md](BULK_OPERATIONS_API.md).
 
-// Enable bulk loading
-spatialIndex.enableBulkLoading();
+## Errors
 
-// Batch insert
-List<LongEntityID> ids = entityManager.insertBatch(positions, entities, (byte) 10);
+The entity package does not define `EntityAlreadyExistsException` or `SpatialIndexException`. Check the Javadoc of the
+method being called for the exceptions it declares.
 
-// Finalize bulk loading
-spatialIndex.finalizeBulkLoading();
+## Related
 
-```
-
-### Custom Entity Types
-
-```java
-
-// Custom entity with rich data
-public class GameEntity {
-    private String name;
-    private EntityType type;
-    private Properties properties;
-    private List<Component> components;
-    
-    // ... getters and setters
-}
-
-// Use with entity manager
-EntityManager<UUIDEntityID, GameEntity> gameEntityManager = 
-    new EntityManager<>(spatialIndex, new UUIDGenerator());
-
-GameEntity dragon = new GameEntity("Ancient Dragon", EntityType.NPC);
-UUIDEntityID dragonId = gameEntityManager.insertEntity(
-    dragonPosition, (byte) 5, dragon, largeBounds);
-
-```
-
-## Performance Considerations
-
-### ID Generation Performance
-
-```java
-
-// Sequential IDs: ~100M IDs/second (single thread)
-SequentialLongIDGenerator fastGen = new SequentialLongIDGenerator();
-
-// UUID IDs: ~2M IDs/second (single thread)  
-UUIDGenerator secureGen = new UUIDGenerator();
-
-// Choose based on requirements:
-// - Sequential: High performance, single system
-// - UUID: Distributed systems, global uniqueness
-
-```
-
-### Memory Efficiency
-
-```java
-
-// Efficient entity storage
-EntityBounds.POINT;                    // Singleton for point entities
-EntityBounds.cube(size);               // Cached common sizes
-entity.hasCustomBounds();              // Avoid bounds overhead for point entities
-
-// Bulk operations reduce per-entity overhead
-entityManager.insertBatch(positions, contents, level);
-
-```
-
-### Thread Safety
-
-All entity management operations are thread-safe:
-
-```java
-
-// Concurrent entity operations
-ExecutorService executor = Executors.newFixedThreadPool(8);
-
-// Safe concurrent insertions
-executor.submit(() -> entityManager.insertEntity(pos1, level, content1));
-executor.submit(() -> entityManager.insertEntity(pos2, level, content2));
-executor.submit(() -> entityManager.updateEntity(id, newPos, level));
-
-```
-
-## Best Practices
-
-### 1. ID Generator Selection
-
-- Use `SequentialLongIDGenerator` for single-system, high-performance scenarios
-- Use `UUIDGenerator` for distributed systems or when global uniqueness is required
-- Reset generators appropriately when restarting systems
-
-### 2. Entity Bounds
-
-- Use `EntityBounds.POINT` for point entities to minimize memory overhead
-- Define bounds relative to entity center position
-- Consider spanning policy impact on query performance
-
-### 3. Batch Operations
-
-- Use bulk loading for large initial datasets
-- Batch related operations when possible
-- Enable bulk loading before large insertions, disable afterward
-
-### 4. Entity Lifecycle
-
-- Remove entities promptly when no longer needed
-- Update positions incrementally rather than remove/reinsert
-- Use appropriate precision levels for different entity types
-
-## Error Handling
-
-```java
-
-try {
-    entityManager.insertEntity(position, level, content);
-} catch (IllegalArgumentException e) {
-    // Invalid position, level, or content
-} catch (EntityAlreadyExistsException e) {
-    // Entity ID already exists
-} catch (SpatialIndexException e) {
-    // General spatial index error
-}
-
-// Safe entity retrieval
-Optional<Entity<ID, Content>> entity = entityManager.getEntitySafe(entityId);
-if (entity.isPresent()) {
-    // Process entity
-}
-
-```
+- [CORE_SPATIAL_INDEX_API.md](CORE_SPATIAL_INDEX_API.md): insert, update and remove on the index
+- [BULK_OPERATIONS_API.md](BULK_OPERATIONS_API.md): batch insertion
+- [FOREST_MANAGEMENT_API.md](FOREST_MANAGEMENT_API.md): forests

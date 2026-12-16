@@ -1,56 +1,50 @@
 # gRPC Module
 
-**Last Updated**: 2026-01-04
-**Status**: Current
+**Last Updated**: 2026-12-16
+**Status**: Active
+**Owner**: Project maintainers
 
-Protocol Buffer definitions for ghost layer synchronization in distributed spatial indices
+Protocol Buffer definitions and gRPC service contracts for distributed spatial-index coordination: ghost-layer exchange, bubble migration, committee voting, and balance coordination. The module holds only `.proto` sources. Java classes are generated at build time by `protobuf-maven-plugin`.
 
-## Overview
+## Files
 
-The gRPC module provides Protocol Buffer message definitions and gRPC services for synchronizing ghost layer data between distributed Forest instances. Ghost layers represent boundary entities from neighboring spatial partitions that are cached locally for efficient cross-partition queries.
+Under `grpc/src/main/proto/lucien/` (counts as of 2026-12-16):
 
-## Features
+| File | Package | Messages | Services |
+|------|---------|----------|----------|
+| `ghost.proto` | `lucien.ghost` | 15 (plus the `GhostType` enum) | `GhostExchange` |
+| `migration.proto` | `lucien.migration` | 10 | `BubbleMigrationService` |
+| `committee.proto` | `lucien.committee` | 3 | `CommitteeService` |
+| `balance.proto` | `lucien.balance` | 8 | `BalanceCoordinator` |
 
-- **Ghost Element Serialization**: Efficient Protocol Buffer messages for spatial entities
-- **Batch Operations**: Support for bulk ghost synchronization
-- **Real-Time Streaming**: Bidirectional streaming for live ghost updates
-- **Multi-Key Support**: Handles both Morton (Octree) and Tetree keys
-- **Timestamped Updates**: Incremental synchronization support
+Each file sets its own Java package with `option java_package`:
 
-## Architecture
+- `ghost.proto`: `com.hellblazer.luciferase.lucien.forest.ghost.proto`
+- `migration.proto`: `com.hellblazer.luciferase.lucien.distributed.migration.proto`
+- `committee.proto`: `com.hellblazer.luciferase.simulation.consensus.committee.proto`
+- `balance.proto`: `com.hellblazer.luciferase.lucien.balancing.proto`
 
-```
-grpc/
-└── src/main/proto/lucien/
-    └── ghost.proto              # Ghost layer Protocol Buffer definitions
-```
+## Ghost layer (`ghost.proto`)
 
-## Protocol Buffer Definitions
+### Messages
 
-### Message Types
+- `Point3f`: position (x, y, z)
+- `EntityBounds`: bounding box
+- `SpatialKey`: `type_id` string plus `payload` bytes. It is a generic envelope, not a oneof over the key types.
+- `MortonKey`: `morton_code` (uint64) and `level`
+- `TetreeKey`: `low`, `high` (uint64) and `level`
+- `GhostElement`: one ghost entity, with spatial key, entity id, serialized content, position, bounds, owner rank, tree id, timestamp, level, and a refinement flag
+- `GhostBatch`: repeated `GhostElement` with source rank, source tree id, and timestamp
+- `GhostRequest`: requester rank and tree id, a `GhostType`, and boundary keys (`SpatialKey`)
+- `GhostUpdate`: a oneof of insert, update, or remove
+- `GhostRemoval`: entity id and source tree id
+- `GhostAck`: entity id, success flag, error message
+- `SyncRequest` and `SyncResponse`: sync since a timestamp; the response holds batches, sync time, and total element count
+- `StatsRequest` and `StatsResponse`
 
-**Core Types:**
+`GhostType` values: `NONE` (0), `FACES` (1), `EDGES` (2), `VERTICES` (3). Higher values give more complete coverage and cost more memory and network.
 
-- `Point3f` - 3D position (x, y, z)
-- `EntityBounds` - AABB bounding box (min, max)
-- `SpatialKey` - Polymorphic key (MortonKey | TetreeKey)
-
-**Ghost Messages:**
-
-- `GhostElement` - Complete ghost entity with position, bounds, content, ownership
-- `GhostBatch` - Collection of ghost elements for bulk transfer
-- `GhostRequest` - Request for ghost elements from boundary keys
-- `GhostUpdate` - Insert/update/remove notification
-- `GhostRemoval` - Entity removal notification
-- `GhostAck` - Acknowledgment with success/error status
-
-**Synchronization:**
-
-- `SyncRequest` - Request ghosts changed since timestamp
-- `SyncResponse` - Batch response with sync time and element count
-- `StatsRequest` / `StatsResponse` - Ghost layer statistics
-
-### gRPC Service
+### Service
 
 ```protobuf
 service GhostExchange {
@@ -59,135 +53,76 @@ service GhostExchange {
     rpc SyncGhosts(SyncRequest) returns (SyncResponse);
     rpc GetGhostStats(StatsRequest) returns (StatsResponse);
 }
-```protobuf
+```
 
-## Usage Example
+Generated names: `GhostExchangeGrpc` (stub and `GhostExchangeImplBase`).
 
-### Generated Java Classes
-
-Protocol Buffers generates Java classes in package `com.hellblazer.luciferase.lucien.forest.ghost.proto`:
-
-- `GhostElement`
-- `GhostBatch`
-- `GhostExchangeGrpc` (service stub)
-- etc.
-
-### Client Example
+### Client example
 
 ```java
 import com.hellblazer.luciferase.lucien.forest.ghost.proto.*;
+import com.google.protobuf.ByteString;
+import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 
-// Create gRPC channel
-var channel = ManagedChannelBuilder
+ManagedChannel channel = ManagedChannelBuilder
     .forAddress("remote-host", 50051)
-    .usePlaintext()
+    .usePlaintext()    // use TLS in any real deployment; see GrpcCredentialFactory in common
     .build();
 
-// Create blocking stub
-var ghostStub = GhostExchangeGrpc.newBlockingStub(channel);
+var stub = GhostExchangeGrpc.newBlockingStub(channel);
 
-// Request ghosts for boundary keys
 var request = GhostRequest.newBuilder()
     .setRequesterRank(0)
-    .setRequesterTreeId(12345)
+    .setRequesterTreeId(12345L)
     .setGhostType(GhostType.FACES)
     .addBoundaryKeys(SpatialKey.newBuilder()
-        .setMorton(MortonKey.newBuilder()
-            .setMortonCode(0x123456789ABCDEFL)
-            .build())
+        .setTypeId("morton")
+        .setPayload(ByteString.copyFrom(mortonKeyBytes))  // encode the key yourself; see below
         .build())
     .build();
 
-GhostBatch batch = ghostStub.requestGhosts(request);
+GhostBatch batch = stub.requestGhosts(request);
 for (GhostElement ghost : batch.getElementsList()) {
     System.out.println("Ghost entity: " + ghost.getEntityId());
 }
-```java
+```
 
-### Server Example
+`SpatialKey` carries its key as bytes, so `MortonKey` and `TetreeKey` are separate messages that the caller serializes into the payload. Check the lucien side for how the payload is encoded before relying on a format.
 
-```java
-import io.grpc.stub.StreamObserver;
+`mortonKeyBytes` is a `byte[]` you build. The message shape is fixed by `ghost.proto`; the byte encoding of the payload is not defined in this module.
 
-public class GhostExchangeService
-    extends GhostExchangeGrpc.GhostExchangeImplBase {
+### Server side
 
-    private final Forest forest;
+`GhostExchangeServiceImpl` in the `lucien-distributed` module (`lucien-distributed/src/main/java/com/hellblazer/luciferase/lucien/forest/ghost/grpc/`) extends `GhostExchangeGrpc.GhostExchangeImplBase`. It takes a `GhostLayerProvider`, which returns the local ghost layer for a tree ID. The `GhostLayer` class in `lucien` (`lucien/src/main/java/com/hellblazer/luciferase/lucien/forest/ghost/GhostLayer.java`) is the ghost store behind that provider. The client side is `GhostServiceClient` and `GrpcGhostChannel`, in the same package.
 
-    @Override
-    public void requestGhosts(GhostRequest request,
-                            StreamObserver<GhostBatch> responseObserver) {
-        // Collect ghosts from forest ghost layer
-        var ghosts = forest.collectGhosts(
-            request.getBoundaryKeysList(),
-            request.getGhostType()
-        );
+## Other services
 
-        var batch = GhostBatch.newBuilder()
-            .addAllElements(ghosts)
-            .setSourceRank(forest.getRank())
-            .setSourceTreeId(forest.getTreeId())
-            .setTimestamp(Timestamps.fromMillis(System.currentTimeMillis()))
-            .build();
+Each service is defined in this module and implemented in one of the modules below.
 
-        responseObserver.onNext(batch);
-        responseObserver.onCompleted();
-    }
-}
-```java
+- `BubbleMigrationService` (`migration.proto`, Java package `com.hellblazer.luciferase.lucien.distributed.migration.proto`): entity migration, view-synchrony acks, deferred updates, streaming migration events, and a health check. The server is the private `BubbleMigrationServiceImpl` inside `GrpcBubbleNetworkChannel` in the `simulation` module (`simulation/src/main/java/com/hellblazer/luciferase/simulation/distributed/network/GrpcBubbleNetworkChannel.java`), which also creates the client stubs.
+- `CommitteeService` (`committee.proto`, Java package `com.hellblazer.luciferase.simulation.consensus.committee.proto`): proposals, votes, and quorum queries. Implemented by `CommitteeServiceImpl` in `simulation` (`simulation/src/main/java/com/hellblazer/luciferase/simulation/consensus/committee/CommitteeServiceImpl.java`).
+- `BalanceCoordinator` (`balance.proto`, Java package `com.hellblazer.luciferase.lucien.balancing.proto`): refinement requests, balance coordination, statistics, and violation exchange. The server is `BalanceCoordinatorServer`, the client is `BalanceCoordinatorClient`, and `GrpcBalanceExchange` wraps the client. All three are in `lucien-distributed` (`lucien-distributed/src/main/java/com/hellblazer/luciferase/lucien/balancing/grpc/`).
 
-## Integration with Lucien Forest
+The `lucien` module contains no gRPC service implementations.
 
-The gRPC ghost messages are used by Lucien's Forest module for distributed spatial index coordination:
-
-- **GhostLayer**: Manages boundary entities from neighboring processes
-- **Forest**: Uses GhostExchange service to synchronize ghost elements
-- **RemoteGhostProvider**: gRPC client for fetching remote ghosts
-- **GhostLayerSynchronizer**: Periodic sync of ghost layer state
-
-See [lucien/doc/GHOST_API.md](../lucien/doc/GHOST_API.md) for details.
-
-## Build and Code Generation
+## Build
 
 ```bash
-# Generate Protocol Buffer Java code
-mvn protobuf:compile
-
-# Compile module
-mvn compile -pl grpc
-
-# Run tests
+mvn compile -pl grpc      # runs protobuf generation and compiles
 mvn test -pl grpc
-```bash
+```
 
-Generated files are placed in `target/generated-sources/protobuf/`.
+Generated sources are under `grpc/target/generated-sources/protobuf/`.
 
 ## Dependencies
 
-- **gRPC-Java**: Core gRPC runtime (`io.grpc`)
-- **Protocol Buffers**: Message serialization (`com.google.protobuf`)
-- **grpc-protobuf**: gRPC Protocol Buffer integration
-- **grpc-stub**: Service stub generation
+From `grpc/pom.xml`: `grpc-protobuf`, `grpc-stub`, and `annotations-api`. `protobuf-maven-plugin` and `build-helper-maven-plugin` run the generation.
 
-## Performance Characteristics
+## Not in this module
 
-- **Message Size**: Ghost elements are 100-500 bytes depending on content size
-- **Serialization**: ~1-2 μs per ghost element
-- **Batch Transfer**: Efficient for 100-10,000 elements per batch
-- **Streaming**: Bi-directional for real-time updates with backpressure
-
-## Ghost Type Levels
-
-The `GhostType` enum defines the depth of ghost layer:
-
-- `NONE` (0): No ghost layer
-- `FACES` (1): Face neighbors only (most common)
-- `EDGES` (2): Face and edge neighbors
-- `VERTICES` (3): Face, edge, and vertex neighbors (complete)
-
-Higher levels provide more complete ghost coverage but increase memory and network costs.
+`RemoteGhostProvider` and `GhostLayerSynchronizer` do not exist in the repository (checked 2026-12-16). For the current ghost-layer wiring, see `lucien/doc/GHOST_API.md`.
 
 ## License
 
-AGPL-3.0 - See [LICENSE](../LICENSE) for details
+AGPL-3.0. See the root `LICENSE` file.
