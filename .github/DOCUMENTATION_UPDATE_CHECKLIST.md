@@ -1,6 +1,10 @@
 # Documentation Update Checklist
 
+**Last Updated**: 2026-12-16
+
 **Purpose**: Ensure all documentation stays current when merging significant code changes.
+
+**File locations** (checked 2026-12-16): `PROJECT_STATUS.md`, `ARCHITECTURE_SUMMARY.md`, `API_DOCUMENTATION_INDEX.md` and `LUCIEN_ARCHITECTURE.md` are in `lucien/doc/`. `TEST_COVERAGE_SUMMARY.md` and `HISTORICAL_FIXES_REFERENCE.md` do not exist in the repository, so the steps that name them have no target until one is created.
 
 **When to Use**: Before merging any feature branch or pull request with significant changes.
 
@@ -8,15 +12,9 @@
 
 ## Quick Reference
 
-Use this checklist when:
+Use this checklist when you add features or APIs, change existing APIs or behavior, fix a significant bug, change performance by more than 10%, or refactor architecture.
 
-- ✅ Adding new features or APIs
-- ✅ Changing existing APIs or behavior
-- ✅ Fixing significant bugs
-- ✅ Improving performance (>10% change)
-- ✅ Refactoring architecture
-- ❌ Trivial bug fixes with no behavioral change
-- ❌ Code formatting or comment-only changes
+Skip it for trivial bug fixes with no behavioral change, and for code formatting or comment-only changes.
 
 ---
 
@@ -288,20 +286,20 @@ Fix it as part of your PR:
 
 ## Common Mistakes to Avoid
 
-❌ **Don't**: Update code without updating examples  
-- ✅ **Do**: Find all examples and update them to match new behavior
+**Don't**: Update code without updating examples  
+- **Do**: Find all examples and update them to match new behavior
 
-❌ **Don't**: Add features without documenting them  
-- ✅ **Do**: Create documentation before marking feature complete
+**Don't**: Add features without documenting them  
+- **Do**: Create documentation before marking feature complete
 
-❌ **Don't**: Copy-paste outdated performance claims  
-- ✅ **Do**: Run benchmarks and update PERFORMANCE_METRICS_MASTER.md
+**Don't**: Copy-paste outdated performance claims  
+- **Do**: Run benchmarks and update PERFORMANCE_METRICS_MASTER.md
 
-❌ **Don't**: Break links when moving files  
-- ✅ **Do**: Search for all references and update them
+**Don't**: Break links when moving files  
+- **Do**: Search for all references and update them
 
-❌ **Don't**: Leave documentation headers with old dates  
-- ✅ **Do**: Update "Last Updated" date in all changed docs
+**Don't**: Leave documentation headers with old dates  
+- **Do**: Update "Last Updated" date in all changed docs
 
 ---
 

@@ -1,131 +1,83 @@
 # Multi-Process Integration Tests
 
-**Last Updated**: 2026-02-10
+**Last Updated**: 2026-12-16
+**Status**: Active source, disabled in CI. Each test class is skipped when the `CI` environment variable is `true` (tracked as Luciferase-nz5).
 
 ## Overview
 
-These integration tests validate distributed simulation behavior with **real multi-process execution** using ProcessBuilder and actual gRPC network communication.
+These tests run distributed simulation behavior across real JVM processes. Each test starts `MigrationTestNode` in child JVMs with `ProcessBuilder`, and the nodes exchange entities over `GrpcBubbleNetworkChannel` (real gRPC on TCP). Unit tests in `src/test` use `FakeNetworkChannel` instead.
 
-Unlike unit tests that use `FakeNetworkChannel` for in-memory mocking, these tests:
-- ✅ Spawn separate JVM processes
-- ✅ Use `GrpcBubbleNetworkChannel` for real TCP communication
-- ✅ Validate entity migration across process boundaries
-- ✅ Test failure scenarios (network partitions, process crashes)
-- ✅ Verify conservation laws and causal consistency
+Counts as of 2026-12-16: 5 test classes, 11 `@Test` annotations, 1 node class (`MigrationTestNode`), all in this directory.
 
-## Test Structure
+## Test classes
 
-### TwoProcessMigrationTest
-- **Purpose**: Validate entity migration between 2 processes
-- **Scenarios**:
-  - Entity conservation (no duplication or loss)
-  - Bidirectional migration
-  - Causal consistency (lamport clocks)
-- **Duration**: ~60 seconds
-- **Entities**: 20-40 entities total
+| Class | Scenario |
+|-------|----------|
+| `TwoProcessMigrationTest` | Entity migration between two processes: conservation, bidirectional moves, Lamport clock ordering |
+| `ThreeProcessTopologyTest` | Three-node cluster formation, split (node disconnect), merge (node reconnect) |
+| `ProcessCrashTest` | Crash of a child process and detection |
+| `NetworkPartitionTest` | Network partition and recovery |
+| `ByzantineNodeTest` | Malformed or adversarial messages from a node |
 
-### ThreeProcessTopologyTest
-- **Purpose**: Validate 3-node cluster operations
-- **Scenarios**:
-  - Cluster formation with 3 nodes
-  - Split operation (node disconnect)
-  - Merge operation (node reconnect)
-- **Duration**: ~90-120 seconds
-- **Entities**: 30 entities total
+Each class carries `@DisabledIfEnvironmentVariable(named = "CI", matches = "true")` with the reason "CI scheduling makes timing assertions non-deterministic. Tracked: Luciferase-nz5."
 
-## Running Tests
+## Running
 
-### Run All Integration Tests
+Failsafe runs these tests; surefire excludes them (see `simulation/pom.xml`, `**/integration/multiprocess/**/*Test.java`).
+
 ```bash
-mvn verify
+# One integration test class (failsafe, verify phase)
+mvn verify -pl simulation -Dit.test=TwoProcessMigrationTest
+mvn verify -pl simulation -Dit.test=ThreeProcessTopologyTest
+
+# Unit tests only (these classes are excluded from surefire)
+mvn test -pl simulation
 ```
 
-### Run Specific Test
-```bash
-mvn verify -Dit.test=TwoProcessMigrationTest
-mvn verify -Dit.test=ThreeProcessTopologyTest
-```
+The `CI` variable must be unset or not `true`, or the classes are skipped.
 
-### Run Normal Unit Tests (excludes integration tests)
-```bash
-mvn test
-```
+## Node process
 
-## Architecture
+`MigrationTestNode` is the child process. Per `MigrationTestNode.java`:
 
-### Node Process Pattern
-Each test spawns `MigrationTestNode` instances as separate JVM processes:
+- It creates a `GrpcBubbleNetworkChannel`.
+- It runs a single-thread scheduled executor every 10 ms (100 Hz) to tick the simulation and increment a Lamport clock (`AtomicLong`).
+- It prints log markers on stdout.
 
 ```
 Test Process (JUnit)
-├─ startNodeProcess("Node1", port1, port2, entityCount)
-│  └─ java MigrationTestNode Node1 <port1> <port2> <entityCount>
-│     ├─ GrpcBubbleNetworkChannel (real gRPC)
-│     ├─ RealTimeController (100 Hz tick)
-│     └─ Octree spatial index
-└─ startNodeProcess("Node2", port2, port1, 0)
-   └─ java MigrationTestNode Node2 <port2> <port1> 0
+  startNodeProcess("Node1", port1, port2, entityCount)
+    java MigrationTestNode Node1 <port1> <port2> <entityCount>
+      GrpcBubbleNetworkChannel (gRPC, TCP)
+      scheduled executor, 10 ms tick
+  startNodeProcess("Node2", port2, port1, 0)
+    java MigrationTestNode Node2 <port2> <port1> 0
 ```
 
-### Synchronization via Log Markers
-Tests monitor node logs for coordination markers:
-- `READY` - Node initialized and ready
-- `ENTITIES_SPAWNED` - Initial entities created
-- `ENTITY_ARRIVED` - Entity migrated from peer
-- `ENTITY_COUNT: N` - Current entity count (for conservation)
-- `LAMPORT_CLOCK: N` - Current lamport clock (for causality)
+Each child's output is redirected to a temporary log file created with `Files.createTempFile` in the JVM temp directory. `TwoProcessMigrationTest` deletes these files in its cleanup.
 
-### Dynamic Port Allocation
-All tests use `findAvailablePort()` to avoid port conflicts:
-```java
-var node1Port = findAvailablePort(); // e.g., 54321
-var node2Port = findAvailablePort(); // e.g., 54322
-```
+### Log markers
 
-## CI/CD Integration
+The tests poll node logs for these markers (strings printed by `MigrationTestNode`):
 
-### Surefire (Unit Tests)
-- Runs during `mvn test` phase
-- **Excludes** integration tests: `**/integration/multiprocess/**/*Test.java`
-- Fast execution (~5-10 minutes for all unit tests)
+- `READY`: node initialized
+- `ENTITIES_SPAWNED`: initial entities created
+- `ENTITY_ARRIVED`: an entity migrated from the peer
+- `ENTITY_COUNT: N`: current entity count, used for conservation checks
+- `LAMPORT_CLOCK: N`: printed every 100 ticks, used for causality checks
 
-### Failsafe (Integration Tests)
-- Runs during `mvn verify` phase
-- **Includes** only: `**/integration/multiprocess/**/*Test.java`
-- Slower execution (~10-15 minutes for all integration tests)
+### Ports
 
-### GitHub Actions
-Integration tests run in CI after all unit tests pass:
-```yaml
-- name: Run Integration Tests
-  run: mvn verify -DskipTests=false
-```
+The tests call `findAvailablePort()` to get dynamic ports. Do not hardcode ports.
 
-## Troubleshooting
+## Status and gaps
 
-### Test Hangs
-- Check log files in `/tmp/` (printed in test output)
-- Look for gRPC initialization failures
-- Verify no port conflicts on CI runners
-
-### Test Flakiness
-- Integration tests may be disabled in CI with `@DisabledIfEnvironmentVariable(named = "CI", matches = "true")`
-- Network timing variability can cause occasional failures
-- Increase timeout durations if needed
-
-### Port Conflicts
-- Always use `findAvailablePort()` for dynamic allocation
-- Never hardcode ports in tests
-
-## Future Enhancements
-
-Planned additional tests (see bead Luciferase-pofk):
-- **NetworkPartitionTest**: Simulate network partition and recovery
-- **ProcessCrashTest**: Validate crash detection and recovery
-- **ByzantineNodeTest**: Test malformed message quarantine
+- The five test classes exist and are compiled from `src/integration-test/java`. They are disabled in CI, so no CI job runs them.
+- `NetworkPartitionTest`, `ProcessCrashTest` and `ByzantineNodeTest` exist. Their assertions depend on child-process timing. They were not run for this document, so their pass state is unverified.
+- Durations are not recorded. Run them locally to measure.
 
 ## References
 
-- ProcessBuilder spike: `simulation/src/test/java/.../spike/ProcessBuilderSpikeTest.java`
-- TwoNodeExample: `simulation/src/test/java/.../examples/TwoNodeExampleTest.java`
-- GrpcBubbleNetworkChannel: `simulation/src/main/java/.../network/GrpcBubbleNetworkChannel.java`
+- `simulation/src/test/java/com/hellblazer/luciferase/simulation/spike/ProcessBuilderSpikeTest.java`
+- `simulation/src/test/java/com/hellblazer/luciferase/simulation/examples/TwoNodeExampleTest.java`
+- `simulation/src/main/java/com/hellblazer/luciferase/simulation/distributed/network/GrpcBubbleNetworkChannel.java`

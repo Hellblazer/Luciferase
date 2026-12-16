@@ -1,432 +1,164 @@
 # Neighbor Detection API
 
-**Last Updated**: 2026-01-04
+**Last Updated**: 2026-12-16
 **Status**: Current
+**Owner**: Lucien Module Team
 
 ## Overview
 
-The Neighbor Detection API provides topological neighbor finding for spatial indices, enabling efficient identification of adjacent elements in 3D space. This API is essential for ghost element creation, collision detection optimization, and spatial queries.
+The `com.hellblazer.luciferase.lucien.neighbor` package finds the cells that touch a given cell. Ghost layer creation (`GhostBoundaryDetector`) and collision candidate search use it. The package has three types:
 
-**Key Features**:
+- `NeighborDetector<Key>`: the interface.
+- `MortonNeighborDetector`: for `Octree`, using Morton grid arithmetic.
+- `TetreeNeighborDetector`: for `Tetree`, using the t8code connectivity tables through `Tet.faceNeighbor`.
 
-- Face, edge, and vertex neighbor detection
-- Boundary element identification
-- O(1) performance for Octree (Morton codes)
-- Support for both Octree and Tetree spatial indices
-- Thread-safe operations
+## Contract: geometric neighbors
+
+The find methods return geometric neighbors. They do not check whether the neighbor cell exists in the index. A returned key can name an empty cell. Callers that need occupied neighbors must test each key, for example with `SpatialIndex.containsSpatialKey(key)`. `GhostBoundaryDetector` and `TwoOneBalanceChecker` do this.
 
 ## Quick Start
 
 ```java
-
-// Create neighbor detector for your spatial index type
 Octree<LongEntityID, String> octree = new Octree<>(idGenerator, 10, (byte) 21);
 NeighborDetector<MortonKey> detector = new MortonNeighborDetector(octree);
 
-// Find face neighbors
-List<MortonKey> faceNeighbors = detector.findNeighbors(key, GhostType.FACES);
+List<MortonKey> faces = detector.findFaceNeighbors(key);
+List<MortonKey> faceAndEdge = detector.findEdgeNeighbors(key);
+List<MortonKey> all = detector.findVertexNeighbors(key);
 
-// Find all neighbors (faces, edges, vertices)
-List<MortonKey> allNeighbors = detector.findNeighbors(key, GhostType.VERTICES);
-
-// Check if element is at boundary
-boolean atBoundary = detector.isBoundaryElement(key);
-
-// Get boundary directions
-Set<Direction> boundaryDirs = detector.getBoundaryDirections(key);
-
+Set<NeighborDetector.Direction> boundary = detector.getBoundaryDirections(key);
 ```
+
+`idGenerator` is an `EntityIDGenerator<LongEntityID>`, for example a `SequentialLongIDGenerator`.
 
 ## API Reference
 
-### NeighborDetector Interface
+### NeighborDetector
 
 ```java
-
 public interface NeighborDetector<Key extends SpatialKey<Key>> {
-    
-    /**
+    List<Key> findFaceNeighbors(Key element);
+    List<Key> findEdgeNeighbors(Key element);     // includes face neighbors
+    List<Key> findVertexNeighbors(Key element);   // includes face and edge neighbors
 
-     * Find neighbors based on ghost type.
-     * 
-     * @param key The spatial key to find neighbors for
-     * @param ghostType Type of neighbors (FACES, EDGES, VERTICES)
-     * @return List of neighbor keys
+    default List<Key> findNeighbors(Key element, GhostType type);  // NONE, FACES, EDGES, VERTICES
 
-     */
+    boolean isBoundaryElement(Key element, Direction direction);
+    Set<Direction> getBoundaryDirections(Key element);
 
-    List<Key> findNeighbors(Key key, GhostType ghostType);
-    
-    /**
-
-     * Find neighbors with ownership information.
-     * 
-     * @param key The spatial key
-     * @param ghostType Type of neighbors
-     * @return List of neighbors with owner rank information
-
-     */
-
-    default List<NeighborInfo<Key>> findNeighborsWithInfo(Key key, GhostType ghostType);
-    
-    /**
-
-     * Check if element is at a boundary.
-     * 
-     * @param key The spatial key
-     * @return true if element has missing neighbors
-
-     */
-
-    boolean isBoundaryElement(Key key);
-    
-    /**
-
-     * Get directions where element is at boundary.
-     * 
-     * @param key The spatial key
-     * @return Set of boundary directions
-
-     */
-
-    Set<Direction> getBoundaryDirections(Key key);
+    List<NeighborInfo<Key>> findNeighborsWithOwners(Key element, GhostType type);
 }
-
 ```
 
-### Direction Enumeration
+`findNeighbors` dispatches on `GhostType`. `NONE` returns an empty list. The `GhostType` enum is `com.hellblazer.luciferase.lucien.forest.ghost.GhostType`.
+
+### Direction
+
+`NeighborDetector.Direction` is a six-value enum for the Cartesian half-axes: `POSITIVE_X`, `NEGATIVE_X`, `POSITIVE_Y`, `NEGATIVE_Y`, `POSITIVE_Z`, `NEGATIVE_Z`. It tests whether an element lies on the domain boundary along an axis. It does not describe topological neighbors. A tetrahedron has four triangular faces, so use the find methods for neighbors.
+
+`MortonKey.Direction` is a different enum with 26 values. It is used by `MortonKey.neighbor(Direction)`. Do not mix the two.
+
+### NeighborInfo
 
 ```java
-
-public enum Direction {
-    // Primary face directions
-    LEFT(-1, 0, 0),      // -X
-    RIGHT(1, 0, 0),      // +X
-    DOWN(0, -1, 0),      // -Y
-    UP(0, 1, 0),         // +Y
-    BACK(0, 0, -1),      // -Z
-    FRONT(0, 0, 1),      // +Z
-    
-    // Edge directions (12 total)
-    LEFT_DOWN(-1, -1, 0),
-    LEFT_UP(-1, 1, 0),
-    // ... etc
-    
-    // Vertex directions (8 total)
-    LEFT_DOWN_BACK(-1, -1, -1),
-    LEFT_DOWN_FRONT(-1, -1, 1),
-    // ... etc
-    
-    public boolean isFace();
-    public boolean isEdge();
-    public boolean isVertex();
-    public boolean isPositive();
-    public Point3f getOffset();
-}
-
-```
-
-### NeighborInfo Record
-
-```java
-
 public record NeighborInfo<Key extends SpatialKey<Key>>(
     Key neighborKey,
-    int ownerRank,      // Process that owns this neighbor
-    boolean isLocal,    // True if neighbor is on same process
-    Direction direction // Direction from source to neighbor
+    int ownerRank,
+    long treeId,
+    boolean isLocal
 ) {}
-
 ```
 
-## Implementation Details
+### findNeighborsWithOwners
 
-### Morton Neighbor Detector (Octree)
+Both implementations throw `UnsupportedOperationException`. No partition ownership resolver is wired into either detector. The message refers to bead Luciferase-8neqb. Use the three find methods for single-index work. Distributed ghost wiring goes through `GhostBoundaryDetector`, which takes ownership through `setElementOwner`.
 
-Efficient O(1) neighbor finding using bit manipulation:
+## Morton Neighbor Detector (Octree)
 
-```java
+`MortonNeighborDetector(Octree<?, ?> octree)` builds each neighbor key by adding a fixed offset, scaled by the cell size at the element's level, to the decoded grid coordinates. It then re-encodes the result with `MortonCurve.encode`.
 
-public class MortonNeighborDetector implements NeighborDetector<MortonKey> {
-    
-    @Override
-    public List<MortonKey> findNeighbors(MortonKey key, GhostType ghostType) {
-        List<MortonKey> neighbors = new ArrayList<>();
-        
-        // Decode Morton key to coordinates
-        int level = key.level();
-        long morton = key.mortonCode();
-        int[] coords = MortonCurve.decode3D(morton);
-        
-        // Add face neighbors
-        if (ghostType.includesFaces()) {
-            for (Direction dir : Direction.faceDirections()) {
-                MortonKey neighbor = computeNeighbor(coords, level, dir);
-                if (neighbor != null) {
-                    neighbors.add(neighbor);
-                }
-            }
-        }
-        
-        // Add edge neighbors
-        if (ghostType.includesEdges()) {
-            // Similar for edge directions
-        }
-        
-        // Add vertex neighbors
-        if (ghostType.includesVertices()) {
-            // Similar for vertex directions
-        }
-        
-        return neighbors;
-    }
-}
+- `findFaceNeighbors` uses the face offsets (at most 6 keys).
+- `findEdgeNeighbors` uses the face and edge offsets (at most 18 keys).
+- `findVertexNeighbors` uses all offsets (at most 26 keys).
 
-```
+A candidate is kept only if each coordinate is in `[0, Constants.MAX_COORD]`. The domain does not wrap, so a cell on the domain edge has no neighbor across it.
 
-### Tetree Neighbor Detector
+`isBoundaryElement(key, direction)` tests the cell's coordinates against the domain limits. For example, `NEGATIVE_X` is true when the x coordinate is 0.
 
-Uses connectivity tables and type transitions:
+## Tetree Neighbor Detector
 
-```java
+`TetreeNeighborDetector(Tetree<?, ?> tetree)` works on the `TetreeKey` of an element. `keyToTet(TetreeKey)` rebuilds the `Tet`. Each face neighbor comes from `Tet.faceNeighbor(face)` over the four faces. A returned neighbor is the non-conforming face neighbor from the SFC connectivity. It can share between zero and three vertices with the element, so do not check neighbors by counting shared vertices.
 
-public class TetreeNeighborDetector implements NeighborDetector<TetreeKey> {
-    
-    @Override
-    public List<TetreeKey> findNeighbors(TetreeKey key, GhostType ghostType) {
-        List<TetreeKey> neighbors = new ArrayList<>();
-        
-        // Reconstruct Tet from key
-        Tet tet = keyToTet(key);
-        
-        // Find face neighbors using connectivity
-        if (ghostType.includesFaces()) {
-            for (int face = 0; face < 4; face++) {
-                TetreeKey neighbor = findFaceNeighbor(tet, face);
-                if (neighbor != null) {
-                    neighbors.add(neighbor);
-                }
-            }
-        }
-        
-        // Edge and vertex neighbors use similar approach
-        
-        return neighbors;
-    }
-    
-    /**
+- `findFaceNeighbors` returns up to 4 keys. The element itself is removed.
+- `findEdgeNeighbors` adds the neighbors that share an edge to the face neighbors, and drops duplicates through a set.
+- `findVertexNeighbors` adds the neighbors that share a vertex to the edge neighbors.
 
-     * Convert TetreeKey back to Tet for neighbor computation.
+`isBoundaryElement` takes the min and max coordinates of the tetrahedron's `coordinates()` and compares them with the domain limit `(1 << Constants.getMaxRefinementLevel()) - 1`.
 
-     */
-
-    public Tet keyToTet(TetreeKey key);
-}
-
-```
+The tetrahedron type numbering follows t8code dtet (see `CLAUDE.md`, "Tet type numbering"). The S0-S5 labels are retired.
 
 ## Usage Patterns
 
-### Pattern 1: Simple Neighbor Queries
+### Check occupancy of face neighbors
 
 ```java
-
-// Find all face neighbors
 NeighborDetector<MortonKey> detector = new MortonNeighborDetector(octree);
-List<MortonKey> faceNeighbors = detector.findNeighbors(key, GhostType.FACES);
-
-// Process each neighbor
-for (MortonKey neighbor : faceNeighbors) {
-    // Check if neighbor exists
+for (MortonKey neighbor : detector.findFaceNeighbors(key)) {
     if (octree.containsSpatialKey(neighbor)) {
-        // Process existing neighbor
+        // neighbor cell is occupied
     } else {
-        // Neighbor doesn't exist - potential ghost
+        // empty cell: a candidate for a ghost or a boundary check
     }
 }
-
 ```
 
-### Pattern 2: Boundary Detection
+### Find boundary elements
 
 ```java
-
-// Identify all boundary elements
 Set<MortonKey> boundaryElements = new HashSet<>();
 for (MortonKey key : octree.getSpatialKeys()) {
-    if (detector.isBoundaryElement(key)) {
+    if (!detector.getBoundaryDirections(key).isEmpty()) {
         boundaryElements.add(key);
-        
-        // Get specific boundary directions
-        Set<Direction> dirs = detector.getBoundaryDirections(key);
-        System.out.println("Boundary at: " + dirs);
     }
 }
-
 ```
 
-### Pattern 3: Ghost Creation
+### Ghost layer
 
 ```java
-
-// Use neighbor detection for ghost creation
-GhostBoundaryDetector<MortonKey, ID, Content> ghostDetector =
-    new GhostBoundaryDetector<>(octree, detector, GhostType.FACES, GhostAlgorithm.MINIMAL);
-
-// Detector is used internally to find ghost candidates
+var ghostDetector = new GhostBoundaryDetector<MortonKey, LongEntityID, String>(
+    octree, detector, GhostType.FACES, GhostAlgorithm.MINIMAL);
 ghostDetector.createGhostLayer();
-
+GhostLayer<MortonKey, LongEntityID, String> layer = ghostDetector.getGhostLayer();
 ```
 
-### Pattern 4: Collision Optimization
+`GhostAlgorithm` values are `MINIMAL`, `DEEP_COVERAGE`, `AGGRESSIVE`, `ADAPTIVE` and `CUSTOM`. See [GHOST_API.md](GHOST_API.md).
+
+### Collision candidates
+
+Collect the occupied neighbors of an element, then test only those cells:
 
 ```java
-
-// Use neighbors for collision detection optimization
-public List<CollisionPair> findPotentialCollisions(Key element) {
-    List<CollisionPair> pairs = new ArrayList<>();
-    
-    // Only check neighbors instead of entire tree
-    List<Key> neighbors = detector.findNeighbors(element, GhostType.VERTICES);
-    
-    for (Key neighbor : neighbors) {
-        if (spatialIndex.containsSpatialKey(neighbor)) {
-            // Check collision between element and neighbor
-            pairs.add(new CollisionPair(element, neighbor));
-        }
-    }
-    
-    return pairs;
-}
-
+List<MortonKey> candidates = detector.findVertexNeighbors(key).stream()
+    .filter(octree::containsSpatialKey)
+    .toList();
 ```
 
-## Performance Characteristics
+## Performance
 
-### Morton Neighbor Detection (Octree)
+The tree has no benchmark for the neighbor detectors, so this document gives no timings. Morton detection does a fixed number of offset computations per call. Tetree detection decodes the key to a `Tet` and calls `faceNeighbor` for each face. Its cost grows with the key level. For measured figures, see [PERFORMANCE_METRICS_MASTER.md](PERFORMANCE_METRICS_MASTER.md).
 
-| Operation | Complexity | Typical Time |
-| ----------- | ------------ | -------------- |
-| Face neighbors | O(1) | ~10 ns |
-| Edge neighbors | O(1) | ~15 ns |
-| Vertex neighbors | O(1) | ~20 ns |
-| Boundary check | O(1) | ~50 ns |
+## Thread Safety
 
-### Tetree Neighbor Detection
-
-| Operation | Complexity | Typical Time |
-| ----------- | ------------ | -------------- |
-| Face neighbors | O(level) | ~200 ns |
-| Edge neighbors | O(level) | ~300 ns |
-| Vertex neighbors | O(level) | ~400 ns |
-| Key to Tet | O(level) | ~150 ns |
-
-## Advanced Features
-
-### Custom Neighbor Filtering
-
-```java
-
-// Filter neighbors based on custom criteria
-List<MortonKey> filteredNeighbors = detector.findNeighbors(key, GhostType.FACES)
-    .stream()
-    .filter(neighbor -> {
-        // Only neighbors at same or finer level
-        return neighbor.level() >= key.level();
-    })
-    .collect(Collectors.toList());
-
-```
-
-### Neighbor Caching
-
-```java
-
-// Cache frequently accessed neighbors
-public class CachedNeighborDetector<Key> implements NeighborDetector<Key> {
-    private final NeighborDetector<Key> delegate;
-    private final Map<Key, List<Key>> cache = new ConcurrentHashMap<>();
-    
-    @Override
-    public List<Key> findNeighbors(Key key, GhostType ghostType) {
-        String cacheKey = key + ":" + ghostType;
-        return cache.computeIfAbsent(cacheKey, 
-            k -> delegate.findNeighbors(key, ghostType));
-    }
-}
-
-```
-
-### Multi-Level Neighbors
-
-```java
-
-// Find neighbors at different levels
-public List<Key> findMultiLevelNeighbors(Key key, GhostType type) {
-    List<Key> neighbors = new ArrayList<>();
-    
-    // Same level neighbors
-    neighbors.addAll(detector.findNeighbors(key, type));
-    
-    // Parent level neighbors
-    Key parent = key.parent();
-    if (parent != null) {
-        neighbors.addAll(detector.findNeighbors(parent, type));
-    }
-    
-    // Child level neighbors (if subdivided)
-    for (int i = 0; i < 8; i++) {
-        Key child = key.child(i);
-        neighbors.addAll(detector.findNeighbors(child, type));
-    }
-    
-    return neighbors;
-}
-
-```
-
-## Implementation Notes
-
-### Octree Specifics
-
-- Uses direct bit manipulation on Morton codes
-- No tree traversal required
-- Handles boundary wrapping for periodic domains
-- Efficient for uniform grids
-
-### Tetree Specifics
-
-- Requires reconstruction of Tet from TetreeKey
-- Uses connectivity tables for type transitions
-- More complex due to tetrahedral geometry
-- Handles S0-S5 subdivision correctly
+Each detector holds a reference to its index and no other mutable state. Results are computed per call. Index modifications still need the index's own synchronization.
 
 ## Error Handling
 
-```java
-
-try {
-    List<Key> neighbors = detector.findNeighbors(key, ghostType);
-} catch (IllegalArgumentException e) {
-    // Invalid key or ghost type
-    log.error("Invalid neighbor query: {}", e.getMessage());
-} catch (IllegalStateException e) {
-    // Spatial index in invalid state
-    log.error("Spatial index error: {}", e.getMessage());
-}
-
-```
-
-## Best Practices
-
-1. **Cache Detectors**: Create once and reuse for multiple queries
-2. **Batch Queries**: Process multiple keys together for better cache utilization
-3. **Level Awareness**: Consider level differences in multi-resolution trees
-4. **Memory Efficiency**: Use iterators for large neighbor sets
-5. **Thread Safety**: Detectors are thread-safe, but spatial index modifications require synchronization
+- A null index passed to a constructor throws `NullPointerException`.
+- `findNeighborsWithOwners` throws `UnsupportedOperationException`.
 
 ## See Also
 
-- [Ghost API](GHOST_API.md) - Using neighbor detection for ghost creation
-- [Core Spatial Index API](CORE_SPATIAL_INDEX_API.md) - Spatial index operations
-- [Collision Detection API](COLLISION_DETECTION_API.md) - Using neighbors for collision optimization
+- [GHOST_API.md](GHOST_API.md): ghost layers that use neighbor detection
+- [CORE_SPATIAL_INDEX_API.md](CORE_SPATIAL_INDEX_API.md): index operations, including `containsSpatialKey` and `getSpatialKeys`
+- [COLLISION_DETECTION_API.md](COLLISION_DETECTION_API.md): collision queries

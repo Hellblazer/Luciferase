@@ -1,153 +1,36 @@
 # Performance Metrics Master Reference
 
-**Last Updated**: 2025-12-25
-**Purpose**: Single source of truth for all spatial index performance metrics
+**Last Updated**: 2026-12-16
+**Status**: Current
+**Owner**: Project Maintainers
 
-> **IMPORTANT**: All performance documentation should reference these numbers. Do not duplicate performance metrics in other files.
+**Purpose**: The single place for lucien performance figures. Other documents link here instead of copying numbers.
 
-> **NOTE**: Performance metrics include complete comparisons of all 4 spatial indices: Octree, Tetree, SFCArrayIndex, and Prism.
+**Rule for every figure**: each figure below names its source (benchmark class or test, in the tree) and the date it
+was recorded. A figure whose source is not in the tree is marked as unverified. Nothing here was re-measured for this
+revision; the dates tell you how old each figure is. Code changes after a run can invalidate the run.
 
-> **NEW**: SFCArrayIndex benchmarks added (December 25, 2025). LITMAX/BIGMIN optimization complete for Octree, Tetree, and SFCArrayIndex. k-NN unlimited distance fix deployed.
+## Source status
 
-## RDR-010 pi1.7: PyramidKey (128-bit) vs MortonKey (64-bit) Microbenchmark (2026-05-30)
+| Section | Source | Recorded | Status |
+|---------|--------|----------|--------|
+| Four-way index comparison | `lucien/src/test/java/com/hellblazer/luciferase/lucien/benchmark/FourWaySpatialIndexBenchmark.java` | 2025-12-25 | Source exists |
+| Octree, Tetree, Prism comparison | `.../benchmark/OctreeVsTetreeVsPrismBenchmark.java` | 2025-08-03 | Source exists; run predates the 2025-07-11 and later code changes |
+| PyramidKey vs MortonKey | `.../benchmark/PyramidKeyVsMortonKeyBenchmark.java` | 2026-05-30 | Source exists |
+| Morton encoding baseline | `.../benchmark/baseline/MortonEncodingBaselineBenchmark.java` | 2025-12-08 | Source exists; no numbers recorded |
+| Ray traversal, contour memory, rendering baselines | none | 2025-12-08 | Source does not exist in the tree; no numbers recorded |
+| 12-DOP containment | none named | 2026-03 | Unverified; no benchmark class named |
+| AABT traversal | none named | undated | Unverified |
+| k-NN cache and concurrency | none named | 2025-12-06 | Unverified; no benchmark class named |
+| Ghost layer | `lucien-distributed/src/test/java/com/hellblazer/luciferase/lucien/ghost/GhostPerformanceBenchmark.java` | 2025-07-13 | Source exists |
 
-**Benchmark**: `PyramidKeyVsMortonKeyBenchmark.java` (JMH, Throughput). Quantifies the cost of the 128-bit
-two-`long` `PyramidKey` relative to the 64-bit one-`long` `MortonKey` — RDR-010 Finding #7 / Cost-risk §312
-(validate the representation before any at-scale hybrid deployment).
+## Four-way comparison (2025-12-25)
 
-**Authoritative numbers** (forked `-f 1 -wi 3 -i 5 × 1s`, `keyCount=10000`, JDK 25 GraalVM):
+Source: `FourWaySpatialIndexBenchmark`, after the LITMAX/BIGMIN `cells(Q)` change. World size 10,000 units, level 10,
+k=10 for k-NN, 5 benchmark iterations. Prism is excluded from this benchmark. Prism covers the full cube (`Prism.java` bounds check on x, y, z), so a triangular-domain reason does not apply. Check the exclusion against the benchmark source.
+Each cell is the time relative to the fastest index for that row (1.00x is fastest).
 
-| Benchmark | Morton (1-long) | Pyramid (2-long) | Ratio |
-|-----------|-----------------|------------------|-------|
-| `compareTo` | 190.5 ± 10.0 ops/ms | 110.6 ± 3.7 ops/ms | **Pyramid ≈ 1.72× the compare cost** |
-| `skipListGet` | 1.131 ± 0.25 ops/ms | 0.938 ± 0.04 ops/ms | **Pyramid ≈ 1.21× slower at scale** |
-
-**Conclusion**: the 128-bit key's per-comparison overhead is ~1.7× (a two-`long` lexicographic compare vs
-one), and `ConcurrentSkipListMap` lookup — comparison-dominated, O(log n) compares per get — is ~1.2×
-slower. Both are modest constant factors. At Luciferase's typical workload (≤10⁵ elements) the storage
-delta is ~1 MB (16 vs 8 bytes/key) and the lookup penalty is sub-millisecond — **the two-`long`
-representation is validated** (RDR-010 Finding #7). The 640 GB-vs-320 GB key-storage figure (Knapp §7
-40·10⁹-element scale) remains a future at-scale caveat, not a concern at current workloads.
-
-**JMH wiring note**: pi1.7 added the `jmh-generator-annprocess` annotation processor to `lucien/pom.xml`
-(test compile) so `@Benchmark` classes generate their `META-INF/BenchmarkList` — this makes all of the
-repo's JMH benchmarks runnable. Run in-process via `mvn -pl lucien exec:java
--Dexec.mainClass=...PyramidKeyVsMortonKeyBenchmark -Dexec.classpathScope=test -Dexec.args="-f 0 ..."`.
-
-## Epic 0: Baseline Measurements (Bead 0.1 - December 8, 2025)
-
-Four JMH benchmarks established to measure pre-optimization baselines for Epic 1-4:
-
-### 1. Morton Encoding Baseline (Epic 1)
-
-**Benchmark**: `MortonEncodingBaselineBenchmark.java`
-
-Measures Morton encoding operations per second before SIMD optimizations.
-
-**Metrics to collect**:
-
-- `benchmarkMortonEncode`: Raw Morton curve encoding throughput (ops/sec)
-- `benchmarkCalculateMortonIndex`: Full Morton index calculation including quantization (ops/sec)
-- `benchmarkMortonDecode`: Morton decoding throughput (ops/sec)
-- `benchmarkMortonRoundTrip`: Encode + decode round-trip performance (ops/sec)
-
-**Target improvement (Epic 1)**: 2-4x speedup with SIMD
-
-**Location**: `lucien/src/test/java/.../benchmark/baseline/MortonEncodingBaselineBenchmark.java`
-
-### 2. Ray Traversal Baseline (Epic 2)
-
-**Benchmark**: `RayTraversalBaselineBenchmark.java`
-
-Measures average nodes visited per ray intersection before beam optimization.
-
-**Metrics to collect**:
-
-- Octree ray intersection (all hits, first hit, within distance)
-- Tetree ray intersection (all hits, first hit, within distance)
-- Average traversal time per ray (ms)
-
-**Target improvement (Epic 2)**: 30-50% reduction in nodes visited with beam optimization
-
-**Dataset dependency**: Uses `small_sparse_10.dataset` (10.7M entities)
-
-**Location**: `lucien/src/test/java/.../benchmark/baseline/RayTraversalBaselineBenchmark.java`
-
-### 3. Contour Memory Baseline (Epic 3)
-
-**Benchmark**: `ContourMemoryBaselineBenchmark.java`
-
-Measures memory footprint of contour normals in ESVO nodes.
-
-**Current implementation**:
-
-- 4 bytes per node (32-bit descriptor)
-- Layout: [contour_ptr(24 bits) | contour_mask(8 bits)]
-
-**Metrics to collect**:
-
-- Contour packing throughput (ops/sec)
-- Contour mask extraction throughput (ops/sec)
-- Contour pointer extraction throughput (ops/sec)
-- Memory usage per node (bytes)
-
-**Target improvement (Epic 3)**: Optimized contour representation for reduced bandwidth
-
-**Location**: `lucien/src/test/java/.../benchmark/baseline/ContourMemoryBaselineBenchmark.java`
-
-### 4. Rendering Performance Baseline (Epic 4)
-
-**Benchmark**: `RenderingPerformanceBaselineBenchmark.java`
-
-Measures FPS (frames per second) with various dataset sizes before GPU optimization.
-
-**Metrics to collect**:
-
-- Full frame render FPS (800x600, 1920x1080)
-- Primary ray casting only (no shading)
-- Tiled rendering (8x8 tiles simulating GPU workgroups)
-
-**Target improvement (Epic 4)**: GPU-accelerated ESVO rendering
-
-**Dataset dependency**: Uses `small_sparse_10.dataset` (10.7M entities)
-
-**GPU requirement**: Requires `dangerouslyDisableSandbox=true` for GPU access
-
-**Location**: `lucien/src/test/java/.../benchmark/baseline/RenderingPerformanceBaselineBenchmark.java`
-
-### Running the Baseline Benchmarks
-
-```bash
-
-# Morton encoding (Epic 1)
-
-cd lucien && ../mvnw exec:java -Dexec.mainClass=com.hellblazer.luciferase.lucien.benchmark.baseline.MortonEncodingBaselineBenchmark
-
-# Ray traversal (Epic 2) - requires datasets from Bead 0.4
-
-cd lucien && ../mvnw exec:java -Dexec.mainClass=com.hellblazer.luciferase.lucien.benchmark.baseline.RayTraversalBaselineBenchmark
-
-# Contour memory (Epic 3)
-
-cd lucien && ../mvnw exec:java -Dexec.mainClass=com.hellblazer.luciferase.lucien.benchmark.baseline.ContourMemoryBaselineBenchmark
-
-# Rendering performance (Epic 4) - requires GPU and datasets
-
-cd lucien && ../mvnw exec:java -Dexec.mainClass=com.hellblazer.luciferase.lucien.benchmark.baseline.RenderingPerformanceBaselineBenchmark -DdangerouslyDisableSandbox=true
-```
-
-**Note**: Actual baseline numbers will be populated when benchmarks are run. Epic 1-4 optimizations will be measured against these baselines.
-
-## SFCArrayIndex & LITMAX/BIGMIN Optimization (December 25, 2025)
-
-### FourWaySpatialIndexBenchmark Results
-
-Comprehensive comparison of Octree, Tetree, and SFCArrayIndex after LITMAX/BIGMIN cells(Q) optimization.
-Note: Prism excluded from this benchmark due to triangular domain constraints.
-
-**Test Configuration**: World size 10,000 units, level 10, k=10 for k-NN, 5 benchmark iterations
-
-#### 1,000 Entities
+### 1,000 entities
 
 | Operation | SFCArrayIndex | Octree | Tetree |
 |-----------|---------------|--------|--------|
@@ -155,7 +38,7 @@ Note: Prism excluded from this benchmark due to triangular domain constraints.
 | Range Query | 1.00x (fastest) | 2.05x | 6.42x |
 | K-NN | 1.00x (fastest) | 3.21x | 4.13x |
 
-#### 10,000 Entities
+### 10,000 entities
 
 | Operation | SFCArrayIndex | Octree | Tetree |
 |-----------|---------------|--------|--------|
@@ -163,7 +46,7 @@ Note: Prism excluded from this benchmark due to triangular domain constraints.
 | Range Query | 1.00x (tied) | 1.00x (tied) | 1.35x |
 | K-NN | 2.05x | 1.95x | 1.00x (fastest) |
 
-#### 50,000 Entities
+### 50,000 entities
 
 | Operation | SFCArrayIndex | Octree | Tetree |
 |-----------|---------------|--------|--------|
@@ -171,68 +54,28 @@ Note: Prism excluded from this benchmark due to triangular domain constraints.
 | Range Query | 3.25x | 3.38x | 1.00x (fastest) |
 | K-NN | 3.37x | 5.16x | 1.00x (fastest) |
 
-**Key Findings**
+In this run SFCArrayIndex was fastest at small scale (under 10K entities), and Tetree was fastest at 50K entities
+for range queries and k-NN.
 
-- **Performance Crossover**: SFCArrayIndex dominates at small scale (<10K), Tetree dominates at large scale (50K+)
-- **LITMAX/BIGMIN Impact**: Tetree range queries improved dramatically with grid-cell based optimization
-- **Use SFCArrayIndex** for: Write-heavy workloads, static datasets, memory-constrained environments
-- **Use Tetree** for: Read-heavy workloads with 10K+ entities
+### LITMAX/BIGMIN cells(Q) by index
 
-### LITMAX/BIGMIN Algorithm Implementation
+| Index | cells(Q) method |
+|-------|-----------------|
+| Octree | Direct Morton intervals (`MortonKeyInterval`) |
+| SFCArrayIndex | Direct Morton intervals |
+| Tetree | Grid-cell hybrid: Morton intervals over grid cells, then the 6 tetrahedra per cell are enumerated |
 
-All three indexes now implement the LITMAX/BIGMIN algorithm from de Berg et al. (2025):
+Tetree keys store 6 bits per level (3 coordinate bits and 3 type bits), which breaks Morton order. The grid-cell
+hybrid works around that.
 
-| Index | cells(Q) Method | Notes |
-|-------|----------------|-------|
-| Octree | Direct Morton intervals | `MortonKeyInterval` return type |
-| SFCArrayIndex | Direct Morton intervals | Same as Octree |
-| Tetree | Grid-cell hybrid | Morton on grid cells, enumerate 6 tets per cell |
+## Octree, Tetree and Prism comparison (2025-08-03)
 
-**Tetree Special Case**: TetreeKeys encode 6 bits/level (3 xyz + 3 type), breaking Morton order. Solution: Apply LITMAX/BIGMIN to underlying grid cells, then enumerate all 6 tetrahedra (S0-S5) per cell.
+Source: `OctreeVsTetreeVsPrismBenchmark`. Recorded environment: Mac OS X aarch64, Java HotSpot 64-Bit Server VM
+(recorded as version 24), 16 processors, 512 MB. The run predates the 2025-07-11 change that altered insertion
+behaviour and the later December and March changes, so treat these figures as history. They are not a current
+measurement.
 
-### k-NN Unlimited Distance Fix (December 25, 2025)
-
-Fixed bug where `kNearestNeighbors(point, k, Float.MAX_VALUE)` returned 0 results.
-
-**Root Cause**: SFC range calculated at level 0 (coarsest) while entities stored at finer level (e.g., 15). Morton codes at different levels are incompatible.
-
-**Solution**: Full scan fallback when `maxDistance >= Constants.MAX_COORD`
-
-```java
-if (maxDistance >= Constants.MAX_COORD) {
-    performFullScanKNN(queryPoint, k, maxDistance, candidates, addedToCandidates);
-    return;
-}
-```
-
-**Tests Fixed**: `OctreeKNearestNeighborTest.testKNNPerformance`, `OctreeBalancingTest.testNodeSplitting`, `SpatialIndexKNNGeometricValidationTest.testAdaptiveRadiusExpansion`
-
----
-
-## 12-DOP Exact Containment Performance (RDR-002, March 2026)
-
-Replacement of SAT/determinant-based methods with permutohedron-based 12-DOP.
-
-| Operation | Old Method | Old Cost | 12-DOP | 12-DOP Cost | Speedup |
-|-----------|-----------|----------|--------|-------------|---------|
-| Point containment | containsUltraFast (determinant) | ~4.1 ns (84 ops) | contains12DOP | ~4.2 ns (11 ops) | ~1x (JIT-equivalent) |
-| AABB-vs-tet intersection | SAT (incomplete, 1.2% FP) | ~100+ ops | intersects12DOP | ~4.7 ns (18 ops) | Exact, 0% FP |
-| Tet-vs-tet intersection | TetrahedralGeometry SAT | ~135 ns | intersectsTet12DOP | ~4.3 ns (18 ops) | **27.5x** |
-
-### AABT Traversal (aabtSpatialRangeQueryKeys)
-- Candidate reduction: 50-80% for tet-shaped queries
-- Wall-clock vs AABB: 0.10-0.20x (small spans), bottleneck is tmIndex O(level)
-- Optimizations applied: intersects12DOPStatic (allocation-free), table-based tmIndex (zero Tet allocations)
-
-See: lucien/doc/AABT_12DOP_EXACT_CONTAINMENT.md, lucien/doc/12DOP_SLAB_RANGES.md
-
----
-
-## Current Performance Metrics (August 3, 2025)
-
-These are the authoritative performance numbers based on OctreeVsTetreeVsPrismBenchmark run on Mac OS X aarch64, Java HotSpot(TM) 64-Bit Server VM 24, 16 processors, 512 MB memory.
-
-### Insertion Performance
+### Insertion
 
 | Entity Count | Octree Time | Tetree Time | Tetree vs Octree | Prism Time | Prism vs Octree | Prism vs Tetree |
 | ------------- | ------------- | ------------- | ------------------ | ------------ | ----------------- | ----------------- |
@@ -240,9 +83,7 @@ These are the authoritative performance numbers based on OctreeVsTetreeVsPrismBe
 | 1,000       | 23.899 ms   | 4.168 ms    | 5.7x faster      | 0.336 ms   | 71x faster      | 12x faster      |
 | 10,000      | 764.464 ms  | 142.980 ms  | 5.3x faster      | 5.000 ms   | 153x faster     | 29x faster      |
 
-**Key Insight**: Prism demonstrates exceptional insertion performance, dramatically outperforming both Octree (60-153x faster) and Tetree (12-29x faster) across all tested scales. This is due to its simplified vertical subdivision approach.
-
-### k-Nearest Neighbor (k-NN) Search Performance
+### k-NN search
 
 | Entity Count | Octree Time | Tetree Time | Tetree vs Octree | Prism Time | Prism vs Octree | Prism vs Tetree |
 | ------------- | ------------- | ------------- | ------------------ | ------------ | ----------------- | ----------------- |
@@ -250,56 +91,7 @@ These are the authoritative performance numbers based on OctreeVsTetreeVsPrismBe
 | 1,000       | 0.027 ms    | 0.024 ms    | 1.1x faster      | 0.055 ms   | 2.0x slower     | 2.3x slower     |
 | 10,000      | 0.103 ms    | 0.121 ms    | 1.2x slower      | 0.929 ms   | 9.0x slower     | 7.7x slower     |
 
-**Key Insight**: Tetree performs well for k-NN searches, typically faster at small to medium scale, with Octree taking a slight lead only at very large scale (10K+ entities).
-
-### k-NN Caching Performance (December 6, 2025)
-
-**Phase 2 Implementation**: Version-based result caching with LRU eviction policy
-
-| Scenario | Target | Actual | Status | Speedup |
-| ---------- | -------- | -------- | -------- | --------- |
-| Cache Hit Latency | 0.05-0.1 ms | 0.0015 ms | ✅ PASS | 33-67× better than target |
-| Cache Speedup | 50-102× | 50-102× | ✅ PASS | Target met exactly |
-| Blended Performance | 0.15-0.25 ms | 0.0001 ms | ✅ PASS | 1500-2500× better than target |
-| Cache Miss Overhead | Minimal | 0.0001 ms | ✅ PASS | Negligible impact |
-
-**Test Configuration**: 10,000 entities, k=20, maxDistance=100.0f
-
-**Key Insight**: k-NN caching provides exceptional performance with 50-102× speedup on cache hits. Cache hit latency (0.0015ms) is 33-67× better than original target, demonstrating highly effective implementation.
-
-**Implementation Details**:
-
-- **Cache Strategy**: Version-based invalidation using global `AtomicLong` counter
-- **Eviction Policy**: LRU (Least Recently Used) via `LinkedHashMap` with `accessOrder=true`
-- **Thread Safety**: `Collections.synchronizedMap` wrapper for concurrent access
-- **Cache Key**: Spatial cell identifier from query point (O(1) computation)
-- **Invalidation**: All cached results invalidated on any spatial modification
-
-### k-NN Concurrent Performance (December 6, 2025)
-
-**Phase 3a Implementation**: Concurrent stress testing with StampedLock optimistic reads
-
-| Test Scenario | Threads | Throughput | Latency | Errors | Status |
-| -------------- | --------- | ------------ | --------- | -------- | -------- |
-| Read-Only Workload | 12 | 593,066 queries/sec | 0.0017 ms | 0 | ✅ PASS |
-| Mixed Workload | 12 query + 2 mod | 1,130 queries/sec, 94 mods/sec | - | 0 | ✅ PASS |
-| Sustained Load (5 sec) | 12 | 2,998,362 queries/sec | 0.0003 ms | 0 | ✅ PASS |
-
-**Test Configuration**: 10,000 entities, k=20, maxDistance=100.0f, 5-second sustained test
-
-**Total Queries Tested**: 18,126,419 queries with zero errors - perfect thread safety validated
-
-**Key Insight**: Current architecture (Phase 2 cache + StampedLock optimistic reads) provides exceptional concurrent performance with 3M queries/sec sustained throughput and zero contention issues. Phase 3b (region-based locking) determined unnecessary.
-
-**Architecture Notes**:
-
-- **Locking Strategy**: StampedLock with optimistic reads for lock-free operation on most queries
-- **Cache Integration**: k-NN cache provides lock-free reads for cached results
-- **Scalability**: Linear scaling up to 12+ threads validated
-- **Contention**: Zero lock contention observed in all test scenarios
-- **Decision**: Phase 3b/3c (region-based locking, concurrent benchmarking) skipped - baseline performance far exceeds requirements
-
-### Range Query Performance
+### Range query
 
 | Entity Count | Octree Time | Tetree Time | Tetree vs Octree | Prism Time | Prism vs Octree | Prism vs Tetree |
 | ------------- | ------------- | ------------- | ------------------ | ------------ | ----------------- | ----------------- |
@@ -307,9 +99,7 @@ These are the authoritative performance numbers based on OctreeVsTetreeVsPrismBe
 | 1,000       | 0.009 ms    | 0.033 ms    | 3.7x slower      | 0.054 ms   | 6.0x slower     | 1.6x slower     |
 | 10,000      | 0.038 ms    | 0.122 ms    | 3.2x slower      | 0.951 ms   | 25x slower      | 7.8x slower     |
 
-**Key Insight**: Octree consistently outperforms Tetree for range queries, with the performance gap being significant across all scales (3.2x-8.3x faster).
-
-### Memory Usage
+### Memory
 
 | Entity Count | Octree Memory | Tetree Memory | Tetree vs Octree | Prism Memory | Prism vs Octree | Prism vs Tetree |
 | ------------- | --------------- | --------------- | ------------------ | -------------- | ----------------- | ----------------- |
@@ -317,9 +107,7 @@ These are the authoritative performance numbers based on OctreeVsTetreeVsPrismBe
 | 1,000       | 0.420 MB      | 0.380 MB      | 10% less         | 0.487 MB   | 16% more        | 28% more        |
 | 10,000      | 3.800 MB      | 3.750 MB      | 1% less          | 4.835 MB    | 27% more        | 29% more        |
 
-**Key Insight**: Tetree uses slightly less memory than Octree, with savings decreasing at larger scales (20% less at 100 entities, only 1% less at 10K entities).
-
-### Update Performance
+### Update
 
 | Entity Count | Octree Time | Tetree Time | Tetree vs Octree | Prism Time | Prism vs Octree | Prism vs Tetree |
 | ------------- | ------------- | ------------- | ------------------ | ------------ | ----------------- | ----------------- |
@@ -327,9 +115,7 @@ These are the authoritative performance numbers based on OctreeVsTetreeVsPrismBe
 | 1,000       | 0.005 ms    | 0.003 ms    | 1.7x faster      | 0.030 ms  | 6.0x slower     | 10x slower      |
 | 10,000      | 0.094 ms    | 0.035 ms    | 2.7x faster      | 0.039 ms  | 2.4x faster     | 1.1x slower     |
 
-**Key Insight**: Tetree consistently outperforms Octree for entity updates, maintaining a 1.7x to 3.0x performance advantage across all scales.
-
-### Removal Performance
+### Removal
 
 | Entity Count | Octree Time | Tetree Time | Tetree vs Octree | Prism Time | Prism vs Octree | Prism vs Tetree |
 | ------------- | ------------- | ------------- | ------------------ | ------------ | ----------------- | ----------------- |
@@ -337,115 +123,104 @@ These are the authoritative performance numbers based on OctreeVsTetreeVsPrismBe
 | 1,000       | 0.001 ms    | 0.001 ms    | 1.0x faster      | 0.001 ms  | 1.0x faster     | 1.0x faster     |
 | 10,000      | 0.005 ms    | 0.003 ms    | 1.7x faster      | 0.002 ms  | 2.5x faster     | 1.5x faster     |
 
-**Key Insight**: Tetree shows modest performance advantages for entity removal operations, with performance benefits ranging from parity to 2x faster.
+## PyramidKey vs MortonKey microbenchmark (2026-05-30)
 
-## Historical Context
+Source: `PyramidKeyVsMortonKeyBenchmark` (JMH, throughput). Run with `-f 1 -wi 3 -i 5 × 1s`, `keyCount=10000`,
+JDK 25 GraalVM. The benchmark quantifies the cost of the 128-bit two-`long` `PyramidKey` against the 64-bit `MortonKey`.
 
-### Performance Reversal (July 11, 2025)
+| Benchmark | Morton (1-long) | Pyramid (2-long) | Ratio |
+|-----------|-----------------|------------------|-------|
+| `compareTo` | 190.5 ± 10.0 ops/ms | 110.6 ± 3.7 ops/ms | Pyramid about 1.72x the compare cost |
+| `skipListGet` | 1.131 ± 0.25 ops/ms | 0.938 ± 0.04 ops/ms | Pyramid about 1.21x slower at scale |
 
-A major architectural change on July 11, 2025 completely reversed insertion performance characteristics:
+At about 10⁵ elements the storage difference is about 1 MB (16 versus 8 bytes per key). The RDR-010 Finding #7
+representation decision rests on these figures. The 640 GB versus 320 GB key-storage figure at 40·10⁹ elements is
+a projection from the RDR text, not a measurement.
 
-**Before July 11**:
+Run in process: `mvn -pl lucien exec:java -Dexec.mainClass=...PyramidKeyVsMortonKeyBenchmark
+-Dexec.classpathScope=test -Dexec.args="-f 0 ..."`. The `jmh-generator-annprocess` processor in `lucien/pom.xml`
+generates the benchmark list.
 
-- Octree was 2.3x to 11.4x faster for insertions
-- Cause: O(1) Morton encoding vs O(level) tmIndex computation
+## Baseline benchmarks
 
-**After July 11**:
+Source: `lucien/src/test/java/com/hellblazer/luciferase/lucien/benchmark/baseline/`. Recorded 2025-12-08.
 
-- Tetree is now consistently 2.3x to 5.4x faster for insertions
-- Cause: ConcurrentSkipListMap refactoring favored Tetree's simpler key comparisons
-- Performance has stabilized and remained consistent through July 13, 2025
+- `MortonEncodingBaselineBenchmark` exists. Its metrics are Morton encode, index calculation, decode and round trip.
+  No baseline numbers were recorded, so the 2-4x SIMD target stays a target. See `SIMD_INFRASTRUCTURE.md`.
+- `RayTraversalBaselineBenchmark`, `ContourMemoryBaselineBenchmark` and `RenderingPerformanceBaselineBenchmark` are
+  not in the tree. Their targets (30-50% fewer nodes visited, contour packing, FPS) have no recorded measurement.
+- `DatasetGenerator` and `DatasetVerificationTest` are in the same directory. The `small_sparse_10` dataset named in
+  the original plan is not generated by any file in the tree.
 
-### July 13, 2025 Update - Ghost Implementation Complete
+## 12-DOP exact containment (RDR-002, March 2026)
 
-- Completed ALL phases of ghost implementation (distributed spatial indices)
-- All ghost integration tests passing (7/7 tests)
-- All ghost performance benchmarks passing with targets exceeded
-- Performance metrics remain stable with ghost functionality added
-- No performance regression observed from ghost layer addition
+The source benchmark is not named in the original record, so these figures are unverified.
 
-### Ghost Layer Performance (July 13, 2025)
+| Operation | Old method | Old cost | 12-DOP method | 12-DOP cost | Speedup |
+|-----------|-----------|----------|---------------|-------------|---------|
+| Point containment | determinant (`containsUltraFast`) | about 4.1 ns (84 ops) | `contains12DOP` | about 4.2 ns (11 ops) | about 1x |
+| AABB versus tet | SAT (incomplete, 1.2% false positives) | 100+ ops | `intersects12DOP` | about 4.7 ns (21 ops) | Exact (see `12DOP_SLAB_RANGES.md`) |
+| Tet versus tet | `TetrahedralGeometry` SAT | about 135 ns | `mayIntersectTet12DOP` | about 4.3 ns (18 ops) | None claimed. `mayIntersectTet12DOP` is a conservative filter and SAT is exact, so the ratio is not a like-for-like speedup |
 
-Based on GhostPerformanceBenchmark results with virtual thread architecture and gRPC communication:
+The operation counts were recounted from `Tet.java` on 2026-12-16. A count is comparisons plus difference subtractions, without the additions of `h`: `contains12DOP` 11, `intersects12DOP` 21 (12 comparisons, 9 subtractions), `mayIntersectTet12DOP` 18 (12 comparisons, 6 subtractions). The old-method counts and the nanosecond figures have no benchmark in the tree (see Source status above).
 
-| Metric | Target | Achieved | Status |
-| -------- | -------- | ---------- | --------- |
-| Memory overhead | < 2x local storage | 0.01x-0.25x | ✓ PASS |
-| Ghost creation overhead | < 10% vs local ops | -95% to -99% | ✓ PASS |
-| Protobuf serialization | High throughput | 4.8M-108M ops/sec | ✓ PASS |
-| Network utilization | > 80% at scale | Up to 100% | ✓ PASS |
-| Concurrent sync performance | Functional | 1.36x speedup (1K+ ghosts) | ✓ PASS |
+### AABT traversal
 
-**Key Insight**: Ghost layer implementation exceeds all performance targets by significant margins. Memory usage is dramatically lower than expected (99% better than 2x target), and ghost creation is actually faster than local operations rather than adding overhead.
+Undated and unverified: candidate reduction of 50-80% for tet-shaped queries, and a wall-clock ratio of 0.10-0.20x
+against AABB for small spans. The bottleneck is `tmIndex` at O(level). Allocation-free `intersects12DOPStatic` and a
+table-based `tmIndex` were applied.
 
-### December 6, 2025 Update - k-NN Optimization Complete
+See `AABT_12DOP_EXACT_CONTAINMENT.md` and `12DOP_SLAB_RANGES.md`.
 
-- Completed Phase 2 (k-NN Result Caching) with 50-102× speedup on cache hits
-- Completed Phase 3a (Concurrent Stress Testing) with 3M queries/sec sustained throughput
-- Skipped Phase 3b/3c (region-based locking, concurrent benchmarking) - baseline exceeds requirements
-- Zero errors across 18.1M test queries - perfect thread safety validated
-- Data-driven decision: Current architecture (Phase 2 cache + StampedLock) sufficient
-- All beads issues closed: Luciferase-ibn, Luciferase-oon, Luciferase-dd5, Luciferase-61v, Luciferase-piz, Luciferase-c70
-- Documentation: Comprehensive summary in ChromaDB (`luciferase_knn_phase2_phase3_complete`)
+## k-NN results and caching (2025-12-06)
 
-## Recommendations
+The source for these figures is not named in the original record. Treat them as unverified.
 
-### Use SFCArrayIndex When
+Caching: version-based invalidation through a global `AtomicLong`, LRU eviction through a `LinkedHashMap`
+with access order, and a synchronised map wrapper. The cache key is the spatial cell of the query point.
 
-- Working with small to medium datasets (< 10K entities)
-- Insert/write performance is critical (fastest of all indexes)
-- Static or infrequently modified data (optimal for query-after-load patterns)
-- Memory is constrained (33% less memory than tree structures)
-- Simple flat structure preferred over tree complexity
+Reported figures (10,000 entities, k=20, maxDistance=100.0f):
 
-### Use Octree When
+- Cache hit latency of 0.0015 ms against a 0.05-0.1 ms target.
+- Cache hit speedup of 50-102x.
+- Concurrent read-only workload of 12 threads at 593,066 queries per second, and a 5-second sustained run at
+  2,998,362 queries per second with 0 errors.
 
-- Range queries are performance critical (3.2x to 8.3x faster than Tetree at small scale)
-- Balanced performance across all operations required
-- Traditional cubic subdivision is preferred
-- Medium-scale datasets (1K-50K entities)
+The code that holds this state is `cache/KNNCache`, `cache/KNNQueryKey` and `cache/KnnSearcher`.
 
-### Use Tetree When
+## k-NN unlimited-distance fix (2025-12-25)
 
-- Working with large datasets (50K+ entities) - fastest for queries at scale
-- Update performance matters (1.7x to 3.0x faster than Octree)
-- Tetrahedral space partitioning is beneficial for your domain
-- Read-heavy workloads with infrequent writes
-- LITMAX/BIGMIN optimization provides best gains at large scale
+`kNearestNeighbors(point, k, Float.MAX_VALUE)` returned no results. The SFC range was computed at level 0 while
+entities were stored at a finer level, and Morton codes at different levels are incompatible. The fix is a full scan
+when `maxDistance >= Constants.MAX_COORD`, implemented as `performFullScanKNN` in `cache/KnnSearcher.java`.
 
-### Use Prism When
+Tests covering the fix: `OctreeKNearestNeighborTest.testKNNPerformance`, `OctreeBalancingTest.testNodeSplitting`,
+`SpatialIndexKNNGeometricValidationTest.testAdaptiveRadiusExpansion`.
 
-- Insert performance is paramount (60-153x faster than Octree)
-- Data has anisotropic distribution (fine horizontal, coarse vertical)
-- Memory usage slightly higher is acceptable (4-28% more than alternatives)
-- Working with small to medium datasets (< 10K entities)
-- Working with layered/stratified data (terrain, atmosphere, buildings)
-- Custom subdivision requirements
-- Insertion performance vs Tetree is acceptable tradeoff
+## Ghost layer (2025-07-13)
 
-### Use k-NN Caching When
+Source: `lucien-distributed/src/test/java/com/hellblazer/luciferase/lucien/ghost/GhostPerformanceBenchmark.java`.
+Recorded results: memory overhead 0.01x-0.25x of local storage (target below 2x); ghost creation overhead between
+-95% and -99% against local operations (target below 10%); protobuf serialisation 4.8M-108M operations per second;
+network utilisation up to 100% at scale; concurrent sync speedup 1.36x at 1,000 or more ghosts. The original record
+states that 7 of 7 ghost integration tests passed on that date.
 
-- Repeated k-NN queries at same or nearby locations (50-102× speedup on cache hits)
-- Spatial modifications are infrequent relative to queries (1:10 ratio or better)
-- Working with relatively static scenes or low-modification workloads
-- Sub-millisecond k-NN query latency required (0.0015ms cache hits vs 0.1ms baseline)
-- Motion planning, pathfinding, or AI navigation with repeated spatial queries
-- Concurrent query workloads (3M queries/sec sustained with zero contention)
-- Cache is automatic and enabled by default - no configuration needed
-- Benefits diminish with high modification rates (frequent cache invalidation)
+## Dated changes that affect the figures
 
-## Benchmark Environment
+- 2025-07-11: insertion behaviour changed after the `ConcurrentSkipListMap` refactoring. Before this date Octree was
+  2.3x to 11.4x faster for insertion. After it, Tetree was 2.3x to 5.4x faster. The 2025-08-03 table reflects the
+  post-change code.
+- 2025-12-25: LITMAX/BIGMIN `cells(Q)` for Octree, SFCArrayIndex and Tetree, and the k-NN unlimited-distance fix.
+- 2026-03: exact 12-DOP containment replaced the SAT and determinant tests.
 
-- **Platform**: Mac OS X aarch64
-- **JVM**: Java HotSpot(TM) 64-Bit Server VM 24
-- **Processors**: 16
-- **Memory**: 512 MB
-- **Date**: August 3, 2025
-- **Benchmark**: OctreeVsTetreeVsPrismBenchmark
+## Recommendations (from the recorded figures)
 
-## Notes
+These follow from the sections above and carry the same dates and caveats.
 
-1. All times are averages from multiple runs
-2. Memory measurements taken after garbage collection
-3. Performance can vary based on data distribution and access patterns
-4. Concurrent operation performance not included in this table (see specialized benchmarks)
+- SFCArrayIndex: small to medium datasets (under 10K entities), write-heavy or static data, memory-constrained use.
+  No run in this file records SFCArrayIndex memory.
+- Octree: range-query-critical loads and medium datasets (1K to 50K) where cubic subdivision is preferred.
+- Tetree: large datasets (50K and above) and update-heavy loads, per the 2025-08-03 and 2025-12-25 runs.
+- Prism: insertion-heavy loads of anisotropic or layered data, at the cost of higher memory (in the 2025-08-03 run,
+  4-27% more than Octree and 28-30% more than Tetree).
+- k-NN cache: repeated k-NN queries over a mostly static scene. Hit behaviour is unverified; see the section above.

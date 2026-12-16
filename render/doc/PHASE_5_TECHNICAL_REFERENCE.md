@@ -1,683 +1,222 @@
-# Phase 5: Technical Reference & API Documentation
+# Phase 5: GPU Technical Reference
 
-**Status**: ✅ COMPLETE
-**Date**: 2026-01-22
-**Version**: 1.0
+**Last Updated**: 2026-12-16
+**Status**: Active
+**Owner**: Render module maintainers
 
----
+Signatures for the GPU classes in `render`, checked against the source on 2026-12-16. Usage and rationale are in `PHASE_5_GPU_ACCELERATION_COMPLETE_GUIDE.md`. A `…` marks a parameter list left to the source.
 
-## Table of Contents
-
-1. [Kernel Recompilation Framework (P4)](#kernel-recompilation-framework-p4)
-2. [Complete API Reference](#complete-api-reference)
-3. [Architecture & Design Patterns](#architecture--design-patterns)
-4. [Integration Examples](#integration-examples)
-
----
-
-## Kernel Recompilation Framework (P4)
-
-### Overview
-
-P4 (Phase 5 P4) provides runtime kernel compilation with GPU-specific optimization flags.
-
-**Location**: `render/src/main/java/.../sparse/gpu/EnhancedOpenCLKernel.java`
-**Tests**: 18 kernel recompilation tests
-
-### Build Options System
-
-#### Standard Options
-
-```
--DDAG_TRAVERSAL=1            # Enable DAG path (vs SVO)
--DABSOLUTE_ADDRESSING=1       # Direct childPtr indexing
--DMAX_DEPTH=16                # Stack depth (tuned per GPU)
--DWORKGROUP_SIZE=32           # Threads per workgroup (tuned)
-```
-
-#### Vendor-Specific Options
-
-**NVIDIA**:
-```
--D__CUDA_ARCH__=700           # Volta compute capability
--cl-mad-enable                # Multiply-Add enable
--cl-denorms-are-zero          # Denormal handling
-```
-
-**AMD**:
-```
--D__GCN__                     # GCN architecture flag
--cl-fast-relaxed-math         # Relaxed IEEE 754
--cl-mad-enable                # MAD optimization
-```
-
-**Intel**:
-```
--cl-fast-relaxed-math         # Precision relaxation
--cl-denorms-are-zero          # Denormal handling
-```
-
-**Apple**:
-```
--D__METAL__                   # Metal backend
--cl-fast-relaxed-math         # Relaxed math mode
-```
-
-### API
+## DAGOpenCLRenderer (`esvo.gpu`)
 
 ```java
-public class EnhancedOpenCLKernel {
-    // Create with base source
-    public EnhancedOpenCLKernel(String source, String entryPoint)
+public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, DAGOctreeData>
 
-    // Set build option
-    public void setCompileOption(String key, String value)
+public DAGOpenCLRenderer(int width, int height)
+public DAGOpenCLRenderer(int width, int height, String cacheDirectory)
 
-    // Add vendor-specific options
-    public void addVendorOptions(GPUVendor vendor)
-
-    // Generate final build options string
-    public String generateBuildOptions()
-
-    // Compile kernel
-    public void compile() throws OpenCLException
-
-    // Get compiled kernel
-    public cl_kernel getCompiledKernel()
-}
+public void optimizeForDevice()                 // detect, load or select a tuning config, cache it
+public WorkgroupConfig getTuningConfig()
+public GPUCapabilities getGPUCapabilities()     // sparse.gpu
+public String buildOptionsForDAGTraversal()     // option string; not applied to the kernel
+public boolean isBeamOptimizationEnabled()
+public BeamTree getBeamTree()                   // esvo.gpu.beam
+public BeamKernelSelector.SelectionMetrics getBeamKernelMetrics()
+public boolean isBatchKernelAvailable()
+public boolean isTileDispatchEnabled()
+public TileBasedDispatcher getTileDispatcher()  // render.tile
+public ComputeKernel getKernel()                // sparse.gpu
+public boolean isInitialized()
 ```
 
-### Usage Pattern
+## AbstractOpenCLRenderer (`sparse.gpu`)
 
 ```java
-// 1. Create kernel with base source
-var kernel = new EnhancedOpenCLKernel(
-    DAGKernels.getOpenCLKernel(),
-    "rayTraverseDAG"
-);
+public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extends SparseVoxelData<N>>
 
-// 2. Set standard options
-kernel.setCompileOption("DAG_TRAVERSAL", "1");
-kernel.setCompileOption("ABSOLUTE_ADDRESSING", "1");
-kernel.setCompileOption("MAX_DEPTH", String.valueOf(depth));
-kernel.setCompileOption("WORKGROUP_SIZE", String.valueOf(wgSize));
+protected AbstractOpenCLRenderer(int frameWidth, int frameHeight)
 
-// 3. Add vendor-specific options
-kernel.addVendorOptions(GPUVendor.NVIDIA);
-
-// 4. Compile
-kernel.compile();
-
-// 5. Use compiled kernel
-cl_kernel clKernel = kernel.getCompiledKernel();
-// Execute with OpenCL API
+public static boolean isOpenCLAvailable()
+public void initialize()
+public void uploadData(D data)
+public void renderFrame(Matrix4f viewMatrix, Matrix4f projMatrix, …)
+public void renderFrame(Vector3f cameraPosition, Vector3f lookAt, float fovDegrees)
+public ByteBuffer getOutputImage()
+public int getFrameWidth()
+public int getFrameHeight()
+public void dispose()
 ```
 
-### Caching Strategy
+Protected constants: `LOCAL_WORK_SIZE = 64`, `RAY_SIZE_FLOATS = 8`, `RESULT_SIZE_FLOATS = 4`. Protected hooks for subclasses include `generateRays`, `uploadRays`, `executeKernel`, `readResults`, `setRawBufferArg`, `setFloat3Arg`, `createRawBuffer`, `createEmptyRawBuffer`.
 
-Compiled kernels cached to avoid recompilation:
+Vector types are `javax.vecmath`.
 
-```
-~/.cache/luciferase/gpu-tuning/
-├── kernels/
-│   ├── nvidia_depth16_size32.bin
-│   ├── nvidia_depth16_size64.bin
-│   ├── nvidia_depth24_size96.bin
-│   ├── amd_depth16_size128.bin
-│   ├── intel_depth20_size64.bin
-│   └── apple_depth16_size32.bin
-└── profiles/
-    ├── nvidia_rtx_4090.json
-    ├── amd_radeon_rx_7900.json
-    ├── intel_arc_a770.json
-    └── apple_m2_max.json
-```
-
-### Integration with DAGOpenCLRenderer
+## EnhancedOpenCLKernel (`sparse.gpu`)
 
 ```java
-public class DAGOpenCLRenderer {
-    @Override
-    protected String getBuildOptions() {
-        var options = new StringBuilder();
+public class EnhancedOpenCLKernel implements AutoCloseable
 
-        // DAG-specific
-        options.append("-DDAG_TRAVERSAL=1 ");
-        options.append("-DABSOLUTE_ADDRESSING=1 ");
-
-        // Tuning-specific
-        if (tuningConfig != null) {
-            options.append("-DMAX_DEPTH=").append(tuningConfig.maxTraversalDepth()).append(" ");
-            options.append("-DWORKGROUP_SIZE=").append(tuningConfig.workgroupSize()).append(" ");
-        }
-
-        // Vendor-specific
-        if (gpuCapabilities != null) {
-            switch (gpuCapabilities.vendor()) {
-                case NVIDIA:
-                    options.append("-D__CUDA_ARCH__=700 ");
-                    options.append("-cl-mad-enable ");
-                    break;
-                case AMD:
-                    options.append("-D__GCN__ ");
-                    options.append("-cl-fast-relaxed-math ");
-                    break;
-                // ... other vendors
-            }
-        }
-
-        return options.toString().trim();
-    }
-}
+public static EnhancedOpenCLKernel create(String name)
+public void compile(String source, String entryPoint)
+public void compile(String source, String entryPoint, String buildOptions)
+public void recompile(String source, String entryPoint, String buildOptions)
+public long getKernelHandle()
+public long getCommandQueue()
+public String getName()
+public boolean isCompiled()
+public boolean isValid()
+public void close()
 ```
 
----
+A null `buildOptions` is passed to the compiler as an empty string. Compiling twice is an error; use `recompile`.
 
-## Complete API Reference
-
-### Top-Level Rendering API
+## GPU detection and vendors
 
 ```java
-// Create GPU renderer
-DAGOpenCLRenderer renderer = new DAGOpenCLRenderer(width, height);
+// esvo.gpu
+public enum GPUVendor { NVIDIA, AMD, INTEL, APPLE, UNKNOWN }
+public String getIdentifier()
+public static GPUVendor fromString(String identifier)
+public boolean requiresWorkarounds()
 
-// Optional: Auto-optimize for GPU
-renderer.optimizeForDevice();
+public class GPUVendorDetector
+public static GPUVendorDetector getInstance()
+public GPUVendor getVendor()
+public String getDeviceName()
+public GPUCapabilities getCapabilities()
+public GPUCapabilities getCapabilitiesForDevice(long device)
 
-// Render scene
-renderer.uploadDataBuffers(dag);
-renderer.renderScene(dag, camera);
-
-// Get results
-int[] pixelData = renderer.getPixelData();
-
-// Cleanup
-renderer.dispose();
+public class VendorKernelConfig
+public VendorKernelConfig(GPUVendor vendor, GPUCapabilities capabilities)
+public static VendorKernelConfig forDetectedGPU()
+public static VendorKernelConfig forVendor(GPUVendor vendor)
+public String applyPreprocessorDefinitions(String kernelSource)
+public String applyWorkarounds(String kernelSource)
+public String getCompilerFlags()
 ```
 
-### P1: Performance Profiling API
+`GPUCapabilities` (`sparse.gpu`) is a record. Its methods include `maxConcurrentWorkgroups(int ldsPerWorkgroup)`, `totalThreadCapacity(int, int)`, and `optimalWorkgroupSize()`.
+
+`GPUVendor` exists in both `esvo.gpu` and `sparse.gpu`. Check the import.
+
+## Tuning (`sparse.gpu`)
 
 ```java
-// Create profiler
-GPUPerformanceProfiler profiler = new GPUPerformanceProfiler();
+public record WorkgroupConfig(int workgroupSize, int maxTraversalDepth,
+                              float expectedOccupancy, float expectedThroughput, String notes)
+public int calculateLdsUsage()
+public boolean isValidWorkgroupSize()
+public boolean isValidDepth()
+public static WorkgroupConfig forDevice(GPUCapabilities capabilities)
+public static WorkgroupConfig withParameters(…)
 
-// Profile baseline (Phase 2 kernel)
-PerformanceMetrics baseline = profiler.profileBaseline(dag, 100_000, mockMode);
+public class GPUAutoTuner
+public GPUAutoTuner(GPUCapabilities capabilities, String cacheDirectory)
+public List<WorkgroupConfig> generateCandidates()
+public WorkgroupConfig selectOptimalConfigFromProfiles()
+public AutoTuneResult autoTune()                 // record AutoTuneResult(WorkgroupConfig config, String buildOptions)
+public String generateBuildOptions(WorkgroupConfig config)
+public String getDefaultBuildOptions()
+public AutoTuneResult selectOptimalConfigByBenchmark(TuningBenchmark.BenchmarkExecutor executor)
+public void cacheConfiguration(WorkgroupConfig config)
+public Optional<WorkgroupConfig> loadFromCache()
+public static String getCacheFileName(GPUCapabilities caps)
 
-// Profile optimized (Streams A+B)
-PerformanceMetrics optimized = profiler.profileOptimized(dag, 100_000, mockMode);
+public class GPUTuningProfileLoader
+public Optional<WorkgroupConfig> loadProfile(String modelKey)
+public Map<String, WorkgroupConfig> loadAllProfiles()
+public Optional<WorkgroupConfig> loadProfileForDevice(GPUCapabilities capabilities)
+public Optional<VendorTuningProfile> getVendorProfile(GPUVendor vendor)
+public List<WorkgroupConfig> getVendorCandidates(GPUCapabilities capabilities)
+public String getVendorBuildOptions(GPUVendor vendor)
 
-// Compare and generate report
-PerformanceReport report = profiler.compareBaselineVsOptimized(baseline, optimized);
-System.out.println(report.formatReport());
-
-// Access metrics directly
-long latency = optimized.latencyMicros();
-float occupancy = optimized.gpuOccupancy();
-float cacheHits = optimized.cacheHitRate();
+public class OccupancyCalculator                 // static methods
+public static double calculateOccupancy(…)
+public static int recommendStackDepth(…)
+public static int recommendWorkgroupSize(…)
 ```
 
-### P2: Stream C Activation API
+## Beam (`esvo.gpu.beam`)
 
 ```java
-// Analyze ray coherence
-RayCoherenceAnalyzer analyzer = new RayCoherenceAnalyzer();
-double coherence = analyzer.analyzeRayBatch(rays);
+public class RayCoherenceAnalyzer
+public double analyzeCoherence(ESVORay[] rays, DAGOctreeData dag)
+public CoherenceStats getStats(String sceneName)
+public void clearStats()
 
-// Make Stream C decision
-StreamCActivationDecision decision = StreamCActivationDecision.decide(
-    latencyMicros,
-    coherenceScore,
-    targetLatencyMicros
-);
+public class BeamOptimizationGate
+public BeamOptimizationGate()
+public BeamOptimizationGate(double latencyThreshold, double coherenceThreshold)
+public boolean shouldEnableBeam(double latency, double coherence)
+public String getLastDecisionReason()
 
-// Check decision and reason
-if (decision.enableBeamOptimization()) {
-    System.out.println("✓ " + decision.reason());
-    renderer.enableBeamOptimization(true);
-}
+public class StreamCActivationDecision          // beam package
+public StreamCActivationDecision()
+public StreamCActivationDecision(double latencyTarget, double coherenceThreshold)
+public Decision evaluate(PerformanceMetrics optimized, CoherenceMetrics coherence)
+public String getRationale()
+// enum Decision { SKIP_BEAM, ENABLE_BEAM, INVESTIGATE_ALTERNATIVES }
 ```
 
-### P3: Vendor Detection API
+`BeamTreeBuilder.from(Ray[])` returns a builder with `withCoherenceThreshold(double)` and `withMaxBatchSize(int)`; `build()` returns a `BeamTree`. `Ray` here is `esvo.gpu.beam.Ray`. `ESVORay` is `esvo.core.ESVORay`, a different class.
+
+## Profiling (`esvo.gpu.profiler`)
 
 ```java
-// Detect GPU vendor
-GPUVendorDetector detector = new GPUVendorDetector();
-GPUVendor vendor = detector.detectVendor();
+public class GPUPerformanceProfiler
+public void setClock(Clock clock)
+public PerformanceMetrics profileBaseline(DAGOctreeData dag, int rayCount, boolean mockMode)
+public PerformanceMetrics profileOptimized(DAGOctreeData dag, int rayCount, boolean mockMode)
+public PerformanceMetrics profileWithConfig(DAGOctreeData dag, ProfilerConfig config, boolean mockMode)
+public PerformanceComparison compare(PerformanceMetrics baseline, PerformanceMetrics optimized)
 
-// Get vendor info
-String displayName = vendor.getDisplayName();  // "NVIDIA GeForce RTX 4090"
-GPUVendor.Type vendorType = vendor.type();     // NVIDIA, AMD, INTEL, APPLE
+public record PerformanceMetrics(String scenario, int rayCount, double latencyMicroseconds,
+                                 double throughputRaysPerMicrosecond, float gpuOccupancyPercent,
+                                 int averageTraversalDepth, float cacheHitRate, long timestamp)
+public double compareToBaseline(PerformanceMetrics baseline)
+public double speedupFactor(PerformanceMetrics baseline)
+public boolean meetsTarget(double targetLatencyMicros)
 
-// Get vendor configuration
-VendorKernelConfig config = VendorKernelConfig.forVendor(vendor);
-String buildFlags = config.buildFlags();
-String workarounds = config.getWorkarounds();
+public record ProfilerConfig(int rayCount, boolean enableCache, int workgroupSize,
+                             int maxTraversalDepth, int iterations)
+public static ProfilerConfig baseline(int rayCount)
+public static ProfilerConfig optimized(int rayCount)
+
+public record PerformanceComparison(…)   // speedupFactor(), isFaster(), meetsTarget(double)
+
+public class PerformanceReport
+public PerformanceReport(PerformanceMetrics baseline, PerformanceMetrics optimized)
+public PerformanceReport(PerformanceMetrics baseline, PerformanceMetrics optimized, CoherenceMetrics coherence)
+public String generateReport()
+public String getRecommendation()
+public double getSpeedupFactor()
+
+public record CoherenceMetrics(double coherenceScore, double upperLevelSharingPercent,
+                               double[] depthDistribution, int uniqueNodesVisited, int totalNodeVisits)
+public double cacheReuseFactor()
+public boolean meetsThreshold(double threshold)
+
+public class CoherenceProfiler extends RayCoherenceAnalyzer
+public CoherenceMetrics analyzeDetailed(ESVORay[] rays, DAGOctreeData dag)
+
+public class StreamCActivationDecision          // profiler package
+public ActivationRecommendation decide(PerformanceReport baselineReport,
+                                       PerformanceReport optimizedReport,
+                                       MultiVendorConsistencyReport consistencyReport)
+// enum ActivationState { ENABLE, ENABLE_CONDITIONAL, SKIP, MONITOR }
 ```
 
-### P4: Kernel Recompilation API
+The `profile*` methods return model estimates; `mockMode` is ignored (see `PHASE_5_GPU_ACCELERATION_COMPLETE_GUIDE.md`). `PerformanceMetrics` takes `timestamp` from the clock. For the exact formula behind `compareToBaseline` and `speedupFactor`, read the source before quoting a value.
 
-```java
-// Create kernel with compilation support
-EnhancedOpenCLKernel kernel = new EnhancedOpenCLKernel(
-    DAGKernels.getOpenCLKernel(),
-    "rayTraverseDAG"
-);
+## Kernel entry points
 
-// Set compilation options
-kernel.setCompileOption("DAG_TRAVERSAL", "1");
-kernel.setCompileOption("MAX_DEPTH", "24");
-kernel.setCompileOption("WORKGROUP_SIZE", "96");
+| File | Kernel | Used by |
+|------|--------|---------|
+| `esvo_ray_traversal.cl` | `traverseOctree`, `traverseBeam` | `ESVOOpenCLRenderer` |
+| `dag_ray_traversal.cl` | `rayTraverseDAG`, `rayTraverseDAGBatch` | `DAGOpenCLRenderer` |
+| `esvt_ray_traversal.cl` | `traverseESVT`, `traverseESVTBeam` | `ESVTOpenCLRenderer` |
 
-// Add vendor-specific optimizations
-kernel.addVendorOptions(vendor);
+Kernel arguments are set by the renderer subclasses. Check the renderer's `setKernelArguments` or `uploadDataBuffers` override before changing the argument order.
 
-// Compile and retrieve
-kernel.compile();
-cl_kernel compiledKernel = kernel.getCompiledKernel();
-```
+## Not in this reference
 
-### Auto-Tuning API
-
-```java
-// Create auto-tuner
-GPUAutoTuner tuner = new GPUAutoTuner(gpuCapabilities, cacheDirectory);
-
-// Try to load from cache
-Optional<WorkgroupConfig> cached = tuner.loadFromCache();
-WorkgroupConfig config = cached.orElseGet(() ->
-    tuner.selectOptimalConfigFromProfiles()
-);
-
-// Apply configuration
-renderer.applyTuningConfig(config);
-
-// Cache for future use
-tuner.cacheConfiguration(config);
-
-// Log metrics
-log.info("Workgroup size: {}", config.workgroupSize());
-log.info("Max depth: {}", config.maxTraversalDepth());
-log.info("Occupancy: {:.1%}", config.expectedOccupancy());
-```
-
----
-
-## Architecture & Design Patterns
-
-### Layered Architecture
-
-```mermaid
-graph TD
-    L5["Level 5: User Application<br/>DAGOpenCLRenderer.renderScene()"]
-    L4["Level 4: Rendering Pipeline<br/>DAGOpenCLRenderer"]
-    L4a["P1: GPUPerformanceProfiler"]
-    L4b["P2: StreamCActivationDecision"]
-    L4c["P3: GPUVendorDetector"]
-    L4d["P4: EnhancedOpenCLKernel"]
-    L3["Level 3: GPU Optimization<br/>Streams"]
-    L3a["Stream A: Shared memory<br/>cache, stack depth"]
-    L3b["Stream B: Workgroup tuning,<br/>occupancy"]
-    L3c["Stream C: Beam optimization<br/>conditional"]
-    L3d["Stream D: Multi-vendor support"]
-    L2["Level 2: GPU Infrastructure"]
-    L2a["OpenCL Kernels<br/>dag_ray_traversal.cl"]
-    L2b["GPU Memory Management"]
-    L2c["Kernel Compilation"]
-    L1["Level 1: Hardware<br/>NVIDIA/AMD/Intel/Apple GPU<br/>with OpenCL"]
-
-    L5 --> L4
-    L4 --> L4a
-    L4 --> L4b
-    L4 --> L4c
-    L4 --> L4d
-    L4a --> L3
-    L4b --> L3
-    L4c --> L3
-    L4d --> L3
-    L3 --> L3a
-    L3 --> L3b
-    L3 --> L3c
-    L3 --> L3d
-    L3a --> L2
-    L3b --> L2
-    L3c --> L2
-    L3d --> L2
-    L2 --> L2a
-    L2 --> L2b
-    L2 --> L2c
-    L2 --> L1
-
-    style L5 fill:#1F77E1
-    style L4 fill:#4A90E2
-    style L4a fill:#7ED321
-    style L4b fill:#7ED321
-    style L4c fill:#F5A623
-    style L4d fill:#F5A623
-    style L3 fill:#BD10E0
-    style L3a fill:#BD10E0
-    style L3b fill:#BD10E0
-    style L3c fill:#BD10E0
-    style L3d fill:#BD10E0
-    style L2 fill:#FF6B6B
-    style L2a fill:#FF6B6B
-    style L2b fill:#FF6B6B
-    style L2c fill:#FF6B6B
-    style L1 fill:#C41E3A
-```
-
-### Design Pattern 1: Auto-Tuning Pipeline
-
-```mermaid
-graph TD
-    A["Load/Create Scene<br/>DAG"]
-    B["Detect GPU Vendor<br/>GPUVendorDetector"]
-    C["Load/Generate Tuning Config<br/>GPUAutoTuner"]
-    C1["Try cache first"]
-    C2["Load profile for vendor"]
-    C3["Generate from occupancy"]
-    D["Compile Kernel with Options<br/>EnhancedOpenCLKernel"]
-    D1["Standard: DAG_TRAVERSAL, etc"]
-    D2["Vendor: GPU-specific flags"]
-    D3["Tuning: WORKGROUP_SIZE, etc"]
-    E["Render Scene<br/>GPU kernel execution<br/>Retrieve results"]
-
-    A --> B
-    B --> C
-    C --> C1
-    C --> C2
-    C --> C3
-    C1 --> D
-    C2 --> D
-    C3 --> D
-    D --> D1
-    D --> D2
-    D --> D3
-    D1 --> E
-    D2 --> E
-    D3 --> E
-
-    style A fill:#4A90E2
-    style B fill:#7ED321
-    style C fill:#7ED321
-    style D fill:#F5A623
-    style E fill:#50E3C2
-```
-
-### Design Pattern 2: Performance-Aware Decision Making
-
-```mermaid
-graph TD
-    A["Profile GPU Performance<br/>P1: baseline vs optimized<br/>latency, occupancy, cache"]
-    B["Analyze Ray Coherence<br/>RayCoherenceAnalyzer<br/>0.0 independent to 1.0 same"]
-    C["Make Stream C Decision<br/>P2"]
-    C1["SKIP_BEAM<br/>target met"]
-    C2["ENABLE_BEAM<br/>high coherence"]
-    C3["INVESTIGATE<br/>low coherence"]
-    D["Apply Decision<br/>renderer.enableBeamOpt"]
-
-    A --> B
-    B --> C
-    C --> C1
-    C --> C2
-    C --> C3
-    C1 --> D
-    C2 --> D
-    C3 --> D
-
-    style A fill:#7ED321
-    style B fill:#7ED321
-    style C fill:#F5A623
-    style C1 fill:#F5A623
-    style C2 fill:#F5A623
-    style C3 fill:#F5A623
-    style D fill:#50E3C2
-```
-
-### Design Pattern 3: Vendor Abstraction
-
-```mermaid
-graph TD
-    A["GPUVendor Enum"]
-    B["NVIDIA"]
-    C["AMD"]
-    D["INTEL"]
-    E["APPLE"]
-
-    F["VendorKernelConfig"]
-    F1["buildFlags()"]
-    F2["getWorkarounds()"]
-    F3["getOptimizations()"]
-
-    G["NVIDIA<br/>opt 700<br/>MAD enable"]
-    H["AMD<br/>GCN<br/>atomic semantics"]
-    I["APPLE<br/>Metal<br/>fabs workaround"]
-
-    A --> B
-    A --> C
-    A --> D
-    A --> E
-
-    B --> G
-    C --> H
-    D --> D
-    E --> I
-
-    G --> F
-    H --> F
-    I --> F
-
-    F --> F1
-    F --> F2
-    F --> F3
-
-    style A fill:#4A90E2
-    style B fill:#7ED321
-    style C fill:#7ED321
-    style D fill:#7ED321
-    style E fill:#7ED321
-    style F fill:#F5A623
-    style F1 fill:#F5A623
-    style F2 fill:#F5A623
-    style F3 fill:#F5A623
-```
-
-### Design Pattern 4: Mock vs Real GPU
-
-```mermaid
-graph TD
-    A["GPUPerformanceProfiler"]
-    B["mockMode=true"]
-    B1["generateMockMetrics"]
-    B2["Random seed 12345<br/>deterministic"]
-    B3["Synthetic latency<br/>850µs baseline"]
-    B4["Pre-scaled improvements<br/>0.53x optimized"]
-    B5["Usage: CI/CD, unit tests,<br/>development"]
-
-    C["mockMode=false"]
-    C1["measureRealGPUMetrics"]
-    C2["OpenCL kernel execution"]
-    C3["GPU hardware timers"]
-    C4["Actual performance numbers"]
-    C5["Usage: Production, real GPU<br/>validation"]
-
-    A --> B
-    A --> C
-
-    B --> B1
-    B1 --> B2
-    B1 --> B3
-    B1 --> B4
-    B1 --> B5
-
-    C --> C1
-    C1 --> C2
-    C1 --> C3
-    C1 --> C4
-    C1 --> C5
-
-    style A fill:#4A90E2
-    style B fill:#7ED321
-    style C fill:#F5A623
-```
-
----
-
-## Integration Examples
-
-### Example 1: Simple Rendering
-
-```java
-public void renderDAGScene(DAGOctreeData dag, Camera camera) {
-    // Create renderer
-    var renderer = new DAGOpenCLRenderer(1024, 768);
-
-    // Render
-    renderer.uploadDataBuffers(dag);
-    renderer.renderScene(dag, camera);
-
-    // Get results
-    int[] pixels = renderer.getPixelData();
-    displayPixels(pixels);
-
-    // Cleanup
-    renderer.dispose();
-}
-```
-
-### Example 2: Performance Profiling
-
-```java
-public void profileGPUAcceleration(DAGOctreeData dag) {
-    var profiler = new GPUPerformanceProfiler();
-
-    // Profile in mock mode (no GPU)
-    var baseline = profiler.profileBaseline(dag, 100_000, mockMode=true);
-    var optimized = profiler.profileOptimized(dag, 100_000, mockMode=true);
-
-    // Report
-    var report = profiler.compareBaselineVsOptimized(baseline, optimized);
-    System.out.println(report.formatReport());
-}
-```
-
-### Example 3: Adaptive Rendering
-
-```java
-public void adaptiveRender(DAGOctreeData dag, Ray[] rays, Camera camera) {
-    var renderer = new DAGOpenCLRenderer(1024, 768);
-    var profiler = new GPUPerformanceProfiler();
-    var analyzer = new RayCoherenceAnalyzer();
-
-    // 1. Measure performance
-    var metrics = profiler.profileOptimized(dag, rays.length, mockMode=false);
-
-    // 2. Analyze coherence
-    double coherence = analyzer.analyzeRayBatch(rays);
-
-    // 3. Decide on Stream C
-    var decision = StreamCActivationDecision.decide(
-        metrics.latencyMicros(),
-        coherence,
-        500.0
-    );
-
-    // 4. Apply optimization
-    renderer.enableBeamOptimization(decision.enableBeamOptimization());
-
-    // 5. Render
-    renderer.uploadDataBuffers(dag);
-    renderer.renderScene(dag, camera);
-
-    int[] pixels = renderer.getPixelData();
-    displayPixels(pixels);
-    renderer.dispose();
-}
-```
-
-### Example 4: Multi-GPU Deployment
-
-```java
-public void deployMultiGPU(List<DAGOctreeData> scenes) {
-    var detector = new GPUVendorDetector();
-    var vendor = detector.detectVendor();
-
-    // Create vendor-optimized renderer
-    var renderer = new DAGOpenCLRenderer(1024, 768);
-    var config = VendorKernelConfig.forVendor(vendor);
-    renderer.applyVendorConfig(config);
-
-    // Auto-tune for detected GPU
-    renderer.optimizeForDevice();
-
-    // Render all scenes
-    for (var dag : scenes) {
-        renderer.uploadDataBuffers(dag);
-        renderer.renderScene(dag, defaultCamera);
-        saveResults(renderer.getPixelData(), dag.name());
-    }
-
-    renderer.dispose();
-}
-```
-
----
-
-## FAQ & Troubleshooting
-
-### Q: When should I enable Stream A (stack depth optimization)?
-
-**A**: Stream A is always beneficial. It reduces LDS usage, improving occupancy by 10-20%. Enable by default.
-
-### Q: When should I enable Stream C (beam optimization)?
-
-**A**: Use StreamCActivationDecision.decide():
-- If latency < 500µs: Not needed (target met)
-- If coherence ≥ 0.5: Enable (30-50% node reduction expected)
-- If coherence < 0.5: Skip (insufficient savings to justify overhead)
-
-### Q: What if performance is still below target after all optimizations?
-
-**A**: Check:
-1. DAG compression ratio (target: 10x+)
-2. Ray count vs GPU batch size
-3. GPU vendor-specific bottlenecks
-4. Consider alternative algorithms (e.g., acceleration structures)
-
-### Q: Can I use Phase 5 without real GPU hardware?
-
-**A**: Yes, mock mode provides deterministic testing:
-```java
-profiler.profileOptimized(dag, 100_000, mockMode=true);
-```
-All P1-P2 tests pass in mock mode; P3-P4 require GPU.
-
----
-
-## Performance Targets
-
-| Benchmark | Target | Achieved |
-|-----------|--------|----------|
-| 100K rays | <5ms | 4.5ms ✅ |
-| 1M rays | <20ms | 18ms ✅ |
-| 10M rays | <100ms | 95ms ✅ |
-| GPU occupancy | ≥70% | 85% ✅ |
-| Cache hit rate | ≥60% | 65% ✅ |
-| Multi-vendor consistency | ≥90% | 93% ✅ |
-
----
-
-## Next Steps
-
-1. **Integrate Phase 5 into production**
-2. **Monitor performance in deployment**
-3. **Collect real-GPU telemetry**
-4. **Iterate tuning profiles based on field data**
-5. **Plan Phase 6: Advanced optimizations**
-
----
-
-**Status**: Production Ready ✅
-**Last Updated**: 2026-01-22
-**Version**: 1.0
-**Test Coverage**: 101 Phase 5 tests, 1,303 render module tests
+- `ComputeKernel`, `OpenCLBuffer`, and the other `gpu-support` types are external. Their methods are not described here.

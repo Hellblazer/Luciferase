@@ -1,257 +1,88 @@
-# DSOC Performance Testing Guide
+# DSOC performance testing guide
+
+**Last Updated**: 2026-12-16
+**Status**: Current
+**Owner**: Project Maintainers
 
 ## Overview
 
-The DSOC performance tests are gated to prevent them from running during normal builds, CI, or automated testing. These tests are resource-intensive and designed for manual execution when evaluating DSOC performance characteristics.
+The DSOC performance tests are disabled in normal builds. They take a long time and depend on the host, so they are run
+by hand or through the `performance` Maven profile. This guide lists the tests, how to run them, and what the output
+contains. It gives no reference timings, because the tests depend on the host.
 
-## Test Categories
+## The tests
 
-### 1. Basic Performance Tests
+### Basic performance tests
 
-**Class**: `DSOCPerformanceTest`
-**Location**: `src/test/java/com/hellblazer/luciferase/lucien/occlusion/DSOCPerformanceTest.java`
-**Tags**: `@Tag("performance")`, `@Disabled`
+- Class: `DSOCPerformanceTest` (`lucien/src/test/java/com/hellblazer/luciferase/lucien/occlusion/`)
+- Methods, each annotated `@Tag("performance")` and `@Disabled`:
+  - `testDSOCPerformanceComparison()`: DSOC against no DSOC across entity counts and occlusion ratios
+  - `testDynamicScenePerformance()`: a scene with moving entities
 
-#### Tests Included
+### JMH benchmarks
 
-- `testDSOCPerformanceComparison()` - Compares DSOC vs non-DSOC performance across entity counts and occlusion ratios
-- `testDynamicScenePerformance()` - Tests dynamic scene with moving entities
+- Class: `DSOCPerformanceBenchmark` (`lucien/src/test/java/com/hellblazer/luciferase/lucien/benchmark/`), annotated
+  `@Tag("benchmark")` and `@Disabled`.
+- Benchmark methods: `benchmarkOctreeWithDSOC()`, `benchmarkOctreeWithoutDSOC()`, `benchmarkTetreeWithDSOC()`,
+  `benchmarkTetreeWithoutDSOC()`.
+- Parameters, from the `@Param` annotations: entity counts 1000, 10000 and 100000; occlusion ratios 0.1, 0.3, 0.5, 0.7
+  and 0.9; dynamic entity ratios 0.0, 0.2 and 0.5; Z-buffer resolutions 512, 1024 and 2048.
 
-#### Test Scenarios
+### JMH runner
 
-- Entity counts: 1,000, 10,000, 50,000
-- Occlusion ratios: 10%, 50%, 90%
-- Dynamic entity ratio: 20%
-- Both Octree and Tetree implementations
+- Class: `DSOCBenchmarkRunner`, method `runDSOCBenchmarks()`. It is a JUnit wrapper that runs the JMH benchmarks above.
+  It is annotated `@Disabled` and `@Tag("benchmark")`.
 
-### 2. JMH Benchmarks
+## Running
 
-**Class**: `DSOCPerformanceBenchmark`
-**Location**: `src/test/java/com/hellblazer/luciferase/lucien/benchmark/DSOCPerformanceBenchmark.java`
-**Tags**: `@Tag("benchmark")`, `@Disabled`
-
-#### Benchmark Methods
-
-- `benchmarkOctreeWithDSOC()` - JMH benchmark for Octree with DSOC
-- `benchmarkOctreeWithoutDSOC()` - JMH benchmark for Octree without DSOC
-- `benchmarkTetreeWithDSOC()` - JMH benchmark for Tetree with DSOC
-- `benchmarkTetreeWithoutDSOC()` - JMH benchmark for Tetree without DSOC
-
-#### Parameterized Testing
-
-- Entity counts: 1,000, 10,000, 100,000
-- Occlusion ratios: 10%, 30%, 50%, 70%, 90%
-- Dynamic entity ratios: 0%, 20%, 50%
-- Z-buffer resolutions: 512, 1024, 2048
-
-### 3. JMH Runner
-
-**Class**: `DSOCBenchmarkRunner`
-**Location**: `src/test/java/com/hellblazer/luciferase/lucien/benchmark/DSOCBenchmarkRunner.java`
-**Tags**: `@Tag("benchmark")`, `@Disabled`
-
-Provides a JUnit wrapper for running JMH benchmarks.
-
-## Running Performance Tests
-
-### Method 1: Run Specific Test Class
+Run one class with Surefire. The `@Disabled` annotation must be removed or the class must be run through an IDE, because
+Surefire skips disabled tests.
 
 ```bash
-
-# Run basic performance tests
-
 mvn test -Dtest=DSOCPerformanceTest
-
-# Run JMH benchmark runner
-
 mvn test -Dtest=DSOCBenchmarkRunner
-
 ```
 
-### Method 2: Enable in IDE
-
-1. Remove or comment out the `@Disabled` annotation
-2. Run tests normally in your IDE
-3. **Remember to re-enable `@Disabled` before committing**
-
-### Method 3: Run by Tag (if tags are configured)
+Run the `performance` profile from the root `pom.xml`. It clears the excluded test groups so tests tagged `performance`
+run:
 
 ```bash
-
-# Run all performance tests
-
-mvn test -Dgroups=performance
-
-# Run all benchmarks
-
-mvn test -Dgroups=benchmark
-
-```
-
-### Method 4: Profile-based Execution
-
-If you want to add Maven profiles for performance testing:
-
-```xml
-
-<profile>
-    <id>performance</id>
-    <build>
-        <plugins>
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-surefire-plugin</artifactId>
-                <configuration>
-                    <groups>performance,benchmark</groups>
-                </configuration>
-            </plugin>
-        </plugins>
-    </build>
-</profile>
-
-```
-
-Then run with:
-
-```bash
-
 mvn test -Pperformance
-
 ```
 
-## Expected Results
+The `performance` profile in the root `pom.xml` runs the classes tagged `performance` and excludes `performance-long`. The `performance` profile in `lucien/pom.xml` sets a performance output directory. No environment variable is read. Read the profile before using it, because it is shared with other spatial index performance tests.
 
-### Basic Performance Test Output
+## Output
 
-```
+`DSOCPerformanceTest` prints a comparison for each index type. Each block gives the frame time with and without DSOC,
+the speedup, the occlusion rate, the active TBV count and the TBV hit rate. The JMH runner prints the standard JMH
+table. Output depends on the host and on the JVM, so this guide does not show sample numbers.
 
-=== DSOC Performance Comparison ===
+## Interpreting results
 
-Entities: 1000, Occlusion Ratio: 0.1
+- Frame time: average time for one frustum cull call.
+- Speedup: frame time without DSOC divided by frame time with DSOC. Above 1.0 means DSOC is faster.
+- Occlusion rate: fraction of entities culled by occlusion.
+- Active TBVs: temporal bounding volumes in use.
+- TBV hit rate: fraction of TBV predictions that held.
 
-----------------------------------------
+Compare runs on one host with the same parameters. Run the no-DSOC case first to get a baseline. Use a fixed random seed
+in the test when comparing two runs.
 
-Octree Results:
-  Without DSOC: 0.15 ms/frame
-  With DSOC:    3.27 ms/frame
-  Speedup:      0.05x
-  Occlusion Rate: 31.2%
-  Active TBVs: 0
-  TBV Hit Rate: NaN%
+## Test host
 
-```
+- Give the test JVM enough heap for the largest entity count (100000 in the benchmark). The Z-buffer size grows with the
+  resolution parameter.
+- Stop other heavy work on the host while a timing run is in progress.
+- Heavy runs go through the lab wrapper described in the project CLAUDE.md (`lab-run` or `lab-remote`), not on a shared
+  CI host.
 
-### JMH Benchmark Output
+## CI
 
-```
+The performance tests are excluded from the normal test run. Run them on a schedule or on a dedicated host. Keep the
+results with their date and host, so later runs can be compared with them.
 
-Benchmark                                          Mode  Cnt     Score    Error  Units
-DSOCPerformanceBenchmark.benchmarkOctreeWithDSOC  avgt   10  3274.123 ± 45.678  us/op
+## Updating this guide
 
-```
-
-## Performance Characteristics
-
-### Current Results Summary
-
-- **Small scenes (1K entities)**: 3ms DSOC overhead
-- **Medium scenes (10K entities)**: Overhead still significant
-- **Large scenes (50K entities)**: DSOC becomes competitive (58-61% of original time)
-- **Occlusion rate**: 30-40% in test scenarios
-- **TBV activation**: Currently 0 (static test scenes)
-
-### When DSOC Provides Benefits
-
-1. **Large entity counts** (10,000+ entities)
-2. **High occlusion scenarios** (dense urban, indoor scenes)
-3. **Scenes with significant depth complexity**
-4. **Applications where 3ms overhead is acceptable for rendering quality**
-
-### When DSOC May Not Help
-
-1. **Small entity counts** (<5,000 entities)
-2. **Open environments** with minimal occlusion
-3. **Highly dynamic scenes** with rapid camera movement
-4. **Performance-critical applications** where 3ms overhead is unacceptable
-
-## Test Configuration
-
-### Memory Requirements
-
-- Tests allocate large entity datasets (up to 50K entities)
-- Z-buffers consume 4-16MB depending on resolution
-- Recommend 4GB+ heap space for full test suite
-
-### Execution Time
-
-- Basic performance tests: ~90 seconds
-- JMH benchmarks: 5-30 minutes depending on parameters
-- Full parameterized runs: 1+ hours
-
-### System Requirements
-
-- Multi-core system recommended for JMH benchmarks
-- Sufficient RAM for large entity datasets
-- Minimal background processes for accurate timing
-
-## Interpreting Results
-
-### Key Metrics
-
-- **Frame time**: Average milliseconds per frustum cull operation
-- **Speedup**: Ratio of non-DSOC to DSOC time (>1.0 means DSOC is faster)
-- **Occlusion rate**: Percentage of entities culled by occlusion
-- **Active TBVs**: Number of temporal bounding volumes in use
-- **TBV hit rate**: Accuracy of TBV predictions
-
-### Performance Analysis
-
-1. **Baseline establishment**: Run without DSOC first
-2. **Overhead measurement**: Compare DSOC vs non-DSOC times
-3. **Scaling analysis**: Test across multiple entity counts
-4. **Break-even calculation**: Find where DSOC becomes beneficial
-
-## Troubleshooting
-
-### Common Issues
-
-1. **OutOfMemoryError**
-   - Increase heap size: `-Xmx4g`
-   - Reduce entity counts in test parameters
-
-2. **Coordinate errors**
-   - Tests require positive coordinates
-   - Entities are bounded to 50-950 range
-
-3. **Long execution times**
-   - Reduce iteration counts for faster feedback
-   - Use smaller entity count ranges
-
-4. **Inconsistent results**
-   - Ensure minimal background processes
-   - Use fixed random seeds for reproducibility
-   - Consider multiple test runs for averaging
-
-## Integration with CI
-
-These tests are **intentionally excluded** from CI and normal builds to prevent:
-
-- Extended build times
-- Resource consumption on build servers
-- Flaky test failures due to timing sensitivity
-
-To run in CI environments:
-
-1. Create separate performance testing jobs
-2. Use dedicated high-performance agents
-3. Run on schedule rather than per-commit
-4. Store results for trend analysis
-
-## Documentation Updates
-
-When modifying performance tests:
-
-1. Update this guide with new test scenarios
-2. Document expected performance characteristics
-3. Update baseline measurements after significant changes
-4. Maintain compatibility with existing test infrastructure
+When a test changes, update the class and method names here, and the parameter values if the `@Param` annotations
+change. Do not add timings without the host, the date and the command that produced them.

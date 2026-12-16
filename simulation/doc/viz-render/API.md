@@ -1,49 +1,52 @@
 # WebSocket Streaming API Documentation
 
 **Version:** 1.1.0
-**Date:** 2026-02-18
+**Last Updated**: 2026-12-16
 
-## WebSocket Endpoint
+## WebSocket endpoint
 
-### Connection
+**Endpoint:** `ws://<host>:<port>/ws/render`, or `wss://` when TLS is enabled. The port is `RenderingServerConfig.port()` (7090 in `secureDefaults()`).
 
-**Endpoint:** `ws://server:7090/ws/render` (or `wss://` for TLS)
+### Authentication
 
-**Authentication:**
-```http
-GET /ws/render HTTP/1.1
-Host: server:7090
-Upgrade: websocket
-Connection: Upgrade
-Authorization: Bearer YOUR_API_KEY_HERE
-```
+When `SecurityConfig.apiKey()` is set, the server reads the `Authorization` header of the upgrade request and compares it with `Bearer <apiKey>` in constant time. A missing header, a wrong value, or a host that is blocked by the auth attempt limiter closes the session with 4003.
 
-**Connection States:**
-- `CONNECTED` - Connection established, not yet registered
-- `STREAMING` - Client registered with viewport, receiving binary frames
-- `DISCONNECTING` - Cleanup in progress
+Clients that can set headers (Java, Node.js, or a proxy) send `Authorization: Bearer <key>`. Browser WebSocket clients cannot set headers, so they offer `Sec-WebSocket-Protocol: luciferase.bearer, <base64url(key)>` with the marker first. A handshake that offers any other protocol first is refused with 400, so the key is never echoed. The key is never sent in a URL.
 
-**Error Codes:**
-- `4001` - Server full (maxClientsPerServer reached)
-- `4002` - Message size limit exceeded
-- `4003` - Unauthorized (authentication failed or rate limited)
-- `1001` - Server shutdown (going away)
-- `1011` - Internal error (serialization failure)
+### Session states
 
-### JSON Messages (Client → Server)
+The server tracks each session in one of three states (`RegionStreamer.ClientSessionState`):
 
-#### REGISTER_CLIENT
+- `CONNECTED`: connected, not yet registered
+- `STREAMING`: registered with a viewport; region frames are sent
+- `DISCONNECTING`: cleanup in progress
 
-Initial registration with viewport:
+### Close codes
+
+| Code | Meaning | Reason text |
+|------|---------|-------------|
+| 4001 | Session limit reached (`maxClientsPerServer`) | `Server full` |
+| 4002 | Text message larger than `maxMessageSizeBytes` (UTF-8 bytes) | `Message size limit exceeded` |
+| 4003 | Missing or wrong `Authorization` header, or the host is blocked | `Unauthorized` or `Too many failed authentication attempts` |
+| 1001 | Server stopping | `Server shutdown` |
+| 1011 | An ERROR message could not be serialized | `Internal error` |
+
+## Client to server messages
+
+All client messages are JSON text frames with a `type` field. The server reads `type`, then the required fields for that type. The `clientId` field must be present, but the server does not use its value. Sessions are keyed by the WebSocket session.
+
+### REGISTER_CLIENT
+
+Sends the initial viewport. On success the session moves to STREAMING and region frames begin in the next streaming cycle.
 
 ```json
 {
   "type": "REGISTER_CLIENT",
   "clientId": "browser-12345",
   "viewport": {
-    "eye": { "x": 10.0, "y": 5.0, "z": 20.0 },
-    "lookAt": { "x": 0.0, "y": 0.0, "z": 0.0 },
-    "up": { "x": 0.0, "y": 1.0, "z": 0.0 },
+    "eye":    { "x": 10.0, "y": 5.0, "z": 20.0 },
+    "lookAt": { "x": 0.0,  "y": 0.0, "z": 0.0 },
+    "up":     { "x": 0.0,  "y": 1.0, "z": 0.0 },
     "fovY": 1.0472,
     "aspectRatio": 1.777777,
     "nearPlane": 0.1,
@@ -52,496 +55,242 @@ Initial registration with viewport:
 }
 ```
 
-**Fields:**
-- `clientId` (string, required): Unique client identifier
-- `viewport` (object, required): Camera configuration
-  - `eye` (Point3f, required): Camera position in world coordinates
-  - `lookAt` (Point3f, required): Target point to look at
-  - `up` (Vector3f, required): Up direction (usually `{x:0, y:1, z:0}`)
-  - `fovY` (float, required): Vertical field of view **in radians** — must be in (0, π).
-    Common values: `1.0472` (60°), `0.7854` (45°), `1.3963` (80°).
-    **Do not send degrees** — values ≥ π are rejected and the session will not enter STREAMING state.
-  - `aspectRatio` (float, required): Width / height ratio (e.g. `16/9 ≈ 1.7778`)
-  - `nearPlane` (float, required): Near clipping plane distance (positive, e.g. `0.1`)
-  - `farPlane` (float, required): Far clipping plane distance (positive, > nearPlane, e.g. `1000.0`)
+### UPDATE_VIEWPORT
 
-**Response:** Session transitions to STREAMING state, binary frames begin
+Replaces the stored viewport. The field set is the same as for REGISTER_CLIENT. The session state does not change. An UPDATE_VIEWPORT sent before REGISTER_CLIENT stores the viewport but does not start streaming.
 
-**Validation errors** (sent as ERROR message, session stays CONNECTED):
-- `"fovY must be in (0, pi)"` — fovY was in degrees or otherwise out of range
-- `"Invalid viewport: nearPlane must be positive"`
-- `"Invalid viewport: farPlane must be > nearPlane"`
-- `"Missing eye, lookAt, or up field"`
+### Viewport fields
 
-#### UPDATE_VIEWPORT
+- `eye`, `lookAt`: point objects with `x`, `y`, `z` (world coordinates)
+- `up`: vector object with `x`, `y`, `z`
+- `fovY`: vertical field of view in radians. It must be greater than 0 and less than pi. A value of pi or more is rejected, so a field of view sent in degrees (for example 60) is rejected.
+- `aspectRatio`: width divided by height. Must be positive.
+- `nearPlane`: must be positive.
+- `farPlane`: must be greater than `nearPlane`.
 
-Update camera position/orientation:
+## Server to client messages
+
+### ERROR
+
+Sent for any rejected message. The connection stays open unless the close codes above apply.
 
 ```json
-{
-  "type": "UPDATE_VIEWPORT",
-  "clientId": "browser-12345",
-  "viewport": {
-    "eye": { "x": 15.0, "y": 10.0, "z": 25.0 },
-    "lookAt": { "x": 5.0, "y": 0.0, "z": 5.0 },
-    "up": { "x": 0.0, "y": 1.0, "z": 0.0 },
-    "fovY": 1.0472,
-    "aspectRatio": 1.777777,
-    "nearPlane": 0.1,
-    "farPlane": 1000.0
-  }
-}
+{ "type": "ERROR", "message": "Invalid viewport: fovY must be in (0, pi)" }
 ```
 
-**Fields:** Same as REGISTER_CLIENT
+Message texts produced by the server:
 
-**Response:** Viewport diffing occurs, new regions streamed in next cycle
+- `Missing 'type' field`
+- `Unknown message type: <type>`
+- `Missing 'clientId' field`
+- `Missing 'viewport' field`
+- `Invalid viewport: fovY must be in (0, pi)`
+- `Invalid viewport: nearPlane must be positive`
+- `Invalid viewport: farPlane must be > nearPlane`
+- `Invalid viewport: aspectRatio must be positive`
+- `Invalid viewport: Missing eye, lookAt, or up field`
+- `Invalid viewport: Missing eye.x, eye.y, or eye.z field` (and the matching `lookAt.` and `up.` texts)
+- `Invalid viewport: Missing fovY, aspectRatio, nearPlane, or farPlane field`
+- `Rate limit exceeded`
+- `Invalid JSON: <parser message>` (also used for other exceptions while a message is handled)
 
-### JSON Messages (Server → Client)
+### Binary region frames
 
-#### ERROR
-
-Error response:
-
-```json
-{
-  "type": "ERROR",
-  "message": "Rate limit exceeded"
-}
-```
-
-**Common error messages:**
-- `"Missing 'type' field"`
-- `"Unknown message type: XYZ"`
-- `"Missing 'clientId' field"`
-- `"Missing 'viewport' field"`
-- `"Invalid viewport: fovY must be in (0, pi)"` — fovY was ≥ π (sent in degrees)
-- `"Invalid viewport: missing eye.x"`
-- `"Rate limit exceeded"`
-
-### Binary Messages (Server → Client)
-
-Binary WebSocket frames containing ESVO/ESVT region data.
-
----
-
-## Binary Frame Format
-
-### Frame Structure
-
-```
-+------------------+
-| Frame Header     | 24 bytes (fixed)
-+------------------+
-| Payload          | dataSize bytes (variable)
-+------------------+
-```
-
-Total frame size: `24 + dataSize` bytes.
-
-### Frame Header (24 bytes, all fields little-endian)
+Each region frame is one binary WebSocket message: a 24-byte header followed by the payload. All header and payload integers are little-endian.
 
 ```
 Offset | Size | Field        | Type   | Description
--------|------|--------------|--------|--------------------------------------------
-  0    |  4   | magic        | uint32 | Always 0x45535652 ("ESVR" LE). Validates frame.
+-------|------|--------------|--------|------------------------------------------------
+  0    |  4   | magic        | uint32 | 0x45535652. Bytes on the wire: 52 56 53 45.
   4    |  1   | format       | uint8  | 0x01 = ESVO, 0x02 = ESVT
-  5    |  1   | lod          | uint8  | LOD level (0 = highest detail). Currently always 0.
-  6    |  1   | level        | uint8  | Region octree depth (0–21)
-  7    |  1   | reserved     | uint8  | Reserved, always 0x00
-  8    |  8   | mortonCode   | uint64 | Morton-encoded region grid coordinates
- 16    |  4   | buildVersion | uint32 | Monotonic build counter. Starts at 1, increments on rebuild.
- 20    |  4   | dataSize     | uint32 | Payload size in bytes
- 24    |  N   | payload      | bytes  | ESVO or ESVT binary data (see Payload Formats below)
+  5    |  1   | keyType      | uint8  | 0x01 = Morton (every frame the streaming path sends)
+  6    |  1   | level        | uint8  | Region key level (RegionId level)
+  7    |  1   | reserved     | uint8  | 0x00
+  8    |  8   | mortonCode   | uint64 | Morton code of the region grid cell
+ 16    |  4   | buildVersion | uint32 | Low 32 bits of the per-region build counter
+ 20    |  4   | dataSize     | uint32 | Payload length in bytes
+ 24    |  N   | payload      | bytes  | ESVO or ESVT data, possibly GZIP-compressed
 ```
 
-**Magic number byte layout** (`0x45535652` little-endian):
+Frame total size is `24 + dataSize` bytes. The value 0x02 for `keyType` is defined for tetree keys. The streaming path does not produce it.
 
-```
-Byte 0: 0x52 ('R')
-Byte 1: 0x56 ('V')
-Byte 2: 0x53 ('S')
-Byte 3: 0x45 ('E')
-```
+`mortonCode` encodes the region's grid coordinates `(rx, ry, rz)`. Region size in world units is `(worldMax - worldMin) / 2^level`, and the region's minimum corner is `(rx, ry, rz) * regionSize`. The server reports `worldMin`, `worldMax` and `regionSize` as single values in `/api/info`, since the world is cubic.
 
-**mortonCode** encodes the 3D integer region grid coordinates `(rx, ry, rz)` via Morton
-(Z-curve) interleaving. To decode a region's world-space bounds:
+`buildVersion` starts at 1 for a region's first build and increases by one for each rebuild after entity changes.
 
-```
-rx, ry, rz = morton_decode(mortonCode)   // 3D Z-curve decode
-regionSize  = worldSize / 2^level         // e.g. 1024 / 4 = 256 for level=2
-minX = rx * regionSize
-minY = ry * regionSize
-minZ = rz * regionSize
-maxX = minX + regionSize
-maxY = minY + regionSize
-maxZ = minZ + regionSize
-```
+Frames are buffered per client and delivered as separate WebSocket messages. See [PERFORMANCE.md](PERFORMANCE.md#message-batching) for the flush rules.
 
-**buildVersion** is a monotonic counter per region. It starts at 1 for the first successful
-build and increments each time the region is rebuilt (entity changes trigger a rebuild).
-A value of 1 means the region has been built exactly once since server start.
+### Payload
 
-**Delivery:**
-- Frames are buffered (up to 10 messages) and flushed every 50 ms or on threshold
-- Immediate delivery for build completion callbacks (no buffering delay)
+The payload may be GZIP-compressed. Data of 200 bytes or more is GZIP-compressed when the builder serializes it. Data below 200 bytes is sent raw. Detect compression by checking the first two bytes for `0x1F 0x8B`.
 
----
+After decompression the payload is one of the two structures below. All fields are little-endian.
 
-## Payload Formats
+#### ESVO payload (format 0x01)
 
-The payload at offset 24 contains the serialized voxel structure. It may be
-GZIP-compressed; detect compression by checking the first two bytes for the GZIP
-magic number `0x1F 0x8B`. Decompress before parsing.
-
-> **Compression rule:** Data ≥ 200 bytes is GZIP-compressed. Data < 200 bytes is stored raw.
-> Always check the magic number rather than relying on size.
-
-All payload fields use **little-endian** byte order.
-
-### ESVO Payload (format = 0x01)
-
-Efficient Sparse Voxel Octree — recursive cubic subdivision.
-
-**Header (21 bytes):**
+Header, 21 bytes:
 
 ```
 Offset | Size | Field          | Type   | Description
 -------|------|----------------|--------|-----------------------------------
-  0    |  1   | version        | uint8  | Format version, currently 0x01
-  1    |  4   | nodeCount      | uint32 | Total number of nodes
+  0    |  1   | version        | uint8  | 0x01
+  1    |  4   | nodeCount      | uint32 | Number of 8-byte nodes
   5    |  4   | maxDepth       | uint32 | Maximum tree depth reached
   9    |  4   | leafCount      | uint32 | Number of leaf nodes
  13    |  4   | internalCount  | uint32 | Number of internal nodes
- 17    |  4   | farPtrCount    | uint32 | Number of far pointer entries
+ 17    |  4   | farPtrCount    | uint32 | Number of far pointers
 ```
 
-**Node Array** (`nodeCount × 8 bytes`, immediately after header):
+Then `nodeCount` nodes of 8 bytes each (`childDescriptor` int32, `contourDescriptor` int32), then `farPtrCount` int32 far pointers. Total size: `21 + nodeCount*8 + farPtrCount*4`.
 
-Each node is exactly 8 bytes (two `int32` fields):
+Node bit layout (from the `ESVONodeUnified` comment in the render module):
 
-```
-Offset | Size | Field             | Type   | Description
--------|------|-------------------|--------|----------------------------------
-  0    |  4   | childDescriptor   | int32  | Packed child/leaf/valid bits (see below)
-  4    |  4   | contourDescriptor | int32  | Packed contour mask and pointer
-```
+- `childDescriptor`: bits 0-7 leafmask, bits 8-15 childmask, bit 16 far flag, bits 17-30 child pointer, bit 31 valid
+- `contourDescriptor`: bits 0-7 contour mask, bits 8-31 contour pointer
 
-**childDescriptor bit layout:**
+#### ESVT payload (format 0x02)
 
-```
-Bit 31    : valid flag      — 1 if node is active
-Bits 17-30: childptr        — child pointer offset (14 bits)
-Bit 16    : far flag        — 1 if childptr is a far pointer index
-Bits 8-15 : childmask       — bitmask of 8 children that exist (one bit per octant)
-Bits 0-7  : leafmask        — bitmask of children that are leaves
-```
-
-**contourDescriptor bit layout:**
-
-```
-Bits 8-31 : contour_ptr     — contour data pointer (24 bits)
-Bits 0-7  : contour_mask    — bitmask of children with contour data
-```
-
-**Far Pointer Array** (`farPtrCount × 4 bytes`, immediately after nodes):
-
-Each far pointer is one `int32` (little-endian). Used when a child pointer offset
-exceeds the 14-bit range of the inline `childptr` field.
-
-**Total ESVO payload size** (uncompressed):
-```
-21 + (nodeCount × 8) + (farPtrCount × 4)  bytes
-```
-
----
-
-### ESVT Payload (format = 0x02)
-
-Efficient Sparse Voxel Tetree — tetrahedral subdivision (S0–S5 characteristic tetrahedra).
-
-**Header (33 bytes):**
+Header, 33 bytes:
 
 ```
 Offset | Size | Field          | Type   | Description
 -------|------|----------------|--------|-----------------------------------
-  0    |  1   | version        | uint8  | Format version, currently 0x01
-  1    |  4   | nodeCount      | uint32 | Total number of nodes
-  5    |  4   | rootType       | uint32 | Root tetrahedron type (0–5, S0–S5)
+  0    |  1   | version        | uint8  | 0x01
+  1    |  4   | nodeCount      | uint32 | Number of 8-byte nodes
+  5    |  4   | rootType       | uint32 | Root tetrahedron type (0-5)
   9    |  4   | maxDepth       | uint32 | Maximum tree depth reached
  13    |  4   | leafCount      | uint32 | Number of leaf nodes
  17    |  4   | internalCount  | uint32 | Number of internal nodes
- 21    |  4   | gridResolution | uint32 | Voxel grid resolution (e.g. 64 for 64³)
+ 21    |  4   | gridResolution | uint32 | Voxel grid resolution per axis
  25    |  4   | contourCount   | uint32 | Number of contour entries
- 29    |  4   | farPtrCount    | uint32 | Number of far pointer entries
+ 29    |  4   | farPtrCount    | uint32 | Number of far pointers
 ```
 
-**Node Array** (`nodeCount × 8 bytes`, immediately after header):
+Then `nodeCount` nodes (8 bytes each), `contourCount` int32 contour entries, and `farPtrCount` int32 far pointers. Total size: `33 + nodeCount*8 + contourCount*4 + farPtrCount*4`.
 
-Same 8-byte node structure as ESVO:
-
-```
-Offset | Size | Field             | Type   | Description
--------|------|-------------------|--------|----------------------------------
-  0    |  4   | childDescriptor   | int32  | Same bit layout as ESVO nodes
-  4    |  4   | contourDescriptor | int32  | Same bit layout as ESVO nodes
-```
-
-**Contour Array** (`contourCount × 4 bytes`, immediately after nodes):
-
-Each contour entry is one `int32` (little-endian).
-
-**Far Pointer Array** (`farPtrCount × 4 bytes`, immediately after contours):
-
-Each far pointer is one `int32` (little-endian).
-
-**Total ESVT payload size** (uncompressed):
-```
-33 + (nodeCount × 8) + (contourCount × 4) + (farPtrCount × 4)  bytes
-```
-
----
-
-### Payload Parsing Walkthrough (ESVO)
+#### Parsing an ESVO payload
 
 ```
-1. Receive binary WebSocket frame (ArrayBuffer)
-2. Check frame.length >= 24 (minimum: header only, empty payload)
-3. Read magic at offset 0 (uint32 LE): must equal 0x45535652
-4. Read dataSize at offset 20 (uint32 LE): expected payload length
-5. Extract payload = frame[24 .. 24+dataSize]
-6. Detect compression: payload[0]==0x1F && payload[1]==0x8B → decompress(payload)
-7. Read payload version at offset 0 (uint8): must equal 0x01 for ESVO
-8. Read nodeCount at offset 1 (uint32 LE)
-9. Read farPtrCount at offset 17 (uint32 LE)
-10. Parse nodeCount nodes starting at offset 21 (8 bytes each)
-11. Parse farPtrCount far pointers starting at offset 21 + nodeCount*8 (4 bytes each)
+1. Check frame length >= 24 and the magic at offset 0.
+2. Read dataSize at offset 20. Take payload = frame[24 .. 24 + dataSize].
+3. If payload[0] == 0x1F and payload[1] == 0x8B, decompress it (GZIP).
+4. Read version at offset 0 (must be 0x01 for ESVO).
+5. Read nodeCount at offset 1 and farPtrCount at offset 17.
+6. Nodes start at offset 21. Far pointers start at offset 21 + nodeCount*8.
 ```
 
----
+## REST endpoints
 
-## REST Endpoints
+All REST responses are JSON. When an API key is set, every `/api/` request needs `Authorization: Bearer <key>`.
 
 ### GET /api/health
 
-Health check with component status.
-
-**Request:**
-```http
-GET /api/health HTTP/1.1
-Host: server:7090
-Authorization: Bearer YOUR_API_KEY_HERE
-```
-
-**Response (200 OK):**
 ```json
-{
-  "status": "healthy",
-  "uptime": 123456,
-  "regions": 42,
-  "entities": 1567
-}
+{ "status": "healthy", "uptime": 123456, "regions": 42, "entities": 1567 }
 ```
 
-**Fields:**
-- `status` (string): Always "healthy" if server responding
-- `uptime` (long): Milliseconds since server start
-- `regions` (int): Number of active regions
-- `entities` (int): Total entities across all regions
+- `uptime`: milliseconds since `start()`
+- `regions`: regions known to `AdaptiveRegionManager`
+- `entities`: entities across those regions
 
-**Caching:** 1 second TTL (reduces monitoring overhead)
+The response is cached for `PerformanceConfig.endpointCacheExpireSec` (1 second in both defaults).
 
 ### GET /api/info
 
-Server capabilities and configuration.
-
-**Request:**
-```http
-GET /api/info HTTP/1.1
-Host: server:7090
-Authorization: Bearer YOUR_API_KEY_HERE
-```
-
-**Response (200 OK):**
 ```json
 {
   "version": "1.0.0-SNAPSHOT",
   "port": 7090,
-  "upstreamCount": 3,
+  "upstreamCount": 2,
   "regionLevel": 4,
   "gridResolution": 64,
   "maxBuildDepth": 8,
-  "buildPoolSize": 4,
+  "buildPoolSize": 1,
   "structureType": "ESVO",
-  "worldMin": [-512.0, -512.0, -512.0],
-  "worldMax": [512.0, 512.0, 512.0],
+  "worldMin": 0.0,
+  "worldMax": 1024.0,
   "regionSize": 64.0,
   "regionsPerAxis": 16
 }
 ```
 
-**Fields:**
-- `version` (string): Server version
-- `port` (int): Actual listening port
-- `upstreamCount` (int): Number of upstream simulation servers (if redactSensitiveInfo=true)
-- `upstreams` (array): Upstream URIs and labels (if redactSensitiveInfo=false)
-- `regionLevel` (int): Octree depth for regions (3-6)
-- `gridResolution` (int): Voxel grid resolution per region
-- `maxBuildDepth` (int): Maximum ESVO/ESVT tree depth
-- `buildPoolSize` (int): Concurrent build threads
-- `structureType` (string): "ESVO" or "ESVT"
-- `worldMin` (float[3]): World bounding box min
-- `worldMax` (float[3]): World bounding box max
-- `regionSize` (float): Size of each region
-- `regionsPerAxis` (int): 2^regionLevel
+- `upstreamCount` when `redactSensitiveInfo` is true. Otherwise `upstreams` is an array of `{ "uri", "label" }` objects.
+- `structureType` is always `"ESVO"`. The server does not report ESVT here.
+- `regionsPerAxis` is `2^regionLevel`. `regionSize` is `(worldMax - worldMin) / regionsPerAxis`.
 
 ### GET /api/metrics
 
-Performance metrics (builder, cache, rate limiter).
-
-**Request:**
-```http
-GET /api/metrics HTTP/1.1
-Host: server:7090
-Authorization: Bearer YOUR_API_KEY_HERE
-```
-
-**Response (200 OK):**
 ```json
 {
-  "builder": {
-    "totalBuilds": 12345,
-    "failedBuilds": 3,
-    "queueDepth": 5,
-    "avgBuildTimeMs": 45.67
-  },
+  "builder": { "totalBuilds": 12345, "failedBuilds": 3, "queueDepth": 5, "avgBuildTimeMs": 45.67 },
   "cache": {
-    "pinnedCount": 42,
-    "unpinnedCount": 158,
-    "totalCount": 200,
-    "totalMemoryBytes": 134217728,
-    "caffeineHitRate": 0.856,
-    "caffeineMissRate": 0.144,
-    "caffeineEvictionCount": 23,
-    "memoryPressure": 0.524
+    "pinnedCount": 0, "unpinnedCount": 158, "totalCount": 158,
+    "totalMemoryBytes": 134217728, "caffeineHitRate": 0.856, "caffeineMissRate": 0.144,
+    "caffeineEvictionCount": 23, "memoryPressure": 0.524
   },
-  "rateLimiter": {
-    "rejectionCount": 17
-  }
+  "rateLimiter": { "rejectionCount": 17 }
 }
 ```
 
-**Builder Fields:**
-- `totalBuilds` (long): Total builds completed
-- `failedBuilds` (long): Build failures
-- `queueDepth` (int): Current build queue size
-- `avgBuildTimeMs` (double): Average build time
+- `builder` and `cache` are present once the server has started.
+- `rateLimiter` is present only when the global HTTP rate limiter is enabled.
+- `pinnedCount` is the number of regions pinned by at least one viewing session. `RegionStreamer` pins a region while a session views it (see [ARCHITECTURE.md](ARCHITECTURE.md#regioncache)).
+- The response is cached for `endpointCacheExpireSec`.
 
-**Cache Fields:**
-- `pinnedCount` (int): Regions actively viewed
-- `unpinnedCount` (int): Cached but not viewed
-- `totalCount` (int): Total cached regions
-- `totalMemoryBytes` (long): Current cache memory usage
-- `caffeineHitRate` (double): Cache hit rate (0.0–1.0)
-- `caffeineMissRate` (double): Cache miss rate (0.0–1.0)
-- `caffeineEvictionCount` (long): Total evictions
-- `memoryPressure` (double): Memory usage ratio (0.0–1.0)
+## HTTP error responses
 
-**Rate Limiter Fields:**
-- `rejectionCount` (long): Total requests rejected
+- `401 Unauthorized`: the `Authorization` header is missing, is not `Bearer`, or does not match the key.
 
-**Caching:** 1 second TTL (reduces monitoring overhead)
+  ```json
+  { "error": "Unauthorized" }
+  ```
 
-## Error Responses
+- `429` with `Too many failed authentication attempts`: the client host has sent more than 10 failed attempts in the current 60-second window. The 11th failed attempt gets this response.
 
-### 401 Unauthorized
+  ```json
+  { "error": "Too many failed authentication attempts" }
+  ```
 
-Missing or invalid API key:
+- `429` with `Too Many Requests`: the global HTTP rate limiter rejected the request.
 
-```json
-{
-  "error": "Unauthorized"
-}
-```
+  ```json
+  { "error": "Too Many Requests" }
+  ```
 
-### 429 Too Many Requests
+## Rate limits and size limits
 
-Rate limit exceeded:
+### Global HTTP
 
-```json
-{
-  "error": "Too Many Requests"
-}
-```
+`SecurityConfig.rateLimitEnabled()` and `rateLimitRequestsPerMinute()`. The limit is per client IP over a sliding one-minute window. Rejected requests get `429 Too Many Requests`. `secureDefaults()` uses 100 requests per minute. `permissive()` and `testing()` disable it.
 
-### 503 Service Unavailable
+### Per WebSocket session
 
-Components not available (during shutdown):
+`StreamingConfig.rateLimitEnabled()` and `maxMessagesPerSecond()`. The default is 100 messages per second in `defaults()` and `secureDefaults()`, and disabled in `testing()`. The window is one second. A message over the limit is not processed. The server sends `{"type":"ERROR","message":"Rate limit exceeded"}`, and the connection stays open.
 
-```json
-{
-  "error": "Service unavailable"
-}
-```
+### Auth attempts per host
 
-## Rate Limiting
+More than 10 failed attempts within a 60-second window blocks the host. On the WebSocket the session closes with 4003 and reason `Too many failed authentication attempts`. On REST the response is 429. A successful authentication clears the host's counter. Counters are kept per remote IP for up to one hour without use.
 
-### Global HTTP Rate Limiting
+### Message size
 
-**Default:** Configurable requests/minute per client IP
+`StreamingConfig.maxMessageSizeBytes()`, 65536 by default. The size is counted in UTF-8 bytes. A larger message closes the session with 4002. The size check runs before the rate limit check.
 
-**Headers:** None (429 response only)
+### Session limit
 
-**Enforcement:** All HTTP endpoints (/api/*)
+`StreamingConfig.maxClientsPerServer()`: 50 by default, 10 in `testing()`. The check and the insert are done under one lock, so concurrent connects cannot exceed the limit. A connect over the limit is closed with 4001.
 
-### Per-Client WebSocket Rate Limiting
+### Backpressure
 
-**Default:** 100 messages/second per WebSocket session
+`StreamingConfig.maxPendingSendsPerClient()`: 50 by default, 20 in `testing()`. The session's pending-send counter counts frames that are buffered or in flight; a frame releases its slot when the send completes. A region whose send would exceed the limit is deferred and sent on a later streaming cycle, not dropped.
 
-**Enforcement:** All JSON messages (REGISTER_CLIENT, UPDATE_VIEWPORT)
+## Example JavaScript client
 
-**Response:** ERROR message, connection remains open
-
-### Auth Attempt Rate Limiting
-
-**Default:** 3 failed attempts, 60 second lockout
-
-**Enforcement:** WebSocket /ws/render authentication
-
-**Response:** Close with 4003 (Unauthorized)
-
-## Message Size Limits
-
-**Default:** 64 KB per JSON message
-
-**Counting:** UTF-8 byte-accurate (not character count)
-
-**Enforcement:** All JSON messages
-
-**Response:** Close with 4002 (Message size limit exceeded)
-
-## Client Limits
-
-**Default:** 1000 concurrent WebSocket clients
-
-**Enforcement:** Atomic check during connection
-
-**Response:** Close with 4001 (Server full)
-
-## Backpressure
-
-**Per-Client Pending Sends:** Default 100 binary frames
-
-**Behavior:** Skip region delivery if limit exceeded
-
-**Purpose:** Prevent memory exhaustion from slow clients
-
-## Example Client Implementation (JavaScript)
+The client takes an optional API key. With no key it works against a server that has none. With a key, it offers the key in `Sec-WebSocket-Protocol`, as described in the authentication section above.
 
 ```javascript
-class RenderingClient {
-  constructor(serverUrl, apiKey) {
-    this.serverUrl = serverUrl;
+class StreamClient {
+  constructor(url, apiKey = null) {
+    this.url = url;
     this.apiKey = apiKey;
     this.clientId = 'browser-' + Date.now();
     this.ws = null;
@@ -552,9 +301,11 @@ class RenderingClient {
     // Sec-WebSocket-Protocol pair ['luciferase.bearer', base64url(apiKey)]; the server echoes only the
     // first entry, so the marker must be offered FIRST (a key-first offer is refused with 400).
     // Non-browser clients may send "Authorization: Bearer <key>" instead. Use wss://.
-    const token = btoa(String.fromCharCode(...new TextEncoder().encode(this.apiKey)))
-      .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-    this.ws = new WebSocket(this.serverUrl, ['luciferase.bearer', token]);
+    const protocols = this.apiKey
+      ? ['luciferase.bearer', btoa(String.fromCharCode(...new TextEncoder().encode(this.apiKey)))
+          .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')]
+      : undefined;
+    this.ws = new WebSocket(this.url, protocols);
 
     this.ws.binaryType = 'arraybuffer';  // Required: receive binary as ArrayBuffer
 
@@ -564,247 +315,79 @@ class RenderingClient {
     };
 
     this.ws.onmessage = (event) => {
-      if (event.data instanceof ArrayBuffer) {
-        this.handleBinaryFrame(event.data);
+      if (typeof event.data === 'string') {
+        const msg = JSON.parse(event.data);
+        if (msg.type === 'ERROR') console.error('Server error:', msg.message);
       } else {
-        this.handleJsonMessage(JSON.parse(event.data));
+        this.handleFrame(event.data);
       }
     };
-
-    this.ws.onerror = (error) => {
-      console.error('WebSocket error:', error);
-    };
-
-    this.ws.onclose = (event) => {
-      console.log(`Connection closed: ${event.code} ${event.reason}`);
-    };
+    this.ws.onclose = (event) => console.log(`Closed: ${event.code} ${event.reason}`);
   }
 
   register() {
-    const message = {
+    this.send({
       type: 'REGISTER_CLIENT',
       clientId: this.clientId,
-      viewport: {
-        eye: { x: 10.0, y: 5.0, z: 20.0 },
-        lookAt: { x: 0.0, y: 0.0, z: 0.0 },
-        up: { x: 0.0, y: 1.0, z: 0.0 },
-        fovY: Math.PI / 3,        // 60 degrees in RADIANS — must be < Math.PI
-        aspectRatio: window.innerWidth / window.innerHeight,
-        nearPlane: 0.1,
-        farPlane: 1000.0
-      }
-    };
-    this.ws.send(JSON.stringify(message));
+      viewport: this.viewport({ x: 10, y: 5, z: 20 }, { x: 0, y: 0, z: 0 })
+    });
   }
 
-  updateViewport(eye, lookAt, up, fovYRadians) {
-    const message = {
+  updateViewport(eye, lookAt) {
+    this.send({
       type: 'UPDATE_VIEWPORT',
       clientId: this.clientId,
-      viewport: {
-        eye: eye,
-        lookAt: lookAt,
-        up: up,
-        fovY: fovYRadians,        // RADIANS, not degrees
-        aspectRatio: window.innerWidth / window.innerHeight,
-        nearPlane: 0.1,
-        farPlane: 1000.0
-      }
+      viewport: this.viewport(eye, lookAt)
+    });
+  }
+
+  viewport(eye, lookAt) {
+    return {
+      eye,
+      lookAt,
+      up: { x: 0, y: 1, z: 0 },
+      fovY: Math.PI / 3,                          // radians
+      aspectRatio: window.innerWidth / window.innerHeight,
+      nearPlane: 0.1,
+      farPlane: 1000.0
     };
+  }
+
+  send(message) {
     this.ws.send(JSON.stringify(message));
   }
 
-  handleJsonMessage(message) {
-    if (message.type === 'ERROR') {
-      console.error('Server error:', message.message);
-    }
-  }
-
-  handleBinaryFrame(buffer) {
+  handleFrame(buffer) {
     const view = new DataView(buffer);
-
-    // --- Validate and parse 24-byte frame header (all fields little-endian) ---
-    if (buffer.byteLength < 24) {
-      console.error('Frame too short:', buffer.byteLength);
+    if (buffer.byteLength < 24 || view.getUint32(0, true) !== 0x45535652) {
+      console.error('Invalid region frame');
       return;
     }
-
-    const magic = view.getUint32(0, true);           // bytes 0-3
-    if (magic !== 0x45535652) {
-      console.error('Invalid frame magic:', magic.toString(16));
-      return;
-    }
-
-    const format       = view.getUint8(4);            // byte  4: 0x01=ESVO, 0x02=ESVT
-    const lod          = view.getUint8(5);            // byte  5: LOD level (currently always 0)
-    const level        = view.getUint8(6);            // byte  6: region octree depth
-    // byte 7 is reserved
-    const mortonCode   = view.getBigUint64(8, true);  // bytes 8-15: morton-encoded grid coords
-    const buildVersion = view.getUint32(16, true);    // bytes 16-19: monotonic build counter
-    const dataSize     = view.getUint32(20, true);    // bytes 20-23: payload byte count
-
+    const format = view.getUint8(4);             // 1 = ESVO, 2 = ESVT
+    const level = view.getUint8(6);
+    const mortonCode = view.getBigUint64(8, true);
+    const buildVersion = view.getUint32(16, true);
+    const dataSize = view.getUint32(20, true);
     if (buffer.byteLength < 24 + dataSize) {
-      console.error('Truncated frame: expected', 24 + dataSize, 'got', buffer.byteLength);
+      console.error('Truncated frame');
       return;
     }
-
-    // Extract payload
-    let payload = new Uint8Array(buffer, 24, dataSize);
-
-    // Detect and decompress GZIP (magic bytes 0x1F 0x8B)
-    if (payload.length >= 2 && payload[0] === 0x1F && payload[1] === 0x8B) {
-      payload = decompressGzip(payload);  // implement using DecompressionStream API
-    }
-
-    console.log(
-      `Region mortonCode=${mortonCode} level=${level} format=${format === 1 ? 'ESVO' : 'ESVT'}` +
-      ` lod=${lod} buildVersion=${buildVersion} payloadBytes=${dataSize}`
-    );
-
-    if (format === 0x01) {
-      this.parseESVOPayload(payload);
-    } else if (format === 0x02) {
-      this.parseESVTPayload(payload);
-    }
-  }
-
-  parseESVOPayload(data) {
-    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    let offset = 0;
-
-    const version       = view.getUint8(offset);     offset += 1;
-    const nodeCount     = view.getUint32(offset, true); offset += 4;
-    const maxDepth      = view.getUint32(offset, true); offset += 4;
-    const leafCount     = view.getUint32(offset, true); offset += 4;
-    const internalCount = view.getUint32(offset, true); offset += 4;
-    const farPtrCount   = view.getUint32(offset, true); offset += 4;
-    // offset is now 21
-
-    // Read nodes (8 bytes each)
-    const nodes = [];
-    for (let i = 0; i < nodeCount; i++) {
-      const childDescriptor   = view.getInt32(offset, true); offset += 4;
-      const contourDescriptor = view.getInt32(offset, true); offset += 4;
-      nodes.push({ childDescriptor, contourDescriptor });
-    }
-
-    // Read far pointers (4 bytes each)
-    const farPointers = [];
-    for (let i = 0; i < farPtrCount; i++) {
-      farPointers.push(view.getInt32(offset, true)); offset += 4;
-    }
-
-    console.log(`ESVO: version=${version} nodes=${nodeCount} depth=${maxDepth}` +
-                ` leaves=${leafCount} farPtrs=${farPtrCount}`);
-
-    // TODO: traverse and render ESVO octree
-    return { version, nodeCount, maxDepth, leafCount, internalCount, nodes, farPointers };
-  }
-
-  parseESVTPayload(data) {
-    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    let offset = 0;
-
-    const version        = view.getUint8(offset);       offset += 1;
-    const nodeCount      = view.getUint32(offset, true); offset += 4;
-    const rootType       = view.getUint32(offset, true); offset += 4;
-    const maxDepth       = view.getUint32(offset, true); offset += 4;
-    const leafCount      = view.getUint32(offset, true); offset += 4;
-    const internalCount  = view.getUint32(offset, true); offset += 4;
-    const gridResolution = view.getUint32(offset, true); offset += 4;
-    const contourCount   = view.getUint32(offset, true); offset += 4;
-    const farPtrCount    = view.getUint32(offset, true); offset += 4;
-    // offset is now 33
-
-    // Read nodes (8 bytes each)
-    const nodes = [];
-    for (let i = 0; i < nodeCount; i++) {
-      const childDescriptor   = view.getInt32(offset, true); offset += 4;
-      const contourDescriptor = view.getInt32(offset, true); offset += 4;
-      nodes.push({ childDescriptor, contourDescriptor });
-    }
-
-    // Read contours (4 bytes each)
-    const contours = [];
-    for (let i = 0; i < contourCount; i++) {
-      contours.push(view.getInt32(offset, true)); offset += 4;
-    }
-
-    // Read far pointers (4 bytes each)
-    const farPointers = [];
-    for (let i = 0; i < farPtrCount; i++) {
-      farPointers.push(view.getInt32(offset, true)); offset += 4;
-    }
-
-    console.log(`ESVT: version=${version} nodes=${nodeCount} rootType=${rootType}` +
-                ` depth=${maxDepth} gridRes=${gridResolution} farPtrs=${farPtrCount}`);
-
-    // TODO: traverse and render ESVT tetree
-    return { version, nodeCount, rootType, maxDepth, leafCount, internalCount,
-             gridResolution, nodes, contours, farPointers };
-  }
-
-  disconnect() {
-    if (this.ws) {
-      this.ws.close(1000, 'Client disconnect');
-    }
+    const payload = new Uint8Array(buffer, 24, dataSize);
+    // If payload[0] === 0x1F && payload[1] === 0x8B, inflate it with
+    // new DecompressionStream('gzip') before parsing the ESVO or ESVT structure.
+    console.log(`region morton=${mortonCode} level=${level} format=${format} build=${buildVersion}`);
   }
 }
 
-// GZIP decompression helper (requires modern browser with DecompressionStream API)
-async function decompressGzip(compressedBytes) {
-  const stream = new DecompressionStream('gzip');
-  const writer = stream.writable.getWriter();
-  writer.write(compressedBytes);
-  writer.close();
-  const chunks = [];
-  const reader = stream.readable.getReader();
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-  }
-  const totalLength = chunks.reduce((acc, c) => acc + c.length, 0);
-  const result = new Uint8Array(totalLength);
-  let pos = 0;
-  for (const chunk of chunks) { result.set(chunk, pos); pos += chunk.length; }
-  return result;
-}
-
-// Usage
-const client = new RenderingClient('ws://localhost:7090/ws/render', 'your-api-key');
+const client = new StreamClient('ws://localhost:7090/ws/render');
 client.connect();
-
-// Update viewport on camera movement (fovY in radians)
-function onCameraMove(eye, lookAt, up) {
-  client.updateViewport(eye, lookAt, up, Math.PI / 3);  // 60°
-}
 ```
 
-## Protocol Versioning
+## Protocol version
 
-**Current Version:** 1 (frame header buildVersion counter)
-
-**Backward Compatibility:** Server supports only current version
-
-**Future:** Version negotiation during WebSocket handshake
-
-## Security Best Practices
-
-1. **Always use TLS in production** (`wss://`, not `ws://`)
-2. **Rotate API keys regularly** (recommended: 90 days)
-3. **Monitor rate limiter metrics** (track rejectionCount)
-4. **Set appropriate message size limits** (default 64KB may be too large for your use case)
-5. **Configure client limits** based on server capacity
-
-## Performance Tuning
-
-1. **Adjust streamingIntervalMs** (default 100ms) based on latency requirements
-2. **Tune maxPendingSendsPerClient** (default 100) for slow clients
-3. **Configure regionCacheTtlMs** (default 60s) based on memory vs. build cost
-4. **Set buildPoolSize** based on CPU cores (2–8 recommended)
+`ProtocolConstants.PROTOCOL_VERSION` is 1. The `/ws/render` wire format has no version field, and there is no version negotiation.
 
 ---
 
 **Document Version:** 1.1.0
-**Last Updated:** 2026-02-18
+**Last Updated**: 2026-12-16

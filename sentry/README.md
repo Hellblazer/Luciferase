@@ -1,228 +1,162 @@
 # Sentry Module
 
-**Last Updated**: 2026-01-04
+**Last Updated**: 2026-12-16
 **Status**: Current
+**Owner**: Project Maintainers
 
-Delaunay tetrahedralization for kinetic point tracking in Luciferase
+Incremental 3D Delaunay tetrahedralization for tracking moving points in Luciferase.
 
 ## Overview
 
-Sentry provides 3D Delaunay tetrahedralization optimized for kinetic (moving) point tracking. It uses incremental construction with periodic rebuilding to maintain topological correctness as points move through 3D space.
+Sentry builds a 3D Delaunay tetrahedralization of a set of tracked points. Points are inserted one at a time (`MutableGrid.track`), located by a walk from a starting tetrahedron, and the mesh is restored to the Delaunay property with bistellar flips. When tracked points move, their coordinates are changed directly and `MutableGrid.rebuild` rebuilds the mesh from the current positions. Topology is kept, relative position is the goal, and exact geometry is not.
 
-This implementation prioritizes topology and relative position tracking over geometric precision, making it ideal for spatial simulation and dynamic mesh applications.
+The module is small and self-contained. Its only consumer in the repository is the `portal` module, which imports `com.hellblazer.sentry.Grid`, `MutableGrid`, `Tetrahedron` and `Vertex` in its mesh explorer classes. Nothing else in the repository imports sentry, and the `cast` package has no consumer.
 
-## Features
+## Implementation details
 
-### Core Capabilities
-
-- **3D Delaunay Tetrahedralization**: Incremental mesh construction with random walk point location
-- **Kinetic Point Tracking**: Maintains topological relationships for moving vertices
-- **Fast Rebuilding**: Periodic mesh reconstruction for topology repair
-- **Vertex Management**: Track, update, and remove spatial points
-- **Tetrahedron Traversal**: Walk-based queries for point location
-
-### Implementation Details
-
-- **Coordinate Range**: {-32k, +32k} based on float precision
-- **Predicates**: Fast inSphere predicate (not exact) for performance
-- **Memory Management**: Pooled allocation for tetrahedra to reduce GC pressure
-- **Topology Focus**: Optimized for relative position, not precise geometry
+- **Coordinates**: `Vertex` extends `javax.vecmath.Vector3f`, so coordinates are `float`.
+- **Universe**: `Grid` builds an initial bounding tetrahedron from four corners at (±1, ±1, ±1) scaled by 2^24 (`Grid.java`, `SCALE`). `MutableGrid.track` returns `null` for a point outside that tetrahedron.
+- **Predicates**: `Vertex.inSphere` and `Vertex.orientation` call `GeometryAdaptive` (module `common`). `GeometryAdaptive` evaluates a floating-point error bound first and recomputes only when the filter cannot decide (`GeometryAdaptive.java`, `inSphereAdaptive`). `Tetrahedron.orientation` uses `GeometryAdaptive.leftOfPlaneAdaptive`. The circumcenter and circumradius code uses plain double arithmetic from `Geometry`.
+- **Memory**: `MutableGrid` allocates tetrahedra through a `TetrahedronAllocator`. The default strategy is `AllocationStrategy.POOLED`, which uses `TetrahedronPool`. The `sentry.allocation.strategy` system property can override it. `DIRECT` allocates each tetrahedron. A thread-local `TetrahedronPoolContext` gives flip code access to the active allocator.
+- **Point location**: `Tetrahedron.locate` walks from a start tetrahedron through faces. `MutableGrid.locate` first asks a `LandmarkIndex` for a start tetrahedron and falls back to the walk from `last`.
+- **Threading**: `MutableGrid` is not thread-safe. Its class Javadoc requires one thread or external synchronization. `FlipOptimizer` keeps its scratch state in a `ThreadLocal`.
 
 ## Architecture
 
+Classes in `sentry/src/main/java/com/hellblazer/sentry/` (25 files, counted 2026-12-16):
+
 ```
 com.hellblazer.sentry/
-├── Grid.java                    # Base Delaunay tetrahedralization (immutable)
-├── MutableGrid.java             # Mutable grid with tracking and rebuild
-├── Vertex.java                  # 3D vertex with tetrahedron reference
-├── Tetrahedron.java             # Tetrahedral cell with adjacency
-├── OrientedFace.java            # Triangle face with orientation
-├── Cursor.java                  # Interface for spatial cursors
-├── TetrahedronPool.java         # Object pool for tetrahedra
-├── FlipOptimizer.java           # Tetrahedral flip operations
-├── StarVisitor.java             # Visitor for star traversal
-└── cast/                        # Spatial publish/subscribe
-    ├── SpatialPublish.java      # Publication interface
-    ├── SpatialSubscription.java # Subscription interface
-    └── SphericalSubscription.java # Sphere-based subscriptions
+├── Grid.java                     # Base class: bounding tetrahedron, locate, iteration
+├── MutableGrid.java              # Insertion (track), rebuild, flips, allocation strategy
+├── Vertex.java                   # Vector3f point; one adjacent tetrahedron; implements Cursor
+├── Tetrahedron.java              # Four vertices, four neighbours, flips, predicates
+├── OrientedFace.java             # Abstract face of a tetrahedron; flip2to3 and flip3to2
+├── FlipOptimizer.java            # Inlined flip2to3/flip3to2 with ThreadLocal scratch space
+├── Cursor.java                   # Interface: location, moveBy/moveTo, neighbours
+├── StarVisitor.java              # Functional interface for visiting a vertex star
+├── V.java                        # Enum of the four vertex ordinals A, B, C, D
+├── HilbertVertex.java            # Vertex subclass
+├── LandmarkIndex.java            # Landmark tetrahedra used as walk start points
+├── GridValidator.java            # Checks and repairs vertex-to-tetrahedron references
+├── ValidationManager.java        # Mesh validation reports
+├── TetrahedronAllocator.java     # Allocation interface
+├── TetrahedronPool.java          # Object pool of tetrahedra
+├── PooledAllocator.java          # Allocator backed by TetrahedronPool
+├── DirectAllocator.java          # Allocator with no pooling
+├── DirectAllocatorSingleton.java # Enum singleton of DirectAllocator
+├── TetrahedronPoolContext.java   # Thread-local allocator and release collector
+├── DeferredReleaseCollector.java # Collects tetrahedra marked for later release
+└── cast/                         # Spatial publish/subscribe classes (no consumers)
+    ├── AbstractSpatial.java
+    ├── SpatialPublish.java
+    ├── SpatialSubscription.java  # abstract
+    ├── SphericalPublish.java
+    └── SphericalSubscription.java
 ```
 
-## Usage Examples
+## Usage
 
-### Basic Grid Creation
+### Tracking points
 
 ```java
 import com.hellblazer.sentry.MutableGrid;
+import com.hellblazer.sentry.Tetrahedron;
 import com.hellblazer.sentry.Vertex;
 import javax.vecmath.Point3f;
 import java.util.Random;
 
-// Create mutable grid for tracking points
 var grid = new MutableGrid();
-var random = new Random();
+var random = new Random(42);
 
-// Track a point (creates vertex in Delaunay mesh)
-var point = new Point3f(10.0f, 20.0f, 30.0f);
-Vertex vertex = grid.track(point, random);
+Vertex v = grid.track(new Point3f(10.0f, 20.0f, 30.0f), random);
+float x = v.x;                       // Vector3f field
+Tetrahedron t = v.getAdjacent();     // one tetrahedron that contains v
 
-// Access vertex data
-float x = vertex.x;
-float y = vertex.y;
-float z = vertex.z;
-
-// Get current tetrahedron containing the vertex
-Tetrahedron tet = vertex.getAdjacent();
-
-// Iterate over all tracked vertices
-for (Vertex v : grid) {
-    System.out.println("Vertex at: " + v.x + ", " + v.y + ", " + v.z);
+for (Vertex tracked : grid) {        // Grid implements Iterable<Vertex>
+    System.out.println(tracked.x + " " + tracked.y + " " + tracked.z);
 }
 ```
 
-### Kinetic Points (Moving Vertices)
+`MutableGrid` has no public removal method. The class does not support deleting a tracked vertex.
+
+### Moving points
+
+`Vertex.moveTo` and `Vertex.moveBy` change coordinates only. They do not update the mesh, so the Delaunay property can be violated until the mesh is rebuilt.
 
 ```java
-// Track multiple moving points
-var vertices = new ArrayList<Vertex>();
-for (int i = 0; i < 100; i++) {
-    var pos = new Point3f(
-        random.nextFloat() * 100,
-        random.nextFloat() * 100,
-        random.nextFloat() * 100
-    );
-    vertices.add(grid.track(pos, random));
-}
-
-// Simulate movement by updating positions
 for (Vertex v : vertices) {
-    v.x += velocityX * deltaTime;
-    v.y += velocityY * deltaTime;
-    v.z += velocityZ * deltaTime;
+    v.moveBy(new Point3f(dx, dy, dz));   // Tuple3f delta
 }
-
-// Rebuild mesh to maintain topological correctness
-grid.rebuild(random);
-
-// Check grid size
-int vertexCount = grid.size();
+grid.rebuild(random);                    // rebuilds the mesh from the current positions
 ```
 
-### Spatial Queries
+`rebuild` throws `IllegalStateException` if a vertex cannot be located, which happens when a vertex has moved outside the bounding tetrahedron.
+
+### Visiting a vertex star
+
+`Vertex.visitNeighbors(StarVisitor)` visits the tetrahedra around a vertex. The visitor receives the centre vertex ordinal, the tetrahedron, and the other three vertices in counterclockwise order.
 
 ```java
-// Find tetrahedron containing a point
-var searchPoint = new Point3f(15.0f, 25.0f, 35.0f);
-
-// Start from any vertex in the grid
-Vertex startVertex = grid.iterator().next();
-Tetrahedron foundTet = startVertex.getAdjacent(); // Starting tetrahedron
-
-// Walk through mesh to find containing tetrahedron
-// (Note: Walking implementation details are in Grid.locate())
-
-// Visit all tetrahedra in a vertex's star
-var visitor = new StarVisitor() {
-    @Override
-    public boolean visit(Tetrahedron t) {
-        // Process tetrahedron
-        System.out.println("Visiting tetrahedron");
-        return true; // Continue visiting
-    }
-};
-vertex.visitStar(visitor);
+v.visitNeighbors((center, t, a, b, c) -> {       // center is a V (A, B, C or D)
+    // a, b and c are the other vertices of tetrahedron t
+});
 ```
 
-### Object Pooling
+### Choosing an allocation strategy
 
 ```java
-import com.hellblazer.sentry.TetrahedronPool;
-import com.hellblazer.sentry.PooledAllocator;
-
-// Use pooled allocation to reduce GC pressure
-var poolContext = new TetrahedronPoolContext();
-var allocator = new PooledAllocator(poolContext);
-
-// Grid will use pooled tetrahedra internally
-// Pool automatically manages tetrahedron lifecycle
+var pooled = new MutableGrid();                                    // POOLED is the default
+var direct = new MutableGrid(MutableGrid.AllocationStrategy.DIRECT);
 ```
 
-## Performance Characteristics
+### Spatial publish and subscribe
 
-### Operations
+The `cast` classes store a location, and the spherical classes add a radius. They do no lookups in the mesh.
 
-| Operation | Complexity | Notes |
-| ----------- | ------------ | ------- |
-| track() | O(n) amortized | Random walk location + insertion |
-| rebuild() | O(n log n) | Full mesh reconstruction |
-| iterate | O(n) | Linear traversal of vertices |
-| locate() | O(√n) expected | Random walk through mesh |
+```java
+var publisher = new SphericalPublish(new Point3f(0, 0, 0), 10.0f);
+var subscription = new SphericalSubscription(new Point3f(5, 5, 5), 5.0f);
+```
 
-Where n = number of tracked vertices
+## Degeneracies and limits
 
-### Memory Usage
+- **Degenerate tetrahedra**: `Tetrahedron.isDegenerate()` and `isNearDegenerate()` report them. Nothing prevents their creation. Symbolic perturbation is not implemented.
+- **Coordinate range**: The bounding tetrahedron spans ±2^24 per axis. The coordinates themselves are `float`.
+- **Vertex removal**: Not supported. No public method removes a tracked vertex.
+- **Threading**: Single-threaded. See Implementation details.
+- **Voronoi regions**: `Vertex.getVoronoiRegion()` returns the faces of the Voronoi cell around a vertex, computed from the star. `MutableGridTest.testVoronoiRegions` covers it. Whether that test passes was not checked for this revision.
 
-- **Vertex**: 12 bytes (3 floats)
-- **Tetrahedron**: ~32 bytes (4 vertex refs + 4 adjacency refs)
-- **Typical mesh**: ~150 bytes per vertex (including tetrahedra and connectivity)
+## Integration
 
-### Known Limitations
-
-- **Coordinate range**: Limited to ±32,768 (short float precision)
-- **Precision**: Uses fast (not exact) inSphere predicate
-- **Degenerate cases**: Coplanar or collinear points require special handling
-- **Rebuild cost**: Full mesh reconstruction can be expensive for large point sets
-
-## Integration with Other Modules
-
-### Von Module
-
-Sentry provides the foundation for VON's Voronoi-based spatial perception:
-
-- `Cursor` interface: Used by VON nodes for spatial tracking
-- `Vertex` interface: Provides spatial position for perception queries
-
-### Simulation Module
-
-Historical usage (now replaced by SpatialIndex):
-
-- Early simulation prototypes used MutableGrid for entity tracking
-- Now uses Lucien spatial indices (Octree/Tetree) for better performance
+- **portal**: `GraphicsView`, `GridInspector`, `GridView` and related classes under `portal/src/main/java/com/hellblazer/luciferase/portal/mesh/explorer/` use `Grid`, `MutableGrid`, `Tetrahedron` and `Vertex`.
+- **simulation and von**: no imports of sentry at this revision. The von package lives in `simulation`.
 
 ## Testing
 
-```bash
-# Run all Sentry tests
-mvn test -pl sentry
+Test sources are in `sentry/src/test/java/com/hellblazer/sentry/`. Counts on 2026-12-16: 32 Java files under `src/test` (including the `benchmark` package), and 83 `@Test` annotations in those files.
 
-# Specific test suites
+```bash
+mvn test -pl sentry
 mvn test -pl sentry -Dtest=RebuildTest
 mvn test -pl sentry -Dtest=DelaunayValidationTest
-
-# Performance benchmarks
 mvn test -pl sentry -Dtest=RebuildPerformanceTest
 mvn test -pl sentry -Dtest=AllocationPerformanceTest
 ```
 
+Benchmarks are in `src/test/java/com/hellblazer/sentry/benchmark` and are described in `doc/perf/BENCHMARK_FRAMEWORK.md`.
+
 ## Dependencies
 
-- **common**: Shared geometry utilities (IdentitySet, etc.)
-- **javax.vecmath**: 3D mathematics (Point3f, Tuple3f)
-- **SLF4J/Logback**: Logging
+From `sentry/pom.xml`: `common` (provides `GeometryAdaptive` and `IdentitySet`; `javax.vecmath` comes in through `common`), `grpc`, and `slf4j-api`. Test scope: `logback-classic`, `junit-jupiter`, `jmh-core`, `jmh-generator-annprocess`.
 
-## Historical Context
+## Further reading
 
-This implementation is based on classic incremental Delaunay construction algorithms, optimized specifically for Luciferase's needs:
-
-- **Float precision** instead of double (sufficient for game/simulation coordinates)
-- **Random walk** location instead of complex spatial indexing (mesh topology provides implicit structure)
-- **Periodic rebuild** instead of continuous repair (simpler, more robust)
-- **Topology focus** instead of exact geometry (relative position more important than precise measurements)
-
-## References
-
-- [Delaunay Triangulation](https://www.cs.cmu.edu/~quake/tripaper/triangle2.html) - Classic computational geometry reference
-- [Kinetic Data Structures](https://graphics.stanford.edu/courses/cs268-11-spring/notes/g-kds.pdf) - Theory of moving point tracking
+- `doc/SENTRY_ARCHITECTURE.md`: architecture and flip sequences
+- `doc/DELAUNAY_ALGORITHMS.md`: algorithm background
+- `doc/DELAUNAY_INVARIANTS.md`: invariants checked by the tests
+- `doc/perf/`: performance guides and benchmark framework
 
 ## License
 
-AGPL-3.0 - See [LICENSE](../LICENSE) for details
+AGPL-3.0. See [LICENSE](../LICENSE).

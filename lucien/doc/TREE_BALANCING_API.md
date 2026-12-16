@@ -1,527 +1,173 @@
 # Tree Balancing API Documentation
 
-**Last Updated**: 2026-01-04
+**Last Updated**: 2026-12-16
 **Status**: Current
+**Owner**: Project Maintainers
 
 ## Overview
 
-The Tree Balancing API provides automated and manual tree optimization capabilities to maintain efficient spatial index
-performance. This API helps prevent tree degradation due to entity movement, insertions, and deletions by redistributing
-entities across nodes.
+The balancing API redistributes entities across nodes of a spatial index. It splits overfull nodes, merges
+underfull siblings, and can rebalance a whole tree. `Octree` and `Tetree` use their own balancers (`OctreeBalancer`,
+`TetreeBalancer`). `PyramidIndex` uses the default balancer that `AbstractSpatialIndex` provides. `SFCArrayIndex` and
+`Prism` return `NoOpTreeBalancer`, so their balancing calls do nothing (`SFCArrayIndex` is a flat array and never
+subdivides).
 
-## Core Concepts
+Types live in `lucien/src/main/java/com/hellblazer/luciferase/lucien/balancing/`.
+
+## Core types
 
 ### TreeBalancingStrategy
 
-Defines when and how the tree should be rebalanced:
+`TreeBalancingStrategy<ID extends EntityID>` decides when a node splits or merges, how entities are distributed to
+children, and when a full rebalance runs.
 
-```java
+| Method | Purpose |
+| ------ | ------- |
+| `shouldSplit(int entityCount, byte nodeLevel, int maxEntitiesPerNode)` | Split decision for one node |
+| `shouldMerge(int entityCount, byte nodeLevel, int[] siblingEntityCounts)` | Merge decision for a node and its siblings |
+| `getSplitThreshold(byte nodeLevel, int maxEntitiesPerNode)` | Entity count at which a node splits |
+| `getMergeThreshold(byte nodeLevel, int maxEntitiesPerNode)` | Entity count below which a node is a merge candidate |
+| `distributeEntities(Set<ID> entities, int childCount)` | Partition entities among child nodes |
+| `shouldRebalanceTree(TreeBalancingStats stats)` | Whether to run a full rebalance |
+| `getMinRebalancingInterval()` | Minimum time between automatic rebalances, in milliseconds |
 
-public interface TreeBalancingStrategy<ID extends EntityID> {
-    // Thresholds for node operations
-    int getSplitThreshold(int level, int maxEntitiesPerNode);
-    int getMergeThreshold(int level, int maxEntitiesPerNode);
-    
-    // Decision methods
-    boolean shouldSplit(int entityCount, int level, int maxEntitiesPerNode);
-    boolean shouldMerge(int entityCount, int level, int[] siblingCounts);
-    boolean shouldRebalanceTree(TreeBalancingStats stats);
-    
-    // Configuration
-    long getMinRebalancingInterval();
-    
-    // Statistics
-    record TreeBalancingStats(
-        int totalNodes,
-        int underpopulatedNodes,
-        int overpopulatedNodes,
-        int emptyNodes,
-        int maxDepth,
-        double averageLoad,
-        double loadVariance
-    )
-}
-
-```
+`TreeBalancingStrategy.TreeBalancingStats` is a record with `totalNodes`, `underpopulatedNodes`,
+`overpopulatedNodes`, `emptyNodes`, `maxDepth`, `averageEntityLoad` and `loadVariance`. It also provides the helper
+methods `imbalanceFactor()`, `underpopulatedPercentage()` and `overpopulatedPercentage()`.
 
 ### TreeBalancer
 
-Performs the actual rebalancing operations:
+`TreeBalancer<Key extends SpatialKey<Key>, ID extends EntityID>` performs the operations:
+
+- `BalancingAction checkNodeBalance(Key nodeIndex)`: returns `NONE`, `SPLIT`, `MERGE` or `REDISTRIBUTE`.
+- `List<Key> splitNode(Key nodeIndex, byte nodeLevel)`: returns the keys of the new child nodes.
+- `boolean mergeNodes(Set<Key> nodeIndices, Key parentIndex)`.
+- `int rebalanceSubtree(Key rootNodeIndex)`.
+- `RebalancingResult rebalanceTree()`.
+- `TreeBalancingStats getBalancingStats()`, `isAutoBalancingEnabled()`, `setAutoBalancingEnabled(boolean)`,
+  `setBalancingStrategy(TreeBalancingStrategy<ID>)`.
+
+`RebalancingResult` is a record with `nodesCreated`, `nodesRemoved`, `nodesMerged`, `nodesSplit`,
+`entitiesRelocated`, `timeTaken` (milliseconds) and `successful`. It also has `hasChanges()` and
+`totalModifications()`.
+
+`NoOpTreeBalancer` implements the interface with no effect.
+
+## Index methods
+
+`AbstractSpatialIndex` exposes the balancing configuration directly:
+
+- `void setBalancingStrategy(TreeBalancingStrategy<ID> strategy)` and `TreeBalancingStrategy<ID> getBalancingStrategy()`.
+- `void setAutoBalancingEnabled(boolean enabled)` and `boolean isAutoBalancingEnabled()`.
+- `TreeBalancer.RebalancingResult rebalanceTree()`.
+- `TreeBalancingStrategy.TreeBalancingStats getBalancingStats()`.
+
+## Usage
+
+### Enable automatic balancing
 
 ```java
-
-public interface TreeBalancer<ID extends EntityID> {
-    // Node operations
-    BalancingAction checkNodeBalance(long nodeIndex);
-
-    List<Long> splitNode(long nodeIndex, byte nodeLevel);
-
-    boolean mergeNodes(Set<Long> nodeIndices, long parentIndex);
-
-    // Tree operations
-    RebalancingResult rebalanceTree();
-
-    int rebalanceSubtree(long rootNodeIndex);
-
-    // Configuration
-    void setBalancingStrategy(TreeBalancingStrategy<ID> strategy);
-
-    void setAutoBalancingEnabled(boolean enabled);
-
-    boolean isAutoBalancingEnabled();
-
-    // Results
-    record RebalancingResult(int nodesCreated, int nodesRemoved, int nodesMerged, int nodesSplit, int entitiesRelocated,
-                             long timeTaken, boolean success)
-
-}
-
-```
-
-## API Methods
-
-### 1. Enable Auto-Balancing
-
-```java
-
-void setAutoBalancingEnabled(boolean enabled)
-
-boolean isAutoBalancingEnabled()
-
-```
-
-Enables automatic rebalancing after insert/remove operations.
-
-**Example:**
-
-```java
-
-// Enable automatic balancing
 spatialIndex.setAutoBalancingEnabled(true);
-
-// Now insertions and removals will trigger rebalancing checks
-spatialIndex.
-
-insert(position, level, content);
-// Automatic rebalancing may occur here
-
+spatialIndex.insert(entityId, position, level, content); // may trigger a balance check
 ```
 
-### 2. Manual Rebalancing
+When automatic balancing is on, the index checks the strategy after updates. A rebalance does not run again until
+`getMinRebalancingInterval()` has elapsed since the last one.
+
+### Manual rebalance
 
 ```java
-
-TreeBalancer.RebalancingResult rebalanceTree()
-
-```
-
-Manually triggers a full tree rebalancing operation.
-
-**Example:**
-
-```java
-
-// Perform manual rebalancing
 TreeBalancer.RebalancingResult result = spatialIndex.rebalanceTree();
-
-System.out.
-
-println("Rebalancing complete:");
-System.out.
-
-println("  Nodes created: "+result.nodesCreated());
-System.out.
-
-println("  Nodes removed: "+result.nodesRemoved());
-System.out.
-
-println("  Entities relocated: "+result.entitiesRelocated());
-System.out.
-
-println("  Time taken: "+result.timeTaken() +"ms");
-
+log.info("Rebalance: created={} removed={} relocated={} ms={}",
+         result.nodesCreated(), result.nodesRemoved(), result.entitiesRelocated(), result.timeTaken());
 ```
 
-### 3. Set Balancing Strategy
+### Read statistics and rebalance on demand
 
 ```java
-
-void setBalancingStrategy(TreeBalancingStrategy<ID> strategy)
-
-```
-
-Configures the balancing strategy used by the tree.
-
-**Example:**
-
-```java
-
-// Use aggressive balancing for better query performance
-spatialIndex.setBalancingStrategy(new AggressiveBalancingStrategy<>());
-
-// Use conservative balancing for better insertion performance
-spatialIndex.
-
-setBalancingStrategy(new ConservativeBalancingStrategy<>());
-
-```
-
-### 4. Get Balancing Statistics
-
-```java
-
-TreeBalancingStrategy.TreeBalancingStats getBalancingStats()
-
-```
-
-Retrieves current tree balance statistics.
-
-**Example:**
-
-```java
-
 TreeBalancingStrategy.TreeBalancingStats stats = spatialIndex.getBalancingStats();
-
-if(stats.
-
-loadVariance() >100){
-System.out.
-
-println("Tree is imbalanced, manual rebalancing recommended");
-    spatialIndex.
-
-rebalanceTree();
+if (stats.loadVariance() > 100) {
+    spatialIndex.rebalanceTree();
 }
-
 ```
 
-## Built-in Strategies
+The threshold of 100 is an example, not a default in the code.
 
-### DefaultBalancingStrategy
-
-Balanced approach suitable for most use cases:
+### Set a strategy
 
 ```java
-
-public class DefaultBalancingStrategy<ID extends EntityID> implements TreeBalancingStrategy<ID> {
-    @Override
-    public int getSplitThreshold(int level, int maxEntitiesPerNode) {
-        // Split when node is 80% full
-        return (int) (maxEntitiesPerNode * 0.8);
-    }
-    
-    @Override
-    public int getMergeThreshold(int level, int maxEntitiesPerNode) {
-        // Merge when node is less than 20% full
-        return (int) (maxEntitiesPerNode * 0.2);
-    }
-    
-    @Override
-    public boolean shouldRebalanceTree(TreeBalancingStats stats) {
-        // Rebalance if variance is high or many empty nodes
-        return stats.loadVariance() > 50 || 
-               stats.emptyNodes() > stats.totalNodes() * 0.3;
-    }
-    
-    @Override
-    public long getMinRebalancingInterval() {
-        return 5000; // 5 seconds between auto-rebalances
-    }
-}
-
+spatialIndex.setBalancingStrategy(new DefaultBalancingStrategy<>(0.25, 0.9, 0.3, 60_000, 100));
 ```
 
-### AggressiveBalancingStrategy
+## DefaultBalancingStrategy
 
-Maintains tight balance for optimal query performance:
+`DefaultBalancingStrategy<ID extends EntityID>` is the built-in implementation. It has a no-argument constructor and
+a constructor that takes `(mergeFactor, splitFactor, imbalanceThreshold, minRebalancingInterval, maxEntitiesPerNode)`.
+The no-argument constructor uses 0.25, 0.9, 0.3, 60000 ms and 100 entities per node.
+
+The thresholds it computes:
+
+- Split threshold: `maxEntitiesPerNode * splitFactor * levelFactor`, where `levelFactor` drops by 1% per level and
+  is floored at 0.7.
+- Merge threshold: `maxEntitiesPerNode * mergeFactor * levelFactor`, where `levelFactor` drops by 2% per level and
+  is floored at 0.5.
+- `shouldMerge` never merges the root (level 0). It merges when the combined count of a node and its siblings fits in
+  the parent's capacity times `splitFactor`.
+- `shouldRebalanceTree` returns true when `imbalanceFactor()` exceeds `imbalanceThreshold`, when more than 50% of
+  nodes are underpopulated, when more than 20% are overpopulated, or when more than 30% are empty.
+
+## Custom strategies
+
+Extend `DefaultBalancingStrategy` and override the one method that needs to change:
 
 ```java
-
-public class AggressiveBalancingStrategy<ID extends EntityID> extends DefaultBalancingStrategy<ID> {
+public class EarlySplitStrategy<ID extends EntityID> extends DefaultBalancingStrategy<ID> {
     @Override
-    public int getSplitThreshold(int level, int maxEntitiesPerNode) {
-        // Split earlier for better distribution
+    public int getSplitThreshold(byte nodeLevel, int maxEntitiesPerNode) {
         return (int) (maxEntitiesPerNode * 0.6);
     }
-    
-    @Override
-    public boolean shouldRebalanceTree(TreeBalancingStats stats) {
-        // More aggressive rebalancing
-        return stats.loadVariance() > 25 || 
-               stats.overpopulatedNodes() > 0 ||
-               stats.underpopulatedNodes() > stats.totalNodes() * 0.1;
-    }
-    
-    @Override
-    public long getMinRebalancingInterval() {
-        return 1000; // More frequent checks
-    }
 }
-
 ```
 
-### ConservativeBalancingStrategy
+Implement `TreeBalancingStrategy` directly only when every decision is different. Note that the interface's
+`shouldSplit` and `shouldMerge` have no default implementation, so a direct implementation must provide them.
 
-Minimizes rebalancing overhead:
+## Balancing operations
+
+### Splitting
+
+`splitNode(nodeIndex, nodeLevel)` creates the child nodes and returns their keys. The strategy's
+`distributeEntities` method decides which entities go to each child.
+
+### Merging
+
+`mergeNodes(siblingKeys, parentKey)` combines sibling nodes into the parent. It returns `true` when the merge
+succeeds.
+
+### Full rebalance
+
+`rebalanceTree()` evaluates the tree and applies splits, merges and redistributions. The returned
+`RebalancingResult` reports the counts.
+
+## Batch inserts
+
+Disable automatic balancing during a bulk insert, then rebalance once:
 
 ```java
-
-public class ConservativeBalancingStrategy<ID extends EntityID> extends DefaultBalancingStrategy<ID> {
-    @Override
-    public int getSplitThreshold(int level, int maxEntitiesPerNode) {
-        // Only split when absolutely necessary
-        return maxEntitiesPerNode - 1;
+boolean wasEnabled = spatialIndex.isAutoBalancingEnabled();
+spatialIndex.setAutoBalancingEnabled(false);
+try {
+    for (var entity : entities) {
+        spatialIndex.insert(entity.id(), entity.position(), entity.level(), entity.content());
     }
-    
-    @Override
-    public int getMergeThreshold(int level, int maxEntitiesPerNode) {
-        // Only merge nearly empty nodes
-        return Math.min(2, maxEntitiesPerNode / 10);
-    }
-    
-    @Override
-    public boolean shouldRebalanceTree(TreeBalancingStats stats) {
-        // Only rebalance in extreme cases
-        return stats.loadVariance() > 200 || 
-               stats.emptyNodes() > stats.totalNodes() * 0.5;
-    }
+    spatialIndex.rebalanceTree();
+} finally {
+    spatialIndex.setAutoBalancingEnabled(wasEnabled);
 }
-
 ```
 
-## Custom Strategies
+## Performance
 
-### Level-Aware Strategy
-
-```java
-
-public class LevelAwareStrategy<ID extends EntityID> implements TreeBalancingStrategy<ID> {
-    @Override
-    public int getSplitThreshold(int level, int maxEntitiesPerNode) {
-        // Higher levels (coarser) can hold more entities
-        if (level < 5) {
-            return maxEntitiesPerNode;
-        } else if (level < 10) {
-            return (int) (maxEntitiesPerNode * 0.8);
-        } else {
-            return (int) (maxEntitiesPerNode * 0.6);
-        }
-    }
-
-    @Override
-    public boolean shouldMerge(int entityCount, int level, int[] siblingCounts) {
-        // Consider sibling loads for merging decision
-        int totalSiblingEntities = Arrays.stream(siblingCounts).sum();
-        int avgSiblingLoad = siblingCounts.length > 0 ? totalSiblingEntities / siblingCounts.length : 0;
-
-        // Merge if this node and siblings are all underpopulated
-        return entityCount < getMergeThreshold(level, maxEntitiesPerNode) && avgSiblingLoad < getMergeThreshold(level,
-                                                                                                                maxEntitiesPerNode);
-    }
-}
-
-```
-
-### Time-Based Strategy
-
-```java
-
-public class TimeBasedStrategy<ID extends EntityID> implements TreeBalancingStrategy<ID> {
-    private final Map<Integer, Long> lastBalanceTime = new HashMap<>();
-    private final long[] rebalanceIntervals = {
-        60000,    // Level 0-5: 1 minute
-        300000,   // Level 6-10: 5 minutes
-        900000,   // Level 11-15: 15 minutes
-        3600000   // Level 16+: 1 hour
-    };
-    
-    @Override
-    public boolean shouldRebalanceTree(TreeBalancingStats stats) {
-        long currentTime = System.currentTimeMillis();
-        
-        // Check each level independently
-        for (int level = 0; level <= stats.maxDepth(); level++) {
-            long lastBalance = lastBalanceTime.getOrDefault(level, 0L);
-            long interval = getIntervalForLevel(level);
-            
-            if (currentTime - lastBalance > interval) {
-                lastBalanceTime.put(level, currentTime);
-                return true;
-            }
-        }
-        
-        return false;
-    }
-    
-    private long getIntervalForLevel(int level) {
-        int index = Math.min(level / 5, rebalanceIntervals.length - 1);
-        return rebalanceIntervals[index];
-    }
-}
-
-```
-
-## Balancing Operations
-
-### Node Splitting
-
-When a node exceeds the split threshold:
-
-1. Entities are grouped by their child node indices
-2. Child nodes are created for each group
-3. Entities are moved to appropriate children
-4. Parent node may retain some entities
-
-### Node Merging
-
-When nodes fall below merge threshold:
-
-1. Sibling nodes are identified
-2. All entities from siblings are collected
-3. Entities are consolidated into parent or single node
-4. Empty nodes are removed
-
-### Tree Rebalancing
-
-Full tree rebalancing process:
-
-1. Tree statistics are collected
-2. Each node is evaluated for balance
-3. Split/merge operations are performed
-4. Entity redistributions are optimized
-5. Empty nodes are cleaned up
-
-## Performance Considerations
-
-### Auto-Balancing Impact
-
-```java
-
-public class BalancingMetrics {
-    private long totalRebalanceTime = 0;
-    private int  rebalanceCount     = 0;
-
-    public void monitorBalancing(SpatialIndex<ID, Content> index) {
-        index.setBalancingStrategy(new MetricsStrategy<>(index.getBalancingStrategy()));
-    }
-
-    class MetricsStrategy<ID extends EntityID> implements TreeBalancingStrategy<ID> {
-        private final TreeBalancingStrategy<ID> delegate;
-
-        @Override
-        public boolean shouldRebalanceTree(TreeBalancingStats stats) {
-            long start = System.nanoTime();
-            boolean result = delegate.shouldRebalanceTree(stats);
-
-            if (result) {
-                totalRebalanceTime += System.nanoTime() - start;
-                rebalanceCount++;
-            }
-
-            return result;
-        }
-    }
-}
-
-```
-
-### Batch Operations
-
-```java
-
-public class BatchBalancing {
-    public void performBatchInsert(List<EntityData> entities) {
-        // Disable auto-balancing during batch insert
-        boolean wasEnabled = spatialIndex.isAutoBalancingEnabled();
-        spatialIndex.setAutoBalancingEnabled(false);
-
-        try {
-            // Insert all entities
-            for (EntityData data : entities) {
-                spatialIndex.insert(data.position, data.level, data.content);
-            }
-
-            // Single rebalance at the end
-            spatialIndex.rebalanceTree();
-        } finally {
-            // Restore auto-balancing state
-            spatialIndex.setAutoBalancingEnabled(wasEnabled);
-        }
-    }
-}
-
-```
-
-## Best Practices
-
-1. **Strategy Selection**: Choose strategy based on workload:
-    - Static scenes: Conservative strategy
-    - Dynamic scenes: Default or aggressive strategy
-    - Mixed workloads: Adaptive strategy
-
-2. **Monitoring**: Regularly check balance statistics to tune strategy
-
-3. **Batch Operations**: Disable auto-balancing for bulk operations
-
-4. **Level Awareness**: Consider different thresholds for different tree levels
-
-5. **Timing**: Avoid rebalancing during performance-critical operations
-
-## Integration Example
-
-```java
-
-public class AdaptiveBalancingSystem {
-    private final SpatialIndex<LongEntityID, GameObject> spatialIndex;
-    private final BalancingMetrics                       metrics = new BalancingMetrics();
-
-    public void initialize() {
-        // Create adaptive strategy
-        TreeBalancingStrategy<LongEntityID> strategy = new TreeBalancingStrategy<>() {
-            private double targetVariance = 50.0;
-
-            @Override
-            public boolean shouldRebalanceTree(TreeBalancingStats stats) {
-                // Adapt based on current performance
-                if (metrics.getAverageQueryTime() > 10.0) {
-                    // Queries are slow, be more aggressive
-                    targetVariance = Math.max(25.0, targetVariance * 0.9);
-                } else if (metrics.getAverageInsertTime() > 5.0) {
-                    // Inserts are slow, be less aggressive
-                    targetVariance = Math.min(100.0, targetVariance * 1.1);
-                }
-
-                return stats.loadVariance() > targetVariance;
-            }
-
-            @Override
-            public int getSplitThreshold(int level, int maxEntitiesPerNode) {
-                // Adjust based on tree depth
-                double utilization = 0.8 - (level * 0.02);
-                return (int) (maxEntitiesPerNode * Math.max(0.5, utilization));
-            }
-        };
-
-        spatialIndex.setBalancingStrategy(strategy);
-        spatialIndex.setAutoBalancingEnabled(true);
-    }
-
-    public void performMaintenance() {
-        TreeBalancingStats stats = spatialIndex.getBalancingStats();
-
-        System.out.println("Tree Health Report:");
-        System.out.println("  Average load: " + stats.averageLoad());
-        System.out.println("  Load variance: " + stats.loadVariance());
-        System.out.println("  Empty nodes: " + stats.emptyNodes() + "/" + stats.totalNodes());
-
-        if (stats.loadVariance() > 100) {
-            System.out.println("Performing maintenance rebalancing...");
-            TreeBalancer.RebalancingResult result = spatialIndex.rebalanceTree();
-            System.out.println(
-            "Rebalancing improved variance by " + (stats.loadVariance() - spatialIndex.getBalancingStats()
-                                                                                      .loadVariance()));
-        }
-    }
-}
-
-```
+This document contains no timing figures. Benchmark results for the indices are in `PERFORMANCE_METRICS_MASTER.md`.
+Two things are worth knowing from the code: a full rebalance walks the tree, so its cost grows with node count, and
+`getMinRebalancingInterval()` is the only throttle on automatic rebalances.

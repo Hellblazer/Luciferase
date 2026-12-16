@@ -1,402 +1,160 @@
 # DAG Compression Integration Guide
 
-**Last Updated**: 2026-01-20
-**Status**: Production Ready (F2.2 Complete)
-**Module**: render
+**Last Updated**: 2026-12-16
+**Status**: Active
+**Owner**: Render module maintainers
 
-## Overview
+This guide covers building a DAG from an ESVO octree, choosing options, measuring the result, and saving or loading it. Types and signatures are in `DAG_API_REFERENCE.md`. The algorithm is in `ESVO_DAG_COMPRESSION.md`.
 
-This guide explains how to integrate Sparse Voxel DAG (Directed Acyclic Graph) compression into your Luciferase application. DAG compression achieves **4.56x to 15x** memory reduction and **13x traversal speedup** through hash-based subtree deduplication.
+## What the DAG build does
 
-### What is DAG Compression?
+`DAGBuilder` takes an `ESVOOctreeData` and returns a `DAGOctreeData`. Subtrees with identical content are hashed, one copy is kept, and every reference to a duplicate points at the kept copy. The result uses absolute addressing: a child is found through a pointer array, not a relative offset. Shaders and CPU traversal read it through `DAGOctreeData.resolveChildIndex`.
 
-DAG compression converts a traditional Sparse Voxel Octree (SVO) with relative child pointers into a DAG where duplicate subtrees are identified via hashing and merged. Instead of storing N copies of identical subtrees, the DAG stores one canonical copy and rewrites all references to point to it.
+The compression ratio depends on how much identical structure the scene contains. This guide gives no typical ratio. Measure your own data with the metrics classes below.
 
-### Key Benefits
-
-- **Memory Savings**: 4.56x - 15x compression ratio (77.8% - 93.3% reduction)
-- **Performance**: 13x faster traversal due to improved cache locality
-- **Lossless**: Perfect reconstruction of original octree structure
-- **Automatic**: No manual tuning required for basic usage
-
-## Quick Start
-
-### Basic Usage (5 Minutes)
+## Quick start
 
 ```java
-import com.hellblazer.luciferase.esvo.dag.DAGBuilder;
 import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
+import com.hellblazer.luciferase.esvo.dag.DAGBuilder;
 
-// 1. Load or create your source octree
-ESVOOctreeData svo = loadYourOctree();
+ESVOOctreeData svo = loadYourOctree();     // from ESVOCPUBuilder or a saved file
 
-// 2. Build DAG with default settings
 var dag = DAGBuilder.from(svo).build();
 
-// 3. Check compression results
-System.out.printf("Compression: %.2fx%n", dag.getCompressionRatio());
-System.out.printf("Memory saved: %d bytes%n",
-    dag.getMetadata().memorySavedBytes());
+System.out.printf("Compression ratio: %.2f%n", dag.getCompressionRatio());
+System.out.printf("Bytes saved (estimate): %d%n", dag.getMetadata().memorySavedBytes());
 ```
 
-That's it! The default configuration uses SHA-256 hashing, balanced compression strategy, and automatic validation.
+`memorySavedBytes()` multiplies the removed node count by 8, the node size.
 
-### Configuration Options
-
-For advanced control, use the fluent builder API:
+## Options
 
 ```java
 var dag = DAGBuilder.from(svo)
-    .withHashAlgorithm(HashAlgorithm.XXHASH64)  // Faster hashing
-    .withCompressionStrategy(CompressionStrategy.AGGRESSIVE)  // Max compression
-    .withProgressCallback(progress -> updateUI(progress))  // UI updates
-    .withValidation(true)  // Structural validation (default: enabled)
+    .withHashAlgorithm(HashAlgorithm.SHA256)                  // the only value
+    .withCompressionStrategy(CompressionStrategy.BALANCED)    // default
+    .withProgressCallback(p -> System.out.println(p.phase() + " " + p.percentComplete()))
+    .withValidation(true)                                     // default
     .build();
 ```
 
-## Configuration Reference
+- Hash algorithm. `SHA256` is the only value. Its `toString()` is `"SHA-256"`.
+- Compression strategy. `CONSERVATIVE`, `BALANCED`, and `AGGRESSIVE` are accepted and stored in the metadata. The build runs the same algorithm for each, so the choice has no effect on the output or on timing today.
+- Progress callback. Receives `BuildProgress` records. See `DAG_API_REFERENCE.md` for the phase boundaries.
+- Validation. On by default. It checks the node pool after the build and adds a validation phase. Turn it off only when you have checked the source.
 
-### Hash Algorithms
+## Failure cases
 
-**SHA256** (default)
-- Collision probability: Cryptographically secure (2^-256)
-- Speed: Moderate (~200 MB/s)
-- Use when: Correctness is critical, performance is acceptable
+| Exception | Cause | Action |
+|-----------|-------|--------|
+| `InvalidInputException` | source is null, or has no nodes | check the source before `DAGBuilder.from` |
+| `ValidationFailedException` | the built pool has a null or invalid node, or no root | the source is probably malformed; inspect it, or rebuild with validation off to see the output |
+| `MemoryBudgetExceededException` | raised by `DAGPipelineAdapter` when a budget is set | raise the budget or compress a smaller scene |
 
-**XXHASH64** (fast)
-- Collision probability: Very low (2^-64)
-- Speed: Very fast (~10 GB/s)
-- Use when: Performance is critical, working with <10M unique nodes
+The builder holds state for the whole build. A large source needs a heap that fits the hash and map state. The module does not publish a memory formula; measure with your scene and the JVM's heap settings.
 
-```java
-// Fast hashing for performance
-.withHashAlgorithm(HashAlgorithm.XXHASH64)
-```
+## Metrics
 
-### Compression Strategies
-
-**BALANCED** (default)
-- Memory vs speed tradeoff: Moderate
-- Use when: General-purpose compression
-
-**AGGRESSIVE**
-- Memory vs speed tradeoff: Favor memory savings
-- Use when: Memory is severely constrained
-- Note: Currently same as BALANCED (future optimization point)
-
-**CONSERVATIVE**
-- Memory vs speed tradeoff: Favor build speed
-- Use when: Fast compression is priority
-- Note: Currently same as BALANCED (future optimization point)
+### Compression metrics
 
 ```java
-// Aggressive compression
-.withCompressionStrategy(CompressionStrategy.AGGRESSIVE)
-```
-
-### Progress Callbacks
-
-Monitor compression progress for UI updates or logging:
-
-```java
-.withProgressCallback(progress -> {
-    System.out.printf("[%s] %.1f%%%n",
-        progress.phase(),
-        progress.percentComplete());
-
-    // Phase values:
-    // HASHING (0-33%)
-    // DEDUPLICATION (33-66%)
-    // COMPACTION (66-90%)
-    // VALIDATION (90-100%)
-    // COMPLETE (100%)
-})
-```
-
-### Validation
-
-Structural validation verifies:
-- Non-empty node pool
-- All nodes valid
-- Root node exists
-- No null nodes
-
-```java
-// Enable validation (default)
-.withValidation(true)
-
-// Disable for maximum performance
-.withValidation(false)
-```
-
-## Metrics Collection
-
-### Compression Metrics
-
-Track compression performance across multiple operations:
-
-```java
-import com.hellblazer.luciferase.esvo.dag.metrics.*;
+import com.hellblazer.luciferase.esvo.dag.metrics.CompressionMetricsCollector;
 
 var collector = new CompressionMetricsCollector();
-
-// Record compressions
 for (var svo : octrees) {
     var dag = DAGBuilder.from(svo).build();
     collector.recordCompression(svo, dag);
 }
 
-// Analyze performance
 var summary = collector.getSummary();
-System.out.printf("Total: %d compressions%n", summary.totalCompressions());
-System.out.printf("Average time: %.2fms%n", summary.averageTimeMs());
-System.out.printf("Time range: [%dms, %dms]%n",
-    summary.minTimeMs(), summary.maxTimeMs());
+System.out.printf("Compressions: %d%n", summary.totalCompressions());
+System.out.printf("Build time: avg %.2f ms, min %d ms, max %d ms%n",
+    summary.averageTimeMs(), summary.minTimeMs(), summary.maxTimeMs());
 ```
 
-### Cache Metrics
+The collector takes its timestamp from an injected `Clock`. Tests should set a fixed clock with `setClock`.
 
-If using a caching compression implementation:
+### Cache metrics
+
+For code that keeps DAGs in a cache:
 
 ```java
-var cacheCollector = new CacheMetricsCollector();
+import com.hellblazer.luciferase.esvo.dag.metrics.CacheMetricsCollector;
 
-// Record cache operations
-cacheCollector.recordHit();   // Found in cache
-cacheCollector.recordMiss();  // Not in cache
-cacheCollector.recordEviction(); // Cache entry removed
+var cache = new CacheMetricsCollector();
+cache.recordHit();
+cache.recordMiss();
+cache.recordEviction();
 
-// Check effectiveness
-var cacheMetrics = cacheCollector.getMetrics();
-System.out.printf("Hit rate: %.1f%%%n", cacheMetrics.hitRate() * 100);
+var m = cache.getMetrics();
+System.out.printf("Hit rate: %.1f%%%n", m.hitRate() * 100);
 ```
 
-### Export to Files
-
-Export metrics to CSV or JSON:
+### Export
 
 ```java
-// CSV format
-try (var exporter = new FileMetricsExporter(
-    Path.of("metrics.csv"),
-    FileMetricsExporter.Format.CSV)) {
+import com.hellblazer.luciferase.esvo.dag.metrics.FileMetricsExporter;
+import java.nio.file.Path;
 
-    // Export compression metrics
-    exporter.exportCompression(compressionMetrics);
-
-    // Export cache metrics
-    exporter.exportCache(cacheMetrics);
-}
-
-// JSON format
-try (var exporter = new FileMetricsExporter(
-    Path.of("metrics.json"),
-    FileMetricsExporter.Format.JSON)) {
-
-    exporter.exportCompression(compressionMetrics);
+try (var exporter = new FileMetricsExporter(Path.of("metrics.csv"),
+                                           FileMetricsExporter.Format.CSV)) {
+    exporter.exportCompression(metrics);   // CompressionMetrics
+    exporter.exportCache(cacheMetrics);    // CacheMetrics
 }
 ```
 
-**CSV Format**:
-```csv
-timestamp,sourceNodeCount,compressedNodeCount,uniqueInternalNodes,uniqueLeafNodes,compressionRatio,compressionPercent,memorySavedBytes,buildTimeMs
-1705776000000,10240,2048,1536,512,5.00,80.00,65536,250
-```
+CSV writes a header on the first compression row. JSON writes one array, closed on `close()`. Errors while writing are logged, not thrown. See `DAG_API_REFERENCE.md` for the column list.
 
-**JSON Format**:
-```json
-[{
-  "timestamp": 1705776000000,
-  "sourceNodeCount": 10240,
-  "compressedNodeCount": 2048,
-  "uniqueInternalNodes": 1536,
-  "uniqueLeafNodes": 512,
-  "compressionRatio": 5.00,
-  "compressionPercent": 80.00,
-  "memorySavedBytes": 65536,
-  "buildTimeMs": 250
-}]
-```
-
-## Serialization
-
-### Save DAG to Disk
+## Saving and loading
 
 ```java
-import com.hellblazer.luciferase.esvo.dag.DAGSerializer;
+import com.hellblazer.luciferase.esvo.dag.io.DAGDeserializer;
+import com.hellblazer.luciferase.esvo.dag.io.DAGSerializer;
 
-var dag = DAGBuilder.from(svo).build();
-
-// Serialize to file
 DAGSerializer.serialize(dag, Path.of("scene.dag"));
+
+var loaded = DAGDeserializer.deserialize(Path.of("scene.dag"));
+System.out.printf("Loaded: %d nodes, ratio %.2f%n",
+    loaded.nodeCount(), loaded.getCompressionRatio());
 ```
 
-### Load DAG from Disk
+The file has a 32-byte little-endian header, the node pool, and a JSON metadata section. The header carries the hash algorithm, strategy, node counts, max depth, build time, and source hash, so a loaded DAG keeps its metadata. Malformed files raise `DAGFormatException`.
+
+There is no byte-array form of the serializer. To send a DAG over a socket, write the file and send its bytes.
+
+## Parallel builds
+
+Each `DAGBuilder` holds its own state, so separate builders on separate octrees can run on separate threads. Do not share one builder between threads, and do not change a source octree while it is being built.
 
 ```java
-// Deserialize from file
-var dag = DAGSerializer.deserialize(Path.of("scene.dag"));
-
-// Use immediately
-System.out.printf("Loaded DAG: %d nodes, %.2fx compression%n",
-    dag.nodeCount(),
-    dag.getCompressionRatio());
-```
-
-### Configuration Preservation
-
-Serialization preserves:
-- All node data (descriptors, attributes)
-- Child pointer indirection
-- Compression metadata (ratio, build time, hash algorithm)
-- Source hash (for round-trip validation)
-
-## Performance Tuning
-
-### Memory vs Compression Trade-offs
-
-**High Compression** (minimize memory)
-```java
-DAGBuilder.from(svo)
-    .withHashAlgorithm(HashAlgorithm.SHA256)  // Better collision resistance
-    .withCompressionStrategy(CompressionStrategy.AGGRESSIVE)
-    .build();
-```
-
-**Fast Compression** (minimize build time)
-```java
-DAGBuilder.from(svo)
-    .withHashAlgorithm(HashAlgorithm.XXHASH64)  // 50x faster hashing
-    .withValidation(false)  // Skip validation
-    .build();
-```
-
-### Batch Processing
-
-For processing multiple octrees:
-
-```java
-// Sequential processing
-var dags = octrees.stream()
-    .map(svo -> DAGBuilder.from(svo).build())
-    .toList();
-
-// Parallel processing (8 cores)
 var dags = octrees.parallelStream()
-    .map(svo -> DAGBuilder.from(svo)
-        .withValidation(false)  // Reduce overhead
-        .build())
+    .map(svo -> DAGBuilder.from(svo).withValidation(false).build())
     .toList();
 ```
 
-### Memory Budget
+Turning validation off saves the validation pass. It is not measured here; decide from your own timings.
 
-DAGBuilder peak memory usage during build:
-```
-peakMemory ≈ 2.5 * sourceNodeCount * 16 bytes
+## GPU upload
 
-Example:
-  1M nodes → ~40 MB peak
-  10M nodes → ~400 MB peak
-  100M nodes → ~4 GB peak
-```
-
-To avoid OOM with large octrees:
-1. Increase JVM heap: `-Xmx8g`
-2. Process in chunks (spatial subdivision)
-3. Use disk-based intermediate storage
+`DAGOctreeData` exposes the node pool as a `ByteBuffer` through `nodesToByteBuffer()`. The shader side needs absolute addressing, so use the DAG kernels (`rayTraverseDAG`, `rayTraverseDAGBatch` in `dag_ray_traversal.cl`) and not the ESVO relative-addressing kernel. See `PHASE_5_GPU_ACCELERATION_COMPLETE_GUIDE.md`.
 
 ## Troubleshooting
 
-### Build Failures
+**`InvalidInputException: Source octree is empty (no nodes)`**
+The octree has no nodes. Check `svo.nodeCount() > 0` before building.
 
-**InvalidInputException: Source octree is null**
-- Ensure source octree is loaded before calling `DAGBuilder.from()`
+**`ValidationFailedException`**
+The builder found a null node, an invalid node, or no root in the output. Check the source octree for the same problem.
 
-**InvalidInputException: Source octree is empty**
-- Verify octree has nodes: `svo.nodeCount() > 0`
+**Ratio is close to 1.0**
+The scene has little repeated structure. The DAG cannot share what is not identical.
 
-**ValidationFailedException: DAG contains null nodes**
-- Source octree may be corrupted
-- Disable validation and inspect result manually
+**Out of memory during build**
+Raise the JVM heap (`-Xmx`) or split the scene into smaller octrees. The module has no streaming build.
 
-### Poor Compression
+## Related
 
-**Compression ratio < 2.0x**
-- Scene has low spatial redundancy (few duplicate subtrees)
-- This is expected for random/noise data
-- Consider geometric compression techniques instead
-
-**Build time > 1 second for 10K nodes**
-- Switch to XXHASH64 for faster hashing
-- Disable validation: `.withValidation(false)`
-- Check for disk I/O bottlenecks (if source is memory-mapped)
-
-### Memory Issues
-
-**OutOfMemoryError during build**
-- Increase JVM heap: `-Xmx` flag
-- Process octree in spatial chunks
-- Use streaming deduplication (future feature)
-
-**High memory after build**
-- Check for multiple references to source SVO (prevent GC)
-- Verify DAG is smaller: `dag.nodeCount() < svo.nodeCount()`
-
-## Integration Examples
-
-### JavaFX Visualization
-
-```java
-// Build DAG for rendering
-var dag = DAGBuilder.from(svo)
-    .withProgressCallback(progress ->
-        Platform.runLater(() -> progressBar.setProgress(progress.percentComplete() / 100.0)))
-    .build();
-
-// Render DAG (same API as SVO)
-renderOctree(dag);
-```
-
-### LWJGL Rendering
-
-```java
-// Upload DAG to GPU
-var nodeBuffer = dag.nodesToByteBuffer();
-glBufferData(GL_SHADER_STORAGE_BUFFER, nodeBuffer, GL_STATIC_DRAW);
-
-// DAG uses absolute addressing - simpler shaders
-// No far pointer handling needed
-```
-
-### Network Transmission
-
-```java
-// Compress for transmission
-var dag = DAGBuilder.from(svo).build();
-
-// Serialize to bytes
-var bytes = DAGSerializer.toBytes(dag);
-
-// Send over network (4-15x smaller than SVO)
-socket.write(bytes);
-```
-
-## Best Practices
-
-1. **Always measure**: Use `CompressionMetricsCollector` to track actual compression ratios
-2. **Validate once**: Enable validation during development, disable in production
-3. **Cache DAGs**: Serialize compressed DAGs to disk, reuse across runs
-4. **Profile first**: Start with defaults, optimize based on metrics
-5. **Test with real data**: Compression ratios vary dramatically by scene complexity
-
-## Summary
-
-DAG compression provides significant memory and performance improvements with minimal integration effort. The default configuration works well for most use cases, while advanced options enable fine-tuning for specific requirements.
-
-**Next Steps**:
-- Read [DAG_API_REFERENCE.md](DAG_API_REFERENCE.md) for detailed API documentation
-- See [ESVO_DAG_COMPRESSION.md](ESVO_DAG_COMPRESSION.md) for architecture and implementation details
-- Check [PERFORMANCE_METRICS_MASTER.md](../../lucien/doc/PERFORMANCE_METRICS_MASTER.md) for benchmark data
-
-For questions or issues, file a GitHub issue with the `dag-compression` label.
+- `DAG_API_REFERENCE.md`: types, methods, exceptions
+- `ESVO_DAG_COMPRESSION.md`: how the build works
+- `PHASE_5_GPU_ACCELERATION_COMPLETE_GUIDE.md`: GPU rendering

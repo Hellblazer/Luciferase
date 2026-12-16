@@ -1,82 +1,51 @@
-# Prism Spatial Index Tests
+# Prism spatial index tests
 
-**Last Updated**: 2025-12-08
+**Last Updated**: 2026-12-16
 **Status**: Current
+**Owner**: Project Maintainers
 
-This directory contains comprehensive tests for the prism spatial index implementation.
+This directory holds the JUnit tests for the prism spatial index (`lucien/src/main/java/com/hellblazer/luciferase/lucien/prism`). Counts below are grep counts of `@Test` and `@Tag("performance")` in the 29 Java files, taken on 2026-12-16. A grep count can include a commented-out annotation, so treat the totals as approximate.
 
-## Test Organization
+## Test classes
 
-### Functional Tests (Stable)
+| Area | Classes (`@Test` count) |
+|------|-------------------------|
+| Keys and SFC | `PrismKeyTest` (19), `PrismKeyTmSfcTest` (5), `PrismKeyVolumeTest` (1) |
+| Triangle elements | `TriangleTest` (3), `TriangleTmSfcTest` (10), `TriangleBeyTypeTest` (12), `TriangleNeighborDeprecationTest` (1) |
+| Subdivision and coverage | `PrismSubdivisionStrategyTest` (4), `PrismSubdivisionTilingTest` (6), `PrismFullCubeCoverageTest` (6), `PrismStackBuilderBothHalvesTest` (1), `PrismPhase4CompilationTest` (2) |
+| Neighbors and queries | `PrismNeighborFinderTest` (5), `PrismCrossDiagonalNeighborTest` (5), `PrismCrossDiagonalQueryTest` (4), `PrismSpatialQueriesSimpleTest` (4), `PrismRayIntersectorTest` (10), `PrismSparseKnnCompletenessTest` (4), `PrismUnsupportedQueryTest` (1) |
+| Collision, balancing, distribution | `PrismCollisionDetectorTest` (13), `PrismBalancerTest` (2), `PrismDistributedTest` (7) |
+| Comparisons and integration | `PrismVsOctreeComparisonTest` (5), `PrismVsTetreeComparisonTest` (5), `SimplePrismIntegrationTest` (10), `PrismCrossIndexCompatibilityTest` (5) |
+| Stress and edge cases | `PrismStressTest` (10), `PrismEdgeCaseTest` (12), `PrismTest` (14) |
 
-These tests validate correctness and should be included in CI:
+The total is 186 `@Test` matches across the 29 files.
 
-- `LineTest.java` - 1D linear element tests (10 tests)
-- `TriangleTest.java` - 2D triangular element tests (11 tests)  
-- `PrismKeyTest.java` - Composite spatial key tests (14 tests)
-- `PrismGeometryTest.java` - Geometric operations tests (9 tests)
+## Performance tagging
 
-**Total:** 44 functional tests
+Six files carry `@Tag("performance")`: `PrismCollisionDetectorTest`, `PrismDistributedTest`, `PrismTest`, `PrismVsOctreeComparisonTest`, `PrismVsTetreeComparisonTest` and `SimplePrismIntegrationTest`. In `PrismTest` the tag sits on one method, not on the class. The tag marks tests that are timing-sensitive, and the default test cycle excludes them.
 
-### Performance Tests (Brittle)
+The default exclusion comes from `${test.excluded.groups}`, which the root `pom.xml` sets to `performance` (line 23). The surefire block in `lucien/pom.xml` reads that property. Passing `-DexcludedGroups=performance` on the command line does not change the exclusion, because the pom sets `excludedGroups` explicitly. The exclusion is already the default, so no flag is needed.
 
-These tests measure performance and can be flaky due to system conditions:
+## Running the tests
 
-- `PrismPerformanceTest.java` - Performance benchmarks (9 tests)
-
-**Note:** Performance tests are tagged with `@Tag("performance")` and should be run separately from CI to avoid flakiness.
-
-## Running Tests
-
-### Run All Functional Tests
-
-```bash
-
-mvn test -Dtest="*Line*Test,*Triangle*Test,*PrismKey*Test,*PrismGeometry*Test" -DexcludedGroups=performance
-
-```
-
-### Run Only Performance Tests
+Run the prism tests in the default cycle, which skips the performance-tagged methods and classes:
 
 ```bash
-
-mvn test -Dtest=PrismPerformanceTest
-
+mvn test -pl lucien -Dtest='Prism*Test'
 ```
 
-### Run All Tests (Including Performance)
+Run only the performance-tagged tests with the `performance` profile:
 
 ```bash
-
-mvn test -Dtest="com.hellblazer.luciferase.lucien.prism.*Test"
-
+mvn test -pl lucien -Pperformance -Dtest='Prism*Test'
 ```
 
-### Exclude Performance Tests from CI
+These commands were written from the pom and the test names. They have not been run from this README on 2026-12-16.
 
-```bash
+A single class works the same way, for example `mvn test -pl lucien -Dtest=TriangleTest`.
 
-mvn test -DexcludedGroups=performance
+## Timing expectations
 
-```
+No benchmark in this directory produces per-call timings for the SFC and geometry operations. Timing-sensitive checks live in the performance-tagged tests listed above.
 
-## Performance Expectations
-
-Current performance benchmarks (approximate):
-
-- Line SFC computation: ~10ns per call
-- Triangle SFC computation: ~10ns per call  
-- Prism SFC computation: ~18ns per call
-- Parent/child operations: ~53-93ns per call
-- Geometric operations: ~12-68ns per call
-
-**Note:** These are informational benchmarks. Performance tests use very loose bounds (10-100x slower than typical) to avoid CI failures due to system load variations.
-
-## Test Philosophy
-
-1. **Functional tests** validate correctness with precise assertions
-2. **Performance tests** provide benchmarks with loose sanity checks
-3. **Separation** prevents performance flakiness from blocking functional changes
-4. **Tagging** allows selective test execution based on context
-
-This approach follows the same pattern used throughout the Luciferase codebase to handle brittle performance tests like `TetreeLocateMethodTest.testPerformanceImprovement`.
+The same tagging pattern is used for `TetreeLocateMethodTest.testPerformanceImprovement` in the tetree tests.

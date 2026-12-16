@@ -1,220 +1,66 @@
 # Sentry Performance Guide
 
-**Last Updated**: 2026-02-08
-**Status**: Production Ready - 80% Performance Improvement Achieved
+**Last Updated**: 2026-12-16
+**Status**: Current
 
-## Overview
+This guide covers the performance-related code in `sentry` at HEAD, how to run the performance tests and benchmarks, and which configuration switches exist. It does not give timing or throughput figures.
+## Performance-related code
 
-The Sentry module provides high-performance Delaunay tetrahedralization with extensive optimizations delivering approximately 80% performance improvement over the baseline implementation. This guide provides quick navigation, current status, and operational guidance.
+| Area | Code | What it does |
+|------|------|--------------|
+| Object pooling | `TetrahedronPool`, `PooledAllocator` | Reuses released tetrahedra. Default for `MutableGrid`. |
+| Direct allocation | `DirectAllocator` | Allocates each tetrahedron. Used for rebuilds of 256 vertices or fewer, and by `AllocationStrategy.DIRECT`. |
+| Thread-local allocator | `TetrahedronPoolContext`, `DeferredReleaseCollector` | Gives flip code the allocator for the current thread and collects releases. |
+| Flip batching | `FlipOptimizer` | Inlines `flip2to3` and `flip3to2` for ear processing. Keeps scratch arrays in a `ThreadLocal`. Has a `batchFlip` helper. |
+| Point location | `LandmarkIndex` | Gives `MutableGrid.locate` a start tetrahedron near the query. |
+| Predicates | `GeometryAdaptive` (module `common`) | Floating-point filter with a double-precision fallback. |
 
-## Current Performance Status (July 2025)
+## Configuration
 
-### ✅ Completed Optimizations
+Two system properties are read by `MutableGrid`:
 
-- **Phase 1.1**: LinkedList → ArrayList conversion (4.70x faster random access)
-- **Phase 1.2**: Adjacent vertex caching (9.74 ns/call performance)
-- **Phase 1.3**: TetrahedronPool implementation (92.59% reuse rate)
-- **Phase 2.1**: Ordinal optimization completed
-- **Phase 2.3**: FlipOptimizer implementation with cache-friendly operations
-- **Phase 3.1**: SIMD infrastructure (complete but requires specific optimization)
-- **Phase 3.3**: Spatial indexing with landmarks completed
-- **Phase 4.1**: Hybrid predicates implemented
-- **Rebuild Optimization**: Direct allocation for small rebuilds (8.5% improvement)
+- `sentry.allocation.strategy`: `direct` (case-insensitive) selects `DIRECT`. Any other value, or no value, selects `POOLED`.
+- `sentry.rebuild.direct`: `true` makes `rebuild` use direct allocation for any size.
 
-### 📊 Key Performance Metrics
+Rebuilds of 256 vertices or fewer use direct allocation regardless of the second property (`MutableGrid.java`, `rebuildOptimized`).
 
-- **Flip operation**: 5.41 µs (from ~22 µs, 76% improvement)
-- **Rebuild performance**: 0.836 ms per rebuild (256 points)
-- **Pool reuse rate**: 92.59% (excellent memory efficiency)
-- **Pool overhead**: 53.22 ns per acquire/release pair
-- **Memory usage**: 33% reduction for medium datasets (1,000 points)
-- **Raw allocation**: Direct 1.78x faster than pooled (9.09ns vs 16.18ns)
-- **Overall improvement**: ~80% total performance gain
-
-## Documentation Structure
-
-### Performance Analysis & Results
-
-- **OPTIMIZATION_HISTORY.md** - Complete optimization timeline
-  - Original bottleneck analysis
-  - Optimization roadmap
-  - Phase-by-phase implementation progress
-  - Results and lessons learned
-
-### Implementation Details
-
-- **[IMPLEMENTATION_DETAILS.md](IMPLEMENTATION_DETAILS.md)** - Deep technical dive
-  - Line-by-line optimization techniques
-  - Rebuild optimizations
-  - TetrahedronPool improvements
-  - Spatial indexing analysis
-  - FlipOptimizer implementation
-
-### SIMD & Advanced Features
-
-- **[SIMD_GUIDE.md](SIMD_GUIDE.md)** - SIMD vectorization guide
-  - Architecture and design
-  - Maven profiles and build configuration
-  - Runtime configuration
-  - Usage patterns and IDE setup
-
-### Testing & Validation
-
-- **[BENCHMARK_FRAMEWORK.md](BENCHMARK_FRAMEWORK.md)** - Performance measurement
-  - Micro-benchmarks
-  - Component benchmarks
-  - End-to-end benchmarks
-  - CI integration
-
-## Quick Start
-
-### Test Rebuild Performance
-
-```bash
-# Test the optimized 256-point rebuild case
-mvn test -Dtest=MutableGridTest#smokin
-
-# Expected: ~0.77ms per rebuild
-```
-
-### Test Pooling Efficiency
-
-```bash
-# Run pooling benchmarks
-mvn test -Dtest=TetrahedronPoolTest
-
-# Expected: 86%+ reuse rate, ~30µs insertion time
-```
-
-### Run Full Performance Suite
-
-```bash
-# Execute all performance benchmarks
-mvn clean test -Pperformance
-```
-
-## Configuration Options
-
-### System Properties
-
-```bash
-# Force direct allocation for rebuilds (bypass pooling)
--Dsentry.rebuild.direct=true
-
-# Set allocation strategy globally
--Dsentry.allocation.strategy=direct  # or pooled (default)
-
-# Enable SIMD optimizations (requires preview build)
--Dsentry.enableSIMD=true
-```
-
-### Programmatic Configuration
+Programmatic selection:
 
 ```java
-// Create grid with specific allocation strategy
-MutableGrid grid = new MutableGrid(AllocationStrategy.DIRECT);
-
-// Get performance statistics
-String stats = grid.getAllocator().getStatistics();
-String landmarks = grid.getLandmarkStatistics();
+var grid = new MutableGrid(MutableGrid.AllocationStrategy.DIRECT);
 ```
 
-## Key Performance Features
+`MutableGrid.getLandmarkStatistics()` returns a summary of the landmark index. `MutableGrid.getAllocator()` is package-private, so code outside `com.hellblazer.sentry` cannot read the allocator statistics. Inside the package, `TetrahedronAllocator.getStatistics()` returns a summary string.
 
-### 1. Intelligent Object Pooling
+The property `sentry.enableSIMD` appears in `sentry/pom.xml` but no Java code reads it. See `SIMD_GUIDE.md`.
 
-- TetrahedronPool with 92.59% reuse rate
-- Adaptive pool sizing based on usage patterns
-- Thread-local context pattern for safe allocation
-- Deferred release mechanism for complex operations
+## Running the performance tests
 
-### 2. Optimized Data Structures
+```bash
+# Smoke test (MutableGridTest.smokin)
+mvn test -pl sentry -Dtest=MutableGridTest#smokin
 
-- ArrayList replacing LinkedList (4.70x improvement)
-- Adjacent vertex caching (9.74 ns per call)
-- Cache-friendly flip operations with FlipOptimizer
+# Pool tests
+mvn test -pl sentry -Dtest=TetrahedronPoolTest
 
-### 3. Smart Rebuild Strategy
-
-- Automatic direct allocation for small rebuilds (≤256 points)
-- 8.5% performance improvement for target use case
-- Configurable via `sentry.rebuild.direct` system property
-
-### 4. Spatial Optimization
-
-- LandmarkIndex for improved point location
-- Efficient neighbor finding algorithms
-- Optimized geometric predicates
-
-### 5. Hybrid Predicates
-
-- Fast float approximations with exact fallback
-- 29.6-66% improvement for small to medium grids
-- Less than 0.5% of calls require exact predicates
-
-## Performance Monitoring
-
-### Key Metrics to Track
-
-- **Insertion time**: Target < 30µs average
-- **Pool reuse rate**: Target > 85%
-- **Rebuild time**: Target < 1ms for 256 points
-- **Memory allocation**: Monitor GC pressure
-
-### Diagnostic Tools
-
-```java
-// Pool statistics
-TetrahedronAllocator allocator = grid.getAllocator();
-System.out.println(allocator.getStatistics());
-
-// Landmark performance
-System.out.println(grid.getLandmarkStatistics());
+# Rebuild and allocation performance tests
+mvn test -pl sentry -Dtest=RebuildPerformanceTest
+mvn test -pl sentry -Dtest=AllocationPerformanceTest
 ```
 
-## Integration Status
+The `performance` profile is defined in the root `pom.xml`, not in `sentry/pom.xml`. The sentry module's own profiles are `default`, `simd-preview` and `benchmark-simd`, selected with `-P` on `mvn -pl sentry`.
 
-All optimizations are **production-ready** and integrated into the main codebase:
+## Benchmarks
 
-- ✅ **API Compatibility**: No breaking changes to public APIs
-- ✅ **Correctness**: All tests pass, geometric validity maintained
-- ✅ **Memory Safety**: Object pooling with proper lifecycle management
-- ✅ **Performance**: Significant improvements across all metrics
-- ✅ **Documentation**: Comprehensive performance documentation
+JMH benchmarks and manual runners are in `sentry/src/test/java/com/hellblazer/sentry/benchmark`. See `BENCHMARK_FRAMEWORK.md` for the list and how to run them. The script `sentry/run-baseline-benchmark.sh` runs the baseline benchmarks. Its output goes under `sentry/target/benchmarks/`, which is not committed.
 
-## Remaining Optimization Opportunities
+## Reading performance results
 
-While most optimizations are complete, some areas remain for future enhancement:
+A result is only meaningful with these details:
 
-### High-Impact Opportunities
+- the commit it was measured on,
+- the JDK version and JVM flags (`--enable-preview` and `--add-modules jdk.incubator.vector` if used),
+- the machine, and whether other load was present,
+- the command that produced it.
 
-- **Adaptive rebuild thresholds**: Dynamic sizing based on hardware
-- **SIMD-specific optimizations**: Target specific geometric operations
-- **Parallel flip operations**: For very large tetrahedralizations
-
-### Research Areas
-
-- **Alternative spatial data structures**: For specific use cases
-- **GPU acceleration**: For massive point sets
-- **Incremental algorithms**: For dynamic scenarios
-
-## Migration Notes
-
-**For existing code**: No changes required. All optimizations are backward-compatible and enabled automatically.
-
-**For performance-critical applications**: Consider using `AllocationStrategy.DIRECT` for scenarios with frequent small rebuilds.
-
-**For large-scale applications**: The default pooled strategy provides optimal memory efficiency.
-
-## Support & Navigation
-
-- **Performance questions**: Consult OPTIMIZATION_HISTORY.md
-- **Implementation details**: See [IMPLEMENTATION_DETAILS.md](IMPLEMENTATION_DETAILS.md)
-- **SIMD setup**: Check [SIMD_GUIDE.md](SIMD_GUIDE.md)
-- **Benchmarking**: Review [BENCHMARK_FRAMEWORK.md](BENCHMARK_FRAMEWORK.md)
-
----
-
-**Last Updated**: 2026-02-08
-**Version**: 2.0 (Consolidated)
-**Status**: Optimizations Complete - Production Ready
+Record these next to each figure. A figure without them is not a result.

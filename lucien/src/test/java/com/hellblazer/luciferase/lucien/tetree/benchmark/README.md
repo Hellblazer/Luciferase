@@ -1,159 +1,66 @@
-# Tetree Performance Optimization Benchmarks
+# Tetree benchmarks
 
-**Last Updated**: 2025-12-08
+**Last Updated**: 2026-12-16
 **Status**: Current
+**Owner**: Project Maintainers
 
-This directory contains JMH (Java Microbenchmark Harness) benchmarks that measure the performance improvements achieved
-through the optimization work on the Tetree spatial index implementation.
+This directory has two JMH (Java Microbenchmark Harness) benchmarks for the Tetree caches in `lucien/src/main/java/com/hellblazer/luciferase/lucien/tetree/TetreeLevelCache.java`. The benchmarks do not produce any measured figures in this file. Run them to get numbers, and record the date, host and JVM with any result you keep.
 
-## Overview
+## Benchmark files
 
-The benchmarks demonstrate the conversion of several critical operations from O(log n) or O(level) complexity to O(1)
-constant time through caching and precomputation strategies.
+### TetreeLevelCacheBenchmark.java
 
-## Benchmark Files
+Compares level extraction from SFC indices. Each operation has a `cached*` method, which calls `TetreeLevelCache.getLevelFromIndex`, and an `original*` method, which calls the pre-cache implementation kept in the benchmark. The methods cover single lookups and small, medium and large batches, plus the index arrays used for each size.
 
-### 1. TetreeLevelCacheBenchmark.java
+### TetreeParentChainBenchmark.java
 
-Measures the performance improvement in level extraction from SFC indices.
+Measures parent-chain traversal and type computation on deep and shallow Tet chains. The class defines six methods, all named `original*`: `originalDeepParentChain`, `originalMediumParentChain`, `originalShallowParentChain`, `originalSingleParent`, `originalTypeComputation` and `originalWorstCase`. It has no `cached*` counterpart, so it does not compare the cache against a baseline.
 
-- **Original**: O(log n) using `Long.numberOfLeadingZeros()`
-- **Optimized**: O(1) using lookup tables and De Bruijn multiplication
-- **Expected improvement**: 5-10x faster for large indices
+## Running the benchmarks
 
-### 2. TetreeParentChainBenchmark.java
-
-Measures the performance improvement in parent chain traversal and type computation.
-
-- **Original**: O(level) iterative parent computation
-- **Optimized**: O(1) for cached entries, with intelligent cache management
-- **Expected improvement**: 10-20x faster for deep trees (level 15+)
-
-### 3. SpatialIndexSetBenchmark.java
-
-Measures the performance improvement in spatial index set operations.
-
-- **Original**: TreeSet with O(log n) operations
-- **Optimized**: Hash-based SpatialIndexSet with O(1) operations
-- **Expected improvement**: 3-5x faster for add/remove/contains operations
-
-## Prerequisites
-
-To run these benchmarks, you need to add JMH dependencies to the `lucien/pom.xml`:
-
-```xml
-
-<dependency>
-    <groupId>org.openjdk.jmh</groupId>
-    <artifactId>jmh-core</artifactId>
-    <version>1.37</version>
-    <scope>test</scope>
-</dependency>
-<dependency>
-    <groupId>org.openjdk.jmh</groupId>
-    <artifactId>jmh-generator-annprocess</artifactId>
-    <version>1.37</version>
-    <scope>test</scope>
-</dependency>
-
-```
-
-## Running the Benchmarks
-
-### Run all benchmarks:
+Both classes declare a `main` method, and that is the supported way to run them. Each `@Benchmark` method is measured by JMH with the annotations in the class: two forks with a 2 GB heap, 5 warmup iterations and 10 measurement iterations for the level-cache benchmark.
 
 ```bash
-
-mvn clean test -Dtest=TetreeLevelCacheBenchmark,TetreeParentChainBenchmark,SpatialIndexSetBenchmark
-
-```
-
-### Run individual benchmarks:
-
-```bash
-
-# Level extraction benchmark
-
-mvn test -Dtest=TetreeLevelCacheBenchmark
-
-# Parent chain benchmark
-
-mvn test -Dtest=TetreeParentChainBenchmark
-
-# Spatial index set benchmark
-
-mvn test -Dtest=SpatialIndexSetBenchmark
-
-```
-
-### Run with custom JMH options:
-
-```bash
-
 java -cp target/test-classes:target/classes:target/dependency/* \
-     org.openjdk.jmh.Main ".*TetreeLevelCache.*" \
-
-     -f 1 -wi 3 -i 5 -t 1
-
+     com.hellblazer.luciferase.lucien.tetree.benchmark.TetreeLevelCacheBenchmark
 ```
 
-## Interpreting Results
+The classpath needs `target/dependency/`, which the lucien build does not create by default. Populate it first with the Maven dependency plugin's `copy-dependencies` goal. To pick benchmarks by regex and set JMH options, use the JMH runner:
 
-### TetreeLevelCacheBenchmark Results
+```bash
+java -cp target/test-classes:target/classes:target/dependency/* \
+     org.openjdk.jmh.Main ".*TetreeLevelCache.*" -f 1 -wi 3 -i 5 -t 1
+```
 
-- **Throughput benchmarks**: Higher ops/ms is better
-- **Average time benchmarks**: Lower ns/op is better
-- Compare `original*` vs `cached*` methods
-- Pay attention to scaling with data size (small/medium/large)
+Both classes check `CIEnvironmentCheck.isRunningInCI()` in `main` and print a skip message instead of running in CI.
 
-### TetreeParentChainBenchmark Results
+These benchmark classes have no JUnit `@Test` methods. `mvn test -Dtest=<BenchmarkClass>` therefore does not run the JMH methods. The root `pom.xml` excludes `**/*Benchmark*.java` from the default surefire run (line 577).
 
-- Deep trees show the most dramatic improvement
-- Cache warmup affects initial measurements
-- Parent chain operations scale with tree depth
+## Dependencies
 
-### SpatialIndexSetBenchmark Results
+The JMH dependencies are already in `lucien/pom.xml`: `jmh-core` and `jmh-generator-annprocess`, both at `${jmh.version}`, which the root `pom.xml` sets to 1.37. Nothing needs to be added to run these benchmarks.
 
-- Basic operations (add/remove/contains) show constant time
-- Level-based queries demonstrate O(1) vs O(n) difference
-- Mixed operations show real-world performance gains
+## Interpreting results
 
-## Key Performance Metrics
+- Throughput benchmarks (`@BenchmarkMode(Mode.Throughput)`) report operations per millisecond. Higher is better.
+- Average-time benchmarks report nanoseconds per operation. Lower is better.
+- Compare each `cached*` method with its `original*` partner at the same batch size.
+- Check the scaling across small, medium and large batches. A cache that helps only at one size is not a general win.
+- Keep parent-chain results separate from level-cache results. The parent-chain class has no baseline pair.
 
-### Expected Improvements:
+## Caches under test
 
-1. **Level extraction**: ~5-10x faster
-2. **Parent chain traversal**: ~10-20x faster for deep trees
-3. **Set operations**: ~3-5x faster
-4. **Level queries**: ~100x faster (O(n) → O(1))
+`TetreeLevelCache` holds these tables, all in `TetreeLevelCache.java`:
 
-### Memory Trade-offs:
+- `HIGH_BIT_TO_LEVEL` and `SMALL_INDEX_TO_LEVEL`: lookup tables for level extraction.
+- `TYPE_TRANSITION_CACHE`: a flat table of 6 types by 256 by 256 levels.
+- `PARENT_CHAIN_CACHE`: per-entry holders of parent chains.
 
-- TetreeLevelCache: ~16KB for lookup tables
-- Parent chain cache: ~8KB for 1024 entries
-- SpatialIndexSet: ~2x memory vs TreeSet (hash table overhead)
+The `cacheIndex`, `cacheParent`, `cacheParentChain`, `cacheParentType` and `cacheTetreeKey` methods fill the caches, and `clearCaches()` empties them. `getCacheHitRate()` reports the hit rate.
 
-## Optimization Techniques Demonstrated
+## Best practices
 
-1. **Lookup Tables**: Pre-computed results for small indices
-2. **De Bruijn Multiplication**: O(1) highest bit detection
-3. **Level-based Bucketing**: Efficient range queries
-4. **LRU Caching**: Parent chain and type transition caching
-5. **Hybrid Data Structures**: Hash tables with lazy sorting
-
-## Benchmark Best Practices
-
-1. Always run with warmup iterations
-2. Use fixed seeds for reproducible results
-3. Test multiple data sizes to verify scaling
-4. Monitor GC impact with `-verbose:gc`
-5. Run on isolated system for consistent results
-
-## Future Optimizations
-
-Potential areas for further improvement:
-
-- SIMD operations for batch processing
-- Memory-mapped caches for persistence
-- Lock-free concurrent data structures
-- CPU cache-line optimization
+1. Run with the warmup iterations the class declares. Do not cut them to save time.
+2. `TetreeLevelCacheBenchmark` seeds its random inputs (`new Random(42)`), so runs compare the same inputs.
+3. Run on an idle host. On the shared lab hosts, run through `lab-run` so the scheduler sees the load.
+4. Record the date, the host, the JVM and the exact command with any result you keep.

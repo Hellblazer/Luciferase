@@ -1,294 +1,75 @@
-# Collision Debug and Visualization System
+# Collision debug and visualization
 
-**Last Updated**: 2025-12-08
+**Last Updated**: 2026-12-16
 **Status**: Current
+**Owner**: Project Maintainers
 
-## Overview
-
-This package provides a comprehensive collision detection debugging and visualization system for the Luciferase collision engine. It implements **Phase 6: Debug and Visualization Tools** with complete wireframe rendering, performance profiling, and event recording capabilities.
+This package holds the JavaFX debugging tools for the collision engine in `lucien` (`com.hellblazer.luciferase.lucien.collision`). It has four visualizers, a profiler, an event recorder and a demo application. The sources are in this directory, and the names below match them.
 
 ## Components
 
-### 1. **CollisionShapeRenderer**
+**CollisionShapeRenderer** builds wireframe nodes for a shape. `renderWireframe(shape, color)` dispatches on the shape type: sphere, box, oriented box, capsule, mesh, convex hull and heightmap each have a wireframe method. `createContactPoint(Point3f, Vector3f, Color)` and `createPenetrationVector` build the contact and depth markers.
 
-Renders collision shapes as wireframe visualizations.
+**CollisionVisualizer** holds the shapes and rigid bodies to draw. `addShape`, `removeShape`, `addRigidBody` and `removeRigidBody` change its contents, and `update()` redraws. Layers are switched with BooleanProperty values: `showWireframesProperty()`, `showContactPointsProperty()`, `showPenetrationVectorsProperty()`, `showVelocityVectorsProperty()`, `showForceVectorsProperty()` and `showAABBsProperty()`. Colours are ObjectProperty values (`wireframeColorProperty()`, `contactPointColorProperty()` and others), and scales are DoubleProperty values (`vectorScaleProperty()`, `contactPointScaleProperty()`). `getRootGroup()` returns the node to add to a scene. `getShapes()` and `getBodies()` return the current contents.
 
-```java
+**SpatialIndexDebugVisualizer** draws spatial index nodes, the entities in them, their bounds and collision hotspots. Call `setSpatialIndex(...)`, `addCollisionShape(shape, entityId)` and `removeCollisionShape`, then `refresh()`. `recordCollision(Point3f)` adds a hotspot. Layers are `showNodesProperty()`, `showEntitiesProperty()`, `showBoundsProperty()`, `showHotspotsProperty()` and `showEmptyNodesProperty()`. `minLevelProperty()` and `maxLevelProperty()` limit the levels drawn. `getStats()` returns the counts.
 
-// Render a sphere wireframe
-var sphere = new SphereShape(new Point3f(0, 0, 0), 1.0f);
-Node wireframe = CollisionShapeRenderer.renderWireframe(sphere, Color.CYAN);
+**CollisionProfiler** collects timing and collision-pair statistics. It is a singleton: `CollisionProfiler.getInstance()`. `startTiming(String)` returns a `TimingContext`, and `stop()` on that context records the time. `startFrame()` and `endFrame(TimingContext)` bracket a frame. `recordCollisionPair(String, String, boolean)` counts a pair and whether it collided. `getTimingStats()`, `getAllTimingStats()`, `getCollisionPairStats()` and `getHotPaths()` return the results. `getHotPaths()` lists operations that took more than 1 ms. `reset()` clears the data, and `generateReport()` returns a text report.
 
-// Create contact point visualization
-Node contact = CollisionShapeRenderer.createContactPoint(
-    contactPoint, contactNormal, Color.YELLOW
-);
+**CollisionEventRecorder** records collision events frame by frame. `startRecording()` and `stopRecording()` control capture, with `isRecordingProperty()` as the observable state. `recordCollision(CollisionShape, CollisionShape, Point3f, Vector3f, float)` adds one event, and `recordRigidBodyState(Object, RigidBody)` adds body state. `nextFrame()` advances the frame counter. For replay: `startReplay()`, `stepReplay()`, `seekToFrame(long)` and `stopReplay()`. `saveSession(File)` and `loadSession(File)` write and read a session, and `exportAsText()` returns the events as text. `ReplayListener` instances can be added with `addReplayListener`.
 
-```
+**CollisionDebugViewer** is a demo application that extends `Abstract3DApp`. Its `main` method calls `launch(args)`. It is a working example of the visualizers above.
 
-### 2. **CollisionVisualizer**
-
-Complete real-time visualization system with property bindings.
+## Example
 
 ```java
-
 var visualizer = new CollisionVisualizer();
-
-// Add shapes and bodies
 visualizer.addShape(sphere);
-visualizer.addRigidBody(rigidBody);
-
-// Configure visualization
+visualizer.addRigidBody(body);
 visualizer.showWireframesProperty().set(true);
 visualizer.showContactPointsProperty().set(true);
 visualizer.wireframeColorProperty().set(Color.BLUE);
-
-// Add to scene
-scene.getChildren().add(visualizer.getRootGroup());
-
-// Update each frame
-visualizer.update();
-
-```
-
-### 3. **CollisionProfiler**
-
-Thread-safe performance profiling for collision operations.
-
-```java
+scene.getRoot().getChildren().add(visualizer.getRootGroup());
 
 var profiler = CollisionProfiler.getInstance();
-
-// Time operations
-var context = profiler.startTiming("collision_detection");
-// ... collision detection code ...
-context.stop();
-
-// Record collision pairs
-profiler.recordCollisionPair("Sphere", "Box", true);
-
-// Generate performance report
-String report = profiler.generateReport();
-System.out.println(report);
-
-```
-
-### 4. **CollisionEventRecorder**
-
-Record and replay collision events for debugging.
-
-```java
-
 var recorder = new CollisionEventRecorder();
+recorder.startRecording();
 
-// Start recording
-recorder.isRecordingProperty().set(true);
-
-// Record collision events
-recorder.recordCollision(shapeA, shapeB, contactPoint, normal, depth);
+// In each frame:
+var frame = profiler.startFrame();
+var timing = profiler.startTiming("collision_detection");
+// ... run the collision test ...
+timing.stop();
+profiler.recordCollisionPair("Sphere", "Box", collided);
+profiler.endFrame(frame);
 recorder.nextFrame();
-
-// Stop and replay
-recorder.isRecordingProperty().set(false);
-recorder.startReplay();
-recorder.stepReplay(); // Step through recorded events
-
+visualizer.update();
 ```
 
-### 5. **SpatialIndexDebugVisualizer**
-
-Visualize spatial partitioning and collision hotspots.
-
-```java
-
-var spatialVisualizer = new SpatialIndexDebugVisualizer();
-
-// Track collision shapes
-spatialVisualizer.addCollisionShape(shape, entityId);
-
-// Record collision hotspots
-spatialVisualizer.recordCollision(collisionPoint);
-
-// Configure visualization
-spatialVisualizer.showNodesProperty().set(true);
-spatialVisualizer.minLevelProperty().set(0);
-spatialVisualizer.maxLevelProperty().set(10);
-
-```
-
-### 6. **CollisionDebugViewer**
-
-Complete interactive demonstration application.
-
-```java
-
-public class MyCollisionDemo extends CollisionDebugViewer {
-    public static void main(String[] args) {
-        launch(args);
-    }
-}
-
-```
-
-## Features
-
-### Visualization Features
-
-- ✅ **Wireframe rendering** for all collision shapes (Sphere, Box, OrientedBox, Capsule, Mesh, ConvexHull, Heightmap)
-- ✅ **Contact point visualization** with normal vectors
-- ✅ **Penetration vector display** showing collision depth
-- ✅ **Velocity and force vector** visualization
-- ✅ **AABB bounding box** display
-- ✅ **Spatial index visualization** with level-based coloring
-
-### Performance Analysis
-
-- ✅ **Real-time timing statistics** for all collision operations
-- ✅ **Collision pair frequency** tracking and hit rate analysis
-- ✅ **Hot path detection** for operations >1ms
-- ✅ **Frame rate monitoring** and bottleneck identification
-- ✅ **Comprehensive performance reports** with timing breakdowns
-
-### Debugging Tools
-
-- ✅ **Event recording and replay** with deterministic capture
-- ✅ **Frame-by-frame stepping** through collision scenarios
-- ✅ **Session save/load** for reproducible test cases
-- ✅ **Collision hotspot tracking** for spatial analysis
-- ✅ **Interactive controls** for all visualization aspects
-
-### Integration
-
-- ✅ **JavaFX-based** visualization using the existing portal framework
-- ✅ **Thread-safe implementation** suitable for production debugging
-- ✅ **Property-based configuration** with live updates
-- ✅ **Observable collections** for data binding
-- ✅ **Comprehensive test coverage** with integration tests
-
-## Usage Example
-
-```java
-
-public class CollisionDebugExample extends Abstract3DApp {
-    
-    private CollisionVisualizer visualizer;
-    private CollisionProfiler profiler;
-    private CollisionEventRecorder recorder;
-    
-    @Override
-    protected void setupScene() {
-        // Initialize visualization system
-        visualizer = new CollisionVisualizer();
-        profiler = CollisionProfiler.getInstance();
-        recorder = new CollisionEventRecorder();
-        
-        // Add visualizer to scene
-        sceneRoot.getChildren().add(visualizer.getRootGroup());
-        
-        // Create collision shapes
-        var sphere = new SphereShape(new Point3f(0, 0, 0), 1.0f);
-        var box = new BoxShape(new Point3f(2, 0, 0), new Vector3f(1, 1, 1));
-        
-        visualizer.addShape(sphere);
-        visualizer.addShape(box);
-        
-        // Start recording
-        recorder.isRecordingProperty().set(true);
-        
-        // Animation loop
-        var timer = new AnimationTimer() {
-            @Override
-            public void handle(long now) {
-                // Profile collision detection
-                var frameContext = profiler.startFrame();
-                var detectionContext = profiler.startTiming("collision_detection");
-                
-                // Test collision
-                var collision = sphere.collidesWith(box);
-                profiler.recordCollisionPair("Sphere", "Box", collision.collides);
-                
-                if (collision.collides) {
-                    // Record and visualize collision
-                    recorder.recordCollision(sphere, box, 
-                        collision.contactPoint, collision.contactNormal, 
-                        collision.penetrationDepth);
-                    visualizer.addContact(collision.contactPoint, 
-                        collision.contactNormal, collision.penetrationDepth);
-                }
-                
-                detectionContext.stop();
-                recorder.nextFrame();
-                frameContext.stop();
-                
-                // Update visualizations
-                visualizer.update();
-            }
-        };
-        timer.start();
-    }
-}
-
-```
+The collision test itself is not shown. Use the `lucien` collision API for it.
 
 ## Configuration
 
-### Visualization Properties
+The visualizers are configured through the properties listed above. Set them before `update()` or bind them to controls. Each property is a JavaFX property, so changes take effect without rebuilding the scene.
 
-- `showWireframes`: Display collision shape wireframes
-- `showContactPoints`: Display collision contact points
-- `showPenetrationVectors`: Display penetration depth vectors
-- `showVelocityVectors`: Display velocity vectors for rigid bodies
-- `showAABBs`: Display axis-aligned bounding boxes
-- `wireframeColor`: Color for wireframe rendering
-- `contactPointColor`: Color for contact point visualization
-- `vectorScale`: Scale factor for vector visualizations
-
-### Performance Profiling
-
-- Automatic timing of all collision operations
-- Collision pair frequency tracking
-- Hot path detection (>1ms operations)
-- Comprehensive performance reporting
-- Frame rate monitoring
-
-### Event Recording
-
-- Deterministic capture of collision events
-- Complete state recording (positions, velocities, orientations)
-- Frame-accurate replay functionality
-- Session persistence with save/load
-- Export to text format for analysis
-
-## Building and Running
-
-The collision visualization system is part of the portal module:
+## Building and running
 
 ```bash
-
-# Compile
-
 mvn compile -pl portal
-
-# Run tests
-
-mvn test -pl portal
-
-# Run the demo application
-
+mvn test -pl portal -Dtest='*Collision*'
 mvn exec:java -pl portal -Dexec.mainClass="com.hellblazer.luciferase.portal.collision.CollisionDebugViewer"
-
 ```
+
+The second command runs the tests whose names contain `Collision`. Run the full portal suite through `lab-remote` or `lab-run`, as the root `CLAUDE.md` describes.
 
 ## Dependencies
 
-- **JavaFX 24**: For 3D visualization and UI components
-- **Lucien module**: For collision detection classes
-- **Java 23**: For pattern matching and modern language features
+- JavaFX 25 for the scene graph and properties.
+- `lucien` for the collision shapes, rigid bodies and spatial index.
+- Java 25.
 
 ## Notes
 
-- All visualization runs on the JavaFX Application Thread
-- Performance profiling uses thread-safe concurrent data structures
-- Event recording captures complete deterministic state
-- The system is designed for both development debugging and production monitoring
-- Visualization properties support data binding for interactive controls
+- Scene graph changes belong on the JavaFX Application Thread, as for any JavaFX node.
+- The profiler keeps its state in `ConcurrentHashMap` instances, so `startTiming` and `recordCollisionPair` can be called from worker threads.
+- `CollisionShapeRenderer.renderWireframe` is a `switch` with one case per shape listed above. A shape type with no case does not compile.

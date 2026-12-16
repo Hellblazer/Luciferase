@@ -1,475 +1,273 @@
 # DAG Compression API Reference
 
-**Last Updated**: 2026-01-20
-**Package**: `com.hellblazer.luciferase.esvo.dag`
-**Status**: Stable API (F2.2 Complete)
+**Last Updated**: 2026-12-16
+**Status**: Active
+**Owner**: Render module maintainers
 
-## Core API
+Signatures in this file were checked against `render/src/main/java/com/hellblazer/luciferase/esvo/dag` on 2026-12-16. The package has 12 top-level files, `io` has 3 (`DAGSerializer`, `DAGDeserializer`, `DAGFormatException`), `metrics` has 6, `cache` has 5, `config` has 5, and `pipeline` has 6.
 
-### DAGBuilder
+## Package layout
 
-**Package**: `com.hellblazer.luciferase.esvo.dag`
+```
+com.hellblazer.luciferase.esvo.dag
+├── DAGBuilder                 builder; entry point
+├── DAGOctreeData              interface for a compressed DAG
+├── DAGMetadata                record of build statistics
+├── BuildProgress              progress callback payload
+├── BuildPhase                 enum: HASHING, DEDUPLICATION, COMPACTION, VALIDATION, COMPLETE
+├── HashAlgorithm              enum (SHA256 only)
+├── CompressionStrategy        enum (CONSERVATIVE, BALANCED, AGGRESSIVE)
+├── DAGBuildException          sealed exception hierarchy
+└── CompressionEstimate, DigestKey, Hasher, JavaMessageDigestHasher
+com.hellblazer.luciferase.esvo.dag.io
+├── DAGSerializer              static serialize(DAGOctreeData, Path)
+├── DAGDeserializer            static deserialize(Path)
+└── DAGFormatException
+com.hellblazer.luciferase.esvo.dag.metrics
+├── CompressionMetrics         record
+├── CompressionMetricsCollector
+├── CacheMetrics               record
+├── CacheMetricsCollector
+├── MetricsExporter            interface; nested MetricsExportException
+└── FileMetricsExporter        CSV and JSON file output
+```
 
-Fluent builder for creating DAG-compressed octrees from SVO sources.
+`cache`, `config` and `pipeline` hold the cache, memory budget, compression configuration, and `ESVOCompressionCoordinator`. They are not described here.
 
-#### Factory Method
+## DAGBuilder
+
+Fluent builder. Not safe to share between threads: the builder holds per-build state.
 
 ```java
 public static DAGBuilder from(ESVOOctreeData source)
 ```
 
-Create a new builder from source octree.
-
-**Parameters**:
-- `source`: Source SVO octree (must not be null)
-
-**Returns**: New DAGBuilder instance
-
-**Throws**: `DAGBuildException.InvalidInputException` if source is null
-
-**Example**:
-```java
-var builder = DAGBuilder.from(myOctree);
-```
-
-#### Configuration Methods
+Throws `DAGBuildException.InvalidInputException` if `source` is null.
 
 ```java
 public DAGBuilder withHashAlgorithm(HashAlgorithm algorithm)
 ```
 
-Set hash algorithm for deduplication (default: SHA256).
-
-**Parameters**:
-- `algorithm`: Hash algorithm enum value
-
-**Returns**: This builder for chaining
-
----
+Default `HashAlgorithm.SHA256`.
 
 ```java
 public DAGBuilder withCompressionStrategy(CompressionStrategy strategy)
 ```
 
-Set compression strategy (default: BALANCED).
-
-**Parameters**:
-- `strategy`: Compression strategy enum value
-
-**Returns**: This builder for chaining
-
----
+Default `CompressionStrategy.BALANCED`. A null argument also selects `BALANCED`. The build records the chosen strategy in `DAGMetadata` but runs the same algorithm for every value.
 
 ```java
 public DAGBuilder withProgressCallback(Consumer<BuildProgress> callback)
 ```
 
-Set optional progress callback for UI updates.
-
-**Parameters**:
-- `callback`: Progress callback (null to disable)
-
-**Returns**: This builder for chaining
-
----
+Null disables the callback.
 
 ```java
 public DAGBuilder withValidation(boolean validate)
 ```
 
-Enable or disable structural validation (default: enabled).
-
-**Parameters**:
-- `validate`: true to enable validation
-
-**Returns**: This builder for chaining
-
-#### Build Method
+Default `true`. Validation checks that the node pool is non-empty, has no null or invalid nodes, and has a root.
 
 ```java
 public DAGOctreeData build()
 ```
 
-Execute compression and build DAG.
+Throws:
 
-**Returns**: Compressed DAG octree data
+- `DAGBuildException.InvalidInputException` if the source has no nodes.
+- `DAGBuildException.ValidationFailedException` if validation fails.
 
-**Throws**:
-- `DAGBuildException.InvalidInputException` if source is empty
-- `DAGBuildException.ValidationFailedException` if validation fails
+Example:
 
-**Example**:
 ```java
-var dag = DAGBuilder.from(svo)
-    .withHashAlgorithm(HashAlgorithm.XXHASH64)
+var dag = DAGBuilder.from(octree)
+    .withHashAlgorithm(HashAlgorithm.SHA256)
     .withValidation(true)
     .build();
 ```
 
-### DAGOctreeData
+## Progress reporting
 
-**Package**: `com.hellblazer.luciferase.esvo.dag`
+`BuildProgress(BuildPhase phase, int percentComplete)` is a record. `BuildProgress.of(phase, percent)` clamps the percentage to 0 through 100.
 
-Result interface for compressed DAG octrees.
+Phases, in the order the builder reports them:
 
-#### Core Methods
+| Phase | Reported percentages | Work |
+|-------|----------------------|------|
+| `HASHING` | 0, 33 | subtree hashes, bottom-up |
+| `DEDUPLICATION` | 33, 66 | canonical node map |
+| `COMPACTION` | 66, 90 | compacted node pool and child pointers |
+| `VALIDATION` | 90, 100 | only when validation is enabled |
+| `COMPLETE` | 100 | final report |
+
+## DAGOctreeData
 
 ```java
-ESVONodeUnified[] nodes()
+public interface DAGOctreeData extends CompressibleOctreeData
 ```
 
-Get the compacted node array (absolute addressing).
-
-**Returns**: Array of DAG nodes (canonical nodes only)
-
----
+Declares:
 
 ```java
-DAGMetadata getMetadata()
+DAGMetadata getMetadata();
+float getCompressionRatio();
 ```
 
-Get compression metadata and statistics.
+and defaults `getAddressingMode()` to `PointerAddressingMode.ABSOLUTE`. The rest of the surface comes from `SparseVoxelData`: `nodes()`, `nodeCount()`, `leafCount()`, `internalCount()`, `maxDepth()`, `getFarPointers()`, `getContours()`, `nodesToByteBuffer()`, `getCoordinateSpace()`, and the default `resolveChildIndex(int parentIdx, N node, int octant)`.
 
-**Returns**: Metadata record with compression info
+`resolveChildIndex` returns the index of a child in the compacted node array. It throws `IndexOutOfBoundsException` for an octant outside 0 through 7 or a child pointer outside the pool. The `parentIdx` argument is not used by the DAG implementation.
 
----
+The implementation returned by `build()` is a private nested class in `DAGBuilder`. Callers use the interface.
 
-```java
-float getCompressionRatio()
-```
-
-Get compression ratio (sourceNodes / compressedNodes).
-
-**Returns**: Compression ratio (e.g., 5.0 for 5x compression)
-
----
+## DAGMetadata
 
 ```java
-int resolveChildIndex(int parentIdx, ESVONodeUnified node, int octant)
-```
-
-Resolve child node index using DAG's child pointer indirection.
-
-**Parameters**:
-- `parentIdx`: Parent node index (currently unused in DAG, may be -1)
-- `node`: Parent node
-- `octant`: Child octant (0-7)
-
-**Returns**: Child node index in compacted array
-
-**Throws**: `IndexOutOfBoundsException` if octant invalid or child pointer out of bounds
-
-### DAGMetadata
-
-**Package**: `com.hellblazer.luciferase.esvo.dag`
-
-Compression statistics and configuration metadata.
-
-#### Fields
-
-```java
-int uniqueNodeCount()       // Nodes in compressed DAG
-int sourceNodeCount()       // Nodes in source SVO
-int maxDepth()              // Maximum tree depth
-int sharedSubtreeCount()    // Number of shared subtrees
-Duration buildTime()        // Time to build DAG
-HashAlgorithm hashAlgorithm() // Hash algorithm used
-CompressionStrategy strategy() // Compression strategy used
-long sourceHash()           // Source data hash (for validation)
-```
-
-#### Methods
-
-```java
-float compressionRatio()
-```
-
-Calculate compression ratio: `sourceNodeCount / uniqueNodeCount`.
-
-**Returns**: Compression ratio (higher = better)
-
----
-
-```java
-long memorySavedBytes()
-```
-
-Estimate memory saved: `(sourceNodeCount - uniqueNodeCount) * 8`.
-
-**Returns**: Bytes saved (assumes 8 bytes per node reference)
-
-## Metrics API
-
-### CompressionMetrics
-
-**Package**: `com.hellblazer.luciferase.esvo.dag.metrics`
-
-Immutable compression performance metrics record.
-
-#### Constructor
-
-```java
-public CompressionMetrics(
-    int compressedNodeCount,
-    int sourceNodeCount,
-    int uniqueInternalNodes,
-    int uniqueLeafNodes,
-    Duration buildTime
+public record DAGMetadata(
+    int uniqueNodeCount,
+    int originalNodeCount,
+    int maxDepth,
+    int sharedSubtreeCount,
+    Map<Integer, Integer> sharingByDepth,
+    Duration buildTime,
+    HashAlgorithm hashAlgorithm,
+    CompressionStrategy strategy,
+    long sourceHash
 )
 ```
 
-#### Methods
+Methods:
 
-```java
-float compressionRatio()     // sourceNodeCount / compressedNodeCount
-float compressionPercent()   // (1 - compressed/source) * 100
-long memorySavedBytes()      // (source - compressed) * 8
-float memorySavedPercent()   // (source - compressed) / source * 100
-String strategy()            // "HASH_BASED"
-long timestamp_value()       // Metrics creation timestamp
-```
+- `float compressionRatio()`: `originalNodeCount / uniqueNodeCount`, or `1.0f` when `uniqueNodeCount` is 0.
+- `float compressionPercent()`: `100 * (1 - unique / original)`, or `0` when `originalNodeCount` is 0.
+- `long memorySavedBytes()`: `(originalNodeCount - uniqueNodeCount) * 8`. The 8 is the node size in bytes.
 
-### CompressionMetricsCollector
-
-**Package**: `com.hellblazer.luciferase.esvo.dag.metrics`
-
-Thread-safe collector for compression metrics.
-
-#### Methods
-
-```java
-void recordCompression(SparseVoxelData source, DAGOctreeData result)
-```
-
-Record a compression operation (thread-safe).
-
-**Parameters**:
-- `source`: Source octree
-- `result`: Compressed DAG
-
-**Throws**: `NullPointerException` if source or result is null
-
----
-
-```java
-CompressionSummary getSummary()
-```
-
-Get aggregated statistics for all recorded compressions.
-
-**Returns**: Summary with total/average/min/max timing
-
----
-
-```java
-List<CompressionMetrics> getAllMetrics()
-```
-
-Get immutable snapshot of all recorded metrics.
-
-**Returns**: List of metrics (defensive copy)
-
----
-
-```java
-void reset()
-```
-
-Clear all recorded metrics (thread-safe).
-
-### CacheMetrics
-
-**Package**: `com.hellblazer.luciferase.esvo.dag.metrics`
-
-Immutable cache performance metrics.
-
-#### Constructor
-
-```java
-public CacheMetrics(
-    long hitCount,
-    long missCount,
-    long evictionCount
-)
-```
-
-#### Methods
-
-```java
-float hitRate()  // hitCount / (hitCount + missCount)
-```
-
-### CacheMetricsCollector
-
-**Package**: `com.hellblazer.luciferase.esvo.dag.metrics`
-
-Thread-safe cache metrics collector using atomic operations.
-
-#### Methods
-
-```java
-void recordHit()       // Increment hit count (thread-safe)
-void recordMiss()      // Increment miss count (thread-safe)
-void recordEviction()  // Increment eviction count (thread-safe)
-CacheMetrics getMetrics()  // Get current snapshot (thread-safe)
-void reset()           // Reset all counters (thread-safe)
-```
-
-### FileMetricsExporter
-
-**Package**: `com.hellblazer.luciferase.esvo.dag.metrics`
-
-File-based metrics exporter (CSV/JSON formats).
-
-#### Constructor
-
-```java
-public FileMetricsExporter(Path outputPath, Format format)
-```
-
-**Parameters**:
-- `outputPath`: Output file path
-- `format`: `Format.CSV` or `Format.JSON`
-
-#### Methods (MetricsExporter Interface)
-
-```java
-void exportCompression(CompressionMetrics metrics)
-void exportCache(CacheMetrics metrics)
-void close()  // Finalizes JSON array, closes resources
-```
-
-**Usage Pattern**:
-```java
-try (var exporter = new FileMetricsExporter(path, Format.CSV)) {
-    exporter.exportCompression(metrics);
-}  // Auto-closes
-```
+`sharingByDepth` gives per-level sharing counts.
 
 ## Enumerations
 
-### HashAlgorithm
+```java
+public enum HashAlgorithm { SHA256; public Hasher createHasher(); }
+```
+
+`toString()` returns `"SHA-256"`. There is no XXHASH64 value in this revision.
 
 ```java
-public enum HashAlgorithm {
-    SHA256,    // Cryptographically secure, moderate speed
-    XXHASH64   // Very fast, non-cryptographic
+public enum CompressionStrategy { CONSERVATIVE, BALANCED, AGGRESSIVE }
+```
+
+```java
+public enum BuildPhase { HASHING, DEDUPLICATION, COMPACTION, VALIDATION, COMPLETE }
+```
+
+## Exceptions
+
+`DAGBuildException` is a `sealed` class extending `RuntimeException`. Its permitted subclasses:
+
+| Class | Thrown by | Extra accessors |
+|-------|-----------|-----------------|
+| `InvalidInputException` | `DAGBuilder.from` (null source), `build()` (no nodes) | none |
+| `ValidationFailedException` | `DAGBuilder.build()` when validation fails | none |
+| `MemoryBudgetExceededException` | `cache/pipeline` path in `DAGPipelineAdapter` | `getBudgetBytes()`, `getEstimatedBytes()` |
+| `OutOfMemoryException` | no call site in `esvo/dag` as of 2026-12-16 | `getRequiredBytes()`, `getAvailableBytes()` |
+| `BuildTimeoutException` | no call site in `esvo/dag` as of 2026-12-16 | none |
+| `CorruptedDataException` | no call site in `esvo/dag` as of 2026-12-16 | none |
+
+The last three are declared and can be constructed, but nothing in the module throws them yet. There is no `HashCollisionException`.
+
+## Serialization
+
+```java
+// io.DAGSerializer
+public static void serialize(DAGOctreeData dag, Path file) throws IOException
+
+// io.DAGDeserializer
+public static DAGOctreeData deserialize(Path file) throws IOException
+```
+
+File layout, little-endian:
+
+- 32-byte header: magic `0x44414721` ("DAG!"), version 1, hash algorithm ordinal, strategy ordinal, node count, original node count, max depth, shared subtree count, build time in milliseconds, source hash.
+- Node pool, 8 bytes per node.
+- JSON metadata section, length-prefixed.
+
+`DAGFormatException` (a `RuntimeException`) is thrown for a malformed file.
+
+## Metrics
+
+### CompressionMetrics
+
+```java
+public record CompressionMetrics(int compressedNodeCount, int sourceNodeCount,
+                                 int uniqueInternalNodes, int uniqueLeafNodes,
+                                 Duration buildTime, long timestamp)
+```
+
+Methods: `compressionRatio()`, `compressionPercent()`, `memorySavedBytes()` (8 bytes per node), `memorySavedPercent()`, and `strategy()`, which returns the constant `"HASH_BASED"`.
+
+### CompressionMetricsCollector
+
+```java
+public CompressionMetricsCollector()
+public CompressionMetricsCollector(Clock clock)
+public void setClock(Clock clock)
+public void recordCompression(SparseVoxelData source, DAGOctreeData result)
+public CompressionSummary getSummary()
+public List<CompressionMetrics> getAllMetrics()   // copy
+public void reset()
+```
+
+`recordCompression` throws `NullPointerException` for a null argument. It takes the timestamp from the injected `Clock`. `CompressionSummary` is a record nested in the collector: `(int totalCompressions, long totalTimeMs, double averageTimeMs, long minTimeMs, long maxTimeMs)`. An empty collector returns zeros.
+
+The collector guards its list with a `ReentrantLock` and a synchronized list. It is safe to share.
+
+### CacheMetrics and CacheMetricsCollector
+
+```java
+public record CacheMetrics(long hitCount, long missCount, long evictionCount)
+float hitRate()   // hits / (hits + misses), 0 when there were no lookups
+
+public class CacheMetricsCollector
+void recordHit(); void recordMiss(); void recordEviction();
+CacheMetrics getMetrics(); void reset();
+```
+
+The counters are `AtomicLong`. The collector is safe to share.
+
+### MetricsExporter and FileMetricsExporter
+
+```java
+public interface MetricsExporter extends AutoCloseable {
+    void exportCompression(CompressionMetrics metrics);
+    void exportCache(CacheMetrics metrics);
+    @Override void close();
+}
+
+public class FileMetricsExporter implements MetricsExporter {
+    public FileMetricsExporter(Path outputPath, Format format)   // Format.CSV or Format.JSON
 }
 ```
 
-### CompressionStrategy
+- CSV: the header is written on the first compression export. Columns: `timestamp,sourceNodeCount,compressedNodeCount,uniqueInternalNodes,uniqueLeafNodes,compressionRatio,compressionPercent,memorySavedBytes,buildTimeMs`.
+- JSON: the file holds one array. `[` is written at construction and `]` at `close()`.
+- I/O errors are logged as warnings, not thrown. Calling an export after `close()` throws `IllegalStateException`. `close()` is idempotent.
+- `MetricsExporter.MetricsExportException` exists and is declared on the interface, but `FileMetricsExporter` does not throw it.
+
+Usage:
 
 ```java
-public enum CompressionStrategy {
-    CONSERVATIVE,  // Favor build speed
-    BALANCED,      // Default balance
-    AGGRESSIVE     // Favor memory savings
+try (var exporter = new FileMetricsExporter(Path.of("metrics.csv"), FileMetricsExporter.Format.CSV)) {
+    exporter.exportCompression(metrics);
 }
 ```
 
-Note: Currently all strategies use the same algorithm. This is a future optimization point.
+## Thread safety
 
-### BuildPhase
+| Type | Mechanism |
+|------|-----------|
+| `DAGBuilder` | none; one builder per build |
+| `DAGOctreeData` implementations | fields are `final`; no setters in `DAGBuilder.DAGOctreeDataImpl` |
+| `DAGMetadata`, `CompressionMetrics`, `CacheMetrics`, `BuildProgress` | records |
+| `CompressionMetricsCollector` | `ReentrantLock` plus synchronized list |
+| `CacheMetricsCollector` | `AtomicLong` |
+| `FileMetricsExporter` | `ReentrantLock` |
 
-```java
-public enum BuildPhase {
-    HASHING,        // Computing subtree hashes (0-33%)
-    DEDUPLICATION,  // Identifying duplicates (33-66%)
-    COMPACTION,     // Building compacted DAG (66-90%)
-    VALIDATION,     // Optional validation (90-100%)
-    COMPLETE        // Build complete (100%)
-}
-```
-
-## Exception Hierarchy
-
-### DAGBuildException
-
-**Package**: `com.hellblazer.luciferase.esvo.dag`
-
-Base exception for DAG construction failures.
-
-#### Subclasses
-
-**InvalidInputException**
-- Thrown when: Source is null or empty
-- Usage: Validate input before building
-
-**ValidationFailedException**
-- Thrown when: DAG validation detects structural errors
-- Usage: Enable validation during development to catch bugs early
-
-**HashCollisionException** (future)
-- Thrown when: Hash collision detected during deduplication
-- Usage: Extremely rare, indicates need for different hash algorithm
-
-### MetricsExportException
-
-**Package**: `com.hellblazer.luciferase.esvo.dag.metrics`
-
-Thrown when metric export fails (I/O errors, format errors).
-
-**Note**: FileMetricsExporter logs warnings instead of throwing this exception by default.
-
-## Type Hierarchy
-
-```
-com.hellblazer.luciferase.esvo.dag
-├── DAGBuilder (fluent builder)
-├── DAGOctreeData (interface)
-│   └── DAGOctreeDataImpl (internal implementation)
-├── DAGMetadata (record)
-├── HashAlgorithm (enum)
-├── CompressionStrategy (enum)
-├── BuildPhase (enum)
-├── BuildProgress (record)
-└── DAGBuildException
-    ├── InvalidInputException
-    └── ValidationFailedException
-
-com.hellblazer.luciferase.esvo.dag.metrics
-├── CompressionMetrics (record)
-├── CompressionMetricsCollector
-├── CacheMetrics (record)
-├── CacheMetricsCollector
-├── MetricsExporter (interface)
-│   └── FileMetricsExporter
-└── MetricsExportException
-```
-
-## Thread Safety Summary
-
-| Class | Thread Safety | Mechanism |
-|-------|---------------|-----------|
-| DAGBuilder | Not thread-safe | Single-threaded build |
-| DAGOctreeData | Read-only immutable | Immutable after construction |
-| DAGMetadata | Immutable record | Immutable by design |
-| CompressionMetrics | Immutable record | Immutable by design |
-| CompressionMetricsCollector | Thread-safe | ReentrantLock + synchronized list |
-| CacheMetrics | Immutable record | Immutable by design |
-| CacheMetricsCollector | Thread-safe | AtomicLong operations |
-| FileMetricsExporter | Thread-safe | ReentrantLock for file writes |
-
-## Performance Characteristics
-
-| Operation | Time Complexity | Space Complexity |
-|-----------|----------------|------------------|
-| DAGBuilder.build() | O(N) | O(N) peak, O(U) result |
-| resolveChildIndex() | O(1) | O(1) |
-| compressionRatio() | O(1) | O(1) |
-| CompressionMetricsCollector.recordCompression() | O(1) | O(M) for M recordings |
-| CompressionMetricsCollector.getSummary() | O(M) | O(1) |
-| CacheMetricsCollector.recordHit/Miss/Eviction() | O(1) | O(1) |
-
-Where:
-- N = source node count
-- U = unique node count (compressed)
-- M = number of recorded metrics
-
-## Version History
-
-| Version | Date | Changes |
-|---------|------|---------|
-| 1.0.0 | 2026-01-20 | Initial API release (F2.2 complete) |
-
-For implementation details, see [DAG_INTEGRATION_GUIDE.md](DAG_INTEGRATION_GUIDE.md).

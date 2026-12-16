@@ -1,488 +1,138 @@
-# Bulk Operations API Documentation
+# Bulk operations API
 
-**Last Updated**: 2026-01-04
+**Last Updated**: 2026-12-16
 **Status**: Current
+**Owner**: Project Maintainers
 
-The Bulk Operations API provides high-performance methods for inserting, updating, and managing large numbers of
-entities in spatial indices. These operations can be 5-10x faster than individual insertions.
+Bulk operations insert many entities in one call. They are available on every `AbstractSpatialIndex` subclass (`Octree`,
+`Tetree`, `SFCArrayIndex`, `Prism`, `PyramidIndex`). This document lists the methods, the configuration object, and the
+presets as they are in the code at HEAD. It does not give timings. Measured numbers are in
+[PERFORMANCE_METRICS_MASTER.md](PERFORMANCE_METRICS_MASTER.md).
 
-## Overview
+## Methods
 
-Bulk operations optimize performance through:
+All methods are declared on `AbstractSpatialIndex` in `lucien/src/main/java/com/hellblazer/luciferase/lucien/`.
 
-- Batch processing to reduce overhead
-- Deferred node subdivision
-- Parallel processing for large datasets
-- Morton code pre-sorting for spatial locality
-- Stack-based tree construction
-- Memory pre-allocation
+| Method | Returns | Notes |
+| ------ | ------- | ----- |
+| `insertBatch(List<Point3f> positions, List<Content> contents, byte level)` | `List<ID>` | Same order as the inputs |
+| `insertBatchWithSpanning(List<EntityBounds> bounds, List<Content> contents, byte level)` | `List<ID>` | Entities may span several nodes |
+| `insertBatchParallel(List<Point3f> positions, List<Content> contents, byte level)` | `ParallelBulkOperations.ParallelOperationResult<ID>` | Declares `throws InterruptedException` |
 
-## API Methods
-
-### Basic Batch Insertion
-
-```java
-
-List<ID> insertBatch(
-    List<Point3f> positions, 
-    List<Content> contents, 
-    byte level)
-
-```
-
-Insert multiple entities in a single operation.
-
-**Parameters:**
-
-- `positions` - List of 3D positions
-- `contents` - List of content objects (same length as positions)
-- `level` - Spatial refinement level
-
-**Returns:**
-
-- List of generated entity IDs in the same order as inputs
-
-**Example:**
+`ParallelOperationResult` has `getInsertedIds()`, `getErrors()`, `hasErrors()`, `getStatistics()`, `getTimings()`,
+`getTotalTime()` and `getThroughput()`.
 
 ```java
-
-// Prepare data
 List<Point3f> positions = new ArrayList<>();
 List<String> contents = new ArrayList<>();
-
-for(
-int i = 0;
-i< 100000;i++){
-positions.
-
-add(new Point3f(
-random.nextFloat() *1000,
-random.
-
-nextFloat() *1000,
-random.
-
-nextFloat() *1000
-));
-contents.
-
-add("Entity "+i);
+for (int i = 0; i < 100_000; i++) {
+    positions.add(new Point3f(random.nextFloat() * 1000, random.nextFloat() * 1000, random.nextFloat() * 1000));
+    contents.add("Entity " + i);
 }
-
-// Bulk insert
-List<ID> entityIds = spatialIndex.insertBatch(positions, contents, (byte) 10);
-
+List<LongEntityID> ids = index.insertBatch(positions, contents, (byte) 10);
 ```
 
-### Batch Insertion with Spanning
+For parallel insertion, check `hasErrors()` on the result rather than assuming every entity was inserted:
 
 ```java
-
-List<ID> insertBatchWithSpanning(List<EntityBounds> bounds, List<Content> contents, byte level)
-
-```
-
-Insert entities with bounds that may span multiple spatial nodes.
-
-**Parameters:**
-
-- `bounds` - List of entity bounding boxes
-- `contents` - List of content objects
-- `level` - Spatial refinement level
-
-**Example:**
-
-```java
-
-List<EntityBounds> bounds = new ArrayList<>();
-List<MeshData> contents = new ArrayList<>();
-
-for(
-Mesh mesh :meshes){
-bounds.
-
-add(mesh.getBounds());
-contents.
-
-add(mesh.getData());
+ParallelBulkOperations.ParallelOperationResult<LongEntityID> result =
+    index.insertBatchParallel(positions, contents, (byte) 10);
+if (result.hasErrors()) {
+    log.warn("{} errors during parallel insert", result.getErrors().size());
 }
-
-// Insert with automatic spanning
-List<ID> meshIds = spatialIndex.insertBatchWithSpanning(bounds, contents, (byte) 8);
-
-```
-
-### Parallel Batch Operations
-
-```java
-
-ParallelOperationResult<ID> insertBatchParallel(List<Point3f> positions, List<Content> contents, byte level)
-throws InterruptedException
-
-```
-
-Use multiple threads for very large datasets (100K+ entities).
-
-**Example:**
-
-```java
-
-// For 1 million entities
-ParallelOperationResult<ID> result = spatialIndex.insertBatchParallel(millionPositions, millionContents, (byte) 10);
-
-System.out.
-
-println("Inserted "+result.getSuccessCount() +" entities");
-System.out.
-
-println("Time: "+result.getElapsedMillis() +" ms");
-System.out.
-
-println("Throughput: "+result.getThroughput() +" entities/sec");
-
 ```
 
 ## Configuration
 
-### BulkOperationConfig
+`BulkOperationConfig` (package `lucien`) holds the settings. It is passed to `configureBulkOperations`.
 
 ```java
-
-void configureBulkOperations(BulkOperationConfig config)
-
+index.configureBulkOperations(
+    BulkOperationConfig.highPerformance()
+        .withBatchSize(10_000)
+        .withDeferredSubdivision(true)
+        .withPreSortByMorton(true)
+        .withParallelProcessing(true)
+        .withParallelThreshold(100_000)
+        .withStackBasedBuilder(true)
+        .withDynamicLevelSelection(true)
+        .withAdaptiveSubdivision(true));
 ```
 
-Configure bulk operation behavior for optimal performance.
+The `with*` methods return the config for chaining. The setters that exist are: `withBatchSize`,
+`withDeferredSubdivision`, `withPreSortByMorton`, `withParallelProcessing`, `withMaxThreads`, `withParallelThreshold`,
+`withStackBasedBuilder`, `withStackBuilderThreshold`, `withStackBuilderConfig`, `withDynamicLevelSelection`,
+`withAdaptiveSubdivision`.
 
-**Configuration Options:**
+### Presets
 
-```java
+| Preset | Deferred subdivision | Morton pre-sort | Parallel | Batch size | Other |
+| ------ | -------------------- | --------------- | -------- | ---------- | ----- |
+| `highPerformance()` | yes | yes | yes | 5000 | stack-based builder above a threshold of 10000, dynamic level selection, adaptive subdivision |
+| `memoryEfficient()` | yes | yes | no | 500 | |
+| `lowLatency()` | no | no | no | 100 | |
 
-BulkOperationConfig config = BulkOperationConfig.highPerformance().withBatchSize(
-                                                10000)              // Entities per batch
-                                                .withDeferredSubdivision(true)     // Delay node splits
-                                                .withPreSortByMorton(true)         // Sort by spatial locality
-                                                .withParallel(true)                // Use multiple threads
-                                                .withParallelThreshold(100000)     // Min size for parallel
-                                                .withStackBasedBuilder(true)       // Iterative construction
-                                                .withDynamicLevelSelection(true)   // Auto-select optimal level
-                                                .withAdaptiveSubdivision(true);    // Prevent over-subdivision
+The code has no `balanced()` preset.
 
-spatialIndex.
-
-configureBulkOperations(config);
-
-```
-
-### Bulk Loading Mode
+### Bulk loading mode
 
 ```java
-
-void enableBulkLoading()
-
-void finalizeBulkLoading()
-
-```
-
-Enable special mode for maximum insertion performance.
-
-**Example:**
-
-```java
-
-// Enable bulk loading mode
-spatialIndex.enableBulkLoading();
-
-// Insert millions of entities
-for(
-DataChunk chunk :dataChunks){
-spatialIndex.
-
-insertBatch(chunk.positions, chunk.contents, level);
+index.enableBulkLoading();
+for (DataChunk chunk : dataChunks) {
+    index.insertBatch(chunk.positions, chunk.contents, level);
 }
-
-// Finalize and trigger deferred operations
-spatialIndex.
-
-finalizeBulkLoading();
-
+index.finalizeBulkLoading();
 ```
 
-## Configuration Presets
+`finalizeBulkLoading()` runs any subdivision that was deferred.
 
-### High Performance
+## Level and node pre-allocation
+
+`LevelSelector.selectOptimalLevel(List<Point3f> positions, int maxEntitiesPerNode)` returns a starting level for the data.
+
+`preAllocateNodes(int expectedEntityCount, NodeEstimator.SpatialDistribution distribution)` reserves node storage.
+`NodeEstimator.SpatialDistribution` has the constants `UNIFORM`, `CLUSTERED_MODERATE` and others. `preAllocateAdaptive`
+and `preAllocateUniformGrid` are the other two pre-allocation methods.
 
 ```java
-
-// Maximum speed for large datasets
-BulkOperationConfig config = BulkOperationConfig.highPerformance();
-
+index.preAllocateNodes(expectedCount, NodeEstimator.SpatialDistribution.UNIFORM);
 ```
 
-Optimizes for:
+## Use cases
 
-- Large batch sizes (10K)
-- Parallel processing
-- Stack-based construction
-- Morton pre-sorting
-
-### Memory Efficient
+### Point cloud load
 
 ```java
-
-// Minimize memory usage
-BulkOperationConfig config = BulkOperationConfig.memoryEfficient();
-
-```
-
-Optimizes for:
-
-- Smaller batch sizes (1K)
-- Node pooling
-- Incremental processing
-
-### Balanced
-
-```java
-
-// Good general-purpose settings
-BulkOperationConfig config = BulkOperationConfig.balanced();
-
-```
-
-Balanced trade-off between speed and memory.
-
-## Performance Optimization Strategies
-
-### 1. Dynamic Level Selection
-
-```java
-
-// Automatically choose optimal starting level
-config.withDynamicLevelSelection(true);
-
-// The system analyzes data distribution and selects level
-byte optimalLevel = LevelSelector.selectOptimalLevel(positions, maxEntitiesPerNode);
-
-```
-
-### 2. Pre-allocation
-
-```java
-
-// Pre-allocate memory for known data size
-spatialIndex.preAllocateNodes(expectedEntityCount, NodeEstimator.SpatialDistribution.UNIFORM);
-
-```
-
-### 3. Morton Code Sorting
-
-```java
-
-// Enable spatial sorting for better cache locality
-config.withPreSortByMorton(true);
-
-// Sorted insertions create more balanced trees
-
-```
-
-### 4. Deferred Subdivision
-
-```java
-
-// Delay node splitting until all data is inserted
-config.withDeferredSubdivision(true);
-
-// Subdivisions happen during finalizeBulkLoading()
-
-```
-
-## Use Cases
-
-### 1. Point Cloud Loading
-
-```java
-
-public void loadPointCloud(PointCloudFile file) {
-    // Configure for dense point data
-    BulkOperationConfig config = BulkOperationConfig.highPerformance()
-                                                    .withBatchSize(50000)
-                                                    .withStackBasedBuilder(true)
-                                                    .withDynamicLevelSelection(true);
-
-    spatialIndex.configureBulkOperations(config);
-    spatialIndex.enableBulkLoading();
-
-    // Read and insert in chunks
-    while (file.hasMorePoints()) {
-        PointBatch batch = file.readBatch(50000);
-        spatialIndex.insertBatch(batch.positions, batch.colors, batch.suggestedLevel);
-    }
-
-    spatialIndex.finalizeBulkLoading();
+BulkOperationConfig config = BulkOperationConfig.highPerformance()
+    .withBatchSize(50_000)
+    .withStackBasedBuilder(true)
+    .withDynamicLevelSelection(true);
+index.configureBulkOperations(config);
+index.enableBulkLoading();
+while (file.hasMorePoints()) {
+    PointBatch batch = file.readBatch(50_000);
+    index.insertBatch(batch.positions, batch.colors, batch.suggestedLevel);
 }
-
+index.finalizeBulkLoading();
 ```
 
-### 2. Mesh Scene Loading
+### Bounded entities
+
+Use `insertBatchWithSpanning` for entities with extents. The example below turns deferred subdivision off for this
+load. This document does not verify whether that setting is required for spanning.
 
 ```java
-
-public void loadScene(SceneFile scene) {
-    List<EntityBounds> allBounds = new ArrayList<>();
-    List<MeshContent> allMeshes = new ArrayList<>();
-
-    // Collect all meshes
-    for (SceneNode node : scene.getNodes()) {
-        if (node.hasMesh()) {
-            allBounds.add(node.getMeshBounds());
-            allMeshes.add(node.getMeshContent());
-        }
-    }
-
-    // Configure for large bounded entities
-    BulkOperationConfig config = BulkOperationConfig.balanced().withDeferredSubdivision(
-                                                    false)  // Immediate for spanning
-                                                    .withBatchSize(1000);
-
-    spatialIndex.configureBulkOperations(config);
-
-    // Insert with spanning support
-    List<ID> meshIds = spatialIndex.insertBatchWithSpanning(allBounds, allMeshes, (byte) 8);
-}
-
+index.configureBulkOperations(BulkOperationConfig.highPerformance().withDeferredSubdivision(false));
+List<LongEntityID> ids = index.insertBatchWithSpanning(boundsList, contents, (byte) 8);
 ```
 
-### 3. Streaming Data
+## Batch size
 
-```java
+`BulkOperationConfig.highPerformance()` uses 5000. Choose the batch size from the data and memory limits. This
+document does not give a recommended size, because no measurement backs one.
 
-public void processStreamingData(DataStream stream) {
-    // Configure for continuous batching
-    BulkOperationConfig config = BulkOperationConfig.balanced().withBatchSize(5000).withDeferredSubdivision(true);
+## Related
 
-    spatialIndex.configureBulkOperations(config);
-
-    List<Point3f> buffer = new ArrayList<>(5000);
-    List<Content> contents = new ArrayList<>(5000);
-
-    stream.onData((position, content) -> {
-        buffer.add(position);
-        contents.add(content);
-
-        // Flush when buffer is full
-        if (buffer.size() >= 5000) {
-            spatialIndex.insertBatch(buffer, contents, (byte) 10);
-            buffer.clear();
-            contents.clear();
-        }
-    });
-
-    // Final flush
-    if (!buffer.isEmpty()) {
-        spatialIndex.insertBatch(buffer, contents, (byte) 10);
-    }
-}
-
-```
-
-### 4. Large Dataset Import
-
-```java
-
-public void importLargeDataset(String[] files) {
-    // Configure for high performance bulk loading
-    BulkOperationConfig config = BulkOperationConfig.highPerformance()
-                                                    .withBatchSize(10000)
-                                                    .withDeferredSubdivision(true)
-                                                    .withStackBasedBuilder(true);
-    
-    spatialIndex.configureBulkOperations(config);
-    spatialIndex.enableBulkLoading();
-    
-    // Process each file with bulk operations
-    for (String file : files) {
-        DataFile data = DataFile.load(file);
-        List<ID> ids = spatialIndex.insertBatch(data.positions, data.contents, (byte) 10);
-        System.out.println("Processed " + file + ": " + ids.size() + " entities");
-    }
-    
-    // Finalize bulk loading
-    spatialIndex.finalizeBulkLoading();
-}
-
-```
-
-## Performance Benchmarks
-
-Based on testing with uniform random distribution (June 2025):
-
-| Operation     | Single Insert | Basic Batch | Optimized Batch |
-| --------------- | --------------- | ------------- | ----------------- |
-| 10K entities  | 145ms         | 89ms        | 32ms            |
-| 100K entities | 1,450ms       | 670ms       | 157ms           |
-| 1M entities   | 15,200ms      | 6,100ms     | 1,250ms         |
-
-## Best Practices
-
-1. **Batch Size**: Use 5K-10K for optimal performance
-2. **Pre-sorting**: Enable for clustered data
-3. **Parallel Threshold**: Use parallel for >100K entities
-4. **Memory Pre-allocation**: Estimate node count for large datasets
-5. **Bulk Loading Mode**: Use for one-time large imports
-6. **Level Selection**: Let system choose optimal level for unknown data
-
-## Error Handling
-
-```java
-
-try{
-List<ID> ids = spatialIndex.insertBatch(positions, contents, level);
-
-// Check for partial failures
-    if(ids.
-
-contains(null)){
-int failures = Collections.frequency(ids, null);
-        log.
-
-warn("Failed to insert {} entities",failures);
-    }
-    }catch(
-IllegalArgumentException e){
-// Input validation failed
-log.
-
-error("Invalid input: {}",e.getMessage());
-}catch(
-OutOfMemoryError e){
-// Dataset too large
-log.
-
-error("Out of memory - reduce batch size");
-}
-
-```
-
-## Memory Considerations
-
-Estimate memory usage:
-
-```java
-
-long estimatedMemory = 
-    entityCount * 350 +              // ~350 bytes per entity
-    estimatedNodes * 200 +           // ~200 bytes per node
-    batchSize * 100;                 // Temporary buffers
-
-if (estimatedMemory > Runtime.getRuntime().maxMemory() * 0.8) {
-    // Use smaller batches or enable streaming mode
-}
-
-```
-
-## Conclusion
-
-The Bulk Operations API provides dramatic performance improvements for loading large datasets. Choose the appropriate
-configuration based on your data characteristics and performance requirements. For datasets over 10K entities, bulk
-operations should always be preferred over individual insertions.
+- [CORE_SPATIAL_INDEX_API.md](CORE_SPATIAL_INDEX_API.md): single-entity insert, update and remove
+- [ENTITY_MANAGEMENT_API.md](ENTITY_MANAGEMENT_API.md): entity lifecycle
+- [PERFORMANCE_METRICS_MASTER.md](PERFORMANCE_METRICS_MASTER.md): measured performance

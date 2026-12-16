@@ -1,176 +1,92 @@
-# Spatial Index Performance Testing Framework
+# Spatial index performance tests
 
-**Last Updated**: 2025-12-08
+**Last Updated**: 2026-12-16
 **Status**: Current
+**Owner**: Project Maintainers
 
-This directory contains a comprehensive performance testing framework for evaluating the performance characteristics of
-spatial index implementations (Octree and Tetree).
+This package holds the shared performance harness for the Octree and Tetree spatial indexes, plus the abstract test classes that the concrete Octree and Tetree tests extend. Test and class counts below were taken on 2026-12-16.
 
-## Overview
+## Classes
 
-The performance testing framework is designed to:
+- `AbstractSpatialIndexPerformanceTest<Key, ID, Content>`: base class. Provides `measure()` and `measureAverage()`, the `performanceResults` list, the CSV export and the environment gate.
+- `PerformanceMetrics`: one timing result (operation, entity count, elapsed time, memory delta). Writes the CSV.
+- `SpatialDistribution`: entity layouts: `UNIFORM_RANDOM`, `CLUSTERED`, `DIAGONAL`, `SURFACE_ALIGNED`, `WORST_CASE`.
+- `SpatialIndexCreationPerformanceTest`, `SpatialIndexQueryPerformanceTest`, `SpatialIndexMemoryPerformanceTest`: abstract test classes for creation, queries and memory.
+- `PerformanceReportGenerator`, `PerformanceTestRunner`, `RobustPerformanceUpdater`, `TestResultExtractor`: report and extraction helpers.
 
-- Measure and compare performance between different spatial index implementations
-- Test various operations: creation, queries, updates, collision detection, and memory usage
-- Generate detailed performance metrics and CSV reports
-- Support multiple spatial distributions for realistic testing scenarios
+The concrete classes that extend the abstract tests are in `octree/` and `tetree/`:
 
-## Test Categories
+- `octree/OctreeCreationPerformanceTest`, `octree/OctreeQueryPerformanceTest`, `octree/OctreeMemoryPerformanceTest`
+- `tetree/TetreeCreationPerformanceTest`, `tetree/TetreeQueryPerformanceTest`, `tetree/TetreeMemoryPerformanceTest`
 
-### 1. Creation Performance Tests
+## Test methods
 
-- Tests bulk loading and incremental insertion
-- Evaluates performance with different spatial distributions
-- Measures scalability with varying data sizes
+Each abstract class defines its test methods, and every concrete subclass inherits them:
 
-### 2. Query Performance Tests
+- Creation (`SpatialIndexCreationPerformanceTest`): `testCreationPerformance`, `testCreationScalability`, `testCreationMemoryUsage`, `testOptimizationEffectiveness`, `testSortedVsRandomInsertion`, `testWorstCaseCreation`.
+- Queries (`SpatialIndexQueryPerformanceTest`): `testRangeSearchPerformance`, `testKNNSearchPerformance`, `testRayIntersectionPerformance`, `testFrustumCullingPerformance`, `testEmptyResultQueries`, `testQueryScaling`.
+- Memory (`SpatialIndexMemoryPerformanceTest`): `testMemoryUsageScaling`, `testEmptyNodeOverhead`, `testMemoryFragmentation`, `testDenseVsSparseMemoryEfficiency`, `testMemoryWithDifferentDistributions`.
 
-- Range searches with varying query box sizes
-- k-nearest neighbor searches
-- Ray intersection tests
-- Frustum culling performance
+This package has no update-operation tests and no collision tests. Collision timing lives in `octree/OctreeCollisionPerformanceTest` and `tetree/TetreeCollisionPerformanceTest`.
 
-### 3. Memory Performance Tests
+## Running the tests
 
-- Memory usage scaling with entity count
-- Memory fragmentation after many operations
-- Memory efficiency with different spatial distributions
-- Empty node overhead measurement
-
-### 4. Update Performance Tests (Phase 2)
-
-- Entity movement and position updates
-- Dynamic tree balancing performance
-- Batch update operations
-
-### 5. Collision Detection Tests (Phase 2)
-
-- Broad phase collision detection
-- Narrow phase collision tests
-- Collision detection with different entity densities
-
-## Running Performance Tests
-
-Performance tests are disabled by default to avoid running during regular test cycles.
-
-### Enable Performance Tests
+The default test cycle excludes the classes tagged `performance`. No environment variable enables them; `RUN_SPATIAL_INDEX_PERF_TESTS` no longer exists.
 
 ```bash
-
-export RUN_SPATIAL_INDEX_PERF_TESTS=true
-mvn test -pl lucien
-
-```
-
-### Run Specific Performance Tests
-
-```bash
-
-# Run only Octree creation performance tests
-
 mvn test -pl lucien -Dtest=OctreeCreationPerformanceTest
-
-# Run all query performance tests
-
-mvn test -pl lucien -Dtest=*QueryPerformanceTest
-
 ```
 
-## Test Configuration
+Run all query classes:
 
-### Environment Variables
+```bash
+mvn test -pl lucien -Dtest='*QueryPerformanceTest'
+```
 
-- `RUN_SPATIAL_INDEX_PERF_TESTS`: Set to `true` to enable performance tests
+`mvn test -pl lucien -Pperformance` runs the classes tagged `performance`, except `performance-long`. Use `-Pperformance-long` for the long ones.
 
-### Test Parameters (in AbstractSpatialIndexPerformanceTest)
+## Configuration
 
-- `WARMUP_ITERATIONS`: Number of warmup iterations before measurement (default: 3)
-- `TEST_ITERATIONS`: Number of test iterations for averaging (default: 5)
-- `TEST_SIZES`: Array of entity counts for scalability tests
-- `SMOKE_TEST_SIZES`: Smaller sizes for quick validation
+Set in `AbstractSpatialIndexPerformanceTest`:
 
-## Spatial Distributions
+- `WARMUP_ITERATIONS`: 3 untimed runs before measurement.
+- `TEST_ITERATIONS`: 10 timed runs, averaged by `measureAverage()`.
+- `TEST_SIZES`: entity counts for scalability tests, from 50 to 50000 (17 values). `getFilteredTestSizes()` trims the array to `MAX_ENTITY_COUNT`.
+- `SMOKE_TEST_SIZES`: `{ 50, 100, 500, 1000, 5000 }`.
+- `DEFAULT_BOUNDS`: a 1000 x 1000 x 1000 volume.
+- `DEFAULT_MAX_DEPTH`: 10.
+- `MAX_ENTITY_COUNT`: read from the system property `performance.max.entities` (default 10000).
 
-The framework supports multiple spatial distributions to simulate real-world scenarios:
+## Results and output
 
-1. **UNIFORM_RANDOM**: Entities uniformly distributed throughout the space
-2. **CLUSTERED**: Entities grouped in clusters
-3. **DIAGONAL**: Entities distributed along the main diagonal
-4. **SURFACE_ALIGNED**: Entities concentrated on the surfaces of the bounding volume
-5. **WORST_CASE**: All entities at the same position (stress test)
+`measure()` records the elapsed time with `System.nanoTime()` and the change in used heap around the task. `measureAverage()` runs the setup and the task `WARMUP_ITERATIONS` times untimed, then `TEST_ITERATIONS` times timed, and averages the timed runs.
 
-## Performance Metrics
+When the class finishes, `saveResults()` writes one CSV per test class to the directory named by the system property `performance.output.dir`. That property defaults to `target/performance-output` and is set to `${project.build.directory}/performance-output` by the profiles in `lucien/pom.xml`. The file name is `<implementation>_<ClassName>_<runId>.csv`.
 
-Each test generates `PerformanceMetrics` objects containing:
+Columns in each CSV: `Operation`, `EntityCount`, `ElapsedMs`, `OpsPerSec`, `NanosPerOp`, `MemoryUsedMB`, `MemoryPerEntity`, `Implementation`.
 
-- Operation name and entity count
-- Elapsed time (nanoseconds, milliseconds, seconds)
-- Memory usage (bytes, MB)
-- Operations per second
-- Additional custom metrics
+The `performance-archive` profile in `lucien/pom.xml` copies `performance-data.csv` into `lucien/performance-results/`. That directory is not in the tree at 2026-12-16, and the profile creates it when it runs.
 
-Results are automatically exported to CSV files in `lucien/performance-results/` (created automatically when tests run) for historical tracking.
+## Adding a test
 
-## Extending the Framework
-
-To add new performance tests:
-
-1. Create a new abstract test class extending `AbstractSpatialIndexPerformanceTest`
-2. Implement concrete test classes for Octree and Tetree
-3. Use the `measure()` or `measureAverage()` methods for timing
-4. Add results to `performanceResults` for CSV export
-
-Example:
+1. Extend one of the abstract test classes, or extend `AbstractSpatialIndexPerformanceTest` for a new group.
+2. Use `measure()` for a single timed run or `measureAverage()` for a warmed, averaged run. Both return a `PerformanceMetrics`.
+3. Add the result to `performanceResults` so that it is exported.
 
 ```java
-
-public abstract class MyNewPerformanceTest<ID extends EntityID, Content>
-extends AbstractSpatialIndexPerformanceTest<ID, Content> {
+public abstract class MyNewPerformanceTest<Key extends SpatialKey<Key>, ID extends EntityID, Content>
+extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
 
     @Test
     void testMyOperation() {
         PerformanceMetrics metrics = measure("my_operation", entityCount, () -> {
-            // Your test code here
+            // operation under test
         });
         performanceResults.add(metrics);
     }
 }
-
 ```
 
-## Interpreting Results
+## Interpreting results
 
-Performance results are saved as CSV files with columns:
-
-- `operation`: Name of the operation tested
-- `entityCount`: Number of entities in the test
-- `elapsedNanos`: Time in nanoseconds
-- `memoryUsed`: Memory usage in bytes
-- Additional custom metrics as key-value pairs
-
-Use the CSV files to:
-
-- Compare performance between Octree and Tetree
-- Track performance regressions
-- Identify optimization opportunities
-- Generate performance graphs and reports
-
-## Current Status
-
-### Phase 1: Core Performance Tests ✅ COMPLETED
-
-- Creation performance tests
-- Query performance tests
-- Memory performance tests
-
-### Phase 2: Advanced Performance Tests (TODO)
-
-- Update performance tests
-- Collision detection performance tests
-- Comparative analysis tools
-
-### Phase 3: Reporting and Analysis (TODO)
-
-- Automated performance report generation
-- Performance regression detection
-- Visualization tools
+Use the CSV files to compare Octree and Tetree on the same operation, to track changes between runs, and to find the operations that cost the most memory per entity. The numbers depend on the machine and on heap size, so compare runs from the same host.

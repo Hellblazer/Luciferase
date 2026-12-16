@@ -1,99 +1,81 @@
 # Development Guide
 
 **Version:** 1.0.0
-**Date:** 2026-02-18
-**Status:** Production-Ready
+**Last Updated**: 2026-12-16
 
 ## Overview
 
-This guide covers local development setup, testing patterns, and common development tasks for the Multi-Client WebSocket Streaming system.
+This guide covers the source layout, how to run the rendering server tests, the test patterns the existing tests use, and how to add configuration or components. For the design, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
-## Project Layout
+## Project layout
+
+Paths are relative to `simulation/`.
 
 ```
-simulation/
-  src/
-    main/java/.../viz/render/
-      RenderingServer.java          # Main coordinator
-      RegionStreamer.java           # WebSocket session management
-      RenderingServerConfig.java    # Configuration record
-      ViewportTracker.java          # Frustum culling
-      RegionCache.java              # Two-tier cache
-      RegionBuilder.java            # CPU-based ESVO builds
-      AdaptiveRegionManager.java    # Region state + entity tracking
-      EntityStreamConsumer.java     # Upstream WebSocket client
-      ByteBufferPool.java           # GC-reducing buffer pool
-      SecurityConfig.java           # Security sub-config
-      CacheConfig.java              # Cache sub-config
-      BuildConfig.java              # Build sub-config
-      StreamingConfig.java          # Streaming sub-config
-      PerformanceConfig.java        # Performance sub-config
-      UpstreamConfig.java           # Upstream server config
-      ClientViewport.java           # Camera/frustum definition
-      ViewportDiff.java             # Added/removed/LOD-changed
-      VisibleRegion.java            # Region + LOD level
-      RegionId.java                 # Spatial identifier
-      RegionBounds.java             # AABB bounds for region
-      EntityPosition.java           # x,y,z + type
-      SparseStructureType.java      # ESVO vs ESVT enum
-      RateLimiter.java              # HTTP rate limiter
-      ClientRateLimiter.java        # Per-client WS rate limiter
-      AuthAttemptRateLimiter.java   # Brute-force protection
-      RateLimitExceededException.java
-      SerializationUtils.java       # Safe JSON helpers
-      protocol/
-        BinaryFrameCodec.java       # Frame encode/decode
-        ProtocolConstants.java      # Protocol version, error codes
+src/main/java/com/hellblazer/luciferase/simulation/viz/
+  EntityVisualizationServer.java        # separate viz servers; not part of render/
+  MultiBubbleVisualizationServer.java
+  BubbleBoundsServer.java
+  PredatorPreyGridDemo.java
+  dto/BubbleBoundsDTO.java
+  render/                               # rendering server (38 files, plus protocol/)
+    RenderingServer.java                # entry point; wires components in start()
+    RenderingServerConfig.java          # top-level config record and factories
+    SecurityConfig.java, CacheConfig.java, BuildConfig.java,
+    StreamingConfig.java, PerformanceConfig.java, UpstreamConfig.java
+    RegionStreamer.java                 # WebSocket sessions and streaming loop
+    ViewportTracker.java                # per-client viewport and frustum culling
+    ClientViewport.java, ViewportDiff.java, VisibleRegion.java
+    RegionCache.java                    # pinned map and Caffeine tier
+    RegionBuilder.java                  # CPU ESVO and ESVT builds
+    AdaptiveRegionManager.java          # entities and region state
+    EntityStreamConsumer.java           # upstream WebSocket client
+    EntityPosition.java, RegionId.java, RegionBounds.java, SparseStructureType.java
+    SerializationUtils.java             # GZIP and ESVO/ESVT payload serialization
+    ByteBufferPool.java                 # buffer pool for frame encoding
+    RateLimiter.java, ClientRateLimiter.java, AuthAttemptRateLimiter.java,
+    RateLimitExceededException.java
+    protocol/                           # BinaryFrameCodec, ProtocolConstants,
+                                        # ClientMessage, ServerMessage
+    # Present but not constructed by the live path (see ARCHITECTURE.md):
+    StreamingSession.java, StreamingCycle.java, StreamingCache.java,
+    SubscriptionManager.java, Transport.java, InProcessTransport.java,
+    SpatialIndexFacade.java, OctreeSpatialIndexFacade.java,
+    TetreeSpatialIndexFacade.java, DirtyTracker.java, BuildQueue.java
 
-    test/java/.../viz/render/
-      RegionStreamerTest.java
-      ViewportTrackerTest.java
-      RegionCacheTest.java
-      RenderingServerIntegrationTest.java
-      RenderingServerStreamingTest.java
-      BuildIntegrationTest.java
-      RenderingServerAuthTest.java
-      RegionStreamerJsonInjectionTest.java
-      RegionStreamerValidationTest.java
-      RegionStreamerConcurrencyTest.java
-      RegionStreamerBatchingBenchmark.java
-      RegionStreamerPoolingBenchmark.java
+src/test/java/com/hellblazer/luciferase/simulation/viz/render/
+  (47 Java files as of 2026-12-16, including protocol/ and shared fixtures)
 
-  doc/viz-render/
-    README.md                       # Quick start and overview
-    ARCHITECTURE.md                 # System design (this repo)
-    API.md                          # WebSocket + REST protocol
-    SECURITY.md                     # Security architecture
-    PERFORMANCE.md                  # Performance design
-    CONFIGURATION.md                # Configuration reference
-    DEVELOPMENT.md                  # This file
-    CODE_REVIEW_IMPROVEMENTS.md     # Post-review changes log
+doc/viz-render/
+  README.md, ARCHITECTURE.md, API.md, SECURITY.md, PERFORMANCE.md,
+  CONFIGURATION.md, DEVELOPMENT.md
 ```
 
-## Running Tests
+## Running tests
+
+Run these from the repository root.
 
 ```bash
-# All tests
-mvn test -pl simulation
-
-# Specific test class
+# One test class
 mvn test -pl simulation -Dtest=RegionStreamerTest
 
-# Skip surefire retries (faster local iteration)
+# One test class, without surefire reruns (faster local iteration)
 mvn test -pl simulation -Dtest=RegionStreamerTest -Dsurefire.rerunFailingTestsCount=0
 
-# Integration tests
-mvn verify -pl simulation
+# Whole module
+mvn test -pl simulation
 
-# Performance benchmarks
-mvn test -pl simulation -Dtest=RegionStreamerBatchingBenchmark -Pperformance
+# A benchmark-style class (untagged; -Dtest alone selects it)
+mvn test -pl simulation -Dtest=RegionStreamerBatchingBenchmark
 ```
 
-## Testing Patterns
+The benchmark classes record no results in the repository.
 
-### Pattern 1: WsContextWrapper for WebSocket Testing
+## Testing patterns
 
-`RegionStreamer` is designed to avoid Mockito (which has issues with Javalin's final methods). Instead, `WsContextWrapper` is an interface with a fake implementation for tests:
+### Test fakes for WebSocket sessions
+
+`RegionStreamer` does not depend on Mockito. It depends on its nested interface `RegionStreamer.WsContextWrapper`:
 
 ```java
 interface WsContextWrapper {
@@ -101,25 +83,14 @@ interface WsContextWrapper {
     void send(String message);
     void sendBinary(ByteBuffer data);
     void closeSession(int statusCode, String reason);
+    static WsContextWrapper wrap(WsContext ctx) { /* Javalin adapter */ }
 }
 ```
 
-**Public methods delegate to internal testable methods:**
+Production code calls the public handler (`onConnect(WsContext)`), which wraps the context and calls the package-private handler (`onConnectInternal(WsContextWrapper)`). Tests call the internal handler directly with a fake. Several test classes define a private nested `FakeWsContext` that records sent messages and frames and the close code:
 
 ```java
-// Production: called by Javalin
-public void onConnect(WsContext ctx) {
-    onConnectInternal(WsContextWrapper.wrap(ctx));
-}
-
-// Test: called directly with fake context
-void onConnectInternal(WsContextWrapper ctx) { ... }
-```
-
-**Test fake:**
-
-```java
-class FakeWsContext implements WsContextWrapper {
+private static class FakeWsContext implements RegionStreamer.WsContextWrapper {
     final String id;
     final List<String> sentMessages = new ArrayList<>();
     final List<ByteBuffer> sentFrames = new ArrayList<>();
@@ -138,130 +109,77 @@ class FakeWsContext implements WsContextWrapper {
 }
 ```
 
-### Pattern 2: Clock Injection for Deterministic Tests
+### Clock injection
 
-All time-dependent components use the `Clock` interface instead of `System.currentTimeMillis()`:
-
-```java
-private volatile Clock clock = Clock.system();
-
-public void setClock(Clock clock) { this.clock = clock; }
-
-// Usage:
-long now = clock.currentTimeMillis();
-```
-
-**Test usage:**
+Time-dependent components hold a `Clock` (`com.hellblazer.luciferase.common.time.Clock`) and expose `setClock(Clock)`. Tests use `TestClock` from `com.hellblazer.luciferase.simulation.distributed.integration`:
 
 ```java
 var testClock = new TestClock();
 testClock.setTime(1000L);
-
-var streamer = new RegionStreamer(...);
-streamer.setClock(testClock);
-
-// Test time-dependent behavior
-testClock.setTime(2000L);  // Fast-forward 1 second
+server.setClock(testClock);           // propagates to components
+testClock.advance(1000L);              // move time forward one second
 ```
 
-**Affected components:**
-- `RegionStreamer` — rate limiter timestamps, flush timeout
-- `RegionBuilder` — build time tracking
-- `ViewportTracker` — viewport update timestamps
-- `RegionCache` — access timestamps (Caffeine TTL still uses system time internally)
-- `AuthAttemptRateLimiter` — lockout expiration
-- `EntityStreamConsumer` — circuit breaker timeout, backoff timing
+Components that take the clock: `RenderingServer`, `RegionStreamer`, `RegionBuilder`, `ViewportTracker`, `RegionCache` (for access timestamps), `AdaptiveRegionManager`, `EntityStreamConsumer` (reconnect timing), `RateLimiter`, and `AuthAttemptRateLimiter`.
 
-**Note:** `RegionCache.setClock()` controls `lastAccessedMs` tracking, but Caffeine's `expireAfterAccess(ttl)` uses system time. TTL expiration tests still require `Thread.sleep()`.
+The clock does not control Caffeine TTL in `RenderingServer`, which uses the system ticker. To test TTL expiry without `Thread.sleep`, construct `RegionCache` with the three-argument constructor and a Caffeine `Ticker` that the test controls.
 
-### Pattern 3: Package-Private Fields for Benchmarks
+### Package-private access for benchmarks and concurrency tests
 
-Internal fields used by benchmarks are package-private (not private):
+These members are package-private so that tests and benchmarks in the same package can reach them:
 
 ```java
 // RegionStreamer.java
-final ConcurrentHashMap<String, ClientSession> sessions = new ConcurrentHashMap<>();
+final ConcurrentHashMap<String, ClientSession> sessions;
 final ByteBufferPool bufferPool;
 
-// Package-private methods for benchmarks
 void streamingCycle() { ... }
-void sendBinaryFrameAsync(ClientSession session, RegionId id, BuiltRegion region) { ... }
+void sendBinaryFrameAsync(ClientSession session, RegionCache.CachedRegion cachedRegion) { ... }
 ```
 
-This avoids reflection in benchmarks while maintaining encapsulation from external packages.
+### Dynamic ports
 
-### Pattern 4: Dynamic Ports for Integration Tests
-
-Always use port 0 (dynamic assignment) in tests:
+Tests use `RenderingServerConfig.testing()`, which has port 0. Read the bound port from `server.port()`:
 
 ```java
-var config = RenderingServerConfig.testing();  // port = 0
-var server = new RenderingServer(config);
+var server = new RenderingServer(RenderingServerConfig.testing());
 server.start();
-int port = server.port();  // Actual assigned port
-
-var wsClient = new WebSocket("ws://localhost:" + port + "/ws/render");
+int port = server.port();
+// connect a WebSocket client to ws://localhost:<port>/ws/render
 ```
 
-**Never hardcode a port number in tests** — this causes flaky failures from port conflicts in CI.
+Do not hard-code a port in a test.
 
-### Pattern 5: Build Integration Testing
+### Build tests
 
-`BuildIntegrationTest` uses a mock `RegionBuilder` to verify callback wiring without a real build:
+`BuildIntegrationTest` uses the real `RegionBuilder` (built from `BuildConfig.testing()`). It checks build callbacks, backfill and queue behavior. Tests of the circuit breaker use `RegionBuilder.CircuitBreakerState` directly.
+
+### Concurrency tests
+
+`RegionStreamerConcurrencyTest` connects many fake sessions from a thread pool and then checks the session map. The shape is:
 
 ```java
-class MockRegionBuilder extends RegionBuilder {
-    final BlockingQueue<RegionId> buildRequests = new LinkedBlockingQueue<>();
-    Consumer<BuiltRegion> callback;
+var streamer = new RegionStreamer(viewportTracker, regionCache, regionManager, config.streaming());
+var executor = Executors.newFixedThreadPool(10);
+var latch = new CountDownLatch(100);
 
-    @Override
-    public CompletableFuture<BuiltRegion> build(RegionId id, List<EntityPosition> entities) {
-        buildRequests.add(id);
-        var future = new CompletableFuture<BuiltRegion>();
-        // Complete asynchronously in test
-        return future;
-    }
+for (int i = 0; i < 100; i++) {
+    final int id = i;
+    executor.submit(() -> {
+        var ctx = new FakeWsContext("session-" + id);
+        streamer.onConnectInternal(ctx);
+        latch.countDown();
+    });
 }
+
+assertTrue(latch.await(5, TimeUnit.SECONDS));
+assertEquals(100, streamer.sessions.size());
+executor.shutdown();
 ```
 
-## Writing New Tests
+### Flaky tests
 
-### Unit Test Checklist
-
-- [ ] Use `FakeWsContext` (not Mockito) for WebSocket testing
-- [ ] Inject `TestClock` for any time-dependent behavior
-- [ ] Use `RenderingServerConfig.testing()` for server instances
-- [ ] Assert on `FakeWsContext.sentMessages` and `sentFrames`
-- [ ] Verify error codes on `FakeWsContext.closeCode`
-
-### Concurrency Test Pattern
-
-```java
-@Test
-void testConcurrentClientOperations() throws Exception {
-    var streamer = new RegionStreamer(...);
-    var executor = Executors.newFixedThreadPool(10);
-    var latch = new CountDownLatch(100);
-
-    for (int i = 0; i < 100; i++) {
-        final int id = i;
-        executor.submit(() -> {
-            var ctx = new FakeWsContext("session-" + id);
-            streamer.onConnectInternal(ctx);
-            streamer.onMessageInternal(ctx, buildRegisterMessage(id));
-            latch.countDown();
-        });
-    }
-
-    assertTrue(latch.await(5, TimeUnit.SECONDS));
-    assertEquals(100, streamer.sessions.size());
-    executor.shutdown();
-}
-```
-
-### Flaky Test Policy
-
-Use `@DisabledIfEnvironmentVariable` for tests that have inherent non-determinism that cannot be eliminated with Clock injection:
+If a test depends on timing or the environment and cannot be made deterministic with clock injection, disable it in CI with the repository's `@DisabledIfEnvironmentVariable` pattern and a reason that names the cause:
 
 ```java
 @DisabledIfEnvironmentVariable(
@@ -273,60 +191,58 @@ Use `@DisabledIfEnvironmentVariable` for tests that have inherent non-determinis
 void testStreamingLatency() { ... }
 ```
 
-See `TEST_FRAMEWORK_GUIDE.md` for full policy.
+The full policy is in the repository's [TEST_FRAMEWORK_GUIDE.md](../../../TEST_FRAMEWORK_GUIDE.md).
 
-## Adding a New Configuration Parameter
+## Writing new tests
 
-1. Add field to appropriate sub-record (`SecurityConfig`, `CacheConfig`, etc.)
-2. Update `defaults()`, `testing()`, and `secureDefaults()` factory methods
-3. Add builder/`with*` method for fluent configuration
-4. Update the configuration table in `CONFIGURATION.md`
-5. Add to the test config with a smaller/faster test value
+Checklist:
 
-## Adding a New Component
+- Use a `FakeWsContext`-style fake rather than Mockito for WebSocket sessions.
+- Inject `TestClock` for any time-dependent behavior.
+- Use `RenderingServerConfig.testing()` for server instances, and read `server.port()`.
+- Assert on the fake's sent messages, sent frames and close code.
 
-1. Create the class with Clock injection: `private volatile Clock clock = Clock.system()`
-2. Add `setClock(Clock)` method for test injection
-3. Register in `RenderingServer` constructor and `setClock()` propagation
-4. Add to the Mermaid diagram in `ARCHITECTURE.md`
-5. Add component description section to `ARCHITECTURE.md`
-6. Add file reference to the README component list
+## Adding a configuration parameter
 
-## Development Workflow
+1. Add the component to the right record (`SecurityConfig`, `CacheConfig`, `BuildConfig`, `StreamingConfig`, `PerformanceConfig`), with a compact-constructor check if it has a range.
+2. Give it a value in `defaults()`, `testing()` and, if it is a security or streaming value, `secureDefaults()`.
+3. Update every place that constructs the record. Sub-records have no `with*` methods, so call sites use the canonical constructor.
+4. Update the tables in [CONFIGURATION.md](CONFIGURATION.md). Say whether the field is enforced.
+5. Use a smaller or faster value in `testing()`.
 
-1. **Find work:** `bd ready`
-2. **Read the issue:** `bd show <id>`
-3. **Mark in progress:** `bd update <id> --status in_progress`
-4. **Write failing test first** (TDD) — see Testing Patterns above
-5. **Implement the change**
-6. **Run tests:** `mvn test -pl simulation -Dsurefire.rerunFailingTestsCount=0`
-7. **Close issue:** `bd close <id>`
-8. **Sync and push:** `bd sync && git push`
+## Adding a component
 
-## Common Pitfalls
+1. Create the class with a clock field: `private volatile Clock clock = Clock.system();` and a `setClock(Clock)` method.
+2. Construct it in `RenderingServer.start()` (the builder, cache, viewport tracker and streamer are created there) or in the constructor (as `AdaptiveRegionManager` and `EntityStreamConsumer` are), and wire it to the components it uses.
+3. Add it to `RenderingServer.setClock(...)`.
+4. Add it to the diagram and the component list in [ARCHITECTURE.md](ARCHITECTURE.md).
+5. Add it to the project layout above and to [README.md](README.md) if it is part of the main flow.
 
-| Pitfall | Correct Approach |
-|---------|-----------------|
-| Using `System.currentTimeMillis()` | Use `clock.currentTimeMillis()` |
-| Hardcoding port 7090 in tests | Use `RenderingServerConfig.testing()` (port 0) |
-| Using Mockito on Javalin types | Use `FakeWsContext` interface |
-| `ConcurrentHashMap` for auth limiters | Caffeine cache with expiration |
-| Forgetting to return ByteBuffer to pool | Always `pool.returnBuffer(buf)` after send |
-| Synchronized on `this` in RegionStreamer | Synchronize on `ClientSession` only |
+## Repository workflow
+
+Issue tracking and commit conventions are in the repository root `CLAUDE.md`. This guide does not repeat them.
+
+## Common pitfalls
+
+| Pitfall | Correct approach |
+|---------|------------------|
+| `System.currentTimeMillis()` in production code | Use `clock.currentTimeMillis()` |
+| Hard-coded port in a test | `RenderingServerConfig.testing()` and `server.port()` |
+| Mockito on Javalin types | Use the `WsContextWrapper` interface and a fake |
+| Forgetting to return a buffer to the pool | Call `returnBuffer` after the send and on the error path |
+| Expecting `setClock` to control Caffeine TTL | Use the three-argument `RegionCache` constructor with a `Ticker` |
+| Expecting `RenderingServer` to reject an API key without TLS | Call `RenderingServerConfig.validate()` yourself; see [SECURITY.md](SECURITY.md#startup-checks-and-their-limits) |
 
 ## References
 
-- **Architecture Overview:** `ARCHITECTURE.md`
-- **API Documentation:** `API.md`
-- **Security Architecture:** `SECURITY.md`
-- **Performance Design:** `PERFORMANCE.md`
-- **Configuration Guide:** `CONFIGURATION.md`
-- **Test Framework Guide:** `../../TEST_FRAMEWORK_GUIDE.md`
-- **Determinism Architecture:** `../H3_DETERMINISM_EPIC.md`
+- [ARCHITECTURE.md](ARCHITECTURE.md): components, wiring and known gaps
+- [API.md](API.md): WebSocket and REST behavior
+- [SECURITY.md](SECURITY.md): security controls
+- [PERFORMANCE.md](PERFORMANCE.md): batching, pooling and cache behavior
+- [CONFIGURATION.md](CONFIGURATION.md): config records and defaults
+- [H3 determinism notes](../H3_DETERMINISM_EPIC.md)
 
 ---
 
 **Document Version:** 1.0.0
-**Last Updated:** 2026-02-18
-**Maintained By:** Rendering Team
-**Review Cycle:** Quarterly
+**Last Updated**: 2026-12-16

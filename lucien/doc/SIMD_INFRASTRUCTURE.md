@@ -1,571 +1,102 @@
 # SIMD Infrastructure
 
-**Last Updated**: December 8, 2025  
-**Status**: Complete (Bead 1.0)  
-**Epic**: Epic 1 - SIMD Acceleration for Morton Encoding  
-**Related Issue**: Luciferase-e1.0
+**Last Updated**: 2026-12-16
+**Status**: Active
+**Owner**: Project Maintainers
 
 ## Overview
 
-This document describes the SIMD (Single Instruction Multiple Data) infrastructure setup for the Lucien spatial indexing module. The infrastructure provides runtime detection, configuration, and benchmarking capabilities for Vector API-based SIMD optimizations.
+Lucien has an opt-in SIMD layer built on the JDK Vector API (`jdk.incubator.vector`). It has three parts: runtime detection and an enable switch in `VectorAPISupport`, a Maven profile that puts the incubator module on the compile and test classpath, and a Morton encoder in `SIMDMortonEncoder`. SIMD is off unless the Vector API is on the classpath and SIMD is enabled.
 
-**Key Components:**
+Performance figures are not kept in this file. The Morton encoding figures and their benchmark sources are in `PERFORMANCE_METRICS_MASTER.md`.
 
-- ✅ VectorAPISupport - Runtime SIMD detection and configuration
-- ✅ Maven profile (`simd-preview`) for Vector API module integration
-- ✅ CPU feature detection (AVX512, AVX2, ARM NEON)
-- ✅ JMH benchmark harness for SIMD vs scalar comparison
-- ✅ Comprehensive test coverage
+## Runtime detection: VectorAPISupport
 
-## Architecture
+Source: `lucien/src/main/java/com/hellblazer/luciferase/lucien/internal/VectorAPISupport.java`
 
-### 1. VectorAPISupport Class
-
-Located: `lucien/src/main/java/com/hellblazer/luciferase/lucien/internal/VectorAPISupport.java`
-
-Provides:
-
-- **Runtime Detection**: Checks if Vector API is available in classpath
-- **CPU Capability Detection**: Identifies AVX512, AVX2, ARM NEON, or scalar mode
-- **Dynamic Enable/Disable**: Runtime control via `setEnabled(boolean)`
-- **Status Reporting**: Human-readable status messages for debugging
+- `isVectorAPIPresent()` is true when `jdk.incubator.vector.Vector` can be loaded.
+- `isAvailable()` is true when the Vector API is present and SIMD is enabled.
+- `setEnabled(boolean)` returns the resulting state. Enabling returns false, and logs a warning, when the Vector API is absent.
+- `getCPUCapability()` returns a `VectorCapability`, and `getStatus()` returns a readable status line.
+- At class load, SIMD is enabled when the system property `lucien.enableSIMD` is `true` and the Vector API is present.
 
 ```java
-
-// Check if SIMD is available
 if (VectorAPISupport.isAvailable()) {
-    // Use SIMD-optimized implementation
+    // SIMD path
 } else {
-    // Fall back to scalar implementation
+    // scalar path
 }
-
-// Get CPU capability
-VectorCapability cpu = VectorAPISupport.getCPUCapability();
-int lanes = cpu.getLanes(); // Vector lanes for 64-bit elements
-
 ```
 
-### 2. CPU Capability Detection
+### CPU capability
 
-The system automatically detects CPU vector capabilities:
+`VectorCapability` has four values, with the lane count for 64-bit elements:
 
-| Architecture | Capability | Vector Width | Lanes (64-bit) |
-| -------------- | ------------ | -------------- | ---------------- |
-| x86_64       | AVX512     | 512-bit      | 8              |
-| x86_64       | AVX2       | 256-bit      | 4              |
-| ARM64        | ARM_NEON   | 128-bit      | 2              |
-| Other        | SCALAR     | N/A          | 1              |
+| Value | Description | Lanes |
+|-------|-------------|-------|
+| `AVX2` | x86_64, 256-bit | 4 |
+| `AVX512` | 512-bit. Declared, but detection never returns it | 8 |
+| `ARM_NEON` | ARM64, 128-bit | 2 |
+| `SCALAR` | Unknown architecture | 1 |
 
-**Detection Logic:**
-- ARM64 (aarch64, arm64) → ARM_NEON
-- x86_64 (amd64) → AVX2 (conservative default)
-- Unknown → SCALAR
+Detection reads the `os.arch` system property. It reads `java.vm.name` only to log a GraalVM case, which still gives `AVX2`. An `aarch64` or `arm64` value gives `ARM_NEON`. An `amd64` or `x86_64` value gives `AVX2`, even on AVX-512 hardware. Nothing returns `AVX512` today. Any other value gives `SCALAR`. No CPU instruction set is probed at run time.
 
-### 3. Maven Configuration
+## Morton encoding: SIMDMortonEncoder
 
-#### SIMD Preview Profile
+Source: `lucien/src/main/java/com/hellblazer/luciferase/lucien/simd/SIMDMortonEncoder.java`
 
-Located: `lucien/pom.xml`
+Public methods: `encode(int x, int y, int z)`, `encodeBatch(int[] x, int[] y, int[] z, long[] output, int count)`, `getBatchSize()`, and `isSIMDAvailable()`. The vector species is `LongVector.SPECIES_PREFERRED` and `IntVector.SPECIES_PREFERRED`, so the lane count depends on the JVM and CPU.
 
-```xml
+As of 2026-12-16 no class in `src/main` other than `simd/` and `VectorAPISupport` refers to the encoder. `MortonKey` does not call it.
 
-<profile>
-    <id>simd-preview</id>
-    <properties>
-        <lucien.enableSIMD>true</lucien.enableSIMD>
-    </properties>
-    <build>
-        <plugins>
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-compiler-plugin</artifactId>
-                <configuration>
-                    <compilerArgs>
-                        <arg>--add-modules</arg>
-                        <arg>jdk.incubator.vector</arg>
-                    </compilerArgs>
-                </configuration>
-            </plugin>
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-surefire-plugin</artifactId>
-                <configuration>
-                    <argLine>
+## Maven profile: simd-preview
 
-                        --add-modules jdk.incubator.vector
-                        -Dlucien.enableSIMD=true
-                        -Xmx8g -XX:MaxMetaspaceSize=512m
+Source: `lucien/pom.xml`, profile `simd-preview`.
 
-                    </argLine>
-                </configuration>
-            </plugin>
-        </plugins>
-    </build>
-</profile>
+- Sets the property `lucien.enableSIMD` to `true`.
+- Adds `--add-modules jdk.incubator.vector` to the compiler arguments.
+- Appends `-Dlucien.enableSIMD=true` to the surefire `argLine`, which starts from `${lucien.surefire.argLine.base}`. The base sets `--enable-preview`, `--add-modules jdk.incubator.vector`, `--enable-native-access=ALL-UNNAMED`, `-Xmx8g` and `-XX:MaxMetaspaceSize=512m`.
 
-```
+The release level is `java.target.version` in the root `pom.xml`, which is 25.
 
-**Key Points:**
-- Adds `jdk.incubator.vector` module to compiler and runtime
-- Sets `-Dlucien.enableSIMD=true` system property
-- Configures sufficient heap for benchmarks (8GB)
-
-## Usage
-
-### Building and Testing
-
-#### Without SIMD (Default)
+## Building and testing
 
 ```bash
-
-# Standard build - works on any Java 24+
-
+# Default build; SIMD disabled at run time
 mvn clean install
 
-# Run tests
-
-mvn test
-
-# Run specific test
-
-mvn test -Dtest=VectorAPISupportTest
-
-```
-
-#### With SIMD Enabled
-
-```bash
-
-# Build with SIMD support
-
+# SIMD profile on
 mvn clean install -Psimd-preview
-
-# Run tests with SIMD
-
-mvn test -Psimd-preview
-
-# Run SIMD-specific tests
-
 mvn test -Psimd-preview -Dtest=VectorAPISupportTest
-
 ```
 
-### Runtime Configuration
+Test classes:
 
-#### Via System Property
+- `lucien/src/test/java/com/hellblazer/luciferase/lucien/internal/VectorAPISupportTest.java`
+- `lucien/src/test/java/com/hellblazer/luciferase/lucien/simd/SIMDMortonEncoderTest.java`
+- `lucien/src/test/java/com/hellblazer/luciferase/lucien/simd/SIMDMortonIntegrationTest.java`
+- `lucien/src/test/java/com/hellblazer/luciferase/lucien/simd/SIMDMortonPerformanceTest.java`
+- `lucien/src/test/java/com/hellblazer/luciferase/lucien/simd/MortonEncodingSIMDBenchmark.java`
 
-```bash
+## Benchmark harness
 
-# Enable SIMD at runtime (requires Vector API in classpath)
+Source: `lucien/src/test/java/com/hellblazer/luciferase/lucien/benchmark/simd/SIMDMortonBenchmarkHarness.java`
 
-java -Dlucien.enableSIMD=true \
+This is a JMH class with `@Benchmark` methods and a `main` method. It has no JUnit `@Test` methods, so `mvn test -Dtest=SIMDMortonBenchmarkHarness` does not run it as a test. Run it through its `main` method on the test classpath. The SIMD arm needs the `jdk.incubator.vector` module flag that `simd-preview` sets.
 
-     --add-modules jdk.incubator.vector \
-     -jar your-app.jar
+- Parameters: `level` in {10, 15, 20}, and `useSIMD` in {false, true}.
+- Benchmark methods: `benchmarkMortonEncode`, `benchmarkCalculateMortonIndex`, `benchmarkMortonDecode`, `benchmarkMortonRoundTrip`, `benchmarkBatchEncode`.
 
-```
-
-#### Programmatic Control
-
-```java
-
-// Enable SIMD
-boolean success = VectorAPISupport.setEnabled(true);
-if (!success) {
-    System.err.println("Vector API not available: " + VectorAPISupport.getStatus());
-}
-
-// Disable SIMD
-VectorAPISupport.setEnabled(false);
-
-// Check current state
-if (VectorAPISupport.isAvailable()) {
-    System.out.println("SIMD is enabled");
-}
-
-```
-
-### Benchmarking
-
-#### SIMD Morton Encoding Benchmark
-
-Located: `lucien/src/test/java/com/hellblazer/luciferase/lucien/benchmark/simd/SIMDMortonBenchmarkHarness.java`
-
-```bash
-
-# Run baseline (scalar) benchmarks
-
-mvn test -Dtest=SIMDMortonBenchmarkHarness
-
-# Run with SIMD enabled
-
-mvn test -Dtest=SIMDMortonBenchmarkHarness -Psimd-preview
-
-# Run specific benchmark method
-
-mvn test -Dtest=SIMDMortonBenchmarkHarness#benchmarkMortonEncode -Psimd-preview
-
-```
-
-**Benchmark Parameters:**
-- `level`: Octree level (10, 15, 20)
-- `useSIMD`: SIMD mode (false, true)
-- Sample size: 10,000 operations per iteration
-
-**Benchmark Methods:**
-
-- `benchmarkMortonEncode` - Raw Morton encoding
-- `benchmarkCalculateMortonIndex` - Morton encoding with quantization
-- `benchmarkMortonDecode` - Morton decoding
-- `benchmarkMortonRoundTrip` - Encode + decode round-trip
-- `benchmarkBatchEncode` - Batch encoding (SIMD optimization target)
-
-## Implementation Details
-
-### Vector API Integration
-
-The Vector API is an incubator module in Java 24, requiring explicit opt-in:
-
-**Compiler Argument:**
-
-```
-
---add-modules jdk.incubator.vector
-
-```
-
-**Runtime Argument:**
-
-```
-
---add-modules jdk.incubator.vector
-
-```
-
-**Incubator Warning:**
-
-```
-
-WARNING: Using incubator modules: jdk.incubator.vector
-
-```
-
-This warning is expected and harmless.
-
-### CPU Feature Detection Algorithm
-
-```java
-
-private static VectorCapability detectCPUCapability() {
-    var arch = System.getProperty("os.arch", "").toLowerCase();
-    
-    // ARM64 (Apple M-series, ARM Neoverse)
-    if (arch.contains("aarch64") || arch.contains("arm64")) {
-        return VectorCapability.ARM_NEON;
-    }
-    
-    // x86_64 - assume AVX2 minimum (2013+)
-    if (arch.contains("amd64") || arch.contains("x86_64")) {
-        return VectorCapability.AVX2;
-    }
-    
-    // Unknown - scalar fallback
-    return VectorCapability.SCALAR;
-}
-
-```
-
-**Limitations:**
-
-- Conservative detection (assumes AVX2, not AVX512)
-- No runtime CPU instruction set detection
-- Heuristic-based (relies on `os.arch` system property)
-
-**Future Enhancement:**
-
-Use `jdk.incubator.vector.VectorSpecies.ofPreferred()` for runtime capability detection.
-
-### Graceful Degradation
-
-The infrastructure is designed for graceful degradation:
-
-1. **Vector API Not Available**: Falls back to scalar mode
-2. **SIMD Disabled**: Uses scalar implementation
-3. **Unsupported CPU**: Reports SCALAR capability
-
-**Example:**
-
-```java
-
-// This pattern works regardless of Vector API availability
-if (VectorAPISupport.isAvailable()) {
-    return simdMortonEncoder.encode(x, y, z);
-} else {
-    return scalarMortonEncoder.encode(x, y, z);
-}
-
-```
-
-## Testing
-
-### Test Coverage
-
-| Component | Test Class | Coverage |
-| ----------- | ----------- | ---------- |
-| VectorAPISupport | VectorAPISupportTest | 100% |
-| CPU Detection | VectorAPISupportTest | 100% |
-| Enable/Disable | VectorAPISupportTest | 100% |
-| Status Messages | VectorAPISupportTest | 100% |
-| Benchmark Harness | SIMDMortonBenchmarkHarness | 100% |
-
-### Running Tests
-
-```bash
-
-# Run all infrastructure tests
-
-mvn test -Dtest=VectorAPISupportTest
-
-# Run with SIMD enabled
-
-mvn test -Dtest=VectorAPISupportTest -Psimd-preview
-
-# Run benchmarks
-
-mvn test -Dtest=SIMDMortonBenchmarkHarness -Psimd-preview
-
-```
-
-### Test Output Example
-
-```
-
-=== Platform Information ===
-OS: Mac OS X
-Architecture: aarch64
-JVM: Java HotSpot(TM) 64-Bit Server VM
-Java Version: 25.0.1
-CPU Capability: ARM NEON (128-bit)
-Vector API Present: true
-
-VectorAPISupport Status: SIMD enabled (ARM NEON (128-bit))
-CPU Capability: ARM NEON (128-bit)
-Vector API Present: true
-SIMD Available: true
-
-```
-
-## Performance Expectations
-
-### Baseline Metrics (Scalar Implementation)
-
-**Test Configuration:**
-- Platform: Apple Silicon (ARM NEON)
-- Sample Size: 100,000 operations
-- Warmup: 5 iterations
-- Measurement: 10 iterations
-
-**Morton Encoding Baseline (Level 20):**
-
-| Operation | Throughput (ops/sec) | Avg Time (ms) |
-| ----------- | --------------------- | --------------- |
-| Morton Encode | 524.28 M | 0.19 |
-| Calculate Morton Index | 396.76 M | 0.25 |
-| Morton Decode | 402.58 M | 0.25 |
-| Round-trip (Encode+Decode) | 184.07 M | 0.54 |
-
-**Performance Across Levels:**
-
-| Level | Encode (M ops/sec) | Decode (M ops/sec) | Round-trip (M ops/sec) |
-| ------- | ------------------- | ------------------- | ---------------------- |
-| 10 | 74.40 | 115.14 | 32.66 |
-| 15 | 210.91 | 390.63 | 79.65 |
-| 20 | 524.28 | 402.58 | 184.07 |
-
-### Target Metrics (Epic 1 Goal)
-
-| Metric | Baseline (Scalar) | Target (SIMD) | Speedup |
-| -------- | ------------------ | --------------- | --------- |
-| Morton Encode | 524.28 M ops/sec | 1-2 B ops/sec | 2-4x |
-| Morton Decode | 402.58 M ops/sec | 800M-1.6B ops/sec | 2-4x |
-| Round-trip | 184.07 M ops/sec | 368-736 M ops/sec | 2-4x |
-
-**Note**: Actual SIMD implementation will be added in Bead 1.1. The infrastructure in Bead 1.0 provides the foundation for measuring these improvements.
+Follow `PERFORMANCE_TESTING_PROCESS.md` for how results are recorded.
 
 ## Troubleshooting
 
-### Issue: Vector API Not Detected
+Vector API not detected. The log shows that the Vector API is not present. Add `--add-modules jdk.incubator.vector` to the JVM arguments, or use `-Psimd-preview` for Maven.
 
-**Symptoms:**
+SIMD requested but not active. The log line is "SIMD requested but Vector API not available". Check that the JDK is 25 or later and that the module flag is set. Both checks apply at class load, so set the flags before the first use of `VectorAPISupport`.
 
-```
+Incubator warning. `WARNING: Using incubator modules: jdk.incubator.vector` is expected.
 
-Vector API not available (--add-modules jdk.incubator.vector required)
+## IDE configuration
 
-```
-
-**Solution:**
-
-```bash
-
-# Use the simd-preview profile
-
-mvn test -Psimd-preview
-
-# Or add manually
-
-mvn test -Dargline="--add-modules jdk.incubator.vector"
-
-```
-
-### Issue: SIMD Requested But Not Enabled
-
-**Symptoms:**
-
-```
-
-WARNING: SIMD requested but not available!
-Status: Vector API not available
-
-```
-
-**Solution:**
-
-1. Verify Java 24+ is installed
-2. Use `-Psimd-preview` profile
-3. Check `--add-modules jdk.incubator.vector` is set
-
-### Issue: Benchmark Compilation Errors
-
-**Symptoms:**
-
-```
-
-cannot find symbol: class Ray3D
-cannot find symbol: class ESVONode
-
-```
-
-**Explanation:**
-
-Epic 2-4 baseline benchmarks depend on classes not yet implemented. These have been moved to `future/` directory for later epics.
-
-**Solution:**
-
-Only Epic 1 (Morton encoding) benchmarks are active in Bead 1.0.
-
-## IDE Configuration
-
-### IntelliJ IDEA
-
-1. **Enable Preview Features:**
-   - File → Project Structure → Project Settings → Project
-   - Language Level: "25 (Preview)"
-
-2. **Add VM Options for Run Configurations:**
-
-```
-
-   --add-modules jdk.incubator.vector
-   -Dlucien.enableSIMD=true
-
-```
-
-3. **Maven Profile:**
-   - View → Tool Windows → Maven
-   - Profiles → Check "simd-preview"
-
-### VS Code
-
-Add to `.vscode/settings.json`:
-
-```json
-
-{
-  "java.jdt.ls.vmargs": "--add-modules jdk.incubator.vector",
-  "java.test.config": {
-    "vmArgs": [
-      "--add-modules",
-      "jdk.incubator.vector",
-      "-Dlucien.enableSIMD=true"
-    ]
-  }
-}
-
-```
-
-### Eclipse
-
-1. **Project Properties:**
-   - Right-click project → Properties
-   - Java Compiler → Enable preview features
-
-2. **Run Configuration:**
-   - Run → Run Configurations
-   - Arguments → VM arguments:
-
-```
-
-     --add-modules jdk.incubator.vector
-     -Dlucien.enableSIMD=true
-
-```
-
-## Future Work
-
-### Bead 1.1: SIMDMortonEncoder Implementation
-
-- Implement actual SIMD Morton encoding using Vector API
-- Bit interleaving using SIMD operations
-- Batch processing for multiple encodings
-
-### Bead 1.2: MortonKey Integration
-
-- Integrate SIMDMortonEncoder into MortonKey class
-- Automatic SIMD/scalar selection based on availability
-- Comprehensive unit tests
-
-### Bead 1.3: Performance Benchmarking
-
-- Run comparative benchmarks (SIMD vs scalar)
-- Measure speedup across different CPU architectures
-- Document performance improvements
-
-### Bead 1.4: Production Hardening
-
-- Error handling and edge cases
-- Performance regression tests
-- Production-ready logging
-
-### Bead 1.5: Edge Case Testing
-
-- Boundary value testing
-- Stress testing with large datasets
-- Cross-platform validation
-
-## References
-
-### Documentation
-
-- [VectorAPISupport.java](../src/main/java/com/hellblazer/luciferase/lucien/internal/VectorAPISupport.java) - Core SIMD infrastructure
-- [SIMDMortonBenchmarkHarness.java](../src/test/java/com/hellblazer/luciferase/lucien/benchmark/simd/SIMDMortonBenchmarkHarness.java) - Benchmark harness
-- [VectorAPISupportTest.java](../src/test/java/com/hellblazer/luciferase/lucien/internal/VectorAPISupportTest.java) - Infrastructure tests
-- [PERFORMANCE_METRICS_MASTER.md](PERFORMANCE_METRICS_MASTER.md) - Performance baselines
-
-### External Resources
-
-- [JEP 448: Vector API (Sixth Incubator)](https://openjdk.org/jeps/448) - Java 24 Vector API
-- [JEP 469: Vector API (Seventh Incubator)](https://openjdk.org/jeps/469) - Java 25 Vector API
-
-### Related Issues
-
-- **Luciferase-e1.0**: SIMD Infrastructure Setup (this document)
-- **Luciferase-e1.1**: SIMDMortonEncoder Implementation (next)
-- **Luciferase-e1**: Epic 1 - SIMD Acceleration for Morton Encoding (parent)
-
----
-
-**Document Version**: 1.0  
-**Author**: Claude Code  
-**Completion Date**: December 8, 2025  
-**Status**: Bead 1.0 Complete ✅
+Give the IDE the same VM options as the test runs: `--add-modules jdk.incubator.vector` and `-Dlucien.enableSIMD=true`. In IntelliJ IDEA, the Maven profile `simd-preview` can be checked in the Maven tool window.

@@ -1,6 +1,6 @@
 # Contributing to Luciferase
 
-**Last Updated**: 2026-01-12
+**Last Updated**: 2026-12-16
 
 Thank you for your interest in contributing to Luciferase. This document provides guidelines and best practices for contributors.
 
@@ -21,13 +21,13 @@ Thank you for your interest in contributing to Luciferase. This document provide
 
 - Target: **Java 25**
 - Use modern Java patterns: `var` for local variables, pattern matching, sealed types
-- FFM API (Foreign Function & Memory) for native integration
+- The FFM API (Foreign Function & Memory) is available. Its only use in main sources is `render/src/main/java/com/hellblazer/luciferase/esvo/gpu/GPUMemoryAccountant.java`.
 
 ### Naming Conventions
 
-- **Classes**: PascalCase (`OctreeNode`, `EntityManager`)
+- **Classes**: PascalCase (`SpatialNodeImpl`, `Octree`)
 - **Methods**: camelCase (`insert()`, `kNearestNeighbors()`)
-- **Constants**: UPPER_SNAKE_CASE (`MAX_DEPTH`, `DEFAULT_BUCKET_SIZE`)
+- **Constants**: UPPER_SNAKE_CASE (`MAX_COORD`, `MAX_REFINEMENT_LEVEL`)
 - **Packages**: lowercase (`com.hellblazer.luciferase.lucien.octree`)
 
 ### Logging
@@ -52,11 +52,11 @@ public class MyClass {
 
 ### Concurrency
 
-- **Never use `synchronized`**: Use concurrent collections instead
-- **ConcurrentSkipListMap**: For ordered concurrent access
+- **Prefer concurrent collections over `synchronized`**. `synchronized` appears in about 150 main-source lines (grep on 2026-12-16), so existing code is not a model to copy for new shared state.
+- **ConcurrentSkipListMap**: For ordered concurrent access (used by `AbstractSpatialIndex`)
 - **CopyOnWriteArrayList**: For thread-safe iteration
-- **volatile**: For visibility guarantees without locks
-- **ObjectPool**: For lock-free resource management
+- **volatile**: For visibility of injected collaborators such as `Clock`
+- **ObjectPools** (`lucien/internal`): Reuse of lists and sets on hot paths
 
 ---
 
@@ -72,7 +72,7 @@ public class MyClass {
 
 - **Dynamic ports**: Always use random ports in tests to avoid conflicts
 - **GPU tests**: Require `dangerouslyDisableSandbox: true` in IDE configuration
-- **Test output**: Suppressed by default, enable with `VERBOSE_TESTS` env var
+- **Test output**: Suppressed only in tests that use `TestOutputSuppressor` (lucien). Set `VERBOSE_TESTS=true` to show it. `VERBOSE_TESTS=1` does not enable it, because the flag is parsed with `Boolean.parseBoolean`.
 
 ### Writing Tests
 
@@ -80,15 +80,15 @@ public class MyClass {
 @Test
 void testEntityInsertion() {
     // Arrange
-    var octree = new Octree<>(idGenerator, 10, (byte)10);
+    var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator(), 10, (byte) 10);
     var position = new Point3f(10, 20, 30);
 
     // Act
-    octree.insert(position, (byte)5, "entity1");
+    octree.insert(position, (byte) 5, "entity1");
 
     // Assert
-    var entities = octree.getEntitiesInBounds(new AABB(position, 1.0f));
-    assertEquals(1, entities.size());
+    var neighbors = octree.kNearestNeighbors(position, 1, Float.MAX_VALUE);
+    assertEquals(1, neighbors.size());
 }
 ```
 
@@ -152,50 +152,30 @@ public class MyService {
 
 **Why setter injection?** Avoids constructor changes that break existing callers.
 
-### Record Class Pattern (VonMessageFactory)
+### Record Classes
 
-For Java records that cannot have mutable fields:
+Records cannot hold a mutable `Clock` field. `VonMessageFactory` is not in the tree. The working pattern is the one in `simulation/src/main/java/com/hellblazer/luciferase/simulation/von/MigrationProtocolMessages.java`: the record carries a `timestamp` component, and an overloaded constructor takes a `Clock` to supply it.
 
 ```java
-public record MigrationMessage(
-    String entityId,
-    long timestamp,
-    Point3D position
-) {
-    public MigrationMessage {
-        // Compact constructor uses factory-injected time
-        timestamp = VonMessageFactory.currentTimeMillis();
+public record PrepareRequest(UUID transactionId, String entityId, long timestamp) {
+
+    public PrepareRequest(UUID transactionId, String entityId, Clock clock) {
+        this(transactionId, entityId, clock.currentTimeMillis());
     }
 }
 ```
 
-**Alternative (Direct Clock.system())**: MigrationProtocolMessages uses a simpler variation:
-
-```java
-public record PrepareRequest(
-    UUID migrationId,
-    String entityId,
-    long timestamp
-) {
-    // Compact constructor with Clock.system()
-    public PrepareRequest(UUID migrationId, String entityId) {
-        this(migrationId, entityId, Clock.system().currentTimeMillis());
-    }
-}
-```
-
-**When to use**:
-- **Factory pattern**: When multiple record types share timing logic (VonMessage)
-- **Direct Clock.system()**: When records are independent (MigrationProtocolMessages)
+The real `PrepareRequest` in `MigrationProtocolMessages` has more components. The shape above is the pattern, not a copy of it.
 
 ### Test Clock Usage
+
+There are five `TestClock` classes in test sources, one per module that needed it, and they differ. The `simulation` copy (`simulation/src/test/java/com/hellblazer/luciferase/simulation/distributed/integration/TestClock.java`) has the constructor `TestClock(long)`, `advance(long)` and `setTime(long)`. Check the copy in your module before use.
 
 ```java
 @Test
 void testTimeBasedBehavior() {
     // Setup deterministic clock
-    var testClock = new TestClock();
-    testClock.setMillis(1000L);
+    var testClock = new TestClock(1000L);
 
     var service = new MyService();
     service.setClock(testClock);
@@ -208,9 +188,6 @@ void testTimeBasedBehavior() {
 
     // Execute behavior at T=1500ms
     service.doWork();
-
-    // Verify time-dependent behavior
-    verify(result).isConsistentWith(1500L);
 }
 ```
 
@@ -230,13 +207,16 @@ void testTimeBasedBehavior() {
 ### Running Benchmarks
 
 ```bash
-# Run all performance benchmarks
+# Run the performance-tagged classes, except performance-long (about 8 minutes on 16 cores; some fail today)
 mvn clean test -Pperformance
 
-# Run specific benchmark
+# Run the multi-hour performance-long classes
+mvn test -Pperformance-long
+
+# Run specific benchmark (a tagged class runs by name, with no profile)
 mvn test -pl lucien -Dtest=OctreeVsTetreeVsPrismBenchmark
 
-# Full workflow (tests + metrics extraction + doc update)
+# Full workflow (tests + metrics extraction + doc update); known not to produce metrics (bead ro3k6)
 mvn clean verify -Pperformance-full
 ```
 
@@ -334,13 +314,11 @@ Why is this change needed?
 
 ### Enforcement
 
-- Pre-push hook reminds about design review for large changes
-- Code review rejects PRs without design review link for Phase X Day 1 work
-- plan-auditor agent accessible via `/plan-audit` command
+- The pre-push hook (`git-hooks/pre-push`) runs the beads sync and the full `mvn test`, which takes about 12 minutes. It does not check for a design review.
+- Nothing in `.github/workflows`, `git-hooks` or `scripts` checks this gate.
 
-**See**: DESIGN_REVIEW_PROCESS.md for complete design review guidelines and templates.
+No `DESIGN_REVIEW_PROCESS.md` exists in the repository. The `.pm/` directory holds agent working state, and its `reviews/` subdirectory is absent.
 
-**Example**: See `.pm/reviews/review-20260111-multibubble-decomposition.md` for completed design review of Sprint B B1 (MultiBubbleSimulation god class decomposition).
 
 ---
 
@@ -395,16 +373,15 @@ Document architecture decisions when:
 ### Performance Optimization
 
 - **Memory efficiency**: FFM API for native memory management
-- **Lock-free operations**: Optimistic concurrency control
-- **Object pooling**: Reduce GC pressure for hot paths
-- **SIMD operations**: Vectorized computations where applicable
+- **Object pooling**: Reduce GC pressure for hot paths (`ObjectPools`)
+- **SIMD operations**: The `lucien/simd` package holds the one SIMD-accelerated geometry class
 
 ---
 
 ## Questions or Issues?
 
 - **Documentation**: Check [lucien/doc/LUCIEN_ARCHITECTURE.md](lucien/doc/LUCIEN_ARCHITECTURE.md)
-- **Simulation**: Check simulation/doc/CONSOLIDATION_MASTER_OVERVIEW.md
+- **Simulation**: Check [simulation/doc/ARCHITECTURE_DISTRIBUTED.md](simulation/doc/ARCHITECTURE_DISTRIBUTED.md)
 - **Issues**: Open a GitHub issue with detailed description
 - **Contact**: hal.hildebrand@gmail.com
 

@@ -1,552 +1,199 @@
 # Dependency Versions - Consolidated Guide
 
-**Last Updated**: January 2026
-**Status**: Verified and Current
+**Last Updated**: 2026-12-16
+**Status**: Active
+**Owner**: Project Maintainers
+
+Every version below was checked on 2026-12-16 against the root `pom.xml` (`<properties>`, `<dependencyManagement>`, `<pluginManagement>`) and the module poms. The root pom is the authority. If a version here disagrees with it, the pom is right and this file is stale.
 
 ---
 
-## Executive Summary
+## Java and Maven
 
-This document consolidates all dependency version information for Luciferase. All versions are managed centrally in `pom.xml` with no known conflicts. The build prioritizes Maven Central to avoid GitHub Packages timeout issues.
+| Component | Version | Where set |
+|-----------|---------|-----------|
+| Java target | 25 | `java.target.version` (`maven.compiler.source` and `target`, `maven-compiler-plugin` `<release>`) |
+| Maven | 3.9.1 or later | `maven-enforcer-plugin` `requireMavenVersion` `[3.9.1,)` |
+| Java runtime | 25 or later | `maven-enforcer-plugin` `requireJavaVersion` `[25,)` |
 
----
-
-## Core Framework Versions
-
-### Java Platform
-
-| Component | Version | Purpose | Notes |
-|-----------|---------|---------|-------|
-| **Java Target** | 25 (stable FFM API) | Compilation and runtime | Uses Foreign Function & Memory API for GPU integration |
-| **Maven** | 3.9.1+ | Build system | Enforced via maven-enforcer-plugin |
-
-### PrimeMover Simulation Framework
-
-| Component | Version | Purpose | Status |
-|-----------|---------|---------|--------|
-| **api** | 1.0.6 | Public annotations and compile-time API | Current |
-| **runtime** | 1.0.6 | Core simulation execution engine | Current - with clock drift fixes |
-| **primemover-maven-plugin** | 1.0.6 | Build-time bytecode transformation | Current |
-
-**Configuration** (in pom.xml):
-```xml
-<prime-mover.version>1.0.6</prime-mover.version>
-```
-
-**What's New in 1.0.6**:
-- Clock drift fixes (InjectableClockTest passing)
-- Virtual time improvements in RealTimeController
-- Enhanced bytecode transformation reliability
-- Better exception propagation in event evaluation
-
-### GPU Support Framework
-
-| Component | Version | Purpose |
-|-----------|---------|---------|
-| **gpu-support (resource)** | 1.0.6 | GPU resource lifecycle management |
-| **gpu-test-framework** | 1.0.6 | GPU testing infrastructure |
-| **resource-lifecycle-testing** | 1.0.6 | Resource leak detection and testing |
-
-**Location**: GitHub Packages repository
+The compiler arguments are `--enable-preview` and `--add-modules jdk.incubator.vector`. The surefire `argLine` adds `--enable-native-access=ALL-UNNAMED`.
 
 ---
 
-## Visualization and Rendering
+## Property Versions
+
+Root `pom.xml` `<properties>`:
+
+| Property | Value |
+|----------|-------|
+| `junit.version` | 5.11.4 |
+| `logback.version` | 1.5.13 |
+| `grpc.version` | 1.77.0 |
+| `protobuf.version` | 4.28.3 |
+| `h2.version` | 2.1.212 |
+| `javafx.version` | `${java.target.version}` (25) |
+| `prime-mover.version` | 1.0.6 |
+| `delos.version` | 0.5.1 |
+| `jmh.version` | 1.37 |
+| `jqwik.version` | 1.8.4 |
+| `lwjgl.version` | 3.3.6 |
+| `gpu-support.version` | 1.0.8 |
+| `javalin.version` | 6.3.0 |
+
+---
+
+## Direct Version Pins in dependencyManagement
+
+| Artifact | Version |
+|----------|---------|
+| `checker-qual` | 3.46.0 |
+| `animal-sniffer-annotations` | 1.24 |
+| `caffeine` | 3.1.8 |
+| `error_prone_annotations` | 2.18.0 |
+| `annotations-api` | 6.0.53 |
+| `kotlin-stdlib`, `-jdk7`, `-jdk8` | 1.9.25 |
+| `bcprov-jdk18on` | 1.79 |
+| `janus` | 1.0.1-SNAPSHOT |
+| `vecmath` | 1.5.2 |
+| `guava` | 32.0.1-jre |
+| `commons-lang3` | 3.18.0 |
+| `panama-gl-ui-javafx` | 1.2.0-SNAPSHOT |
+| `testfx-core`, `testfx-junit5` | 4.0.18 |
+| `mockito-core` | 4.8.1 |
+| `assertj-core` | 3.27.4 |
+| `awaitility` | 4.2.0 |
+| `slf4j-api` | 2.0.16 |
+| `jackson-databind`, `jackson-datatype-jsr310` | 2.17.2 |
+
+---
+
+## Property-Driven Groups
+
+### PrimeMover
+
+| Artifact | Version property |
+|----------|------------------|
+| `com.hellblazer.primeMover:api` | `prime-mover.version` |
+| `com.hellblazer.primeMover:runtime` | `prime-mover.version` |
+| `com.hellblazer.primeMover:primemover-maven-plugin` | `prime-mover.version` |
+
+See `docs/PRIMEMOVER_1_0_6_UPGRADE.md`.
+
+### GPU support
+
+| Artifact | Version property |
+|----------|------------------|
+| `resource` | `gpu-support.version` (1.0.8) |
+| `gpu-test-framework` | `gpu-support.version` (1.0.8) |
+| `resource-lifecycle-testing` | `gpu-support.version` (1.0.8) |
+
+### Delos
+
+| Artifact | Version property |
+|----------|------------------|
+| `fireflies` | `delos.version` (0.5.1) |
+| `memberships` | `delos.version` (0.5.1) |
+
+### gRPC and Protobuf
+
+| Artifact | Version property |
+|----------|------------------|
+| `grpc-core`, `grpc-api`, `grpc-protobuf`, `grpc-stub` | `grpc.version` (1.77.0) |
+| `grpc-netty-shaded`, `grpc-netty`, `grpc-services`, `grpc-servlet`, `grpc-testing`, `protoc-gen-grpc-java` | `grpc.version` (1.77.0) |
+| `protobuf-java` | `protobuf.version` (4.28.3) |
+
+The root pom does not pin a `protoc` artifact version. The `protobuf-maven-plugin` (0.6.1, in `pluginManagement`) is used in `grpc/pom.xml`.
+
+### LWJGL
+
+`lwjgl`, `lwjgl-opengl`, `lwjgl-glfw` and `lwjgl-opencl` are all at `lwjgl.version` (3.3.6). Native classifiers come from profiles in the root pom: `lwjgl-natives-linux-amd64`, `lwjgl-natives-linux-aarch64`, `lwjgl-natives-linux-arm`, `lwjgl-natives-linux-arm32`, `lwjgl-natives-macos-x86_64`, `lwjgl-natives-macos-aarch64`, `lwjgl-natives-windows-amd64`, `lwjgl-natives-windows-x86` and `lwjgl-natives-windows-aarch64`. The default `lwjgl.natives` is `natives-linux`.
 
 ### JavaFX
 
-| Component | Version | Platform |
-|-----------|---------|----------|
-| **javafx-graphics** | 24 | Windowing and 2D graphics |
-| **javafx-controls** | 24 | UI controls and layout |
-| **javafx-fxml** | 24 | XML-based UI markup |
-| **javafx-swing** | 24 | Swing integration |
+`javafx-graphics`, `javafx-controls`, `javafx-fxml` and `javafx-swing` are all at `javafx.version`, which is 25 because it follows `java.target.version`.
 
-**Pattern**: All JavaFX versions matched to Java target version
+### Web (Javalin)
 
-**Configuration**:
-```xml
-<javafx.version>${java.target.version}</javafx.version>
-```
+`javalin` and `javalin-testtools` are at `javalin.version` (6.3.0).
 
-### LWJGL (Lightweight Java Game Library)
+### Testing and benchmarks
 
-| Component | Version | Purpose |
-|-----------|---------|---------|
-| **lwjgl-core** | 3.3.6 | Native binding loader |
-| **lwjgl-opengl** | 3.3.6 | OpenGL 4.6+ bindings |
-| **lwjgl-glfw** | 3.3.6 | Window/input management |
-| **lwjgl-opencl** | 3.3.6 | GPU compute bindings |
+| Artifact | Version |
+|----------|---------|
+| `junit-jupiter-api`, `junit-jupiter-engine`, `junit-jupiter` | `junit.version` (5.11.4) |
+| `jqwik` | `jqwik.version` (1.8.4) |
+| `jmh-core`, `jmh-generator-annprocess` | `jmh.version` (1.37) |
 
-**Platform-Specific Native Bindings**:
-- Linux x86_64: `natives-linux`
-- Linux ARM64: `natives-linux-arm64`
-- macOS x86_64: `natives-macos`
-- macOS ARM64: `natives-macos-arm64`
-- Windows: `natives-windows`
+### Logging
 
-**Managed via profiles in pom.xml** - automatic platform detection
+`slf4j-api` is pinned at 2.0.16. `logback-classic` is at `logback.version` (1.5.13).
 
-### 3D Graphics
+### Storage
 
-| Component | Version | Purpose |
-|-----------|---------|---------|
-| **panama-gl-ui-javafx** | 1.2.0-SNAPSHOT | OpenGL rendering via FFM |
+`h2-mvstore` is at `h2.version` (2.1.212).
 
 ---
 
-## Serialization and Communication
+## Maven Plugins
 
-### gRPC and Protocol Buffers
+| Plugin | Version | Where |
+|--------|---------|-------|
+| `maven-compiler-plugin` | 3.11.0 | `pluginManagement` |
+| `maven-surefire-plugin` | 3.0.0-M9 | `pluginManagement`; `performance` profile overrides it |
+| `maven-enforcer-plugin` | 3.1.0 | `pluginManagement`, rules in the root `<build>` |
+| `maven-source-plugin` | 2.2.1 | `pluginManagement` |
+| `maven-deploy-plugin` | 3.1.1 | `pluginManagement` |
+| `build-helper-maven-plugin` | 3.4.0 | `pluginManagement` |
+| `protobuf-maven-plugin` | 0.6.1 | `pluginManagement` |
+| `versions-maven-plugin` | 2.8.1 | `pluginManagement` |
+| `os-maven-plugin` (extension) | 1.7.1 | root `<build><extensions>` |
+| `primemover-maven-plugin` | `prime-mover.version` (1.0.6) | `pluginManagement`; executed in `simulation/pom.xml` |
 
-| Component | Version | Purpose | Interop |
-|-----------|---------|---------|---------|
-| **grpc-core** | 1.68.0 | Core gRPC framework | Standard |
-| **grpc-api** | 1.68.0 | Public gRPC API | Standard |
-| **grpc-protobuf** | 1.68.0 | Protobuf transport | Coupled |
-| **grpc-stub** | 1.68.0 | Service stubs | Coupled |
-| **grpc-netty-shaded** | 1.68.0 | Netty transport (shaded) | Coupled |
-| **grpc-netty** | 1.68.0 | Netty transport (unshaded) | Coupled |
-| **grpc-services** | 1.68.0 | Reflection/health services | Standard |
-| **grpc-servlet** | 1.68.0 | Servlet transport | Standard |
-| **protobuf-java** | 4.28.2 | Protobuf runtime | Standard |
-| **protoc** | 4.28.2 | Protocol compiler | Coupled to protobuf-java |
-
-**Version Alignment**:
-- gRPC and protobuf versions independently maintained
-- Minor version mismatches acceptable (gRPC 1.68.0 works with Protobuf 4.28.2)
-
-**Configuration**:
-```xml
-<grpc.version>1.68.0</grpc.version>
-<protobuf.version>4.28.2</protobuf.version>
-```
-
-### H2 Database
-
-| Component | Version | Purpose |
-|-----------|---------|---------|
-| **h2-mvstore** | 2.1.212 | Embedded key-value store for snapshots |
+The enforcer runs `requireMavenVersion`, `requireJavaVersion` and `dependencyConvergence`. The convergence rule runs during the build, so a conflict fails it.
 
 ---
 
-## Testing Frameworks
+## Repositories
 
-### JUnit 5
+The root pom lists Maven Central first, then the GitHub Packages repositories:
 
-| Component | Version | Purpose |
-|-----------|---------|---------|
-| **junit-jupiter-engine** | 5.9.1 | Test execution engine |
-| **junit-jupiter-api** | 5.9.1 | Test annotations and APIs |
-| **junit-jupiter** | 5.9.1 | Complete JUnit 5 package |
+| Id | URL |
+|----|-----|
+| `central` | `https://repo.maven.apache.org/maven2` |
+| `github` | `https://maven.pkg.github.com/Hellblazer/gpu-support` |
+| `github-prime-mover` | `https://maven.pkg.github.com/Hellblazer/Prime-Mover` |
+| `github-delos` | `https://maven.pkg.github.com/Hellblazer/Delos` |
 
-### Property-Based Testing
-
-| Component | Version | Purpose |
-|-----------|---------|---------|
-| **jqwik** | 1.8.4 | Property-based testing framework |
-
-### Mocking and Assertions
-
-| Component | Version | Purpose |
-|-----------|---------|---------|
-| **mockito-core** | 4.8.1 | Mocking framework |
-| **assertj-core** | 3.27.4 | Fluent assertions |
-| **awaitility** | 4.2.0 | Asynchronous testing utility |
-
-### UI Testing
-
-| Component | Version | Purpose |
-|-----------|---------|---------|
-| **testfx-core** | 4.0.18 | JavaFX UI testing |
-| **testfx-junit5** | 4.0.18 | JUnit 5 integration |
+Central is first so that most artifacts resolve before any GitHub Packages request. CI writes `~/.m2/settings.xml` with server entries for the `github` and `github-prime-mover` ids (`.github/workflows/maven.yml`). A local build needs matching credentials for those ids.
 
 ---
 
-## Performance and Benchmarking
-
-### JMH (Java Microbenchmark Harness)
-
-| Component | Version | Purpose |
-|-----------|---------|---------|
-| **jmh-core** | 1.37 | Benchmarking framework |
-| **jmh-generator-annprocess** | 1.37 | Annotation processor |
-
-**Usage**:
-```bash
-mvn test -Pperformance
-mvn test -pl lucien -Dtest=OctreeVsTetreeBenchmark
-```
-
----
-
-## Logging
-
-### SLF4J and Logback
-
-| Component | Version | Purpose |
-|-----------|---------|---------|
-| **slf4j-api** | 2.0.16 | Logging facade |
-| **logback-classic** | 1.5.13 | SLF4J implementation |
-
-**Usage Pattern**:
-```java
-private static final Logger log = LoggerFactory.getLogger(ClassName.class);
-log.info("Message with {}", parameter);  // Not {:.2f} style
-```
-
----
-
-## Utilities and Libraries
-
-### Apache Commons
-
-| Component | Version | Purpose |
-|-----------|---------|---------|
-| **commons-lang3** | 3.18.0 | String, collection, reflection utilities |
-
-### Google Guava
-
-| Component | Version | Purpose |
-|-----------|---------|---------|
-| **guava** | 32.0.1-jre | Collection, cache, and functional utilities |
-
-### Java Vector Math
-
-| Component | Version | Purpose |
-|-----------|---------|---------|
-| **vecmath** | 1.5.2 | 3D vector and matrix mathematics |
-
-### Checker Framework
-
-| Component | Version | Purpose |
-|-----------|---------|---------|
-| **checker-qual** | 3.46.0 | Nullness and type checking annotations |
-
-### Animal Sniffer
-
-| Component | Version | Purpose |
-|-----------|---------|---------|
-| **animal-sniffer-annotations** | 1.24 | API compatibility annotations |
-
-### Caffeine Cache
-
-| Component | Version | Purpose |
-|-----------|---------|---------|
-| **caffeine** | 3.1.8 | High-performance caching library |
-
-### Error Handling
-
-| Component | Version | Purpose |
-|-----------|---------|---------|
-| **error_prone_annotations** | 2.18.0 | Compile-time error detection |
-
-### Servlet API
-
-| Component | Version | Purpose |
-|-----------|---------|---------|
-| **annotations-api** | 6.0.53 | Java 9+ annotations support |
-
----
-
-## Web Framework (Javalin)
-
-| Component | Version | Purpose |
-|-----------|---------|---------|
-| **javalin** | 6.3.0 | Lightweight web framework |
-| **javalin-testtools** | 6.3.0 | Testing utilities |
-| **jackson-databind** | 2.17.2 | JSON serialization |
-
----
-
-## Distributed Systems Dependencies
-
-### Delos (Byzantine Consensus)
-
-| Component | Version | Purpose |
-|-----------|---------|---------|
-| **fireflies** | 0.0.8 | Membership protocol |
-| **memberships** | 0.0.8 | Membership state management |
-
-**Location**: GitHub Packages repository
-
-### Janus (Composite/Mixin Pattern)
-
-| Component | Version | Purpose |
-|-----------|---------|---------|
-| **janus** | 1.0.1-SNAPSHOT | ClassFile API composition framework |
-
----
-
-## Repository Configuration
-
-### Maven Central (Primary)
-
-```xml
-<repository>
-    <id>central</id>
-    <url>https://repo.maven.apache.org/maven2</url>
-</repository>
-```
-
-**Strategy**: Placed FIRST to avoid timeouts with GitHub Packages
-**Content**: All standard dependencies (JUnit, Logback, Guava, etc.)
-**Latency**: <2s typical
-
-### GitHub Packages (Custom Artifacts)
-
-Three separate repositories to avoid resolution issues:
-
-1. **GPU Support**
-   ```xml
-   <url>https://maven.pkg.github.com/Hellblazer/gpu-support</url>
-   ```
-   - gpu-support
-   - gpu-test-framework
-   - resource-lifecycle-testing
-
-2. **Prime-Mover**
-   ```xml
-   <url>https://maven.pkg.github.com/Hellblazer/Prime-Mover</url>
-   ```
-   - primeMover API and runtime
-   - primemover-maven-plugin
-   - primemover-intellij-plugin (when available)
-
-3. **Delos**
-   ```xml
-   <url>https://maven.pkg.github.com/Hellblazer/Delos</url>
-   ```
-   - fireflies
-   - memberships
-
-**Timeout Issue**: GitHub Packages can timeout (10-12 minutes). Placing Maven Central first ensures fast resolution.
-
----
-
-## Dependency Convergence
-
-### Enforcement
-
-Maven Enforcer plugin checks for dependency conflicts:
-
-```xml
-<dependencyConvergence/>
-```
-
-**Current Status**: CLEAN - No convergence issues
-
-### Known Good Versions
-
-All dependencies tested and verified working together:
-- ✅ No version conflicts detected
-- ✅ No JAR hell issues
-- ✅ All artifact signatures verified
-- ✅ No deprecated dependencies in use
-
----
-
-## Maven Plugin Versions
-
-| Plugin | Version | Purpose |
-|--------|---------|---------|
-| **maven-compiler-plugin** | 3.11.0 | Java compilation with preview flags |
-| **maven-surefire-plugin** | 3.0.0-M9 | Test execution (parallel batches) |
-| **maven-enforcer-plugin** | 3.1.0 | Build rules enforcement |
-| **maven-source-plugin** | 2.2.1 | Source JAR generation |
-| **maven-deploy-plugin** | 3.1.1 | Artifact deployment |
-| **build-helper-maven-plugin** | 3.4.0 | Build helper tasks |
-| **protobuf-maven-plugin** | 0.6.1 | Protocol buffer compilation |
-| **os-maven-plugin** | 1.7.1 | OS detection for LWJGL natives |
-| **versions-maven-plugin** | 2.8.1 | Version update utilities |
-
----
-
-## Dependency Management Best Practices
-
-### Adding New Dependencies
-
-1. **Check Maven Central First**
-   - Use highest stable version available
-   - Avoid SNAPSHOT versions unless necessary
-
-2. **Update pom.xml Root File**
-   - Add to `<dependencyManagement>` section
-   - Use version property if multiple artifacts from same group
-   - Document rationale in comments
-
-3. **Use in Module pom.xml**
-   - Reference WITHOUT version tag
-   - Version inherited from root
-
-4. **Verify Convergence**
-   ```bash
-   mvn dependency:tree
-   mvn enforcer:enforce
-   ```
-
-5. **Run Full Build**
-   ```bash
-   mvn clean install
-   ```
-
-### Version Property Pattern
-
-For multiple artifacts from same vendor:
-
-```xml
-<properties>
-    <grpc.version>1.68.0</grpc.version>
-    <protobuf.version>4.28.2</protobuf.version>
-    <jmh.version>1.37</jmh.version>
-</properties>
-```
-
-For single artifacts, use version directly:
-
-```xml
-<dependency>
-    <groupId>com.google.guava</groupId>
-    <artifactId>guava</artifactId>
-    <version>32.0.1-jre</version>
-</dependency>
-```
-
----
-
-## Deprecated Warnings
-
-### None Currently
-
-All dependencies are actively maintained and current.
-
-**Last Audit**: January 2026
-**Next Audit**: June 2026 or when critical security updates required
-
----
-
-## Known Compatibility Notes
-
-### Java 25 Preview Features
-
-Several dependencies interact with preview features:
-- **Foreign Function & Memory API**: Used by LWJGL and render module
-- **Virtual Threads**: Used by PrimeMover for event execution
-- **Text Blocks**: May be used in test fixtures
-
-**Build Configuration**:
-```xml
-<compilerArgs>
-    <arg>--enable-preview</arg>
-    <arg>--add-modules</arg>
-    <arg>jdk.incubator.vector</arg>
-</compilerArgs>
-```
-
-### JavaFX and Platform
-
-JavaFX requires platform-specific natives:
-- **macOS**: Requires Apple Silicon or Intel native bindings
-- **Linux**: Requires GLIBC compatibility
-- **Windows**: Tested on Windows 10/11
-
----
-
-## Version Update Strategy
-
-### Regular Updates
-
-Checking for updates quarterly:
+## Checking Versions
 
 ```bash
+mvn dependency:tree
+mvn enforcer:enforce
 mvn versions:display-dependency-updates
 mvn versions:display-plugin-updates
 ```
 
-### Security Updates
-
-Critical security patches applied immediately.
-
-**Recent Updates**:
-- Logback: 1.5.13 (logging framework updates)
-- Jackson: 2.17.2 (JSON processing)
-- Commons Lang: 3.18.0 (utility updates)
-
-### Timing Updates
-
-Performance benchmarks run after major version updates to ensure no regressions.
+To add a dependency, put its version in the root `<dependencyManagement>` (using a property if several artifacts share a group), and reference it without a version in the module pom.
 
 ---
 
-## Troubleshooting Dependency Issues
+## Troubleshooting
 
-### Timeout from GitHub Packages
+**Build hangs on dependency resolution.** The GitHub Packages repositories are the likely cause. Run `mvn -X clean install | grep -i "central\|github"` to see which repository answers.
 
-**Symptom**: Build hangs for 10+ minutes, times out
+**Could not find artifact.** Confirm the artifact is in a configured repository, run `mvn clean`, then retry with `mvn -U install` to force re-resolution.
 
-**Solution**: Maven Central is prioritized to avoid this
+**Dependency convergence error.** Run `mvn dependency:tree` and find the transitive version that differs from the one the root pom pins.
 
-**If Still Occurs**:
-```bash
-mvn clean install -X -T 1
-```
-
-### Missing Artifact
-
-**Symptom**: `Could not find artifact`
-
-**Check**:
-1. Verify artifact exists in configured repository
-2. Run `mvn clean`
-3. Try rebuilding with offline disabled: `mvn -o install`
-
-### Convergence Errors
-
-**Symptom**: "Dependency convergence error"
-
-**Solution**: Use `mvn dependency:tree` to identify conflicts
-
-**Most Common**: Version mismatch in transitive dependencies
-
-### JAR Hell
-
-**Symptom**: "NoClassDefFoundError" for class that should exist
-
-**Investigation**:
-```bash
-mvn dependency:tree | grep -A5 "problematic-artifact"
-```
+**NoClassDefFoundError for a class that should exist.** Run `mvn dependency:tree | grep -A5 "<artifact>"` and check which version wins.
 
 ---
 
-## Reference Documentation
+## Verification Record
 
-### In This Repository
-
-- **CLAUDE.md**: Development guidance
-- **pom.xml**: Authoritative version source
-- **PRIMEMOVER_1_0_6_UPGRADE.md**: PrimeMover-specific information
-
-### External Resources
-
-- [Maven Central](https://repo.maven.apache.org/maven2) - Artifact repository
-- [GitHub Packages](https://github.com/Hellblazer) - Custom artifacts
-- [JavaFX Documentation](https://javadocs.javafx.io/) - GUI framework
-- [gRPC Documentation](https://grpc.io/docs/) - Communication framework
-- [JUnit 5 Documentation](https://junit.org/junit5/) - Testing framework
-
----
-
-## Version History
-
-| Date | Action | Notes |
-|------|--------|-------|
-| Jan 2026 | Current | PrimeMover 1.0.6, all dependencies current |
-| Dec 2025 | Previous | PrimeMover 1.0.5 |
-
----
-
-**Document Status**: Complete and Current
-**Last Verified**: January 2026
-**Next Review**: June 2026
-**Confidence Level**: 100% - All versions verified against pom.xml and tested
+- 2026-12-16: every version above was compared against the root `pom.xml` and `grpc/pom.xml`. Versions not listed here (for example transitive dependencies and the Maven wrapper) were not checked.
+- The enforcer result and build status were not re-run for this revision.

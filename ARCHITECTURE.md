@@ -1,9 +1,10 @@
 # Luciferase Architecture Overview
 
-**Last Updated**: 2026-03-22
+**Last Updated**: 2026-12-16
 **Status**: Current
+**Owner**: Project Maintainers
 
-This document provides a high-level architecture overview of the Luciferase spatial data structure and visualization library.
+This document gives a high-level overview of the Luciferase spatial data structure and visualization library. Counts were taken from the source tree on 2026-12-16 with grep and find. Performance figures keep their source document and date.
 
 ---
 
@@ -16,72 +17,85 @@ This document provides a high-level architecture overview of the Luciferase spat
 - [Distributed Simulation](#distributed-simulation)
 - [Rendering and Visualization](#rendering-and-visualization)
 - [Cross-Cutting Concerns](#cross-cutting-concerns)
+- [Architecture Decisions](#architecture-decisions)
 
 ---
 
 ## System Overview
 
-Luciferase is a comprehensive 3D spatial data structure library providing:
+Luciferase is a 3D spatial data structure library with these parts:
 
-- **Spatial Indexing**: Multiple hierarchical spatial data structures (Octree, Tetree, Prism, SFCArrayIndex)
-- **Distributed Simulation**: Multi-bubble distributed animation with entity migration
-- **Collision Detection**: Physics-aware collision detection with material properties
-- **Rendering**: ESVO (Efficient Sparse Voxel Octrees) GPU-accelerated rendering
-- **Visualization**: JavaFX 3D visualization and mesh generation
+- Spatial indexing: Octree, Tetree, Prism, SFCArrayIndex and PyramidIndex, in the `lucien` module.
+- Collision and occlusion: collision detection, continuous collision detection and dynamic scene occlusion culling, in `lucien`.
+- Distributed simulation: bubbles, entity migration and committee consensus, in `simulation`, with gRPC balancing and ghost clients in `lucien-distributed`. Which parts run in a live bubble is described under Distributed Simulation.
+- Rendering: ESVO and ESVT voxel rendering with LWJGL and OpenCL, in `render`.
+- Visualization: JavaFX 3D views, meshes and a spatial inspector, in `portal`.
+- Tetrahedralization: Delaunay tetrahedralization for kinetic points, in `sentry`.
 
 ### Target Use Cases
 
-- Large-scale 3D spatial simulations
+- Spatial simulations of many entities
 - Distributed virtual environments
-- Real-time collision detection systems
-- GPU-accelerated voxel rendering
+- Collision detection
+- Voxel rendering on the GPU
 - Kinetic point tracking and Delaunay tetrahedralization
 
 ---
 
 ## Module Architecture
 
+The root `pom.xml` lists ten modules. The graph is drawn from the `<dependencies>` of each module's `pom.xml`, counting Luciferase modules only. Third-party dependencies are left out.
+
 ```mermaid
 graph TD
-    subgraph Applications
-        Portal[portal<br/>JavaFX Visualization]
-        Render[render<br/>LWJGL GPU Rendering]
-        Simulation[simulation<br/>PrimeMover Distributed]
-    end
+    portal[portal<br/>JavaFX visualization]
+    simulation[simulation<br/>bubbles, migration, consensus]
+    lucienDist[lucien-distributed<br/>gRPC balancing and ghost clients]
+    render[render<br/>ESVO/ESVT, LWJGL, OpenCL]
+    sentry[sentry<br/>Delaunay tetrahedralization]
+    lucien[lucien<br/>spatial indexing]
+    geometry[geometry<br/>RD coordinates]
+    common[common<br/>Clock, Morton curve, collections]
+    grpc[grpc<br/>protobuf definitions]
+    dyada[dyada-java<br/>math utilities]
 
-    subgraph "Core Libraries"
-        Lucien[lucien<br/>Spatial Indexing]
-        Sentry[sentry<br/>Tetrahedralization]
-    end
-
-    subgraph "Shared Utilities"
-        Common[common<br/>Collections]
-        GRPC[grpc<br/>Protobuf]
-        Dyada[dyada-java<br/>Math]
-    end
-
-    Portal --> Lucien
-    Portal --> Common
-    Render --> Lucien
-    Render --> Common
-    Simulation --> Lucien
-    Simulation --> GRPC
-    Lucien --> Common
-    Lucien --> Dyada
-    Sentry --> Common
+    portal --> sentry
+    portal --> lucien
+    portal --> geometry
+    portal --> render
+    simulation --> common
+    simulation --> lucien
+    simulation --> geometry
+    simulation --> render
+    simulation --> grpc
+    lucienDist --> lucien
+    lucienDist --> common
+    lucienDist --> grpc
+    render --> common
+    render --> lucien
+    sentry --> common
+    sentry --> grpc
+    lucien --> common
 ```
+
+`dyada-java` declares no Luciferase dependency. `grpc` contains only `.proto` files and declares none. `geometry` depends only on `javax.vecmath`.
 
 ### Module Dependencies
 
-| Module | Dependencies | Purpose |
-|--------|-------------|---------|
-| **lucien** | common, dyada-java | Spatial indexing, collision detection, ghost layer |
-| **simulation** | lucien, grpc | Distributed animation, entity migration, bubbles (includes von/VON perception package) |
-| **render** | lucien, common | ESVO rendering, GPU ray tracing |
-| **portal** | lucien, common | JavaFX visualization, mesh generation |
-| **sentry** | common | Delaunay tetrahedralization, kinetic tracking |
-| **grpc** | - | Protocol buffer definitions for serialization |
-| **common** | - | Optimized collections, geometry utilities |
+| Module | Luciferase dependencies | Purpose |
+|--------|-------------------------|---------|
+| **common** | none | `Clock` interface, `MortonCurve`, optimized collections, geometry utilities |
+| **lucien** | common | Spatial indexes, collision, forest, occlusion, ghost layer logic |
+| **lucien-distributed** | lucien, common, grpc | gRPC balancing and ghost exchange (client and server) |
+| **geometry** | none | RD coordinate utilities |
+| **render** | common, lucien | ESVO and ESVT rendering |
+| **sentry** | common, grpc | Delaunay tetrahedralization, kinetic tracking |
+| **portal** | sentry, lucien, geometry, render | JavaFX visualization, mesh generation |
+| **simulation** | common, lucien, geometry, render, grpc | Distributed simulation, entity migration, bubbles, VON perception (`von` package) |
+| **grpc** | none | Protocol buffer definitions (`src/main/proto/lucien`) |
+| **dyada-java** | none | Mathematical utilities and data structures |
+
+In `src/main`, only `portal` imports the `com.hellblazer.sentry` package, and only three of its files do: `GraphicsView`, `GridInspector` and `GridView` (grep, 2026-12-16). No other module's `src/main` imports it.
 
 ---
 
@@ -89,45 +103,38 @@ graph TD
 
 ### 1. Generic Spatial Index Design
 
-All spatial indexes share a common generic architecture:
+Octree, Tetree, Prism, SFCArrayIndex and PyramidIndex all extend one generic base class:
 
 ```java
 AbstractSpatialIndex<Key extends SpatialKey<Key>, ID, Content>
 ```
 
-**Benefits**:
-- ~95% code reuse across Octree, Tetree, Prism
-- Type-safe spatial key operations
-- Unified API for all spatial index types
-- Consistent behavior and testing patterns
+Most index logic (storage, k-NN, range queries, ray intersection, culling) lives in the base class. Each index supplies its key type: `MortonKey` (Octree, SFCArrayIndex), `TetreeKey` (Tetree), `PrismKey` (Prism) or `PyramidKey` (PyramidIndex).
 
-### 2. Thread-Safe Concurrent Operations
+### 2. Concurrency
 
-- **ConcurrentSkipListMap**: Lock-free ordered concurrent access
-- **CopyOnWriteArrayList**: Thread-safe entity storage with iteration
-- **volatile + setter**: Visibility guarantees without locking
-- **ObjectPool**: Lock-free resource management for hot paths
+- `ConcurrentSkipListMap` holds the spatial node storage in `AbstractSpatialIndex`.
+- `CopyOnWriteArrayList` holds entity lists, which are iterated while other threads write.
+- `volatile` fields with a setter give visibility for injected collaborators such as `Clock`.
+- `synchronized` is still used in production code. A grep on 2026-12-16 found 166 lines in `src/main` across all modules that contain the keyword, excluding comment-only lines. The concurrent collections above are preferred where they fit, but this is not a ban.
 
-### 3. Memory Efficiency
+### 3. Memory
 
-- **FFM API**: Direct memory management via Foreign Function & Memory API
-- **Optimized collections**: `FloatArrayList`, `OaHashSet` for reduced overhead
-- **Object pooling**: Reduce GC pressure in k-NN, collision, ray intersection
-- **LITMAX/BIGMIN**: Efficient SFC range query algorithm
+- No FFM code. No file under any module's `src/main` imports `java.lang.foreign` (grep, 2026-12-16). `render/src/main/java/com/hellblazer/luciferase/esvo/gpu/GPUMemoryAccountant.java` names `MemorySegment` only in comments. It tracks a byte quota and creates no GPU handles. The GPU code uses the LWJGL OpenCL and OpenGL bindings; see `render/README.md`.
+- Optimized collections: `FloatArrayList` and `OaHashSet` in `common`.
+- Object pools: `ObjectPools` in `lucien/internal`.
+- LITMAX/BIGMIN: the range query helper `LitmaxBigmin` in `lucien/sfc`.
 
 ### 4. Deterministic Testing
 
-- **Clock interface**: Abstraction for time queries (currentTimeMillis, nanoTime)
-- **TestClock**: Deterministic implementation for reproducible tests
-- **VonMessageFactory**: Time injection for record classes
-- **Benefits**: Eliminate timing-dependent flakiness, enable time-travel debugging
+- `Clock` (`common/src/main/java/com/hellblazer/luciferase/common/time/Clock.java`): `currentTimeMillis()` is abstract, `nanoTime()` has a default, and `Clock.system()` and `Clock.fixed(long)` are factories.
+- `TestClock`: there is no `TestClock` in main code. Test sources hold five copies, in `lucien`, `lucien-distributed`, `portal`, `render` and `simulation`. The copies do not share one API, so check the copy in the module you work in.
 
 ### 5. Distributed by Design
 
-- **Ghost layer**: Boundary entity synchronization across spatial partitions
-- **2PC migration**: Two-phase commit protocol for reliable entity migration
-- **Bubble-based**: Emergent consistency boundaries for massively distributed simulation
-- **Causal consistency**: Bounded rollback (GGPO-style) within interaction range
+- Ghost layer: boundary entity state is kept per bubble. Which parts run in a live bubble is listed under Distributed Simulation.
+- Migration: the two-phase protocol (prepare, then commit) is implemented by `CrossProcessMigration` and its message types. It is a library path; see Distributed Simulation.
+- Bubbles: groups of interacting entities that tick on their own, driven by a `RealTimeController`.
 
 ---
 
@@ -135,55 +142,44 @@ AbstractSpatialIndex<Key extends SpatialKey<Key>, ID, Content>
 
 ### Lucien Module Architecture
 
-**263 Java files, 19 packages**
+299 Java files in 28 directories under `lucien/src/main/java`, counted 2026-12-16. The root package holds 39 files.
 
 #### Core Spatial Index Types
 
-| Type | Space-Filling Curve | Geometry | Use Case |
+| Type | Space-filling curve | Geometry | Use case |
 |------|---------------------|----------|----------|
-| **Octree** | Morton Z-curve | Cubic subdivision | General-purpose 3D indexing |
-| **Tetree** | TM-index | Tetrahedral subdivision | Anisotropic data, mesh-aligned |
-| **Prism** | Custom | Triangular/linear | Terrain, stratified data |
-| **SFCArrayIndex** | Morton (flat) | Cubic (flat array) | Static datasets, fastest inserts |
+| Octree | Morton Z-curve | Cubic subdivision | General-purpose 3D indexing |
+| Tetree | TM-index | Tetrahedral subdivision | Anisotropic data, mesh-aligned |
+| Prism | Prism key (`PrismKey`) | Triangular/linear | Terrain, stratified data |
+| SFCArrayIndex | Morton (flat, sorted array) | Cubic | Static or batch-loaded data |
+| PyramidIndex | Pyramid key (`PyramidKey`) | Hybrid pyramid cells | Joins hexahedral and tetrahedral partitions (RDR-010) |
 
 #### Key Components
 
-**Entity Management** (13 classes):
-- Entity lifecycle (registration, updates, removal)
-- Multi-entity support per spatial location
-- ID generation (sequential, UUID-based)
+Counts are files per package tree, from the 2026-12-16 recount.
 
-**Collision Detection** (29 classes):
-- Physics shapes (AABB, sphere, capsule, mesh)
-- Continuous collision detection (CCD)
-- Material properties and response
-- BVH (Bounding Volume Hierarchy) optimization
+- Entity management (`entity`, 16 files): entity lifecycle, multi-entity locations, ID generators.
+- Collision (`collision`, 31 files including `ccd` and `physics`): shapes, continuous collision detection, physics constraints.
+- Forest (`forest`, 35 files including `ghost`): multi-tree coordination and the ghost layer. The gRPC ghost client is in `lucien-distributed`.
+- Balancing (`balancing`, 72 files including `fault`): tree balancing and fault detection. Partition recovery is stubbed; see below. The gRPC balancing client is in `lucien-distributed`.
+- Occlusion (`occlusion`, 13 files): dynamic scene occlusion culling.
+- Pyramid (`pyramid`, 10 files): hybrid pyramid cells that connect hexahedral and tetrahedral partitions (RDR-010).
+- Tetree (`tetree`, 33 files including `internal`): `Tet`, `BeySubdivision`, `TetreeConnectivity` and related classes.
 
-**Forest Management** (38 classes):
-- Multi-tree coordination
-- Ghost layer synchronization
-- Distributed spatial partitioning
-- Cross-tree entity migration
+#### Fault Recovery
 
-**Dynamic Scene Occlusion Culling** (9+ classes):
-- Adaptive Z-buffer (128x128 to 2048x2048)
-- Lazy allocation (3+ occluder threshold)
-- Auto-disable on >20% overhead
-- 2.0x speedup when properly configured
+`balancing/fault` detects and reports partition faults: heartbeat, sync and barrier failure tracking, status transitions and forest health snapshots. Partition recovery is not a working feature. `DefaultPartitionRecovery`, `BarrierRecoveryImpl` and `CascadingRecoveryImpl` return a failed `RecoveryResult` unless `enableSimulatedRecovery()` is called on them, and then they run a simulated phase walk that restores no partition state. `lucien/doc/FAULT_TOLERANCE.md` has the details.
 
 #### Performance Characteristics
 
-**Octree vs Tetree** (10,000 entities):
-- Tetree: 1.9x-6.2x faster insertions
-- Octree: Better query performance
-- Both: O(log n) operations, 21 levels (2 billion nodes)
+The figures below come from [lucien/doc/PERFORMANCE_METRICS_MASTER.md](lucien/doc/PERFORMANCE_METRICS_MASTER.md), section "Octree, Tetree and Prism comparison (2025-08-03)". That run predates later code changes, so these are historical figures, not a current measurement.
 
-**SFCArrayIndex**:
-- Fastest insertions (flat array)
-- Static datasets only (no dynamic updates)
-- LITMAX/BIGMIN for efficient range queries
+- Insertion, Tetree against Octree: Tetree was 1.8x to 5.7x faster across 100 to 10,000 entities (Insertion table).
+- Range queries, Octree against Tetree: Octree was 3.2x to 8.3x faster across the same entity counts (Range query table).
 
-**See**: [lucien/doc/PERFORMANCE_METRICS_MASTER.md](lucien/doc/PERFORMANCE_METRICS_MASTER.md) for detailed benchmarks.
+Keys use up to 21 refinement levels (`MortonCurve.MAX_REFINEMENT_LEVEL`).
+
+Dynamic Scene Occlusion Culling is disabled by default (`DSOCConfiguration`, `enabled = false`). When enabled, `DsocController` disables it if it costs more than 20% overhead (`PERFORMANCE_THRESHOLD_MULTIPLIER = 1.2`). The Z-buffer ranges from 128x128 (`AdaptiveZBufferConfig.MINIMAL`) to 2048x2048 (`AdaptiveZBufferConfig.MAXIMUM`).
 
 ---
 
@@ -191,38 +187,47 @@ AbstractSpatialIndex<Key extends SpatialKey<Key>, ID, Content>
 
 ### Simulation Module Architecture
 
-**Built on PrimeMover discrete event simulation framework**
+The `simulation` module runs on the PrimeMover discrete event simulation framework (1.0.6). Its classes are of two kinds. Some are constructed by the running bubble. Others are library classes that have tests but no construction site in `src/main`. `simulation/doc/ARCHITECTURE_DISTRIBUTED.md` has the full status table.
 
-#### Key Concepts
+#### Constructed by the running bubble
 
-**Simulation Bubbles**:
-- Emergent connected components of interacting entities
-- Autonomous ticking with RealTimeController
-- Causal consistency within interaction range
-- Eventual consistency across bubbles
+- `von.Manager` builds bubbles, sends JOIN and LEAVE messages, and broadcasts MOVE through the transport registry. `von.NodeBootstrap` is the assembly seam for a node.
+- `von.Bubble`, `bubble.EnhancedBubble` and `von.LocalServerTransport` (in-process transport) carry the bubble runtime.
+- `EnhancedBubble` constructs a `BubbleGhostCoordinator`, which constructs a `GhostStateManager`. This is the ghost state with dead reckoning.
+- Multi-node operation over the socket transport is not finished (`simulation/doc/ARCHITECTURE_DISTRIBUTED.md`).
 
-**Entity Migration**:
-- 2PC (Two-Phase Commit) protocol for reliability
-- Source-initiated with target approval
-- Timeout-based recovery (30s default)
-- Ghost state synchronization during migration
+#### Library classes (no construction site in `src/main`)
 
-**Bucket Scheduler**:
-- 100ms time bucket coordination
-- Wall-clock-based synchronization across nodes
-- Bounded rollback for divergence correction (GGPO-style)
+These classes have tests. A grep for `new X(` in `simulation/src/main` on 2026-12-16 finds no construction site in code for any of them. Where a match exists, it is in Javadoc:
+
+- Migration: `CrossProcessMigration`, `EntityMigrationStateMachine`, `MigrationCoordinator`
+- Causality and scheduling: `BucketScheduler`, `CausalRollback`, `EventReprocessor`, `FirefliesViewMonitor`
+- Consensus and topology: `ViewCommitteeConsensus`, `TopologyConsensusCoordinator`, `BubbleDynamicsManager`
+- VON protocols: `JoinProtocol`, `MoveProtocol`, `LeaveProtocol`, and `ghost.GhostSyncVONIntegration`
+
+Application code that wants them must construct them itself. `simulation/doc/ARCHITECTURE_DISTRIBUTED.md` gives the status of each layer, and `simulation/doc/ADR_001_MIGRATION_CONSENSUS_ARCHITECTURE.md` records the migration consensus decision.
+
+#### Entity migration
+
+- `CrossProcessMigration` implements the two-phase protocol, prepare and then commit. Its message types are in `simulation/von/MigrationProtocolMessages.java`.
+- `EntityMigrationStateMachine` has six states: `OWNED`, `MIGRATING_OUT`, `DEPARTED`, `GHOST`, `MIGRATING_IN` and `ROLLBACK_OWNED`. Listeners implement `MigrationStateListener`. A migration that times out or sees a view change rolls back.
+- The default migration timeout is 8 seconds (`EntityMigrationStateMachine.Configuration`, `migrationTimeoutMs = 8000`).
+- `MigrationCoordinator` bridges the state machine and the two-phase protocol.
+- `EventReprocessor` detects gaps with a default gap timeout of 30 seconds (`Configuration.gapTimeoutMs`), keeps a bounded lookahead window (100 to 500 ms in its class example), and replays events in causal order.
+
+#### Scheduling
+
+- `BucketScheduler` advances bubbles in 100 ms buckets (`BUCKET_DURATION_MS = 100`).
+- `CausalRollback` keeps a checkpoint window of two buckets (`MAX_ROLLBACK_BUCKETS = 2`).
 
 #### Deterministic Testing Infrastructure
 
-**Clock Interface** (H3 Determinism Epic):
-- Abstraction for time queries (`currentTimeMillis`, `nanoTime`)
-- System clock for production: `Clock.system()`
-- TestClock for deterministic testing
-- VonMessageFactory for record class time injection
+The `Clock` interface is described under Key Design Principles, section 4. The H3 determinism epic, `simulation/doc/H3_DETERMINISM_EPIC.md`, records the design. Its own phase counts predate the recount below.
 
-**Progress**: Phase 1 complete (36/113 calls converted, 31.9%)
+Raw time calls: on 2026-12-16, `src/main` contains 175 direct `System.currentTimeMillis()` or `System.nanoTime()` calls outside `Clock.java`, excluding comment lines. They are 48 in lucien, 104 in render, 19 in portal, and 4 in simulation. All four simulation calls are under `simulation/src/main/.../examples/`, so none are in simulation's runtime classes. The other modules have none.
 
-**Pattern** (Standard Clock Injection):
+Pattern (standard Clock injection):
+
 ```java
 public class MyService {
     private volatile Clock clock = Clock.system();
@@ -237,90 +242,47 @@ public class MyService {
 }
 ```
 
-**Benefits**:
-- Reproducible distributed scenarios
-- Time-travel debugging
-- Elimination of timing-dependent flakiness
-- Consistent CI/CD results
-
-**See**: [simulation/doc/H3_DETERMINISM_EPIC.md](simulation/doc/H3_DETERMINISM_EPIC.md) for complete architecture.
-
 #### Network Simulation
 
-**FakeNetworkChannel**:
-- Configurable packet loss (0-100%)
-- Latency simulation (min/max delay)
-- Message ordering control
-- Deterministic testing support (Clock-based timestamps)
+`FakeNetworkChannel` (`distributed/network`) implements `BubbleNetworkChannel` with a configurable packet loss rate (`packetLossRate`) and a fixed latency in milliseconds (`networkLatencyMs`).
 
-**GhostStateManager**:
-- Boundary entity synchronization
-- Ghost layer health monitoring
-- Cross-bubble visibility
-
-#### Migration Coordination
-
-**State Machine** (EntityMigrationStateMachine):
-- 6 states: IDLE → PREPARING → MIGRATING → COMMITTING → COMMITTED → ROLLEDBACK
-- FSM notification pattern via MigrationStateListener
-- Timeout detection and rollback
-- Event reprocessing for gap recovery
-
-**MigrationCoordinator**:
-- FSM ↔ 2PC bridge
-- Transaction coordination
-- Conflict resolution
-- Metrics collection
-
-**EventReprocessor**:
-- Gap detection (30s timeout)
-- Event ordering validation
-- Retry with exponential backoff
+`GhostStateManager` (`ghost` package) holds boundary entity state and cross-bubble visibility.
 
 ---
 
 ## Rendering and Visualization
 
-### ESVO (Efficient Sparse Voxel Octrees)
+### ESVO and ESVT
 
-**Based on Laine & Karras 2010 paper**
+ESVO (Efficient Sparse Voxel Octrees) is based on Laine & Karras 2010. ESVT (Efficient Sparse Voxel Tetrahedra) is a tetrahedral variant in the `esvt` packages.
 
-#### Core Algorithms (Complete)
+The `render` module has 264 Java files in 41 directories (counted 2026-12-16).
 
-- **8-byte unified nodes**: Child descriptor (64 bits) + contour descriptor (32 bits)
-- **Stack-based ray traversal**: GPU-optimized DDA-style descent
-- **Contour pointers**: Surface refinement for high-quality rendering
-- **Mipmapping**: Level-of-detail support
+#### ESVO Nodes and Traversal
 
-#### Rendering Pipeline
+- 8-byte unified node (`esvo/core/ESVONodeUnified.java`): a 32-bit child descriptor (leaf mask, child mask, child pointer) and a 32-bit contour descriptor (contour mask, contour pointer).
+- Ray traversal: `esvo/traversal` (`BasicRayTraversal`, `StackBasedRayTraversal`, `AdvancedRayTraversal`).
+- CPU reference: `esvo/cpu/ESVOCPUTraversal`.
+- Validation: `esvo/validation` (`ESVOReferenceComparator`, `ESVOQualityValidator`, `ESVOPerformanceBenchmark`).
 
-**CPU Path**:
-- ESVTCPURayTraverser: Reference implementation
-- ResultBufferProtocol: Standardized hit recording
-- CrossValidation: CPU ↔ GPU parity validation
+#### GPU Path
 
-**GPU Path** (LWJGL + OpenCL):
-- OpenCL kernel compilation and caching
-- Memory buffer management via FFM
-- Multi-frame rendering support
-- Performance profiling integration
+- LWJGL and OpenCL kernels under `esvo/gpu` and `esvt/gpu`.
+- GPU memory accounting in `esvo/gpu/GPUMemoryAccountant.java`.
+- Multi-frame rendering and profiling (`esvo/gpu/profiler`).
 
-**Status**: Core algorithms complete, GPU integration validated
-
-**See**: [render/doc/ESVO_COMPLETION_SUMMARY.md](render/src/test/java/com/hellblazer/luciferase/esvo/ESVO_COMPLETION_SUMMARY.md) for implementation details.
+The ESVO implementation summary is `render/src/test/java/com/hellblazer/luciferase/esvo/ESVO_COMPLETION_SUMMARY.md`. It is in the test tree.
 
 ### JavaFX Visualization (Portal)
 
-**Capabilities**:
-- 3D mesh generation and rendering
-- Collision visualization
-- Spatial index visualization
-- Interactive camera controls
+Capabilities: 3D mesh generation and rendering, collision visualization, spatial index visualization, and interactive camera controls.
 
-**Components**:
-- CollisionVisualizationTest: Debug visualization
-- CollisionDebugSystem: Real-time collision display
-- Mesh utilities: Procedural mesh generation
+Components:
+
+- `collision/CollisionVisualizer`, `collision/CollisionDebugViewer` and `collision/CollisionProfiler` show collisions.
+- `collision/SpatialIndexDebugVisualizer` shows spatial indexes.
+- `mesh` and `inspector` hold mesh handling and the spatial inspector.
+- `web/SpatialInspectorServer` serves a web view of the spatial index.
 
 ---
 
@@ -328,50 +290,30 @@ public class MyService {
 
 ### Concurrency Model
 
-**No `synchronized` keyword allowed**:
-- ConcurrentSkipListMap for ordered concurrent access
-- CopyOnWriteArrayList for thread-safe iteration
-- volatile fields for visibility guarantees
-- Optimistic concurrency control (lock-free entity updates)
-
-**ObjectPool Pattern**:
-- Reduce GC pressure in hot paths
-- Used for: k-NN, collision, ray intersection, frustum culling
-- Thread-local pools for cache-line optimization
+See Key Design Principles, section 2. Prefer the concurrent collections there; `synchronized` appears in production code.
 
 ### Error Handling
 
-**Logging** (SLF4J + Logback):
-- `private static final Logger log = LoggerFactory.getLogger(ClassName.class);`
-- Debug logging for spatial operations, performance metrics
-- Test classes use `logback-test.xml` configuration
-- **Important**: Use `{}` placeholders, NOT Python-style `{:.2f}`
+Logging uses SLF4J with Logback. Each class declares `private static final Logger log = LoggerFactory.getLogger(ClassName.class);`. Test sources in `lucien/src/test/resources` carry a `logback-test.xml`. SLF4J placeholders are `{}`. Python-style specifiers such as `{:.2f}` are not supported.
 
-**Validation**:
-- Precondition checks via IllegalArgumentException
-- Null safety via @NotNull annotations
-- Invariant checks in critical paths
+Precondition checks throw `IllegalArgumentException`.
 
 ### Performance Profiling
 
-**JMH Benchmarks**:
-- Standardized benchmark process
-- Automated metric extraction
-- Documentation auto-update via `performance-full` profile
-
-**DSOC (Dynamic Scene Occlusion Culling)**:
-- Auto-disable on >20% overhead
-- Adaptive Z-buffer sizing
-- Lazy allocation (3+ occluder threshold)
+JMH benchmarks: `lucien/pom.xml` defines the `performance`, `performance-full` and related profiles. `lucien/doc/PERFORMANCE_METRICS_MASTER.md` is the record of figures.
 
 ### Testing Strategy
 
-**Unit Tests**: 2200+ tests across all modules
-**Integration Tests**: Distributed scenarios, multi-bubble simulations
-**Performance Tests**: JMH benchmarks with `-Pperformance` profile
-**Deterministic Tests**: Clock-based time control for reproducibility
+Unit tests: about 9,800 test annotation lines (`@Test`, `@ParameterizedTest`, `@RepeatedTest`, `@Property`, `@Example`) in 1,184 of the 1,323 Java files under `src/test` (grep, 2026-12-16). This counts annotations, not executed tests.
 
-**Flaky Test Handling**:
+Integration tests: distributed scenarios and multi-bubble simulations in `simulation`.
+
+Performance tests: tagged `@Tag("performance")` and run with `-Pperformance`. Tests tagged `@Tag("performance-long")` run with `-Pperformance-long`. The default test cycle excludes both (root `pom.xml`, `test.excluded.groups`).
+
+Deterministic tests: `Clock`-based time control.
+
+Flaky test handling uses `@DisabledIfEnvironmentVariable` with a reason that names the cause:
+
 ```java
 @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
     disabledReason = "Flaky: probabilistic test")
@@ -379,77 +321,36 @@ public class MyService {
 
 ---
 
-## Architecture Decision Records
+## Architecture Decisions
 
 ### Key Decisions
 
-**Spatial Indexing**:
-- Generic `AbstractSpatialIndex<Key, ID, Content>` design for code reuse
-- ConcurrentSkipListMap over dual HashMap/TreeSet (54-61% memory savings)
-- S0-S5 tetrahedral subdivision (100% cube tiling, no gaps/overlaps)
-- 12-DOP exact containment: `contains12DOP()` (11 ops), `intersects12DOP()` / `intersectsTet12DOP()` (18 ops) replace determinant-based methods
+Spatial indexing:
 
-**Distributed Simulation**:
-- Clock interface for deterministic testing (H3 Epic)
-- 2PC protocol for reliable entity migration
-- Bucket-based time synchronization (100ms buckets)
-- Ghost layer for boundary synchronization
+- Generic `AbstractSpatialIndex<Key, ID, Content>` for code reuse.
+- `ConcurrentSkipListMap` for node storage.
+- Six-tetrahedron Kuhn decomposition of each cube cell, with tetrahedron types matching t8code's dtet types (RDR-010).
+- Exact 12-DOP containment, from March 2026: `Tet.contains12DOP()` (11 ops) replaced the determinant-based test, `Tet.intersects12DOP()` (AABB against tet, 21 ops: 12 comparisons and 9 subtractions) replaced the SAT test for AABBs, and `Tet.mayIntersectTet12DOP()` (tet against tet, 18 ops: 12 comparisons and 6 anchor differences) is a conservative filter: it never misses an intersection, but it can report disjoint tets as intersecting.
 
-**Rendering**:
-- ESVO 8-byte unified nodes (Laine & Karras 2010)
-- Stack-based ray traversal (GPU-optimized)
-- CPU reference implementation for validation
+Distributed simulation:
 
-**Performance**:
-- FFM API for native memory management
-- Object pooling for GC reduction
-- Lock-free concurrency control
-- SIMD operations where applicable
+- `Clock` interface for deterministic testing (H3 epic).
+- Two-phase protocol for entity migration, in the library path `CrossProcessMigration`.
+- 100 ms bucket time coordination in `BucketScheduler`, a library class.
+- Ghost layer for boundary synchronization, constructed by `EnhancedBubble`.
 
----
+Rendering:
 
-## Future Architecture Directions
+- ESVO 8-byte unified nodes (Laine & Karras 2010).
+- Stack-based ray traversal.
+- CPU reference implementation for validation.
 
-**H3 Determinism Epic**:
-- Phases 2-4: Convert remaining 77 System.* calls (68.1%)
-- Complete deterministic testing coverage
+Performance:
 
-**Phase 7D Entity Migration**:
-- Ghost physics integration
-- View stability optimization
-- End-to-end migration testing
-
-**ESVO Rendering**:
-- GPU warp coherence optimization (H6)
-- SIMD vectorization for 4-wide ray bundles (H5)
-- Contour integration for surface refinement (H7)
+- GPU memory accounting by byte quota in `GPUMemoryAccountant`. There is no FFM code in `src/main`.
+- Object pools for hot paths.
+- Concurrent collections for shared state.
 
 ---
 
-## Related Documentation
-
-### Core Architecture
-- [lucien/doc/LUCIEN_ARCHITECTURE.md](lucien/doc/LUCIEN_ARCHITECTURE.md) - Spatial indexing details
-- simulation/doc/CONSOLIDATION_MASTER_OVERVIEW.md - Simulation architecture
-- [render/doc/ESVO_COMPLETION_SUMMARY.md](render/src/test/java/com/hellblazer/luciferase/esvo/ESVO_COMPLETION_SUMMARY.md) - ESVO implementation
-
-### Design Documentation
-- [simulation/doc/H3_DETERMINISM_EPIC.md](simulation/doc/H3_DETERMINISM_EPIC.md) - Clock interface architecture
-- simulation/doc/SIMULATION_BUBBLES.md - Bubble-based simulation
-- [lucien/doc/PERFORMANCE_METRICS_MASTER.md](lucien/doc/PERFORMANCE_METRICS_MASTER.md) - Performance characteristics
-
-### Developer Documentation
-- [CONTRIBUTING.md](CONTRIBUTING.md) - Contribution guidelines
-- [CLAUDE.md](CLAUDE.md) - Claude Code development guide
-- [README.md](README.md) - Project overview and quick start
-
----
-
-**Questions or Feedback?**
-
-Contact: hal.hildebrand@gmail.com
-GitHub: [@Hellblazer](https://github.com/Hellblazer)
-
----
-
-**License**: AGPL v3.0
+**License**: see the [LICENSE](LICENSE) file.

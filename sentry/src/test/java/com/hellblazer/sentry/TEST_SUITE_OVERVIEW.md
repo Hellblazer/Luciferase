@@ -1,113 +1,73 @@
 # Sentry Test Suite Overview
 
-This document describes the comprehensive test suite for validating the MutableGrid and Grid functionality with a focus on Delaunay constraint validation.
+**Last Updated**: 2026-12-16
+**Status**: Current
 
-## Test Files
+This describes the test classes in `sentry/src/test/java/com/hellblazer/sentry` and the methods they contain at HEAD. Method names were checked against the sources on 2026-12-16. The suite was not run for this revision, so no pass or fail results are recorded here.
 
-### 1. MutableGridTest.java
+## Test files
 
-The main test class containing:
+### MutableGridTest.java
 
-- **smokin()**: Original smoke test with 2048 points and motion simulation
-- **testBasicTracking()**: Basic vertex insertion and tracking
-- **testContainment()**: Point containment validation within grid bounds
-- **testDelaunayPropertySmallSet()**: Delaunay validation with controlled small point sets
-- **testVertexRemoval()**: Vertex untracking functionality
-- **testRebuild()**: Grid rebuild after vertex movement
-- **testTetrahedronProperties()**: Individual tetrahedron validation
-- **testVertexConnectivity()**: Vertex neighbor relationships and symmetry
-- **testLocationQueries()**: Point location within tetrahedralization
-- **testEdgeCases()**: Handling of degenerate cases (collinear, coplanar points)
-- **testFlipOperations()**: Validation that flips maintain Delaunay property
-- **testModeratePerformance()**: Performance scaling tests
-- **testVoronoiRegions()**: Voronoi region computation
-- **testConcurrentModificationSafety()**: Thread safety during iteration
-- **testManualFlipValidation()**: Manual validation with known point configurations
+Tests `MutableGrid` as a whole:
 
-### 2. DelaunayValidationTest.java
+- `smokin()`: smoke test over a motion sequence
+- `testBasicTracking()`: insertion and tracking
+- `testContainment()`: points inside and outside the bounding tetrahedron
+- `testDelaunayPropertySmallSet()`: Delaunay checks on a small point set
+- `testRebuild()`: rebuild after vertices move
+- `testTetrahedronProperties()`: per-tetrahedron checks
+- `testVertexConnectivity()`: vertex neighbour relations
+- `testLocationQueries()`: point location
+- `testEdgeCases()`: collinear and coplanar input
+- `testFlipOperations()`: flips keep the Delaunay property
+- `testModeratePerformance()`: scaling at moderate size
+- `testVoronoiRegions()`: Voronoi region output
+- `testManualFlipValidation()`: hand-picked configurations
 
-Focused Delaunay constraint validation with manual calculations:
+### DelaunayValidationTest.java
 
-- **testRegularTetrahedron()**: Validation with perfect regular tetrahedron
-- **testCoSphericalPoints()**: Handling of points on same sphere
-- **testGridPoints()**: Regular 3D grid validation
-- **testDegenerateCases()**: Collinear and coplanar point handling
-- **testFlipScenarios()**: 2-3 and 3-2 flip validation
-- **testVertexMetrics()**: Detailed vertex property validation
-- **testScalingBehavior()**: Performance scaling analysis
+Delaunay checks with hand-computed configurations:
 
-### 3. FlipAlgorithmValidationTest.java
+- `testRegularTetrahedron()`, `testCoSphericalPoints()`, `testGridPoints()`
+- `testDegenerateCases()`, `testFlipScenarios()`, `testVertexMetrics()`, `testScalingBehavior()`
 
-Detailed flip algorithm validation:
+### FlipAlgorithmValidationTest.java
 
-- **test1to4Flip()**: Basic 1->4 flip operation
-- **testFlipTopology()**: Topological consistency after flips
-- **testFlip4to1()**: 4->1 flip validation
-- **testCascadingFlips()**: Multiple cascading flip scenarios
-- **testEarQueueManagement()**: Ear queue processing during flips
-- **testDegenerateFlipCases()**: Handling of near-degenerate configurations
+Flip-level tests:
 
-## Helper Methods Added
+- `test1to4Flip()`, `testFlipTopology()`, `testCascadingFlips()`, `testEarQueueManagement()`, `testDegenerateFlipCases()`
+- `flip4to1` is exercised through a subclass that counts calls.
 
-### Tetrahedron.java
+### VertexTest.java and TetrahedralizationTest.java
 
-- **circumsphereRadius()**: Calculate circumsphere radius
-- **volume()**: Calculate tetrahedron volume
-- **isDegenerate()**: Check for near-zero volume
-- **minDihedralAngle()**: Calculate minimum dihedral angle for quality
-- **isDelaunay()**: Validate Delaunay property against vertex set
-- **getValidationMetrics()**: Comprehensive validation metrics
+- `VertexTest.testFlip4to1` calls `flip4to1` directly.
+- `TetrahedralizationTest` also calls `flip4to1`.
 
-### Vertex.java
+### Other test classes
 
-- **getStarSize()**: Count incident tetrahedra
-- **isOnConvexHull()**: Check if vertex is on convex hull
-- **getAverageEdgeLength()**: Calculate average edge length to neighbors
-- **getValidationMetrics()**: Vertex validation metrics
-- **hasValidStar()**: Validate star connectivity
+`AggressiveReleaseTest`, `AllocationPerformanceTest`, `AllocationStrategyTest`, `CachedHilbertSortingTest`, `HilbertSortingTest`, `LandmarkIndexHullExitTest`, `OrientedFaceTest`, `RebuildPerformanceTest`, `RebuildTest`, `TestCases`, `TestTimeInsert`, `TetrahedronPoolTest`, `TetrahedronTest`, and `WalkingDistanceBenchmark` (a `main` class). The `benchmark` package is described in `benchmark/README.md`.
 
-## Validation Approach
+## Methods the tests rely on
 
-1. **Delaunay Property**: For each tetrahedron, verify no other vertex lies within its circumsphere
-2. **Topological Consistency**: Verify bidirectional neighbor relationships
-3. **Geometric Validity**: Check for degenerate tetrahedra (near-zero volume)
-4. **Connectivity**: Ensure all vertices are properly connected in the tetrahedralization
-5. **Flip Correctness**: Validate that flip operations maintain all constraints
+Helper methods that exist for validation:
 
-## Test Results
+- `Tetrahedron`: `circumsphereRadius()`, `volume()`, `isDegenerate()`, `minDihedralAngle()`, `isDelaunay(Iterable<Vertex>)`, `getValidationMetrics()`
+- `Vertex`: `getStarSize()`, `isOnConvexHull()`, `getAverageEdgeLength()`, `getValidationMetrics()`, `hasValidStar()`
 
-The tests reveal:
+## Validation approach
 
-- The implementation correctly handles most cases
-- Some Delaunay violations occur with specific point configurations
-- The tests successfully identify these violations for debugging
-- Performance scales well with point count
-- Degenerate cases are handled without crashes
+1. **Delaunay property**: for each tetrahedron, no other vertex lies inside its circumsphere.
+2. **Topology**: neighbour links are symmetric, and each vertex's adjacent tetrahedron contains it.
+3. **Geometry**: degenerate (near-zero volume) tetrahedra are reported.
+4. **Flips**: each flip keeps the topology and the Delaunay property.
 
-## Usage
-
-Run all tests:
+## Running
 
 ```bash
-
 mvn test -pl sentry
-
-```
-
-Run specific test class:
-
-```bash
-
-mvn test -Dtest=MutableGridTest -pl sentry
-mvn test -Dtest=DelaunayValidationTest -pl sentry
-mvn test -Dtest=FlipAlgorithmValidationTest -pl sentry
-
-```
-
-Run specific test method:
-
-```bash
-
-mvn test -Dtest=MutableGridTest#testDelaunayPropertySmallSet -pl sentry
-
+mvn test -pl sentry -Dtest=MutableGridTest
+mvn test -pl sentry -Dtest=DelaunayValidationTest
+mvn test -pl sentry -Dtest=FlipAlgorithmValidationTest
+mvn test -pl sentry -Dtest=MutableGridTest#testDelaunayPropertySmallSet
 ```

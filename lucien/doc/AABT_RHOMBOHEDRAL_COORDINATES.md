@@ -1,5 +1,13 @@
 # Axis-Aligned Bounding Tetrahedra via Rhombohedral Coordinates
 
+**Last Updated**: 2026-12-16
+**Status**: Refuted (research record)
+**Owner**: Project Maintainers
+
+This is a record of an explored approach. The approach was refuted, and no code in lucien implements it. The `AABR`
+record shown below does not exist in the source tree (checked 2026-12-16). The type numbering in the code is the t8code
+dtet numbering; see [AABT_12DOP_EXACT_CONTAINMENT.md](AABT_12DOP_EXACT_CONTAINMENT.md).
+
 ## Motivation
 
 RDR-001 demonstrated that exact tetrahedral geometry (SAT intersection) is 10-100x slower than AABB comparisons, despite achieving 50-80% candidate reduction. The per-test cost of SAT (~100 ops) swamps the savings from fewer candidates.
@@ -94,7 +102,7 @@ a.minTz ≤ b.minTz && b.maxTz ≤ a.maxTz
 
 ### Volume Ratios (to be benchmarked empirically)
 
-For a single S0 tetrahedron within its enclosing cube:
+For a single type-0 tetrahedron within its enclosing cube (the values below were predictions, not measurements):
 
 | Bounding Volume | Relative Volume | Containment Cost |
 |----------------|----------------|-----------------|
@@ -102,24 +110,27 @@ For a single S0 tetrahedron within its enclosing cube:
 | Rhombohedron (AABR) | TBD — expected ~0.5-0.7 | 6 comparisons + 3 additions |
 | Exact tetrahedron | 1/6 ≈ 0.167 | 4 determinants (~84 ops) |
 
-The rhombohedron should be significantly tighter than the AABB while having essentially the same computational cost. It won't be as tight as the exact tetrahedron, but the 10-100x cost difference makes the rhombohedron the practical sweet spot.
+The prediction at the time was that the rhombohedron would be tighter than the AABB at the same cost. The refutation in the Status section shows that prediction was wrong for the FCC transform.
 
-## Relationship to S0-S5 Decomposition
+## Relationship to the Kuhn decomposition
 
-The S0-S5 characteristic tetrahedra are defined by orderings of rescaled coordinates (u, v, w) within a cube cell:
+The six Kuhn tetrahedra are defined by orderings of rescaled coordinates (u, v, w) within a cube cell:
 
-| Type | Ordering |
+The table below is the ordering of the six Kuhn tetrahedra in the t8code numbering used by the code today. It replaces
+the S0-S5 labels this record used when it was written.
+
+| Type | Ordering of (u, v, w) |
 |------|----------|
-| S0 | u ≥ v ≥ w |
-| S1 | v > u ≥ w |
-| S2 | w ≥ u > v |
-| S3 | w ≥ v ≥ u |
-| S4 | u ≥ w > v |
-| S5 | v > w ≥ u |
+| 0 | u ≥ w ≥ v |
+| 1 | u ≥ v ≥ w |
+| 2 | v ≥ u ≥ w |
+| 3 | v ≥ w ≥ u |
+| 4 | w ≥ v ≥ u |
+| 5 | w ≥ u ≥ v |
 
-Each S-type tetrahedron sits inside its enclosing cube. The rhombohedron (AABR) of a tet in tetrahedral coordinates is tighter than the cube's AABB because the tetrahedral axes are aligned with the tetrahedron's natural geometry.
+Each tetrahedron sits inside its enclosing cube. The rhombohedron (AABR) of a tet in tetrahedral coordinates is tighter than the cube's AABB because the tetrahedral axes are aligned with the tetrahedron's natural geometry.
 
-**The S0 tetrahedron's AABR**: To compute, convert all 4 vertices of an S0 tet to tetrahedral coordinates and take min/max on each axis. This gives a rhombohedron that tightly bounds the tetrahedron — tighter than the AABB but with identical test cost.
+**The AABR of type 0**: convert all four vertices of a type-0 tet to tetrahedral coordinates and take min and max on each axis. The hypothesis was that this bound is tighter than the AABB at the same test cost. The refutation above says it is not.
 
 ## Conversion to/from Current Tet Representation
 
@@ -132,22 +143,25 @@ This is a one-time O(1) computation (4 vertices × 3 additions + 3 min/max passe
 
 ## Status: REFUTED
 
-The paniq FCC transform produces identical AABR bounds for all 6 S-types within a cube — zero tightening over AABB. V0 and V7 (shared by all S-types) dominate min/max on all 3 tet axes. The rhombohedron is actually 4x larger than the AABB in Cartesian volume. See critique findings below.
+The paniq FCC transform produces identical AABR bounds for all six types within a cube, so it gives no tightening over
+the AABB. The corner vertices V0 and V7, which every type shares, set the min and max on all three tetrahedral axes.
+The rhombohedron is larger than the cube in Cartesian volume. The volume ratio is not measured in this record; the
+critique that found the refutation is not kept in the repository.
 
 The FCC transform may still be useful for **neighbor-finding** (ghost-layer construction in the Forest module), but NOT for bounding volumes.
 
 **Next direction**: Type-specific difference coordinates and/or k-DOP. See follow-up analysis.
 
-## Open Questions (moot — hypothesis refuted)
+## Open questions (moot, hypothesis refuted)
 
-1. **Exact tightness ratio**: What is the volume of the rhombohedron vs the AABB for each S-type? Need to compute with concrete numbers.
-2. **Entity bounds**: Can entity bounds (currently AABB) be expressed as AABR for tighter Tetree queries?
-3. **Mixed queries**: When the query is a Cartesian AABB and the tree uses AABR, is the intersection test still O(1)?
-4. **Integration with existing code**: Can the current `aabt` interface be backed by AABR instead of exact Tet geometry?
+1. Exact tightness ratio: the volume of the rhombohedron against the AABB for each type. Not computed.
+2. Entity bounds: Can entity bounds (currently AABB) be expressed as AABR for tighter Tetree queries?
+3. Mixed queries: When the query is a Cartesian AABB and the tree uses AABR, is the intersection test still O(1)?
+4. Integration with existing code: Can the current `aabt` interface be backed by AABR instead of exact Tet geometry?
 
 ## References
 
 - paniq's gist: https://gist.github.com/paniq/3afdb420b5d94bf99e36 (T3: `8aacbffc2832d10e`)
-- RDR-001: `docs/rdr/RDR-001-axis-aligned-bounding-tetrahedra.md`
+- RDR-001: `docs/rdr/RDR-001-axis-aligned-bounding-tetrahedra.md` (repository root)
 - RDR-001 post-mortem: `docs/rdr/post-mortem/001-axis-aligned-bounding-tetrahedra.md`
-- Tet.java: S0-S5 vertex definitions, `coordinates()`, `containsUltraFast()`
+- `Tet.java` (`tetree/`): `coordinates()` and `contains12DOP()`. `containsUltraFast()` is no longer in the source.

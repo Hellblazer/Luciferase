@@ -1,91 +1,57 @@
-# CameraView Enhancement Documentation
+# CameraView Controls
 
-## Overview
+**Last Updated**: 2026-12-16
+**Status**: Current
 
-Enhanced the CameraView class with comprehensive panning capabilities and improved camera movement controls.
+This describes the input handling of `com.hellblazer.luciferase.portal.CameraView` at HEAD. Behaviour and method names were checked against `portal/src/main/java/com/hellblazer/luciferase/portal/CameraView.java` on 2026-12-16.
 
-## New Features Added
+## What CameraView is
 
-### 1. Enhanced Keyboard Controls
+`CameraView` is a `final class` that extends `ImageView`. It renders a `SubScene` through a `PerspectiveCamera` into a snapshot and shows that snapshot. The constructor takes the `SubScene`. `startViewing()` starts the timer that redraws the snapshot. `getCamera()`, `getRx()`, `getRy()`, `getRz()` and `getT()` expose the camera and its transform.
 
-- **W/S**: Move forward/backward along Z-axis
-- **A/D**: Strafe left/right along X-axis  
-- **Q/E**: Move up/down along Y-axis (new)
-- **R**: Reset camera to default position (new)
-- **SPACE**: Toggle pan mode (new)
-- **SHIFT**: Fast movement modifier (existing)
-- **CTRL**: Slow/precise movement modifier (enhanced)
+Input is only handled after `setFirstPersonNavigationEnabled(true)`. Setting it to `false` removes the mouse and key handlers.
 
-### 2. Enhanced Mouse Controls
+## Keyboard
 
-- **Left Button Drag**:
-  - Default: Rotate camera view
-  - Pan Mode: Pan camera in XY plane
-- **Right Button Drag**: Zoom in/out (changed from X-axis zoom to Y-axis)
-- **Middle Button Drag**: Pan in XY plane
-- **Mouse Wheel**: Zoom in/out (new)
+| Key | Action |
+|-----|--------|
+| W, S | Move the camera along Z (forward, back) |
+| A, D | Move along X (strafe left, right) |
+| Q, E | Move along Y (down, up) |
+| R | Call `resetCamera()` |
+| Space | Toggle pan mode (`isPanning()`, `setPanning(boolean)`) |
 
-### 3. New Pan Mode
+Shift multiplies the movement step by 5 (step 50 instead of 10). Ctrl sets the step to 2 for fine movement.
 
-- Toggle with SPACE key
-- When enabled, left mouse drag pans instead of rotates
-- Visual feedback through isPanning() method
+## Mouse
 
-### 4. Configurable Navigation Speeds
+| Input | Default action | Pan mode |
+|-------|----------------|----------|
+| Primary button drag | Rotate the view (yaw and pitch) | Pan in X and Y |
+| Secondary button drag | Zoom (Z translation, from vertical drag) | Zoom |
+| Middle button drag | Pan in X and Y | Pan in X and Y |
+| Wheel | Multiply or divide the camera Z by 1.05 per event | Same |
 
-```java
+For drags, Ctrl sets the step modifier to 0.1 and Shift to 50. The default modifier is 10.
 
-// Set custom navigation speeds
-cameraView.setNavigationSpeeds(panSpeed, rotateSpeed, zoomSpeed);
+## Speeds
 
-```
+Defaults: pan 1.0, rotate 1.0, zoom 10.0. `setNavigationSpeeds(double pan, double rotate, double zoom)` changes them. The speeds scale mouse drags only. Key steps are fixed at 10, 50 with Shift, and 2 with Ctrl.
 
-### 5. New Public Methods
+## Reset
 
-- `resetCamera()`: Reset camera to default position and orientation
-- `setNavigationSpeeds(double pan, double rotate, double zoom)`: Configure navigation speeds
-- `isPanning()`: Get current pan mode state
-- `setPanning(boolean panning)`: Set pan mode programmatically
+`resetCamera()` sets the camera translation to (0, 0, -1500), sets the rotation angles to rx = -10 and ry = -45 degrees, and rz to 0.
 
-## Code Changes
+## Saving and restoring state
 
-### Fixed Issues
+`saveCameraState()` returns a `CameraView.CameraState` with the translation and rotation values. `restoreCameraState(CameraState)` applies one.
 
-1. Fixed Rotate axes - ry and rz were incorrectly set to X_AXIS, now properly set to Y_AXIS and Z_AXIS
-2. Enabled initial camera angles that were commented out
-3. Added mouse wheel zoom support
-
-### Implementation Details
-
-- Added state variables for pan mode and navigation speeds
-- Enhanced keyboard handler with vertical movement and pan toggle
-- Modified mouse drag handler to support pan mode
-- Added scroll event handler for mouse wheel zoom
-- Implemented camera reset functionality
-
-## Usage Example
+## Example
 
 ```java
-
-CameraView cameraView = new CameraView(subScene);
-cameraView.setFirstPersonNavigationEabled(true);
-
-// Configure navigation speeds
+var cameraView = new CameraView(subScene);
+cameraView.setFirstPersonNavigationEnabled(true);
 cameraView.setNavigationSpeeds(1.5, 1.0, 15.0);
-
-// Enable pan mode by default
 cameraView.setPanning(true);
-
-// Start the view timer
 cameraView.startViewing();
-
 ```
-
-## Benefits
-
-1. More intuitive navigation with standard 3D application controls
-2. Pan mode allows easier scene exploration without rotation
-3. Vertical movement enables full 3D navigation
-4. Mouse wheel provides quick zoom control
-5. Reset function helps users recover from disorientation
-6. Configurable speeds allow adaptation to different scene scales

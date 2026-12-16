@@ -1,24 +1,17 @@
 # Test Framework & Configuration Guide
 
-**Last Updated**: 2026-02-08
-**Status**: AUTHORITATIVE REFERENCE - Comprehensive consolidation of test patterns and recent fixes
+**Last Updated**: 2026-12-16
+**Status**: Reference. Consolidates test patterns and recent fixes; thresholds checked against test sources on 2026-12-16.
 **Scope**: Luciferase test framework, performance test thresholds, CI/CD integration
-**Version**: 1.1
+**Version**: 1.2
 
-> **Note**: This is the single authoritative reference for test framework documentation. Other test-related documents (TESTING_PATTERNS.md, DISABLED_TESTS_POLICY.md) reference this guide and provide domain-specific specializations.
+> **Note**: This is the reference for test framework documentation. Other test-related documents (`simulation/doc/TESTING_PATTERNS.md`, `simulation/doc/DISABLED_TESTS_POLICY.md`) refer to this guide and cover domain-specific topics.
 
 ---
 
 ## Executive Summary
 
-This guide consolidates test framework documentation, recent performance test fixes, and threshold adjustments made during PrimeMover 1.0.6 upgrade. It serves as the authoritative reference for:
-
-- Test configuration and execution patterns
-- Performance test thresholds and their justification
-- Flaky test handling strategies
-- CI/CD integration and test batching
-- Timeout values and load constraints
-- Deterministic testing patterns (Clock interface)
+This guide covers test configuration, performance test thresholds and their justification, flaky test handling, CI test batching, timeout values, and the Clock-based deterministic testing pattern. Thresholds and file references were checked against the test sources on 2026-12-16. Commit hashes were checked against git history on the same date.
 
 ---
 
@@ -40,7 +33,7 @@ This guide consolidates test framework documentation, recent performance test fi
 ### Standard Commands
 
 ```bash
-# Run all tests
+# Run all tests (tests tagged "performance" are excluded by default)
 mvn test
 
 # Run specific module tests
@@ -53,21 +46,27 @@ mvn test -Dtest=ClassName
 mvn test -Dtest=TestName -Dsurefire.rerunFailingTestsCount=0
 
 # Run tests with output visible
-VERBOSE_TESTS=1 mvn test
+VERBOSE_TESTS=true mvn test
 
-# Run performance benchmarks
+# Run performance-tagged tests, except performance-long (about 8 minutes on 16 cores)
 mvn test -Pperformance
 
-# Full verify with metrics extraction
+# Run the multi-hour performance-long classes
+mvn test -Pperformance-long
+
+# Run one tagged performance class by name, with no profile
+mvn test -pl lucien -Dtest=OctreeVsTetreeBenchmark
+
+# Full verify with metrics extraction (profile defined in lucien/pom.xml); known not to produce metrics (bead ro3k6)
 mvn clean verify -Pperformance-full
 ```
 
 ### Test Output
 
-Test output is **suppressed by default** to reduce noise. Enable verbose output with:
+Test output is suppressed only in tests that use `TestOutputSuppressor`, which is in the lucien module (3 test files use it). Enable verbose output with `VERBOSE_TESTS=true`. The flag is parsed with `Boolean.parseBoolean`, so `VERBOSE_TESTS=1` does not enable it.
 
 ```bash
-VERBOSE_TESTS=1 mvn test
+VERBOSE_TESTS=true mvn test
 ```
 
 ---
@@ -85,16 +84,18 @@ Performance tests in Luciferase have specific thresholds that vary based on exec
 
 #### 1. ForestConcurrencyTest (lucien module)
 
-**Location**: `lucien/src/test/java/.../forest/ForestConcurrencyTest.java`
+**Location**: `lucien/src/test/java/com/hellblazer/luciferase/lucien/forest/ForestConcurrencyTest.java`
 
-**Configuration**:
+**Configuration** (`testConcurrentEntityOperations`):
 ```java
-// Line 79-83
+// Lines 87-88
 int numThreads = 5;              // Reduced from default for CI stability
 int operationsPerThread = 30;    // Reduced load to avoid timeout
 // Comment: "Under full test suite load, further reduction needed to avoid timeout"
-assertTrue(latch.await(45, TimeUnit.SECONDS), ...);  // 45-second timeout
+assertTrue(latch.await(45, TimeUnit.SECONDS), ...);  // Line 164: 45-second timeout
 ```
+
+This test method carries `@DisabledIfEnvironmentVariable(named = "CI", matches = "true")` (line 78), so it is skipped in CI. The second concurrency method in the same class (`numThreads = 10`, line 186) has no CI annotation.
 
 **Recent Fix** (commit efad4be3):
 - Problem: Timeout under full test suite execution
@@ -105,7 +106,7 @@ assertTrue(latch.await(45, TimeUnit.SECONDS), ...);  // 45-second timeout
 - Thread count: 5
 - Operations per thread: 30
 - Timeout: 45 seconds
-- Lock contention: High (ReentrantReadWriteLock)
+- Lock contention: high. `ForestEntityManager` uses a `ReentrantReadWriteLock`.
 
 **When to Adjust**:
 - If test consistently times out in CI: Reduce numThreads to 3-4
@@ -114,85 +115,84 @@ assertTrue(latch.await(45, TimeUnit.SECONDS), ...);  // 45-second timeout
 
 #### 2. VolumeAnimatorGhostTest (simulation module)
 
-**Location**: `simulation/src/test/java/.../animation/VolumeAnimatorGhostTest.java`
+**Location**: `simulation/src/test/java/com/hellblazer/luciferase/simulation/animation/VolumeAnimatorGhostTest.java`
 
 **Configuration**:
 ```java
-// Lines 47-48: Class-level disable
+// Line 288-289: method-level disable on testNoPerformanceRegression
 @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-    disabledReason = "Ghost animation performance test: 189% overhead varies with CI runner speed, optimization planned for Phase 7B.5+")
+    disabledReason = "Flaky performance test: Ghost animation overhead varies with CI runner performance")
+void testNoPerformanceRegression() {
 
-// Lines 335-340: Performance threshold in testNoPerformanceRegression
+// Line 349: performance threshold in testNoPerformanceRegression
 assertTrue(overhead < 1.5,  // 150% overhead tolerance
     "Ghost animation overhead should be < 150%, was: " + (overhead * 100) + "%");
 ```
 
+The class itself is not disabled. Only `testNoPerformanceRegression` is skipped in CI. The other tests in the class run there.
+
 **Recent Fix** (commit b1084c26):
-- Problem: Performance overhead varies with CI runner speed (189% vs 50% local)
-- Solution: Disabled entire test class in CI, increased acceptance threshold to 150%
+- Problem: Performance overhead varies with CI runner speed (189% vs 50% local, as recorded in the commit and earlier revisions of this guide)
+- Solution: Disabled `testNoPerformanceRegression` in CI, increased acceptance threshold to 150%
 - Status: Optimization planned for Phase 7B.5+ (caching and batching)
 
 **Threshold Values**:
 - Current acceptance: 150% overhead (temporary, will be optimized)
 - Target for Phase 7B.5+: <100% overhead
-- Issue: 189% overhead when run under CI load (disabled to prevent false failures)
-- Success Criteria (original): <5% for 100 ghosts (from test comments)
+- Issue: 189% overhead when run under CI load (recorded value; not re-measured on 2026-12-16)
+- Success criterion (original): <5% for 100 ghosts (from earlier test comments)
 
 **When to Adjust**:
 - If optimizations implemented: Reduce threshold toward 100% target
 - If Phase 7B.5 caching complete: Remove CI disable and enforce <100%
-- Testing locally: Run with `mvn test -Dtest=VolumeAnimatorGhostTest` (not disabled locally)
+- Testing locally: Run with `mvn test -Dtest=VolumeAnimatorGhostTest`
 
 #### 3. MultiBubbleLoadTest (simulation module)
 
-**Location**: `simulation/src/test/java/.../distributed/grid/MultiBubbleLoadTest.java`
+**Location**: `simulation/src/test/java/com/hellblazer/luciferase/simulation/distributed/grid/MultiBubbleLoadTest.java`
 
-**Test 1: testBasic3x3GridLoad**
+**Test 1: testBasic3x3GridLoad** (450 entities, 1000 ticks)
 ```java
-// Lines 126-151
-double maxFrameMs = metrics.getMaxFrameTimeMs();
-assertTrue(maxFrameMs < 50.0, "Max tick latency should be <50ms");
+// Line 147
+assertTrue(maxFrameMs < 50.0, "Max tick latency should be <50ms, got " + maxFrameMs + "ms");
 ```
 
-**Test 2: testHeavyLoad500Entities** (CI-Disabled)
+**Test 2: testHeavyLoad500Entities** (CI-Disabled, 500 entities)
 ```java
-// Line 156: Disabled in CI
+// Line 156: disabled in CI
 @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
     disabledReason = "Flaky performance test: P99 tick latency exceeds required <25ms threshold in CI environment")
 
-// Lines 182-187: Threshold adjusted for full suite load
-long p99Ns = calculatePercentile(samples, 99.0);
-double p99Ms = p99Ns / 1_000_000.0;
-// "Under full suite execution, system contention causes latency variance"
-// "Measured 39.1ms during concurrent test execution"
-assertTrue(p99Ms < 50.0, "P99 tick latency must be <50ms");  // Relaxed from 25ms
+// Line 187: threshold adjusted for full suite load
+assertTrue(p99Ms < 50.0, "P99 tick latency must be <50ms, got " + p99Ms + "ms");
+// Line 184 comment: "Measured 39.1ms during concurrent test execution" (recorded value)
 ```
 
 **Test 3: testLatencyDistribution** (CI-Disabled)
 ```java
-// Line 394: Disabled in CI
+// Line 394: disabled in CI
 @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
     disabledReason = "Flaky performance test: P99 tick latency threshold (<25ms) varies with system load")
 
 // Lines 436-437
-assertTrue(p99Ms < 25.0, "P99 must be <25ms");            // Fails under full suite load
-assertTrue(p999Ms < 50.0, "P99.9 must be <50ms");
+assertTrue(p99Ms < 25.0, "P99 must be <25ms, got " + p99Ms + "ms");            // Fails under full suite load
+assertTrue(p999Ms < 50.0, "P99.9 must be <50ms (acceptable spike), got " + p999Ms + "ms");
 ```
 
 **Recent Fixes** (commits d61f26e2, b1084c26):
 - Problem: P99 latency threshold of 25ms unrealistic under full test suite load
 - Solution: Disabled tests in CI, relaxed testHeavyLoad500Entities to 50ms
-- Measured: 39.1ms P99 during concurrent test execution
+- Measured: 39.1ms P99 during concurrent test execution (recorded in the test comment)
 
 **Threshold Summary**:
 
 | Test | Configuration | Threshold | CI Disabled | Notes |
 |------|---------------|-----------|------------|-------|
 | Basic 3x3 | 450 entities, 1000 ticks | Max <50ms | No | Always runs |
-| Heavy 500 | 500 entities, 1000 ticks | P99 <50ms | Yes | Was <25ms, relaxed for contention |
-| Latency Distribution | 500 entities, 1000 ticks | P99 <25ms | Yes | Unrealistic under full load |
-| Ghost Sync | 500 entities, 500 ticks | Mean <20ms | No | Always runs |
-| Scaling 4vs9 | Mixed configs | Cost ratio <3.0 | No | Loose tolerance for variance |
+| Heavy 500 | 500 entities | P99 <50ms | Yes | Was <25ms, relaxed for contention |
+| Latency Distribution | Not re-verified | P99 <25ms, P99.9 <50ms | Yes | Unrealistic under full load |
+| Ghost Sync | Not re-verified | Mean <20ms | No | Always runs |
+| Scaling 4vs9 | Not re-verified | Cost ratio between 0.3 and 3.0 | No | Loose tolerance for variance |
 
 **When to Adjust**:
 - If full suite still times out: Reduce entity counts further
@@ -202,32 +202,32 @@ assertTrue(p999Ms < 50.0, "P99.9 must be <50ms");
 
 #### 4. Phase5IntegrationTest (simulation module)
 
-**Location**: `simulation/src/test/java/.../metrics/Phase5IntegrationTest.java`
+**Location**: `simulation/src/test/java/com/hellblazer/luciferase/simulation/metrics/Phase5IntegrationTest.java`
 
-**Test: testLatencyTrackingEndToEnd** (10 samples — p99 IS the max sample)
+**Test: testLatencyTrackingEndToEnd** (10 samples; with 10 samples, p99 is the maximum sample)
 ```java
 assertThat(stats.avgLatencyMs()).isLessThan(10.0);   // Regression guard: avg dilutes one hiccup ~10x
 assertThat(stats.p99LatencyMs()).isLessThan(100.0);  // System target only (was <10ms p99, flaked)
 ```
 
-**Test: testGhostLatencyUnder100ms** (100 samples — p99 = rank 99, ~2 bad samples to fail)
+**Test: testGhostLatencyUnder100ms** (100 samples; p99 is rank 99)
 ```java
 assertThat(stats.p99LatencyMs()).isLessThan(100.0);  // Target: <100ms
 assertThat(stats.avgLatencyMs()).isLessThan(5.0);    // Replaces former <1ms p99 (flake-prone tail)
 ```
 
 **Recent Fix** (Luciferase-d5afj):
-- Problem: `<10ms` p99 assertion on an InMemoryGhostChannel flaked at 28.16ms in CI batch-1 under runner contention (run 27443289525, on a portal-only PR — no simulation code changed, confirming contention not regression)
-- Solution: **average-based regression bounds** instead of tight p99 bounds. A single scheduler hiccup dominates a small-sample p99 (with 10 samples, p99 = max), but is diluted ~N× in the average — so the avg bound stays stable under CI contention while still failing on a uniform hot-path regression (e.g. accidental blocking call in `InstrumentedGhostChannel.sendBatch` or `LatencyTracker.record`). p99 assertions retain only the declared 100ms system target (`SimulationConfig.latencyAlertThresholdMs` default).
+- Problem: `<10ms` p99 assertion on an InMemoryGhostChannel flaked at 28.16ms in CI batch-1 under runner contention (run 27443289525, on a portal-only PR, so no simulation code changed)
+- Solution: **average-based regression bounds** instead of tight p99 bounds. A single scheduler hiccup dominates a small-sample p99 (with 10 samples, p99 = max), but is diluted about N-fold in the average. The average bound stays stable under CI contention and still fails on a uniform hot-path regression, such as an accidental blocking call in `InstrumentedGhostChannel.sendBatch` or `LatencyTracker.record`. p99 assertions keep only the 100ms system target (`SimulationConfig.latencyAlertThresholdMs`, default 100).
 - Same contention class as MultiBubbleLoadTest P99 (above), different remedy: avg bounds run everywhere (no CI-disabled strict variant needed) because the smoothed statistic is robust at these sample counts.
 
 **Threshold Values**:
-- testLatencyTrackingEndToEnd: avg <10ms, p99 <100ms (flake event would have passed: one 28ms spike over 10 samples → avg ≈ 2.8ms)
-- testGhostLatencyUnder100ms: avg <5ms, p99 <100ms (one 28ms spike over 100 samples → avg contribution ≈ 0.28ms)
+- testLatencyTrackingEndToEnd: avg <10ms, p99 <100ms (one 28ms spike over 10 samples gives an avg of about 2.8ms)
+- testGhostLatencyUnder100ms: avg <5ms, p99 <100ms (one 28ms spike over 100 samples adds about 0.28ms to the avg)
 
 **When to Adjust**:
-- Not CI-disabled — tracking coverage and the avg regression guard run everywhere
-- If avg bounds ever flake in CI (would require sustained contention across most samples, not a single hiccup): re-diagnose before relaxing — that pattern looks like a real regression
+- Not CI-disabled: tracking coverage and the avg regression guard run everywhere
+- If avg bounds ever flake in CI (would require sustained contention across most samples, not a single hiccup): re-diagnose before relaxing, since that pattern looks like a real regression
 - Root-cause alternative: Clock injection (`InstrumentedGhostChannel.setClock`) would make latency deterministic; covered by the Clock-injection sweep (Luciferase-mt7hi)
 
 ---
@@ -258,19 +258,25 @@ void testProbabilisticBehavior() {
 
 ### Examples in Codebase
 
-**1. VolumeAnimatorGhostTest (Performance variance)**
-```java
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-    disabledReason = "Ghost animation performance test: 189% overhead varies with CI runner speed")
-class VolumeAnimatorGhostTest { ... }
-```
+The annotation is applied per method in these examples. Each `disabledReason` string is copied from the source.
 
-**2. testNoPerformanceRegression (Timing-dependent)**
+**1. VolumeAnimatorGhostTest (Performance variance)**
 ```java
 @Test
 @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
     disabledReason = "Flaky performance test: Ghost animation overhead varies with CI runner performance")
 void testNoPerformanceRegression() { ... }
+```
+
+**2. ForestConcurrencyTest (Lock contention)**
+```java
+@Test
+@DisabledIfEnvironmentVariable(
+    named = "CI",
+    matches = "true",
+    disabledReason = "Flaky: High lock contention under CI load causes timeout (45s). ForestEntityManager uses ReentrantReadWriteLock with write contention during concurrent insert/update/remove operations."
+)
+void testConcurrentEntityOperations() { ... }
 ```
 
 **3. testHeavyLoad500Entities (Latency threshold)**
@@ -335,17 +341,17 @@ If a test suspected of flakiness:
 
 ## Deterministic Testing Patterns
 
-### Clock Interface (H3 Epic - Phase 1 Complete)
+### Clock Interface
 
-**Status**: 31.9% of time calls converted (Phase 1 complete, Phases 2-4 planned)
+Status (grep on 2026-12-16): 175 direct `System.currentTimeMillis()` or `System.nanoTime()` calls remain in `src/main` outside `Clock.java`, excluding comment lines. The breakdown is in the H3 Epic Phase Breakdown below.
 
-**Core Abstraction**:
+**Core Abstraction** (`common/src/main/java/com/hellblazer/luciferase/common/time/Clock.java`):
 ```java
 public interface Clock {
     long currentTimeMillis();
     default long nanoTime() { return System.nanoTime(); }
-    static Clock system() { return System::currentTimeMillis; }
-    static Clock fixed(long fixedTime) { return () -> fixedTime; }
+    static Clock system() { ... }        // production clock
+    static Clock fixed(long fixedTime) { ... }
 }
 ```
 
@@ -366,8 +372,7 @@ public class MyService {
 // In tests:
 @Test
 void testTimeBasedBehavior() {
-    var testClock = new TestClock();
-    testClock.setMillis(1000L);
+    var testClock = new TestClock(1000L);
     var service = new MyService();
     service.setClock(testClock);
     service.doWork();
@@ -376,44 +381,27 @@ void testTimeBasedBehavior() {
 }
 ```
 
-**Record Class Pattern (VonMessageFactory)**:
-```java
-public record MigrationMessage(String id, long timestamp) {
-    public MigrationMessage {
-        timestamp = VonMessageFactory.currentTimeMillis();
-    }
-}
+**TestClock**: five copies exist in test sources (`lucien`, `lucien-distributed`, `portal`, `render`, `simulation`). They are not one shared class, and their APIs differ. The `simulation` and `lucien` copies provide `TestClock(long)`, `advance(long)` and `setTime(long)`. The `portal` and `lucien-distributed` copies have fewer methods. Check the copy in your module.
 
-// In tests:
-@BeforeEach
-void setup() {
-    var testClock = new TestClock();
-    VonMessageFactory.setClock(testClock);
-}
-
-@Test
-void testMessageTimestamp() {
-    testClock.setMillis(1000L);
-    var msg = new MigrationMessage("id", 0);
-    assertEquals(1000L, msg.timestamp());  // Deterministic!
-}
-```
+**Record classes**: a record cannot hold a mutable `Clock` field. Pass a `Clock` to an overloaded constructor that computes the timestamp, as described in [CONTRIBUTING.md](CONTRIBUTING.md#record-classes). `VonMessageFactory` is not in the tree.
 
 ### H3 Epic Phase Breakdown
 
-**Phase 0 (Complete)**: Foundation - Clock interface, TestClock, VonMessageFactory
-**Phase 1 (Complete)**: Critical files - 8 files, 36 calls (31.9%)
-**Phase 2 (Planned)**: Business logic - 18 files, 25 calls
-**Phase 3 (Planned)**: Metrics - 18 files, 30 calls
-**Phase 4 (Planned)**: Low priority - 17 files, 20 calls
-**Total**: 113 System.* calls → 0 (only in Clock/TestClock)
+The H3 epic plan (`simulation/doc/H3_DETERMINISM_EPIC.md`) has its own phase counts from an earlier date. They are not re-checked here. The current recount, from `src/main` outside `Clock.java`, excluding comment lines, on 2026-12-16:
+
+- lucien: 48
+- render: 104
+- portal: 19
+- simulation: 4, all under `simulation/src/main/.../examples/`
+- common, sentry, lucien-distributed, grpc, geometry, dyada-java: 0
+- Total: 175
 
 ### Best Practices
 
 1. **Use volatile Clock field**: Ensures thread visibility without synchronization
 2. **Setter injection**: Avoids breaking existing callers
 3. **Default to Clock.system()**: Production defaults to system clock
-4. **For records**: Use VonMessageFactory pattern (cannot have mutable fields)
+4. **For records**: Take the timestamp from a `Clock` passed to the constructor (see CONTRIBUTING.md)
 
 ---
 
@@ -421,7 +409,7 @@ void testMessageTimestamp() {
 
 ### Lock Contention in ForestConcurrencyTest
 
-**Issue**: ReentrantReadWriteLock in ForestEntityManager causes high contention
+**Issue**: `ReentrantReadWriteLock` in `ForestEntityManager` causes high contention
 
 **Symptom**: Test timeout when thread count too high or full test suite load
 
@@ -443,12 +431,12 @@ assertTrue(latch.await(45, TimeUnit.SECONDS), ...);
 
 **Issue**: Processing 100 ghosts with animation adds overhead that varies with system load
 
-**Measurement**: 50% overhead locally, 189% overhead in CI
+**Measurement**: 50% overhead locally and 189% in CI, as recorded in earlier revisions of this guide (not re-measured on 2026-12-16)
 
 **Threshold**: Currently 150% (temporary, will be optimized)
 
 **Solution Path**:
-1. Phase 7B.4 (current): Document overhead, disable in CI to prevent false failures
+1. Phase 7B.4 (recorded status): Document overhead, disable in CI to prevent false failures
 2. Phase 7B.5 (planned): Implement caching/batching to reduce to <100%
 3. Phase 7B.6 (planned): Re-enable with <100% threshold
 
@@ -471,31 +459,31 @@ void testFailureRecovery() { ... }
 
 ### Parallel GitHub Actions Workflow
 
-**Total Runtime**: 9-12 minutes (vs 20-30+ sequential)
+The workflow is `.github/workflows/maven.yml`. Its jobs are `compile`, five `test-batch-N` jobs, `test-other-modules` and `build-status`.
 
 **Architecture**:
-1. **Compile job**: Maven Central optimization, 54 seconds
-2. **6 parallel test batches**: Distributed by module/category
-3. **Aggregator job**: Collects results
+1. **Compile job**: `./mvnw clean test-compile install -DskipTests`, with Maven Central first in the repository order (54 seconds in the 2026-01-13 run recorded in `.github/CI_PERFORMANCE_METRICS.md`)
+2. **Test jobs**: five simulation batches, each selecting a `ci-batch-N` profile in `simulation/pom.xml`, plus `test-other-modules`. The jobs run in parallel and restore the compile cache.
+3. **Aggregator job** (`build-status`): fails if any test job failed
 
-**Test Batches**:
+**Test batches** (composition from the current workflow and `simulation/pom.xml`, checked 2026-12-16):
 
-| Batch | Modules | Runtime | Notes |
-|-------|---------|---------|-------|
-| test-batch-1 | bubble, behavior, metrics | 1 min | Fast unit tests |
-| test-batch-2 | von, transport | 8-9 min | Integration tests |
-| test-batch-3 | causality, migration | 4-5 min | State machines |
-| test-batch-4 | distributed, network, delos | 8-9 min | Consensus/migration |
-| test-batch-5 | consensus, ghost | 45-60 sec | Fast checks |
-| test-other-modules | grpc, common, lucien, sentry, render, portal, dyada | 3-4 min | Mixed |
+| Job | Selection | Packages |
+|-----|-----------|----------|
+| test-batch-1 | `-pl simulation -Pci-batch-1` | bubble, behavior, metrics, validation, tumbler, viz, spatial, lifecycle, config, events |
+| test-batch-2 | `-pl simulation -Pci-batch-2` | von, transport, integration, topology, animation, entity, persistence, scheduling, tick |
+| test-batch-3 | `-pl simulation -Pci-batch-3` | causality, distributed/migration, distributed/grid |
+| test-batch-4 | `-pl simulation -Pci-batch-4` | distributed (top level), distributed/integration, distributed/network, delos |
+| test-batch-5 | `-pl simulation -Pci-batch-5` | consensus, ghost |
+| test-other-modules | `-pl grpc,common,lucien,lucien-distributed,sentry,render,portal,dyada-java` | All tests in those modules, with `render.excludedGroups` and `portal.excludedGroups` overridden to exclude memory-intensive and JavaFX tests |
+
+The `geometry` module (one test class) is in no job. The longest batches were 2 and 4, at 8-9 minutes each in the 2026-01-13 runs (`.github/CI_PERFORMANCE_METRICS.md`). Those figures predate the current batch composition.
 
 ### Performance Metrics
 
 **Reference**: `.github/CI_PERFORMANCE_METRICS.md`
 
-**Key Optimization**: Maven repositories reordered to place Maven Central first
-- Avoids 10-12 minute GitHub Packages timeout
-- Reduces total CI time by 50%
+**Key Optimization**: Maven repositories reordered to place Maven Central first. In the 2026-01-13 runs, compile time fell from 10-12 minutes to 54 seconds.
 
 ---
 
@@ -503,7 +491,7 @@ void testFailureRecovery() { ... }
 
 ### Summary of Recent Changes
 
-All changes made during PrimeMover 1.0.6 upgrade + test framework consolidation:
+Changes made during the PrimeMover 1.0.6 upgrade and the test framework consolidation. Commit hashes were checked against git history on 2026-12-16. Each entry describes the commit at the time it was made.
 
 **Commit: d61f26e2** "Adjust performance test thresholds for full test suite execution"
 - Updated MultiBubbleLoadTest thresholds
@@ -516,7 +504,7 @@ All changes made during PrimeMover 1.0.6 upgrade + test framework consolidation:
 - Changes: Timeout adjusted to 45 seconds
 
 **Commit: b1084c26** "Adjust ghost animation performance threshold to accommodate system load variance"
-- Disabled VolumeAnimatorGhostTest in CI
+- Disabled the performance test `testNoPerformanceRegression` in CI (at HEAD, the annotation is on that method only)
 - Context: 189% overhead varies with CI runner
 - Changes: Performance threshold increased to 150% (temporary)
 
@@ -525,16 +513,7 @@ All changes made during PrimeMover 1.0.6 upgrade + test framework consolidation:
 - Context: TetrahedralCentroid vs cube center confusion
 - Changes: Uses correct `tet.coordinates()` method
 
-### Impact Analysis
-
-**Positive**: Tests now pass reliably in CI without false failures
-
-**Trade-offs**: Some tests disabled in CI, performance assertions relaxed
-
-**Timeline for Optimization**:
-- Phase 7B.5: Ghost animation caching/batching (target <100% overhead)
-- Phase 7B.5+: Re-enable latency distribution tests
-- Phase H3.7.2-4: Remaining Clock interface conversions
+The changes above let the tests pass reliably in CI. The cost is that some tests are disabled in CI and some performance assertions are relaxed. The remaining work is Phase 7B.5 (ghost animation caching and batching, target under 100% overhead), re-enabling the latency distribution tests after Phase 7B.5, and Phases H3.7.2 to H3.7.4 (the remaining Clock conversions).
 
 ---
 
@@ -556,13 +535,13 @@ assertTrue(latch.await(60, TimeUnit.SECONDS), ...);
 
 ### VolumeAnimatorGhostTest Performance Varies
 
-**Symptom**: Overhead measured as 50% locally, 189% in CI
+**Symptom**: Overhead measured as 50% locally, 189% in CI (recorded values)
 
 **Cause**: System load affects animation loop performance
 
 **Status**: Temporary limitation, optimized in Phase 7B.5
 
-**Current**: Disabled in CI to prevent false failures
+**Current**: `testNoPerformanceRegression` is disabled in CI to prevent false failures
 
 **Workaround**: Run locally with `mvn test -Dtest=VolumeAnimatorGhostTest`
 
@@ -581,9 +560,9 @@ assertTrue(latch.await(60, TimeUnit.SECONDS), ...);
 
 **Symptom**: Can't see test logs
 
-**Solution**: Enable verbose output
+**Solution**: Enable verbose output (only `TestOutputSuppressor` tests are affected; `1` is not accepted)
 ```bash
-VERBOSE_TESTS=1 mvn test
+VERBOSE_TESTS=true mvn test
 ```
 
 ### Clock Interface Not Injected
@@ -596,7 +575,7 @@ VERBOSE_TESTS=1 mvn test
 1. Inject Clock field: `private volatile Clock clock = Clock.system();`
 2. Add setter: `public void setClock(Clock clock) { this.clock = clock; }`
 3. Use in code: `clock.currentTimeMillis()` instead of `System.currentTimeMillis()`
-4. Update tests with TestClock injection
+4. Update tests with TestClock injection (check the copy in your module for its constructor and setter)
 
 ---
 
@@ -604,37 +583,26 @@ VERBOSE_TESTS=1 mvn test
 
 ### Related Documentation
 
-- **H3_DETERMINISM_EPIC.md**: Complete Clock interface implementation plan
-- **CLAUDE.md**: General development guidance (updated with links to this guide)
+- **H3_DETERMINISM_EPIC.md** (`simulation/doc/`): Clock interface implementation plan
+- **CLAUDE.md**: General development guidance
 - **.github/CI_PERFORMANCE_METRICS.md**: CI/CD performance data
 - **simulation/doc/TECHNICAL_DECISION_PARALLEL_CI.md**: Parallel CI architecture
 
 ### Test Files with Recent Fixes
 
-- `lucien/src/test/java/.../forest/ForestConcurrencyTest.java` (efad4be3)
-- `simulation/src/test/java/.../animation/VolumeAnimatorGhostTest.java` (b1084c26)
-- `simulation/src/test/java/.../distributed/grid/MultiBubbleLoadTest.java` (d61f26e2)
+- `lucien/src/test/java/com/hellblazer/luciferase/lucien/forest/ForestConcurrencyTest.java` (efad4be3)
+- `simulation/src/test/java/com/hellblazer/luciferase/simulation/animation/VolumeAnimatorGhostTest.java` (b1084c26)
+- `simulation/src/test/java/com/hellblazer/luciferase/simulation/distributed/grid/MultiBubbleLoadTest.java` (d61f26e2)
 
 ### Modules Affected
 
 - **lucien**: ForestConcurrencyTest, spatial indexing tests
-- **simulation**: VolumeAnimatorGhostTest, MultiBubbleLoadTest, topology tests
-- **von**: Network integration tests, distributed tests
-- **All modules**: Clock interface conversion (H3 Epic in progress)
+- **simulation**: VolumeAnimatorGhostTest, MultiBubbleLoadTest, topology tests, and the `von` package (network integration and distributed tests)
+- **render, portal, lucien-distributed**: each has its own `TestClock` copy
+- **Clock interface conversion**: 175 call sites remain in `src/main`, outside `Clock.java` (2026-12-16)
 
 ---
 
-## Document History
-
-| Date | Change | Commit |
-|------|--------|--------|
-| 2026-01-20 | Initial consolidation | knowledge-tidier |
-| 2026-01-12 | H3 Phase 1 complete | d61f26e2, efad4be3, b1084c26 |
-| 2025-08-15 | Original threshold documentation | Initial test suite |
-
----
-
-**Document Version**: 1.0
-**Last Updated**: 2026-01-20
-**Status**: Complete and consolidated
-**Next Review**: When Phase 7B.5 (ghost animation optimization) completes
+**Document Version**: 1.2
+**Last Updated**: 2026-12-16
+**Status**: Reference. Next review when Phase 7B.5 (ghost animation optimization) completes.

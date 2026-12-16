@@ -1,176 +1,143 @@
-# Physics Response System Documentation
+# Physics Response System
 
-**Date: July 7, 2025**
+**Last Updated**: 2026-12-16
+**Status**: Current
+**Owner**: Project Maintainers
 
 ## Overview
 
-The Luciferase physics response system implements realistic collision response using impulse-based methods, conservation of momentum, and constraint solving. This system is part of Phase 3 of the collision system enhancements.
+The physics response system resolves collisions between rigid bodies with impulses, and it solves joint and contact
+constraints. It lives in `lucien/src/main/java/com/hellblazer/luciferase/lucien/collision/physics/`. Collision
+detection produces the input: a `CollisionShape.CollisionResult` for each contact.
 
-## Architecture
+## Components
 
-### Core Components
+### PhysicsMaterial
 
-#### 1. PhysicsMaterial
+`PhysicsMaterial` is a record with three components:
 
-Defines material properties that affect collision response:
+- `friction`: coefficient of friction, zero or greater
+- `restitution`: bounciness, from 0 (inelastic) to 1 (elastic)
+- `density`: mass per unit volume
 
-- **Friction**: Coefficient of friction for tangential forces
-- **Restitution**: Elasticity/bounciness (0 = perfectly inelastic, 1 = perfectly elastic)
-- **Density**: Mass per unit volume
+Presets: `STEEL`, `RUBBER`, `WOOD`, `ICE`, `CONCRETE`, `GLASS` and `DEFAULT`.
 
-Includes presets for common materials (steel, rubber, wood, ice, concrete, glass).
+`PhysicsMaterial.combine(a, b)` sets the contact material for a pair of bodies:
 
-#### 2. RigidBody
+- friction is the geometric mean, `sqrt(a.friction * b.friction)`
+- restitution is the minimum, `min(a.restitution, b.restitution)`
+- density is the average, `(a.density + b.density) / 2`
 
-Represents a physics object with:
+### RigidBody
 
-- **State**: Position, orientation (quaternion), linear/angular velocity
-- **Mass Properties**: Mass, inverse mass, inertia tensor
-- **Forces**: Force and torque accumulators
-- **Damping**: Linear and angular damping coefficients
+`RigidBody(float mass, Matrix3f inertiaTensor)` creates a dynamic body. `RigidBody.createStatic()` creates a body with
+mass zero and kinematic set to true.
 
-Key methods:
+State:
 
-- `applyForce()`: Apply force at center of mass
-- `applyForceAtPoint()`: Apply force at world point (creates torque)
-- `applyImpulse()`: Instantaneous momentum change
-- `integrate()`: Update physics state over time
+- position (`Point3f`) and orientation (`Quat4f`, a quaternion)
+- linear and angular velocity
+- mass, inverse mass, inertia tensor and inverse inertia tensor
+- force and torque accumulators
+- linear and angular damping
+- a kinematic flag and a material
 
-#### 3. ImpulseResolver
+Methods that change the state:
 
-Resolves collisions between rigid bodies:
+- `applyForce(Vector3f)`: adds a force at the center of mass
+- `applyForceAtPoint(Vector3f, Point3f)`: adds a force at a world point, which also produces torque
+- `applyImpulse(Vector3f, Point3f)`: changes velocity immediately by an impulse at a world point
+- `integrate(float deltaTime)`: updates velocity from the accumulators, applies linear damping, then updates position and
+  angular velocity. Kinematic and zero-inverse-mass bodies are not integrated.
 
-- Calculates impulse magnitude using relative velocity
-- Applies normal impulse for separation
-- Applies friction impulse for tangential motion
-- Position correction for penetration resolution
-- Handles static/kinematic bodies correctly
-- No separation check - relies on collision detection
+`getVelocityAtPoint(Point3f)` returns the velocity of the material point at a world position.
 
-#### 4. InertiaTensor
+### ImpulseResolver
 
-Utility for calculating moment of inertia for various shapes:
+`ImpulseResolver.resolveCollision(RigidBody bodyA, RigidBody bodyB, CollisionShape.CollisionResult collision)` resolves one
+contact. It does the following:
 
-- Sphere: I = (2/5) *m* r²
-- Box: Different values for each axis
-- Cylinder/Capsule: Accounts for mass distribution
-- Transform method for world space conversion
-- Scale method for resizing objects
+1. Returns at once if `collision.collides` is false.
+2. Returns at once if both bodies are kinematic or have zero inverse mass.
+3. Combines the two materials with `PhysicsMaterial.combine`.
+4. Skips a contact whose bodies are already separating along the normal. A separating contact gets no impulse.
+5. Applies the normal impulse for the combined restitution. The impulse is applied in sequence over the contact manifold,
+   and the velocity is read again for each point.
+6. Applies Coulomb friction. The tangential impulse is clamped to the friction limit of the normal impulse.
+7. Corrects positions when the penetration depth exceeds the slop of 0.01. The correction is 0.8 of the excess depth,
+   split by inverse mass. Body A moves backward along the contact normal and body B moves forward.
 
-#### 5. Constraint System
+### InertiaTensor
 
-Maintains relationships between bodies:
+Static helpers that return a `Matrix3f`:
 
-- **ContactConstraint**: Prevents penetration
-- **DistanceConstraint**: Maintains fixed distance (joints)
-- Sequential impulse solving with warm starting
+- `sphere(float mass, float radius)`: `0.4 * mass * radius^2` on the diagonal, which is 2/5 of `m r^2`
+- `box(float mass, Vector3f halfExtents)`
+- `cylinder(float mass, float radius, float height)`
+- `capsule(float mass, float radius, float cylinderHeight)`
+- `scale(Matrix3f tensor, float scale)`
+- `transform(Matrix3f localTensor, Matrix3f rotation)`: converts a local tensor to world space
 
-## Physics Features
+### Constraints
 
-### Conservation Laws
+Package `collision/physics/constraints`. `Constraint` is an interface with these methods:
 
-- **Linear Momentum**: p = mv conserved in collisions
-- **Angular Momentum**: L = Iω with proper torque calculations
-- **Energy**: Controlled by restitution coefficient
+- `prepare(float deltaTime)`: computes the per-step quantities
+- `solve()`: applies one iteration of the correction
+- `getBodies()`, `isValid()`, `getError()`
 
-### Collision Response Pipeline
+Implementations:
 
-1. Detect collision (from collision detection system)
-2. Calculate relative velocity at contact point
-3. Compute impulse magnitude
-4. Apply impulse to both bodies
-5. Apply friction based on normal force
-6. Correct positions to resolve penetration
+- `ContactConstraint(RigidBody, RigidBody, ...)` keeps bodies apart. It uses Baumgarte stabilization with a factor of 0.2
+  and warm starting from the previous step.
+- `DistanceConstraint(RigidBody, RigidBody, ...)` holds a fixed distance. `setCompliance(float)` makes it soft, and it also
+  uses warm starting.
 
-### Advanced Features
+The caller drives the solver: call `prepare(deltaTime)` once per step, then `solve()` as many times as the caller chooses.
 
-- **Rotational Dynamics**: Full 3D rotation with quaternions
-- **Angular Impulse**: Torque from off-center collisions
-- **Friction Models**: Coulomb friction with clamping to normal force
-- **Soft Constraints**: Compliance for spring-like behavior
-- **Baumgarte Stabilization**: Position error correction
-- **Warm Starting**: Previous frame impulse caching for stability
+## Collision response pipeline
 
-## Integration with Collision System
+1. Detect the contact. The detector returns a `CollisionShape.CollisionResult` with `collides`, `contactPoint`,
+   `contactNormal`, `penetrationDepth` and `contactManifold`.
+2. Call `ImpulseResolver.resolveCollision(bodyA, bodyB, result)`.
+3. Call `integrate(deltaTime)` on each body.
 
-The physics response system integrates with the existing collision detection:
+The resolver handles impulses and position correction. Joints and contacts that persist across steps go through the
+`Constraint` classes.
 
-```java
-
-// Collision detection provides contact info
-CollisionResult collision = collisionDetector.checkCollision(shapeA, shapeB);
-
-// Physics response resolves the collision
-if (collision.collides) {
-    ImpulseResolver.resolveCollision(bodyA, bodyB, collision);
-}
-
-```
-
-## Performance Characteristics
-
-- **Impulse Calculation**: < 1 μs per collision
-- **Constraint Solving**: Scales linearly with constraint count
-- **Integration Step**: O(n) for n bodies
-- **Memory Usage**: ~200 bytes per rigid body
-
-## Usage Example
+## Usage example
 
 ```java
-
-// Create rigid bodies
 var sphereInertia = InertiaTensor.sphere(10.0f, 1.0f);
 var bodyA = new RigidBody(10.0f, sphereInertia);
+var bodyB = new RigidBody(10.0f, InertiaTensor.sphere(10.0f, 1.0f));
 bodyA.setMaterial(PhysicsMaterial.RUBBER);
 
-// Apply forces
 bodyA.applyForce(new Vector3f(100, 0, 0));
 
-// Integrate physics
-float deltaTime = 0.016f; // 60 FPS
+float deltaTime = 1.0f / 60.0f;
 bodyA.integrate(deltaTime);
+bodyB.integrate(deltaTime);
 
-// Handle collisions
-if (collision.collides) {
-    ImpulseResolver.resolveCollision(bodyA, bodyB, collision);
-}
-
+// result is a CollisionShape.CollisionResult from the collision detector
+ImpulseResolver.resolveCollision(bodyA, bodyB, result);
 ```
 
-## Future Enhancements
+## Tests
 
-1. **Continuous Physics**: Integration with CCD for fast objects
-2. **Constraint Types**: Hinge, ball-socket, slider joints
-3. **Soft Body Physics**: Deformable objects
-4. **Fluid Interaction**: Buoyancy and drag forces
-5. **Performance**: SIMD optimization, parallel solving
+Tests are in `lucien/src/test/java/com/hellblazer/luciferase/lucien/collision/physics/`:
 
-## Implementation Notes
+- `PhysicsMaterialTest`: presets and the combination rules
+- `RigidBodyTest` and `BasicPhysicsTest`: forces, impulses and integration
+- `ImpulseResolverTest`: collision response and position correction
+- `InertiaTensorTest`: inertia tensors for each shape
+- `constraints/ContactConstraintTest` and `constraints/DistanceConstraintOrientationTest`: constraint solving
 
-### Key Design Decisions
+No benchmark for the physics package is in the tree, so this document gives no timings.
 
-1. **No Separation Check**: The impulse resolver processes all collisions without checking if bodies are separating. This simplifies the logic and relies on the collision detection phase to provide valid collisions.
+## Future work
 
-2. **Damping Applied During Integration**: Linear and angular damping are applied during the integration step, affecting both velocity and position updates.
-
-3. **Position Correction Direction**: Bodies are pushed apart along the collision normal, with body A moving backward and body B moving forward relative to the normal direction.
-
-4. **Material Combination Rules**:
-   - Friction: Geometric mean (√(f₁ × f₂))
-   - Restitution: Minimum value (min(e₁, e₂))
-   - Density: Average ((ρ₁ + ρ₂) / 2)
-
-## Testing
-
-Comprehensive test coverage includes:
-
-- Material property validation and combination rules
-- Rigid body force and impulse application
-- Velocity integration with damping
-- Angular dynamics from off-center forces
-- Elastic and inelastic collision response
-- Position correction for overlapping bodies
-- Constraint solving for joints
-- Inertia tensor calculations for all shapes
-
-All physics calculations maintain numerical stability and physical accuracy within floating-point precision limits.
+- Continuous collision handling for fast bodies. The `ccd` package exists, but the resolver does not use it.
+- Hinge, ball-and-socket and slider joints.
+- Soft bodies.
+- Fluid forces such as buoyancy and drag.

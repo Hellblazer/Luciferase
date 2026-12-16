@@ -1,127 +1,65 @@
 # Sentry Benchmark Suite
 
-**Last Updated**: 2025-12-08
+**Last Updated**: 2026-12-16
 **Status**: Current
 
-This directory contains JMH benchmarks for measuring Sentry module performance.
+This directory holds the benchmarks for the `sentry` module. Three classes are JMH benchmarks. The rest are `main` classes that time code directly. For how the benchmark framework works, see `sentry/doc/perf/BENCHMARK_FRAMEWORK.md`.
 
-## Benchmarks
+## JMH benchmarks
 
-### FlipOperationBenchmark
+- **FlipOperationBenchmark** (5 `@Benchmark` methods): flip operations over several ear counts.
+- **DataStructureBenchmark** (13 `@Benchmark` methods): `LinkedList` and `ArrayList` access and iteration.
+- **GeometricPredicateBenchmark** (6 `@Benchmark` methods): the orientation and in-sphere predicates, in their plain and adaptive forms.
 
-- Measures baseline performance of OrientedFace.flip() operations
-- Tests with various ear counts (10, 50, 100, 200)
-- Includes LinkedList iteration patterns
+## Manual benchmarks
 
-### DataStructureBenchmark
+Each class has a `main` method and prints its own results. None of them are JMH benchmarks.
 
-- Compares LinkedList vs ArrayList performance
-- Tests random access, iteration, and removal patterns
-- Demonstrates expected improvement from Phase 1.1 optimization
+- **ObjectPoolBenchmark**: `TetrahedronPool` insertion time and reuse.
+- **LandmarkIndexBenchmark**: `LandmarkIndex` point location.
+- **CachedAdjacentVertexBenchmark**: caching of adjacent-vertex lookups.
+- **AlternativeOptimizationBenchmark**, **EarlyExitOptimizationBenchmark**, **PatchOptimizationBenchmark**, **SimpleOrdinalBenchmark**: single-technique comparisons.
+- **ManualBenchmarkRunner**, **OptimizedBenchmarkRunner**: drivers that run several of the above.
 
-### GeometricPredicateBenchmark
+`BenchmarkRunner` is a JMH launcher. Its `main` runs `FlipOperationBenchmark`.
 
-- Measures geometric predicate calculation performance
-- Tests leftOfPlane and inSphere operations
-- Includes both fast and exact versions
+## Running
 
-### ObjectPoolBenchmark
+### Baseline script
 
-- Measures TetrahedronPool performance and memory efficiency
-- Tests insertion performance with object pooling
-- Monitors pool reuse rate and memory allocation pressure
-
-### Manual Benchmarks
-
-- **ManualBenchmarkRunner**: Basic performance tests without JMH
-- **OptimizedBenchmarkRunner**: Tests ArrayList optimizations for flip operations
-- **CachedAdjacentVertexBenchmark**: Tests caching of adjacent vertex lookups
-- **LandmarkIndexBenchmark**: Tests spatial indexing performance
-
-## Running Benchmarks
-
-### Using the script (recommended)
+Run from the repository root:
 
 ```bash
-
-cd /path/to/Luciferase
 ./sentry/run-baseline-benchmark.sh
-
 ```
 
-### Manual execution:
+The script compiles the module, runs JMH on `com.hellblazer.sentry.benchmark.*`, and writes JSON and text output to `sentry/target/benchmarks/baseline-<timestamp>.json` and `.txt`. It runs the JMH classes only.
+
+### One JMH class
 
 ```bash
-
 mvn -f sentry/pom.xml clean test-compile
-java -cp [classpath] org.openjdk.jmh.Main FlipOperationBenchmark
-
+java -cp "sentry/target/test-classes:sentry/target/classes:$(mvn -f sentry/pom.xml dependency:build-classpath -q -DincludeScope=test -Dmdep.outputFile=/dev/stdout)" \
+    org.openjdk.jmh.Main FlipOperationBenchmark
 ```
 
-### Using BenchmarkRunner:
+### Manual classes
 
 ```bash
-
-mvn -f sentry/pom.xml clean test-compile
-java -cp [classpath] com.hellblazer.sentry.benchmark.BenchmarkRunner
-
+java -cp "sentry/target/test-classes:sentry/target/classes:$(mvn -f sentry/pom.xml dependency:build-classpath -q -DincludeScope=test -Dmdep.outputFile=/dev/stdout)" \
+    com.hellblazer.sentry.benchmark.ObjectPoolBenchmark
 ```
 
-## Results
+Replace the class name to run another manual benchmark.
 
-Benchmark results are saved in:
+## Recorded results (July 2025)
 
-- JSON format: `sentry/target/benchmarks/baseline-[timestamp].json`
-- Text format: `sentry/target/benchmarks/baseline-[timestamp].txt`
+These figures come from a July 2025 run. The output files were under `sentry/target/benchmarks/`, which is a build directory, and they are not in the repository. The figures cannot be re-derived from the repository at this revision. They are kept only as a record of that run and should not be compared with a current run.
 
-### Current Performance Metrics (July 2025)
+- LinkedList and ArrayList random access: ArrayList 4.32 times faster.
+- Flip operation: 0.05 µs per operation.
+- `getAdjacentVertex`: 9.45 ns per call.
+- Object pool: average insertion 25.51 µs, reuse rate 2.16 percent over the initial operations, 13.80 MB for 10 grids of 100 vertices.
+- Optimized flip with ArrayList ears: 28.03 µs average insertion. Ears-list access improvement by ear count: 1.21 times (10 ears), 1.29 (50), 4.42 (100), 11.66 (200).
 
-#### Manual Benchmarks
-
-- **LinkedList vs ArrayList Random Access**: ArrayList is 4.32x faster
-- **Flip Operation Performance**: 0.05 µs per operation
-- **getAdjacentVertex Performance**: 9.45 ns per call
-
-#### Object Pool Performance
-
-- **Average insertion time**: 25.51 µs
-- **Pool reuse rate**: 2.16% (initial operations)
-- **Memory usage**: 13.80 MB for 10 grids with 100 vertices each
-
-#### Optimized Flip Operations (ArrayList)
-
-- **Average insertion time**: 28.03 µs
-- **Ears list access improvements**:
-  - Size 10: 1.21x faster
-  - Size 50: 1.29x faster
-  - Size 100: 4.42x faster
-  - Size 200: 11.66x faster
-
-### Running Manual Benchmarks
-
-For quick performance testing without JMH:
-
-```bash
-
-# Object Pool Benchmark
-
-java -cp "sentry/target/test-classes:sentry/target/classes:$(mvn -f sentry/pom.xml dependency:build-classpath -q -DincludeScope=test -Dmdep.outputFile=/dev/stdout)" com.hellblazer.sentry.benchmark.ObjectPoolBenchmark
-
-# Manual Benchmark Runner
-
-java -cp "sentry/target/test-classes:sentry/target/classes:$(mvn -f sentry/pom.xml dependency:build-classpath -q -DincludeScope=test -Dmdep.outputFile=/dev/stdout)" com.hellblazer.sentry.benchmark.ManualBenchmarkRunner
-
-# Optimized Benchmark Runner
-
-java -cp "sentry/target/test-classes:sentry/target/classes:$(mvn -f sentry/pom.xml dependency:build-classpath -q -DincludeScope=test -Dmdep.outputFile=/dev/stdout)" com.hellblazer.sentry.benchmark.OptimizedBenchmarkRunner
-
-```
-
-## Next Steps
-
-After running baseline benchmarks:
-
-1. Save results for comparison
-2. Continue optimizations (e.g., improve pool reuse rate)
-3. Re-run benchmarks to measure improvement
-4. Document results in performance tracking documents
+The reuse rate of 2.16 percent covers only the first operations of that run.

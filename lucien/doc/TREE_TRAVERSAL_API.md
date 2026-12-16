@@ -1,455 +1,158 @@
 # Tree Traversal API Documentation
 
-**Last Updated**: 2026-01-04
+**Last Updated**: 2026-12-16
 **Status**: Current
+**Owner**: Project Maintainers
 
 ## Overview
 
-The Tree Traversal API provides flexible and efficient methods for visiting nodes and entities in spatial tree
-structures. This API supports multiple traversal strategies and is designed for tasks like spatial analysis, debugging,
-serialization, and tree visualization.
+The traversal API visits the nodes and entities of a spatial index with a visitor. It serves analysis, debugging,
+serialization and visualization. The types are in `lucien/src/main/java/com/hellblazer/luciferase/lucien/visitor/`,
+and the entry points are on `SpatialIndex` and implemented by `AbstractSpatialIndex`.
 
-## Core Concepts
+## Core types
 
 ### TreeVisitor
 
-The `TreeVisitor` interface defines callbacks for tree traversal events:
+`TreeVisitor<Key extends SpatialKey<Key>, ID extends EntityID, Content>` receives the traversal callbacks.
 
-```java
+| Method | Required | Default | Purpose |
+| ------ | -------- | ------- | ------- |
+| `boolean visitNode(SpatialIndex.SpatialNode<Key, ID> node, int level, Key parentIndex)` | yes | none | Called for each node. Under `POST_ORDER` it is called after the node's children. Under the other strategies it is called before them. Return `false` to skip the node's entities and children (other strategies), or only its entities and `leaveNode` (`POST_ORDER`). |
+| `void visitEntity(ID entityId, Content content, Key nodeIndex, int level)` | no | no-op | Called for each entity in a visited node. |
+| `void leaveNode(SpatialIndex.SpatialNode<Key, ID> node, int level, int childCount)` | no | no-op | Called after a node's children are processed. Not called when `visitNode` returned `false`. |
+| `void beginTraversal(int totalNodes, int totalEntities)` | no | no-op | Called once at the start. |
+| `void endTraversal(int nodesVisited, int entitiesVisited)` | no | no-op | Called once at the end. |
+| `boolean shouldVisitEntities()` | no | `true` | Return `false` to skip `visitEntity`. |
+| `int getMaxDepth()` | no | `-1` | Nodes more than this many levels below the start node are skipped. The start node is at depth 0. `-1` means no limit. |
 
-public interface TreeVisitor<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
-    // Called at start of traversal
-    void beginTraversal(int totalNodes, int totalEntities);
-    
-    // Called for each node (return false to skip children)
-    boolean visitNode(SpatialNode<Key, ID> node, int level, Key parentIndex);
-    
-    // Called for each entity in a node
-    void visitEntity(ID entityId, Content content, Key nodeIndex, int level);
-    
-    // Called when leaving a node
-    void leaveNode(SpatialNode<Key, ID> node, int level, int childCount);
-    
-    // Called at end of traversal
-    void endTraversal(int nodesVisited, int entitiesVisited);
-    
-    // Configuration
-    boolean shouldVisitEntities();
-    int getMaxDepth();
-}
+`SpatialIndex.SpatialNode<Key, ID>` is a record with two accessors: `sfcIndex()` returns the node's key, and
+`entityIds()` returns a copy of its entity IDs.
 
-```
+`beginTraversal` receives `-1` for both counts in `traverseFrom` and for the entity count in `traverseRegion`, because
+those totals are not known in advance.
 
 ### TraversalStrategy
 
-Supported traversal strategies:
+`TraversalStrategy` (in `visitor/`) has six values:
 
-- **DEPTH_FIRST**: Visit nodes depth-first (pre-order by default)
-- **BREADTH_FIRST**: Visit all nodes at each level before descending
-- **PRE_ORDER**: Process node before its children
-- **POST_ORDER**: Process node after its children
-- **IN_ORDER**: Process node between children (treated as pre-order for spatial trees)
-- **LEVEL_ORDER**: Similar to breadth-first, level by level
+- `DEPTH_FIRST`: visits a node, then descends into each child in turn.
+- `PRE_ORDER`: the same visiting order as `DEPTH_FIRST`.
+- `POST_ORDER`: visits a node's children first, then `visitNode` for the node, then its entities, then `leaveNode`. Because the children are already visited, a `false` from `visitNode` cannot skip them. It skips only that node's entity visits and `leaveNode`.
+- `IN_ORDER`: treated as `PRE_ORDER`, because spatial trees have no left and right child.
+- `BREADTH_FIRST` and `LEVEL_ORDER`: a FIFO queue of pending nodes, drained level by level.
+
+Under every strategy except `POST_ORDER`, `visitNode` runs before the node's children are processed, so it sees a parent
+before its children. Under `POST_ORDER` the order is reversed.
 
 ### TraversalContext
 
-Internal context tracking traversal state:
+`TraversalContext<Key, ID>` (in `visitor/`) is created once per traversal. It holds:
 
-- Visited nodes to prevent cycles
-- Queue for breadth-first traversal
-- Cancellation support
-- Statistics collection
+- the set of visited node keys, which prevents a node from being visited twice;
+- the FIFO queue used by the breadth-first strategies;
+- `cancel()` and `isCancelled()`, which stop the traversal at the next node;
+- counters for nodes and entities visited.
 
-## API Methods
+Callers do not create a context. The index does, and the context is not part of the public traversal API.
 
-### 1. Full Tree Traversal
+## Entry points
+
+All three methods take the read lock of the index for the whole traversal, so several traversals can run at once. A
+writer waits until they finish.
 
 ```java
-
-void traverse(TreeVisitor<ID, Content> visitor, TraversalStrategy strategy)
-
+void traverse(TreeVisitor<Key, ID, Content> visitor, TraversalStrategy strategy);
+void traverseFrom(TreeVisitor<Key, ID, Content> visitor, TraversalStrategy strategy, Key startNodeIndex);
+void traverseRegion(TreeVisitor<Key, ID, Content> visitor, Spatial region, TraversalStrategy strategy);
 ```
 
-Traverses the entire spatial tree using the specified strategy.
+- `traverse` starts from the index's root nodes (`getRootNodes()`) and visits the whole tree.
+- `traverseFrom` starts at one node. If the node does not exist, the visitor gets `beginTraversal(0, 0)` and
+  `endTraversal(0, 0)`, and nothing else.
+- `traverseRegion` runs `spatialRangeQuery` for the region and starts a traversal at each node the query returns,
+  skipping nodes already visited. A region that yields no bounds produces no visits.
 
-**Example:**
+`traverseFrom` reports the start node's key level, and each descendant one more. `traverseRegion` reports each region node's
+key level. In all three methods, `getMaxDepth()` counts generations below the start node, not the reported level.
 
-```java
+## Examples
 
-spatialIndex.traverse(new TreeVisitor<Key, LongEntityID, String>() {
-    @Override
-    public void beginTraversal(int totalNodes, int totalEntities) {
-        System.out.println("Starting traversal: " + totalNodes + " nodes");
-    }
-
-    @Override
-    public boolean visitNode(SpatialNode<Key, LongEntityID> node, int level, Key parentIndex) {
-        System.out.println("Node at level " + level + ": " + node.getEntityIds().size() + " entities");
-        return true; // Continue to children
-    }
-
-    @Override public void visitEntity (LongEntityID id, String content,long nodeIndex, int level){
-        System.out.println("  Entity: " + id + " - " + content);
-    }
-
-    @Override public void endTraversal ( int nodesVisited, int entitiesVisited){
-        System.out.println("Traversed " + nodesVisited + " nodes, " + entitiesVisited + " entities");
-    }
-},TraversalStrategy.DEPTH_FIRST);
-
-```
-
-### 2. Subtree Traversal
+### Count nodes and entities
 
 ```java
-
-void traverseFrom(TreeVisitor<ID, Content> visitor, TraversalStrategy strategy, long startNodeIndex)
-
-```
-
-Traverses a subtree starting from a specific node.
-
-**Example:**
-
-```java
-
-// Start from a specific spatial index
-long nodeIndex = 0x1234567890L;
-spatialIndex.
-
-traverseFrom(visitor, TraversalStrategy.BREADTH_FIRST, nodeIndex);
-
-```
-
-### 3. Region Traversal
-
-```java
-
-void traverseRegion(TreeVisitor<ID, Content> visitor, Spatial region, TraversalStrategy strategy)
-
-```
-
-Traverses only nodes that intersect with the specified region.
-
-**Example:**
-
-```java
-
-Spatial.Sphere region = new Spatial.Sphere(100, 100, 100, 50); // Center (100,100,100), radius 50
-spatialIndex.
-
-traverseRegion(visitor, region, TraversalStrategy.DEPTH_FIRST);
-
-```
-
-## Visitor Patterns
-
-### Statistics Collector
-
-```java
-
-public class StatisticsVisitor implements TreeVisitor<ID, Content> {
-    private       int                   maxDepth         = 0;
-    private       int                   totalNodes       = 0;
-    private       int                   leafNodes        = 0;
-    private       Map<Integer, Integer> nodesPerLevel    = new HashMap<>();
+public class StatisticsVisitor<Key extends SpatialKey<Key>, ID extends EntityID, Content>
+        implements TreeVisitor<Key, ID, Content> {
+    private final Map<Integer, Integer> nodesPerLevel = new HashMap<>();
     private final Map<Integer, Integer> entitiesPerLevel = new HashMap<>();
+    private int leafNodes;
 
     @Override
-    public boolean visitNode(SpatialNode<ID> node, int level, long parentIndex) {
-        totalNodes++;
-        maxDepth = Math.max(maxDepth, level);
+    public boolean visitNode(SpatialIndex.SpatialNode<Key, ID> node, int level, Key parentIndex) {
         nodesPerLevel.merge(level, 1, Integer::sum);
         return true;
     }
 
     @Override
-    public void visitEntity(ID entityId, Content content, long nodeIndex, int level) {
+    public void visitEntity(ID entityId, Content content, Key nodeIndex, int level) {
         entitiesPerLevel.merge(level, 1, Integer::sum);
     }
 
     @Override
-    public void leaveNode(SpatialNode<ID> node, int level, int childCount) {
+    public void leaveNode(SpatialIndex.SpatialNode<Key, ID> node, int level, int childCount) {
         if (childCount == 0) {
             leafNodes++;
         }
     }
-
-    public void printStatistics() {
-        System.out.println("Tree Statistics:");
-        System.out.println("  Max depth: " + maxDepth);
-        System.out.println("  Total nodes: " + totalNodes);
-        System.out.println("  Leaf nodes: " + leafNodes);
-        System.out.println("  Nodes per level: " + nodesPerLevel);
-        System.out.println("  Entities per level: " + entitiesPerLevel);
-    }
 }
 
+var stats = new StatisticsVisitor<MortonKey, LongEntityID, String>();
+spatialIndex.traverse(stats, TraversalStrategy.DEPTH_FIRST);
 ```
 
-### Tree Serializer
+### Skip a subtree
+
+Return `false` from `visitNode` to skip the node's entities and children:
 
 ```java
-
-public class TreeSerializer implements TreeVisitor<ID, Content> {
-    private final JsonWriter         writer;
-    private final Stack<JsonContext> contextStack = new Stack<>();
-
-    @Override
-    public void beginTraversal(int totalNodes, int totalEntities) {
-        writer.beginObject().name("totalNodes").value(totalNodes).name("totalEntities").value(totalEntities).name(
-        "root");
-    }
-
-    @Override
-    public boolean visitNode(SpatialNode<ID> node, int level, long parentIndex) {
-        writer.beginObject()
-              .name("index")
-              .value(node.getSpatialIndex())
-              .name("level")
-              .value(level)
-              .name("entityCount")
-              .value(node.getEntityIds().size());
-
-        if (shouldVisitEntities() && !node.getEntityIds().isEmpty()) {
-            writer.name("entities").beginArray();
-        }
-
-        contextStack.push(new JsonContext(node));
-        return true;
-    }
-
-    @Override
-    public void visitEntity(ID entityId, Content content, long nodeIndex, int level) {
-        writer.beginObject()
-              .name("id")
-              .value(entityId.toString())
-              .name("content")
-              .value(content.toString())
-              .endObject();
-    }
-
-    @Override
-    public void leaveNode(SpatialNode<ID> node, int level, int childCount) {
-        JsonContext context = contextStack.pop();
-
-        if (context.hasEntities) {
-            writer.endArray(); // entities
-        }
-
-        if (childCount > 0) {
-            writer.name("children").beginArray();
-            // Children were already written
-            writer.endArray();
-        }
-
-        writer.endObject(); // node
-    }
+@Override
+public boolean visitNode(SpatialIndex.SpatialNode<Key, ID> node, int level, Key parentIndex) {
+    return node.entityIds().size() < 100;
 }
-
 ```
 
-### Tree Validator
+### Limit depth
 
 ```java
-
-public class TreeValidator implements TreeVisitor<ID, Content> {
-    private final Set<ID>                   seenEntities = new HashSet<>();
-    private final List<String>              errors       = new ArrayList<>();
-    private final SpatialIndex<ID, Content> index;
-
-    @Override
-    public boolean visitNode(SpatialNode<ID> node, int level, long parentIndex) {
-        // Validate node properties
-        if (level > index.getMaxDepth()) {
-            errors.add("Node exceeds max depth: " + node.getSpatialIndex());
-        }
-
-        // Check for duplicate nodes
-        if (!visitedNodes.add(node.getSpatialIndex())) {
-            errors.add("Duplicate node found: " + node.getSpatialIndex());
-        }
-
-        return true;
-    }
-
-    @Override
-    public void visitEntity(ID entityId, Content content, long nodeIndex, int level) {
-        // Check for duplicate entities across nodes
-        if (!seenEntities.add(entityId)) {
-            errors.add("Entity appears in multiple nodes: " + entityId);
-        }
-
-        // Validate entity exists in entity manager
-        if (index.getEntity(entityId) == null) {
-            errors.add("Entity in tree but not in entity manager: " + entityId);
-        }
-    }
-
-    public boolean isValid() {
-        return errors.isEmpty();
-    }
+@Override
+public int getMaxDepth() {
+    return 4;
 }
-
 ```
 
-## Advanced Usage
-
-### Conditional Traversal
+### Region query
 
 ```java
-
-public class ConditionalVisitor implements TreeVisitor<ID, Content> {
-    private final Predicate<SpatialNode<ID>> nodePredicate;
-    private final Predicate<Content> entityPredicate;
-    
-    @Override
-    public boolean visitNode(SpatialNode<ID> node, int level, long parentIndex) {
-        // Only continue if node matches predicate
-        return nodePredicate.test(node);
-    }
-    
-    @Override
-    public void visitEntity(ID entityId, Content content, long nodeIndex, int level) {
-        if (entityPredicate.test(content)) {
-            processEntity(entityId, content);
-        }
-    }
-}
-
+Spatial.Sphere region = new Spatial.Sphere(100f, 100f, 100f, 50f);
+spatialIndex.traverseRegion(visitor, region, TraversalStrategy.DEPTH_FIRST);
 ```
 
-### Performance Analysis
+`Spatial.Sphere` and `Spatial.Cube` are records nested in the `Spatial` interface.
 
-```java
+## Tetree iterator
 
-public class PerformanceAnalyzer implements TreeVisitor<ID, Content> {
-    private final Map<Long, NodeMetrics> nodeMetrics = new HashMap<>();
+`tetree/TetreeIterator` has its own order enum, `TetreeIterator.TraversalOrder`, with the values `DEPTH_FIRST_PRE`,
+`DEPTH_FIRST_POST`, `BREADTH_FIRST` and `SFC_ORDER`. This enum is separate from the visitor API above.
 
-    @Override
-    public boolean visitNode(SpatialNode<ID> node, int level, long parentIndex) {
-        long startTime = System.nanoTime();
+## Known defects
 
-        NodeMetrics metrics = new NodeMetrics();
-        metrics.level = level;
-        metrics.entityCount = node.getEntityIds().size();
-        metrics.spatialIndex = node.getSpatialIndex();
+These are defects in the code at HEAD, not in this document. They are not fixed here.
 
-        // Calculate node volume/size
-        metrics.volume = calculateNodeVolume(node.getSpatialIndex());
+1. `traverse()` reports level 0 for every root node, whatever the root's key level (bead `y9noe`). `traverseFrom` and
+   `traverseRegion` report the key level, as described above.
 
-        // Store metrics
-        nodeMetrics.put(node.getSpatialIndex(), metrics);
+## Thread safety
 
-        metrics.visitTime = System.nanoTime() - startTime;
-        return true;
-    }
-
-    public void analyzeBalance() {
-        // Analyze entity distribution
-        Map<Integer, List<NodeMetrics>> byLevel = nodeMetrics.values().stream().collect(
-        Collectors.groupingBy(m -> m.level));
-
-        for (Map.Entry<Integer, List<NodeMetrics>> entry : byLevel.entrySet()) {
-            double avgEntities = entry.getValue().stream().mapToInt(m -> m.entityCount).average().orElse(0);
-
-            double variance = calculateVariance(entry.getValue(), avgEntities);
-
-            System.out.println(
-            "Level " + entry.getKey() + ": avg entities = " + avgEntities + ", variance = " + variance);
-        }
-    }
-}
-
-```
-
-### Parallel Traversal
-
-```java
-
-public class ParallelVisitor implements TreeVisitor<ID, Content> {
-    private final ForkJoinPool                                           pool    = new ForkJoinPool();
-    private final ConcurrentHashMap<Long, CompletableFuture<NodeResult>> futures = new ConcurrentHashMap<>();
-
-    @Override
-    public boolean visitNode(SpatialNode<ID> node, int level, long parentIndex) {
-        // Submit node processing to thread pool
-        CompletableFuture<NodeResult> future = CompletableFuture.supplyAsync(() -> {
-            return processNode(node, level);
-        }, pool);
-
-        futures.put(node.getSpatialIndex(), future);
-        return true; // Continue traversal
-    }
-
-    @Override
-    public void endTraversal(int nodesVisited, int entitiesVisited) {
-        // Wait for all processing to complete
-        CompletableFuture.allOf(futures.values().toArray(new CompletableFuture[0])).join();
-
-        // Aggregate results
-        aggregateResults();
-    }
-}
-
-```
-
-## Best Practices
-
-1. **Early Termination**: Return false from visitNode to skip subtrees
-2. **Memory Efficiency**: Process data during traversal rather than collecting everything
-3. **Traversal Strategy**: Choose strategy based on use case:
-    - DEPTH_FIRST for most operations
-    - BREADTH_FIRST for level-based analysis
-    - POST_ORDER for bottom-up aggregation
-4. **Entity Filtering**: Use shouldVisitEntities() to skip entity visits when not needed
-5. **Max Depth**: Set getMaxDepth() to limit traversal depth
-
-## Thread Safety
-
-Tree traversal is thread-safe for concurrent reads. The traversal holds a read lock during the entire operation.
-Multiple traversals can run concurrently.
-
-## Integration Example
-
-```java
-
-public class SpatialDebugger {
-    private final SpatialIndex<LongEntityID, GameObject> spatialIndex;
-
-    public void visualizeTree(Graphics3D graphics) {
-        spatialIndex.traverse(new TreeVisitor<LongEntityID, GameObject>() {
-            private final Stack<BoundingBox> parentBounds = new Stack<>();
-
-            @Override
-            public boolean visitNode(SpatialNode<LongEntityID> node, int level, long parentIndex) {
-                // Calculate and draw node bounds
-                BoundingBox bounds = calculateNodeBounds(node.getSpatialIndex());
-
-                Color color = getColorForLevel(level);
-                graphics.drawWireframeBox(bounds, color);
-
-                // Draw connection to parent
-                if (!parentBounds.isEmpty()) {
-                    graphics.drawLine(parentBounds.peek().getCenter(), bounds.getCenter(), color);
-                }
-
-                parentBounds.push(bounds);
-                return true;
-            }
-
-            @Override
-            public void visitEntity(LongEntityID id, GameObject obj, long nodeIndex, int level) {
-                // Draw entity in context of its node
-                graphics.drawEntity(obj, getColorForLevel(level));
-            }
-
-            @Override
-            public void leaveNode(SpatialNode<LongEntityID> node, int level, int childCount) {
-                parentBounds.pop();
-            }
-        }, TraversalStrategy.DEPTH_FIRST);
-    }
-}
-
-```
+`traverse`, `traverseFrom` and `traverseRegion` hold the index's read lock for the whole call. A visitor runs under
+that lock, so it must not call a method that takes the write lock on the same index, and it should not run long work
+that blocks writers. Traversals can overlap each other.

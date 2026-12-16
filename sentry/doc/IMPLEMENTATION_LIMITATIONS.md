@@ -1,119 +1,53 @@
 # Sentry Implementation Limitations
 
-This document describes the current limitations of the MutableGrid and Grid Delaunay triangulation implementation.
+**Last Updated**: 2026-12-16
+**Status**: Current
+**Owner**: Project Maintainers
 
-## 1. ~~Numerical Precision Issues~~ ✅ RESOLVED
+This lists the limitations of `MutableGrid` and `Grid` at HEAD (2026-12-16), with the status of each item. The analysis and alternatives are in `LIMITATION_ANALYSIS.md`. Test pass status was not run for this revision.
 
-### Current State
+## Status
 
-The implementation uses exact/adaptive geometric predicates through the `GeometryAdaptive` class, eliminating numerical precision issues.
+| Area | Status | Current behaviour |
+|------|--------|-------------------|
+| Predicate precision | Partly addressed | `GeometryAdaptive` filters with an error bound and recomputes in double precision. The fallback is not exact arithmetic. |
+| Rebuild | Implemented | `MutableGrid.rebuild` reinserts every vertex from its current coordinates. It throws `IllegalStateException` if a vertex cannot be located. |
+| Memory | Implemented | Tetrahedra are pooled by default (`TetrahedronPool`). `DIRECT` allocation is available. |
+| Vertex-tetrahedron references | Maintained, with a repair tool | `GridValidator.validateAndRepairVertexReferences` checks and repairs them. |
+| Degenerate tetrahedra | Detection only | `isDegenerate` and `isNearDegenerate` flag them. Nothing prevents them. |
+| Thread safety | Not supported | `MutableGrid` is single-threaded by contract (class Javadoc). |
+| Vertex removal | Not supported | No public method. |
+| Voronoi regions | Implemented | `Vertex.getVoronoiRegion()`. |
 
-### Status: ✅ FULLY RESOLVED
+## Details
 
-- Exact predicates implemented via `GeometryAdaptive` class
-- All Delaunay property tests pass with 0 violations
-- Grid-aligned, co-spherical, and near-degenerate configurations handled correctly
-- Adaptive precision ensures both correctness and performance
+### Predicate precision
 
-## 2. ~~Rebuild Method Issues~~ ✅ RESOLVED
+Vertex and tetrahedron predicates call `GeometryAdaptive` in the `common` module. The filter decides most calls. The fallback computes in double precision. The result can have the wrong sign for near-degenerate input. See `DELAUNAY_ALGORITHMS.md`.
 
-### Current State
+### Rebuild
 
-The `rebuild()` method works correctly and maintains all vertex-tetrahedron relationships.
+`MutableGrid.rebuild(Random)` releases all tetrahedra and inserts the vertices again. `RebuildTest` checks vertex-to-tetrahedron consistency after rebuilds.
 
-### Status: ✅ FULLY RESOLVED
+### Memory
 
-- Test results show 100% vertex reference preservation after rebuild
-- Multiple consecutive rebuilds maintain full consistency
-- `RebuildTest` verifies bidirectional consistency between vertices and tetrahedra
-- The grid remains fully functional after rebuild operations
+`TetrahedronPool` reuses released tetrahedra. `clear` and `rebuild` release all tetrahedra through the allocator. The pool reuse rate depends on the workload. No reuse rate is kept in the repository for this revision.
 
-## 3. ~~Memory Management Issues~~ ❌ MISCONCEPTION
+### Degenerate configurations
 
-### Current State
+Degenerate tetrahedra can be created. Symbolic perturbation is not implemented. `OrientedFace.flip2to3` handles one degenerate-pair case by returning fewer than three tetrahedra.
 
-There is no `untrack()` method in the current implementation. Memory is properly managed through the TetrahedronPool.
+### Thread safety
 
-### Status: ✅ PROPERLY IMPLEMENTED
+`MutableGrid` requires one thread or external synchronization. `FlipOptimizer` and `TetrahedronPoolContext` keep per-thread state.
 
-- `TetrahedronPool` provides efficient object reuse (>10% reuse rate)
-- `releaseAllTetrahedrons()` properly returns objects to pool
-- `clear()` and `rebuild()` correctly manage memory
-- No memory leaks in long-running applications
+### Vertex removal
 
-## 4. Degenerate Configuration Handling
+No public method removes a tracked vertex. `MutableGrid.flip4to1` is a protected 4-to-1 flip used by the tests.
 
-### Current State
+### Voronoi regions
 
-The system detects degenerate tetrahedra but doesn't prevent their creation or handle them specially during operations.
+`Vertex.getVoronoiRegion()` returns the faces of the Voronoi cell around a vertex. `MutableGridTest.testVoronoiRegions` covers it.
+## Test count
 
-### Status: ⚠️ PARTIAL IMPLEMENTATION
-
-- Degenerate detection flags (`isDegenerate`, `isNearDegenerate`) are implemented
-- Volume thresholds are defined (1e-10f and 1e-6f)
-- No special handling in flip operations or other algorithms
-- Could benefit from symbolic perturbation (SoS) to prevent degeneracies
-
-### Impact
-
-- Potential numerical instability in extreme cases
-- Flip operations may behave unexpectedly with degenerate tetrahedra
-
-## 5. Thread Safety
-
-### Current State
-
-The implementation is explicitly single-threaded by design, as documented in the class Javadoc.
-
-### Status: ℹ️ AS DESIGNED
-
-- Clear documentation states single-threaded design
-- External synchronization is the caller's responsibility
-- Example synchronization patterns provided in documentation
-- This is a design choice, not a limitation
-
-## 6. ~~Topological Consistency~~ ✅ MANAGED
-
-### Current State
-
-The `GridValidator` class provides comprehensive validation and repair functionality.
-
-### Status: ✅ PROPERLY MANAGED
-
-- `validateAndRepairVertexReferences()` can fix inconsistent references
-- Bidirectional consistency is maintained during normal operations
-- Validation tools available for debugging and verification
-
-## 7. Incomplete Voronoi Implementation
-
-### Current State
-
-The `voronoiRegion()` method exists but returns minimal placeholder data.
-
-### Status: ℹ️ NOT IMPLEMENTED
-
-- Method exists but doesn't compute actual Voronoi regions
-- This is a missing feature rather than a bug
-- Would require additional implementation effort
-
-## Summary of Current State
-
-| Feature | Status | Notes |
-| --------- | -------- | ------- |
-| Exact Predicates | ✅ Resolved | GeometryAdaptive provides robust computation |
-| Rebuild Functionality | ✅ Resolved | 100% vertex preservation, fully functional |
-| Memory Management | ✅ Properly Implemented | TetrahedronPool manages memory efficiently |
-| Degenerate Handling | ⚠️ Partial | Detection only, no prevention or special handling |
-| Thread Safety | ℹ️ As Designed | Single-threaded by design with clear documentation |
-| Topological Consistency | ✅ Managed | Validator available for repair if needed |
-| Voronoi Regions | ❌ Not Implemented | Feature not available |
-
-## Recent Improvements (2025)
-
-1. **Exact/Adaptive Predicates**: Full implementation eliminates all Delaunay violations
-2. **Rebuild Fixes**: Now maintains 100% vertex-tetrahedron relationships
-3. **Memory Management**: Proper pooling with efficient reuse
-4. **Validation Framework**: GridValidator provides repair capabilities
-5. **Comprehensive Testing**: 60 tests validate all functionality
-
-The Sentry module is now production-ready for Delaunay tetrahedralization with the main limitation being the lack of Voronoi region computation and limited handling of degenerate configurations.
+Counted 2026-12-16: 83 `@Test` annotations in 32 Java files under `sentry/src/test`.

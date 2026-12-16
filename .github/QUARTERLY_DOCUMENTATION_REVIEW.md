@@ -3,7 +3,8 @@
 **Purpose**: Procedure template for maintaining documentation accuracy and currency through systematic quarterly reviews.
 
 **Frequency**: Every 3 months
-**Procedure Updated**: 2026-02-08
+**Last Updated**: 2026-12-16
+**Procedure Updated**: 2026-12-16
 **Owner**: Documentation Owner (to be assigned)
 
 **Note**: This is a TEMPLATE/PROCEDURE document. For actual review results, see `.github/reviews/quarterly-review-*.md` files.
@@ -66,17 +67,17 @@ This checklist ensures all Luciferase documentation remains accurate, consistent
 
 These documents contain non-negotiable technical truths. Verify they remain accurate:
 
-- [ ] **CLAUDE.md - Geometry Calculations** (lines 141-149)
+- [ ] **CLAUDE.md - Geometry Calculations** (the "Critical Architecture Notes" section; it was at lines 141-149 in an older revision and is at about lines 195-200 as of 2026-12-16)
   - Verify cube center formula: `origin + cellSize/2`
   - Verify tetrahedron centroid formula: `(v0+v1+v2+v3)/4`
   - Confirm no conflicting information elsewhere
-  - **Test**: Run TetS0S5SubdivisionTest to verify implementation
+  - **Test**: No `TetS0S5SubdivisionTest` exists in the tree (checked 2026-12-16). Use `T8codeDtetOracleTest` (`lucien/src/test/.../tetree/`) or find the current subdivision test by name.
 
 - [ ] **S0_S5_TETRAHEDRAL_SUBDIVISION.md**
   - Verify 6 tetrahedra tile cube perfectly
   - Confirm 100% containment claim
   - Check no gaps/overlaps documented
-  - **Test**: Run TetS0S5SubdivisionTest and verify 100% success
+  - **Test**: Same as above; the named test does not exist.
 
 - [ ] **TM_INDEX_LIMITATIONS_AND_SOLUTIONS.md**
   - Verify tmIndex() is O(level) documented
