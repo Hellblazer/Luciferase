@@ -37,7 +37,8 @@ import com.hellblazer.luciferase.common.time.Clock;
  * <p><b>Status Transition Logic</b>:
  * <ul>
  *   <li>HEALTHY → SUSPECTED: After 2 consecutive barrier timeouts</li>
- *   <li>SUSPECTED → FAILED: After failureConfirmationMs elapses</li>
+ *   <li>SUSPECTED → FAILED: After failureConfirmationMs elapses, but only when a caller invokes
+ *       {@link #checkTimeouts()}; nothing in main code schedules it (see {@link #startMonitoring()})</li>
  * </ul>
  *
  * <p><b>Clock Injection</b>: Uses the common-module {@link Clock} type, enabling deterministic testing.

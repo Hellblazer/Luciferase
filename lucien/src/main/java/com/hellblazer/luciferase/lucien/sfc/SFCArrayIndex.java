@@ -39,7 +39,8 @@ import java.util.stream.Stream;
  * <ul>
  *   <li>No tree subdivision - flat array structure</li>
  *   <li>No balancing operations - not needed for flat structure</li>
- *   <li>Uses cells(Q) algorithm for efficient range queries (≤8 intervals for 3D)</li>
+ *   <li>Uses cells(Q) algorithm for efficient range queries (interval count is the number of Morton runs in the
+ *       box: 1 for an aligned power-of-two cube, otherwise unbounded by a small constant; see {@link #cellsQ})</li>
  *   <li>Simpler insertion - direct SFC mapping without subdivision</li>
  * </ul>
  *
@@ -135,8 +136,9 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
      * any other box it depends on the box's position and size, and there is no
      * small constant bound: a 3x3x3 box at the origin gives 13 intervals, 4x4x4
      * at cell (1,1,1) gives 42, 6x6x6 at (1,1,1) gives 104, 8x8x8 at (1,1,1)
-     * gives 194. In those cubes the count grew roughly with the box's surface
-     * area; that growth is measured, not proven.
+     * gives 194. For the cubes of side 4, 6 and 8 at (1,1,1) the count was about
+     * 0.44, 0.48 and 0.51 times 6d&sup2; (d = side, 6d&sup2; = surface area in cells);
+     * that is measured on those three cubes, not proven.
      *
      * This method delegates to the unified {@link LitmaxBigmin} algorithm
      * for optimal interval computation.
