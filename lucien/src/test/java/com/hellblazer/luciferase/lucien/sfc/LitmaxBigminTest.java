@@ -35,7 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
  * - bigmin() skips invalid Morton codes efficiently
  * - computeIntervals() produces correct intervals
  * - Interval coverage is complete (no gaps)
- * - Interval count is optimal (at most 8 for 2x2x2)
+ * - Interval count is optimal (a 2x2x2 box has 8 cells, so at most 8 intervals; larger boxes have no such bound)
  *
  * @author hal.hildebrand
  */

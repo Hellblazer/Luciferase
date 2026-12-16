@@ -43,7 +43,7 @@ class MortonTraversalTest {
         var intervals = traversal.rangeQuery(bounds, level);
 
         assertFalse(intervals.isEmpty(), "Should produce intervals");
-        assertTrue(intervals.size() <= 8, "2x2x2 query should produce at most 8 intervals");
+        assertTrue(intervals.size() <= 8, "2x2x2 query has 8 cells, so at most 8 intervals (larger boxes have no such bound)");
 
         // Count total cells - should be 8
         long totalCells = 0;

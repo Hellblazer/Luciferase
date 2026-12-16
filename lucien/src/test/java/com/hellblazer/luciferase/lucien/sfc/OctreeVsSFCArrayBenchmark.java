@@ -345,6 +345,7 @@ public class OctreeVsSFCArrayBenchmark {
             System.out.printf("  %d intervals: %d (%.1f%%)%n", i, intervalCounts[i], percentage);
         }
 
+        // Measured fraction of these random queries, not a guarantee: cells(Q) has no interval cap.
         var underEight = 0;
         for (var i = 1; i <= 8; i++) {
             underEight += intervalCounts[i];
