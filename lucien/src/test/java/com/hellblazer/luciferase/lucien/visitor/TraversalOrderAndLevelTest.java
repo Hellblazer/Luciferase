@@ -17,6 +17,7 @@
 package com.hellblazer.luciferase.lucien.visitor;
 
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
+import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
@@ -122,5 +123,81 @@ public class TraversalOrderAndLevelTest {
         tetree.traverse(post, TraversalStrategy.POST_ORDER);
 
         assertPostOrder(post, pre);
+    }
+
+    // ===== Luciferase-230pk: traverseFrom / traverseRegion report the node key's own level =====
+
+    private static <K extends SpatialKey<K>> void assertReportedLevelsAreKeyLevels(Recorder<K> r) {
+        assertFalse(r.order.isEmpty(), "expected visits");
+        for (var i = 0; i < r.order.size(); i++) {
+            assertEquals((int) r.order.get(i).getLevel(), r.levels.get(i),
+                         "level reported for " + r.order.get(i) + " must be its key level");
+        }
+    }
+
+    private static <K extends SpatialKey<K>> void assertTraverseFromReportsKeyLevel(
+    AbstractSpatialIndex<K, LongEntityID, String> index, Recorder<K> full) {
+        // pick a level-(ROOT_LEVEL+1) node that has a child
+        K start = null;
+        for (var key : full.order) {
+            if (key.getLevel() == ROOT_LEVEL + 1) {
+                start = key;
+                break;
+            }
+        }
+        assertNotNull(start, "fixture must contain a level " + (ROOT_LEVEL + 1) + " node");
+        var k = (int) start.getLevel();
+        assertTrue(k > 0);
+
+        var from = new Recorder<K>();
+        index.traverseFrom(from, TraversalStrategy.PRE_ORDER, start);
+
+        assertEquals(start, from.order.get(0));
+        assertEquals(k, from.levels.get(0), "start node must report its own key level");
+        assertTrue(from.order.size() >= 2, "start node must have descendants in the fixture");
+        for (var i = 1; i < from.order.size(); i++) {
+            assertEquals((int) from.order.get(i).getLevel(), from.levels.get(i));
+        }
+        assertEquals(k + 1, from.levels.get(1), "first child must report k+1");
+    }
+
+    @Test
+    void octreeTraverseFromReportsStartKeyLevel() {
+        var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator(), 10, (byte) 10);
+        populate(octree);
+        var full = new Recorder<MortonKey>();
+        octree.traverse(full, TraversalStrategy.PRE_ORDER);
+        assertTraverseFromReportsKeyLevel(octree, full);
+    }
+
+    @Test
+    void tetreeTraverseFromReportsStartKeyLevel() {
+        var tetree = new Tetree<LongEntityID, String>(new SequentialLongIDGenerator(), 10, (byte) 10);
+        populate(tetree);
+        var full = new Recorder<TetreeKey<? extends TetreeKey<?>>>();
+        tetree.traverse(full, TraversalStrategy.PRE_ORDER);
+        assertTraverseFromReportsKeyLevel(tetree, full);
+    }
+
+    @Test
+    void octreeTraverseRegionReportsEachNodesOwnLevel() {
+        var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator(), 10, (byte) 10);
+        populate(octree);
+        // an unrelated node that is not a descendant of anything traversed first: a lone level-5 cell
+        octree.insert(new Point3f(1_500_000f, 1_500_000f, 1_500_000f), DEEPEST, "c");
+
+        var region = new Recorder<MortonKey>();
+        octree.traverseRegion(region, new Spatial.Cube(0f, 0f, 0f, 2_000_000f), TraversalStrategy.PRE_ORDER);
+
+        assertReportedLevelsAreKeyLevels(region);
+        assertTrue(region.levels.contains((int) ROOT_LEVEL), "level-" + ROOT_LEVEL + " node must report its level");
+        assertTrue(region.levels.contains((int) DEEPEST), "level-" + DEEPEST + " nodes must report their level");
+        var startsAtDeepest = 0;
+        for (var i = 0; i < region.order.size(); i++) {
+            if (region.parents.get(i) == null && region.levels.get(i) == DEEPEST) {
+                startsAtDeepest++;
+            }
+        }
+        assertEquals(1, startsAtDeepest, "the lone level-" + DEEPEST + " node is its own region start and reports " + DEEPEST);
     }
 }
