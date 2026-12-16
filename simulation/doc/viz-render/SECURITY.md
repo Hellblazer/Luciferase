@@ -57,7 +57,9 @@ const ws = new WebSocket('wss://server:7090/ws/render');
 
 ### Protocol
 
-Bearer token in the HTTP Upgrade request header:
+Two credential paths on the WebSocket upgrade, both carrying the same API key.
+
+Non-browser clients send a Bearer token in the upgrade request header:
 
 ```http
 GET /ws/render HTTP/1.1
@@ -66,7 +68,26 @@ Upgrade: websocket
 Authorization: Bearer YOUR_API_KEY_HERE
 ```
 
-The same header authenticates REST endpoints:
+A browser WebSocket cannot set that header, so browsers offer the key in the `Sec-WebSocket-Protocol`
+header as two protocols, the marker first and `base64url(apiKey)` (no padding) second:
+
+```http
+Sec-WebSocket-Protocol: luciferase.bearer, WU9VUl9BUElfS0VZX0hFUkU
+```
+
+The marker must be first: the server echoes the first offered protocol before authentication runs, and a
+handshake that offers anything else first is refused with 400 so the key is never echoed. The key is never
+read from the URL query. A wrong key on either path is rejected with close code 4003 and counts once toward
+the per-IP lockout (Layer 3c).
+
+**Residual exposure.** The browser path carries the long-lived key in a request header, so it is visible
+to TLS-terminating proxies, to any logging that records request headers, and in browser developer tools,
+and it travels in plaintext over `ws://`. Use `wss://` only. The server does not refuse the credential
+when TLS is off: the header path does not either, and gating it needs a new `SecurityConfig` field (the
+record has 14 positional call sites). A short-lived ticket exchanged over REST, as proposed in
+`PLAN-2026-02-19-viz-render-redesign.md`, is the intended replacement.
+
+The Bearer header authenticates REST endpoints:
 
 ```http
 GET /api/health HTTP/1.1

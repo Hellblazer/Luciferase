@@ -380,7 +380,8 @@ Immediate binary frame delivery (push, not poll)
 ### Authentication
 
 **API Key Authentication (biom):**
-- Bearer token format: `Authorization: Bearer <api-key>`
+- Bearer token format: `Authorization: Bearer <api-key>` (REST and non-browser WebSocket clients)
+- Browser WebSocket: `Sec-WebSocket-Protocol: luciferase.bearer, <base64url(api-key)>`, marker first (the key is otherwise echoed); see SECURITY.md for the residual exposure
 - Constant-time comparison (`MessageDigest.isEqual`) prevents timing attacks
 - WebSocket and HTTP endpoints protected
 

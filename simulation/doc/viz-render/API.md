@@ -550,7 +550,8 @@ class RenderingClient {
   connect() {
     // A browser WebSocket cannot set an Authorization header. Offer the key in the
     // Sec-WebSocket-Protocol pair ['luciferase.bearer', base64url(apiKey)]; the server echoes only the
-    // first entry. Non-browser clients may send "Authorization: Bearer <key>" instead. Use wss://.
+    // first entry, so the marker must be offered FIRST (a key-first offer is refused with 400).
+    // Non-browser clients may send "Authorization: Bearer <key>" instead. Use wss://.
     const token = btoa(String.fromCharCode(...new TextEncoder().encode(this.apiKey)))
       .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     this.ws = new WebSocket(this.serverUrl, ['luciferase.bearer', token]);
