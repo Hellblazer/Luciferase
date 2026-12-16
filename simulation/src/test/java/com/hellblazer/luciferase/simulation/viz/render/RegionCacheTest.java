@@ -955,6 +955,32 @@ class RegionCacheTest {
     /**
      * Create test BuiltRegion with specified size.
      */
+    /**
+     * Luciferase-mz3qi: once visible regions are pinned, a rebuild's put() must replace the pinned entry.
+     * get() reads the pinned tier first, so a put that only touched the unpinned tier would leave clients
+     * served the stale pre-rebuild version for as long as the region stays in view.
+     */
+    @Test
+    void testPutOverPinnedKey_replacesPinnedEntry() {
+        var regionId = new RegionId(1L, 0);
+        var key = new RegionCache.CacheKey(regionId, 0);
+        var v1 = createTestRegion(regionId, 1000);
+        cache.put(key, RegionCache.CachedRegion.from(v1, 1000L));
+        assertTrue(cache.pin(key));
+
+        var v2 = new RegionBuilder.BuiltRegion(regionId, 0, RegionBuilder.BuildType.ESVO, new byte[2000],
+                                               false, 1_000_000L, 2000L, 2L);
+        cache.put(key, RegionCache.CachedRegion.from(v2, 2000L));
+
+        assertEquals(2L, cache.get(key).orElseThrow().builtRegion().buildVersion(),
+                     "A rebuild must not be shadowed by the stale pinned version");
+        var stats = cache.getStats();
+        assertEquals(1, stats.pinnedCount(), "The region stays pinned");
+        assertEquals(0, stats.unpinnedCount(), "No second copy in the unpinned tier");
+        assertEquals(RegionCache.CachedRegion.from(v2, 2000L).sizeBytes(), cache.getPinnedMemoryBytes(),
+                     "Pinned memory tracks the replacement");
+    }
+
     private RegionBuilder.BuiltRegion createTestRegion(RegionId regionId, int dataSize) {
         byte[] data = new byte[dataSize];
         return new RegionBuilder.BuiltRegion(
