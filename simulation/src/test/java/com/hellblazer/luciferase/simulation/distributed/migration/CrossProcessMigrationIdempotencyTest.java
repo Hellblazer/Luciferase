@@ -22,8 +22,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import javax.vecmath.Point3d;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -115,5 +119,37 @@ class CrossProcessMigrationIdempotencyTest {
                      "each duplicate of the in-flight migration must be rejected, "
                      + "and rejecting one must not release the original's key");
         assertTrue(b.holds(ENTITY) && !a.holds(ENTITY));
+    }
+
+    /** A bubble that is not an EntityStoreOperations: the production stub branches (removed = added = true). */
+    private static final class PlainBubble implements BubbleReference {
+        private final UUID id = UUID.randomUUID();
+
+        @Override public boolean isLocal() { return false; }
+        @Override public LocalBubbleReference asLocal() { return null; }
+        @Override public RemoteBubbleProxy asRemote() { throw new IllegalStateException("Not remote"); }
+        @Override public UUID getBubbleId() { return id; }
+        @Override public Point3d getPosition() { return new Point3d(); }
+        @Override public Set<UUID> getNeighbors() { return new HashSet<>(); }
+    }
+
+    /**
+     * Pins today's behavior through the production stub branches: with no EntityStoreOperations nothing
+     * reports whether the entity is at the source, so PREPARE assumes removal succeeded. With the key
+     * released on success, a repeat of a completed migration is not stopped by anything and re-executes.
+     * Whether a request id should make the repeat a no-op is a protocol decision for the owner.
+     */
+    @Test
+    void repeatOfCompletedMigrationReExecutesWhenSourceIsNotAnEntityStore() throws Exception {
+        var plainSource = new PlainBubble();
+        var plainDest = new PlainBubble();
+
+        var first = migration.migrate(ENTITY, plainSource, plainDest).get(5, TimeUnit.SECONDS);
+        var repeat = migration.migrate(ENTITY, plainSource, plainDest).get(5, TimeUnit.SECONDS);
+
+        assertTrue(first.success());
+        assertTrue(repeat.success(), "the repeat re-executes: nothing rejects it, got " + repeat.reason());
+        assertEquals(2, metrics.getSuccessfulMigrations());
+        assertEquals(0, metrics.getDuplicatesRejected());
     }
 }

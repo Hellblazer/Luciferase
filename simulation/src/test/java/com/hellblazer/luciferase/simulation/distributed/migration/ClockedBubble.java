@@ -45,6 +45,8 @@ final class ClockedBubble implements BubbleReference, TestableEntityStore {
     volatile long snapshotCostMs;
     /** When set, addEntity charges its cost and then returns false without storing. */
     volatile boolean rejectAdds;
+    /** When set, addEntity stores the entity and then throws, as a destination that applied the add but lost the reply. */
+    volatile boolean throwAfterAdd;
     /** Invoked inside addEntity after the entity is stored (used to inject an in-flight duplicate). */
     volatile Runnable onAdd;
 
@@ -91,6 +93,9 @@ final class ClockedBubble implements BubbleReference, TestableEntityStore {
         var hook = onAdd;
         if (hook != null) {
             hook.run();
+        }
+        if (throwAfterAdd) {
+            throw new IllegalStateException("reply lost after the add was applied");
         }
         return true;
     }

@@ -198,4 +198,24 @@ class CrossProcessMigrationTimeoutSafetyTest {
         assertTrue(migration.getOrphanedEntities().isEmpty());
         assertEquals(0, metrics.getRollbackFailures());
     }
+
+    /**
+     * KNOWN GAP (bead ut59r, not fixed here): the unknown-outcome case. The destination applies the add
+     * and then fails (here it throws, standing in for a lost reply). commit() cannot tell this from a
+     * refused add, so its catch-all aborts and re-adds the entity to the source while the destination keeps
+     * its copy. Both bubbles hold the entity. The correct behavior (exactly one holder, outcome resolved
+     * with the destination) needs the multi-node protocol that ut59r adds; this test pins what the code does
+     * today so a change to it is deliberate.
+     */
+    @Test
+    void knownGap_destinationAppliesAddThenFailsLeavesEntityInBothBubbles() throws Exception {
+        dest.throwAfterAdd = true;
+
+        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+
+        assertFalse(result.success());
+        assertEquals("COMMIT_FAILED", result.reason());
+        assertTrue(dest.holds(ENTITY), "the destination applied the add");
+        assertTrue(source.holds(ENTITY), "abort() re-added the entity to the source");
+    }
 }
