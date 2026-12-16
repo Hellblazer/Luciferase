@@ -198,85 +198,21 @@ public class PrismCollisionDetectorTest {
     
     /**
      * projectPrismOntoAxis must return the true min and max even when every projection is negative.
-     * With the maximum seeded at Float.MIN_VALUE (smallest positive float) it reports ~1.4e-45, which
-     * hides a separating axis. The helper is private and the public SAT adds both orientations of
-     * every edge normal through its edge cross products, so no PrismKey pair reaches the bad value
-     * through the public API (an exhaustive search over 62,824 separated level 1-3 pairs found none);
-     * the helper is called reflectively.
+     * With the maximum seeded at Float.MIN_VALUE (smallest positive float) it reports ~1.4e-45.
+     * Reachability through the public API is covered by {@link PrismCollisionSweepTest}.
      */
     @Test
-    public void projectionOntoAxisWithAllNegativeProjectionsReturnsTrueMax() throws Exception {
+    public void projectionOntoAxisWithAllNegativeProjectionsReturnsTrueMax() {
         float[][] vertices = {
             {1f, 0f, 0f}, {2f, 0f, 0f}, {3f, 0f, 0f},
             {1f, 1f, 0f}, {2f, 1f, 0f}, {3f, 1f, 0f}
         };
         var axis = new javax.vecmath.Vector3f(-1f, 0f, 0f);
 
-        var method = PrismCollisionDetector.class.getDeclaredMethod("projectPrismOntoAxis",
-                                                                    float[][].class, javax.vecmath.Vector3f.class);
-        method.setAccessible(true);
-        float[] range = (float[]) method.invoke(null, vertices, axis);
+        float[] range = PrismCollisionDetector.projectPrismOntoAxis(vertices, axis);
 
         assertEquals(-3f, range[0], EPSILON, "min projection");
         assertEquals(-1f, range[1], EPSILON, "max projection must be -1, not Float.MIN_VALUE");
-    }
-
-    /**
-     * Two sub-prisms of the same level whose triangles are disjoint must not be reported as colliding.
-     */
-    @Test
-    public void disjointTrianglePrismsAtLevelOneDoNotCollide() {
-        var keys = new ArrayList<PrismKey>();
-        for (int half = 0; half < 2; half++) {
-            for (int type = 0; type < 2; type++) {
-                for (int x = 0; x < 2; x++) {
-                    for (int y = 0; y < 2; y++) {
-                        keys.add(new PrismKey(new Triangle(1, type, x, y, half), new Line(1, 0)));
-                    }
-                }
-            }
-        }
-        int separatedPairs = 0;
-        for (var a : keys) {
-            for (var b : keys) {
-                var va = a.getTriangle().getVertices();
-                var vb = b.getTriangle().getVertices();
-                if (strictlySeparated2D(va, vb)) {
-                    separatedPairs++;
-                    assertFalse(PrismCollisionDetector.testPrismPrismCollision(a, b).collides,
-                                "Disjoint triangles must not collide: " + a + " vs " + b);
-                }
-            }
-        }
-        assertTrue(separatedPairs > 0, "Test must exercise at least one separated pair");
-    }
-
-    private static boolean strictlySeparated2D(float[][] a, float[][] b) {
-        for (var t : new float[][][] { a, b }) {
-            for (int i = 0; i < 3; i++) {
-                float nx = -(t[(i + 1) % 3][1] - t[i][1]);
-                float ny = t[(i + 1) % 3][0] - t[i][0];
-                float len = (float) Math.sqrt(nx * nx + ny * ny);
-                nx /= len;
-                ny /= len;
-                float aMin = Float.POSITIVE_INFINITY, aMax = Float.NEGATIVE_INFINITY;
-                float bMin = Float.POSITIVE_INFINITY, bMax = Float.NEGATIVE_INFINITY;
-                for (var v : a) {
-                    float p = v[0] * nx + v[1] * ny;
-                    aMin = Math.min(aMin, p);
-                    aMax = Math.max(aMax, p);
-                }
-                for (var v : b) {
-                    float p = v[0] * nx + v[1] * ny;
-                    bMin = Math.min(bMin, p);
-                    bMax = Math.max(bMax, p);
-                }
-                if (bMin - aMax > 1e-3f || aMin - bMax > 1e-3f) {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
     @Test
