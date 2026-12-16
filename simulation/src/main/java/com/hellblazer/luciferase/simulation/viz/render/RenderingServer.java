@@ -183,6 +183,41 @@ public class RenderingServer implements AutoCloseable {
     }
 
     /**
+     * Sub-protocol marker for browser WebSocket authentication. A browser cannot set an Authorization
+     * header on a WebSocket, so it offers {@code [WS_AUTH_SUBPROTOCOL, base64url(apiKey)]} in
+     * Sec-WebSocket-Protocol. Javalin echoes the first offered protocol (the marker), so the key is never
+     * echoed back, and it never appears in the URL or the access log (Luciferase-fd59k).
+     */
+    static final String WS_AUTH_SUBPROTOCOL = "luciferase.bearer";
+
+    /**
+     * The credential a WebSocket upgrade presented, in {@code "Bearer <key>"} form, or null if it
+     * presented none. The Authorization header (non-browser clients) wins; otherwise the sub-protocol
+     * pair. An undecodable sub-protocol token yields {@code "Bearer "}, which matches no key, so it is
+     * rejected and counted as a failed attempt rather than treated as missing.
+     */
+    private static String webSocketAuthorization(WsContext ctx) {
+        var authHeader = ctx.header("Authorization");
+        if (authHeader != null) {
+            return authHeader;
+        }
+        var offered = ctx.header("Sec-WebSocket-Protocol");
+        if (offered == null) {
+            return null;
+        }
+        var parts = offered.split(",");
+        if (parts.length < 2 || !WS_AUTH_SUBPROTOCOL.equals(parts[0].trim())) {
+            return null;
+        }
+        try {
+            var key = java.util.Base64.getUrlDecoder().decode(parts[1].trim());
+            return "Bearer " + new String(key, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return "Bearer ";
+        }
+    }
+
+    /**
      * Check settings that make start() impossible, without creating anything.
      */
     private void validateStartConfig() {
@@ -401,10 +436,10 @@ public class RenderingServer implements AutoCloseable {
                         return;  // Do not delegate to regionStreamer
                     }
 
-                    var authHeader = ctx.header("Authorization");
+                    var authHeader = webSocketAuthorization(ctx);
                     if (authHeader == null) {
                         authLimiter.recordFailedAttempt();
-                        log.warn("WebSocket auth failed - missing header: sessionId={}", sessionId);
+                        log.warn("WebSocket auth failed - missing credential: sessionId={}", sessionId);
                         ctx.closeSession(4003, "Unauthorized");
                         return;  // Do not delegate to regionStreamer
                     }

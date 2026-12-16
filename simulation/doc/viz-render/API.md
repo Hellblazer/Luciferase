@@ -548,9 +548,12 @@ class RenderingClient {
   }
 
   connect() {
-    // WebSocket doesn't support custom headers, use query param or subprotocol
-    // For production, use wss:// and implement authentication properly
-    this.ws = new WebSocket(this.serverUrl, ['authorization', `Bearer ${this.apiKey}`]);
+    // A browser WebSocket cannot set an Authorization header. Offer the key in the
+    // Sec-WebSocket-Protocol pair ['luciferase.bearer', base64url(apiKey)]; the server echoes only the
+    // first entry. Non-browser clients may send "Authorization: Bearer <key>" instead. Use wss://.
+    const token = btoa(String.fromCharCode(...new TextEncoder().encode(this.apiKey)))
+      .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    this.ws = new WebSocket(this.serverUrl, ['luciferase.bearer', token]);
 
     this.ws.binaryType = 'arraybuffer';  // Required: receive binary as ArrayBuffer
 

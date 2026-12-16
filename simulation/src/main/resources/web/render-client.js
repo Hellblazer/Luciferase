@@ -34,7 +34,7 @@ export class RenderClient {
      *
      * @param {string} serverUrl - WebSocket URL, e.g. 'ws://localhost:7090/ws/render'
      * @param {object} [options]
-     * @param {string|null} [options.apiKey=null] - API key appended as ?apiKey=<value>
+     * @param {string|null} [options.apiKey=null] - API key, sent in the Sec-WebSocket-Protocol offer (never in the URL)
      * @param {number} [options.maxReconnectAttempts=10] - Max auto-reconnect attempts
      * @param {number} [options.reconnectBaseDelayMs=1000] - Base delay for exponential backoff (ms)
      * @param {number|null} [options.maxUpdatesPerSecond=null] - Throttle for sendUpdateViewport
@@ -123,16 +123,24 @@ export class RenderClient {
     // ============================================================================
 
     /**
-     * Build the full WebSocket URL, appending ?apiKey=<value> if configured.
+     * Sub-protocols to offer on connect. With an API key this is
+     * ['luciferase.bearer', base64url(apiKey)]: a browser WebSocket cannot set an Authorization header,
+     * and a key in the URL would land in access logs and history. The server echoes the first entry
+     * (the marker), never the key. Without a key no sub-protocol is offered.
      *
-     * @returns {string}
+     * @returns {string[]}
      */
-    _buildUrl() {
-        if (this._apiKey) {
-            const separator = this._serverUrl.includes('?') ? '&' : '?';
-            return `${this._serverUrl}${separator}apiKey=${encodeURIComponent(this._apiKey)}`;
+    _buildProtocols() {
+        if (!this._apiKey) {
+            return [];
         }
-        return this._serverUrl;
+        const bytes = new TextEncoder().encode(this._apiKey);
+        let binary = '';
+        for (const b of bytes) {
+            binary += String.fromCharCode(b);
+        }
+        const token = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        return ['luciferase.bearer', token];
     }
 
     /**
@@ -144,10 +152,9 @@ export class RenderClient {
         this._intentionalClose = false;
 
         return new Promise((resolve, reject) => {
-            const url = this._buildUrl();
             console.log(`RenderClient: connecting to ${this._serverUrl}`);
 
-            this._ws = new WebSocket(url);
+            this._ws = new WebSocket(this._serverUrl, this._buildProtocols());
             this._ws.binaryType = 'arraybuffer';
 
             this._ws.onopen = () => {
@@ -218,10 +225,9 @@ export class RenderClient {
      * Internal reconnect — opens a new WebSocket without returning a Promise.
      */
     _reconnectInternal() {
-        const url = this._buildUrl();
         console.log(`RenderClient: reconnect attempt ${this._reconnectAttempt} to ${this._serverUrl}`);
 
-        this._ws = new WebSocket(url);
+        this._ws = new WebSocket(this._serverUrl, this._buildProtocols());
         this._ws.binaryType = 'arraybuffer';
 
         this._ws.onopen = () => {

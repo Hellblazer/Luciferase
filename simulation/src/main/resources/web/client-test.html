@@ -771,17 +771,19 @@ const ESVO_3NODE_FRAME_BYTES = new Uint8Array([
         assert(client._ws === null, '_ws = null after disconnect');
     });
 
-    s.run('apiKey is appended to URL when provided', () => {
+    s.run('apiKey is offered as a sub-protocol pair, never in the URL', () => {
         const client = new RenderClient('ws://localhost:9090/ws/render',
                                         { apiKey: 'secret123' });
-        const url = client._buildUrl();
-        assert(url.includes('apiKey=secret123'), 'URL contains apiKey');
+        const protocols = client._buildProtocols();
+        assert(protocols.length === 2, 'two sub-protocols offered');
+        assert(protocols[0] === 'luciferase.bearer', 'first is the marker');
+        assert(protocols[1] === 'c2VjcmV0MTIz', 'second is base64url(apiKey)');
+        assert(client._serverUrl.indexOf('apiKey') === -1, 'URL carries no apiKey');
     });
 
-    s.run('apiKey is not appended when null', () => {
+    s.run('no sub-protocol is offered when apiKey is null', () => {
         const client = new RenderClient('ws://localhost:9090/ws/render');
-        const url = client._buildUrl();
-        assert(!url.includes('apiKey'), 'URL must not contain apiKey when null');
+        assert(client._buildProtocols().length === 0, 'no protocols without apiKey');
     });
 }
 
