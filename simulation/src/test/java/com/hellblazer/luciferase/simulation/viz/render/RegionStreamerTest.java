@@ -448,21 +448,54 @@ class RegionStreamerTest {
     }
 
     /**
-     * Test 17: Pin/unpin only when no clients viewing (Fix 1).
+     * Test 17: Pin/unpin only when no clients viewing (Fix 1) (Luciferase-mz3qi).
      * <p>
-     * Implementation in unpinRegionsNotVisibleToAnyClient():
-     * <pre>
-     * var allVisible = viewportTracker.allVisibleRegions();
-     * for (var regionId : removed) {
-     *     if (!allVisible.contains(regionId)) {
-     *         regionCache.unpin(cacheKey);
-     *     }
-     * }
-     * </pre>
+     * A region a client is viewing is pinned and survives eviction pressure; it is unpinned (and so
+     * evictable) only when the last viewer leaves its viewport.
      */
     @Test
     void testPinUnpin_UnpinsOnlyWhenNoClients() {
-        // Day 7: Validate with multi-client scenario
+        var fixture = new StreamingFixture(20);
+        fixture.addRegions(1);
+        var a = new SlowSinkContext("viewer-a");
+        var b = new SlowSinkContext("viewer-b");
+        fixture.connectSeeingEverything(a);
+        fixture.connectSeeingEverything(b);
+
+        fixture.cycle();
+
+        assertEquals(1, fixture.cache.getStats().pinnedCount(), "A region in view must be pinned");
+
+        fixture.fillWithEvictionPressure();
+        assertTrue(fixture.cache.get(fixture.regionKeys.get(0)).isPresent(),
+                   "Pinned region must survive eviction pressure");
+
+        fixture.lookAway(a);
+        fixture.cycle();
+        assertEquals(1, fixture.cache.getStats().pinnedCount(),
+                     "Region stays pinned while another client still views it");
+
+        fixture.lookAway(b);
+        fixture.cycle();
+        assertEquals(0, fixture.cache.getStats().pinnedCount(), "Last viewer leaving must unpin the region");
+        assertEquals(0, fixture.cache.getPinnedMemoryBytes());
+    }
+
+    /**
+     * A viewer that disconnects (rather than looking away) must release its pin too.
+     */
+    @Test
+    void testPinUnpin_DisconnectOfLastViewerUnpins() {
+        var fixture = new StreamingFixture(20);
+        fixture.addRegions(1);
+        var a = new SlowSinkContext("viewer-a");
+        fixture.connectSeeingEverything(a);
+        fixture.cycle();
+        assertEquals(1, fixture.cache.getStats().pinnedCount());
+
+        fixture.streamer.onCloseInternal(a, 1000, "bye");
+
+        assertEquals(0, fixture.cache.getStats().pinnedCount(), "Disconnect of the last viewer must unpin");
     }
 
     /**
