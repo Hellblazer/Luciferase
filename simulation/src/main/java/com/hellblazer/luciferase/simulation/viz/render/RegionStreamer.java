@@ -69,6 +69,10 @@ public class RegionStreamer implements AutoCloseable {
     private volatile Thread streamingThread;
     private final AtomicBoolean closed;  // Luciferase-gzte: Idempotent close() support
 
+    // --- Backpressure (Luciferase-mz3qi) ---
+    // Sends skipped because a client already had maxPendingSendsPerClient frames queued or in flight.
+    private final AtomicLong backpressureSkips = new AtomicLong();
+
     // --- Clock ---
     private volatile Clock clock = Clock.system();
 
@@ -537,16 +541,27 @@ public class RegionStreamer implements AutoCloseable {
         // Compute viewport diff
         var diff = viewportTracker.diffViewport(session.sessionId);
 
-        if (diff.isEmpty()) {
+        if (diff.isEmpty() && session.deferred.isEmpty()) {
             return; // No changes since last cycle
         }
 
-        // Handle added regions (new regions or closer regions with higher LOD)
-        for (var visibleRegion : diff.added()) {
-            // Backpressure check
+        // A region that left the viewport no longer needs its deferred send.
+        for (var removedId : diff.removed()) {
+            session.deferred.remove(removedId);
+        }
+
+        // Regions skipped under backpressure earlier are retried first: the viewport diff reports a region
+        // as added only once, so a skipped region would otherwise never be sent (Luciferase-mz3qi).
+        var toSend = new java.util.ArrayList<VisibleRegion>(session.deferred.size() + diff.added().size());
+        toSend.addAll(session.deferred.values());
+        session.deferred.clear();
+        toSend.addAll(diff.added());
+        java.util.Collections.sort(toSend);  // closest first
+
+        for (var visibleRegion : toSend) {
+            // Backpressure check: pendingSends counts frames queued or in flight, released on completion
             if (session.pendingSends.get() >= config.maxPendingSendsPerClient()) {
-                log.debug("Skipping region {} for client {} - backpressure (pending: {})",
-                    visibleRegion.regionId(), session.sessionId, session.pendingSends.get());
+                deferForBackpressure(session, visibleRegion);
                 continue;
             }
 
@@ -576,6 +591,7 @@ public class RegionStreamer implements AutoCloseable {
         // Handle LOD-changed regions (same region, different LOD)
         for (var visibleRegion : diff.lodChanged()) {
             if (session.pendingSends.get() >= config.maxPendingSendsPerClient()) {
+                deferForBackpressure(session, visibleRegion);
                 continue;
             }
 
@@ -598,6 +614,23 @@ public class RegionStreamer implements AutoCloseable {
     }
 
     /**
+     * Remember a region the client could not take because it was at its pending-send limit, and count it.
+     */
+    private void deferForBackpressure(ClientSession session, VisibleRegion region) {
+        session.deferred.put(region.regionId(), region);
+        backpressureSkips.incrementAndGet();
+        log.debug("Deferring region {} for client {} - backpressure (pending: {})",
+            region.regionId(), session.sessionId, session.pendingSends.get());
+    }
+
+    /**
+     * Number of sends deferred so far because a client was at its pending-send limit.
+     */
+    public long backpressureSkipCount() {
+        return backpressureSkips.get();
+    }
+
+    /**
      * Send binary frame asynchronously to client.
      * <p>
      * Luciferase-r2ky: Accumulates messages in buffer, flushes when threshold reached.
@@ -610,7 +643,11 @@ public class RegionStreamer implements AutoCloseable {
      * @param cachedRegion Cached region to send
      */
     void sendBinaryFrameAsync(ClientSession session, RegionCache.CachedRegion cachedRegion) {
+        // The slot is held from here until the sink reports the frame complete (see flushBuffer), so
+        // pendingSends counts frames that are buffered or in flight.
         session.pendingSends.incrementAndGet();
+        java.nio.ByteBuffer frame = null;
+        boolean buffered = false;
 
         try {
             var builtRegion = cachedRegion.builtRegion();
@@ -618,7 +655,7 @@ public class RegionStreamer implements AutoCloseable {
             // Luciferase-8db0: Borrow buffer from pool
             var data = builtRegion.serializedData();
             int requiredSize = com.hellblazer.luciferase.simulation.viz.render.protocol.ProtocolConstants.FRAME_HEADER_SIZE + data.length;
-            var frame = bufferPool.borrow(requiredSize);
+            frame = bufferPool.borrow(requiredSize);
 
             // Encode to binary WebSocket frame using pooled buffer
             com.hellblazer.luciferase.simulation.viz.render.protocol.BinaryFrameCodec.encode(
@@ -628,6 +665,7 @@ public class RegionStreamer implements AutoCloseable {
             // Luciferase-r2ky: Add to buffer instead of sending immediately
             synchronized (session) {
                 session.messageBuffer.add(frame);
+                buffered = true;
 
                 // Flush if buffer reaches 10 messages
                 if (session.messageBuffer.size() >= 10) {
@@ -635,14 +673,18 @@ public class RegionStreamer implements AutoCloseable {
                 }
             }
 
-            log.trace("Buffered binary frame for region {} LOD {} to client {} ({} bytes, buffer size: {})",
-                builtRegion.regionId(), builtRegion.lodLevel(), session.sessionId, frame.remaining(),
-                session.messageBuffer.size());
+            log.trace("Buffered binary frame for region {} LOD {} to client {} ({} bytes)",
+                builtRegion.regionId(), builtRegion.lodLevel(), session.sessionId, frame.remaining());
 
         } catch (Exception e) {
             log.error("Failed to buffer binary frame for client {}: {}", session.sessionId, e.getMessage());
-        } finally {
-            session.pendingSends.decrementAndGet();
+            if (!buffered) {
+                // The frame never reached the buffer, so flushBuffer will never complete it: release here.
+                session.pendingSends.decrementAndGet();
+                if (frame != null) {
+                    bufferPool.returnBuffer(frame);
+                }
+            }
         }
     }
 
@@ -667,20 +709,30 @@ public class RegionStreamer implements AutoCloseable {
 
         try {
             for (var frame : session.messageBuffer) {
-                session.wsContext.sendBinary(frame);
-                // Luciferase-8db0: Return buffer to pool after send
-                bufferPool.returnBuffer(frame);
+                // Completion releases the client's send slot and returns the pooled buffer. It runs at most
+                // once per frame, whether the send succeeds, fails, or throws before the sink accepts it
+                // (Luciferase-mz3qi). The buffer must not go back to the pool before the sink is done with it.
+                var done = new AtomicBoolean();
+                java.util.function.Consumer<Throwable> onComplete = failure -> {
+                    if (!done.compareAndSet(false, true)) {
+                        return;
+                    }
+                    session.pendingSends.decrementAndGet();
+                    bufferPool.returnBuffer(frame);
+                    if (failure != null) {
+                        log.debug("Binary frame send failed for client {}: {}", session.sessionId, failure.toString());
+                    }
+                };
+                try {
+                    session.wsContext.sendBinary(frame, onComplete);
+                } catch (Exception e) {
+                    onComplete.accept(e);
+                }
             }
 
             log.trace("Flushed {} buffered messages to client {} (elapsed: {}ms)",
                 count, session.sessionId, now - session.lastFlushMs.get());
 
-        } catch (Exception e) {
-            log.error("Failed to flush buffer for client {}: {}", session.sessionId, e.getMessage());
-            // Return buffers on error path too
-            for (var frame : session.messageBuffer) {
-                bufferPool.returnBuffer(frame);
-            }
         } finally {
             session.messageBuffer.clear();
             session.lastFlushMs.set(now);
@@ -751,7 +803,11 @@ public class RegionStreamer implements AutoCloseable {
             var needsRegion = visible.stream()
                 .anyMatch(vr -> vr.regionId().equals(regionId));
 
-            if (needsRegion && session.pendingSends.get() < config.maxPendingSendsPerClient()) {
+            if (needsRegion && session.pendingSends.get() >= config.maxPendingSendsPerClient()) {
+                // Luciferase-mz3qi: no slot now; retry on the next streaming cycle rather than drop it.
+                visible.stream().filter(vr -> vr.regionId().equals(regionId)).findFirst()
+                       .ifPresent(vr -> deferForBackpressure(session, vr));
+            } else if (needsRegion) {
                 // Send immediately without waiting for next streaming cycle
                 if (regionCache != null) {
                     // A.2 invariant: the build pipeline only stores LOD 0 entries,
@@ -829,6 +885,9 @@ public class RegionStreamer implements AutoCloseable {
         final AtomicInteger pendingSends;
         volatile ClientViewport lastViewport;  // Day 6: Track last viewport for diffing
 
+        // Luciferase-mz3qi: regions skipped under backpressure, retried each cycle until the sink has room
+        final ConcurrentHashMap<RegionId, VisibleRegion> deferred = new ConcurrentHashMap<>();
+
         // Luciferase-r2ky: Message batching optimization
         final java.util.List<java.nio.ByteBuffer> messageBuffer;
         final AtomicLong lastFlushMs;
@@ -868,6 +927,22 @@ public class RegionStreamer implements AutoCloseable {
         String sessionId();
         void send(String message);
         void sendBinary(java.nio.ByteBuffer data);  // Day 6: Binary frame delivery
+
+        /**
+         * Send a binary frame and report completion. {@code onComplete} receives null on success or the
+         * failure; it must be invoked exactly once per frame, and the buffer stays untouched until then.
+         * The default sends synchronously and completes immediately; the real wrapper completes when the
+         * WebSocket has written (or failed to write) the frame (Luciferase-mz3qi).
+         */
+        default void sendBinary(java.nio.ByteBuffer data, java.util.function.Consumer<Throwable> onComplete) {
+            try {
+                sendBinary(data);
+            } catch (Exception e) {
+                onComplete.accept(e);
+                return;
+            }
+            onComplete.accept(null);
+        }
         void closeSession(int statusCode, String reason);
 
         /**
@@ -888,6 +963,21 @@ public class RegionStreamer implements AutoCloseable {
                 @Override
                 public void sendBinary(java.nio.ByteBuffer data) {
                     ctx.send(data);
+                }
+
+                @Override
+                public void sendBinary(java.nio.ByteBuffer data, java.util.function.Consumer<Throwable> onComplete) {
+                    ctx.session.getRemote().sendBytes(data, new org.eclipse.jetty.websocket.api.WriteCallback() {
+                        @Override
+                        public void writeFailed(Throwable x) {
+                            onComplete.accept(x);
+                        }
+
+                        @Override
+                        public void writeSuccess() {
+                            onComplete.accept(null);
+                        }
+                    });
                 }
 
                 @Override

@@ -410,6 +410,7 @@ class RegionStreamerTest {
 
         assertEquals(limit, sink.received.size(),
                      "Sink that never completes must receive at most maxPendingSendsPerClient frames");
+        assertTrue(fixture.streamer.backpressureSkipCount() >= 3, "Skipped sends must be counted");
 
         // The sink drains: the skipped regions must now be delivered, not lost.
         sink.completeAll(null);
@@ -985,6 +986,7 @@ class RegionStreamerTest {
             received.add(data.asReadOnlyBuffer());
         }
 
+        @Override
         public void sendBinary(java.nio.ByteBuffer data, java.util.function.Consumer<Throwable> onComplete) {
             received.add(data.asReadOnlyBuffer());
             inFlight.add(onComplete);
