@@ -28,6 +28,7 @@ import javax.vecmath.Point3f;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Baseline benchmark comparing Octree vs SFCArrayIndex performance.
@@ -39,6 +40,7 @@ import java.util.Random;
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 public class OctreeVsSFCArrayBenchmark {
 
     private static final int WARMUP_ITERATIONS = 3;

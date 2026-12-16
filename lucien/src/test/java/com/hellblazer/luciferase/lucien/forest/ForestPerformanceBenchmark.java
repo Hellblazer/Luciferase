@@ -28,6 +28,7 @@ import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Performance benchmarks comparing Forest vs single Octree
@@ -36,6 +37,7 @@ import java.util.concurrent.TimeUnit;
  * performance benchmarks rather than correctness tests.
  * Remove @Disabled to run benchmarks.
  */
+@Tag("performance")
 @Disabled("Performance benchmarks - enable to run")
 public class ForestPerformanceBenchmark {
     

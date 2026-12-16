@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Benchmark test for the ESVT front-to-back traversal arc (2s3jc).
@@ -61,6 +62,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ESVTFrontToBackBenchmarkTest {
 

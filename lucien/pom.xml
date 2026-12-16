@@ -166,7 +166,6 @@
             <id>performance</id>
             <properties>
                 <skipTests>false</skipTests>
-                <RUN_SPATIAL_INDEX_PERF_TESTS>true</RUN_SPATIAL_INDEX_PERF_TESTS>
                 <performance.output.dir>${project.build.directory}/performance-output</performance.output.dir>
                 <performance.timestamp>${maven.build.timestamp}</performance.timestamp>
                 <performance.max.entities>10000</performance.max.entities>
@@ -193,20 +192,9 @@
                         <groupId>org.apache.maven.plugins</groupId>
                         <artifactId>maven-surefire-plugin</artifactId>
                         <configuration>
-                            <includes>
-                                <include>**/*Benchmark.java</include>
-                                <include>**/*PerformanceTest.java</include>
-                                <include>**/OctreeVsTetreeBenchmark.java</include>
-                                <include>**/SpatialIndexStressTest.java</include>
-                                <include>**/BaselinePerformanceBenchmark.java</include>
-                                <include>**/PrismStressTest.java</include>
-                                <include>**/Prism*ComparisonTest.java</include>
-                                <include>**/LockFreePerformanceTest.java</include>
-                            </includes>
                             <argLine>${lucien.surefire.argLine.base}</argLine>
                             <forkedProcessTimeoutInSeconds>1800</forkedProcessTimeoutInSeconds>
                             <systemPropertyVariables>
-                                <RUN_SPATIAL_INDEX_PERF_TESTS>true</RUN_SPATIAL_INDEX_PERF_TESTS>
                                 <performance.output.dir>${performance.output.dir}</performance.output.dir>
                                 <performance.max.entities>${performance.max.entities}</performance.max.entities>
                             </systemPropertyVariables>
@@ -376,7 +364,6 @@
             <id>performance-full</id>
             <properties>
                 <skipTests>false</skipTests>
-                <RUN_SPATIAL_INDEX_PERF_TESTS>true</RUN_SPATIAL_INDEX_PERF_TESTS>
                 <performance.output.dir>${project.build.directory}/performance-output</performance.output.dir>
                 <performance.max.entities>10000</performance.max.entities>
             </properties>
@@ -415,14 +402,21 @@
                                     <goal>test</goal>
                                 </goals>
                                 <configuration>
+                                    <!-- Same selection as the root -Pperformance profile: the
+                                         "performance" JUnit group only, across every test class. -->
                                     <includes>
+                                        <include>**/Test*.java</include>
+                                        <include>**/*Test.java</include>
+                                        <include>**/*Tests.java</include>
+                                        <include>**/*TestCase.java</include>
                                         <include>**/*Benchmark.java</include>
-                                        <include>**/*PerformanceTest.java</include>
                                     </includes>
+                                    <groups>performance</groups>
+                                    <excludedGroups combine.self="override"/>
+                                    <excludes combine.self="override"/>
                                     <argLine>${lucien.surefire.argLine.base}</argLine>
                                     <forkedProcessTimeoutInSeconds>1800</forkedProcessTimeoutInSeconds>
                                     <systemPropertyVariables>
-                                        <RUN_SPATIAL_INDEX_PERF_TESTS>true</RUN_SPATIAL_INDEX_PERF_TESTS>
                                         <performance.output.dir>${performance.output.dir}</performance.output.dir>
                                         <performance.max.entities>${performance.max.entities}</performance.max.entities>
                                     </systemPropertyVariables>

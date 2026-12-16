@@ -71,7 +71,7 @@ public class ComprehensiveSpatialIndexTestSuite {
     }
 
     /**
-     * Performance test suite. Requires RUN_SPATIAL_INDEX_PERF_TESTS=true
+     * Performance test suite. Selected by -Pperformance (JUnit tag "performance").
      */
     @Nested
     @DisplayName("Performance Tests")
@@ -79,7 +79,7 @@ public class ComprehensiveSpatialIndexTestSuite {
     static class PerformanceTestSuite {
         @Test
         void runPerformanceTests() {
-            // Tests are run by JUnit discovery when RUN_SPATIAL_INDEX_PERF_TESTS=true
+            // Tests are run by JUnit discovery under -Pperformance
         }
     }
 

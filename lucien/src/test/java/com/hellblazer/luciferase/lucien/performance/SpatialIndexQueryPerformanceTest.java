@@ -19,6 +19,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Performance tests for spatial index query operations. Tests range search, k-NN, ray intersection, and frustum culling
@@ -26,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 public abstract class SpatialIndexQueryPerformanceTest<Key extends com.hellblazer.luciferase.lucien.SpatialKey<Key>, ID extends EntityID, Content>
 extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
 

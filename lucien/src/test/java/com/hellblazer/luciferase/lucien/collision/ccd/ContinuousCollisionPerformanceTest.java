@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.Random;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Performance benchmarks for Continuous Collision Detection.
@@ -17,6 +18,7 @@ import java.util.Random;
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 public class ContinuousCollisionPerformanceTest {
     
     private static final int WARMUP_ITERATIONS = 10000;

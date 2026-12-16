@@ -29,6 +29,7 @@ import org.openjdk.jmh.runner.options.OptionsBuilder;
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 public class DSOCBenchmarkRunner {
     
     @Test

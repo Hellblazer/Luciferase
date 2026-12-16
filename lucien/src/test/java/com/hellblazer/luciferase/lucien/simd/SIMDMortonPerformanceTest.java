@@ -21,6 +21,7 @@ import com.hellblazer.luciferase.lucien.internal.VectorAPISupport;
 import org.junit.jupiter.api.Test;
 
 import java.util.Random;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Performance test for SIMD Morton encoding (Epic 1, Bead 1.3).
@@ -36,6 +37,7 @@ import java.util.Random;
  * 
  * @author hal.hildebrand
  */
+@Tag("performance")
 public class SIMDMortonPerformanceTest {
     
     private static final int WARMUP_ITERATIONS = 1000;

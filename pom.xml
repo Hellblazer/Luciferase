@@ -569,9 +569,10 @@
                              every module references the same ${test.excluded.groups}
                              property. Activate -Pperformance to run ONLY the tagged
                              tests. See CLAUDE.md > Performance Testing.
-                             The filename <excludes> are retained for legacy
-                             *Benchmark*/*PerformanceTest classes that have not yet
-                             been migrated to the tag (tracked: Luciferase-nz5). -->
+                             The filename <excludes> are a second line of defence
+                             for *Benchmark*/*PerformanceTest classes; every such
+                             class with test methods must also carry the tag, which
+                             PerformanceTagGuardTest (lucien, render) enforces. -->
                         <excludedGroups>${test.excluded.groups}</excludedGroups>
                         <excludes>
                             <exclude>**/*Benchmark*.java</exclude>
@@ -846,9 +847,10 @@
             </properties>
         </profile>
         <!-- Performance / benchmark tests opt-in.
-             Default cycle excludes *Benchmark*.java and *PerformanceTest.java
-             (see surefire pluginManagement configuration). This profile flips
-             surefire to include only those files.
+             The default cycle excludes the "performance" JUnit group (and, as a
+             second line of defence, *Benchmark*.java and *PerformanceTest.java by
+             filename; see the surefire pluginManagement configuration). This
+             profile flips surefire to run only the "performance" group.
 
              Configured in <build><plugins> rather than <pluginManagement> so
              the <excludes combine.self="override"/> reliably clears the
@@ -876,9 +878,16 @@
                                  tagged test to ALSO live in a *PerformanceTest-named
                                  class. Clear the default excludes/excludedGroups so
                                  nothing filters the tagged set.
-                                 NOTE: legacy *Benchmark*/*PerformanceTest classes that
-                                 are not yet @Tag("performance") will not run here until
-                                 migrated (tracked: Luciferase-nz5). -->
+                                 The <includes> are surefire's defaults plus *Benchmark.java,
+                                 because the default patterns would never select a class
+                                 named *Benchmark. Child modules must not narrow them. -->
+                            <includes>
+                                <include>**/Test*.java</include>
+                                <include>**/*Test.java</include>
+                                <include>**/*Tests.java</include>
+                                <include>**/*TestCase.java</include>
+                                <include>**/*Benchmark.java</include>
+                            </includes>
                             <groups>performance</groups>
                             <excludedGroups combine.self="override"/>
                             <excludes combine.self="override"/>

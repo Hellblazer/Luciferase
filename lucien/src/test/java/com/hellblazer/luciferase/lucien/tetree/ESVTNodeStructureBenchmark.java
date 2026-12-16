@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Microbenchmark comparing child type lookup strategies for ESVT node design.
@@ -32,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 public class ESVTNodeStructureBenchmark {
 
     private static final int WARMUP_ITERATIONS = 100_000;

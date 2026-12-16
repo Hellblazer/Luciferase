@@ -3,12 +3,14 @@ package com.hellblazer.luciferase.lucien.benchmark;
 import com.hellblazer.luciferase.geometry.MortonCurve;
 import com.hellblazer.luciferase.lucien.tetree.Tet;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Benchmark for the geometric subdivision performance. Measures the cost of subdividing tetrahedra geometrically.
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 public class GeometricSubdivisionBenchmark {
 
     private static final int WARMUP_ITERATIONS    = 1000;

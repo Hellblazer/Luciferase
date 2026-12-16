@@ -13,10 +13,12 @@ import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Head-to-head performance comparison of Octree vs Tetree
  */
+@Tag("performance")
 public class OctreeVsTetreeBenchmark {
 
     private static final int   WARMUP_ITERATIONS    = 100;

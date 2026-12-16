@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
 import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Phase 4.1 P1: GPU Performance Profiler Test Suite
@@ -36,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 @DisplayName("GPUPerformanceProfiler Tests")
 class GPUPerformanceProfilerTest {
 

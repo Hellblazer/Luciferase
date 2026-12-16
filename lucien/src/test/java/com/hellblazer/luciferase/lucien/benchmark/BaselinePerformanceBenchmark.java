@@ -27,12 +27,14 @@ import javax.vecmath.Point3f;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Baseline performance benchmark for spatial indices. Can be run directly without environment variables.
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 public class BaselinePerformanceBenchmark {
 
     private static final int   MAX_ENTITY_COUNT  = Integer.parseInt(

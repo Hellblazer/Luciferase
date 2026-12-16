@@ -12,10 +12,12 @@ import javax.vecmath.Vector3f;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Benchmark comparing scalar vs SIMD Möller-Trumbore intersection.
  */
+@Tag("performance")
 @DisabledIfEnvironmentVariable(named = "CI", matches = "true")
 public class SIMDBenchmarkTest {
 

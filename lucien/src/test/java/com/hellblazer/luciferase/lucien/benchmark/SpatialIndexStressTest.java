@@ -9,7 +9,6 @@ import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -24,7 +23,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Comprehensive performance stress test for spatial indices Tests scale, distribution patterns, query performance,
@@ -32,6 +31,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 public class SpatialIndexStressTest {
 
     private static final float                     WORLD_SIZE           = 1000.0f;
@@ -54,11 +54,6 @@ public class SpatialIndexStressTest {
     private static final float                     PARTICLE_VELOCITY    = 1.0f;
     private static final float                     TELEPORT_RANGE       = WORLD_SIZE * 0.5f;
     private              SequentialLongIDGenerator idGenerator;
-
-    @BeforeAll
-    public static void beforeAll() {
-        assumeTrue(Boolean.parseBoolean(System.getenv().getOrDefault("RUN_SPATIAL_INDEX_PERF_TESTS", "false")));
-    }
 
     @Test
     public void runFullStressTest() {

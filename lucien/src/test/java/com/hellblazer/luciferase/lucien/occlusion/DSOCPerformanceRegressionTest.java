@@ -26,7 +26,6 @@ import com.hellblazer.luciferase.lucien.Frustum3D;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -37,6 +36,7 @@ import java.util.*;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Performance regression tests for DSOC functionality.
@@ -48,13 +48,13 @@ import static org.junit.jupiter.api.Assertions.*;
  * pre-RDR-008-G1 (baseline 1f19aebf) and post-P0/P1 (46c5233e), confirming pre-existing flake unrelated to the
  * decomposition. Fix applied: all aspirational "DSOC must win" assertions are now overhead-bounded ("DSOC must
  * not be worse than {@code ACCEPTABLE_OVERHEAD} relative to the baseline"); the observed speedup ratio is
- * printed for measurement-recording use under {@code -Dtest.performance=true}. The {@code occluded} /
+ * printed for measurement-recording use under {@code -Pperformance}. The {@code occluded} /
  * {@code hidden} / {@code scaling} sub-cases ALSO print a NOTICE line when the observed ratio falls below the
  * old aspirational threshold so the regression is visible without failing the build.
  *
  * @author hal.hildebrand
  */
-@EnabledIfSystemProperty(named = "test.performance", matches = "true")
+@Tag("performance")
 public class DSOCPerformanceRegressionTest {
     
     private DSOCConfiguration config;
@@ -135,7 +135,7 @@ public class DSOCPerformanceRegressionTest {
         // On small 500-entity workloads the per-update Z-buffer cost is a much higher fraction of the tiny
         // baseline, so the 1.2x bound is regularly exceeded. Relaxed to a more permissive WORST_CASE_OVERHEAD
         // (2.0x); a NOTICE prints when the observed overhead is above the original 1.2x target so the
-        // regression is visible during -Dtest.performance=true runs.
+        // regression is visible during -Pperformance runs.
         double visibleUpdateOverhead = measureEntityUpdateOverhead(index, 500, true);
         System.out.printf("%s visible entity update overhead: %.2f%%%n",
                           indexType, (visibleUpdateOverhead - 1) * 100);

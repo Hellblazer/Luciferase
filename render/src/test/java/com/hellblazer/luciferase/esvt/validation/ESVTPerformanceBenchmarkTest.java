@@ -29,12 +29,14 @@ import javax.vecmath.Point3f;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Tests for ESVTPerformanceBenchmark.
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 @DisabledIfEnvironmentVariable(named = "CI", matches = "true")
 class ESVTPerformanceBenchmarkTest {
 

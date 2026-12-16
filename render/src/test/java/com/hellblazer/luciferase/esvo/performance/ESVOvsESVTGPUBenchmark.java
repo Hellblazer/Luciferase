@@ -50,6 +50,7 @@ import static org.lwjgl.opencl.CL10.*;
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
 public class ESVOvsESVTGPUBenchmark {

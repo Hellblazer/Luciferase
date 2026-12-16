@@ -42,6 +42,7 @@ import static org.junit.jupiter.api.Assertions.*;
     matches = "true",
     disabledReason = "Memory-intensive benchmark requires >4GB heap, causes OOM in CI"
 )
+@Tag("performance")
 class Phase5a5BenchmarkTest {
 
     private static final int FRAME_WIDTH = 256;

@@ -51,8 +51,14 @@ class PerformanceTagGuardTest {
 
     private static final String GROUP = "performance";
 
-    /** Simple class name to the reason it may stay untagged. Keep empty unless a reason is written down. */
-    private static final Map<String, String> ALLOWLIST = Map.of();
+    /** Simple class name to the reason it may stay untagged. Add an entry only with a written reason. */
+    private static final Map<String, String> ALLOWLIST = Map.of(
+        "ConcurrentKNNStressTest",
+        "Runs in the default cycle today with no gate: a thread-safety check with bounded runtime, not a timing "
+        + "assertion. Tagging it would remove it from the default run (Luciferase-vsgz8).",
+        "PrismStressTest",
+        "Runs in the default cycle today with no gate and a @Timeout per test. Tagging it would remove it from the "
+        + "default run (Luciferase-vsgz8).");
 
     /** Fewer matching classes than this means the scan found the wrong directory, not a clean tree. */
     private static final int MIN_NAMED_CLASSES = 5;

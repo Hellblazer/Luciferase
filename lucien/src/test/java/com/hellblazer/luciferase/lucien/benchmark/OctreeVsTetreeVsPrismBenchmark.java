@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Comprehensive performance comparison of Octree vs Tetree vs Prism spatial indices.
@@ -45,6 +46,7 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
  * 
  * @author hal.hildebrand
  */
+@Tag("performance")
 public class OctreeVsTetreeVsPrismBenchmark {
     
     private static final String PERFORMANCE_OUTPUT_DIR = System.getProperty("performance.output.dir", "target/performance-output");

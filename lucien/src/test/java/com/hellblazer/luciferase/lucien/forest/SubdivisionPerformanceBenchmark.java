@@ -32,6 +32,7 @@ import java.util.Random;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Performance benchmarks for tetrahedral forest subdivision operations.
@@ -58,6 +59,7 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 @Disabled("Performance benchmark - enable manually or run with -Pperformance")
 public class SubdivisionPerformanceBenchmark {
 

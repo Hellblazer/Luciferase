@@ -18,7 +18,6 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * Base class for spatial index performance testing. Provides common infrastructure for measuring performance
@@ -26,11 +25,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public abstract class AbstractSpatialIndexPerformanceTest<Key extends com.hellblazer.luciferase.lucien.SpatialKey<Key>, ID extends EntityID, Content> {
-
-    protected static final boolean RUN_PERF_TESTS = Boolean.parseBoolean(
-    System.getenv().getOrDefault("RUN_SPATIAL_INDEX_PERF_TESTS", "false"));
 
     // Create results directory in target for temporary performance data
     protected static final Path              RESULTS_DIR      = Paths.get(
@@ -179,16 +176,14 @@ public abstract class AbstractSpatialIndexPerformanceTest<Key extends com.hellbl
     }
 
     @BeforeEach
-    void checkPerformanceTestsEnabled() {
-        assumeTrue(RUN_PERF_TESTS, "Performance tests disabled. Set RUN_SPATIAL_INDEX_PERF_TESTS=true to enable.");
-
+    void initRandom() {
         random = new Random(42); // Fixed seed for reproducibility
         // Don't reset performanceResults - it's static and accumulates across all tests
     }
 
     @AfterAll
     void saveResults() throws IOException {
-        if (RUN_PERF_TESTS && !performanceResults.isEmpty()) {
+        if (!performanceResults.isEmpty()) {
             Path resultFile = RESULTS_DIR.resolve(
             String.format("%s_%s_%s.csv", getImplementationName(), getClass().getSimpleName(), testRunId));
             PerformanceMetrics.exportToCSV(performanceResults, resultFile);
@@ -199,10 +194,8 @@ public abstract class AbstractSpatialIndexPerformanceTest<Key extends com.hellbl
 
     @BeforeAll
     void setupPerformanceTests() throws IOException {
-        if (RUN_PERF_TESTS) {
-            Files.createDirectories(RESULTS_DIR);
-            testRunId = LocalDateTime.now().format(TIMESTAMP_FORMAT);
-        }
+        Files.createDirectories(RESULTS_DIR);
+        testRunId = LocalDateTime.now().format(TIMESTAMP_FORMAT);
     }
 
     /**

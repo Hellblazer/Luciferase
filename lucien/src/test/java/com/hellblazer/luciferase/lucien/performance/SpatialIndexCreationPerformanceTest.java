@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Performance tests for spatial index creation operations. Tests bulk loading, incremental insertion, and construction
@@ -25,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 public abstract class SpatialIndexCreationPerformanceTest<Key extends com.hellblazer.luciferase.lucien.SpatialKey<Key>, ID extends com.hellblazer.luciferase.lucien.entity.EntityID, Content>
 extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
 

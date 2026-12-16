@@ -1,10 +1,12 @@
 package com.hellblazer.luciferase.lucien.tetree;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Performance test to measure the improvement in Tet.child() after switching to BeySubdivision.
  */
+@Tag("performance")
 public class TetChildPerformanceTest {
     
     @Test

@@ -15,6 +15,7 @@ import javax.vecmath.Vector3f;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.api.Tag;
 
 /**
  * Benchmark comparing Plücker and Möller-Trumbore ray-tetrahedron intersection algorithms.
@@ -31,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * @author hal.hildebrand
  */
+@Tag("performance")
 public class RayTetIntersectionBenchmark {
 
     private static final float EPSILON = 1e-6f;
