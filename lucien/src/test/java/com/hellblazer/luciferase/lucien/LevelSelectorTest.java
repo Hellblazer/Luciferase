@@ -85,6 +85,40 @@ public class LevelSelectorTest {
     }
 
     @Test
+    public void testSelectOptimalLevelAllAtOrigin() {
+        // Every entity at (0,0,0): extent is exactly zero, so the same-location branch applies.
+        List<Point3f> positions = new ArrayList<>();
+        for (int i = 0; i < 1000; i++) {
+            positions.add(new Point3f(0, 0, 0));
+        }
+        assertEquals(15, LevelSelector.selectOptimalLevel(positions, 100),
+                     "All points at the origin should return the same-location level");
+    }
+
+    @Test
+    public void testSelectOptimalLevelCoplanarAtZeroMatchesCoplanarAtOne() {
+        // Points sharing x == 0 form a zero-volume set exactly as points sharing x == 1 do.
+        // A max seeded with Float.MIN_VALUE (smallest positive float) makes the x extent 1.4e-45
+        // instead of 0 when every x is 0, so the volume is a non-zero denormal and the
+        // zero-volume branch is skipped.
+        List<Point3f> atZero = new ArrayList<>();
+        List<Point3f> atOne = new ArrayList<>();
+        Random rand = new Random(42);
+        for (int i = 0; i < 5000; i++) {
+            float y = rand.nextFloat() * 100;
+            float z = rand.nextFloat() * 100;
+            atZero.add(new Point3f(0, y, z));
+            atOne.add(new Point3f(1, y, z));
+        }
+
+        byte levelAtOne = LevelSelector.selectOptimalLevel(atOne, 100);
+        byte levelAtZero = LevelSelector.selectOptimalLevel(atZero, 100);
+
+        assertEquals(15, levelAtOne, "A zero-volume (coplanar) set returns the same-location level");
+        assertEquals(levelAtOne, levelAtZero, "Coplanar at x=0 must be treated like coplanar at x=1");
+    }
+
+    @Test
     public void testSelectOptimalLevelEmptyList() {
         List<Point3f> positions = new ArrayList<>();
         byte level = LevelSelector.selectOptimalLevel(positions, 100);
