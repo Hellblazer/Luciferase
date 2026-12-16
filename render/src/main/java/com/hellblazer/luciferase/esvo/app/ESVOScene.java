@@ -23,7 +23,7 @@ public class ESVOScene {
     
     // Scene bounds
     private Vector3f minBounds = new Vector3f(Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE);
-    private Vector3f maxBounds = new Vector3f(Float.MIN_VALUE, Float.MIN_VALUE, Float.MIN_VALUE);
+    private Vector3f maxBounds = new Vector3f(Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY);
     private boolean boundsValid = false;
     
     // Update callback
@@ -286,7 +286,7 @@ public class ESVOScene {
         } else {
             // Calculate bounds from all octrees
             minBounds.set(Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE);
-            maxBounds.set(Float.MIN_VALUE, Float.MIN_VALUE, Float.MIN_VALUE);
+            maxBounds.set(Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY);
 
             // For ESVO, octrees use [0,1] coordinate space
             // We extend bounds to encompass all octree data

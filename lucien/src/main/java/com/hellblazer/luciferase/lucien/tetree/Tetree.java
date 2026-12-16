@@ -485,9 +485,9 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
             }
 
             // Calculate bounding box around all reference entities
-            float minX = Float.MAX_VALUE, maxX = Float.MIN_VALUE;
-            float minY = Float.MAX_VALUE, maxY = Float.MIN_VALUE;
-            float minZ = Float.MAX_VALUE, maxZ = Float.MIN_VALUE;
+            float minX = Float.MAX_VALUE, maxX = Float.NEGATIVE_INFINITY;
+            float minY = Float.MAX_VALUE, maxY = Float.NEGATIVE_INFINITY;
+            float minZ = Float.MAX_VALUE, maxZ = Float.NEGATIVE_INFINITY;
 
             for (Point3f pos : referencePositions) {
                 minX = Math.min(minX, pos.x);
@@ -679,9 +679,9 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
             var minX = Float.MAX_VALUE;
             var minY = Float.MAX_VALUE;
             var minZ = Float.MAX_VALUE;
-            var maxX = Float.MIN_VALUE;
-            var maxY = Float.MIN_VALUE;
-            var maxZ = Float.MIN_VALUE;
+            var maxX = Float.NEGATIVE_INFINITY;
+            var maxY = Float.NEGATIVE_INFINITY;
+            var maxZ = Float.NEGATIVE_INFINITY;
 
             for (var pos : positions) {
                 minX = Math.min(minX, pos.x);
@@ -1489,9 +1489,9 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         var vertices = tet.coordinates();
 
         // Calculate bounding box of the tetrahedron
-        float minX = Float.MAX_VALUE, maxX = Float.MIN_VALUE;
-        float minY = Float.MAX_VALUE, maxY = Float.MIN_VALUE;
-        float minZ = Float.MAX_VALUE, maxZ = Float.MIN_VALUE;
+        float minX = Float.MAX_VALUE, maxX = Float.NEGATIVE_INFINITY;
+        float minY = Float.MAX_VALUE, maxY = Float.NEGATIVE_INFINITY;
+        float minZ = Float.MAX_VALUE, maxZ = Float.NEGATIVE_INFINITY;
 
         for (var vertex : vertices) {
             minX = Math.min(minX, vertex.x);

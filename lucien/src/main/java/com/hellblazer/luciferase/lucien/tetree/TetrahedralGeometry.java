@@ -806,7 +806,7 @@ public class TetrahedralGeometry {
         // Check if bounding boxes overlap
 
         float min1X = Float.MAX_VALUE, min1Y = Float.MAX_VALUE, min1Z = Float.MAX_VALUE;
-        float max1X = Float.MIN_VALUE, max1Y = Float.MIN_VALUE, max1Z = Float.MIN_VALUE;
+        float max1X = Float.NEGATIVE_INFINITY, max1Y = Float.NEGATIVE_INFINITY, max1Z = Float.NEGATIVE_INFINITY;
 
         for (Point3i v : vertices1) {
             min1X = Math.min(min1X, v.x);
@@ -818,7 +818,7 @@ public class TetrahedralGeometry {
         }
 
         float min2X = Float.MAX_VALUE, min2Y = Float.MAX_VALUE, min2Z = Float.MAX_VALUE;
-        float max2X = Float.MIN_VALUE, max2Y = Float.MIN_VALUE, max2Z = Float.MIN_VALUE;
+        float max2X = Float.NEGATIVE_INFINITY, max2Y = Float.NEGATIVE_INFINITY, max2Z = Float.NEGATIVE_INFINITY;
 
         for (Point3i v : vertices2) {
             min2X = Math.min(min2X, v.x);
