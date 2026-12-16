@@ -254,6 +254,34 @@ class CrossProcessMigration2PCInstrumentationTest {
     }
 
     @Test
+    void abortWithFailedRestoreLeavesPrepareIncompleteAndOrphan(@TempDir Path tempDir) throws Exception {
+        // An ABORT record means "the entity is back at the source". When the rollback's re-add fails the
+        // entity is in neither bubble, so the PREPARE must stay incomplete for recovery.
+        var processId = UUID.randomUUID();
+        var wal = new TestWal(processId, tempDir);
+        var entityId = UUID.randomUUID().toString();
+        var sourceId = UUID.randomUUID();
+
+        var migration = new CrossProcessMigration(new IdempotencyStore(), new MigrationMetrics(),
+                                                  MigrationConfig.defaults(), wal);
+        migration.setClock(new TickingClock(1000L, 0L));
+        var source = new Source(sourceId, snapshotFor(entityId, sourceId));
+        source.addSucceeds = false;
+        var dest = new Dest(UUID.randomUUID(), false); // COMMIT refused -> ABORT -> restore fails
+
+        var result = migration.migrate(entityId, source, dest).get(5, TimeUnit.SECONDS);
+        assertFalse(result.success());
+        assertTrue(migration.getOrphanedEntities().contains(entityId));
+        wal.close();
+
+        var recovered = new TestWal(processId, tempDir);
+        var incomplete = recovered.loadIncomplete();
+        recovered.close();
+        assertTrue(incomplete.stream().anyMatch(t -> entityId.equals(t.entityId())),
+                   "a failed rollback must not be recorded as ABORT, got: " + incomplete);
+    }
+
+    @Test
     void noWalConfiguredStillMigratesSuccessfully(@TempDir Path tempDir) throws Exception {
         // Backward-compat: the 3-arg constructor (no WAL) must keep working.
         var entityId = UUID.randomUUID().toString();

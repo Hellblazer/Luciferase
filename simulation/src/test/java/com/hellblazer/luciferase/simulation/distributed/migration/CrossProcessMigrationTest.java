@@ -211,24 +211,27 @@ class CrossProcessMigrationTest {
      * The destination's add completes but takes longer than the phase timeout (Luciferase-icedt).
      * The destination ack is the commit point, so the migration completes forward rather than
      * aborting (an abort would re-add the entity to the source while the destination keeps its copy).
-     * Where the entity ends up is asserted against a tracking store in
-     * {@code CrossProcessMigrationTimeoutSafetyTest}; the refused-add abort path is asserted there too.
+     * The refused-add abort path is asserted in {@code CrossProcessMigrationTimeoutSafetyTest}.
      */
     @Test
     @Timeout(5)
     void testCommitTimeout() throws Exception {
         var entityId = "test-entity-4";
-        var sourceId = UUID.randomUUID();
-        var destId = UUID.randomUUID();
-
-        var source = createMockBubbleReference(sourceId, true);
-        // Destination that acknowledges the add only after the phase timeout
-        var dest = createDelayedBubbleReference(destId, 150);
+        // Stateful bubbles on an injected clock: the late add advances the clock past the phase timeout
+        // and the test can see where the entity ends up.
+        var clock = new com.hellblazer.luciferase.simulation.distributed.integration.TestClock(1_000L);
+        migration.setClock(clock);
+        var source = new ClockedBubble(clock);
+        var dest = new ClockedBubble(clock);
+        source.put(entityId);
+        dest.addCostMs = 150; // > 100ms phase timeout, but the add succeeds
 
         var result = migration.migrate(entityId, source, dest).get(2, TimeUnit.SECONDS);
 
         assertTrue(result.success(), "A completed destination add commits even when late, got " + result.reason());
-        assertEquals(destId, result.destProcessId());
+        assertEquals(dest.getBubbleId(), result.destProcessId());
+        assertTrue(dest.holds(entityId), "the destination must hold the entity");
+        assertFalse(source.holds(entityId), "the source must not hold it: no rollback after a committed add");
 
         // No abort: the entity must not be rolled back to the source
         assertEquals(1, metrics.getSuccessfulMigrations());

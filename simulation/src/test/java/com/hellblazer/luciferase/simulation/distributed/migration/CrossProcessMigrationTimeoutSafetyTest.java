@@ -111,16 +111,20 @@ class CrossProcessMigrationTimeoutSafetyTest {
         assertFalse(dest.holds(ENTITY));
     }
 
-    /** A slow remove that also failed removed nothing: the entity is still at the source. */
+    /** A slow remove that was refused removed nothing: the entity stays at the source and nothing is restored. */
     @Test
-    void slowFailedRemoveLeavesEntityAtSource() throws Exception {
+    void slowRefusedRemoveLeavesEntityAtSourceWithoutRestore() throws Exception {
         source.removeCostMs = 150;
-        source.entities.clear(); // removeEntity returns false
+        source.rejectRemoves = true; // removeEntity returns false and keeps the entity
 
         var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
 
         assertFalse(result.success());
+        assertEquals("TIMEOUT", result.reason());
+        assertTrue(source.holds(ENTITY), "the refused remove must leave the entity at the source");
+        assertEquals(0, source.addCalls.get(), "nothing was removed, so no restore may be attempted");
         assertFalse(dest.holds(ENTITY));
+        assertExactlyOneHolder("after a slow refused remove");
     }
 
     /**

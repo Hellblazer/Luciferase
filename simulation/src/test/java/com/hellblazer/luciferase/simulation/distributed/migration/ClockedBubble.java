@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Entity-tracking bubble for migration safety tests. Unlike the stateless doubles in
@@ -47,6 +48,18 @@ final class ClockedBubble implements BubbleReference, TestableEntityStore {
     volatile boolean rejectAdds;
     /** When set, addEntity stores the entity and then throws, as a destination that applied the add but lost the reply. */
     volatile boolean throwAfterAdd;
+    /** When set, removeEntity returns false and keeps the entity (a refused remove). */
+    volatile boolean rejectRemoves;
+    /** When set, removeEntity throws; the entity is removed first if {@link #removeBeforeThrow}. */
+    volatile boolean throwOnRemove;
+    volatile boolean removeBeforeThrow;
+    /** When set, getEntitySnapshot returns null: the store does not expose entity state, so it cannot be checked. */
+    volatile boolean untracked;
+    /** When set, getEntitySnapshot throws once a removeEntity has been attempted (the re-check fails). */
+    volatile boolean snapshotThrowsAfterRemoveAttempt;
+    private volatile boolean removeAttempted;
+    /** Number of addEntity calls, counting refused ones: a restore or rollback shows up here. */
+    final AtomicInteger addCalls = new AtomicInteger();
     /** Invoked inside addEntity after the entity is stored (used to inject an in-flight duplicate). */
     volatile Runnable onAdd;
 
@@ -74,17 +87,31 @@ final class ClockedBubble implements BubbleReference, TestableEntityStore {
     @Override
     public EntitySnapshot getEntitySnapshot(String entityId) {
         clock.advance(snapshotCostMs);
-        return entities.get(entityId);
+        if (snapshotThrowsAfterRemoveAttempt && removeAttempted) {
+            throw new IllegalStateException("snapshot unavailable");
+        }
+        return untracked ? null : entities.get(entityId);
     }
 
     @Override
     public boolean removeEntity(String entityId) {
+        removeAttempted = true;
         clock.advance(removeCostMs);
+        if (throwOnRemove) {
+            if (removeBeforeThrow) {
+                entities.remove(entityId);
+            }
+            throw new IllegalStateException("remove outcome unknown");
+        }
+        if (rejectRemoves) {
+            return false;
+        }
         return entities.remove(entityId) != null;
     }
 
     @Override
     public boolean addEntity(EntitySnapshot snapshot) {
+        addCalls.incrementAndGet();
         clock.advance(addCostMs);
         if (rejectAdds) {
             return false;
