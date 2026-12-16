@@ -225,7 +225,7 @@ public abstract class SpatialInspectorApp<D extends SpatialData, B extends Spati
 
         // Create and configure CameraView
         cameraView = new CameraView(subScene);
-        cameraView.setFirstPersonNavigationEabled(true);
+        cameraView.setFirstPersonNavigationEnabled(true);
         cameraView.startViewing();
 
         // Create UI sections
