@@ -846,23 +846,37 @@
                 <lwjgl.natives>natives-windows-arm64</lwjgl.natives>
             </properties>
         </profile>
-        <!-- Performance / benchmark tests opt-in.
-             The default cycle excludes the "performance" JUnit group (and, as a
-             second line of defence, *Benchmark*.java and *PerformanceTest.java by
-             filename; see the surefire pluginManagement configuration). This
-             profile flips surefire to run only the "performance" group.
+        <!-- Performance / benchmark tests, opt-in. Three groups of profiles:
 
-             Configured in <build><plugins> rather than <pluginManagement> so
-             the <excludes combine.self="override"/> reliably clears the
-             inherited default excludes in child modules whose own surefire
-             configuration sits in <plugins> (lucien, render, sentry). A
-             pluginManagement-only override does not propagate uniformly
-             through such module-level <plugins> declarations. -->
+             (default)          excludes group "performance" (property
+                                test.excluded.groups) and, as a second line of
+                                defence, *Benchmark*.java / *PerformanceTest.java by
+                                filename (surefire pluginManagement).
+             -Pperformance      runs group "performance" and excludes
+                                "performance-long" (classes that run for many
+                                minutes). Every test gets a 10 minute timeout.
+             -Pperformance-long runs group "performance-long" only, 4 hour timeout.
+
+             Every performance class carries @Tag("performance"); the long ones also
+             carry @Tag("performance-long"). PerformanceTagGuardTest (lucien, render)
+             fails the build for a performance-named class without the tag.
+
+             The timeout is a JUnit one, run in a separate thread so a CPU-bound test
+             is abandoned and reported as failed. surefire's
+             forkedProcessTimeoutInSeconds does NOT stop a fork that is inside a running
+             test (measured: surefire 3.0.0-M9, 25 s timeout, 150 s busy test, forkCount
+             15 and 1: the test ran to the end and the build still succeeded).
+
+             Configured in <build><plugins> rather than <pluginManagement> so the
+             <excludes combine.self="override"/> reliably clears the inherited default
+             excludes in child modules whose own surefire configuration sits in
+             <plugins> (lucien, render, sentry). The group exclusion goes through
+             ${test.excluded.groups}, which every module's surefire config already
+             references, so a module-level <excludedGroups> cannot lose it. -->
         <profile>
             <id>performance</id>
             <properties>
-                <!-- Stop excluding the performance group so the profile runs it. -->
-                <test.excluded.groups></test.excluded.groups>
+                <test.excluded.groups>performance-long</test.excluded.groups>
             </properties>
             <build>
                 <plugins>
@@ -870,17 +884,11 @@
                         <groupId>org.apache.maven.plugins</groupId>
                         <artifactId>maven-surefire-plugin</artifactId>
                         <configuration>
-                            <!-- Run ONLY @Tag("performance") tests, across ALL test
-                                 classes. Selection is purely by group — NOT by
-                                 filename — because surefire composes <includes>
-                                 (filename) AND <groups> (tag) with logical AND, so
-                                 a filename <includes> here would wrongly require a
-                                 tagged test to ALSO live in a *PerformanceTest-named
-                                 class. Clear the default excludes/excludedGroups so
-                                 nothing filters the tagged set.
+                            <!-- Selection is by group, not filename: surefire composes
+                                 <includes> (filename) AND <groups> (tag) with logical AND.
                                  The <includes> are surefire's defaults plus *Benchmark.java,
-                                 because the default patterns would never select a class
-                                 named *Benchmark. Child modules must not narrow them. -->
+                                 because the default patterns never select a class named
+                                 *Benchmark. Child modules must not narrow them. -->
                             <includes>
                                 <include>**/Test*.java</include>
                                 <include>**/*Test.java</include>
@@ -889,12 +897,61 @@
                                 <include>**/*Benchmark.java</include>
                             </includes>
                             <groups>performance</groups>
-                            <excludedGroups combine.self="override"/>
                             <excludes combine.self="override"/>
+                            <configurationParameters>
+                                junit.jupiter.execution.timeout.default = 10m
+                                junit.jupiter.execution.timeout.thread.mode.default = SEPARATE_THREAD
+                            </configurationParameters>
                         </configuration>
                     </plugin>
                 </plugins>
             </build>
+        </profile>
+        <profile>
+            <id>performance-long</id>
+            <properties>
+                <test.excluded.groups></test.excluded.groups>
+            </properties>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <configuration>
+                            <includes>
+                                <include>**/Test*.java</include>
+                                <include>**/*Test.java</include>
+                                <include>**/*Tests.java</include>
+                                <include>**/*TestCase.java</include>
+                                <include>**/*Benchmark.java</include>
+                            </includes>
+                            <groups>performance-long</groups>
+                            <excludes combine.self="override"/>
+                            <configurationParameters>
+                                junit.jupiter.execution.timeout.default = 4h
+                                junit.jupiter.execution.timeout.thread.mode.default = SEPARATE_THREAD
+                            </configurationParameters>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+        <!-- -Dtest=<Class> names the tests to run, so it also stops the group
+             exclusion; without this a tagged class named by -Dtest would run
+             nothing. Active only when the "test" property is set: a plain
+             `mvn test`, the ci-batch profiles and `surefire:test` without -Dtest
+             never see it. Declared last so it wins over the profiles above when
+             combined with them. -->
+        <profile>
+            <id>explicit-test-selection</id>
+            <activation>
+                <property>
+                    <name>test</name>
+                </property>
+            </activation>
+            <properties>
+                <test.excluded.groups></test.excluded.groups>
+            </properties>
         </profile>
     </profiles>
 </project>

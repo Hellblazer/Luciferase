@@ -22,7 +22,6 @@ import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
@@ -60,7 +59,6 @@ import org.junit.jupiter.api.Tag;
  * @author hal.hildebrand
  */
 @Tag("performance")
-@Disabled("Performance benchmark - enable manually or run with -Pperformance")
 public class SubdivisionPerformanceBenchmark {
 
     // Benchmark configuration

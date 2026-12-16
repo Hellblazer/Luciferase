@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Tag;
  * @author hal.hildebrand
  */
 @Tag("performance")
+@Tag("performance-long")
 @DisplayName("Octree Query Performance Tests")
 public class OctreeQueryPerformanceTest extends SpatialIndexQueryPerformanceTest<MortonKey, LongEntityID, String> {
 

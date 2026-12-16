@@ -50,6 +50,7 @@ import org.junit.jupiter.api.Tag;
  * @author hal.hildebrand
  */
 @Tag("performance")
+@Tag("performance-long")
 public class DSOCMemoryStressTest {
     
     private DSOCConfiguration config;

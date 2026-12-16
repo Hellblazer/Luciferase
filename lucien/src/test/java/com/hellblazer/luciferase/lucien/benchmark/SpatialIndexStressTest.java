@@ -32,6 +32,7 @@ import org.junit.jupiter.api.Tag;
  * @author hal.hildebrand
  */
 @Tag("performance")
+@Tag("performance-long")
 public class SpatialIndexStressTest {
 
     private static final float                     WORLD_SIZE           = 1000.0f;

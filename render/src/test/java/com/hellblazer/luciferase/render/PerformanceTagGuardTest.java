@@ -16,15 +16,16 @@
  */
 package com.hellblazer.luciferase.render;
 
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.TestFactory;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.platform.commons.support.AnnotationSupport;
 import org.junit.platform.commons.support.HierarchyTraversalMode;
 
 import java.io.IOException;
+import java.lang.reflect.AnnotatedElement;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -32,6 +33,7 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -40,29 +42,40 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Guard for the performance-test gating rule (Luciferase-vsgz8).
  *
  * <p>The only gate for performance tests is JUnit {@code @Tag("performance")}: the root pom excludes the group from
- * the default cycle and the {@code -Pperformance} profile selects it. A test class that looks like a performance test
- * (name ends in {@code PerformanceTest}, {@code PerformanceProfilerTest} or {@code StressTest}, or contains
- * {@code Benchmark}) and has test methods, but carries no tag, is gated only by a filename exclude in the pom, so
- * {@code -Pperformance} can never run it. This test fails for each such class unless it is in {@link #ALLOWLIST}.
+ * the default cycle and the {@code -Pperformance} profile selects it. Classes that run for many minutes also carry
+ * {@code @Tag("performance-long")} and are selected by {@code -Pperformance-long} instead. A test class that looks
+ * like a performance test (name ends in {@code PerformanceTest}, {@code PerformanceProfilerTest} or
+ * {@code StressTest}, or contains {@code Benchmark}) and has test methods, but carries no {@code performance} tag, is
+ * gated only by a filename exclude in the pom, so the performance profiles can never run it. This test fails for
+ * each such class unless it is in {@link #ALLOWLIST}.
  *
- * <p>The tag counts when it is on the class (including an inherited tag) or on every test method of the class.
+ * <p>A tag counts when it is on the class (including an inherited tag) or on every test method of the class.
+ * The test also fails when an allowlist entry is stale (class gone, has no tests, or is now tagged), when a class
+ * is tagged {@code performance-long} without {@code performance}, when fewer classes are inspected than expected, and
+ * when more classes than 0 cannot be loaded for inspection.
  */
 class PerformanceTagGuardTest {
 
     private static final String GROUP = "performance";
+    private static final String LONG_GROUP = "performance-long";
 
-    /** Simple class name to the reason it may stay untagged. Keep empty unless a reason is written down. */
+    /** Simple class name to the reason it may stay untagged. Add an entry only with a written reason. */
     private static final Map<String, String> ALLOWLIST = Map.of();
 
-    /** Fewer matching classes than this means the scan found the wrong directory, not a clean tree. */
-    private static final int MIN_NAMED_CLASSES = 5;
+    /** Fewer performance-named classes with test methods than this means the scan is not seeing the test classes. */
+    private static final int MIN_CLASSES_WITH_TESTS = 10;
+
+    /** Classes that cannot be loaded (for example a missing native binding) are listed, and capped here. */
+    private static final int MAX_UNINSPECTABLE = 0;
 
     @Test
     void namedPerformanceClassesWithTestsAreTagged() throws Exception {
         var root = Paths.get(PerformanceTagGuardTest.class.getProtectionDomain().getCodeSource().getLocation().toURI());
         var named = 0;
-        var withTests = 0;
+        var withTests = new TreeMap<String, Class<?>>();
         var untagged = new ArrayList<String>();
+        var uninspectable = new ArrayList<String>();
+        var seenSimpleNames = new TreeMap<String, Boolean>(); // simple name -> has tests
         for (var name : classNames(root)) {
             var simple = name.substring(name.lastIndexOf('.') + 1);
             if (!looksLikePerformanceTest(simple)) {
@@ -70,28 +83,44 @@ class PerformanceTagGuardTest {
             }
             named++;
             Class<?> clazz;
+            List<Method> testMethods;
             try {
                 clazz = Class.forName(name, false, PerformanceTagGuardTest.class.getClassLoader());
+                testMethods = testMethods(clazz);
             } catch (LinkageError | ClassNotFoundException e) {
-                untagged.add(name + " (cannot be loaded for inspection: " + e + ")");
+                uninspectable.add(name + " (" + e + ")");
                 continue;
             }
-            var testMethods = testMethods(clazz);
+            seenSimpleNames.put(simple, !testMethods.isEmpty());
             if (testMethods.isEmpty()) {
                 continue;
             }
-            withTests++;
-            if (ALLOWLIST.containsKey(simple) || isTagged(clazz, testMethods)) {
-                continue;
+            withTests.put(name, clazz);
+            var tagged = hasTag(clazz, testMethods, GROUP);
+            if (hasTag(clazz, testMethods, LONG_GROUP) && !tagged) {
+                untagged.add(name + " (tagged " + LONG_GROUP + " but not " + GROUP + ")");
+            } else if (!tagged && !ALLOWLIST.containsKey(simple)) {
+                untagged.add(name);
+            } else if (tagged && ALLOWLIST.containsKey(simple)) {
+                untagged.add(name + " (allowlisted but now tagged: remove the allowlist entry)");
             }
-            untagged.add(name);
         }
-        assertTrue(named >= MIN_NAMED_CLASSES,
-                   "scan found only " + named + " performance-named classes under " + root + "; expected at least "
-                   + MIN_NAMED_CLASSES + " (scan is not looking at the compiled test classes)");
+        for (var entry : ALLOWLIST.keySet()) {
+            var hasTests = seenSimpleNames.get(entry);
+            if (hasTests == null || !hasTests) {
+                untagged.add(entry + " (stale allowlist entry: class missing or has no test methods)");
+            }
+        }
+        assertTrue(withTests.size() >= MIN_CLASSES_WITH_TESTS,
+                   "inspected only " + withTests.size() + " performance-named classes with test methods under " + root
+                   + "; expected at least " + MIN_CLASSES_WITH_TESTS + " (" + named + " named). The scan is not"
+                   + " looking at the compiled test classes.");
+        assertTrue(uninspectable.size() <= MAX_UNINSPECTABLE,
+                   uninspectable.size() + " performance-named classes could not be loaded for inspection (allowed "
+                   + MAX_UNINSPECTABLE + "):\n  " + String.join("\n  ", uninspectable));
         assertTrue(untagged.isEmpty(),
-                   untagged.size() + " of " + withTests + " performance-named test classes (" + named
-                   + " named) lack @Tag(\"" + GROUP + "\") and are not allowlisted:\n  "
+                   untagged.size() + " problems among " + withTests.size() + " performance-named test classes ("
+                   + named + " named); each needs @Tag(\"" + GROUP + "\") or an allowlist entry with a reason:\n  "
                    + String.join("\n  ", untagged.stream().sorted().toList()));
     }
 
@@ -108,14 +137,17 @@ class PerformanceTagGuardTest {
         return methods;
     }
 
-    private static boolean isTagged(Class<?> clazz, List<Method> testMethods) {
-        if (AnnotationSupport.findRepeatableAnnotations(clazz, Tag.class).stream().anyMatch(t -> GROUP.equals(t.value()))) {
+    private static boolean hasTag(Class<?> clazz, List<Method> testMethods, String group) {
+        if (tagged(clazz, group)) {
             return true;
         }
-        return testMethods.stream()
-                          .allMatch(m -> AnnotationSupport.findRepeatableAnnotations(m, Tag.class)
-                                                          .stream()
-                                                          .anyMatch(t -> GROUP.equals(t.value())));
+        return testMethods.stream().allMatch(m -> tagged(m, group));
+    }
+
+    private static boolean tagged(AnnotatedElement element, String group) {
+        return AnnotationSupport.findRepeatableAnnotations(element, Tag.class)
+                                .stream()
+                                .anyMatch(t -> group.equals(t.value()));
     }
 
     private static List<String> classNames(Path root) throws IOException {

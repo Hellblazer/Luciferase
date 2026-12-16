@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Tag;
  * @author hal.hildebrand
  */
 @Tag("performance")
+@Tag("performance-long")
 @DisplayName("Tetree Memory Performance Tests")
 public class TetreeMemoryPerformanceTest extends SpatialIndexMemoryPerformanceTest<TetreeKey<?>, LongEntityID, String> {
 

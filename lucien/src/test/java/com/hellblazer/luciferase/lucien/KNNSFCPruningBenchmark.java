@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Tag;
  * @author hal.hildebrand
  */
 @Tag("performance")
+@Tag("performance-long")
 @DisplayName("k-NN SFC Range Pruning Benchmark")
 public class KNNSFCPruningBenchmark {
 

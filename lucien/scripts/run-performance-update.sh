@@ -23,7 +23,6 @@ read -p "Enter choice (1-3): " choice
 case $choice in
     1)
         echo "Running full performance workflow..."
-        export RUN_SPATIAL_INDEX_PERF_TESTS=true
         mvn clean verify -Pperformance-full
         ;;
     2)
@@ -38,7 +37,6 @@ case $choice in
         echo ""
         read -p "Enter benchmark class name: " benchmark
         echo "Running $benchmark..."
-        export RUN_SPATIAL_INDEX_PERF_TESTS=true
         mvn test -Dtest=$benchmark
         echo ""
         echo "Now updating documentation..."

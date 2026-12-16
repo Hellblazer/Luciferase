@@ -193,7 +193,6 @@
                         <artifactId>maven-surefire-plugin</artifactId>
                         <configuration>
                             <argLine>${lucien.surefire.argLine.base}</argLine>
-                            <forkedProcessTimeoutInSeconds>1800</forkedProcessTimeoutInSeconds>
                             <systemPropertyVariables>
                                 <performance.output.dir>${performance.output.dir}</performance.output.dir>
                                 <performance.max.entities>${performance.max.entities}</performance.max.entities>
@@ -415,7 +414,6 @@
                                     <excludedGroups combine.self="override"/>
                                     <excludes combine.self="override"/>
                                     <argLine>${lucien.surefire.argLine.base}</argLine>
-                                    <forkedProcessTimeoutInSeconds>1800</forkedProcessTimeoutInSeconds>
                                     <systemPropertyVariables>
                                         <performance.output.dir>${performance.output.dir}</performance.output.dir>
                                         <performance.max.entities>${performance.max.entities}</performance.max.entities>

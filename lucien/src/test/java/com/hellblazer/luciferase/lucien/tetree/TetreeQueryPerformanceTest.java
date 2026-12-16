@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Tag;
  * @author hal.hildebrand
  */
 @Tag("performance")
+@Tag("performance-long")
 @DisplayName("Tetree Query Performance Tests")
 public class TetreeQueryPerformanceTest
 extends SpatialIndexQueryPerformanceTest<TetreeKey<? extends TetreeKey<?>>, LongEntityID, String> {

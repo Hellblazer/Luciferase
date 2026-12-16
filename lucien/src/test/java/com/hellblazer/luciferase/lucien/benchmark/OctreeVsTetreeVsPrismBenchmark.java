@@ -47,6 +47,7 @@ import org.junit.jupiter.api.Tag;
  * @author hal.hildebrand
  */
 @Tag("performance")
+@Tag("performance-long")
 public class OctreeVsTetreeVsPrismBenchmark {
     
     private static final String PERFORMANCE_OUTPUT_DIR = System.getProperty("performance.output.dir", "target/performance-output");
