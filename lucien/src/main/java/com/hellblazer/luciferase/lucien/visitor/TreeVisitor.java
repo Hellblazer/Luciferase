@@ -111,7 +111,10 @@ public interface TreeVisitor<Key extends SpatialKey<Key>, ID extends EntityID, C
      *                    root, in {@code traverse}; the node's own key level in {@code traverseFrom} and
      *                    {@code traverseRegion} (Luciferase-230pk)
      * @param parentIndex The parent node's spatial index (null for root)
-     * @return true to continue traversing children, false to skip children
+     * @return true to continue traversing children, false to skip children. Under
+     *         {@link TraversalStrategy#POST_ORDER} the children have already been visited when this is called, so
+     *         false cannot skip them; it only suppresses this node's {@link #visitEntity} calls and its
+     *         {@link #leaveNode} call
      */
     boolean visitNode(SpatialIndex.SpatialNode<Key, ID> node, int level, Key parentIndex);
 }

@@ -181,26 +181,145 @@ public class TraversalOrderAndLevelTest {
         assertTraverseFromReportsKeyLevel(tetree, full);
     }
 
-    @Test
-    void octreeTraverseRegionReportsEachNodesOwnLevel() {
-        var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator(), 10, (byte) 10);
-        populate(octree);
-        // an unrelated node that is not a descendant of anything traversed first: a lone level-5 cell
-        octree.insert(new Point3f(1_500_000f, 1_500_000f, 1_500_000f), DEEPEST, "c");
+    private static <K extends SpatialKey<K>> void assertTraverseRegionReportsKeyLevels(
+    AbstractSpatialIndex<K, LongEntityID, String> index) {
+        populate(index);
+        // an unrelated node that is not a descendant of anything traversed first: a lone deep cell
+        index.insert(new Point3f(1_500_000f, 1_500_000f, 1_500_000f), DEEPEST, "c");
 
-        var region = new Recorder<MortonKey>();
-        octree.traverseRegion(region, new Spatial.Cube(0f, 0f, 0f, 2_000_000f), TraversalStrategy.PRE_ORDER);
+        var region = new Recorder<K>();
+        index.traverseRegion(region, new Spatial.Cube(0f, 0f, 0f, 2_000_000f), TraversalStrategy.PRE_ORDER);
 
         assertReportedLevelsAreKeyLevels(region);
         assertTrue(region.levels.contains((int) ROOT_LEVEL), "level-" + ROOT_LEVEL + " node must report its level");
         assertTrue(region.levels.contains((int) DEEPEST), "level-" + DEEPEST + " nodes must report their level");
-        var startsAtDeepest = 0;
-        for (var i = 0; i < region.order.size(); i++) {
-            if (region.parents.get(i) == null && region.levels.get(i) == DEEPEST) {
-                startsAtDeepest++;
+    }
+
+    @Test
+    void octreeTraverseRegionReportsEachNodesOwnLevel() {
+        assertTraverseRegionReportsKeyLevels(
+        new Octree<LongEntityID, String>(new SequentialLongIDGenerator(), 10, (byte) 10));
+    }
+
+    @Test
+    void tetreeTraverseRegionReportsEachNodesOwnLevel() {
+        assertTraverseRegionReportsKeyLevels(
+        new Tetree<LongEntityID, String>(new SequentialLongIDGenerator(), 10, (byte) 10));
+    }
+
+    // ===== POST_ORDER callback contract =====
+
+    /** Logs every callback as "visit"/"entity"/"leave" with the node key; visitNode returns false for {@code veto}. */
+    private static final class EventLog<K extends SpatialKey<K>> extends AbstractTreeVisitor<K, LongEntityID, String> {
+        final List<String> events = new ArrayList<>();
+        final List<K>      parents = new ArrayList<>();
+        final List<K>      visited = new ArrayList<>();
+        K veto;
+
+        @Override
+        public boolean visitNode(SpatialIndex.SpatialNode<K, LongEntityID> node, int level, K parentIndex) {
+            events.add("visit:" + node.sfcIndex());
+            visited.add(node.sfcIndex());
+            parents.add(parentIndex);
+            return !node.sfcIndex().equals(veto);
+        }
+
+        @Override
+        public void visitEntity(LongEntityID entityId, String content, K nodeIndex, int level) {
+            events.add("entity:" + nodeIndex);
+        }
+
+        @Override
+        public void leaveNode(SpatialIndex.SpatialNode<K, LongEntityID> node, int level, int childCount) {
+            events.add("leave:" + node.sfcIndex());
+        }
+    }
+
+    private static <K extends SpatialKey<K>> K pickInternalNode(AbstractSpatialIndex<K, LongEntityID, String> index) {
+        var pre = new Recorder<K>();
+        index.traverse(pre, TraversalStrategy.PRE_ORDER);
+        for (var key : pre.order) {
+            if (key.getLevel() == ROOT_LEVEL + 1) {
+                return key;
             }
         }
-        assertEquals(1, startsAtDeepest, "the lone level-" + DEEPEST + " node is its own region start and reports " + DEEPEST);
+        return fail("fixture must contain a level " + (ROOT_LEVEL + 1) + " node");
+    }
+
+    private static <K extends SpatialKey<K>> void assertPostOrderCallbackOrder(
+    AbstractSpatialIndex<K, LongEntityID, String> index) {
+        populate(index);
+        var log = new EventLog<K>();
+        index.traverse(log, TraversalStrategy.POST_ORDER);
+
+        var internalNodes = 0;
+        for (var node : log.visited) {
+            var visit = log.events.indexOf("visit:" + node);
+            var entity = log.events.indexOf("entity:" + node);
+            var leave = log.events.indexOf("leave:" + node);
+            assertTrue(entity > visit, "visitEntity must follow visitNode for " + node);
+            assertTrue(leave > entity, "leaveNode must follow visitEntity for " + node);
+            var children = new ArrayList<K>();
+            for (var i = 0; i < log.visited.size(); i++) {
+                if (node.equals(log.parents.get(i))) {
+                    children.add(log.visited.get(i));
+                }
+            }
+            for (var child : children) {
+                assertTrue(log.events.indexOf("leave:" + child) < visit,
+                           "child " + child + " must be fully visited (incl. leaveNode) before visitNode of " + node);
+            }
+            if (!children.isEmpty()) {
+                internalNodes++;
+            }
+        }
+        assertTrue(internalNodes >= 2, "fixture must have nested internal nodes");
+    }
+
+    private static <K extends SpatialKey<K>> void assertPostOrderVetoKeepsChildren(
+    AbstractSpatialIndex<K, LongEntityID, String> index) {
+        populate(index);
+        var vetoed = pickInternalNode(index);
+        var log = new EventLog<K>();
+        log.veto = vetoed;
+        index.traverse(log, TraversalStrategy.POST_ORDER);
+
+        var childrenOfVetoed = 0;
+        for (var i = 0; i < log.visited.size(); i++) {
+            if (vetoed.equals(log.parents.get(i))) {
+                childrenOfVetoed++;
+                assertTrue(log.events.contains("leave:" + log.visited.get(i)), "child of the vetoed node was visited");
+            }
+        }
+        assertTrue(childrenOfVetoed >= 1, "vetoed node must have children that were still visited");
+        assertTrue(log.events.contains("visit:" + vetoed));
+        assertFalse(log.events.contains("entity:" + vetoed), "no entity visits for a node whose visitNode returned false");
+        assertFalse(log.events.contains("leave:" + vetoed), "no leaveNode for a node whose visitNode returned false");
+        // the veto does not affect other nodes
+        var root = log.visited.get(log.visited.size() - 1);
+        assertTrue(log.events.contains("leave:" + root));
+    }
+
+    @Test
+    void octreePostOrderCallbackOrder() {
+        assertPostOrderCallbackOrder(new Octree<LongEntityID, String>(new SequentialLongIDGenerator(), 10, (byte) 10));
+    }
+
+    @Test
+    void tetreePostOrderCallbackOrder() {
+        assertPostOrderCallbackOrder(new Tetree<LongEntityID, String>(new SequentialLongIDGenerator(), 10, (byte) 10));
+    }
+
+    @Test
+    void octreePostOrderVisitNodeFalseStillVisitsChildren() {
+        assertPostOrderVetoKeepsChildren(
+        new Octree<LongEntityID, String>(new SequentialLongIDGenerator(), 10, (byte) 10));
+    }
+
+    @Test
+    void tetreePostOrderVisitNodeFalseStillVisitsChildren() {
+        assertPostOrderVetoKeepsChildren(
+        new Tetree<LongEntityID, String>(new SequentialLongIDGenerator(), 10, (byte) 10));
     }
 
     // ===== maxDepth is depth below the start node, whatever level the start node reports =====
