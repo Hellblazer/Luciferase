@@ -1,0 +1,160 @@
+/**
+ * Copyright (C) 2025 Hal Hildebrand. All rights reserved.
+ *
+ * This file is part of the Luciferase.
+ *
+ * This program is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General
+ * Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any
+ * later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied
+ * warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for more
+ * details.
+ *
+ * You should have received a copy of the GNU Affero General Public License along with this program. If not, see
+ * <http://www.gnu.org/licenses/>.
+ */
+
+package com.hellblazer.luciferase.simulation.distributed.migration;
+
+import com.hellblazer.luciferase.simulation.distributed.integration.TestClock;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Entity-safety invariants of the 2PC coordinator under phase timeouts (Luciferase-icedt): after any
+ * timeout path exactly one bubble holds the entity. Time is driven by an injected {@link TestClock};
+ * the bubbles advance it per operation, so no test sleeps.
+ *
+ * @author hal.hildebrand
+ */
+class CrossProcessMigrationTimeoutSafetyTest {
+
+    private static final String ENTITY = "timeout-entity";
+
+    private TestClock             clock;
+    private MigrationMetrics      metrics;
+    private CrossProcessMigration migration;
+    private ClockedBubble         source;
+    private ClockedBubble         dest;
+
+    @BeforeEach
+    void setUp() {
+        clock = new TestClock(1_000L);
+        metrics = new MigrationMetrics();
+        // defaults(): phase timeout 100ms, total timeout 300ms
+        migration = new CrossProcessMigration(new IdempotencyStore(), metrics, MigrationConfig.defaults());
+        migration.setClock(clock);
+        source = new ClockedBubble(clock);
+        dest = new ClockedBubble(clock);
+        source.put(ENTITY);
+    }
+
+    @AfterEach
+    void tearDown() {
+        migration.stop();
+    }
+
+    private void assertExactlyOneHolder(String message) {
+        var holders = (source.holds(ENTITY) ? 1 : 0) + (dest.holds(ENTITY) ? 1 : 0);
+        assertEquals(1, holders, message + " (source holds=" + source.holds(ENTITY) + ", dest holds="
+                                 + dest.holds(ENTITY) + ")");
+    }
+
+    /** PREPARE removed the entity but the phase overran: the entity must go back to the source. */
+    @Test
+    void prepareTimeoutRestoresEntityToSource() throws Exception {
+        source.removeCostMs = 150; // > 100ms phase timeout
+
+        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+
+        assertFalse(result.success());
+        assertEquals("TIMEOUT", result.reason());
+        assertTrue(source.holds(ENTITY), "PREPARE timeout must restore the entity to the source");
+        assertFalse(dest.holds(ENTITY), "PREPARE timeout must not leave the entity at the destination");
+        assertExactlyOneHolder("after PREPARE timeout");
+    }
+
+    /** failAndUnlock drops the dedup key, so after the restore a retry must be able to proceed. */
+    @Test
+    void retryAfterPrepareTimeoutMigratesTheEntity() throws Exception {
+        source.removeCostMs = 150;
+        var first = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        assertFalse(first.success());
+
+        source.removeCostMs = 0;
+        var retry = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+
+        assertTrue(retry.success(), "retry after a PREPARE timeout must proceed, got " + retry.reason());
+        assertTrue(dest.holds(ENTITY));
+        assertFalse(source.holds(ENTITY));
+        assertExactlyOneHolder("after the retry");
+    }
+
+    /** If the restore itself fails the entity is reported as orphaned, like a failed ABORT rollback. */
+    @Test
+    void prepareTimeoutWithFailedRestoreRecordsOrphan() throws Exception {
+        source.removeCostMs = 150;
+        source.rejectAdds = true;
+
+        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+
+        assertFalse(result.success());
+        assertTrue(migration.getOrphanedEntities().contains(ENTITY),
+                   "a PREPARE timeout whose restore fails must record the entity as orphaned");
+        assertEquals(1, metrics.getRollbackFailures());
+        assertFalse(dest.holds(ENTITY));
+    }
+
+    /** A slow remove that also failed removed nothing: the entity is still at the source. */
+    @Test
+    void slowFailedRemoveLeavesEntityAtSource() throws Exception {
+        source.removeCostMs = 150;
+        source.entities.clear(); // removeEntity returns false
+
+        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+
+        assertFalse(result.success());
+        assertFalse(dest.holds(ENTITY));
+    }
+
+    /**
+     * COMMIT's add completed at the destination but took longer than the phase timeout. The destination
+     * ack is the commit point, so the migration completes forward: the entity must not also be re-added
+     * to the source.
+     */
+    @Test
+    void commitTimeoutAfterCompletedAddLeavesExactlyOneHolder() throws Exception {
+        dest.addCostMs = 150; // > 100ms phase timeout, but the add succeeds
+
+        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+
+        assertExactlyOneHolder("after a COMMIT that completed at the destination but exceeded the phase timeout");
+        assertTrue(result.success(), "a completed destination add commits the migration, got " + result.reason());
+        assertTrue(dest.holds(ENTITY));
+        assertFalse(source.holds(ENTITY));
+        assertEquals(1, metrics.getSuccessfulMigrations());
+        assertEquals(0, metrics.getAborts());
+    }
+
+    /** A slow COMMIT whose add was refused is a real abort: rollback to the source. */
+    @Test
+    void slowRejectedCommitRollsBackToSource() throws Exception {
+        dest.addCostMs = 150;
+        dest.rejectAdds = true;
+
+        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+
+        assertFalse(result.success());
+        assertEquals("COMMIT_TIMEOUT", result.reason());
+        assertTrue(source.holds(ENTITY));
+        assertFalse(dest.holds(ENTITY));
+        assertExactlyOneHolder("after a refused slow COMMIT");
+        assertEquals(1, metrics.getAborts());
+    }
+}
