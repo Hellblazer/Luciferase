@@ -808,7 +808,9 @@ public class RegionStreamer implements AutoCloseable {
             // A.2 (Luciferase-ct58): Do NOT filter by lodLevel. The build pipeline only
             // produces LOD 0 entries. A client viewing this region at LOD 3 still needs
             // the LOD 0 frame — matching only on regionId is correct.
-            var visible = viewportTracker.visibleRegions(session.sessionId);
+            // peek, not visibleRegions(): this runs on the build thread and must not advance the baseline
+            // the streaming cycle diffs against (a region that entered or left would be missed).
+            var visible = viewportTracker.peekVisibleRegions(session.sessionId);
             var needsRegion = visible.stream()
                 .anyMatch(vr -> vr.regionId().equals(regionId));
 
