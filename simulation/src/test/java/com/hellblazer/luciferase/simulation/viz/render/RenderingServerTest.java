@@ -968,6 +968,67 @@ class RenderingServerTest {
         }
     }
 
+    private static long liveBackfillThreads() {
+        return Thread.getAllStackTraces().keySet().stream()
+                     .filter(t -> t.isAlive() && "backfill-retry".equals(t.getName()))
+                     .count();
+    }
+
+    /**
+     * Luciferase-fd59k (1): secureDefaults() enables TLS but supplies no keystore. start() used to call
+     * Paths.get(null) and die with an NPE after the backfill executor was created, leaving started=true
+     * and the executor thread alive. It must fail with a configuration error that names the missing
+     * setting, leave the server stopped, and leave no executor thread behind.
+     */
+    @Test
+    void testSecureDefaultsWithoutKeystoreFailsCleanly() {
+        var secure = RenderingServerConfig.secureDefaults("a-key");
+        var config = new RenderingServerConfig(
+            0, secure.upstreams(), secure.regionLevel(), secure.security(), secure.cache(), secure.build(),
+            secure.maxEntitiesPerRegion(), secure.streaming(), secure.performance(),
+            secure.worldMin(), secure.worldMax());
+        server = new RenderingServer(config);
+        long threadsBefore = liveBackfillThreads();
+
+        var ex = assertThrows(IllegalStateException.class, () -> server.start(),
+                              "TLS without a keystore must fail with a configuration exception, not an NPE");
+        assertTrue(ex.getMessage().contains("keystorePath"),
+                   "Message must name the missing setting: " + ex.getMessage());
+
+        assertFalse(server.isStarted(), "Server must be left stopped");
+        assertEquals(threadsBefore, liveBackfillThreads(), "No backfill executor thread may remain");
+        assertDoesNotThrow(() -> server.stop(), "stop() on a never-started server is a no-op");
+
+        // start() is not wedged: a retry reports the same configuration error, not 'already started'
+        var retry = assertThrows(IllegalStateException.class, () -> server.start());
+        assertTrue(retry.getMessage().contains("keystorePath"),
+                   "Retry must report the configuration error again: " + retry.getMessage());
+        assertEquals(threadsBefore, liveBackfillThreads());
+    }
+
+    /**
+     * Luciferase-fd59k (1), other failure points: a failure after the backfill executor is created
+     * (here, the port is already bound) must release the executor as well.
+     */
+    @Test
+    void testFailedStartReleasesBackfillExecutor() throws Exception {
+        try (var blocker = new ServerSocket(0)) {
+            var config = new RenderingServerConfig(
+                blocker.getLocalPort(), List.of(), 2, SecurityConfig.permissive(), CacheConfig.testing(),
+                BuildConfig.testing(), 1_000, StreamingConfig.testing(), PerformanceConfig.testing(),
+                0.0f, 1024.0f);
+            server = new RenderingServer(config);
+            long threadsBefore = liveBackfillThreads();
+
+            assertThrows(Exception.class, () -> server.start());
+
+            assertFalse(server.isStarted());
+            assertEquals(threadsBefore, liveBackfillThreads(),
+                         "Failed start() must shut down the backfill executor");
+            assertDoesNotThrow(() -> server.stop());
+        }
+    }
+
     @Test
     void testHealthAndMetricsCachedSeparately() throws Exception {
         var config = RenderingServerConfig.testing();
