@@ -80,6 +80,9 @@ public class RegionStreamer implements AutoCloseable {
         }
     }
 
+    // --- Pin ownership: sessions viewing each region (Luciferase-mz3qi) ---
+    private final ConcurrentHashMap<RegionId, java.util.Set<String>> viewers = new ConcurrentHashMap<>();
+
     // --- Backpressure (Luciferase-mz3qi) ---
     // Sends skipped because a client already had maxPendingSendsPerClient frames queued or in flight.
     private final AtomicLong backpressureSkips = new AtomicLong();
@@ -248,7 +251,9 @@ public class RegionStreamer implements AutoCloseable {
         var sessionId = ctx.sessionId();
         var session = sessions.remove(sessionId);
         if (session != null) {
-            // Luciferase-r2ky: Flush buffer before disconnect
+            // Luciferase-r2ky: Flush buffer before disconnect. A frame buffered by a send that races this
+            // close can land after the flush: it is dropped with the session and its pooled buffer is left
+            // to the GC, by design (the pool only recycles, it does not own the buffers).
             synchronized (session) {
                 flushBuffer(session);
             }
@@ -257,10 +262,9 @@ public class RegionStreamer implements AutoCloseable {
             rateLimiters.remove(sessionId);
 
             session.state = ClientSessionState.DISCONNECTING;
-            // Luciferase-mz3qi: regions only this client was viewing lose their pin with it
-            var held = viewportTracker.lastVisibleRegionIds(sessionId);
             viewportTracker.removeClient(sessionId);
-            unpinRegionsNotVisibleToAnyClient(held);
+            // Luciferase-mz3qi: regions only this client was viewing lose their pin with it
+            releaseAllViewers(session);
             log.info("Client disconnected: {} (code={}, reason={})", sessionId, statusCode, reason);
         }
     }
@@ -567,9 +571,17 @@ public class RegionStreamer implements AutoCloseable {
         // Regions skipped under backpressure earlier are retried first: the viewport diff reports a region
         // as added only once, so a skipped region would otherwise never be sent (Luciferase-mz3qi).
         var toSend = new java.util.ArrayList<VisibleRegion>(session.deferred.size() + diff.added().size());
-        toSend.addAll(session.deferred.values());
+        var snapshot = new java.util.ArrayList<Map.Entry<RegionId, VisibleRegion>>(session.deferred.size());
+        session.deferred.forEach((id, region) -> snapshot.add(Map.entry(id, region)));
         runOnce(deferredDrainHook, h -> deferredDrainHook = null);
-        session.deferred.clear();
+        // Drain entry by entry: onRegionBuilt defers from another thread, and clear() would erase a region it
+        // added after the snapshot. remove(key, value) takes only what was read, and a value replaced since
+        // stays for the next cycle.
+        for (var entry : snapshot) {
+            if (session.deferred.remove(entry.getKey(), entry.getValue())) {
+                toSend.add(entry.getValue());
+            }
+        }
         toSend.addAll(diff.added());
         java.util.Collections.sort(toSend);  // closest first
 
@@ -589,7 +601,7 @@ public class RegionStreamer implements AutoCloseable {
                 var cached = regionCache.get(cacheKey);
 
                 if (cached.isPresent()) {
-                    regionCache.pin(cacheKey);  // Luciferase-mz3qi: a region in view must not be evicted
+                    addViewer(session, visibleRegion.regionId());  // in view: pinned against eviction
                     sendBinaryFrameAsync(session, cached.get());
                 } else {
                     // A.1 (Luciferase-06qb): Cache miss — trigger an on-demand build.
@@ -620,14 +632,16 @@ public class RegionStreamer implements AutoCloseable {
                 var cached = regionCache.get(cacheKey);
 
                 if (cached.isPresent()) {
-                    regionCache.pin(cacheKey);
+                    addViewer(session, visibleRegion.regionId());
                     sendBinaryFrameAsync(session, cached.get());
                 }
             }
         }
 
         // Handle removed regions - unpin if no other clients viewing (Fix 1)
-        unpinRegionsNotVisibleToAnyClient(diff.removed());
+        for (var removedId : diff.removed()) {
+            removeViewer(session, removedId);
+        }
     }
 
     /**
@@ -635,10 +649,8 @@ public class RegionStreamer implements AutoCloseable {
      */
     private void deferForBackpressure(ClientSession session, VisibleRegion region) {
         session.deferred.put(region.regionId(), region);
-        if (regionCache != null) {
-            // Still in view, so still protected from eviction until the retry sends it.
-            regionCache.pin(new RegionCache.CacheKey(region.regionId(), PIPELINE_CANONICAL_LOD));
-        }
+        // Still in view, so still protected from eviction until the retry sends it.
+        addViewer(session, region.regionId());
         backpressureSkips.incrementAndGet();
         log.debug("Deferring region {} for client {} - backpressure (pending: {})",
             region.regionId(), session.sessionId, session.pendingSends.get());
@@ -760,30 +772,71 @@ public class RegionStreamer implements AutoCloseable {
         }
     }
 
-    /**
-     * Unpin regions that are no longer visible to ANY client (Fix 1).
-     * <p>
-     * Uses viewportTracker.allVisibleRegions() to check if other clients still need the region.
-     * Only unpins if no clients are viewing.
-     *
-     * @param removed Regions removed from this client's viewport
-     */
-    private void unpinRegionsNotVisibleToAnyClient(java.util.Set<RegionId> removed) {
-        if (regionCache == null || removed.isEmpty()) {
+    // --- Pin ownership (Luciferase-mz3qi) ---
+    //
+    // The streamer owns which sessions view each region. A region is pinned while it has at least one viewer
+    // and unpinned when the last viewer leaves, whether by looking away or by closing. All changes to one
+    // session's viewing set take that session's pinLock, so a session that has closed (closing = true) can
+    // never gain a pin from a late build or deferral on another thread.
+
+    /** Record that {@code session} is viewing {@code regionId} and pin it if cached. No-op once closed. */
+    private void addViewer(ClientSession session, RegionId regionId) {
+        if (regionCache == null) {
             return;
         }
+        var key = new RegionCache.CacheKey(regionId, PIPELINE_CANONICAL_LOD);
+        synchronized (session.pinLock) {
+            if (session.closing) {
+                return;
+            }
+            viewers.compute(regionId, (id, set) -> {
+                var viewing = set != null ? set : new java.util.HashSet<String>();
+                viewing.add(session.sessionId);
+                // pin() reports false while the region is not built yet; the build completing pins it
+                regionCache.pin(key);
+                return viewing;
+            });
+            session.viewing.add(regionId);
+        }
+    }
 
-        var allVisible = viewportTracker.allVisibleRegions();
-
-        for (var regionId : removed) {
-            if (!allVisible.contains(regionId)) {
-                // No clients need this region - safe to unpin.
-                // A.2 invariant: only LOD 0 entries are ever stored in the cache,
-                // so only one unpin call is needed.
-                regionCache.unpin(new RegionCache.CacheKey(regionId, PIPELINE_CANONICAL_LOD));
-                log.debug("Unpinned region {} - no longer visible to any client", regionId);
+    /** {@code session} stopped viewing {@code regionId}; unpin it if that was the last viewer. */
+    private void removeViewer(ClientSession session, RegionId regionId) {
+        if (regionCache == null) {
+            return;
+        }
+        synchronized (session.pinLock) {
+            if (session.viewing.remove(regionId)) {
+                releaseViewer(session.sessionId, regionId);
             }
         }
+    }
+
+    /** The session closed: release every region it viewed and refuse further pins for it. */
+    private void releaseAllViewers(ClientSession session) {
+        if (regionCache == null) {
+            return;
+        }
+        synchronized (session.pinLock) {
+            session.closing = true;
+            for (var regionId : session.viewing) {
+                releaseViewer(session.sessionId, regionId);
+            }
+            session.viewing.clear();
+        }
+    }
+
+    private void releaseViewer(String sessionId, RegionId regionId) {
+        viewers.computeIfPresent(regionId, (id, set) -> {
+            set.remove(sessionId);
+            if (set.isEmpty()) {
+                // A.2 invariant: only LOD 0 entries are ever stored in the cache, so one unpin is enough.
+                regionCache.unpin(new RegionCache.CacheKey(regionId, PIPELINE_CANONICAL_LOD));
+                log.debug("Unpinned region {} - no remaining viewer", regionId);
+                return null;
+            }
+            return set;
+        });
     }
 
     // --- Lifecycle Methods ---
@@ -849,7 +902,7 @@ public class RegionStreamer implements AutoCloseable {
                     var cacheKey = new RegionCache.CacheKey(regionId, PIPELINE_CANONICAL_LOD);
                     var cached = regionCache.get(cacheKey);
                     cached.ifPresent(cachedRegion -> {
-                        regionCache.pin(cacheKey);
+                        addViewer(session, regionId);
                         sendBinaryFrameAsync(session, cachedRegion);
                     });
                 }
@@ -916,6 +969,12 @@ public class RegionStreamer implements AutoCloseable {
 
         // Luciferase-mz3qi: regions skipped under backpressure, retried each cycle until the sink has room
         final ConcurrentHashMap<RegionId, VisibleRegion> deferred = new ConcurrentHashMap<>();
+
+        // Luciferase-mz3qi: regions this session is pinned as a viewer of; closing refuses further pins.
+        // Both guarded by pinLock.
+        final Object pinLock = new Object();
+        final java.util.Set<RegionId> viewing = new java.util.HashSet<>();
+        boolean closing;
 
         // Luciferase-r2ky: Message batching optimization
         final java.util.List<java.nio.ByteBuffer> messageBuffer;
