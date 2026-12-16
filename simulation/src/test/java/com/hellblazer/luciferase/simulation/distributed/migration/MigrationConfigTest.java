@@ -281,4 +281,18 @@ class MigrationConfigTest {
             migration.stop();
         });
     }
+
+    /**
+     * Luciferase-2yer2: lock acquisition is bounded by maxLockRetries x lockRetryIntervalNs. A separate
+     * lockTimeoutMs was validated but never read, so a profile's "lock timeout" described nothing the
+     * coordinator did. The config must not carry a knob that has no effect.
+     */
+    @Test
+    void testConfigCarriesNoUnreadLockTimeout() {
+        var components = java.util.Arrays.stream(MigrationConfig.class.getRecordComponents())
+                                         .map(java.lang.reflect.RecordComponent::getName)
+                                         .toList();
+        assertEquals(java.util.List.of("phaseTimeoutMs", "totalTimeoutMs", "lockRetryIntervalNs", "maxLockRetries"),
+                     components, "lock wait is bounded by retries x interval; no separate lock timeout");
+    }
 }
