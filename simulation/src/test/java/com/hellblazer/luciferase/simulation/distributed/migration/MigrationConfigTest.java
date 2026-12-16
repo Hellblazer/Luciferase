@@ -43,15 +43,12 @@ class MigrationConfigTest {
 
         assertEquals(100, config.phaseTimeoutMs(), "Default phase timeout");
         assertEquals(300, config.totalTimeoutMs(), "Default total timeout");
-        assertEquals(50, config.lockTimeoutMs(), "Default lock timeout");
         assertEquals(5_000_000, config.lockRetryIntervalNs(), "Default lock retry interval");
         assertEquals(10, config.maxLockRetries(), "Default max lock retries");
 
         // Verify relationships
         assertTrue(config.totalTimeoutMs() >= config.phaseTimeoutMs() * 3,
                   "Total timeout must accommodate prepare+commit+abort");
-        assertTrue(config.lockTimeoutMs() < config.phaseTimeoutMs(),
-                  "Lock timeout must be less than phase timeout");
     }
 
     /**
@@ -63,15 +60,12 @@ class MigrationConfigTest {
 
         assertEquals(500, config.phaseTimeoutMs(), "High-latency phase timeout");
         assertEquals(1500, config.totalTimeoutMs(), "High-latency total timeout");
-        assertEquals(250, config.lockTimeoutMs(), "High-latency lock timeout");
         assertEquals(10_000_000, config.lockRetryIntervalNs(), "High-latency lock retry interval");
         assertEquals(25, config.maxLockRetries(), "High-latency max lock retries");
 
         // Verify relationships
         assertTrue(config.totalTimeoutMs() >= config.phaseTimeoutMs() * 3,
                   "Total timeout must accommodate prepare+commit+abort");
-        assertTrue(config.lockTimeoutMs() < config.phaseTimeoutMs(),
-                  "Lock timeout must be less than phase timeout");
 
         // Verify it's more relaxed than defaults
         var defaults = MigrationConfig.defaults();
@@ -90,15 +84,12 @@ class MigrationConfigTest {
 
         assertEquals(50, config.phaseTimeoutMs(), "Low-latency phase timeout");
         assertEquals(150, config.totalTimeoutMs(), "Low-latency total timeout");
-        assertEquals(25, config.lockTimeoutMs(), "Low-latency lock timeout");
         assertEquals(2_500_000, config.lockRetryIntervalNs(), "Low-latency lock retry interval");
         assertEquals(10, config.maxLockRetries(), "Low-latency max lock retries");
 
         // Verify relationships
         assertTrue(config.totalTimeoutMs() >= config.phaseTimeoutMs() * 3,
                   "Total timeout must accommodate prepare+commit+abort");
-        assertTrue(config.lockTimeoutMs() < config.phaseTimeoutMs(),
-                  "Lock timeout must be less than phase timeout");
 
         // Verify it's more aggressive than defaults
         var defaults = MigrationConfig.defaults();
@@ -114,7 +105,7 @@ class MigrationConfigTest {
     @Test
     void testValidationRejectsNegativePhaseTimeout() {
         var exception = assertThrows(IllegalArgumentException.class, () -> {
-            new MigrationConfig(-1, 300, 50, 5_000_000, 10);
+            new MigrationConfig(-1, 300, 5_000_000, 10);
         });
         assertTrue(exception.getMessage().contains("phaseTimeoutMs must be > 0"),
                   "Exception should mention phaseTimeoutMs: " + exception.getMessage());
@@ -126,22 +117,10 @@ class MigrationConfigTest {
     @Test
     void testValidationRejectsNegativeTotalTimeout() {
         var exception = assertThrows(IllegalArgumentException.class, () -> {
-            new MigrationConfig(100, -1, 50, 5_000_000, 10);
+            new MigrationConfig(100, -1, 5_000_000, 10);
         });
         assertTrue(exception.getMessage().contains("totalTimeoutMs must be > 0"),
                   "Exception should mention totalTimeoutMs: " + exception.getMessage());
-    }
-
-    /**
-     * Test: Validation rejects negative lockTimeoutMs.
-     */
-    @Test
-    void testValidationRejectsNegativeLockTimeout() {
-        var exception = assertThrows(IllegalArgumentException.class, () -> {
-            new MigrationConfig(100, 300, -1, 5_000_000, 10);
-        });
-        assertTrue(exception.getMessage().contains("lockTimeoutMs must be > 0"),
-                  "Exception should mention lockTimeoutMs: " + exception.getMessage());
     }
 
     /**
@@ -150,7 +129,7 @@ class MigrationConfigTest {
     @Test
     void testValidationRejectsNegativeLockRetryInterval() {
         var exception = assertThrows(IllegalArgumentException.class, () -> {
-            new MigrationConfig(100, 300, 50, -1, 10);
+            new MigrationConfig(100, 300, -1, 10);
         });
         assertTrue(exception.getMessage().contains("lockRetryIntervalNs must be > 0"),
                   "Exception should mention lockRetryIntervalNs: " + exception.getMessage());
@@ -162,7 +141,7 @@ class MigrationConfigTest {
     @Test
     void testValidationRejectsNegativeMaxLockRetries() {
         var exception = assertThrows(IllegalArgumentException.class, () -> {
-            new MigrationConfig(100, 300, 50, 5_000_000, -1);
+            new MigrationConfig(100, 300, 5_000_000, -1);
         });
         assertTrue(exception.getMessage().contains("maxLockRetries must be > 0"),
                   "Exception should mention maxLockRetries: " + exception.getMessage());
@@ -174,24 +153,10 @@ class MigrationConfigTest {
     @Test
     void testValidationRejectsTotalTimeoutTooSmall() {
         var exception = assertThrows(IllegalArgumentException.class, () -> {
-            new MigrationConfig(100, 250, 50, 5_000_000, 10);  // 250 < 3 × 100
+            new MigrationConfig(100, 250, 5_000_000, 10);  // 250 < 3 × 100
         });
         assertTrue(exception.getMessage().contains("totalTimeoutMs"),
                   "Exception should mention totalTimeoutMs: " + exception.getMessage());
-        assertTrue(exception.getMessage().contains("phaseTimeoutMs"),
-                  "Exception should mention phaseTimeoutMs: " + exception.getMessage());
-    }
-
-    /**
-     * Test: Validation rejects lockTimeoutMs >= phaseTimeoutMs.
-     */
-    @Test
-    void testValidationRejectsLockTimeoutTooLarge() {
-        var exception = assertThrows(IllegalArgumentException.class, () -> {
-            new MigrationConfig(100, 300, 100, 5_000_000, 10);  // lockTimeout == phaseTimeout
-        });
-        assertTrue(exception.getMessage().contains("lockTimeoutMs"),
-                  "Exception should mention lockTimeoutMs: " + exception.getMessage());
         assertTrue(exception.getMessage().contains("phaseTimeoutMs"),
                   "Exception should mention phaseTimeoutMs: " + exception.getMessage());
     }
@@ -202,10 +167,9 @@ class MigrationConfigTest {
     @Test
     void testValidCustomConfiguration() {
         assertDoesNotThrow(() -> {
-            var config = new MigrationConfig(200, 600, 100, 10_000_000, 20);
+            var config = new MigrationConfig(200, 600, 10_000_000, 20);
             assertEquals(200, config.phaseTimeoutMs());
             assertEquals(600, config.totalTimeoutMs());
-            assertEquals(100, config.lockTimeoutMs());
             assertEquals(10_000_000, config.lockRetryIntervalNs());
             assertEquals(20, config.maxLockRetries());
         });
@@ -221,7 +185,6 @@ class MigrationConfigTest {
 
         assertTrue(str.contains("100ms"), "Should contain phase timeout");
         assertTrue(str.contains("300ms"), "Should contain total timeout");
-        assertTrue(str.contains("50ms"), "Should contain lock timeout");
         assertTrue(str.contains("5000000ns"), "Should contain lock retry interval");
         assertTrue(str.contains("×10"), "Should contain max lock retries");
     }

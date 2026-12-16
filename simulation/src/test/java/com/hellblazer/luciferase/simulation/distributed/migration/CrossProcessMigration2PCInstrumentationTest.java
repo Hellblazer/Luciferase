@@ -285,7 +285,7 @@ class CrossProcessMigration2PCInstrumentationTest {
         // phase=50ms, total=150ms (honours the total >= 3*phase invariant). With a 50ms-per-read
         // clock, no single phase's couple of reads trips the 50ms per-phase guard, but by the time
         // abort() runs many reads have elapsed since the transaction start (>150ms).
-        var config = new MigrationConfig(50, 150, 25, 10_000_000, 20);
+        var config = new MigrationConfig(50, 150, 10_000_000, 20);
         var metrics = new MigrationMetrics();
         var migration = new CrossProcessMigration(new IdempotencyStore(), metrics, config);
         migration.setClock(new TickingClock(0, 50));
