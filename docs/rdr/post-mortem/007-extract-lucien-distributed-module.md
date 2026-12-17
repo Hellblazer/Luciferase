@@ -16,7 +16,7 @@ Final state: `mvn dependency:tree -pl lucien` shows no `grpc-netty-shaded`/`grpc
 
 - **Research front-loaded the hard part.** The pre-accept analysis correctly identified that this was *not* a clean leaf-move — 8+ compile-time back-references from `lucien` core into the grpc packages forced a dependency-inversion phase (P0) before any physical move. That framing held.
 - **Incremental, behavior-preserving increments.** P0 split into Inc1/Inc2a/Inc2b/Inc3, each a small, independently-reviewed, behavior-preserving inversion with the full lucien suite green at every step. The two-PR split of P1/P2 (prep-then-move) kept each PR green despite the module-wide compile coupling.
-- **Stacked review caught real issues before merge** at every increment (per `feedback_review-stacking`): a per-element resilience regression (Inc2b), the SIG-1 convergence-vote change (Inc3), the `flushToTarget` mock NPE trap and the test-jar coupling (PR-A/PR-B).
+- **Stacked review caught real issues before merge** at every increment (per `feedback_review-stacking`) *(a file in the author's private auto-memory, not in this repository)*: a per-element resilience regression (Inc2b), the SIG-1 convergence-vote change (Inc3), the `flushToTarget` mock NPE trap and the test-jar coupling (PR-A/PR-B).
 
 ## Lessons / what was tricky
 

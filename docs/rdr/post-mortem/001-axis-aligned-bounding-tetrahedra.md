@@ -6,7 +6,7 @@
 
 1. **Bug fixes were the biggest win.** Two real intersection bugs fixed in Phase 1 — false negatives in `tetrahedronIntersectsVolume()` and false positives in `tetrahedronIntersectsVolumeBounds()`. These affect correctness for all Tetree users, independent of AABT.
 
-2. **Type system cleanup.** The `aabt` record was a 6-float AABB stub masquerading as tetrahedral geometry. Replacing it with an interface backed by `Tet` using `containsUltraFast()` and SAT intersection is architecturally correct. Simplex and VolumeBounds.from() bugs also fixed.
+2. **Type system cleanup.** The `aabt` record was a 6-float AABB stub masquerading as tetrahedral geometry. Replacing it with an interface backed by `Tet` using `containsUltraFast()` and SAT intersection is architecturally correct. Simplex and VolumeBounds.from() bugs also fixed. [2026-12-16: RDR-002 replaced containsUltraFast and the SAT intersection with 12-DOP tests; see RDR-001 superseded note]
 
 3. **Pre-migration test suite.** 43 tests covering all 9 callsites before the atomic migration prevented regressions during the interface change.
 

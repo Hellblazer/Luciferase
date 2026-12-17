@@ -16,10 +16,10 @@ beads: [Luciferase-7wzml.20]
 
 ## Status
 
-Accepted (2026-06-05). Created from `Luciferase-7wzml.20` (full-build review 2026-06-04, P1 / High,
+Closed (2026-06-06), implemented. Accepted (2026-06-05). Created from `Luciferase-7wzml.20` (full-build review 2026-06-04, P1 / High,
 HOLLOW STUBS). Researched (F1–F4, code-verified) and gated PASSED (0 critical / 0 significant; the F4
 edge→face derivation was independently re-verified). The locked decision and Acceptance Criteria are
-below; ready for implementation under `Luciferase-7wzml.20`.
+below; implemented under `Luciferase-7wzml.20`.
 
 ## Context
 
