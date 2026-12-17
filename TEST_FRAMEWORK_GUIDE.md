@@ -479,6 +479,10 @@ The workflow is `.github/workflows/maven.yml`. Its jobs are `compile`, five `tes
 
 The `geometry` module (one test class) is in no job. The longest batches were 2 and 4, at 8-9 minutes each in the 2026-01-13 runs (`.github/CI_PERFORMANCE_METRICS.md`). Those figures predate the current batch composition.
 
+### Executed-Test Floors
+
+`.github/test-floors.json` holds, per module, the minimum number of tests one CI run must execute (tests minus skipped, read from the surefire XML). Each test job publishes its counts; `build-status` sums them per module and fails below a floor, when a job's reports are missing or empty, or when a module with reports has no floor. This catches tests lost by selection (a tag, an excluded group, a module `<excludes>`, a rename, `@Disabled`), which the reachability check `scripts/check-ci-coverage.sh` cannot see. The figures are executions summed over the jobs, not distinct tests: a class matched by two `ci-batch` profiles runs in both and counts twice, so removing a duplicate include lowers the simulation count. To change a floor, edit the file in your PR (raise it when you add tests). A PR that lowers a floor must name a bead in its description and commit message. Tool: `scripts/check_test_floors.py`; fixtures: `scripts/test-check-test-floors.sh`.
+
 ### Performance Metrics
 
 **Reference**: `.github/CI_PERFORMANCE_METRICS.md`

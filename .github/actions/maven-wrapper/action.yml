@@ -25,7 +25,9 @@ runs:
             exit 0
           fi
           echo "Maven wrapper download failed (attempt $attempt of 3)"
-          sleep $((attempt * 10))
+          if [ "$attempt" -lt 3 ]; then
+            sleep $((attempt * 10))
+          fi
         done
         echo "Maven wrapper download failed after 3 attempts"
         exit 1

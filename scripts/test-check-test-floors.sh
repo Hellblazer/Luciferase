@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# Fixture tests for scripts/check-test-floors.sh (Luciferase-8znoq.52).
+# Each case writes synthetic surefire reports under a temp dir, runs `summarize`
+# per job, builds the toJSON(needs) document the workflow passes to `check`, and
+# asserts the exit code and the output.
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TOOL="$HERE/check-test-floors.sh"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+pass=0; bad=0
+
+# report ROOT MODULE CLASS TESTS SKIPPED : one surefire report file.
+report() {
+  local d="$1/$2/target/surefire-reports"; mkdir -p "$d"
+  cat > "$d/TEST-$3.xml" <<X
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="$3" tests="$4" errors="0" skipped="$5" failures="0"><testcase name="t" classname="$3"/></testsuite>
+X
+}
+
+# summ ROOT JOB : the summary JSON of the reports under ROOT.
+summ() { bash "$TOOL" summarize --root "$1" --job "$2" 2>/dev/null; }
+
+# needs FILE job=summaryjson[=result] ... : toJSON(needs) shape.
+needs() {
+  local f="$1"; shift
+  python3 -I - "$f" "$@" <<'P'
+import json, sys
+out = {}
+for arg in sys.argv[2:]:
+    job, _, rest = arg.partition("=")
+    raw, _, result = rest.rpartition("=")
+    if not raw or result not in ("success", "failure", "cancelled", "skipped"):
+        raw, result = rest, "success"
+    outs = {} if raw == "NONE" else {"summary": raw}
+    out[job] = {"result": result, "outputs": outs}
+open(sys.argv[1], "w").write(json.dumps(out))
+P
+}
+
+floors() {  # floors FILE module=n ...
+  local f="$1"; shift
+  python3 -I - "$f" "$@" <<'P'
+import json, sys
+open(sys.argv[1], "w").write(json.dumps({"modules": {a.split("=")[0]: int(a.split("=")[1]) for a in sys.argv[2:]}}))
+P
+}
+
+# expect NAME WANT_EXIT OUTPUT_REGEX FLOORS NEEDS
+expect() {
+  local name="$1" want="$2" re="$3" out got
+  out="$(bash "$TOOL" check --floors "$4" --needs "$5" 2>&1)"; got=$?
+  if [ "$got" != "$want" ]; then
+    echo "not ok - $name: exit $got, wanted $want"; echo "$out" | sed 's/^/    /'; bad=$((bad + 1)); return
+  fi
+  if [ -n "$re" ] && ! printf '%s\n' "$out" | grep -Eq -- "$re"; then
+    echo "not ok - $name: output lacks /$re/"; echo "$out" | sed 's/^/    /'; bad=$((bad + 1)); return
+  fi
+  echo "ok - $name"; pass=$((pass + 1))
+}
+
+# ---- summarize --------------------------------------------------------------
+S="$TMP/s"; report "$S" alpha ATest 10 3; report "$S" alpha BTest 5 0; report "$S" beta CTest 4 0
+mkdir -p "$S/alpha/target/failsafe-reports"; cp "$S/alpha/target/surefire-reports/TEST-ATest.xml" "$S/alpha/target/failsafe-reports/TEST-ITest.xml"
+mkdir -p "$S/alpha/src/test/resources"; cp "$S/alpha/target/surefire-reports/TEST-ATest.xml" "$S/alpha/src/test/resources/TEST-Fixture.xml"
+out="$(summ "$S" j1)"
+if python3 -I -c '
+import json, sys
+s = json.loads(sys.argv[1]); a, b = s["modules"]["alpha"], s["modules"]["beta"]
+assert a["tests"] == 15 and a["skipped"] == 3 and a["files"] == 2, a
+assert b["tests"] == 4 and b["files"] == 1, b
+assert set(s["modules"]) == {"alpha", "beta"} and s["unreadable"] == [] and s["job"] == "j1"
+' "$out"; then echo "ok - summarize sums files per module and ignores failsafe and non-report dirs"; pass=$((pass + 1)); else echo "not ok - summarize sums: $out"; bad=$((bad + 1)); fi
+gh_out="$(bash "$TOOL" summarize --root "$S" --job j1 --github-output 2>/dev/null)"
+case "$gh_out" in summary=\{*) echo "ok - --github-output prints summary=<json>"; pass=$((pass + 1));; *) echo "not ok - github-output: $gh_out"; bad=$((bad + 1));; esac
+E="$TMP/empty"; mkdir -p "$E"
+out="$(summ "$E" j2)"
+case "$out" in *'"modules":{}'*) echo "ok - no reports gives an empty module map, exit 0"; pass=$((pass + 1));; *) echo "not ok - empty: $out"; bad=$((bad + 1));; esac
+U="$TMP/u"; report "$U" alpha ATest 2 0; echo '<testsuite tests=' > "$U/alpha/target/surefire-reports/TEST-Broken.xml"
+out="$(summ "$U" j3)"
+case "$out" in *'"unreadable":["alpha/target/surefire-reports/TEST-Broken.xml'*) echo "ok - truncated report is listed as unreadable"; pass=$((pass + 1));; *) echo "not ok - unreadable: $out"; bad=$((bad + 1));; esac
+
+# @Nested/parameterised reports repeat <testcase> elements: counts come from the tests attribute.
+N="$TMP/nested"; mkdir -p "$N/alpha/target/surefire-reports"
+cat > "$N/alpha/target/surefire-reports/TEST-ANestedTest.xml" <<'X'
+<testsuite name="ANestedTest" tests="2" errors="0" skipped="0" failures="0">
+<testcase name="a" classname="ANestedTest"/><testcase name="a" classname="ANestedTest"/>
+<testcase name="a" classname="ANestedTest"/><testcase name="a" classname="ANestedTest"/>
+</testsuite>
+X
+out="$(summ "$N" jn)"
+if python3 -I -c '
+import json, sys
+a = json.loads(sys.argv[1])["modules"]["alpha"]
+assert a["tests"] == 2, a
+' "$out"; then echo "ok - counts come from the tests attribute, not from the testcase elements"; pass=$((pass + 1)); else echo "not ok - nested testcase count: $out"; bad=$((bad + 1)); fi
+
+# ---- check ------------------------------------------------------------------
+# Three jobs: simulation spans two of them (6 + 4 = 10), other holds alpha and beta.
+mk() {  # mk DIR : reports for a healthy run
+  report "$1/j1" simulation S1Test 6 0; report "$1/j2" simulation S2Test 5 1
+  report "$1/j3" alpha ATest 8 0;       report "$1/j3" beta BTest 3 0
+}
+build() {  # build NAME : D/needs.json from D/j1..j3 plus floors.json
+  D="$TMP/$1"; rm -rf "$D"; mkdir -p "$D"; mk "$D"
+  floors "$D/f.json" simulation=10 alpha=8 beta=3
+}
+rebuild_needs() { needs "$D/n.json" "j1=$(summ "$D/j1" j1)" "j2=$(summ "$D/j2" j2)" "j3=$(summ "$D/j3" j3)"; }
+
+build base; rebuild_needs
+expect "healthy run passes and prints the table" 0 'simulation +10 +1 +10 +0 +0 +ok' "$D/f.json" "$D/n.json"
+expect "table header names module, executed, floor" 0 'module +executed +skipped +floor' "$D/f.json" "$D/n.json"
+
+build rise; report "$D/j3" alpha XTest 40 0; rebuild_needs
+expect "counts above the floor pass" 0 'alpha +48 +0 +8 +40 +0 +ok' "$D/f.json" "$D/n.json"
+
+build hdr; rebuild_needs
+expect "table has a headroom column (executed minus floor)" 0 'floor +headroom' "$D/f.json" "$D/n.json"
+expect "table says the figure is executions summed over jobs" 0 'executions per module, summed over the test jobs' "$D/f.json" "$D/n.json"
+
+build below; floors "$D/f.json" simulation=11 alpha=8 beta=3; rebuild_needs
+expect "module below its floor fails, naming module, count and floor" 1 "module 'simulation' executed 10 tests, floor is 11" "$D/f.json" "$D/n.json"
+expect "failure message says how to change a floor and to name a bead" 1 'test-floors.json.*bead' "$D/f.json" "$D/n.json"
+
+build causes; floors "$D/f.json" simulation=11 alpha=8 beta=3; rebuild_needs
+expect "failure text lists the usual causes" 1 '@Disabled, tagged performance .*excluded group' "$D/f.json" "$D/n.json"
+
+build skipped; report "$D/j3" alpha YTest 4 4; floors "$D/f.json" simulation=10 alpha=13 beta=3; rebuild_needs
+expect "@Disabled tests (skipped) do not count as executed" 1 "module 'alpha' executed 8 tests, floor is 13" "$D/f.json" "$D/n.json"
+
+build sum; floors "$D/f.json" simulation=10 alpha=8 beta=3; rebuild_needs
+expect "a module spanning two jobs is summed" 0 'simulation +10' "$D/f.json" "$D/n.json"
+
+build nosum; needs "$D/n.json" "j1=$(summ "$D/j1" j1)" "j2=NONE" "j3=$(summ "$D/j3" j3)"
+expect "a job with no summary output fails loudly" 1 "job 'j2' published no test summary" "$D/f.json" "$D/n.json"
+
+build zero; rm -rf "$D/j2"; mkdir -p "$D/j2"; rebuild_needs
+expect "a job whose report set is empty fails (zero executed)" 1 "job 'j2' executed 0 tests" "$D/f.json" "$D/n.json"
+
+build allskip; rm -rf "$D/j2"; report "$D/j2" simulation S2Test 5 5; rebuild_needs
+expect "a job whose tests are all skipped fails" 1 "job 'j2' executed 0 tests" "$D/f.json" "$D/n.json"
+
+build nomod; rm -rf "$D/j3/beta"; rebuild_needs
+expect "a floored module with no reports at all fails" 1 "module 'beta' executed 0 tests, floor is 3 \(no reports found" "$D/f.json" "$D/n.json"
+
+build nofloorskip; report "$D/j3" gamma GTest 3 3; rebuild_needs
+expect "a new module whose tests are all skipped and has no floor fails" 1 "module 'gamma' has reports \\(0 executed, 3 skipped\\) but no floor" "$D/f.json" "$D/n.json"
+
+build mislabel; needs "$D/n.json" "j1=$(summ "$D/j1" j1)" "j2=$(summ "$D/j1" j1)" "j3=$(summ "$D/j3" j3)"
+expect "a summary labelled for another job's slot fails" 1 "job 'j2' published a summary labelled 'j1'" "$D/f.json" "$D/n.json"
+
+# A class two jobs both run (a class matched by two ci-batch profiles).
+build dup; report "$D/j1" simulation SharedTest 4 0; report "$D/j2" simulation SharedTest 4 0
+floors "$D/f.json" simulation=18 alpha=8 beta=3; rebuild_needs
+expect "a class run by two jobs is counted twice and shown in the dup column" 0 'simulation +18 +1 +18 +0 +1/\+4 +ok' "$D/f.json" "$D/n.json"
+floors "$D/f.json" simulation=19 alpha=8 beta=3
+expect "below floor after a duplicate is removed: failure text says removing a duplicate lowers the count" 1 'removing the duplicate lowers' "$D/f.json" "$D/n.json"
+
+build nofloor; report "$D/j3" gamma GTest 2 0; rebuild_needs
+expect "a module with tests but no floor fails" 1 "module 'gamma' has reports \(2 executed, 0 skipped\) but no floor" "$D/f.json" "$D/n.json"
+
+build jobfail; needs "$D/n.json" "j1=$(summ "$D/j1" j1)" "j2=$(summ "$D/j2" j2)=failure" "j3=$(summ "$D/j3" j3)"
+expect "a job that did not succeed fails" 1 "job 'j2' result is 'failure'" "$D/f.json" "$D/n.json"
+
+build garbled; needs "$D/n.json" "j1=$(summ "$D/j1" j1)" "j2={not json" "j3=$(summ "$D/j3" j3)"
+expect "an unparseable summary fails" 1 "job 'j2' test summary is not parseable" "$D/f.json" "$D/n.json"
+
+build unread; echo '<testsuite tests=' > "$D/j3/alpha/target/surefire-reports/TEST-Broken.xml"; rebuild_needs
+expect "an unreadable report fails (a lost report must not lower a count silently)" 1 "unreadable surefire report" "$D/f.json" "$D/n.json"
+
+build dropjob; needs "$D/n.json" "j1=$(summ "$D/j1" j1)" "j3=$(summ "$D/j3" j3)"
+expect "dropping a job from needs trips the floor of the module it carried" 1 "module 'simulation' executed 6 tests, floor is 10" "$D/f.json" "$D/n.json"
+
+# ---- inputs -----------------------------------------------------------------
+build badf; rebuild_needs; echo '{"modules": {}}' > "$D/f.json"
+expect "empty floor file is exit 2" 2 'at least one module' "$D/f.json" "$D/n.json"
+build zerof; rebuild_needs; floors "$D/f.json" simulation=0
+expect "a floor of 0 is exit 2" 2 'integer >= 1' "$D/f.json" "$D/n.json"
+build nof; rebuild_needs; rm "$D/f.json"
+expect "missing floor file is exit 2" 2 'cannot read floor file' "$D/f.json" "$D/n.json"
+build nonf; echo '{}' > "$D/n.json"
+expect "empty needs is exit 2 (examined no jobs)" 2 'examined no jobs' "$D/f.json" "$D/n.json"
+build badn; echo 'not json' > "$D/n.json"
+expect "unparseable needs file is exit 2" 2 'cannot read needs file' "$D/f.json" "$D/n.json"
+
+echo "$pass passed, $bad failed"
+[ "$bad" = 0 ]

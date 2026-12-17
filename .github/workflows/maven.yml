@@ -26,10 +26,12 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
 
       # Fails fast, before any build: every module with tests and every
-      # simulation *Test.java must be reachable from a CI test job.
+      # simulation *Test.java must be reachable from a CI test job. The floor-check
+      # fixtures run here too; the floor check itself runs in build-status.
       - name: Check CI test coverage
         run: |
           scripts/test-check-ci-coverage.sh
+          scripts/test-check-test-floors.sh
           scripts/check-ci-coverage.sh
 
       - uses: graalvm/setup-graalvm@v1
@@ -97,6 +99,8 @@ jobs:
     needs: compile
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      summary: ${{ steps.summary.outputs.summary }}
     permissions:
       contents: read
     env:
@@ -171,10 +175,20 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
 
+      # Per-module executed-test counts for the floor check in build-status
+      # (scripts/check_test_floors.py). Runs even when the tests failed; the job
+      # result is judged by build-status, a missing or empty report set by the floor check.
+      - name: Summarize surefire reports
+        id: summary
+        if: always()
+        run: scripts/check-test-floors.sh summarize --job ${{ github.job }} --github-output >> "$GITHUB_OUTPUT"
+
   test-batch-2:
     needs: compile
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      summary: ${{ steps.summary.outputs.summary }}
     permissions:
       contents: read
     env:
@@ -249,10 +263,20 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
 
+      # Per-module executed-test counts for the floor check in build-status
+      # (scripts/check_test_floors.py). Runs even when the tests failed; the job
+      # result is judged by build-status, a missing or empty report set by the floor check.
+      - name: Summarize surefire reports
+        id: summary
+        if: always()
+        run: scripts/check-test-floors.sh summarize --job ${{ github.job }} --github-output >> "$GITHUB_OUTPUT"
+
   test-batch-3:
     needs: compile
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      summary: ${{ steps.summary.outputs.summary }}
     permissions:
       contents: read
     env:
@@ -325,10 +349,20 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
 
+      # Per-module executed-test counts for the floor check in build-status
+      # (scripts/check_test_floors.py). Runs even when the tests failed; the job
+      # result is judged by build-status, a missing or empty report set by the floor check.
+      - name: Summarize surefire reports
+        id: summary
+        if: always()
+        run: scripts/check-test-floors.sh summarize --job ${{ github.job }} --github-output >> "$GITHUB_OUTPUT"
+
   test-batch-4:
     needs: compile
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      summary: ${{ steps.summary.outputs.summary }}
     permissions:
       contents: read
     env:
@@ -401,10 +435,20 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
 
+      # Per-module executed-test counts for the floor check in build-status
+      # (scripts/check_test_floors.py). Runs even when the tests failed; the job
+      # result is judged by build-status, a missing or empty report set by the floor check.
+      - name: Summarize surefire reports
+        id: summary
+        if: always()
+        run: scripts/check-test-floors.sh summarize --job ${{ github.job }} --github-output >> "$GITHUB_OUTPUT"
+
   test-batch-5:
     needs: compile
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      summary: ${{ steps.summary.outputs.summary }}
     permissions:
       contents: read
     env:
@@ -477,10 +521,20 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
 
+      # Per-module executed-test counts for the floor check in build-status
+      # (scripts/check_test_floors.py). Runs even when the tests failed; the job
+      # result is judged by build-status, a missing or empty report set by the floor check.
+      - name: Summarize surefire reports
+        id: summary
+        if: always()
+        run: scripts/check-test-floors.sh summarize --job ${{ github.job }} --github-output >> "$GITHUB_OUTPUT"
+
   test-other-modules:
     needs: compile
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      summary: ${{ steps.summary.outputs.summary }}
     permissions:
       contents: read
     env:
@@ -557,12 +611,24 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
 
+      # Per-module executed-test counts for the floor check in build-status
+      # (scripts/check_test_floors.py). Runs even when the tests failed; the job
+      # result is judged by build-status, a missing or empty report set by the floor check.
+      - name: Summarize surefire reports
+        id: summary
+        if: always()
+        run: scripts/check-test-floors.sh summarize --job ${{ github.job }} --github-output >> "$GITHUB_OUTPUT"
+
   build-status:
     needs: [test-batch-1, test-batch-2, test-batch-3, test-batch-4, test-batch-5, test-other-modules]
     runs-on: ubuntu-latest
     if: always()
+    permissions:
+      contents: read
 
     steps:
+      - uses: actions/checkout@v5
+
       - name: Check Test Results
         run: |
           if [ "${{ needs.test-batch-1.result }}" != "success" ] || \
@@ -587,3 +653,14 @@ jobs:
           echo "  test-batch-4: ✅"
           echo "  test-batch-5: ✅"
           echo "  test-other-modules: ✅"
+
+      # Executed tests (tests minus skipped) per module, summed over the test jobs,
+      # against .github/test-floors.json. Catches tests lost by selection (tag,
+      # excludedGroups, module excludes, rename, @Disabled) that check-ci-coverage
+      # cannot see (Luciferase-8znoq.52). Fails when a job's reports are missing or empty.
+      - name: Check per-module test floors
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          printf '%s' "$NEEDS_JSON" > "$RUNNER_TEMP/needs.json"
+          scripts/check-test-floors.sh check --floors .github/test-floors.json --needs "$RUNNER_TEMP/needs.json"
