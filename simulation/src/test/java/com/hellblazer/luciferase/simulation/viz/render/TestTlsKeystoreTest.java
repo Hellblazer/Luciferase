@@ -41,7 +41,7 @@ class TestTlsKeystoreTest {
         var clock = Clock.system();
         var cert = certificate(TestTlsKeystore.generate(dir, clock));
 
-        assertDoesNotThrow(() -> cert.checkValidity(),"certificate must be valid right now");
+        assertDoesNotThrow(() -> cert.checkValidity(), "certificate must be valid right now");
         long remaining = cert.getNotAfter().getTime() - clock.currentTimeMillis();
         assertTrue(remaining > TimeUnit.DAYS.toMillis(MIN_REMAINING_DAYS),
                    "certificate expires in " + TimeUnit.MILLISECONDS.toDays(remaining) + " days");
@@ -73,6 +73,42 @@ class TestTlsKeystoreTest {
         assertEquals(48, first.password().length());
         assertNotEquals(certificate(first).getPublicKey(), certificate(second).getPublicKey(),
                         "each run must generate a new key pair");
+    }
+
+    @Test
+    void runProcessKillsAChildThatDoesNotExit() throws Exception {
+        // A single-file Java program: writes its pid, then sleeps far longer than the timeout.
+        var source = dir.resolve("Sleeper.java");
+        var pidFile = dir.resolve("sleeper.pid");
+        Files.writeString(source, """
+            public class Sleeper {
+                public static void main(String[] args) throws Exception {
+                    java.nio.file.Files.writeString(java.nio.file.Path.of(args[0]), Long.toString(ProcessHandle.current().pid()));
+                    Thread.sleep(120_000);
+                }
+            }
+            """);
+        var javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        var command = java.util.List.of(javaBin, source.toString(), pidFile.toString());
+
+        long begin = System.nanoTime();
+        var ex = assertThrows(java.io.IOException.class,
+                              () -> TestTlsKeystore.runProcess(command, java.util.Map.of(), dir.resolve("sleeper.out"), 5_000));
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - begin);
+
+        assertTrue(ex.getMessage().contains("did not finish within 5000 ms"), ex.getMessage());
+        assertTrue(elapsedMs < 30_000, "the timeout must fire, took " + elapsedMs + " ms");
+        var pid = Long.parseLong(Files.readString(pidFile));
+        assertFalse(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false), "child must be gone");
+    }
+
+    @Test
+    void runProcessReportsNonZeroExitWithOutput() throws Exception {
+        var javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        var ex = assertThrows(java.io.IOException.class,
+                              () -> TestTlsKeystore.runProcess(java.util.List.of(javaBin, "--no-such-option"), java.util.Map.of(),
+                                                               dir.resolve("bad.out"), 30_000));
+        assertTrue(ex.getMessage().contains("failed with exit"), ex.getMessage());
     }
 
     private static KeyStore load(TestTlsKeystore keystore) throws Exception {

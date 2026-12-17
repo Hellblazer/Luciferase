@@ -10,7 +10,9 @@ package com.hellblazer.luciferase.simulation.viz.render;
 
 import com.hellblazer.luciferase.common.time.Clock;
 
+import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
@@ -19,6 +21,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -38,6 +41,7 @@ final class TestTlsKeystore {
     private static final DateTimeFormatter KEYTOOL_DATE =
         DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm:ss").withZone(ZoneOffset.UTC);
     private static final long TIMEOUT_SECONDS = 60;
+    private static final File NULL_DEVICE = new File(System.getProperty("os.name").startsWith("Windows") ? "NUL" : "/dev/null");
 
     private final Path   path;
     private final String password;
@@ -64,19 +68,42 @@ final class TestTlsKeystore {
                               "-startdate", KEYTOOL_DATE.format(start), "-validity", String.valueOf(VALIDITY_DAYS),
                               "-storetype", "JKS", "-keystore", file.toString(),
                               "-storepass:env", "TEST_TLS_STOREPASS", "-keypass:env", "TEST_TLS_STOREPASS");
-        var builder = new ProcessBuilder(command).redirectErrorStream(true);
-        builder.environment().put("TEST_TLS_STOREPASS", password);
-        var process = builder.start();
-        var output = new String(process.getInputStream().readAllBytes());
-        if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-            process.destroyForcibly();
-            throw new IOException("keytool did not finish within " + TIMEOUT_SECONDS + "s");
-        }
-        if (process.exitValue() != 0 || !Files.exists(file)) {
-            // keytool output holds no secret: the password travels in the environment, not on its command line.
-            throw new IOException("keytool failed with exit " + process.exitValue() + ": " + output);
+        var output = runProcess(command, Map.of("TEST_TLS_STOREPASS", password), dir.resolve("keytool.out"),
+                                TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS));
+        if (!Files.exists(file)) {
+            throw new IOException("keytool exited 0 but wrote no keystore: " + output);
         }
         return new TestTlsKeystore(file, password);
+    }
+
+    /**
+     * Run {@code command} to completion within {@code timeoutMillis}. Stdin is the null device, so a
+     * prompt cannot block; stdout and stderr go to {@code outputFile}, so the wait is not tied to a pipe
+     * the child holds open. On timeout the process tree is killed and the exception carries what it
+     * wrote. Output is read as UTF-8. The output holds no secret: passwords travel in {@code env}.
+     *
+     * @return the captured output, on exit code 0
+     * @throws IOException on a non-zero exit or a timeout
+     */
+    static String runProcess(List<String> command, Map<String, String> env, Path outputFile, long timeoutMillis)
+    throws IOException, InterruptedException {
+        var builder = new ProcessBuilder(command).redirectInput(ProcessBuilder.Redirect.from(NULL_DEVICE))
+                                                 .redirectErrorStream(true)
+                                                 .redirectOutput(outputFile.toFile());
+        builder.environment().putAll(env);
+        var process = builder.start();
+        if (!process.waitFor(timeoutMillis, TimeUnit.MILLISECONDS)) {
+            process.descendants().forEach(ProcessHandle::destroyForcibly);
+            process.destroyForcibly();
+            process.waitFor(10, TimeUnit.SECONDS);
+            throw new IOException("process did not finish within " + timeoutMillis + " ms; output: "
+                                  + Files.readString(outputFile, StandardCharsets.UTF_8));
+        }
+        var output = Files.readString(outputFile, StandardCharsets.UTF_8);
+        if (process.exitValue() != 0) {
+            throw new IOException("process failed with exit " + process.exitValue() + ": " + output);
+        }
+        return output;
     }
 
     /** A fresh random password, for tests that need one without a keystore behind it. */
