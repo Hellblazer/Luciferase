@@ -14,12 +14,14 @@ Exit 1 when
   5. a simulation test-source file that is not named *Test.java contains @Test,
      matches no surefire include and is not in UNNAMED_TEST_ALLOWLIST, or an
      allowlist entry is stale.
-Exit 2 when an input cannot be parsed or a non-vacuity floor is not met (a check
-that examined too little must not pass).
+Exit 2 when an input cannot be read or parsed (a truncated pom, a missing file) or a
+non-vacuity floor is not met (a check that examined too little must not pass).
 
-Poms are parsed as XML (comments are ignored by the parser). The workflow is
-read as shell: full-line comments dropped, backslash continuations joined, each
-mvnw command tokenised with shlex.
+Poms are parsed as XML (comments are ignored by the parser). Only
+.github/workflows/maven.yml is read; the other workflows (weekly-integration,
+gpu-*, release) do not count as test coverage here. Only the text of `run:` values
+is read, as shell: full-line comments dropped, backslash continuations joined, each
+mvnw command tokenised with shlex. A step's `name:` line is never a command.
 
 Glob semantics follow surefire (Ant patterns) against the path relative to the
 test source root: "**/" matches zero or more directories, "*" matches within one
@@ -81,7 +83,7 @@ UNNAMED_TEST_ALLOWLIST = [
     (_P + "viz/render/RegionStreamerPoolingBenchmark.java", _UNNAMED),
 ]
 
-# --- Non-vacuity floors (today's counts, 2026-12-17) ----------------------------
+# --- Non-vacuity floors (today's counts, 2026-12-16) ----------------------------
 # modules in the root pom: 10; of those with test sources: 9; ci-batch profiles: 5;
 # simulation *Test.java: 418 (floor 400 leaves room for deletions). A change that
 # legitimately lowers one of these (for example merging geometry into common,
@@ -131,7 +133,8 @@ def parse_xml(path):
     try:
         return ET.parse(path).getroot()
     except (ET.ParseError, OSError) as e:
-        raise SystemExit(f"ERROR: cannot parse {path}: {e}") from None
+        print(f"ERROR: cannot parse {path}: {e}", file=sys.stderr)
+        raise SystemExit(2) from None
 
 
 def surefire_config(plugins_parent):
@@ -162,21 +165,49 @@ def sim_pom_rules(path):
     return batches, global_excl, batch_excl
 
 
+RUN_KEY = re.compile(r"^(\s*)(-\s+)?run:[ \t]*(.*)$")
+BLOCK_HEADER = re.compile(r"^[|>][+-]?[0-9]?[ \t]*(#.*)?$")
+
+
+def run_scripts(raw):
+    """The text of every `run:` value of a workflow, one list of lines per value (inline
+    value plus any more-indented continuation lines, or a | / > block). Nothing else is
+    returned, so a step's `name:` or `env:` text that mentions mvnw is not a command."""
+    lines, out, i = raw.splitlines(), [], 0
+    while i < len(lines):
+        m = RUN_KEY.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        key_col = len(m.group(1)) + len(m.group(2) or "")
+        rest = m.group(3)
+        i += 1
+        cont = []
+        while i < len(lines) and (not lines[i].strip() or len(lines[i]) - len(lines[i].lstrip()) > key_col):
+            cont.append(lines[i]); i += 1
+        out.append(cont if BLOCK_HEADER.match(rest) else [rest] + cont)
+    return out
+
+
 def workflow_commands(path):
     """-> list of (modules set, profiles set, runs_tests bool) per mvnw command."""
     try:
         raw = Path(path).read_text()
     except OSError as e:
-        raise SystemExit(f"ERROR: cannot read {path}: {e}") from None
-    lines = [l for l in raw.splitlines() if not l.lstrip().startswith("#")]
-    joined, buf = [], ""
-    for l in lines:
-        if l.rstrip().endswith("\\"):
-            buf += l.rstrip()[:-1] + " "
-        else:
-            joined.append(buf + l); buf = ""
-    if buf:
-        joined.append(buf)
+        print(f"ERROR: cannot read {path}: {e}", file=sys.stderr)
+        raise SystemExit(2) from None
+    joined = []
+    for body in run_scripts(raw):
+        buf = ""
+        for l in body:
+            if l.lstrip().startswith("#"):
+                continue
+            if l.rstrip().endswith("\\"):
+                buf += l.rstrip()[:-1] + " "
+            else:
+                joined.append(buf + l); buf = ""
+        if buf:
+            joined.append(buf)
     cmds = []
     for line in joined:
         if "mvnw" not in line and "mvn " not in line:
@@ -226,6 +257,11 @@ def parse_mvn(toks):
     return mods, profs, runs
 
 
+# JUnit 5 annotations that make a method a test, plain or fully qualified.
+TEST_ANNOTATION = re.compile(
+    r"@(?:org\.junit\.jupiter\.api\.)?(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b")
+
+
 def has_tests(module_dir):
     for sub in ("src/test", "src/integration-test"):
         d = module_dir / sub
@@ -240,7 +276,7 @@ def strip_java_comments(src):
 
 
 def main(argv):
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     ap.add_argument("--root", default=".")
     ap.add_argument("--exclusions-json", help="test hook: JSON {exclusions:[[glob,reason,bead]], "
                     "unnamed:[[path,reason]]} replacing the built-in lists")
@@ -294,7 +330,7 @@ def main(argv):
         if base.is_dir():
             for f in sorted(base.rglob("*.java")):
                 rel = f.relative_to(base).as_posix()
-                files[rel] = (f, bool(re.search(r"@Test\b", strip_java_comments(f.read_text(errors="replace")))))
+                files[rel] = (f, bool(TEST_ANNOTATION.search(strip_java_comments(f.read_text(errors="replace")))))
     test_files = [r for r in files if r.endswith("Test.java")]
     uncovered = [r for r in test_files if not covered(r)]
 

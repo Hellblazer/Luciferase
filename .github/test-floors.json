@@ -1,0 +1,14 @@
+{
+  "about": "Minimum tests executed (tests minus skipped) per module in one CI run, summed over the test jobs. Checked by scripts/check_test_floors.py in the build-status job of maven.yml. Raise a floor when tests are added. A PR that lowers a floor must name a bead in its description and commit message.",
+  "modules": {
+    "common": 1,
+    "dyada-java": 1,
+    "geometry": 1,
+    "lucien": 1,
+    "lucien-distributed": 1,
+    "portal": 1,
+    "render": 1,
+    "sentry": 1,
+    "simulation": 1
+  }
+}

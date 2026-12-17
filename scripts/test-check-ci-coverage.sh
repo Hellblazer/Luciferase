@@ -211,6 +211,56 @@ expect "@Test only in a comment is ignored" 0 "$D"
 new unbub;     printf 'class Ok {\n  @Test void t() {}\n}\n' > "$S/bubble/OkTest.java"
 expect "@Test file matched by an include is not reported" 0 "$D"
 
+# --- workflow: only run: values are commands -----------------------------------
+new namel;     edit "$W" "      - run: xvfb-run -a ./mvnw -batch-mode surefire:test -pl alpha --file pom.xml" "      - name: xvfb-run -a ./mvnw -batch-mode surefire:test -pl alpha --file pom.xml
+        run: echo nothing"
+expect "a step name: that spells a mvnw command is not a command" 1 "$D" "module 'alpha'"
+new envl;      edit "$W" "      - run: xvfb-run -a ./mvnw -batch-mode surefire:test -pl alpha --file pom.xml" "      - run: echo nothing
+        env:
+          NOTE: ./mvnw surefire:test -pl alpha"
+expect "an env: value that spells a mvnw command is not a command" 1 "$D" "module 'alpha'"
+new blk;       edit "$W" "      - run: xvfb-run -a ./mvnw -batch-mode surefire:test -pl alpha --file pom.xml" "      - name: tests
+        run: |
+          echo start
+          xvfb-run -a ./mvnw -batch-mode surefire:test -pl alpha --file pom.xml"
+expect "a command inside a run: | block counts" 0 "$D"
+new blkf;      edit "$W" "      - run: xvfb-run -a ./mvnw -batch-mode surefire:test -pl alpha --file pom.xml" "      - run: >-
+          xvfb-run -a ./mvnw -batch-mode surefire:test -pl alpha --file pom.xml"
+expect "a command in a run: >- folded block counts" 0 "$D"
+new blkn;      edit "$W" "      - run: xvfb-run -a ./mvnw -batch-mode surefire:test -pl alpha --file pom.xml" "      - run: |
+          echo start
+      - name: ./mvnw surefire:test -pl alpha
+        uses: some/action@v1"
+expect "a block ends at the next step; a later name: line is not read into it" 1 "$D" "module 'alpha'"
+
+# --- more test annotations in unnamed files -------------------------------------
+new qual;      printf 'class ThingBenchmark {\n  @org.junit.jupiter.api.Test void t() {}\n}\n' > "$S/ThingBenchmark.java"
+expect "fully qualified @org.junit.jupiter.api.Test in an unnamed file fails" 1 "$D" "ThingBenchmark.java' contains @Test"
+for ann in ParameterizedTest RepeatedTest TestFactory; do
+  new "ann$ann"; printf 'class ThingBenchmark {\n  @%s void t() {}\n}\n' "$ann" > "$S/ThingBenchmark.java"
+  expect "@$ann in an unnamed file fails" 1 "$D" "ThingBenchmark.java' contains @Test"
+done
+new annother;  printf 'class Thing {\n  @TestOnly void t() {}\n}\n' > "$S/Thing.java"
+expect "@TestOnly is not a test annotation" 0 "$D"
+
+# --- unparseable inputs exit 2, not 1 -------------------------------------------
+new trunc;     printf '<project xmlns="http://maven.apache.org/POM/4.0.0"><modules><module>alpha' > "$RP"
+expect "truncated root pom is exit 2" 2 "$D" "cannot parse .*pom.xml"
+new truncs;    printf '<project><profiles><profile>' > "$SP"
+expect "truncated simulation pom is exit 2" 2 "$D" "cannot parse .*simulation/pom.xml"
+
+# --- the script itself ----------------------------------------------------------
+PY="$HERE/check_ci_coverage.py"
+if python3 -I -OO "$PY" --help >/dev/null 2>&1; then echo "ok - --help works without docstrings (python -OO)"; pass=$((pass + 1)); else echo "not ok - --help under python -OO"; bad=$((bad + 1)); fi
+if python3 -I - "$PY" <<'P'
+import ast, sys
+doc = " ".join(ast.get_docstring(ast.parse(open(sys.argv[1]).read())).split())
+sys.exit(0 if "Only .github/workflows/maven.yml is read" in doc else 1)
+P
+then echo "ok - docstring says only maven.yml is read"; pass=$((pass + 1)); else echo "not ok - docstring does not say only maven.yml is read"; bad=$((bad + 1)); fi
+stamp="$(sed -n "s/.*today's counts, \([0-9-]*\)).*/\1/p" "$PY" | head -1)"
+if [ -n "$stamp" ] && [ ! "$stamp" \> "$(date -u +%F)" ]; then echo "ok - FLOORS comment date $stamp is not in the future"; pass=$((pass + 1)); else echo "not ok - FLOORS comment date '$stamp' missing or after $(date -u +%F)"; bad=$((bad + 1)); fi
+
 # --- non-vacuity ----------------------------------------------------------------
 new nobatch;   edit "$SP" "ci-batch-1" "other-profile"
 expect "no ci-batch profiles is exit 2" 2 "$D" "batches"
