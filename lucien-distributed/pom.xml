@@ -30,12 +30,17 @@
         <dependency>
             <groupId>io.grpc</groupId>
             <artifactId>grpc-netty-shaded</artifactId>
+            <!-- Transport only: loaded by gRPC's NameResolver/ManagedChannelProvider
+                 ServiceLoader, never referenced by source. -->
+            <scope>runtime</scope>
         </dependency>
 
         <!-- Test dependencies -->
         <dependency>
+            <!-- InProcessServerBuilder / InProcessChannelBuilder; previously arrived only
+                 through grpc-testing, which nothing else used. -->
             <groupId>io.grpc</groupId>
-            <artifactId>grpc-testing</artifactId>
+            <artifactId>grpc-inprocess</artifactId>
             <scope>test</scope>
         </dependency>
         <dependency>

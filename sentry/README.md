@@ -148,7 +148,7 @@ Benchmarks are in `src/test/java/com/hellblazer/sentry/benchmark` and are descri
 
 ## Dependencies
 
-From `sentry/pom.xml`: `common` (provides `GeometryAdaptive` and `IdentitySet`; `javax.vecmath` comes in through `common`), `grpc`, and `slf4j-api`. Test scope: `logback-classic`, `junit-jupiter`, `jmh-core`, `jmh-generator-annprocess`.
+From `sentry/pom.xml`: `common` (provides `GeometryAdaptive` and `IdentitySet`; `javax.vecmath` comes in through `common`), and `slf4j-api`. Test scope: `logback-classic`, `junit-jupiter`, `jmh-core`, `jmh-generator-annprocess`.
 
 ## Further reading
 

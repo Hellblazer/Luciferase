@@ -30,7 +30,6 @@ Root `pom.xml` `<properties>`:
 | `logback.version` | 1.5.13 |
 | `grpc.version` | 1.77.0 |
 | `protobuf.version` | 4.28.3 |
-| `h2.version` | 2.1.212 |
 | `javafx.version` | `${java.target.version}` (25) |
 | `prime-mover.version` | 1.0.6 |
 | `delos.version` | 0.5.1 |
@@ -99,7 +98,7 @@ See `docs/PRIMEMOVER_1_0_6_UPGRADE.md`.
 | Artifact | Version property |
 |----------|------------------|
 | `grpc-core`, `grpc-api`, `grpc-protobuf`, `grpc-stub` | `grpc.version` (1.77.0) |
-| `grpc-netty-shaded`, `grpc-netty`, `grpc-services`, `grpc-servlet`, `grpc-testing`, `protoc-gen-grpc-java` | `grpc.version` (1.77.0) |
+| `grpc-netty-shaded`, `grpc-netty`, `grpc-services`, `grpc-servlet`, `grpc-inprocess`, `protoc-gen-grpc-java` | `grpc.version` (1.77.0) |
 | `protobuf-java` | `protobuf.version` (4.28.3) |
 
 The root pom does not pin a `protoc` artifact version. The `protobuf-maven-plugin` (0.6.1, in `pluginManagement`) is used in `grpc/pom.xml`.
@@ -128,10 +127,6 @@ The root pom does not pin a `protoc` artifact version. The `protobuf-maven-plugi
 
 `slf4j-api` is pinned at 2.0.16. `logback-classic` is at `logback.version` (1.5.13).
 
-### Storage
-
-`h2-mvstore` is at `h2.version` (2.1.212).
-
 ---
 
 ## Maven Plugins
@@ -146,6 +141,7 @@ The root pom does not pin a `protoc` artifact version. The `protobuf-maven-plugi
 | `build-helper-maven-plugin` | 3.4.0 | `pluginManagement` |
 | `protobuf-maven-plugin` | 0.6.1 | `pluginManagement` |
 | `versions-maven-plugin` | 2.8.1 | `pluginManagement` |
+| `maven-dependency-plugin` | 3.9.0 | `pluginManagement`; 3.7.0 cannot read Java 25 class files |
 | `os-maven-plugin` (extension) | 1.7.1 | root `<build><extensions>` |
 | `primemover-maven-plugin` | `prime-mover.version` (1.0.6) | `pluginManagement`; executed in `simulation/pom.xml` |
 

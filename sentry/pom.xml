@@ -18,10 +18,6 @@
             <groupId>${project.groupId}</groupId>
             <artifactId>common</artifactId>
         </dependency>
-        <dependency>
-            <groupId>${project.groupId}</groupId>
-            <artifactId>grpc</artifactId>
-        </dependency>
 
         <dependency>
             <groupId>org.slf4j</groupId>
@@ -52,108 +48,4 @@
             <scope>test</scope>
         </dependency>
     </dependencies>
-    
-    <profiles>
-        <!-- Default profile - no preview features -->
-        <profile>
-            <id>default</id>
-            <activation>
-                <activeByDefault>true</activeByDefault>
-            </activation>
-        </profile>
-        
-        <!-- SIMD preview features profile -->
-        <profile>
-            <id>simd-preview</id>
-            <properties>
-                <sentry.enableSIMD>true</sentry.enableSIMD>
-            </properties>
-            <build>
-                <plugins>
-                    <plugin>
-                        <groupId>org.codehaus.mojo</groupId>
-                        <artifactId>build-helper-maven-plugin</artifactId>
-                        <version>3.3.0</version>
-                        <executions>
-                            <execution>
-                                <id>add-source</id>
-                                <phase>generate-sources</phase>
-                                <goals>
-                                    <goal>add-source</goal>
-                                </goals>
-                                <configuration>
-                                    <sources>
-                                        <source>src/main/java-simd</source>
-                                    </sources>
-                                </configuration>
-                            </execution>
-                        </executions>
-                    </plugin>
-                    <plugin>
-                        <groupId>org.apache.maven.plugins</groupId>
-                        <artifactId>maven-surefire-plugin</artifactId>
-                        <configuration>
-                            <!-- Must keep enable-preview and enable-native-access flags in
-                                 sync with the root surefire argLine; this profile fully
-                                 overrides the inherited argLine string, so a missing flag
-                                 here silently disables it at runtime under this profile. -->
-                            <argLine>
-                                --enable-preview
-                                --add-modules jdk.incubator.vector
-                                --enable-native-access=ALL-UNNAMED
-                                -Dsentry.enableSIMD=true
-                                -Xmx512m -Xms256m
-                            </argLine>
-                        </configuration>
-                    </plugin>
-                </plugins>
-            </build>
-        </profile>
-        
-        <!-- Benchmark profile with SIMD -->
-        <profile>
-            <id>benchmark-simd</id>
-            <properties>
-                <sentry.enableSIMD>true</sentry.enableSIMD>
-            </properties>
-            <build>
-                <plugins>
-                    <plugin>
-                        <groupId>org.codehaus.mojo</groupId>
-                        <artifactId>build-helper-maven-plugin</artifactId>
-                        <version>3.3.0</version>
-                        <executions>
-                            <execution>
-                                <id>add-source</id>
-                                <phase>generate-sources</phase>
-                                <goals>
-                                    <goal>add-source</goal>
-                                </goals>
-                                <configuration>
-                                    <sources>
-                                        <source>src/main/java-simd</source>
-                                    </sources>
-                                </configuration>
-                            </execution>
-                        </executions>
-                    </plugin>
-                    <plugin>
-                        <groupId>org.codehaus.mojo</groupId>
-                        <artifactId>exec-maven-plugin</artifactId>
-                        <version>3.1.0</version>
-                        <configuration>
-                            <mainClass>com.hellblazer.sentry.benchmark.SIMDBenchmark</mainClass>
-                            <commandlineArgs>--enable-preview --add-modules jdk.incubator.vector</commandlineArgs>
-                            <systemProperties>
-                                <systemProperty>
-                                    <key>sentry.enableSIMD</key>
-                                    <value>true</value>
-                                </systemProperty>
-                            </systemProperties>
-                        </configuration>
-                    </plugin>
-                </plugins>
-            </build>
-        </profile>
-    </profiles>
 </project>

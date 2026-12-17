@@ -30,8 +30,8 @@ From `lucien-distributed/pom.xml`:
 - `lucien` (the spatial index module)
 - `common`
 - `grpc` (protocol buffer definitions)
-- `grpc-netty-shaded` (runtime transport)
-- Test scope: `grpc-testing`, `junit-jupiter`, `mockito-core`
+- `grpc-netty-shaded` (runtime scope; the transport, loaded through gRPC's service providers)
+- Test scope: `grpc-inprocess`, `junit-jupiter`, `mockito-core`
 
 ## Relation to lucien
 
