@@ -81,6 +81,21 @@ U="$TMP/u"; report "$U" alpha ATest 2 0; echo '<testsuite tests=' > "$U/alpha/ta
 out="$(summ "$U" j3)"
 case "$out" in *'"unreadable":["alpha/target/surefire-reports/TEST-Broken.xml'*) echo "ok - truncated report is listed as unreadable"; pass=$((pass + 1));; *) echo "not ok - unreadable: $out"; bad=$((bad + 1));; esac
 
+# @Nested/parameterised reports repeat <testcase> elements: counts come from the tests attribute.
+N="$TMP/nested"; mkdir -p "$N/alpha/target/surefire-reports"
+cat > "$N/alpha/target/surefire-reports/TEST-ANestedTest.xml" <<'X'
+<testsuite name="ANestedTest" tests="2" errors="0" skipped="0" failures="0">
+<testcase name="a" classname="ANestedTest"/><testcase name="a" classname="ANestedTest"/>
+<testcase name="a" classname="ANestedTest"/><testcase name="a" classname="ANestedTest"/>
+</testsuite>
+X
+out="$(summ "$N" jn)"
+if python3 -I -c '
+import json, sys
+a = json.loads(sys.argv[1])["modules"]["alpha"]
+assert a["tests"] == 2, a
+' "$out"; then echo "ok - counts come from the tests attribute, not from the testcase elements"; pass=$((pass + 1)); else echo "not ok - nested testcase count: $out"; bad=$((bad + 1)); fi
+
 # ---- check ------------------------------------------------------------------
 # Three jobs: simulation spans two of them (6 + 4 = 10), other holds alpha and beta.
 mk() {  # mk DIR : reports for a healthy run
@@ -94,15 +109,22 @@ build() {  # build NAME : D/needs.json from D/j1..j3 plus floors.json
 rebuild_needs() { needs "$D/n.json" "j1=$(summ "$D/j1" j1)" "j2=$(summ "$D/j2" j2)" "j3=$(summ "$D/j3" j3)"; }
 
 build base; rebuild_needs
-expect "healthy run passes and prints the table" 0 'simulation +10 +1 +10 +ok' "$D/f.json" "$D/n.json"
+expect "healthy run passes and prints the table" 0 'simulation +10 +1 +10 +0 +0 +ok' "$D/f.json" "$D/n.json"
 expect "table header names module, executed, floor" 0 'module +executed +skipped +floor' "$D/f.json" "$D/n.json"
 
 build rise; report "$D/j3" alpha XTest 40 0; rebuild_needs
-expect "counts above the floor pass" 0 'alpha +48 +0 +8 +ok' "$D/f.json" "$D/n.json"
+expect "counts above the floor pass" 0 'alpha +48 +0 +8 +40 +0 +ok' "$D/f.json" "$D/n.json"
+
+build hdr; rebuild_needs
+expect "table has a headroom column (executed minus floor)" 0 'floor +headroom' "$D/f.json" "$D/n.json"
+expect "table says the figure is executions summed over jobs" 0 'executions per module, summed over the test jobs' "$D/f.json" "$D/n.json"
 
 build below; floors "$D/f.json" simulation=11 alpha=8 beta=3; rebuild_needs
 expect "module below its floor fails, naming module, count and floor" 1 "module 'simulation' executed 10 tests, floor is 11" "$D/f.json" "$D/n.json"
 expect "failure message says how to change a floor and to name a bead" 1 'test-floors.json.*bead' "$D/f.json" "$D/n.json"
+
+build causes; floors "$D/f.json" simulation=11 alpha=8 beta=3; rebuild_needs
+expect "failure text lists the usual causes" 1 '@Disabled, tagged performance .*excluded group' "$D/f.json" "$D/n.json"
 
 build skipped; report "$D/j3" alpha YTest 4 4; floors "$D/f.json" simulation=10 alpha=13 beta=3; rebuild_needs
 expect "@Disabled tests (skipped) do not count as executed" 1 "module 'alpha' executed 8 tests, floor is 13" "$D/f.json" "$D/n.json"
@@ -122,8 +144,21 @@ expect "a job whose tests are all skipped fails" 1 "job 'j2' executed 0 tests" "
 build nomod; rm -rf "$D/j3/beta"; rebuild_needs
 expect "a floored module with no reports at all fails" 1 "module 'beta' executed 0 tests, floor is 3 \(no reports found" "$D/f.json" "$D/n.json"
 
+build nofloorskip; report "$D/j3" gamma GTest 3 3; rebuild_needs
+expect "a new module whose tests are all skipped and has no floor fails" 1 "module 'gamma' has reports \\(0 executed, 3 skipped\\) but no floor" "$D/f.json" "$D/n.json"
+
+build mislabel; needs "$D/n.json" "j1=$(summ "$D/j1" j1)" "j2=$(summ "$D/j1" j1)" "j3=$(summ "$D/j3" j3)"
+expect "a summary labelled for another job's slot fails" 1 "job 'j2' published a summary labelled 'j1'" "$D/f.json" "$D/n.json"
+
+# A class two jobs both run (a class matched by two ci-batch profiles).
+build dup; report "$D/j1" simulation SharedTest 4 0; report "$D/j2" simulation SharedTest 4 0
+floors "$D/f.json" simulation=18 alpha=8 beta=3; rebuild_needs
+expect "a class run by two jobs is counted twice and shown in the dup column" 0 'simulation +18 +1 +18 +0 +1/\+4 +ok' "$D/f.json" "$D/n.json"
+floors "$D/f.json" simulation=19 alpha=8 beta=3
+expect "below floor after a duplicate is removed: failure text says removing a duplicate lowers the count" 1 'removing the duplicate lowers' "$D/f.json" "$D/n.json"
+
 build nofloor; report "$D/j3" gamma GTest 2 0; rebuild_needs
-expect "a module with tests but no floor fails" 1 "module 'gamma' executed 2 tests but has no floor" "$D/f.json" "$D/n.json"
+expect "a module with tests but no floor fails" 1 "module 'gamma' has reports \(2 executed, 0 skipped\) but no floor" "$D/f.json" "$D/n.json"
 
 build jobfail; needs "$D/n.json" "j1=$(summ "$D/j1" j1)" "j2=$(summ "$D/j2" j2)=failure" "j3=$(summ "$D/j3" j3)"
 expect "a job that did not succeed fails" 1 "job 'j2' result is 'failure'" "$D/f.json" "$D/n.json"

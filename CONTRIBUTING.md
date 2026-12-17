@@ -259,6 +259,10 @@ public class MyBenchmark {
 4. **Update documentation**: README, CLAUDE.md, module docs as needed
 5. **Performance impact**: Run benchmarks if changes affect hot paths
 
+### Test Floors
+
+CI fails when a module executes fewer tests than its floor in `.github/test-floors.json` (tests minus skipped, summed over the CI test jobs; a class that two simulation batch jobs both run counts twice). Deleting, renaming out of the surefire includes, `@Disabled`, or tagging tests can lower a count. Raise the floor in your PR when you add tests. A PR that lowers a floor must name the bead that justifies it in the PR description and commit message. See `TEST_FRAMEWORK_GUIDE.md`, "Executed-Test Floors".
+
 ### PR Description Template
 
 ```markdown
