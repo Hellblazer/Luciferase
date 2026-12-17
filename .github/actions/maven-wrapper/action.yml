@@ -1,0 +1,31 @@
+name: Maven wrapper distribution
+description: >
+  Cache ~/.m2/wrapper (the Maven distribution ./mvnw downloads) keyed on
+  .mvn/wrapper/maven-wrapper.properties. On a cache miss, download it with up to
+  three attempts so a transient Maven Central error does not fail the job before
+  Maven starts. Run after checkout and after setup-graalvm (mvnw needs a JDK),
+  before the first ./mvnw call.
+
+runs:
+  using: composite
+  steps:
+    - name: Cache Maven wrapper distribution
+      id: wrapper-cache
+      uses: actions/cache@v5
+      with:
+        path: ~/.m2/wrapper
+        key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+    - name: Download Maven wrapper distribution (retry)
+      if: steps.wrapper-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        for attempt in 1 2 3; do
+          if ./mvnw -batch-mode --version; then
+            exit 0
+          fi
+          echo "Maven wrapper download failed (attempt $attempt of 3)"
+          sleep $((attempt * 10))
+        done
+        echo "Maven wrapper download failed after 3 attempts"
+        exit 1
