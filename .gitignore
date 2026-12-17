@@ -11,12 +11,12 @@
 **/.claude
 **/.quint
 **/.mcp.json
-/t8code/
-/Octree/
-/lucien/fast-ray.pdf
-/lucien/archived/**
-/sentry/archived/**
 /logs/**
+
+# Build and tool output
+*.class
+*.profraw
+.jqwik-database
 
 # Performance testing artifacts
 *.backup
@@ -26,7 +26,6 @@ target/prism-test-data*.csv
 target/debug-test.csv
 /lucien/doc/dsoc/archive/
 /dyada-java/.jqwik-database
-/resource/logs
 **/.luciferase/
 lucien/performance-results/**
 
@@ -49,7 +48,6 @@ performance-results/summary-*.txt
 .beads/daemon-*.log.gz
 .beads/.jsonl.lock
 .gitattributes
-/.vscode/settings.json
 portal/logs/
 /.pm-archives
 
