@@ -8,6 +8,7 @@ package com.hellblazer.luciferase.simulation.bubble;
 import com.hellblazer.luciferase.simulation.causality.*;
 import com.hellblazer.luciferase.simulation.distributed.migration.*;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
@@ -195,6 +196,7 @@ class EntityRetentionTest {
     }
 
     @Test
+    @Tag("performance")
     @DisplayName("Performance: 1000 entity migrations across 10 bubbles")
     void testPerformance1000Entities() {
         long startNs = System.nanoTime();

@@ -20,6 +20,7 @@ package com.hellblazer.luciferase.simulation.von;
 import javax.vecmath.Point3d;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
@@ -268,6 +269,7 @@ class ManagerTest {
     }
 
     @Test
+    @Tag("performance")
     void testJoinLatency_under100ms() throws Exception {
         // Given: Existing bubble in VON
         var bubble1 = manager.createBubble();

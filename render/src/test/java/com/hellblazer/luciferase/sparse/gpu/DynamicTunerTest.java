@@ -19,6 +19,7 @@ package com.hellblazer.luciferase.sparse.gpu;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -329,6 +330,7 @@ class DynamicTunerTest {
     // ==================== Frame Overhead Tests ====================
 
     @Test
+    @Tag("performance")
     @DisplayName("Performance recording has minimal overhead")
     @org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable(
         named = "CI",

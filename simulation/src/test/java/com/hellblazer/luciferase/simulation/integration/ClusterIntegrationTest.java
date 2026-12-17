@@ -299,6 +299,7 @@ public class ClusterIntegrationTest {
     }
 
     @Test
+    @Tag("performance")
     void testGhostSync_performance_under100ms() throws Exception {
         // Given: Cluster with ghost channels
         setupCluster();
@@ -432,6 +433,7 @@ public class ClusterIntegrationTest {
     // ========== Performance Validation ==========
 
     @Test
+    @Tag("performance")
     void testJoinLatency_under150ms() throws Exception {
         // Given: Established cluster with seed bubble
         setupCluster();

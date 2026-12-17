@@ -20,6 +20,7 @@ import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.TetreeBubbleGrid;
 import com.hellblazer.luciferase.simulation.entity.StringEntityID;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
@@ -415,6 +416,23 @@ class DuplicateEntityDetectorTest {
     }
 
     @Test
+    void testScanWithManyBubbles_NoDuplicates() {
+        // Create 100 bubbles
+        initializeDetector(100, (byte) 3);
+        var bubbles = new ArrayList<>(bubbleGrid.getAllBubbles());
+
+        // Add 500 unique entities distributed across bubbles
+        for (int i = 0; i < 500; i++) {
+            var bubbleIdx = i % bubbles.size();
+            bubbles.get(bubbleIdx).addEntity("entity-" + i, new Point3f(0.1f * i, 0.1f * i, 0.1f * i), null);
+        }
+
+        assertTrue(detector.scan(bubbles).isEmpty());
+    }
+
+    /** Wall-clock bound for the scan above. Tagged performance (Luciferase-8znoq.56): runs under -Pperformance. */
+    @Test
+    @Tag("performance")
     void testPerformanceO_n_WithManyBubbles() {
         // Create 100 bubbles
         initializeDetector(100, (byte) 3);
@@ -428,11 +446,9 @@ class DuplicateEntityDetectorTest {
 
         // Measure scan time
         var start = System.nanoTime();
-        var duplicates = detector.scan(bubbles);
+        detector.scan(bubbles);
         var elapsed = (System.nanoTime() - start) / 1_000_000.0;  // Convert to ms
 
-        // Assert: No duplicates, scan completes quickly
-        assertTrue(duplicates.isEmpty());
         assertTrue(elapsed < 100.0, "Scan should complete in < 100ms for 500 entities, got: " + elapsed + "ms");
     }
 

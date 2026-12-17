@@ -5,6 +5,7 @@ import com.dyada.core.coordinates.Bounds;
 import com.dyada.core.coordinates.Coordinate;
 import com.dyada.core.coordinates.LevelIndex;
 
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.BeforeEach;
@@ -294,6 +295,7 @@ class AdaptiveMeshTest extends TestBase {
     }
     
     @Test
+    @Tag("performance")
     @DisplayName("Memory efficiency")
     void testMemoryEfficiency() {
         var initialMemory = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();

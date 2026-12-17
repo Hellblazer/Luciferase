@@ -22,6 +22,7 @@ import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import com.hellblazer.luciferase.simulation.entity.StringEntityID;
 import com.hellblazer.luciferase.simulation.entity.StringEntityIDGenerator;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
@@ -204,6 +205,7 @@ class TetreeNeighborFinderTest {
     }
 
     @Test
+    @Tag("performance")
     void testPerformance_FindNeighborsUnder1ms() {
         var key = validKey((byte) 5, 42L);
 

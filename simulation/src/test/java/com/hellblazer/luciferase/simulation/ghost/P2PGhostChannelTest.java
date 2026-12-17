@@ -25,6 +25,7 @@ import com.hellblazer.luciferase.simulation.von.Bubble;
 import com.hellblazer.luciferase.simulation.von.Message;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
@@ -276,6 +277,7 @@ class P2PGhostChannelTest {
     }
 
     @Test
+    @Tag("performance")
     void testPerformance_ghostSyncUnder100ms() throws Exception {
         // Given: 100 ghosts to sync
         var ghosts = new ArrayList<SimulationGhostEntity<StringEntityID, Object>>();

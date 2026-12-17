@@ -23,6 +23,7 @@ import com.hellblazer.luciferase.simulation.von.LocalServerTransport;
 import com.hellblazer.luciferase.simulation.von.Bubble;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
@@ -297,6 +298,7 @@ class BubbleGhostManagerP2PIntegrationTest {
     }
 
     @Test
+    @Tag("performance")
     void testPerformance_endToEndUnder100ms() throws Exception {
         // Measure STEADY-STATE end-to-end latency, not cold start. The notify -> queue -> flush ->
         // convert -> deliver -> receive path runs synchronously, so the first invocation pays one-time

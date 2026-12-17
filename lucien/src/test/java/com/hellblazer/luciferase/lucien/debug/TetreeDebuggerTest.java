@@ -19,6 +19,7 @@ package com.hellblazer.luciferase.lucien.debug;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
@@ -161,6 +162,7 @@ public class TetreeDebuggerTest {
     }
 
     @Test
+    @Tag("performance")
     public void testLargeTetreePerformance() {
         var idGenerator = new SequentialLongIDGenerator();
         var tetree = new Tetree<LongEntityID, String>(idGenerator, 10, (byte) 6);

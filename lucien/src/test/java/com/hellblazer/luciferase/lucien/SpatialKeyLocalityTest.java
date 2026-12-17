@@ -20,6 +20,7 @@ import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.tetree.CompactTetreeKey;
 import com.hellblazer.luciferase.lucien.tetree.ExtendedTetreeKey;
 import com.hellblazer.luciferase.lucien.tetree.Tet;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -96,6 +97,7 @@ class SpatialKeyLocalityTest {
     }
 
     @Test
+    @Tag("performance")
     void testPerformanceCharacteristics() {
         // Test that key operations are efficient
         int iterations = 1_000_000;

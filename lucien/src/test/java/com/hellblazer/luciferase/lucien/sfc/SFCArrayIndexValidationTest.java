@@ -23,6 +23,7 @@ import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
@@ -467,6 +468,7 @@ public class SFCArrayIndexValidationTest {
     // ===== Memory Stress Test =====
 
     @Test
+    @Tag("performance")
     void testMemoryUnderLoad() {
         var runtime = Runtime.getRuntime();
         System.gc();

@@ -230,6 +230,7 @@ class PerformanceResilienceValidationTest {
     }
 
     @Test
+    @Tag("performance")
     @DisplayName("Memory efficiency: heap usage under sustained load")
     void testMemoryEfficiency() {
         initializeCluster(MEDIUM_CLUSTER);

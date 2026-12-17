@@ -18,6 +18,7 @@ package com.hellblazer.luciferase.simulation.bubble;
 
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
@@ -293,6 +294,16 @@ class TetreeBubbleGridTest {
     }
 
     @Test
+    void testLargeGrid_100Bubbles() {
+        grid.createBubbles(100, (byte) 3, 16L);
+
+        // May create fewer than 100 due to duplicate keys at higher densities
+        assertThat(grid.getBubbleCount()).isGreaterThan(0);
+    }
+
+    /** Wall-clock bound for the grid above. Tagged performance (Luciferase-8znoq.56): runs under -Pperformance. */
+    @Test
+    @Tag("performance")
     void testLargeGridPerformance_100Bubbles() {
         long startMs = System.currentTimeMillis();
 
@@ -300,8 +311,6 @@ class TetreeBubbleGridTest {
 
         long elapsedMs = System.currentTimeMillis() - startMs;
 
-        // May create fewer than 100 due to duplicate keys at higher densities
-        assertThat(grid.getBubbleCount()).isGreaterThan(0);
         // Should complete in reasonable time (< 1 second)
         assertThat(elapsedMs).isLessThan(1000L);
     }
