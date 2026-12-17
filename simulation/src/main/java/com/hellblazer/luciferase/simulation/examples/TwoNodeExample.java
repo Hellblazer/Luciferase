@@ -20,6 +20,9 @@ import com.hellblazer.primeMover.runtime.Kairos;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.Random;
@@ -66,6 +69,14 @@ public class TwoNodeExample {
     private static final int ENTITY_COUNT = 50;
     private static final Random RANDOM = new Random(42);
     private static final CountDownLatch shutdownLatch = new CountDownLatch(1);
+
+    /**
+     * Set by a FREEZE line on stdin. The tick loop then stops migrating, prints FROZEN and ends, so the
+     * entity population of this node stops changing. A controlling process freezes both nodes and then
+     * asks each for its count (REPORT), which gives a quiescent total instead of two independently timed
+     * ENTITY_COUNT samples taken while entities still cross x=50 several times a second.
+     */
+    private static volatile boolean frozen = false;
 
     public static void main(String[] args) {
         if (args.length != 3) {
@@ -132,6 +143,8 @@ public class TwoNodeExample {
                 peerNodeId
             );
 
+            startCommandReader(nodeName, bubble);
+
             Kairos.setController(controller);
             controller.start();
             entity.simulationTick();
@@ -160,6 +173,31 @@ public class TwoNodeExample {
             log.error("[{}] ERROR: {}", nodeName, e.getMessage(), e);
             System.exit(1);
         }
+    }
+
+    /**
+     * Read control lines from stdin: FREEZE stops migration (see {@link #frozen}); REPORT prints
+     * "FINAL_COUNT: n", the number of entities currently in this node's bubble. Stdin is a pipe when a
+     * controlling process spawns the node, and end of input just ends the reader.
+     */
+    private static void startCommandReader(String nodeName, EnhancedBubble bubble) {
+        var reader = new Thread(() -> {
+            try (var in = new BufferedReader(new InputStreamReader(System.in))) {
+                String line;
+                while ((line = in.readLine()) != null) {
+                    switch (line.trim()) {
+                        case "FREEZE" -> frozen = true;
+                        case "REPORT" -> System.out.println(
+                            "[" + nodeName + "] FINAL_COUNT: " + bubble.getAllEntityRecords().size());
+                        default -> log.debug("[{}] Ignoring command line: {}", nodeName, line);
+                    }
+                }
+            } catch (IOException e) {
+                log.warn("[{}] Command reader stopped: {}", nodeName, e.getMessage());
+            }
+        }, "command-reader-" + nodeName);
+        reader.setDaemon(true);
+        reader.start();
     }
 
     /**
@@ -301,6 +339,11 @@ public class TwoNodeExample {
          * Execute one simulation tick.
          */
         public void simulationTick() {
+            if (frozen) {
+                System.out.println("[" + nodeName + "] FROZEN");
+                return;
+            }
+
             // Update all entities
             behavior.swapVelocityBuffers();
 

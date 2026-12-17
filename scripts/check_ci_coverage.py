@@ -43,19 +43,6 @@ MP_REASON = ("run only by maven-failsafe-plugin in the verify phase; surefire ex
              "them and the compile/test jobs run no verify; the weekly failsafe job "
              "(PR #303) is meant to run them")
 SIMULATION_TEST_EXCLUSIONS = [
-    ("com/hellblazer/luciferase/simulation/SingleBubbleAutonomyTest.java",
-     "in no ci-batch-N include; the batching bead adds it to a batch and removes this entry",
-     "Luciferase-8znoq.6"),
-    ("com/hellblazer/luciferase/simulation/SingleBubbleWithEntitiesTest.java",
-     "in no ci-batch-N include; the batching bead adds it to a batch and removes this entry",
-     "Luciferase-8znoq.6"),
-    ("com/hellblazer/luciferase/simulation/examples/TwoNodeExampleTest.java",
-     "in no ci-batch-N include; the batching bead adds it to a batch and removes this entry",
-     "Luciferase-8znoq.6"),
-    ("com/hellblazer/luciferase/simulation/spike/ProcessBuilderSpikeTest.java",
-     "in no ci-batch-N include; the batching bead adds it to a batch and removes this entry",
-     "Luciferase-8znoq.6"),
-] + [
     (f"com/hellblazer/luciferase/simulation/{MP}/{name}.java", MP_REASON, "Luciferase-8znoq.7")
     for name in ("ByzantineNodeTest", "NetworkPartitionTest", "ProcessCrashTest",
                  "ThreeProcessTopologyTest", "TwoProcessMigrationTest")

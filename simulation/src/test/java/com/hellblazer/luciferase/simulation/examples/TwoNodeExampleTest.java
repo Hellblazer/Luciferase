@@ -119,7 +119,7 @@ public class TwoNodeExampleTest {
         Thread.sleep(10_000);
 
         // Phase 5: Verify no entity duplication or loss
-        // Both nodes should report consistent entity counts
+        // Freeze both nodes, then both counts must sum to the 50 spawned entities
         assertThat(verifyEntityAccountingConsistent(node1, node2))
             .as("Entity accounting should be consistent (no duplication or loss)")
             .isTrue();
@@ -241,53 +241,59 @@ public class TwoNodeExampleTest {
     /**
      * Verify entity accounting is consistent across both nodes.
      *
-     * Checks that total entity count matches initial spawn count
-     * and no entities are duplicated or lost.
+     * <p>The nodes keep migrating entities across x=50 several times a second and log ENTITY_COUNT
+     * on their own 500 ms schedules, so the last count of one node and the last count of the other
+     * are taken at different instants and rarely sum to the spawn count. Instead of reading those
+     * samples, freeze both nodes (no further migration), wait until both report FROZEN, then ask each
+     * for its count. With the population stopped, the two counts must sum to exactly the 50 entities
+     * Node1 spawned: any other total is a duplicated or lost entity.
      */
-    private boolean verifyEntityAccountingConsistent(Process node1, Process node2) throws IOException, InterruptedException {
-        // ENTITY_COUNT is logged every 500ms independently by each node.
-        // A migration happening between the two log events causes a momentary
-        // inconsistency (sum 49 or 51). Retry a few times to catch a quiescent window.
+    private boolean verifyEntityAccountingConsistent(Process node1, Process node2) throws Exception {
         var expectedCount = 50; // Node1 spawns 50 entities
 
-        for (int attempt = 0; attempt < 6; attempt++) {
-            var node1Count = parseEntityCount(0);
-            var node2Count = parseEntityCount(1);
+        sendCommand(node1, "FREEZE");
+        sendCommand(node2, "FREEZE");
+        assertThat(pollForMarker(0, "FROZEN", Duration.ofSeconds(10)))
+            .as("Node 1 should stop migrating after FREEZE").isTrue();
+        assertThat(pollForMarker(1, "FROZEN", Duration.ofSeconds(10)))
+            .as("Node 2 should stop migrating after FREEZE").isTrue();
 
-            if (node1Count < 0 || node2Count < 0) {
-                System.err.println("Attempt " + attempt + ": Failed to parse entity counts");
-                Thread.sleep(200);
-                continue;
-            }
+        // Both nodes are frozen, so any departure that was in flight has been delivered. Ask for counts.
+        sendCommand(node1, "REPORT");
+        sendCommand(node2, "REPORT");
+        assertThat(pollForMarker(0, "FINAL_COUNT:", Duration.ofSeconds(10)))
+            .as("Node 1 should report its final count").isTrue();
+        assertThat(pollForMarker(1, "FINAL_COUNT:", Duration.ofSeconds(10)))
+            .as("Node 2 should report its final count").isTrue();
 
-            var totalCount = node1Count + node2Count;
+        var node1Count = parseCount(0, "FINAL_COUNT:");
+        var node2Count = parseCount(1, "FINAL_COUNT:");
+        var totalCount = node1Count + node2Count;
 
-            System.out.println("Entity distribution (attempt " + attempt + "):");
-            System.out.println("  Node 1: " + node1Count + " entities");
-            System.out.println("  Node 2: " + node2Count + " entities");
-            System.out.println("  Total:  " + totalCount + " (expected: " + expectedCount + ")");
+        System.out.println("Entity distribution after freeze:");
+        System.out.println("  Node 1: " + node1Count + " entities");
+        System.out.println("  Node 2: " + node2Count + " entities");
+        System.out.println("  Total:  " + totalCount + " (expected: " + expectedCount + ")");
 
-            if (totalCount == expectedCount) {
-                return true;
-            }
-
-            // Brief pause lets any in-flight entity complete its migration
-            Thread.sleep(200);
+        if (node1Count < 0 || node2Count < 0 || totalCount != expectedCount) {
+            dumpProcessLogs(node1, node2);
         }
-
-        // Final attempt: log the mismatch clearly
-        var node1Count = parseEntityCount(0);
-        var node2Count = parseEntityCount(1);
-        System.err.println("FINAL: Node1=" + node1Count + " Node2=" + node2Count +
-                          " Total=" + (node1Count + node2Count) + " Expected=" + expectedCount);
-        return (node1Count + node2Count) == expectedCount;
+        return node1Count >= 0 && node2Count >= 0 && totalCount == expectedCount;
     }
 
     /**
-     * Parse entity count from node log file.
-     * Looks for "ENTITY_COUNT: N" marker emitted by node.
+     * Send one control line to a node's stdin.
      */
-    private int parseEntityCount(int logIndex) throws IOException {
+    private void sendCommand(Process node, String command) throws IOException {
+        var out = node.getOutputStream();
+        out.write((command + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        out.flush();
+    }
+
+    /**
+     * Parse the integer after the last occurrence of a "MARKER: N" line in a node log, -1 if absent.
+     */
+    private int parseCount(int logIndex, String marker) throws IOException {
         if (logIndex >= logFiles.size()) {
             return -1;
         }
@@ -299,18 +305,14 @@ public class TwoNodeExampleTest {
 
         var lines = Files.readAllLines(logFile);
 
-        // Search backwards for most recent ENTITY_COUNT marker
+        // Search backwards for the most recent marker
         for (int i = lines.size() - 1; i >= 0; i--) {
             var line = lines.get(i);
-            if (line.contains("ENTITY_COUNT:")) {
+            if (line.contains(marker)) {
                 try {
-                    // Extract number after "ENTITY_COUNT: "
-                    var parts = line.split("ENTITY_COUNT:");
-                    if (parts.length > 1) {
-                        var countStr = parts[1].trim().split("\\s+")[0]; // First token after colon
-                        return Integer.parseInt(countStr);
-                    }
-                } catch (NumberFormatException e) {
+                    var countStr = line.split(marker)[1].trim().split("\\s+")[0];
+                    return Integer.parseInt(countStr);
+                } catch (NumberFormatException | ArrayIndexOutOfBoundsException e) {
                     // Continue searching
                 }
             }
