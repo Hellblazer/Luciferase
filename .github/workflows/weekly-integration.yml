@@ -1,6 +1,6 @@
 name: Weekly Integration (failsafe)
 
-# Non-gating failsafe run for the simulation multi-process integration tests
+# Weekly failsafe run for the simulation multi-process integration tests
 # (simulation/src/integration-test, *Test classes under integration/multiprocess).
 #
 # maven.yml calls surefire:test directly, and surefire excludes these classes, so
@@ -10,12 +10,11 @@ name: Weekly Integration (failsafe)
 # runner, so this job overrides it to "false"; otherwise every test would be
 # skipped and the job would pass having verified nothing.
 #
-# Test failures are reported in the job summary and, while FAIL_ON_TEST_FAILURE is
-# 'false', do not turn the run red: the failsafe step is continue-on-error. A run in
-# which the harness verified nothing (zero or too few tests executed, any skipped,
-# missing or unparseable reports) does turn it red, so the job cannot go quietly
-# green on a vacuous pass. A schedule only runs on the default branch, so this never
-# touches a PR or branch status.
+# A failing test turns the run red (FAIL_ON_TEST_FAILURE is 'true'): the failsafe step
+# is continue-on-error and the summary step decides. A run in which the harness
+# verified nothing (zero or too few tests executed, any skipped, missing or unparseable
+# reports) also turns it red, so the job cannot go quietly green on a vacuous pass. A
+# schedule only runs on the default branch, so this never touches a PR or branch status.
 
 on:
   schedule:
@@ -35,9 +34,9 @@ jobs:
     env:
       # Override the runner's CI=true so @DisabledIfEnvironmentVariable(CI) does not skip the tests.
       CI: 'false'
-      # Owner decision (non-gating for now): when 'true', a failing integration test
-      # also turns the run red. One-line change to make the job gating.
-      FAIL_ON_TEST_FAILURE: 'false'
+      # Owner decision (2026-12-16): a failing integration test turns the weekly run red,
+      # so a week with failing multiprocess tests shows as a failed run.
+      FAIL_ON_TEST_FAILURE: 'true'
       # Non-vacuity floors. 11 tests in 5 classes (report files) were measured on
       # 2026-12-16. Raise these when tests or classes are added; never lower them to
       # make a run pass.
@@ -105,9 +104,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
 
-      # Non-gating: a red step here leaves the job green. failsafe:verify is what turns
-      # test failures into a non-zero exit, so the failure is visible on the step.
-      - name: Run failsafe integration tests (non-gating)
+      # continue-on-error lets the summary step run and decide. failsafe:verify turns
+      # test failures into a non-zero exit on this step; the summary step makes them red.
+      - name: Run failsafe integration tests
         id: failsafe
         continue-on-error: true
         run: ./mvnw -batch-mode failsafe:integration-test failsafe:verify -pl simulation --file pom.xml
@@ -115,8 +114,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
 
-      # Red when the harness verified nothing, so a vacuous pass cannot hide. Test failures
-      # are red only when FAIL_ON_TEST_FAILURE is 'true'.
+      # Red when the harness verified nothing, so a vacuous pass cannot hide, and red on
+      # any test failure while FAIL_ON_TEST_FAILURE is 'true'.
       - name: Write job summary
         if: always()
         env:

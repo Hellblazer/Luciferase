@@ -1,7 +1,7 @@
 # Multi-Process Integration Tests
 
 **Last Updated**: 2026-12-16
-**Status**: Active source. Skipped in the push/PR workflow (each class is skipped when the `CI` environment variable is `true`, tracked as Luciferase-nz5); run weekly and on demand, non-gating, by `.github/workflows/weekly-integration.yml` with `CI=false`.
+**Status**: Active source. Skipped in the push/PR workflow (each class is skipped when the `CI` environment variable is `true`, tracked as Luciferase-nz5); run weekly and on demand, gating on test failures, by `.github/workflows/weekly-integration.yml` with `CI=false`.
 
 ## Overview
 
@@ -72,7 +72,7 @@ The tests call `findAvailablePort()` to get dynamic ports. Do not hardcode ports
 
 ## Status and gaps
 
-- The five test classes exist and are compiled from `src/integration-test/java`. The push/PR workflow (`maven.yml`) does not run them. `.github/workflows/weekly-integration.yml` runs them with failsafe once a week and on `workflow_dispatch`, with `CI=false`, and reports results in the job summary without gating.
+- The five test classes exist and are compiled from `src/integration-test/java`. The push/PR workflow (`maven.yml`) does not run them. `.github/workflows/weekly-integration.yml` runs them with failsafe once a week and on `workflow_dispatch`, with `CI=false`, and reports results in the job summary; a failing test turns that week's run red.
 - `NetworkPartitionTest`, `ProcessCrashTest` and `ByzantineNodeTest` depend on child-process timing. On 2026-12-16 all five classes (11 tests) passed on a lab host with `CI=false`, in about 190 seconds of test time (30 to 44 seconds per class).
 
 ## References
