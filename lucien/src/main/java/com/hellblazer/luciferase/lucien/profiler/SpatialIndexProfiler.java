@@ -197,11 +197,11 @@ public class SpatialIndexProfiler<Key extends SpatialKey<Key>, ID extends Entity
     }
     
     /**
-     * Print a formatted performance report
+     * Log a formatted performance report at INFO
      */
     public void printReport() {
         var report = generateReport();
-        System.out.println(report);
+        log.info("Performance report:\n{}", report);
     }
     
     /**

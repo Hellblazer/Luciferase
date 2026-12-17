@@ -46,7 +46,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * var data = cache.get("scene1"); // Cache hit
  *
  * var stats = cache.getStats();
- * System.out.printf("Hit rate: %.1f%%\n", stats.hitRate() * 100);
+ * log.info("Hit rate: {}%", String.format("%.1f", stats.hitRate() * 100));
  * }</pre>
  *
  * @author hal.hildebrand

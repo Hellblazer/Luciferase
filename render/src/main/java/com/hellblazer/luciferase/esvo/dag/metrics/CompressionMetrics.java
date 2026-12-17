@@ -35,14 +35,13 @@ import com.hellblazer.luciferase.common.time.Clock;
  * );
  *
  * // Analysis
- * System.out.printf("Compression: %.2fx (%.1f%%)%n",
- *     metrics.compressionRatio(),
- *     metrics.compressionPercent());
- * System.out.printf("Memory saved: %d bytes (%.1f%%)%n",
+ * log.info("Compression: {}x ({}%)",
+ *     String.format("%.2f", metrics.compressionRatio()),
+ *     String.format("%.1f", metrics.compressionPercent()));
+ * log.info("Memory saved: {} bytes ({}%)",
  *     metrics.memorySavedBytes(),
- *     metrics.memorySavedPercent());
- * System.out.printf("Build time: %dms%n",
- *     metrics.buildTime().toMillis());
+ *     String.format("%.1f", metrics.memorySavedPercent()));
+ * log.info("Build time: {}ms", metrics.buildTime().toMillis());
  * }</pre>
  *
  * <h3>Compression Ratio Calculation</h3>
@@ -99,7 +98,7 @@ public record CompressionMetrics(int compressedNodeCount, int sourceNodeCount, i
      * <h3>Example</h3>
      * <pre>{@code
      * var metrics = new CompressionMetrics(2000, 10000, 1500, 500, Duration.ofMillis(100));
-     * System.out.printf("Compression: %.2fx%n", metrics.compressionRatio()); // "Compression: 5.00x"
+     * log.info("Compression: {}x", String.format("%.2f", metrics.compressionRatio())); // "Compression: 5.00x"
      * }</pre>
      *
      * @return ratio of source nodes to compressed nodes (higher = better compression),
@@ -135,7 +134,7 @@ public record CompressionMetrics(int compressedNodeCount, int sourceNodeCount, i
      * <h3>Example</h3>
      * <pre>{@code
      * var metrics = new CompressionMetrics(2000, 10000, 1500, 500, Duration.ofMillis(100));
-     * System.out.printf("Reduction: %.1f%%%n", metrics.compressionPercent()); // "Reduction: 80.0%"
+     * log.info("Reduction: {}%", String.format("%.1f", metrics.compressionPercent())); // "Reduction: 80.0%"
      * }</pre>
      *
      * @return percentage reduction in node count (0-100, higher = better),
@@ -169,7 +168,7 @@ public record CompressionMetrics(int compressedNodeCount, int sourceNodeCount, i
      * <pre>{@code
      * var metrics = new CompressionMetrics(2000, 10000, 1500, 500, Duration.ofMillis(100));
      * long savedBytes = metrics.memorySavedBytes(); // 64,000 bytes (62.5 KB)
-     * System.out.printf("Memory saved: %.1f KB%n", savedBytes / 1024.0);
+     * log.info("Memory saved: {} KB", String.format("%.1f", savedBytes / 1024.0));
      * }</pre>
      *
      * @return estimated bytes saved (positive = compression, negative = expansion)
@@ -188,8 +187,8 @@ public record CompressionMetrics(int compressedNodeCount, int sourceNodeCount, i
      * <h3>Example</h3>
      * <pre>{@code
      * var metrics = new CompressionMetrics(2000, 10000, 1500, 500, Duration.ofMillis(100));
-     * System.out.printf("Memory reduction: %.1f%%%n",
-     *     metrics.memorySavedPercent()); // "Memory reduction: 80.0%"
+     * log.info("Memory reduction: {}%",
+     *     String.format("%.1f", metrics.memorySavedPercent())); // "Memory reduction: 80.0%"
      * }</pre>
      *
      * @return percentage of original memory saved (0-100, higher = better),

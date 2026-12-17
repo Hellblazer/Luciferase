@@ -52,7 +52,7 @@ import java.util.function.Consumer;
  *
  * // Scheduled compression
  * compressor.scheduleCompression(esvoData, 1000, result -> {
- *     System.out.println("Compressed with ratio: " + result.getCompressionRatio());
+ *     log.info("Compressed with ratio: {}", result.getCompressionRatio());
  * });
  *
  * // Shutdown
