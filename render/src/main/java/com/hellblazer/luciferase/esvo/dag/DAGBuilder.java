@@ -50,7 +50,7 @@ import java.util.function.Supplier;
  *     .withValidation(true)
  *     .build();
  *
- * System.out.printf("Compression ratio: %.2fx%n", dag.getCompressionRatio());
+ * log.info("Compression ratio: {}x", String.format("%.2f", dag.getCompressionRatio()));
  * }</pre>
  *
  * @author hal.hildebrand

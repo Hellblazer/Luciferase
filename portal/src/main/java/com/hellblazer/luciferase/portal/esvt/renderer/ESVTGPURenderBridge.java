@@ -145,7 +145,8 @@ public class ESVTGPURenderBridge implements AutoCloseable {
      */
     private void initializeGLContext() {
         // Set up error callback
-        GLFWErrorCallback.createPrint(System.err).set();
+        GLFWErrorCallback.create((error, description) ->
+            log.error("GLFW error {}: {}", error, GLFWErrorCallback.getDescription(description))).set();
 
         // Initialize GLFW
         if (!glfwInit()) {

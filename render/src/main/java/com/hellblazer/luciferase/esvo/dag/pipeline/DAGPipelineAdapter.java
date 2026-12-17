@@ -51,8 +51,8 @@ import java.util.function.Consumer;
  * <h3>Metrics Collection</h3>
  * <pre>{@code
  * adapter.compressWithMetrics(svo, metrics -> {
- *     System.out.printf("Compression: %.1fx in %dms%n",
- *         metrics.compressionRatio(),
+ *     log.info("Compression: {}x in {}ms",
+ *         String.format("%.1f", metrics.compressionRatio()),
  *         metrics.buildDuration().toMillis());
  * });
  * }</pre>

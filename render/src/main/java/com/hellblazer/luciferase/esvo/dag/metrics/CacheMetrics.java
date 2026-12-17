@@ -22,12 +22,12 @@ package com.hellblazer.luciferase.esvo.dag.metrics;
  * <pre>{@code
  * var metrics = new CacheMetrics(8500, 1500, 200);
  *
- * System.out.printf("Hit rate: %.2f%%%n", metrics.hitRate() * 100);
+ * log.info("Hit rate: {}%", String.format("%.2f", metrics.hitRate() * 100));
  * // Output: "Hit rate: 85.00%"
  *
- * System.out.printf("Evictions: %d (%.1f%% of misses)%n",
+ * log.info("Evictions: {} ({}% of misses)",
  *     metrics.evictionCount(),
- *     (double) metrics.evictionCount() / metrics.missCount() * 100);
+ *     String.format("%.1f", (double) metrics.evictionCount() / metrics.missCount() * 100));
  * // Output: "Evictions: 200 (13.3% of misses)"
  * }</pre>
  *
@@ -73,7 +73,7 @@ public record CacheMetrics(long hitCount, long missCount, long evictionCount) {
      * float hitRate = metrics.hitRate();  // 0.85 (85%)
      *
      * // Convert to percentage for display
-     * System.out.printf("Cache efficiency: %.1f%%%n", hitRate * 100);
+     * log.info("Cache efficiency: {}%", String.format("%.1f", hitRate * 100));
      * // Output: "Cache efficiency: 85.0%"
      * }</pre>
      *

@@ -60,7 +60,7 @@ import com.hellblazer.luciferase.common.time.Clock;
  *
  * // Query current health
  * var snapshot = monitor.getHealthSnapshot();
- * System.out.println(snapshot.toSummary());
+ * log.info("{}", snapshot.toSummary());
  *
  * // Export for dashboard
  * var dashboardData = monitor.exportDashboardData();

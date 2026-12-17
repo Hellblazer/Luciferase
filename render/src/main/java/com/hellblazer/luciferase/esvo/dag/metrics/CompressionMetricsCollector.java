@@ -43,9 +43,9 @@ import java.util.concurrent.locks.ReentrantLock;
  *
  * // Analyze performance
  * var summary = collector.getSummary();
- * System.out.printf("Compressions: %d%n", summary.totalCompressions());
- * System.out.printf("Average time: %.2fms%n", summary.averageTimeMs());
- * System.out.printf("Range: %dms - %dms%n", summary.minTimeMs(), summary.maxTimeMs());
+ * log.info("Compressions: {}", summary.totalCompressions());
+ * log.info("Average time: {}ms", String.format("%.2f", summary.averageTimeMs()));
+ * log.info("Range: {}ms - {}ms", summary.minTimeMs(), summary.maxTimeMs());
  * }</pre>
  *
  * <h3>Concurrent Usage Example</h3>
@@ -120,7 +120,7 @@ public class CompressionMetricsCollector {
      *
      * // Metrics are now available in collector
      * var allMetrics = collector.getAllMetrics();
-     * System.out.printf("Recorded %d compressions%n", allMetrics.size());
+     * log.info("Recorded {} compressions", allMetrics.size());
      * }</pre>
      *
      * @param source source SVO data (before compression)
@@ -177,10 +177,10 @@ public class CompressionMetricsCollector {
      * <h3>Example</h3>
      * <pre>{@code
      * var summary = collector.getSummary();
-     * System.out.printf("Processed %d compressions%n", summary.totalCompressions());
-     * System.out.printf("Total time: %dms, Average: %.2fms%n",
-     *     summary.totalTimeMs(), summary.averageTimeMs());
-     * System.out.printf("Time range: [%dms, %dms]%n",
+     * log.info("Processed {} compressions", summary.totalCompressions());
+     * log.info("Total time: {}ms, Average: {}ms",
+     *     summary.totalTimeMs(), String.format("%.2f", summary.averageTimeMs()));
+     * log.info("Time range: [{}ms, {}ms]",
      *     summary.minTimeMs(), summary.maxTimeMs());
      * }</pre>
      *
@@ -237,10 +237,10 @@ public class CompressionMetricsCollector {
      *
      * // Export individual metrics
      * for (var metric : allMetrics) {
-     *     System.out.printf("%d nodes -> %d nodes (%.2fx) in %dms%n",
+     *     log.info("{} nodes -> {} nodes ({}x) in {}ms",
      *         metric.sourceNodeCount(),
      *         metric.compressedNodeCount(),
-     *         metric.compressionRatio(),
+     *         String.format("%.2f", metric.compressionRatio()),
      *         metric.buildTime().toMillis());
      * }
      * }</pre>
@@ -322,12 +322,12 @@ public class CompressionMetricsCollector {
      * double variance = summary.maxTimeMs() - summary.minTimeMs();
      * double cvPercent = (variance / summary.averageTimeMs()) * 100;
      *
-     * System.out.printf("Performance variability: %.1f%%%n", cvPercent);
+     * log.info("Performance variability: {}%", String.format("%.1f", cvPercent));
      *
      * // Throughput calculation
      * double compressionsThroughput = (double) summary.totalCompressions()
      *     / (summary.totalTimeMs() / 1000.0); // per second
-     * System.out.printf("Throughput: %.2f compressions/sec%n", compressionsThroughput);
+     * log.info("Throughput: {} compressions/sec", String.format("%.2f", compressionsThroughput));
      * }</pre>
      *
      * @param totalCompressions Total number of compressions recorded (N)

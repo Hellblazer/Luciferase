@@ -1,9 +1,14 @@
 package com.hellblazer.luciferase.esvo.core;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 /**
  * DEBUG VERSION of ESVOTraversal with detailed tracing
  */
 public class ESVOTraversalDebug {
+
+    private static final Logger log = LoggerFactory.getLogger(ESVOTraversalDebug.class);
     
     // Constants from reference
     private static final int CAST_STACK_DEPTH = 23;
@@ -14,7 +19,7 @@ public class ESVOTraversalDebug {
      * Cast a ray through the octree WITH DEBUG TRACING
      */
     public static ESVOResult castRay(ESVORay ray, ESVONode[] nodes, int rootNodeIdx) {
-        System.out.println("=== STARTING RAY TRAVERSAL DEBUG ===");
+        log.debug("=== STARTING RAY TRAVERSAL DEBUG ===");
         ESVOResult result = new ESVOResult();
         ESVOStack stack = new ESVOStack();
         
@@ -50,7 +55,7 @@ public class ESVOTraversalDebug {
             tzBias = 3.0f * tzCoef - tzBias;
         }
         
-        System.out.println("octantMask = " + octantMask);
+        log.debug("octantMask = {}", octantMask);
         
         // Initialize the active span of t-values
         float tMin = Math.max(Math.max(2.0f * txCoef - txBias, 2.0f * tyCoef - tyBias), 
@@ -82,8 +87,8 @@ public class ESVOTraversalDebug {
             posZ = 1.5f;
         }
         
-        System.out.println("Initial idx = " + idx + " (binary: " + Integer.toBinaryString(idx) + ")");
-        System.out.println("Initial pos = (" + posX + "," + posY + "," + posZ + ")");
+        log.debug("Initial idx = {} (binary: {})", idx, Integer.toBinaryString(idx));
+        log.debug("Initial pos = ({},{},{})", posX, posY, posZ);
         
         // Traverse voxels along the ray as long as the current voxel
         // stays within the octree
@@ -93,20 +98,20 @@ public class ESVOTraversalDebug {
                 break;
             }
             
-            System.out.println("\n--- ITERATION " + iter + " ---");
-            System.out.println("idx = " + idx + ", parentIdx = " + parentIdx);
+            log.debug("--- ITERATION {} ---", iter);
+            log.debug("idx = {}, parentIdx = {}", idx, parentIdx);
             
             // Fetch child descriptor unless it is already valid
             if (childDescriptor == null) {
                 if (parentIdx >= 0 && parentIdx < nodes.length) {
                     childDescriptor = nodes[parentIdx];
                     
-                    System.out.println("Fetched childDescriptor: " + childDescriptor);
+                    log.debug("Fetched childDescriptor: {}", childDescriptor);
                     
                     // If we've reached a leaf node, terminate with hit
                     if (childDescriptor.isLeaf()) {
-                        System.out.println("*** TERMINATING: Hit leaf node ***");
-                        System.out.println("Final idx = " + idx + ", childIndex will be = " + (idx ^ octantMask ^ 7));
+                        log.debug("*** TERMINATING: Hit leaf node ***");
+                        log.debug("Final idx = {}, childIndex will be = {}", idx, idx ^ octantMask ^ 7);
                         
                         result.hit = true;
                         result.t = tMin;
@@ -135,27 +140,27 @@ public class ESVOTraversalDebug {
             // and the active t-span is non-empty
             int childShift = idx ^ octantMask;  // Permute child slots based on mirroring
             
-            System.out.println("childShift = " + childShift + " (idx ^ octantMask = " + idx + " ^ " + octantMask + ")");
+            log.debug("childShift = {} (idx ^ octantMask = {} ^ {})", childShift, idx, octantMask);
             
             // CRITICAL FIX: Use exact CUDA algorithm - shift entire descriptor 
             int rawDescriptor = childDescriptor.getRawChildDescriptor();
             int childMasks = rawDescriptor << childShift;
             boolean childExists = (childMasks & 0x8000) != 0;
             
-            System.out.println("rawDescriptor = " + Integer.toHexString(rawDescriptor));
-            System.out.println("childMasks = " + Integer.toHexString(childMasks) + " (rawDescriptor << " + childShift + ")");
-            System.out.println("childExists = " + childExists);
+            log.debug("rawDescriptor = {}", Integer.toHexString(rawDescriptor));
+            log.debug("childMasks = {} (rawDescriptor << {})", Integer.toHexString(childMasks), childShift);
+            log.debug("childExists = {}", childExists);
             
             if (childExists && tMin <= tMax) {
                 // Check if voxel is a leaf using CUDA algorithm
                 boolean isNonLeaf = (childMasks & 0x0080) != 0;
                 
-                System.out.println("isNonLeaf = " + isNonLeaf);
+                log.debug("isNonLeaf = {}", isNonLeaf);
                 
                 // Terminate if the voxel is small enough (LOD check)
                 if (tcMax * ray.directionSize + rayOrigSize >= scaleExp2) {
-                    System.out.println("*** TERMINATING: LOD check ***");
-                    System.out.println("Final idx = " + idx + ", childIndex will be = " + (idx ^ octantMask ^ 7));
+                    log.debug("*** TERMINATING: LOD check ***");
+                    log.debug("Final idx = {}, childIndex will be = {}", idx, idx ^ octantMask ^ 7);
                     
                     result.hit = true;
                     result.t = tMin;
@@ -178,7 +183,7 @@ public class ESVOTraversalDebug {
                 
                 // Check if we can descend (non-leaf)
                 if (isNonLeaf && tMin <= tvMax) {
-                    System.out.println("Descending to child...");
+                    log.debug("Descending to child...");
                     
                     // PUSH - Write current parent to the stack
                     if (tcMax < h) {
@@ -222,7 +227,7 @@ public class ESVOTraversalDebug {
                         posZ += scaleExp2;
                     }
                     
-                    System.out.println("New idx = " + idx + ", new parentIdx = " + parentIdx);
+                    log.debug("New idx = {}, new parentIdx = {}", idx, parentIdx);
                     
                     // Update active t-span and invalidate cached child descriptor
                     tMax = tvMax;
@@ -232,11 +237,11 @@ public class ESVOTraversalDebug {
             }
             
             // If we get here, we're doing ADVANCE
-            System.out.println("ADVANCE: idx = " + idx + " -> terminating");
+            log.debug("ADVANCE: idx = {} -> terminating", idx);
             break;
         }
         
-        System.out.println("=== END RAY TRAVERSAL DEBUG ===");
+        log.debug("=== END RAY TRAVERSAL DEBUG ===");
         return result;
     }
 }

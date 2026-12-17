@@ -33,8 +33,8 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * // Get aggregated snapshot
  * var snapshot = metrics.getSnapshot();
- * System.out.printf("Avg utilization: %.1f%%, Total neighbors: %d%n",
- *                  snapshot.avgAnimatorUtilization() * 100, snapshot.totalVonNeighbors());
+ * log.info("Avg utilization: {}%, Total neighbors: {}",
+ *          String.format("%.1f", snapshot.avgAnimatorUtilization() * 100), snapshot.totalVonNeighbors());
  * </pre>
  *
  * @author hal.hildebrand
