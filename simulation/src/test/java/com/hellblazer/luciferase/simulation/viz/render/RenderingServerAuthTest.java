@@ -79,37 +79,49 @@ class RenderingServerAuthTest {
      * Jetty binds the wildcard address, and macOS lets another process hold a listener on the same port
      * at 127.0.0.1. The tests connect to {@code localhost}, which resolves to that other process, so
      * a handshake or REST call can come back 404 from a server that is not ours (Luciferase-8znoq.65).
-     * A server whose own authenticated health endpoint does not answer 200 on its port is stopped and
-     * replaced by a new one, which gets a new port.
+     * Only that signature, a 404 from the server's own authenticated health endpoint, stops the server and
+     * starts a new one on a new port. Any other status, or a failed probe, fails at once as itself: an auth
+     * or health regression must not be reported as a port problem.
      */
     private static RenderingServer startOnOwnedPort(RenderingServerConfig config, Consumer<RenderingServer> beforeStart) {
+        int lastStatus = -1;
         for (int attempt = 1; attempt <= MAX_START_ATTEMPTS; attempt++) {
             var candidate = new RenderingServer(config);
             beforeStart.accept(candidate);
             candidate.start();
-            if (answersAsThisServer(candidate.port())) {
+            int status;
+            try {
+                status = probeHealth(candidate.port());
+            } catch (IOException | InterruptedException | RuntimeException e) {
+                candidate.stop();
+                if (e instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                }
+                throw new AssertionError("health probe on port " + candidate.port() + " failed: " + e, e);
+            }
+            if (status == 200) {
                 return candidate;
             }
-            log.warn("Port {} is shared with another listener (attempt {}/{}); restarting on a new port",
-                     candidate.port(), attempt, MAX_START_ATTEMPTS);
             candidate.stop();
+            if (status != 404) {
+                throw new AssertionError("health probe returned " + status + ", expected 200 (port " + candidate.port() + ")");
+            }
+            lastStatus = status;
+            log.warn("Port {} is shared with another listener (probe status {}, attempt {}/{}); restarting on a new port",
+                     candidate.port(), status, attempt, MAX_START_ATTEMPTS);
         }
-        throw new AssertionError("No dynamic port owned by the server after " + MAX_START_ATTEMPTS + " attempts");
+        throw new AssertionError("No dynamic port owned by the server after " + MAX_START_ATTEMPTS
+                                 + " attempts; last probe status " + lastStatus);
     }
 
-    private static boolean answersAsThisServer(int port) {
+    private static int probeHealth(int port) throws IOException, InterruptedException {
         try (var client = HttpClient.newHttpClient()) {
             var request = HttpRequest.newBuilder()
                 .uri(URI.create("http://localhost:" + port + "/api/health"))
                 .header("Authorization", "Bearer " + API_KEY)
                 .timeout(java.time.Duration.ofSeconds(5))
                 .GET().build();
-            return client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode() == 200;
-        } catch (IOException e) {
-            return false;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new AssertionError("Interrupted while probing port " + port, e);
+            return client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
         }
     }
 
@@ -576,7 +588,7 @@ class RenderingServerAuthTest {
         final CountDownLatch replied = new CountDownLatch(1);
         /** Set before the client sends its own close frame; the server's echo of that close is not a server-initiated close. */
         volatile boolean clientClosing;
-        /** Status of a close frame the server sent on its own; stays -1 once the client has started closing. */
+        /** Status of a close frame the server sent on its own; the echo of the client's own close (1000) is not recorded. */
         final AtomicInteger closeStatus = new AtomicInteger(-1);
         volatile String closeReason;
         volatile String reply;
@@ -609,9 +621,11 @@ class RenderingServerAuthTest {
 
             @Override
             public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
-                if (!a.clientClosing) {
-                    a.closeStatus.set(statusCode);
+                // Skip only the echo of our own close (1000); a server close with another code is still recorded.
+                // The reason is written first: the wait loop exits on closeStatus != -1 and tests then read it.
+                if (!(a.clientClosing && statusCode == 1000)) {
                     a.closeReason = reason;
+                    a.closeStatus.set(statusCode);
                 }
                 a.closed.countDown();
                 return null;
