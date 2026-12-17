@@ -1,8 +1,11 @@
 #!/bin/bash
 # Migration scaling test - double entity count until saturation
-# Usage: ./test-migration-scaling.sh
+# Usage: simulation/scripts/test-migration-scaling.sh (from any directory)
 
 set -e
+
+# The simulation module directory, whatever the caller's working directory is.
+SIM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 RESULTS_FILE="/tmp/migration-scaling-results.txt"
 echo "Entity Count, Node1 Migrations, Node2 Migrations, Total Migrations, Migrations/sec, Duration(s)" > $RESULTS_FILE
@@ -19,7 +22,7 @@ for ENTITY_COUNT in 100 200 400 800 1600 3200 6400; do
     sleep 2
 
     # Start Node2 (receiver)
-    cd /Users/hal.hildebrand/git/Luciferase/simulation
+    cd "$SIM_DIR"
     mvn process-classes exec:java -pl . \
       -Dexec.mainClass="com.hellblazer.luciferase.simulation.examples.benchmarks.SimpleMigrationNode" \
       -Dexec.args="Node2 9001 9000 0" \

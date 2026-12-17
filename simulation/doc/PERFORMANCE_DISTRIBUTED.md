@@ -17,7 +17,7 @@ Checked on 2026-12-16 against the tree at HEAD:
 |-----------|------|--------|
 | Migration throughput (JMH) | `simulation/src/test/java/com/hellblazer/luciferase/simulation/benchmarks/distributed/DistributedMigrationBenchmark.java` | Present. Not run for this document. |
 | Entity capacity (JMH) | `simulation/src/test/java/com/hellblazer/luciferase/simulation/benchmarks/distributed/DistributedCapacityBenchmark.java` | Present. Not run for this document. |
-| Scaling driver | `test-migration-scaling.sh` and `test-migration-scaling-extended.sh` at the repository root | Present. Writes results to `/tmp`, which is not kept. |
+| Scaling driver | `simulation/scripts/test-migration-scaling.sh` and `simulation/scripts/test-migration-scaling-extended.sh` | Present. Writes results to `/tmp`, which is not kept. |
 | Two-node process | `simulation/src/main/java/com/hellblazer/luciferase/simulation/examples/benchmarks/SimpleMigrationNode.java` (a copy is in the test tree under `benchmarks/distributed/`) | Present. |
 | Capacity node | `examples/benchmarks/SimpleCapacityNode.java` (main) and a copy in the test tree | Present. |
 
@@ -49,7 +49,7 @@ Status of each target against measured data:
 
 ## Measured: migration throughput, 2026-02-10
 
-**Source**: `test-migration-scaling.sh` (100 to 6400 entities) and `test-migration-scaling-extended.sh` (up to 51200 entities), run on 2026-02-10. Each run used `SimpleMigrationNode` pairs on localhost for 60 seconds. The driver wrote results to `/tmp/migration-scaling-results.txt`, which is not in the repository, so these figures cannot be re-read from a file.
+**Source**: `simulation/scripts/test-migration-scaling.sh` (100 to 6400 entities) and `simulation/scripts/test-migration-scaling-extended.sh` (up to 51200 entities), run on 2026-02-10. Each run used `SimpleMigrationNode` pairs on localhost for 60 seconds. The driver wrote results to `/tmp/migration-scaling-results.txt`, which is not in the repository, so these figures cannot be re-read from a file.
 
 **Hardware and JVM**: not recorded in the run. Do not compare with other hardware.
 
