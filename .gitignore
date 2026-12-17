@@ -36,7 +36,10 @@ lucien/performance-results/**
 performance-results/summary-*.txt
 .github/reviews/review-*.md
 
-# Beads workflow - track issues.jsonl directly
+# Beads workflow - JSONL exports are written by bd and not tracked (Luciferase-8znoq.45, decision D5)
+.beads/issues.jsonl
+.beads/sync_base.jsonl
+.beads/interactions.jsonl
 .beads/db.sqlite3
 .beads/push-state.json
 .beads/dolt-monitor.pid.lock
