@@ -108,6 +108,8 @@ expect "module with tests not in any -pl list fails" 1 "$D" "module 'alpha'"
 new notests;   expect "module without tests is not required" 0 "$D"
 new skip;      edit "$W" "surefire:test -pl alpha" "install -DskipTests -pl alpha"
 expect "-pl on a -DskipTests command does not count" 1 "$D" "module 'alpha'"
+new targ;      edit "$W" "surefire:test -pl alpha" "surefire:test -pl alpha -Dtest=ATest"
+expect "-pl on a -Dtest command does not count" 1 "$D" "module 'alpha'"
 new cmtwf;     edit "$W" "      - run: xvfb-run -a ./mvnw -batch-mode surefire:test -pl alpha --file pom.xml" "      # - run: xvfb-run -a ./mvnw -batch-mode surefire:test -pl alpha --file pom.xml"
 expect "commented-out workflow command does not count" 1 "$D" "module 'alpha'"
 new bs;        edit "$W" "-pl alpha --file" "-pl alpha \\

@@ -87,6 +87,18 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
 
+      # surefire resolves its JUnit provider (surefire-junit-platform and the
+      # junit-platform launcher) only when it runs a test, never under
+      # -DskipTests, so the cache saved below lacked them and all six test jobs
+      # fetched them from Maven Central at once (HTTP 429 failed four PR runs,
+      # Luciferase-8znoq.57). Run one small test here so they are cached. The
+      # report is deleted: test jobs restore **/target/ and summarize every
+      # report under it, and this class belongs to test-other-modules.
+      - name: Warm the surefire provider into the Maven cache
+        run: |
+          ./mvnw -batch-mode surefire:test -pl common -Dtest=IntArrayListTest --file pom.xml
+          rm -rf common/target/surefire-reports
+
       - name: Save Maven cache after compile
         uses: actions/cache@v5
         with:
