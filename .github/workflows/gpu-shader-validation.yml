@@ -196,13 +196,35 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Run ESVT GPU rendering test with Mesa (best-effort)
+        id: esvt-gpu
+        # Non-gating on purpose: software-GL pixel output varies, so gating would flake.
+        # continue-on-error keeps the job green; the next step makes a failure visible.
+        continue-on-error: true
         run: |
           export DISPLAY=:99.0
           if ! pgrep -x Xvfb >/dev/null; then Xvfb :99 -screen 0 1024x768x24 & fi
           sleep 2
 
-          # Heavier rendering-parity test kept best-effort (|| true): software-GL pixel output can
-          # vary, so it stays informational rather than gating.
-          RUN_GPU_TESTS=true ./mvnw test -pl render -am -Dtest=ESVTGPUIntegrationTest -q || true
+          RUN_GPU_TESTS=true ./mvnw test -pl render -am -Dtest=ESVTGPUIntegrationTest -q
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Report ESVT GPU rendering test result
+        if: always()
+        env:
+          ESVT_OUTCOME: ${{ steps.esvt-gpu.outcome }}
+        run: |
+          case "$ESVT_OUTCOME" in
+            success)
+              echo "ESVTGPUIntegrationTest (best-effort, non-gating): PASSED" >> "$GITHUB_STEP_SUMMARY" ;;
+            failure)
+              echo "ESVTGPUIntegrationTest (best-effort, non-gating): FAILED. Software-GL output varies; this does not fail the job." >> "$GITHUB_STEP_SUMMARY"
+              echo "::warning::ESVTGPUIntegrationTest failed (non-gating); see job summary" ;;
+            skipped)
+              echo "ESVTGPUIntegrationTest (best-effort, non-gating): SKIPPED, it did not run. An earlier step in this job failed (for example the Mesa install or the gl-software gate), so nothing was learned about this test." >> "$GITHUB_STEP_SUMMARY"
+              echo "::warning::ESVTGPUIntegrationTest skipped because an earlier step failed" ;;
+            cancelled)
+              echo "ESVTGPUIntegrationTest (best-effort, non-gating): CANCELLED before it finished." >> "$GITHUB_STEP_SUMMARY" ;;
+            *)
+              echo "ESVTGPUIntegrationTest (best-effort, non-gating): unknown step outcome '$ESVT_OUTCOME'." >> "$GITHUB_STEP_SUMMARY" ;;
+          esac

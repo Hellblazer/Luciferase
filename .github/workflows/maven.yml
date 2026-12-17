@@ -227,7 +227,7 @@ jobs:
           export DISPLAY=:99.0
           # -Pci-batch-2: surefire <includes> compose with excludedGroups,
           # and the module's <excludes> still drops multiprocess integration
-          # tests. See Luciferase-nz5.
+          # tests; weekly-integration.yml runs them. See Luciferase-nz5.
           xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-2 --file pom.xml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
