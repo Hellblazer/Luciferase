@@ -189,8 +189,11 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-failsafe-plugin</artifactId>
-                <version>3.0.0-M9</version>
+                <version>${surefire.plugin.version}</version>
                 <configuration>
+                    <!-- Since failsafe 3.6.0 -DskipTests no longer skips failsafe; see the
+                         skipTests property in the root pom. -DskipITs also works. -->
+                    <skipTests>${skipTests}</skipTests>
                     <includes>
                         <include>**/integration/multiprocess/**/*Test.java</include>
                     </includes>
