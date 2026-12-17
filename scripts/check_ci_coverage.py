@@ -240,7 +240,7 @@ def parse_mvn(toks):
     if not idx:
         return None
     args = toks[idx[0] + 1:]
-    mods, profs, goals, skip = set(), set(), set(), False
+    mods, profs, goals, skip, targeted = set(), set(), set(), False, False
     i = 0
     while i < len(args):
         a = args[i]
@@ -256,10 +256,12 @@ def parse_mvn(toks):
             skip = skip or a in ("-DskipTests", "-DskipTests=true")
         elif a.startswith("-Dmaven.test.skip") and a != "-Dmaven.test.skip=false":
             skip = True
+        elif a.startswith("-Dtest=") and a != "-Dtest=":
+            targeted = True  # runs named classes only: warms a cache, covers nothing
         elif not a.startswith("-"):
             goals.add(a)
         i += 1
-    runs = bool(goals & TEST_GOALS) and not skip
+    runs = bool(goals & TEST_GOALS) and not skip and not targeted
     return mods, profs, runs
 
 
