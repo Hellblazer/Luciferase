@@ -13,6 +13,10 @@
 **/.mcp.json
 /logs/**
 
+# Optional local reference checkouts (CLAUDE.md names the Octree C++ reference)
+/t8code/
+/Octree/
+
 # Build and tool output
 *.class
 *.profraw
@@ -25,7 +29,6 @@
 target/prism-test-data*.csv
 target/debug-test.csv
 /lucien/doc/dsoc/archive/
-/dyada-java/.jqwik-database
 **/.luciferase/
 lucien/performance-results/**
 
