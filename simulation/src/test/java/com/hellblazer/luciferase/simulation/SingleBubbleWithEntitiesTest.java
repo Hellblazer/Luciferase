@@ -94,10 +94,13 @@ class SingleBubbleWithEntitiesTest {
         // Let animation run
         Thread.sleep(500); // ~500 ticks at 1000 Hz
 
+        // Stop first, then read. While the tick thread runs, a tick increments the simulation time and
+        // then ticks the Lamport clock, so two separate reads can straddle a tick and differ by one
+        // (CI saw 583 vs 584). stop() interrupts and joins the tick thread, so after it returns the
+        // pair is at rest and must be equal. The equality is not loosened.
+        controller.stop();
         var simulationTime = controller.getSimulationTime();
         var lamportClock = controller.getLamportClock();
-
-        controller.stop();
 
         // Verify
         assertTrue(simulationTime > 0, "Simulation time should advance: " + simulationTime);
