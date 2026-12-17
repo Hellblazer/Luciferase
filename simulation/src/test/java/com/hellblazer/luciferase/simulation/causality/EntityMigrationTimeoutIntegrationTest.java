@@ -18,6 +18,7 @@
 package com.hellblazer.luciferase.simulation.causality;
 
 import com.hellblazer.luciferase.simulation.delos.mock.MockFirefliesView;
+import com.hellblazer.luciferase.simulation.distributed.integration.TestClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
@@ -460,29 +461,75 @@ class EntityMigrationTimeoutIntegrationTest {
     // ========================================================================
 
     @Test
+    @DisplayName("Timeout scaling: checkTimeouts and processTimeouts find and roll back every timed-out entity of 1000")
+    void testTimeoutScalingFunctional() {
+        var migrating = createThousandEntitiesFortyPercentMigrating();
+
+        var timedOut = fsm.checkTimeouts(TIMEOUT_SCALING_BASE_MS + 6000L);  // All should timeout
+        assertEquals(migrating, timedOut.size(), "Should find all MIGRATING_OUT entities");
+
+        int rolledBack = fsm.processTimeouts(TIMEOUT_SCALING_BASE_MS + 6000L);
+        assertEquals(migrating, rolledBack, "Should rollback all timed-out entities");
+    }
+
+    /**
+     * Wall-clock bounds for the same workload (checkMs &lt; 10, processMs &lt; 50). Tagged performance and kept
+     * behind the CI gate; the functional half is {@link #testTimeoutScalingFunctional()}, which runs in the
+     * default cycle and in CI (Luciferase-8znoq.56, Luciferase-38uf3). Before the split this test failed on every
+     * host, not only loaded ones: the FSM stamped migrations with the system clock while the deadlines were fixed
+     * near 1,000,000, so no entity timed out. Both halves now build the FSM with a TestClock at that base.
+     */
+    @Test
     @DisplayName("Timeout performance scaling: O(n) acceptable with 1000 entities")
     @Tag("performance")
     @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
         disabledReason = "Wall-clock perf assertions (checkMs<10, processMs<50) vary with CI runner load; "
-                         + "the O(n) scaling logic is covered by the deterministic functional assertions "
-                         + "(Luciferase-38uf3)")
+                         + "the O(n) scaling logic is covered by testTimeoutScalingFunctional "
+                         + "(Luciferase-38uf3, Luciferase-8znoq.56)")
     void testTimeoutPerformanceScalingCheck() {
-        // Given: FSM with 1000 entities in various states
+        var migrating = createThousandEntitiesFortyPercentMigrating();
+
+        // When: Measure checkTimeouts() execution time
+        long checkStart = System.nanoTime();
+        var timedOut = fsm.checkTimeouts(TIMEOUT_SCALING_BASE_MS + 6000L);  // All should timeout
+        long checkDuration = System.nanoTime() - checkStart;
+
+        // Then: Verify performance (< 10ms for 1000 entities = ~1ms per 100)
+        double checkMs = checkDuration / 1_000_000.0;
+        log.info("checkTimeouts() took {}ms for {} entities ({} in migration)",
+                String.format("%.3f", checkMs), 1000, migrating);
+
+        assertTrue(checkMs < 10.0, String.format("checkTimeouts() should complete in <10ms, took %.3fms", checkMs));
+        assertEquals(migrating, timedOut.size(), "Should find all MIGRATING_OUT entities");
+
+        // And: Measure processTimeouts() execution time
+        long processStart = System.nanoTime();
+        int rolledBack = fsm.processTimeouts(TIMEOUT_SCALING_BASE_MS + 6000L);
+        long processDuration = System.nanoTime() - processStart;
+
+        double processMs = processDuration / 1_000_000.0;
+        log.info("processTimeouts() took {}ms to rollback {} entities", String.format("%.3f", processMs), rolledBack);
+
+        assertTrue(processMs < 50.0, String.format("processTimeouts() should complete in <50ms, took %.3fms", processMs));
+        assertEquals(migrating, rolledBack, "Should rollback all timed-out entities");
+    }
+
+    /** Fixed time base shared by the FSM's TestClock and the deadlines passed to checkTimeouts/processTimeouts. */
+    private static final long TIMEOUT_SCALING_BASE_MS = 1_000_000L;
+
+    /** Builds {@code fsm} with a 5 s timeout and 1000 entities, 40% in MIGRATING_OUT; returns the MIGRATING_OUT count. */
+    private int createThousandEntitiesFortyPercentMigrating() {
         var config = EntityMigrationStateMachine.Configuration.builder()
                                                                .migrationTimeoutMs(5000L)
                                                                .enableTimeoutRollback(true)
                                                                .requireViewStability(false)
                                                                .build();
-        fsm = new EntityMigrationStateMachine(viewMonitor, config);
+        // The FSM stamps each migration with its clock; with the system clock the fixed deadlines below precede
+        // every start time and nothing times out. A TestClock at the base makes the deadlines meet the start times.
+        fsm = new EntityMigrationStateMachine(viewMonitor, config, new TestClock(TIMEOUT_SCALING_BASE_MS));
 
-        // Create 1000 entities in different states
         int totalEntities = 1000;
         int migrating = 0;
-        // Fixed deadline base — checkTimeouts/processTimeouts take an explicit deadline, so no wall clock is
-        // needed here (determinism mandate, Luciferase-38uf3). The System.nanoTime() spans below remain: they
-        // measure this micro-benchmark's elapsed time, and their assertions are CI-gated above.
-        long startTimeMs = 1_000_000L;
-
         for (int i = 0; i < totalEntities; i++) {
             var entityId = "entity-" + i;
             fsm.initializeOwned(entityId);
@@ -493,32 +540,8 @@ class EntityMigrationTimeoutIntegrationTest {
                 migrating++;
             }
         }
-
         log.info("Created {} entities, {} in MIGRATING_OUT state", totalEntities, migrating);
-
-        // When: Measure checkTimeouts() execution time
-        long checkStart = System.nanoTime();
-        var timedOut = fsm.checkTimeouts(startTimeMs + 6000L);  // All should timeout
-        long checkDuration = System.nanoTime() - checkStart;
-
-        // Then: Verify performance (< 10ms for 1000 entities = ~1ms per 100)
-        double checkMs = checkDuration / 1_000_000.0;
-        log.info("checkTimeouts() took {}ms for {} entities ({} in migration)",
-                String.format("%.3f", checkMs), totalEntities, migrating);
-
-        assertTrue(checkMs < 10.0, String.format("checkTimeouts() should complete in <10ms, took %.3fms", checkMs));
-        assertEquals(migrating, timedOut.size(), "Should find all MIGRATING_OUT entities");
-
-        // And: Measure processTimeouts() execution time
-        long processStart = System.nanoTime();
-        int rolledBack = fsm.processTimeouts(startTimeMs + 6000L);
-        long processDuration = System.nanoTime() - processStart;
-
-        double processMs = processDuration / 1_000_000.0;
-        log.info("processTimeouts() took {}ms to rollback {} entities", String.format("%.3f", processMs), rolledBack);
-
-        assertTrue(processMs < 50.0, String.format("processTimeouts() should complete in <50ms, took %.3fms", processMs));
-        assertEquals(migrating, rolledBack, "Should rollback all timed-out entities");
+        return migrating;
     }
 
     @Test

@@ -22,6 +22,7 @@ import com.hellblazer.luciferase.simulation.distributed.migration.*;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubbleMigrationIntegration;
 import com.hellblazer.luciferase.simulation.delos.MembershipView;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
@@ -340,13 +341,42 @@ class EnhancedBubbleMigrationIntegrationTest {
     }
 
     @Test
-    @DisplayName("Performance: < 50ms for 100 concurrent migrations")
+    @DisplayName("100 concurrent migrations each hold their deferred updates")
+    void test100MigrationsQueueDeferredUpdates() {
+        var ids = start100MigrationsWithDeferredUpdates();
+
+        assertEquals(100, optimisticMigrator.getPendingDeferredCount());
+        for (var id : ids) {
+            assertEquals(5, optimisticMigrator.getDeferredQueueSize(id));
+        }
+    }
+
+    /**
+     * Wall-clock bound for the same workload. Tagged performance (Luciferase-8znoq.56): it failed once in CI
+     * test-batch-1 (PR #306) on a runner-speed difference, so it runs under -Pperformance. The queueing itself
+     * is checked by {@link #test100MigrationsQueueDeferredUpdates()} in the default cycle.
+     */
+    @Test
+    @Tag("performance")
+    @DisplayName("Performance: < 100ms for 100 concurrent migrations")
     void testPerformance100Migrations() {
         long startNs = System.nanoTime();
 
-        // Simulate 100 concurrent migrations
+        start100MigrationsWithDeferredUpdates();
+
+        long elapsedNs = System.nanoTime() - startNs;
+        long elapsedMs = elapsedNs / 1_000_000L;
+
+        log.info("100 migrations with deferred queues: {}ms", elapsedMs);
+        assertTrue(elapsedMs < 100, "Should complete in < 100ms, got " + elapsedMs + "ms");
+    }
+
+    /** Simulates 100 concurrent migrations with 5 queued updates each; returns the migrated entity ids. */
+    private java.util.List<UUID> start100MigrationsWithDeferredUpdates() {
+        var ids = new java.util.ArrayList<UUID>(100);
         for (int i = 0; i < 100; i++) {
             var id = UUID.randomUUID();
+            ids.add(id);
             optimisticMigrator.initiateOptimisticMigration(id, targetBubbleId);
 
             // Queue some updates
@@ -355,12 +385,7 @@ class EnhancedBubbleMigrationIntegrationTest {
                     new float[]{1, 2, 3}, new float[]{0, 0, 0});
             }
         }
-
-        long elapsedNs = System.nanoTime() - startNs;
-        long elapsedMs = elapsedNs / 1_000_000L;
-
-        log.info("100 migrations with deferred queues: {}ms", elapsedMs);
-        assertTrue(elapsedMs < 100, "Should complete in < 100ms, got " + elapsedMs + "ms");
+        return ids;
     }
 
     @Test

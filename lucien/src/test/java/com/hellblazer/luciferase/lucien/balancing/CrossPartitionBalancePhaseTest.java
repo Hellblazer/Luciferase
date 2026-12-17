@@ -44,6 +44,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * RefinementExchange instead of BalanceCoordinatorClient. Proto-specific tests have moved
  * to GrpcBalanceExchangeTest.
  *
+ * <p>The per-method {@code @Timeout} is a hang guard, not a speed bound (Luciferase-8znoq.56): 60 s. At 5 s it failed
+ * on a CI runner that stalled the whole JVM for 5-6 s inside a method that only logs and returns.
+ *
  * @author hal.hildebrand
  */
 public class CrossPartitionBalancePhaseTest {
@@ -74,7 +77,7 @@ public class CrossPartitionBalancePhaseTest {
 
     // TEST 1: 2 Partitions - O(log 2) = 1 round
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testCrossPartitionBalanceWith2Partitions() {
         registry = new MockPartitionRegistry(2);
         phase = new CrossPartitionBalancePhase<>(exchange, registry, config);
@@ -88,7 +91,7 @@ public class CrossPartitionBalancePhaseTest {
 
     // TEST 2: 4 Partitions - O(log 4) = 2 rounds
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testCrossPartitionBalanceWith4Partitions() {
         var result = phase.execute(forest, 0, 4);
 
@@ -101,7 +104,7 @@ public class CrossPartitionBalancePhaseTest {
 
     // TEST 3: 8 Partitions - O(log 8) = 3 rounds
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testCrossPartitionBalanceWith8Partitions() {
         registry = new MockPartitionRegistry(8);
         phase = new CrossPartitionBalancePhase<>(exchange, registry, config);
@@ -235,7 +238,7 @@ public class CrossPartitionBalancePhaseTest {
 
     // TEST 13: ButterflyPattern Integration
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testButterflyPartnerSelection() {
         registry = new MockPartitionRegistry(8);
         phase = new CrossPartitionBalancePhase<>(exchange, registry, config);
@@ -251,7 +254,7 @@ public class CrossPartitionBalancePhaseTest {
 
     // TEST 14: TwoOneBalanceChecker Integration
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testTwoOneViolationDetectionIntegration() {
         var result = phase.execute(forest, 0, 4);
 
@@ -262,7 +265,7 @@ public class CrossPartitionBalancePhaseTest {
     // TEST 15 (Luciferase-uhsn S6): a ghost-coarser violation produces a remote request carrying REAL boundary
     // keys on the wire (replacing the prior inline empty-key send), routed to the ghost owner's rank.
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testRefinementRequestsCreatedFromViolations() {
         var ghostLayer = new com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer<MortonKey, LongEntityID, String>(
             com.hellblazer.luciferase.lucien.forest.ghost.GhostType.FACES);
@@ -285,7 +288,7 @@ public class CrossPartitionBalancePhaseTest {
 
     // TEST 16: Ghost Elements Applied During Rounds
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testGhostElementsAppliedDuringRounds() {
         var result = phase.execute(forest, 0, 4);
 
@@ -297,7 +300,7 @@ public class CrossPartitionBalancePhaseTest {
 
     // TEST 17: Convergence Detected When No Violations Remain
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testConvergenceDetectedWhenNoViolations() {
         exchange.setConverged(true);
         exchange.setAlwaysNeedsRefinement(false);
@@ -322,7 +325,7 @@ public class CrossPartitionBalancePhaseTest {
 
     // TEST 1: No violations detected - should return empty RoundResult
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testIdentifyRefinementNeeds_NoViolations() throws Exception {
         var balanceChecker = new TwoOneBalanceChecker<MortonKey, LongEntityID, String>();
 
@@ -344,7 +347,7 @@ public class CrossPartitionBalancePhaseTest {
 
     // TEST 2: Single violation from one rank - should create 1 request
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testIdentifyRefinementNeeds_SingleViolation() throws Exception {
         var ghostLayer = new com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer<MortonKey, LongEntityID, String>(
             com.hellblazer.luciferase.lucien.forest.ghost.GhostType.FACES
@@ -375,7 +378,7 @@ public class CrossPartitionBalancePhaseTest {
 
     // TEST 3: Multiple violations from different ranks - should group by rank
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testIdentifyRefinementNeeds_MultipleRanks() throws Exception {
         var ghostLayer = new com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer<MortonKey, LongEntityID, String>(
             com.hellblazer.luciferase.lucien.forest.ghost.GhostType.FACES
@@ -402,7 +405,7 @@ public class CrossPartitionBalancePhaseTest {
 
     // TEST 4: Boundary keys included in requests
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testIdentifyRefinementNeeds_RespectsBoundaryKeys() throws Exception {
         var ghostLayer = new com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer<MortonKey, LongEntityID, String>(
             com.hellblazer.luciferase.lucien.forest.ghost.GhostType.FACES
@@ -467,7 +470,7 @@ public class CrossPartitionBalancePhaseTest {
 
     // TEST 6: Coordinator exception - should propagate
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testIdentifyRefinementNeeds_CoordinatorException() {
         var ghostLayer = new com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer<MortonKey, LongEntityID, String>(
             com.hellblazer.luciferase.lucien.forest.ghost.GhostType.FACES
@@ -757,7 +760,7 @@ public class CrossPartitionBalancePhaseTest {
      * in the injected clock between startTime capture and the elapsed calculation).
      */
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testClockInjectionDeterminesExecuteTiming() {
         var testClock = new TestClock(1_000_000L); // arbitrary fixed millis
         phase.setClock(testClock);
@@ -777,7 +780,7 @@ public class CrossPartitionBalancePhaseTest {
      * The RefinementRequest timestamp must equal the TestClock's fixed millis value.
      */
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testClockInjectionTimestampsRefinementRequests() throws Exception {
         final long fixedMillis = 42_000L;
         var testClock = new TestClock(fixedMillis);
