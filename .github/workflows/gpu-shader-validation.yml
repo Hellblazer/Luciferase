@@ -131,6 +131,9 @@ jobs:
           echo "=== Checking for compute shader support ==="
           glxinfo | grep -i "compute" || echo "Compute shader info not found"
 
+      - name: Maven wrapper distribution
+        uses: ./.github/actions/maven-wrapper
+
       - name: Cache Maven packages
         uses: actions/cache@v5
         with:

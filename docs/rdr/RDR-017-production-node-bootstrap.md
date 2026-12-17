@@ -15,7 +15,7 @@ beads: [Luciferase-hwqjk, Luciferase-n6jrh, Luciferase-s23eu]
 
 ## Status
 
-**Implemented (closed 2026-06-07).** All four phases shipped through stacked review (epic
+**Implemented (closed 2026-06-07).** [2026-12-16: `NodeBootstrap.main()` is not wired; it throws `UnsupportedOperationException` (`simulation/src/main/java/com/hellblazer/luciferase/simulation/von/NodeBootstrap.java:495`). Wiring is tracked by bead Luciferase-ut59r.] All four phases shipped through stacked review (epic
 `Luciferase-n6jrh`): P0 bootstrap skeleton + lifecycle ordering fix (`vhhu0`, PR #209), P1 persistence
 wiring + `recover()` fail-loud + scheduler relocation (`pf1iu`, PR #210), P2 migration WAL bracket live +
 durability round-trip (`1693b`, PR #211), P3 consensus no-op recovery + WAL lifecycle policy + B/C

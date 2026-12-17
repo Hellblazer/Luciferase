@@ -38,6 +38,9 @@ jobs:
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Maven wrapper distribution
+        uses: ./.github/actions/maven-wrapper
+
       - name: Cache Maven packages and compiled artifacts
         uses: actions/cache@v5
         with:
@@ -109,6 +112,9 @@ jobs:
           java-version: '25'
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Maven wrapper distribution
+        uses: ./.github/actions/maven-wrapper
 
       - name: Restore Maven cache from compile job
         uses: actions/cache@v5
@@ -185,6 +191,9 @@ jobs:
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Maven wrapper distribution
+        uses: ./.github/actions/maven-wrapper
+
       - name: Restore Maven cache from compile job
         uses: actions/cache@v5
         with:
@@ -260,6 +269,9 @@ jobs:
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Maven wrapper distribution
+        uses: ./.github/actions/maven-wrapper
+
       - name: Restore Maven cache from compile job
         uses: actions/cache@v5
         with:
@@ -332,6 +344,9 @@ jobs:
           java-version: '25'
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Maven wrapper distribution
+        uses: ./.github/actions/maven-wrapper
 
       - name: Restore Maven cache from compile job
         uses: actions/cache@v5
@@ -406,6 +421,9 @@ jobs:
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Maven wrapper distribution
+        uses: ./.github/actions/maven-wrapper
+
       - name: Restore Maven cache from compile job
         uses: actions/cache@v5
         with:
@@ -478,6 +496,9 @@ jobs:
           java-version: '25'
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Maven wrapper distribution
+        uses: ./.github/actions/maven-wrapper
 
       - name: Restore Maven cache from compile job
         uses: actions/cache@v5
