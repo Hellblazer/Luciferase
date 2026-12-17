@@ -11,7 +11,10 @@ package com.hellblazer.luciferase.simulation.viz.render;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -21,6 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -39,6 +43,9 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class RenderingServerAuthTest {
 
+    private static final Logger log = LoggerFactory.getLogger(RenderingServerAuthTest.class);
+
+    private static final int MAX_START_ATTEMPTS = 10;
     private static final String API_KEY = "test-secret-key-12345";
     private static final String WRONG_API_KEY = "wrong-key-67890";
 
@@ -62,9 +69,48 @@ class RenderingServerAuthTest {
             1024.0f
         );
 
-        server = new RenderingServer(config);
-        server.start();
+        server = startOnOwnedPort(config, s -> { });
         port = server.port();
+    }
+
+    /**
+     * Start a server on a dynamic port that provably belongs to it.
+     * <p>
+     * Jetty binds the wildcard address, and macOS lets another process hold a listener on the same port
+     * at 127.0.0.1. The tests connect to {@code localhost}, which resolves to that other process, so
+     * a handshake or REST call can come back 404 from a server that is not ours (Luciferase-8znoq.65).
+     * A server whose own authenticated health endpoint does not answer 200 on its port is stopped and
+     * replaced by a new one, which gets a new port.
+     */
+    private static RenderingServer startOnOwnedPort(RenderingServerConfig config, Consumer<RenderingServer> beforeStart) {
+        for (int attempt = 1; attempt <= MAX_START_ATTEMPTS; attempt++) {
+            var candidate = new RenderingServer(config);
+            beforeStart.accept(candidate);
+            candidate.start();
+            if (answersAsThisServer(candidate.port())) {
+                return candidate;
+            }
+            log.warn("Port {} is shared with another listener (attempt {}/{}); restarting on a new port",
+                     candidate.port(), attempt, MAX_START_ATTEMPTS);
+            candidate.stop();
+        }
+        throw new AssertionError("No dynamic port owned by the server after " + MAX_START_ATTEMPTS + " attempts");
+    }
+
+    private static boolean answersAsThisServer(int port) {
+        try (var client = HttpClient.newHttpClient()) {
+            var request = HttpRequest.newBuilder()
+                .uri(URI.create("http://localhost:" + port + "/api/health"))
+                .header("Authorization", "Bearer " + API_KEY)
+                .timeout(java.time.Duration.ofSeconds(5))
+                .GET().build();
+            return client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode() == 200;
+        } catch (IOException e) {
+            return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("Interrupted while probing port " + port, e);
+        }
     }
 
     @AfterEach
@@ -528,6 +574,9 @@ class RenderingServerAuthTest {
     private static final class Attempt {
         final CountDownLatch closed = new CountDownLatch(1);
         final CountDownLatch replied = new CountDownLatch(1);
+        /** Set before the client sends its own close frame; the server's echo of that close is not a server-initiated close. */
+        volatile boolean clientClosing;
+        /** Status of a close frame the server sent on its own; stays -1 once the client has started closing. */
         final AtomicInteger closeStatus = new AtomicInteger(-1);
         volatile String closeReason;
         volatile String reply;
@@ -560,8 +609,10 @@ class RenderingServerAuthTest {
 
             @Override
             public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
-                a.closeStatus.set(statusCode);
-                a.closeReason = reason;
+                if (!a.clientClosing) {
+                    a.closeStatus.set(statusCode);
+                    a.closeReason = reason;
+                }
                 a.closed.countDown();
                 return null;
             }
@@ -573,6 +624,8 @@ class RenderingServerAuthTest {
             a.replied.await(20, TimeUnit.MILLISECONDS);
         }
         if (a.reply != null) {
+            // The server echoes this close; flag it first so onClose cannot record the echo as a server close.
+            a.clientClosing = true;
             ws.sendClose(1000, "done");
         }
         return a;
@@ -828,9 +881,7 @@ class RenderingServerAuthTest {
             1_000, StreamingConfig.testing(), PerformanceConfig.testing(),
             0.0f, 1024.0f
         );
-        server = new RenderingServer(config);
-        server.setClock(testClock);
-        server.start();
+        server = startOnOwnedPort(config, s -> s.setClock(testClock));
         port = server.port();
 
         var client = java.net.http.HttpClient.newHttpClient();
@@ -865,8 +916,7 @@ class RenderingServerAuthTest {
         }
 
         var permissiveConfig = RenderingServerConfig.testing();  // Uses SecurityConfig.permissive()
-        server = new RenderingServer(permissiveConfig);
-        server.start();
+        server = startOnOwnedPort(permissiveConfig, s -> { });
         port = server.port();
 
         // When: Client connects with no Authorization header
