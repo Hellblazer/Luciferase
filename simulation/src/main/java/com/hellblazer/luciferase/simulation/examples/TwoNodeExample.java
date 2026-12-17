@@ -29,6 +29,7 @@ import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -71,12 +72,28 @@ public class TwoNodeExample {
     private static final CountDownLatch shutdownLatch = new CountDownLatch(1);
 
     /**
-     * Set by a FREEZE line on stdin. The tick loop then stops migrating, prints FROZEN and ends, so the
-     * entity population of this node stops changing. A controlling process freezes both nodes and then
-     * asks each for its count (REPORT), which gives a quiescent total instead of two independently timed
-     * ENTITY_COUNT samples taken while entities still cross x=50 several times a second.
+     * Control protocol on stdin, one command per line, used by a controlling process (TwoNodeExampleTest):
+     * <ul>
+     *   <li>{@code FREEZE}: stop migrating. The tick loop prints {@code FROZEN} and ends, so this node sends
+     *       no more departures. Entities already sent may still be in flight to the peer.
+     *   <li>{@code REPORT}: print {@code FINAL_COUNT: n SENT: s RECEIVED: r}, where n is the entities in this
+     *       node's bubble, s the departures this node dispatched and r the arrivals it has added to its bubble.
+     * </ul>
+     * Departures are an async RPC that returns once dispatched, and the peer adds the entity later on its own
+     * executor, so FROZEN alone does not mean the population has settled. After freezing both nodes, the
+     * population is settled when this node's SENT equals the peer's RECEIVED and the peer's SENT equals this
+     * node's RECEIVED; only then do the two counts sum to the spawned total. A SENT larger than the peer's
+     * RECEIVED that never closes is a lost entity; a smaller one is a duplicate. The counters are also why
+     * the two nodes' independently timed ENTITY_COUNT lines cannot be summed: entities cross x=50 several
+     * times a second.
      */
     private static volatile boolean frozen = false;
+
+    /** Departures dispatched to the peer (bumped when the send call accepts the event). */
+    private static final AtomicInteger sent = new AtomicInteger();
+
+    /** Arrivals from the peer, bumped after the entity is in this node's bubble. */
+    private static final AtomicInteger received = new AtomicInteger();
 
     public static void main(String[] args) {
         if (args.length != 3) {
@@ -176,8 +193,7 @@ public class TwoNodeExample {
     }
 
     /**
-     * Read control lines from stdin: FREEZE stops migration (see {@link #frozen}); REPORT prints
-     * "FINAL_COUNT: n", the number of entities currently in this node's bubble. Stdin is a pipe when a
+     * Read control lines from stdin (FREEZE and REPORT, see {@link #frozen}). Stdin is a pipe when a
      * controlling process spawns the node, and end of input just ends the reader.
      */
     private static void startCommandReader(String nodeName, EnhancedBubble bubble) {
@@ -187,8 +203,14 @@ public class TwoNodeExample {
                 while ((line = in.readLine()) != null) {
                     switch (line.trim()) {
                         case "FREEZE" -> frozen = true;
-                        case "REPORT" -> System.out.println(
-                            "[" + nodeName + "] FINAL_COUNT: " + bubble.getAllEntityRecords().size());
+                        case "REPORT" -> {
+                            // RECEIVED first: an arrival is added to the bubble before it is counted, so
+                            // the count read next includes every arrival this RECEIVED claims.
+                            var receivedNow = received.get();
+                            var count = bubble.getAllEntityRecords().size();
+                            System.out.println("[" + nodeName + "] FINAL_COUNT: " + count
+                                               + " SENT: " + sent.get() + " RECEIVED: " + receivedNow);
+                        }
                         default -> log.debug("[{}] Ignoring command line: {}", nodeName, line);
                     }
                 }
@@ -251,6 +273,7 @@ public class TwoNodeExample {
             // Add entity to bubble
             bubble.addEntity(entityIdStr, position, EntityType.PREY);
             velocities.put(entityIdStr, velocity);
+            received.incrementAndGet();
 
             log.info("[{}] Entity {} arrived and added to bubble at position ({}, {}, {})",
                 nodeName, entityIdStr, position.x, position.y, position.z);
@@ -428,6 +451,7 @@ public class TwoNodeExample {
             // Send via network
             var success = networkChannel.sendEntityDeparture(peerNodeId, event);
             if (success) {
+                sent.incrementAndGet();
                 // Remove from local bubble
                 bubble.removeEntity(entityId);
                 velocities.remove(entityId);

@@ -211,6 +211,36 @@ expect "@Test only in a comment is ignored" 0 "$D"
 new unbub;     printf 'class Ok {\n  @Test void t() {}\n}\n' > "$S/bubble/OkTest.java"
 expect "@Test file matched by an include is not reported" 0 "$D"
 
+# --- skipped-in-CI list ---------------------------------------------------------
+GATED='import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
+class GatedTest {
+  @DisabledIfEnvironmentVariable(named = "CI", matches = "true", disabledReason = "flaky (see x(y))")
+  @Test void t() {}
+}'
+skip_lists() {  # skip_lists DIR ENTRY_JSON
+  cat > "$1/lists.json" <<X
+{"exclusions": [["p/integration/multiprocess/MpTest.java", "failsafe only", "Luciferase-1.1"]], "unnamed": [],
+ "skipped_in_ci": [$2]}
+X
+}
+new ski;       printf '%s\n' "$GATED" > "$S/bubble/GatedTest.java"; skip_lists "$D" '["p/bubble/GatedTest.java", "skips under CI", "Luciferase-1.3"]'
+expect "batch-covered class with the CI gate, listed as skipped in CI, passes" 0 "$D" "skipped-in-CI entries checked=1"
+new skirev;    printf 'import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;\nclass GatedTest {\n  @DisabledIfEnvironmentVariable(disabledReason = "flaky (see x(y))", named = "CI", matches = "true")\n  @Test void t() {}\n}\n' > "$S/bubble/GatedTest.java"
+skip_lists "$D" '["p/bubble/GatedTest.java", "skips under CI", "Luciferase-1.3"]'
+expect "gate with disabledReason before named is recognised" 0 "$D" "skipped-in-CI entries checked=1"
+new skino;     printf 'class GatedTest {\n  @Test void t() {}\n}\n' > "$S/bubble/GatedTest.java"; skip_lists "$D" '["p/bubble/GatedTest.java", "skips under CI", "Luciferase-1.3"]'
+expect "listed class that lost the CI gate fails" 1 "$D" "GatedTest.java' no longer carries"
+new skicm;     printf 'class GatedTest {\n  // @DisabledIfEnvironmentVariable(named = "CI")\n  @Test void t() {}\n}\n' > "$S/bubble/GatedTest.java"; skip_lists "$D" '["p/bubble/GatedTest.java", "skips under CI", "Luciferase-1.3"]'
+expect "CI gate only in a comment does not count" 1 "$D" "no longer carries"
+new skienv;    printf 'import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;\nclass GatedTest {\n  @DisabledIfEnvironmentVariable(named = "HOME", matches = "x")\n  @Test void t() {}\n}\n' > "$S/bubble/GatedTest.java"; skip_lists "$D" '["p/bubble/GatedTest.java", "skips under CI", "Luciferase-1.3"]'
+expect "a gate on another variable than CI does not count" 1 "$D" "no longer carries"
+new skiun;     mkdir -p "$S/orphan"; printf '%s\n' "$GATED" > "$S/orphan/GatedTest.java"; skip_lists "$D" '["p/orphan/GatedTest.java", "skips under CI", "Luciferase-1.3"]'
+expect "listed class that no batch covers fails as stale" 1 "$D" "no ci-batch-N covers"
+new skigone;   skip_lists "$D" '["p/bubble/NoSuchTest.java", "skips under CI", "Luciferase-1.3"]'
+expect "skipped-in-CI entry matching nothing fails" 1 "$D" "NoSuchTest.java' matches no file"
+new skibead;   printf '%s\n' "$GATED" > "$S/bubble/GatedTest.java"; skip_lists "$D" '["p/bubble/GatedTest.java", "skips under CI", ""]'
+expect "skipped-in-CI entry without a bead id fails" 1 "$D" "SKIPPED_IN_CI entry .* needs"
+
 # --- non-vacuity ----------------------------------------------------------------
 new nobatch;   edit "$SP" "ci-batch-1" "other-profile"
 expect "no ci-batch profiles is exit 2" 2 "$D" "batches"
