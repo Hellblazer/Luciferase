@@ -1,22 +1,34 @@
 #!/usr/bin/env bash
 # Fixture tests for scripts/check-ci-coverage.sh (Luciferase-8znoq.5).
 # Each case builds a small fake repo under a temp dir and checks the exit code
-# (and, for failures, that the output names the offender).
+# and, for failures, that the output names the offender.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CHECK="$HERE/check-ci-coverage.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 pass=0; bad=0
+SMALL=(--min-modules 1 --min-modules-with-tests 1 --min-batches 1 --min-sim-tests 1)
 
-# make_fixture DIR : a repo that passes the check.
+# edit FILE OLD NEW : literal replace, fails the run if OLD is absent.
+edit() {
+  python3 -I - "$1" "$2" "$3" <<'P' || { echo "fixture edit failed: $1 / $2"; exit 3; }
+import sys
+f, old, new = sys.argv[1:4]
+s = open(f).read()
+if old not in s:
+    sys.exit(1)
+open(f, "w").write(s.replace(old, new, 1))
+P
+}
+
+# make_fixture DIR : a repo that passes the check (with SMALL floors).
 make_fixture() {
-  local d="$1"
-  mkdir -p "$d/.github/workflows" "$d/simulation/src/test/java/p/bubble/deep" \
-           "$d/simulation/src/test/java/p/integration/multiprocess" \
+  local d="$1" s="$1/simulation/src/test/java/p"
+  mkdir -p "$d/.github/workflows" "$s/bubble/deep" "$s/integration/multiprocess" \
            "$d/alpha/src/test/java" "$d/beta/src/main/java"
   cat > "$d/pom.xml" <<'X'
-<project><modules>
+<project xmlns="http://maven.apache.org/POM/4.0.0"><modules>
   <module>alpha</module>
   <module>beta</module>
   <module>simulation</module>
@@ -24,9 +36,9 @@ make_fixture() {
 X
   echo 'class ATest {}' > "$d/alpha/src/test/java/ATest.java"
   echo 'class B {}' > "$d/beta/src/main/java/B.java"
-  echo 'class FooTest {}' > "$d/simulation/src/test/java/p/bubble/FooTest.java"
-  echo 'class DeepTest {}' > "$d/simulation/src/test/java/p/bubble/deep/DeepTest.java"
-  echo 'class MpTest {}' > "$d/simulation/src/test/java/p/integration/multiprocess/MpTest.java"
+  echo 'class FooTest {}' > "$s/bubble/FooTest.java"
+  echo 'class DeepTest {}' > "$s/bubble/deep/DeepTest.java"
+  echo 'class MpTest {}' > "$s/integration/multiprocess/MpTest.java"
   cat > "$d/.github/workflows/maven.yml" <<'X'
 jobs:
   compile:
@@ -34,13 +46,15 @@ jobs:
       - run: ./mvnw -batch-mode clean test-compile install -DskipTests --file pom.xml
   test-sim:
     steps:
+      # -Pci-batch-1 sets surefire includes for this batch.
       - run: xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-1 --file pom.xml
   test-other:
     steps:
       - run: xvfb-run -a ./mvnw -batch-mode surefire:test -pl alpha --file pom.xml
 X
   cat > "$d/simulation/pom.xml" <<'X'
-<project>
+<?xml version="1.0"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
   <build><plugins><plugin>
     <artifactId>maven-surefire-plugin</artifactId>
     <configuration><excludes>
@@ -66,102 +80,148 @@ X
   </profiles>
 </project>
 X
+  cat > "$d/lists.json" <<'X'
+{"exclusions": [["p/integration/multiprocess/MpTest.java", "failsafe only", "Luciferase-1.1"]], "unnamed": []}
+X
 }
 
-# expect NAME WANT_EXIT DIR [OUTPUT_REGEX]
+# expect NAME WANT_EXIT DIR [OUTPUT_REGEX] [extra check args...]
 expect() {
   local name="$1" want="$2" dir="$3" re="${4:-}" out got
-  out="$(bash "$CHECK" --root "$dir" 2>&1)"; got=$?
+  shift 4 2>/dev/null || shift $#
+  out="$(bash "$CHECK" --root "$dir" --exclusions-json "$dir/lists.json" "${SMALL[@]}" "$@" 2>&1)"; got=$?
   if [ "$got" != "$want" ]; then
     echo "not ok - $name: exit $got, wanted $want"; echo "$out" | sed 's/^/    /'; bad=$((bad + 1)); return
   fi
-  if [ -n "$re" ] && ! printf '%s\n' "$out" | grep -Eq "$re"; then
+  if [ -n "$re" ] && ! printf '%s\n' "$out" | grep -Eq -- "$re"; then
     echo "not ok - $name: output lacks /$re/"; echo "$out" | sed 's/^/    /'; bad=$((bad + 1)); return
   fi
   echo "ok - $name"; pass=$((pass + 1))
 }
+new() { D="$TMP/$1"; make_fixture "$D"; S="$D/simulation/src/test/java/p"; W="$D/.github/workflows/maven.yml"; SP="$D/simulation/pom.xml"; RP="$D/pom.xml"; }
 
-D="$TMP/base"; make_fixture "$D"
-# The base fixture has MpTest, which is on the real script's exclusion list only
-# when it matches the multiprocess glob, and that glob is in the script: so it
-# passes without any fixture-specific entry.
-expect "baseline fixture passes" 0 "$D" "check-ci-coverage: OK"
+new base;      expect "baseline fixture passes" 0 "$D" "check-ci-coverage: OK"
 
-# Failure kind 1: module with tests absent from every CI test job.
-D="$TMP/mod"; make_fixture "$D"
-sed -i.bak 's/-pl alpha/-pl simulation/' "$D/.github/workflows/maven.yml"
+# --- failure kind 1: module with tests in no CI test command -------------------
+new mod;       edit "$W" "-pl alpha" "-pl simulation"
 expect "module with tests not in any -pl list fails" 1 "$D" "module 'alpha'"
-
-# A module without tests need not be in CI.
-D="$TMP/notests"; make_fixture "$D"
-expect "module without tests is not required" 0 "$D"
-
-# -DskipTests lines do not count as a test job.
-D="$TMP/skip"; make_fixture "$D"
-sed -i.bak 's/surefire:test -pl alpha/install -DskipTests -pl alpha/' "$D/.github/workflows/maven.yml"
+new notests;   expect "module without tests is not required" 0 "$D"
+new skip;      edit "$W" "surefire:test -pl alpha" "install -DskipTests -pl alpha"
 expect "-pl on a -DskipTests command does not count" 1 "$D" "module 'alpha'"
+new cmtwf;     edit "$W" "      - run: xvfb-run -a ./mvnw -batch-mode surefire:test -pl alpha --file pom.xml" "      # - run: xvfb-run -a ./mvnw -batch-mode surefire:test -pl alpha --file pom.xml"
+expect "commented-out workflow command does not count" 1 "$D" "module 'alpha'"
+new bs;        edit "$W" "-pl alpha --file" "-pl alpha \\
+          --file"
+expect "backslash-continued command still counts" 0 "$D"
+new bs2;       edit "$W" "-pl simulation -Pci-batch-1" "-pl simulation \\
+            -Pci-batch-1"
+expect "-pl and -P split by a backslash continuation join" 0 "$D"
+new q1;        edit "$W" "-pl alpha" "-pl \"alpha,beta\""
+expect "double-quoted -pl value counts" 0 "$D"
+new q2;        edit "$W" "-pl simulation" "-pl 'simulation'"
+expect "single-quoted -pl value counts" 0 "$D"
+new q3;        edit "$W" "-pl alpha" "--projects=alpha"
+expect "--projects=alpha counts" 0 "$D"
 
-# Failure kind 2: simulation test matching no batch include.
-D="$TMP/unbatched"; make_fixture "$D"
-mkdir -p "$D/simulation/src/test/java/p/orphan"
-echo 'class OrphanTest {}' > "$D/simulation/src/test/java/p/orphan/OrphanTest.java"
+# --- module list parsing --------------------------------------------------------
+new ml;        edit "$RP" "<module>alpha</module>" "<module>
+     alpha
+  </module>"; edit "$W" "-pl alpha" "-pl simulation"
+expect "multi-line <module> is not dropped" 1 "$D" "module 'alpha'"
+new two;       edit "$RP" "<module>alpha</module>" "<module>alpha</module><module>gamma</module>"; edit "$W" "-pl alpha" "-pl simulation"
+expect "two <module>s on one line: the first is not dropped" 1 "$D" "module 'alpha'"
+new cmtmod;    mkdir -p "$D/gamma/src/test/java"; echo 'class GTest {}' > "$D/gamma/src/test/java/GTest.java"
+edit "$RP" "<module>beta</module>" "<!-- <module>gamma</module> -->"
+expect "commented-out <module> is not counted" 0 "$D"
+new cmtmod2;   mkdir -p "$D/gamma/src/test/java"; echo 'class GTest {}' > "$D/gamma/src/test/java/GTest.java"
+edit "$RP" "<module>beta</module>" "<module>gamma</module>"
+expect "a real new module with tests and no CI fails" 1 "$D" "module 'gamma'"
+
+# --- failure kind 2: simulation test in no batch --------------------------------
+new unb;       mkdir -p "$S/orphan"; echo 'class OrphanTest {}' > "$S/orphan/OrphanTest.java"
 expect "simulation test in no batch fails" 1 "$D" "OrphanTest.java"
-
-# Glob semantics: **/bubble/** must not match a directory named bubbleX, and
-# must match bubble/ at the top of the package path (zero leading dirs).
-D="$TMP/prefix"; make_fixture "$D"
-mkdir -p "$D/simulation/src/test/java/bubbleX"
-echo 'class XTest {}' > "$D/simulation/src/test/java/bubbleX/XTest.java"
+new pre;       mkdir -p "$D/simulation/src/test/java/bubbleX"; echo 'class XTest {}' > "$D/simulation/src/test/java/bubbleX/XTest.java"
 expect "bubbleX is not matched by **/bubble/**" 1 "$D" "XTest.java"
-D="$TMP/zerodir"; make_fixture "$D"
-mkdir -p "$D/simulation/src/test/java/bubble"
-echo 'class TopTest {}' > "$D/simulation/src/test/java/bubble/TopTest.java"
+new zero;      mkdir -p "$D/simulation/src/test/java/bubble"; echo 'class TopTest {}' > "$D/simulation/src/test/java/bubble/TopTest.java"
 expect "**/ matches zero leading directories" 0 "$D"
-
-# Glob semantics: file name must end in Test.java.
-D="$TMP/helper"; make_fixture "$D"
-echo 'class Helper {}' > "$D/simulation/src/test/java/p/orphan.java" 
-expect "non-*Test.java files are ignored" 0 "$D"
-
-# A batch-level <exclude> removes a test the include would otherwise match.
-D="$TMP/batchexc"; make_fixture "$D"
-sed -i.bak 's#<include>\*\*/bubble/\*\*/\*Test.java</include>#<include>**/bubble/**/*Test.java</include></includes><excludes><exclude>**/deep/*Test.java</exclude></excludes><includes>#' "$D/simulation/pom.xml"
+new helper;    echo 'class Helper {}' > "$S/Helper.java"
+expect "non-test helper files are ignored" 0 "$D"
+new bexc;      edit "$SP" "<include>**/bubble/**/*Test.java</include>
+        </includes>" "<include>**/bubble/**/*Test.java</include>
+        </includes><excludes><exclude>**/deep/*Test.java</exclude></excludes>"
 expect "batch exclude un-covers a matched test" 1 "$D" "DeepTest.java"
-
-# A test matched only by a second batch is covered.
-D="$TMP/second"; make_fixture "$D"
-mkdir -p "$D/simulation/src/test/java/p/other"
-echo 'class OtherTest {}' > "$D/simulation/src/test/java/p/other/OtherTest.java"
-python3 - "$D" <<'P'
-import sys
-d=sys.argv[1]
-p=d+"/simulation/pom.xml"; s=open(p).read()
-s=s.replace("</profiles>","""<profile><id>ci-batch-2</id><build><plugins><plugin>
+new cmtinc;    mkdir -p "$S/orphan"; echo 'class OrphanTest {}' > "$S/orphan/OrphanTest.java"
+edit "$SP" "<include>**/bubble/**/*Test.java</include>" "<include>**/bubble/**/*Test.java</include>
+          <!-- <include>**/orphan/**/*Test.java</include> -->"
+expect "commented-out <include> does not cover a test" 1 "$D" "OrphanTest.java"
+new second;    mkdir -p "$S/other"; echo 'class OtherTest {}' > "$S/other/OtherTest.java"
+edit "$SP" "</profiles>" "<profile><id>ci-batch-2</id><build><plugins><plugin>
 <artifactId>maven-surefire-plugin</artifactId>
 <configuration><includes><include>**/other/**/*Test.java</include></includes></configuration>
-</plugin></plugins></build></profile></profiles>""")
-open(p,"w").write(s)
-w=d+"/.github/workflows/maven.yml"; t=open(w).read()
-t+="  test-sim2:\n    steps:\n      - run: ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-2 --file pom.xml\n"
-open(w,"w").write(t)
-P
+</plugin></plugins></build></profile></profiles>"
+printf '  test-sim2:\n    steps:\n      - run: ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-2 --file pom.xml\n' >> "$W"
 expect "test covered by a second batch passes" 0 "$D"
 
-# A ci-batch profile the workflow never invokes is a gap.
-D="$TMP/uninvoked"; make_fixture "$D"
-sed -i.bak 's/ -Pci-batch-1//' "$D/.github/workflows/maven.yml"
-expect "batch profile never invoked by the workflow fails" 1 "$D" "ci-batch-1"
+# --- batch profile invocation ---------------------------------------------------
+new nopf;      edit "$W" " -Pci-batch-1 --file" " --file"
+expect "batch profile never invoked fails" 1 "$D" "ci-batch-1"
+new nopfc;     edit "$W" "xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-1" "xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation"
+expect "profile flag removed, comment naming it left: still fails" 1 "$D" "ci-batch-1"
+new difcmd;    edit "$W" "-pl alpha" "-pl alpha -Pci-batch-1"; edit "$W" "-pl simulation -Pci-batch-1" "-pl simulation"
+expect "-P on a different command than -pl simulation does not count" 1 "$D" "ci-batch-1"
+new skipb;     edit "$W" "-pl simulation -Pci-batch-1" "-pl simulation -Pci-batch-1 -DskipTests"
+expect "-DskipTests on the batch command means not invoked" 1 "$D" "ci-batch-1"
+new cmtb;      edit "$W" "      - run: xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-1 --file pom.xml" "      # - run: xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-1 --file pom.xml"
+expect "commented-out batch command does not count" 1 "$D" "ci-batch-1"
 
-# Non-vacuity: nothing to examine is exit 2, not a pass.
-D="$TMP/nobatch"; make_fixture "$D"
-sed -i.bak 's/ci-batch-1/other-profile/' "$D/simulation/pom.xml"
-expect "no ci-batch profiles is a parse error (exit 2)" 2 "$D" "no ci-batch-N includes"
-D="$TMP/nomods"; make_fixture "$D"
-echo '<project/>' > "$D/pom.xml"
-expect "no modules is a parse error (exit 2)" 2 "$D" "no <module>"
-D="$TMP/nosim"; make_fixture "$D"
-rm -rf "$D/simulation/src"
-expect "no simulation tests is a parse error (exit 2)" 2 "$D" "no simulation"
+# --- exclusion list -------------------------------------------------------------
+new stale;     cat > "$D/lists.json" <<'X'
+{"exclusions": [["p/integration/multiprocess/MpTest.java", "failsafe only", "Luciferase-1.1"],
+                ["p/gone/GoneTest.java", "deleted", "Luciferase-1.2"]], "unnamed": []}
+X
+expect "exclusion entry matching nothing fails" 1 "$D" "GoneTest.java' matches no file"
+new covex;     cat > "$D/lists.json" <<'X'
+{"exclusions": [["p/integration/multiprocess/MpTest.java", "failsafe only", "Luciferase-1.1"],
+                ["p/bubble/FooTest.java", "not needed", "Luciferase-1.2"]], "unnamed": []}
+X
+expect "exclusion entry matching only covered files fails" 1 "$D" "FooTest.java' matches only files"
+new nobead;    cat > "$D/lists.json" <<'X'
+{"exclusions": [["p/integration/multiprocess/MpTest.java", "failsafe only", ""]], "unnamed": []}
+X
+expect "exclusion entry without a bead id fails" 1 "$D" "needs \\(glob, reason, bead"
+new mp2;       echo 'class Mp2Test {}' > "$S/integration/multiprocess/Mp2Test.java"
+expect "a new multiprocess test fails until someone lists it (no blanket glob)" 1 "$D" "Mp2Test.java"
+
+# --- unnamed @Test files --------------------------------------------------------
+new un;        printf 'class ThingBenchmark {\n  @Test void t() {}\n}\n' > "$S/ThingBenchmark.java"
+expect "@Test in a file no include matches fails" 1 "$D" "ThingBenchmark.java' contains @Test"
+new unok;      printf 'class ThingBenchmark {\n  @Test void t() {}\n}\n' > "$S/ThingBenchmark.java"
+cat > "$D/lists.json" <<'X'
+{"exclusions": [["p/integration/multiprocess/MpTest.java", "failsafe only", "Luciferase-1.1"]],
+ "unnamed": [["p/ThingBenchmark.java", "benchmark harness"]]}
+X
+expect "allowlisted @Test file passes" 0 "$D"
+new unstale;   cat > "$D/lists.json" <<'X'
+{"exclusions": [["p/integration/multiprocess/MpTest.java", "failsafe only", "Luciferase-1.1"]],
+ "unnamed": [["p/Missing.java", "x"]]}
+X
+expect "stale allowlist entry fails" 1 "$D" "Missing.java' is stale"
+new uncmt;     printf 'class Doc {\n  // @Test is described here\n  /* @Test */\n}\n' > "$S/Doc.java"
+expect "@Test only in a comment is ignored" 0 "$D"
+new unbub;     printf 'class Ok {\n  @Test void t() {}\n}\n' > "$S/bubble/OkTest.java"
+expect "@Test file matched by an include is not reported" 0 "$D"
+
+# --- non-vacuity ----------------------------------------------------------------
+new nobatch;   edit "$SP" "ci-batch-1" "other-profile"
+expect "no ci-batch profiles is exit 2" 2 "$D" "batches"
+new nomods;    echo '<project/>' > "$RP"
+expect "no modules is exit 2" 2 "$D" "modules"
+new notestmod; rm -rf "$D/alpha/src/test" "$D/simulation/src"
+expect "zero modules with tests is exit 2" 2 "$D" "modules with tests"
+new nosim;     rm -rf "$D/simulation/src"
+expect "no simulation tests is exit 2" 2 "$D" "sim tests"
+new floors;    out="$(bash "$CHECK" --root "$D" --exclusions-json "$D/lists.json" 2>&1)"; got=$?
+if [ "$got" = 2 ] && printf '%s' "$out" | grep -q 'floor is'; then echo "ok - default floors reject a small tree"; pass=$((pass + 1)); else echo "not ok - default floors: exit $got"; echo "$out"; bad=$((bad + 1)); fi
 
 echo "$pass passed, $bad failed"
 [ "$bad" = 0 ]
