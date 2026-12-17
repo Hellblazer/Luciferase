@@ -134,7 +134,8 @@ The root pom does not pin a `protoc` artifact version. The `protobuf-maven-plugi
 | Plugin | Version | Where |
 |--------|---------|-------|
 | `maven-compiler-plugin` | 3.11.0 | `pluginManagement` |
-| `maven-surefire-plugin` | 3.0.0-M9 | `pluginManagement`; `performance` profile overrides it |
+| `maven-surefire-plugin` | 3.7.0 (`surefire.plugin.version`) | `pluginManagement`; `performance` profile overrides it |
+| `maven-failsafe-plugin` | 3.7.0 (`surefire.plugin.version`) | `simulation/pom.xml`, same property as surefire |
 | `maven-enforcer-plugin` | 3.1.0 | `pluginManagement`, rules in the root `<build>` |
 | `maven-source-plugin` | 2.2.1 | `pluginManagement` |
 | `maven-deploy-plugin` | 3.1.1 | `pluginManagement` |

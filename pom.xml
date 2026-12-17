@@ -35,6 +35,12 @@
         <gpu-support.version>1.0.8</gpu-support.version>
         <javalin.version>6.3.0</javalin.version>
         <test.forks>15</test.forks>
+        <!-- One version for surefire and failsafe (simulation). -->
+        <surefire.plugin.version>3.7.0</surefire.plugin.version>
+        <!-- failsafe 3.6.0 stopped honouring -DskipTests (SUREFIRE-823); simulation binds
+             failsafe's <skipTests> to this property so `install -DskipTests` still skips the
+             integration tests, as it did on 3.0.0-M9. -DskipTests=true on the command line wins. -->
+        <skipTests>false</skipTests>
     </properties>
 
     <licenses>
@@ -554,7 +560,7 @@
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-surefire-plugin</artifactId>
-                    <version>3.0.0-M9</version>
+                    <version>${surefire.plugin.version}</version>
                     <configuration>
                         <forkCount>${test.forks}</forkCount>
                         <useModulePath>false</useModulePath>
@@ -578,6 +584,14 @@
                             <exclude>**/*Benchmark*.java</exclude>
                             <exclude>**/*PerformanceTest.java</exclude>
                             <exclude>**/*PerformanceProfilerTest.java</exclude>
+                            <!-- A configured <excludes> replaces surefire's default **/*$* , which
+                                 is what keeps nested classes out of the scan. Without it a
+                                 @Nested class named *Tests is also selected as a test class of
+                                 its own, and with forkCount > 1 it ran twice (once through its
+                                 outer class, once directly; render console 2041 vs 1944) and the
+                                 outer class's XML report varied from run to run on 3.7.0
+                                 (render executed 1746 and 1675 on two CI runs). -->
+                            <exclude>**/*$*</exclude>
                         </excludes>
                     </configuration>
                 </plugin>
@@ -863,8 +877,9 @@
 
              The timeout is a JUnit one (junit.jupiter.execution.timeout.default, passed
              as a surefire system property; surefire 3.0.0-M9 ignored the same keys given
-             as <configurationParameters>), run in a separate thread so a CPU-bound test
-             is abandoned and reported as failed. surefire's
+             as <configurationParameters>; on 3.7.0 the properties reach the fork and a busy test
+             over its @Timeout is reported as failed), run in a separate thread so a CPU-bound
+             test is abandoned. surefire's
              forkedProcessTimeoutInSeconds does NOT stop a fork that is inside a running
              test (measured: surefire 3.0.0-M9, 25 s timeout, 150 s busy test, forkCount
              15 and 1: the test ran to the end and the build still succeeded).
