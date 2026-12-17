@@ -3,6 +3,7 @@ id: RDR-013
 title: gRPC Server DoS Hardening — Explicit Inbound Message-Size Bounds for Ghost/Balance
 status: accepted
 date: 2026-06-03
+accepted_date: 2026-06-03
 supersedes: []
 related: [RDR-005, RDR-007]
 beads: [Luciferase-06ujn]
@@ -12,7 +13,7 @@ beads: [Luciferase-06ujn]
 
 ## Status
 
-Accepted (2026-06-03). Implemented under `Luciferase-06ujn` (critique-2026-06-02 remediation).
+Accepted (2026-06-03). The RDR's scope is delivered. Decision 1 (Ghost inbound bound) is in `GhostCommunicationManager` (`applyInboundLimit`, line 176). Decision 2 (`GrpcServerHardening`) is applied to the Ghost server and to `GrpcBubbleNetworkChannel` (line 226). Decision 4 (document the Balance gap) is the class Javadoc of `BalanceCoordinatorServer`. Bead `Luciferase-06ujn` stays open for audit items outside this RDR's scope.
 
 ## Context
 

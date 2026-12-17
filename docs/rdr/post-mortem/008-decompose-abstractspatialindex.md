@@ -35,7 +35,7 @@ Six phases, each its own PR behind a `/conexus:phase-review-gate`, with the full
 The P2 stacked review observed that a single `SpatialGeometry<Key>` interface was acquiring disjoint per-feature surfaces. The P3 refinement (commit `28a9e776`) split it into per-cluster sub-interfaces in each cluster's package: `FrustumGeometry` in `occlusion`, `KnnProvider`/`KnnGeometry` in `cache`, later `CullGeometry`/`FrustumCullProvider` in `cull`, `CollisionGeometry` in `collision`. The narrow-seam principle propagated cleanly through P4 and P5.
 
 ### Stacked review caught real bugs
-The standing rule from `feedback_review-stacking.md` (BOTH `code-review-expert` AND `substantive-critic` at each phase boundary, before push) earned its keep three times:
+The standing rule from `feedback_review-stacking.md` *(a file in the author's private auto-memory, not in this repository)* (BOTH `code-review-expert` AND `substantive-critic` at each phase boundary, before push) earned its keep three times:
 
 - **P5 #1** — `createPairKey` hash-collision deduplication divergence. The base sweep used `HashSet<UnorderedPair<ID>>` (compareTo-ordering); the Tetree cross-tet supplement used `HashSet<String>` keyed by `hashCode`-ordering. Hash collisions could duplicate cross-tet pairs. Fixed by switching to `UnorderedPair`.
 - **P5 #2** — TOCTOU window between `super.findAllCollisions()` (released the read lock) and the Tetree cross-tet sweep (re-acquired the read lock). A concurrent writer in the lock-release window could mutate the index between the two sections. Fixed by acquiring the read lock BEFORE `super` and holding it across both sections (`ReentrantReadWriteLock` allows re-entrant read).

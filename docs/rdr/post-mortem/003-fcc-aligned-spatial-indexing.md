@@ -1,6 +1,6 @@
 # Post-Mortem: RDR-003 — FCC-Aligned Spatial Indexing for Luciferase
 
-**Closed**: 2026-05-23 | **Reason**: Implemented | **Phases**: Phase 0 shipped; Phase 1 + 2 deferred per measurement
+**Closed**: 2026-05-23 | **Reason**: Implemented [2026-12-16: Phase 0 shipped; Phases 1-2 deferred by measurement, see RDR-003] | **Phases**: Phase 0 shipped; Phase 1 + 2 deferred per measurement
 
 ## What Was Delivered
 

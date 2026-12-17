@@ -40,7 +40,7 @@ Implementation history (merged to main): pi1.1–pi1.7, 4pd, q3p, d3z3, uzyd, 7p
 
 Luciferase's three spatial indices — `Octree` (cubic), `Tetree` (tetrahedral S0-S5), `Prism` (triangular × linear) — leave two interlocking gaps that no current code closes:
 
-1. **The documented t8code partition gap.** `CLAUDE.md` and `lucien/doc/TETREE_T8CODE_PARTITION_ANALYSIS.md` record that t8code-style tetrahedra fundamentally **do not tile the cube**: ~48% volume gaps and ~32% overlaps remain after the S0-S5 union. The 12-DOP exact containment work (RDR-002) is a containment-test optimization on the *tet primitives* — it does not fix the partition. `TetreeKey`'s SFC is internally consistent, but it indexes a subset that doesn't cover the cube.
+1. **The documented t8code partition gap.** `CLAUDE.md` and `lucien/doc/TETREE_T8CODE_PARTITION_ANALYSIS.md` *(retired; the file no longer exists, see line 425)* record that t8code-style tetrahedra fundamentally **do not tile the cube**: ~48% volume gaps and ~32% overlaps remain after the S0-S5 union. The 12-DOP exact containment work (RDR-002) is a containment-test optimization on the *tet primitives* — it does not fix the partition. `TetreeKey`'s SFC is internally consistent, but it indexes a subset that doesn't cover the cube.
 
 2. **No hex↔tet hybrid transition primitive.** Luciferase has cubes (Octree) and tets (Tetree). It does not have an element whose role is "bridge a hex face to a tet face." Practical hybrid meshes — the toy-airplane CFD geometry the Knapp 2026 paper demonstrates at scale, and any CAD-to-FEM workflow that wants graded refinement — need such a transition element. Without one, hybrid scenes that need both shapes are forced to either (a) use only one shape (giving up the other's advantages) or (b) accept the partition gap as a domain-wide hazard.
 
@@ -198,7 +198,7 @@ The paper's pyramid encoding (6 bits/level) **matches Tetree's existing extended
 6. **Three candidate directions (the gate question).** Pick one (or hybrid) at accept:
    - **Direction A — Full element-level integration only.** Items 1, 2, 3, 5 above (no item 4). Add PyramidIndex as a peer of Octree/Tetree. No Forest changes. Pyramid trees can be added to a Forest but use the default 1:8 weight (slightly inaccurate for the `balancing.*` package), and the `balancing.TwoOneBalanceChecker` will silently skip violation-detection on pyramid-tree neighbors (acknowledged correctness gap). **Revised size**: ~4-5 phases — the 17 abstract methods on AbstractSpatialIndex are the load-bearing implementation cost, not just the wiring.
    - **Direction B — Element-level + Forest weight pluggability + balance-checker shape-router.** Direction A plus item 4 (all 4 sub-steps including 4d `TwoOneBalanceChecker` extension). Closes Algorithm 5.1's "hybrid forest partition" loop AND fixes the silent-skip balance-detection gap. **Confirmed at HIGH confidence by 28-paper synthesis (2026-05-28).** **Revised size**: ~5-7 phases (Direction A + 1-2 phases for items 4a–4d).
-   - **Direction C — Defer-and-document.** Update `CLAUDE.md` and `TETREE_T8CODE_PARTITION_ANALYSIS.md` to cite Knapp 2026 as the documented published fix; do not implement. Revisit when a concrete use case demands hex↔tet hybrid meshes. **Algorithmically not warranted post-synthesis** (the fix is well-understood and indexed), but remains a valid fallback if capacity / opportunity-cost analysis at gate time concludes the work should defer.
+   - **Direction C — Defer-and-document.** Update `CLAUDE.md` and `TETREE_T8CODE_PARTITION_ANALYSIS.md` *(retired, see line 425)* to cite Knapp 2026 as the documented published fix; do not implement. Revisit when a concrete use case demands hex↔tet hybrid meshes. **Algorithmically not warranted post-synthesis** (the fix is well-understood and indexed), but remains a valid fallback if capacity / opportunity-cost analysis at gate time concludes the work should defer.
 
    Recommendation post-synthesis: **Direction B**, sequenced after RDR-008 close. Direction A is the documented-correctness-gap fallback if Forest weight + balance-checker work is deprioritized. Direction C is the capacity-deferral fallback if other work has higher priority at gate time.
 
@@ -360,7 +360,7 @@ Accepted 2026-05-28 (gate PASSED 2026-05-28, self-reviewed; T2 `Luciferase_rdr/0
 
 - **Documentation updates required at implementation time** (not now):
   - `CLAUDE.md` partition-gap note — convert "documented limitation" to "closed via PyramidIndex (RDR-010)."
-  - `lucien/doc/TETREE_T8CODE_PARTITION_ANALYSIS.md` — append the Pyramid fix.
+  - `lucien/doc/TETREE_T8CODE_PARTITION_ANALYSIS.md` *(retired, see line 425)* — append the Pyramid fix.
   - `lucien/doc/LUCIEN_ARCHITECTURE.md` — add `PyramidKey`, `Pyramid`, `PyramidIndex`, `PyramidNeighborDetector` to the architecture map.
 
 ## Addendum 2026-05-29 — Element-type unification (bead Luciferase-q3p); invariant #7 affirmed
