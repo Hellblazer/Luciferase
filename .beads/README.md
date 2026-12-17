@@ -31,9 +31,10 @@ bd show <issue-id>
 bd update <issue-id> --status in-progress
 bd update <issue-id> --status done
 
-# Sync with git remote
+# Share the Dolt database with the GitHub remote
 
-bd sync
+bd dolt pull
+bd dolt push
 
 ```
 
@@ -41,7 +42,7 @@ bd sync
 
 Issues in Beads are:
 
-- **Git-native**: Stored in `.beads/issues.jsonl` and synced like code
+- **Dolt-backed**: Stored in the local Dolt database; shared through the `origin` remote on GitHub with `bd dolt push` and `bd dolt pull`
 - **AI-friendly**: CLI-first design works perfectly with AI coding agents
 - **Branch-aware**: Issues can follow your branch workflow
 - **Always in sync**: Auto-syncs with your commits
@@ -62,9 +63,8 @@ Issues in Beads are:
 
 🔧 **Git Integration**
 
-- Automatic sync with git commits
 - Branch-aware issue tracking
-- Intelligent JSONL merge resolution
+- Dolt remote sync with `bd dolt push` and `bd dolt pull`
 
 ## Get Started with Beads
 

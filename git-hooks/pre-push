@@ -1,5 +1,5 @@
 #!/bin/bash
-# Pre-push hook: Runs bd sync and tests before push
+# Pre-push hook: Runs the bd pre-push hooks and tests before push
 #
 # Installation:
 #   cp git-hooks/pre-push .git/hooks/pre-push
@@ -14,13 +14,13 @@ echo "======================================"
 echo "Pre-push hook: Running checks..."
 echo "======================================"
 
-# Step 1: Run bd hooks for beads sync
+# Step 1: Run the bd pre-push hook chain
 echo ""
-echo "[1/2] Running bd hooks (beads sync)..."
+echo "[1/2] Running bd hooks (pre-push)..."
 if command -v bd >/dev/null 2>&1; then
     bd hooks run pre-push "$@"
 else
-    echo "Warning: bd command not found, skipping beads sync" >&2
+    echo "Warning: bd command not found, skipping bd pre-push hooks" >&2
 fi
 
 # Step 2: Run tests
