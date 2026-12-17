@@ -214,9 +214,17 @@ jobs:
         env:
           ESVT_OUTCOME: ${{ steps.esvt-gpu.outcome }}
         run: |
-          if [ "$ESVT_OUTCOME" = "success" ]; then
-            echo "ESVTGPUIntegrationTest (best-effort, non-gating): PASSED" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "ESVTGPUIntegrationTest (best-effort, non-gating): FAILED (step outcome: $ESVT_OUTCOME). Software-GL output varies; this does not fail the job." >> "$GITHUB_STEP_SUMMARY"
-            echo "::warning::ESVTGPUIntegrationTest failed (non-gating); see job summary"
-          fi
+          case "$ESVT_OUTCOME" in
+            success)
+              echo "ESVTGPUIntegrationTest (best-effort, non-gating): PASSED" >> "$GITHUB_STEP_SUMMARY" ;;
+            failure)
+              echo "ESVTGPUIntegrationTest (best-effort, non-gating): FAILED. Software-GL output varies; this does not fail the job." >> "$GITHUB_STEP_SUMMARY"
+              echo "::warning::ESVTGPUIntegrationTest failed (non-gating); see job summary" ;;
+            skipped)
+              echo "ESVTGPUIntegrationTest (best-effort, non-gating): SKIPPED, it did not run. An earlier step in this job failed (for example the Mesa install or the gl-software gate), so nothing was learned about this test." >> "$GITHUB_STEP_SUMMARY"
+              echo "::warning::ESVTGPUIntegrationTest skipped because an earlier step failed" ;;
+            cancelled)
+              echo "ESVTGPUIntegrationTest (best-effort, non-gating): CANCELLED before it finished." >> "$GITHUB_STEP_SUMMARY" ;;
+            *)
+              echo "ESVTGPUIntegrationTest (best-effort, non-gating): unknown step outcome '$ESVT_OUTCOME'." >> "$GITHUB_STEP_SUMMARY" ;;
+          esac
