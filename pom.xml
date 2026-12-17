@@ -584,6 +584,14 @@
                             <exclude>**/*Benchmark*.java</exclude>
                             <exclude>**/*PerformanceTest.java</exclude>
                             <exclude>**/*PerformanceProfilerTest.java</exclude>
+                            <!-- A configured <excludes> replaces surefire's default **/*$* , which
+                                 is what keeps nested classes out of the scan. Without it a
+                                 @Nested class named *Tests is also selected as a test class of
+                                 its own, and with forkCount > 1 it ran twice (once through its
+                                 outer class, once directly; render console 2041 vs 1944) and the
+                                 outer class's XML report varied from run to run on 3.7.0
+                                 (render executed 1746 and 1675 on two CI runs). -->
+                            <exclude>**/*$*</exclude>
                         </excludes>
                     </configuration>
                 </plugin>
