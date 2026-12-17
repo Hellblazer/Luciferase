@@ -1,0 +1,156 @@
+name: Weekly Integration (failsafe)
+
+# Non-gating failsafe run for the simulation multi-process integration tests
+# (simulation/src/integration-test, *Test classes under integration/multiprocess).
+#
+# maven.yml calls surefire:test directly, and surefire excludes these classes, so
+# without this job they never run anywhere in CI. Five of them also carry
+# @DisabledIfEnvironmentVariable(CI=true) because child-JVM timing is not
+# deterministic on shared runners (Luciferase-nz5). GitHub sets CI=true on every
+# runner, so this job overrides it to "false"; otherwise every test would be
+# skipped and the job would pass having verified nothing.
+#
+# Failures are reported in the job summary and do not fail the run: the failsafe
+# step is continue-on-error, and the summary step always exits 0. A schedule only
+# runs on the default branch, so this never touches a PR or branch status.
+
+on:
+  schedule:
+    - cron: '17 5 * * 0'   # Sundays 05:17 UTC, off the top of the hour
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  failsafe-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      # Override the runner's CI=true so @DisabledIfEnvironmentVariable(CI) does not skip the tests.
+      CI: 'false'
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # Restore-only, with the same paths as maven.yml so the cache version matches.
+      # Saving here would add a second multi-hundred-MB entry once a week for no benefit.
+      - name: Restore Maven cache from maven.yml
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.m2/repository
+            **/target/
+          key: luciferase-maven-weekly-integration-${{ github.sha }}
+          restore-keys: |
+            luciferase-maven-
+
+      - name: Configure Maven for GitHub Packages
+        run: |
+          mkdir -p ~/.m2
+          cat > ~/.m2/settings.xml <<EOF
+          <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"
+                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                    xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0
+                                        https://maven.apache.org/xsd/settings-1.0.0.xsd">
+            <servers>
+              <server>
+                <id>github</id>
+                <username>\${env.GITHUB_ACTOR}</username>
+                <password>\${env.GITHUB_TOKEN}</password>
+              </server>
+              <server>
+                <id>github-prime-mover</id>
+                <username>\${env.GITHUB_ACTOR}</username>
+                <password>\${env.PACKAGES_TOKEN}</password>
+              </server>
+            </servers>
+          </settings>
+          EOF
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+
+      # clean: a restored target/ may hold classes from another commit. install -DskipTests
+      # compiles the integration-test sources (build-helper adds them) and runs the
+      # PrimeMover transform; it does not run any test.
+      - name: Build simulation and its upstream modules
+        run: ./mvnw -batch-mode clean install -DskipTests -pl simulation -am --file pom.xml
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+
+      # Non-gating: a red step here leaves the job green. failsafe:verify is what turns
+      # test failures into a non-zero exit, so the failure is visible on the step.
+      - name: Run failsafe integration tests (non-gating)
+        id: failsafe
+        continue-on-error: true
+        run: ./mvnw -batch-mode failsafe:integration-test failsafe:verify -pl simulation --file pom.xml
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Write job summary
+        if: always()
+        env:
+          FAILSAFE_OUTCOME: ${{ steps.failsafe.outcome }}
+        run: |
+          python3 - <<'PY'
+          import glob, os
+          import xml.etree.ElementTree as ET
+
+          outcome = os.environ.get("FAILSAFE_OUTCOME", "unknown")
+          total = skipped = failed = 0
+          bad = []
+          reports = sorted(glob.glob("simulation/target/failsafe-reports/TEST-*.xml"))
+          for path in reports:
+              for case in ET.parse(path).getroot().iter("testcase"):
+                  total += 1
+                  name = f"{case.get('classname')}.{case.get('name')}"
+                  if case.find("skipped") is not None:
+                      skipped += 1
+                  for kind in ("failure", "error"):
+                      node = case.find(kind)
+                      if node is not None:
+                          failed += 1
+                          bad.append((name, kind, (node.get("message") or "").strip()[:300]))
+          executed = total - skipped
+
+          lines = ["## Weekly failsafe integration tests (non-gating)", ""]
+          if outcome == "success" and executed > 0:
+              lines.append(f"PASS: {executed} executed, {skipped} skipped, 0 failed ({len(reports)} report files).")
+          else:
+              lines.append(f"FAILSAFE STEP OUTCOME: {outcome}. {executed} executed, {skipped} skipped, {failed} failed ({len(reports)} report files).")
+          if executed == 0:
+              lines += ["", "NO TESTS EXECUTED. Either the build failed before failsafe ran or every test was skipped",
+                        "(check that CI=false reached the test JVM). This run verified nothing."]
+          if bad:
+              lines += ["", "| Test | Kind | Message |", "|---|---|---|"]
+              lines += [f"| {n} | {k} | {m.replace('|', '/').replace(chr(10), ' ')} |" for n, k, m in bad]
+          text = "\n".join(lines) + "\n"
+          print(text)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              out.write(text)
+          if outcome != "success" or executed == 0:
+              print("::warning::weekly failsafe integration run did not pass; see job summary")
+          PY
+
+      - name: Upload failsafe reports
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: failsafe-reports
+          path: simulation/target/failsafe-reports/
+          retention-days: 14
+          if-no-files-found: ignore
