@@ -9,15 +9,18 @@
 package com.hellblazer.luciferase.simulation.viz.render;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.distributed.integration.TestClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Path;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -28,6 +31,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * @author hal.hildebrand
  */
 class RenderingServerTest {
+
+    @TempDir
+    Path tempDir;
 
     private RenderingServer server;
     private final ObjectMapper jsonMapper = new ObjectMapper();
@@ -343,15 +349,15 @@ class RenderingServerTest {
 
     @Test
     void testTlsEnabled() throws Exception {
-        // Configure TLS with test keystore
-        var keystorePath = getClass().getResource("/test-keystore.jks").getPath();
+        // Configure TLS with a keystore generated for this run
+        var keystore = TestTlsKeystore.generate(tempDir, Clock.system());
         var security = new SecurityConfig(
             null,              // No API key
             false,             // No redaction
             true,              // TLS enabled
-            keystorePath,      // Keystore path
-            "changeit",        // Keystore password
-            "changeit",        // Key manager password
+            keystore.path().toString(),  // Keystore path
+            keystore.password(),         // Keystore password
+            keystore.password(),         // Key manager password
             false,             // No rate limiting
             0                  // Rate limit N/A
         );
@@ -586,14 +592,16 @@ class RenderingServerTest {
 
     @Test
     void testTlsWithInvalidKeystorePath() {
-        // Configure TLS with non-existent keystore path
+        // Configure TLS with a keystore path that does not exist
+        var missing = tempDir.resolve("absent").resolve("keystore.jks").toString();
+        var password = TestTlsKeystore.randomPassword();
         var security = new SecurityConfig(
             null,              // No API key
             false,             // No redaction
             true,              // TLS enabled
-            "/nonexistent/path/to/keystore.jks",  // Invalid path
-            "changeit",        // Keystore password
-            "changeit",        // Key manager password
+            missing,           // Invalid path
+            password,          // Keystore password
+            password,          // Key manager password
             false,             // No rate limiting
             0                  // Rate limit N/A
         );
@@ -617,7 +625,7 @@ class RenderingServerTest {
         var exception = assertThrows(IllegalStateException.class, () -> server.start());
         assertTrue(exception.getMessage().contains("Keystore file not found"),
                    "Error message should mention keystore file not found");
-        assertTrue(exception.getMessage().contains("/nonexistent/path/to/keystore.jks"),
+        assertTrue(exception.getMessage().contains(missing),
                    "Error message should include the invalid path");
     }
 

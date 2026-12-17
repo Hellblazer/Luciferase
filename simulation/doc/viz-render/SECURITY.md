@@ -20,7 +20,7 @@ When `SecurityConfig.tlsEnabled()` is true, `RenderingServer.start()`:
 2. Builds a Jetty `SslContextFactory.Server` from the keystore path, keystore password and key manager password.
 3. Replaces the HTTP connector with an HTTPS connector. Plain `http://` and `ws://` connections are not served on that port.
 
-The keystore must be a JKS file made outside the server. The code does not create certificates.
+The keystore must be a JKS file made outside the server. The code does not create certificates. `changeit` below is a placeholder: replace both passwords with your own.
 
 ```bash
 keytool -genkeypair -alias rendering-server \
