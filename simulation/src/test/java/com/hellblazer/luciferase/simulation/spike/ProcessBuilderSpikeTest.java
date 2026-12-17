@@ -67,7 +67,7 @@ public class ProcessBuilderSpikeTest {
     }
 
     @Test
-    @Timeout(value = 30, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void testTwoProcessCommunication() throws Exception {
         // Setup: Dynamic ports for gRPC servers
         var node1Port = findAvailablePort();
@@ -90,9 +90,10 @@ public class ProcessBuilderSpikeTest {
         var node2 = startNodeProcess("Node2", node2Id, node2Port, node1Id, node1Port);
         processes.add(node2);
 
-        // Wait for both nodes to be ready (check log output)
-        assertThat(waitForNodesReady(node1, node2, Duration.ofSeconds(10)))
-            .as("Both nodes should start and be ready within 10 seconds")
+        // Wait for both nodes to be ready (check log output). The limit is a ceiling, not a delay: the
+        // two JVMs took 6.6 s to report READY on a loaded GitHub runner, so it is generous.
+        assertThat(waitForNodesReady(node1, node2, Duration.ofSeconds(30)))
+            .as("Both nodes should start and be ready within 30 seconds")
             .isTrue();
 
         // Node 2 sends EntityDepartureEvent to Node 1

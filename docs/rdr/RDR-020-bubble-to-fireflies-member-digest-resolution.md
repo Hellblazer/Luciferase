@@ -78,7 +78,7 @@ must supply those digests (resolve them, or take them from the call site) so the
 
 ### Background
 
-Surfaced by the 24-agent simulation deep review (2026-06-03, `simulation/doc/DEEP_REVIEW_2026-06-03.md`),
+Surfaced by the 24-agent simulation deep review (2026-06-03, `simulation/doc/DEEP_REVIEW_2026-06-03.md`) [2026-12-16: the review document was retired and deleted; it is kept in the knowledge store under its title],
 waves 1 (`vhbw3`) and 2 (`l5c8q`). Both were deferred pending a shared identity-mapping decision. The
 defect class is "hollow production stub behind a test mock": the consensus path looks wired but is inert
 against real membership. It is adjacent to RDR-017's shipped-node scope boundary (`s23eu`: the node is not
@@ -599,7 +599,7 @@ than absorbed here.
 - T2 `Luciferase/uuid-digest-mapping-research` (full file:line seam map).
 - Beads `Luciferase-vhbw3`, `Luciferase-l5c8q`, epic `Luciferase-0frcy`; scope-boundary `Luciferase-s23eu`.
 - RDR-005 (Fireflies/KERI identity; `activeMembers()` security), RDR-003/RDR-015 (spatial partition).
-- `simulation/doc/DEEP_REVIEW_2026-06-03.md`.
+- `simulation/doc/DEEP_REVIEW_2026-06-03.md` [2026-12-16: the review document was retired and deleted; it is kept in the knowledge store under its title].
 
 ## Revision History
 

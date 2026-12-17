@@ -233,6 +233,8 @@ Counts as of 2026-12-16 (47 Java files under `simulation/src/test/java/com/hellb
 
 ### TLS keystore
 
+`changeit` below is a placeholder: replace both passwords with your own.
+
 ```bash
 keytool -genkeypair -alias rendering-server \
     -keyalg RSA -keysize 2048 \

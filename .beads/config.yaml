@@ -9,8 +9,9 @@
 # issue-prefix: ""
 
 # Use no-db mode: load from JSONL, no SQLite, write back after each command
-# When true, bd will use .beads/issues.jsonl as the source of truth
-# instead of SQLite database
+# When true, bd reads the local .beads/issues.jsonl export (untracked, written by bd)
+# as the source of truth instead of the Dolt database. The Dolt database is the
+# source of truth shared through the GitHub remote (bd dolt push / bd dolt pull).
 # no-db: false
 
 # Disable daemon for RPC communication (forces direct database access)
@@ -56,3 +57,5 @@
 # - sync.branch - Git branch for beads commits (use BEADS_SYNC_BRANCH env var or bd config set)
 
 sync-branch: "beads-syn"
+
+sync.remote: "git+ssh://git@github.com/Hellblazer/Luciferase.git"
