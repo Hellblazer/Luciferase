@@ -407,7 +407,7 @@ Annotated methods per package: `core` 228 (11 files), `transformations` 186 (8),
 - `com.dyada.visualization`: `BoundingBox` and the visualization data records.
 - `com.dyada.integration`: `DyAdaIntegrationTest`, the end-to-end workflow test.
 
-`src/test/java/com/dyada/math/` holds only a README. See the README in that directory.
+The jqwik property tests are `core/CoordinatePropertyTest`, `discretization/SpatialDiscretizerTest` and `discretization/SpatialQueryEngineTest`. The transformation tests share `TransformationTestBase` and `InvertibleTransformationTestBase`. Tolerances are literals in each test, and `1e-10` is the most common. Add a shared property helper only when two or more test classes need the same law check.
 
 ## Contributing
 

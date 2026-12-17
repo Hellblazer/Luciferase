@@ -146,7 +146,6 @@ For accurate architecture documentation, see:
 - `lucien/doc/LUCIEN_ARCHITECTURE.md` - Complete architecture overview
 - `lucien/doc/ARCHITECTURE_SUMMARY.md` - Complete class inventory
 - `lucien/doc/PERFORMANCE_METRICS_MASTER.md` - Current performance metrics
-- `render/src/test/java/com/hellblazer/luciferase/esvo/ESVO_COMPLETION_SUMMARY.md` - ESVO implementation status (this file is in the test tree; `render/doc/` does not exist)
 
 Active remediation backlog:
 

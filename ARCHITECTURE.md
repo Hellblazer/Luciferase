@@ -271,8 +271,6 @@ The `render` module has 264 Java files in 41 directories (counted 2026-12-16).
 - GPU memory accounting in `esvo/gpu/GPUMemoryAccountant.java`.
 - Multi-frame rendering and profiling (`esvo/gpu/profiler`).
 
-The ESVO implementation summary is `render/src/test/java/com/hellblazer/luciferase/esvo/ESVO_COMPLETION_SUMMARY.md`. It is in the test tree.
-
 ### JavaFX Visualization (Portal)
 
 Capabilities: 3D mesh generation and rendering, collision visualization, spatial index visualization, and interactive camera controls.

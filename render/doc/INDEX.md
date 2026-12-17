@@ -9,7 +9,6 @@ This index lists the ten Markdown files in `render/doc/` as of 2026-12-16. Line 
 Other render documentation:
 
 - `render/README.md`: module overview, packages, build and test commands
-- `render/src/test/java/com/hellblazer/luciferase/esvo/ESVO_COMPLETION_SUMMARY.md`: September 2025 completion report for ESVO (a dated record; the path is inside the test tree, not `render/doc/`)
 - `render/src/test/java/com/hellblazer/luciferase/esvo/validation/README_ARCHITECTURAL_GUARDRAILS.md`: what the ESVO reference-validation tests cover
 
 ## DAG compression
