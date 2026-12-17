@@ -25,6 +25,13 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
+      # Fails fast, before any build: every module with tests and every
+      # simulation *Test.java must be reachable from a CI test job.
+      - name: Check CI test coverage
+        run: |
+          scripts/test-check-ci-coverage.sh
+          scripts/check-ci-coverage.sh
+
       - uses: graalvm/setup-graalvm@v1
         with:
           java-version: '25'
