@@ -77,29 +77,29 @@ class TestTlsKeystoreTest {
 
     @Test
     void runProcessKillsAChildThatDoesNotExit() throws Exception {
-        // A single-file Java program: writes its pid, then sleeps far longer than the timeout.
+        // A single-file Java program that sleeps far longer than the timeout. The test holds the Process
+        // handle from the start hook, so it does not depend on how long the child takes to start.
         var source = dir.resolve("Sleeper.java");
-        var pidFile = dir.resolve("sleeper.pid");
         Files.writeString(source, """
             public class Sleeper {
                 public static void main(String[] args) throws Exception {
-                    java.nio.file.Files.writeString(java.nio.file.Path.of(args[0]), Long.toString(ProcessHandle.current().pid()));
                     Thread.sleep(120_000);
                 }
             }
             """);
         var javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        var command = java.util.List.of(javaBin, source.toString(), pidFile.toString());
+        var command = java.util.List.of(javaBin, source.toString());
+        var started = new java.util.concurrent.atomic.AtomicReference<Process>();
 
         long begin = System.nanoTime();
         var ex = assertThrows(java.io.IOException.class,
-                              () -> TestTlsKeystore.runProcess(command, java.util.Map.of(), dir.resolve("sleeper.out"), 5_000));
+                              () -> TestTlsKeystore.runProcess(command, java.util.Map.of(), dir.resolve("sleeper.out"), 5_000, started::set));
         long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - begin);
 
         assertTrue(ex.getMessage().contains("did not finish within 5000 ms"), ex.getMessage());
         assertTrue(elapsedMs < 30_000, "the timeout must fire, took " + elapsedMs + " ms");
-        var pid = Long.parseLong(Files.readString(pidFile));
-        assertFalse(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false), "child must be gone");
+        assertNotNull(started.get(), "start hook must have run");
+        assertFalse(started.get().isAlive(), "child must be gone");
     }
 
     @Test

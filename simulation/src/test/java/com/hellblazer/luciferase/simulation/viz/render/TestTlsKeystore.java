@@ -23,6 +23,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 /**
  * Generates a throwaway JKS keystore (self-signed RSA key and certificate) for TLS tests.
@@ -87,11 +88,18 @@ final class TestTlsKeystore {
      */
     static String runProcess(List<String> command, Map<String, String> env, Path outputFile, long timeoutMillis)
     throws IOException, InterruptedException {
+        return runProcess(command, env, outputFile, timeoutMillis, p -> { });
+    }
+
+    /** As above; {@code onStart} receives the started process, so a test can inspect it after a timeout. */
+    static String runProcess(List<String> command, Map<String, String> env, Path outputFile, long timeoutMillis,
+                             Consumer<Process> onStart) throws IOException, InterruptedException {
         var builder = new ProcessBuilder(command).redirectInput(ProcessBuilder.Redirect.from(NULL_DEVICE))
                                                  .redirectErrorStream(true)
                                                  .redirectOutput(outputFile.toFile());
         builder.environment().putAll(env);
         var process = builder.start();
+        onStart.accept(process);
         if (!process.waitFor(timeoutMillis, TimeUnit.MILLISECONDS)) {
             process.descendants().forEach(ProcessHandle::destroyForcibly);
             process.destroyForcibly();
