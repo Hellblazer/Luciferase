@@ -64,7 +64,6 @@ graph TD
     render --> common
     render --> lucien
     sentry --> common
-    sentry --> grpc
     lucien --> common
 ```
 

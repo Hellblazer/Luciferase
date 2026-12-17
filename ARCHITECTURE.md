@@ -74,7 +74,6 @@ graph TD
     render --> common
     render --> lucien
     sentry --> common
-    sentry --> grpc
     lucien --> common
 ```
 
@@ -89,7 +88,7 @@ graph TD
 | **lucien-distributed** | lucien, common, grpc | gRPC balancing and ghost exchange (client and server) |
 | **geometry** | none | RD coordinate utilities |
 | **render** | common, lucien | ESVO and ESVT rendering |
-| **sentry** | common, grpc | Delaunay tetrahedralization, kinetic tracking |
+| **sentry** | common | Delaunay tetrahedralization, kinetic tracking |
 | **portal** | sentry, lucien, geometry, render | JavaFX visualization, mesh generation |
 | **simulation** | common, lucien, geometry, render, grpc | Distributed simulation, entity migration, bubbles, VON perception (`von` package) |
 | **grpc** | none | Protocol buffer definitions (`src/main/proto/lucien`) |
