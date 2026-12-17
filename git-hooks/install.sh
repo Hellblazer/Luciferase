@@ -2,7 +2,7 @@
 # Install git hooks for Luciferase
 #
 # This script installs the pre-push hook that:
-# 1. Syncs beads (via bd hooks)
+# 1. Runs the bd pre-push hooks
 # 2. Runs full test suite before push
 #
 # Usage:
@@ -26,7 +26,7 @@ fi
 
 # Backup existing pre-push hook if it exists and isn't our hook
 if [ -f "$HOOKS_DIR/pre-push" ]; then
-    if ! grep -q "Pre-push hook: Runs bd sync and tests before push" "$HOOKS_DIR/pre-push" 2>/dev/null; then
+    if ! grep -q "Pre-push hook: Runs the bd pre-push hooks and tests" "$HOOKS_DIR/pre-push" 2>/dev/null; then
         echo "Backing up existing pre-push hook to pre-push.backup.$(date +%Y%m%d-%H%M%S)"
         cp "$HOOKS_DIR/pre-push" "$HOOKS_DIR/pre-push.backup.$(date +%Y%m%d-%H%M%S)"
     fi
@@ -41,7 +41,7 @@ echo ""
 echo "✅ Git hooks installed successfully"
 echo ""
 echo "Pre-push hook will now:"
-echo "  1. Sync beads (bd hooks)"
+echo "  1. Run bd pre-push hooks"
 echo "  2. Run full test suite (~12 minutes with parallel CI)"
 echo ""
 echo "To bypass hook (emergency only): git push --no-verify"

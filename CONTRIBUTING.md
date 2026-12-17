@@ -314,7 +314,7 @@ Why is this change needed?
 
 ### Enforcement
 
-- The pre-push hook (`git-hooks/pre-push`) runs the beads sync and the full `mvn test`, which takes about 12 minutes. It does not check for a design review.
+- The pre-push hook (`git-hooks/pre-push`) runs the bd pre-push hooks and the full `mvn test`, which takes about 12 minutes. It does not check for a design review.
 - Nothing in `.github/workflows`, `git-hooks` or `scripts` checks this gate.
 
 No `DESIGN_REVIEW_PROCESS.md` exists in the repository. The `.pm/` directory holds agent working state, and its `reviews/` subdirectory is absent.
