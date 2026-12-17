@@ -14,6 +14,11 @@ Exit 1 when
   5. a simulation test-source file that is not named *Test.java contains @Test,
      matches no surefire include and is not in UNNAMED_TEST_ALLOWLIST, or an
      allowlist entry is stale.
+  6. a SKIPPED_IN_CI entry has no reason or bead id, matches no test file, matches a
+     file no ci-batch-N covers, or matches a file that no longer carries a
+     @DisabledIfEnvironmentVariable(named = "CI") gate (stale). The list names classes a
+     batch includes but whose tests skip themselves when CI=true, so the batch job
+     reports them as Skipped on GitHub.
 Exit 2 when an input cannot be parsed or a non-vacuity floor is not met (a check
 that examined too little must not pass).
 
@@ -43,22 +48,23 @@ MP_REASON = ("run only by maven-failsafe-plugin in the verify phase; surefire ex
              "them and the compile/test jobs run no verify; the weekly failsafe job "
              "(PR #303) is meant to run them")
 SIMULATION_TEST_EXCLUSIONS = [
-    ("com/hellblazer/luciferase/simulation/SingleBubbleAutonomyTest.java",
-     "in no ci-batch-N include; the batching bead adds it to a batch and removes this entry",
-     "Luciferase-8znoq.6"),
-    ("com/hellblazer/luciferase/simulation/SingleBubbleWithEntitiesTest.java",
-     "in no ci-batch-N include; the batching bead adds it to a batch and removes this entry",
-     "Luciferase-8znoq.6"),
-    ("com/hellblazer/luciferase/simulation/examples/TwoNodeExampleTest.java",
-     "in no ci-batch-N include; the batching bead adds it to a batch and removes this entry",
-     "Luciferase-8znoq.6"),
-    ("com/hellblazer/luciferase/simulation/spike/ProcessBuilderSpikeTest.java",
-     "in no ci-batch-N include; the batching bead adds it to a batch and removes this entry",
-     "Luciferase-8znoq.6"),
-] + [
     (f"com/hellblazer/luciferase/simulation/{MP}/{name}.java", MP_REASON, "Luciferase-8znoq.7")
     for name in ("ByzantineNodeTest", "NetworkPartitionTest", "ProcessCrashTest",
                  "ThreeProcessTopologyTest", "TwoProcessMigrationTest")
+]
+
+# (glob relative to a simulation test source root, reason, bead id). Test classes that a
+# ci-batch-N include selects, but that skip themselves when CI=true through
+# @DisabledIfEnvironmentVariable(named = "CI"), so on GitHub the batch job reports them
+# Skipped and they only run on a host without CI set. Listed so that "in a batch" is not
+# read as "runs in CI". Each entry must match a batch-covered file that still carries the
+# CI gate; an entry that matches nothing, matches an uncovered file or whose file lost the
+# gate fails the check.
+SKIPPED_IN_CI = [
+    ("com/hellblazer/luciferase/simulation/examples/TwoNodeExampleTest.java",
+     "its only test is gated on CI=true (PrimeMover transform NPE under CI load), so ci-batch-2 "
+     "reports it Skipped on GitHub; it runs on lab hosts and developer machines",
+     "Luciferase-8znoq.59"),
 ]
 
 # (path relative to a simulation test source root, reason). Files not named
@@ -226,6 +232,10 @@ def parse_mvn(toks):
     return mods, profs, runs
 
 
+# @DisabledIfEnvironmentVariable( ... named = "CI" ... ), allowing a long disabledReason before or after.
+CI_GATE = re.compile(r'@DisabledIfEnvironmentVariable\s*\((?:[^()"]|"[^"]*")*?named\s*=\s*"CI"')
+
+
 def has_tests(module_dir):
     for sub in ("src/test", "src/integration-test"):
         d = module_dir / sub
@@ -243,16 +253,19 @@ def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--root", default=".")
     ap.add_argument("--exclusions-json", help="test hook: JSON {exclusions:[[glob,reason,bead]], "
-                    "unnamed:[[path,reason]]} replacing the built-in lists")
+                    "unnamed:[[path,reason]], skipped_in_ci:[[glob,reason,bead]]} replacing the "
+                    "built-in lists")
     for k, v in FLOORS.items():
         ap.add_argument("--min-" + k.replace("_", "-"), type=int, default=v)
     a = ap.parse_args(argv)
     floors = {k: getattr(a, "min_" + k) for k in FLOORS}
     exclusions, unnamed = SIMULATION_TEST_EXCLUSIONS, UNNAMED_TEST_ALLOWLIST
+    skipped_in_ci = SKIPPED_IN_CI
     if a.exclusions_json:
         j = json.loads(Path(a.exclusions_json).read_text())
         exclusions = [tuple(e) for e in j.get("exclusions", [])]
         unnamed = [tuple(e) for e in j.get("unnamed", [])]
+        skipped_in_ci = [tuple(e) for e in j.get("skipped_in_ci", [])]
 
     root = Path(a.root)
     for rel in ("pom.xml", ".github/workflows/maven.yml", "simulation/pom.xml"):
@@ -319,6 +332,24 @@ def main(argv):
             fail(f"simulation test 'simulation/.../{t}' matches no ci-batch-N include and is not in "
                  "SIMULATION_TEST_EXCLUSIONS")
 
+    skipped_checked = 0
+    for e in skipped_in_ci:
+        if len(e) != 3 or not all(str(x).strip() for x in e) or not re.match(r"^Luciferase-[0-9a-z.]+$", e[2]):
+            fail(f"SKIPPED_IN_CI entry {e!r} needs (glob, reason, bead id 'Luciferase-...')")
+            continue
+        r = glob_to_regex(e[0])
+        matched = [t for t in test_files if r.match(t)]
+        if not matched:
+            fail(f"SKIPPED_IN_CI entry '{e[0]}' matches no file (stale)")
+            continue
+        for t in matched:
+            skipped_checked += 1
+            if not covered(t):
+                fail(f"SKIPPED_IN_CI entry '{e[0]}' matches '{t}', which no ci-batch-N covers (stale)")
+            elif not CI_GATE.search(strip_java_comments(files[t][0].read_text(errors="replace"))):
+                fail(f"SKIPPED_IN_CI entry '{e[0]}': '{t}' no longer carries "
+                     "@DisabledIfEnvironmentVariable(named = \"CI\") (stale)")
+
     un_paths = set()
     for e in unnamed:
         if len(e) != 2 or not all(str(x).strip() for x in e):
@@ -345,7 +376,7 @@ def main(argv):
     print(f"check-ci-coverage: modules={len(modules)} with-tests={len(with_tests)} "
           f"test-commands={sum(1 for c in cmds if c[2])} batches={len(batches)}; simulation *Test.java "
           f"examined={len(test_files)} uncovered={len(uncovered)} on-exclusion-list={excluded}; "
-          f"unnamed @Test files found={unnamed_found}")
+          f"unnamed @Test files found={unnamed_found}; skipped-in-CI entries checked={skipped_checked}")
     for m in errors:
         print("ERROR:", m, file=sys.stderr)
     if errors:

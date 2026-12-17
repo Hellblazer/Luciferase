@@ -39,7 +39,7 @@ graph LR
 mvn test -Dtest=TwoNodeExampleTest -pl simulation
 ```
 
-The test starts two child JVMs with `ProcessBuilder` on dynamic ports (`findAvailablePort()`), waits for `READY` on both, checks `ENTITIES_SPAWNED` on node 1, waits up to 30 seconds for `ENTITY_ARRIVED` on node 2, and then checks entity accounting across the two nodes. The test has a 60-second timeout. Console output and timings vary by machine; this README does not record a sample run.
+The test starts two child JVMs with `ProcessBuilder` on dynamic ports (`findAvailablePort()`), waits for `READY` on both, checks `ENTITIES_SPAWNED` on node 1, waits up to 30 seconds for `ENTITY_ARRIVED` on node 2, and then checks entity accounting across the two nodes (see below). The test has a 60-second timeout. It skips itself when the environment variable `CI` is `true`, so the ci-batch-2 job on GitHub reports it as skipped (bead `Luciferase-8znoq.59`); it runs on any host where `CI` is not set. Console output and timings vary by machine; this README does not record a sample run.
 
 ### Running manually (two terminals)
 
@@ -66,12 +66,17 @@ Arguments: `<nodeName> <myPort> <peerPort>`. Start both nodes; each one waits fo
 - Node 1 creates `EnhancedBubble` and spawns 50 entities; Node 2 starts with none.
 - Each node creates `new GrpcBubbleNetworkChannel(true)`, calls `initialize(nodeId, "localhost:<myPort>")`, and calls `registerNode(peerId, "localhost:<peerPort>")`.
 - When an entity leaves the bubble's x range, the source sends an `EntityDepartureEvent` through `sendEntityDeparture`. If the send returns true, the source calls `bubble.removeEntity` and drops the local velocity. Acknowledgement and rollback use `sendViewSynchronyAck` and `sendEntityRollback`.
-- The example prints `READY` once its peer is reachable and `ENTITY_ARRIVED` when an entity arrives. The test matches these markers.
+- The example prints `READY` once its peer is reachable, `ENTITIES_SPAWNED` after node 1 spawns, `ENTITY_ARRIVED` when an entity arrives and `ENTITY_COUNT: n` every 500 ms. The test matches these markers.
+- Control on stdin, one command per line: `FREEZE` stops migration (the node prints `FROZEN` and its tick loop ends); `REPORT` prints `FINAL_COUNT: n SENT: s RECEIVED: r`, where `n` is the entities in the node's bubble, `s` the departures it dispatched and `r` the arrivals it added to its bubble. Stdin is only read; a node started from a terminal ignores it unless you type a command.
+
+### How the test checks accounting
+
+About 8 entities per second cross x=50, and the two nodes print `ENTITY_COUNT` on independent schedules, so the last count of each node cannot be summed. The test sends `FREEZE` to both nodes and waits for `FROZEN` from each. That is not yet settled: `sendEntityDeparture` is an asynchronous RPC that returns once dispatched (with retries on transient failure), and the peer adds the entity later on its own executor. The test therefore sends `REPORT` repeatedly until node 1's `SENT` equals node 2's `RECEIVED` and node 2's `SENT` equals node 1's `RECEIVED`, for at most 5 seconds. It then asserts that the two counts sum to 50. If the counters do not close, the failure message says how many entities were lost (sent more than the peer received) or duplicated, and both node logs are dumped. With `-Dtwonode.logdir=DIR` the node logs are copied to `DIR` before they are deleted.
 
 ### Related code
 
 - `GrpcBubbleNetworkChannel` (`simulation/src/main/java/.../distributed/network/`): gRPC transport, departure/ack/rollback sends, node reachability, optional plaintext and credentials.
-- `EntityAccountant` (`simulation/src/main/java/.../distributed/integration/`): entity accounting class. `TwoNodeExampleTest` does its own count in `verifyEntityAccountingConsistent` and does not reference this class by name.
+- `EntityAccountant` (`simulation/src/main/java/.../distributed/integration/`): entity accounting class. `TwoNodeExampleTest` does its own count in `verifyEntityAccountingConsistent` (FREEZE, then SENT/RECEIVED counters, then a sum of 50) and does not reference this class by name.
 
 ---
 

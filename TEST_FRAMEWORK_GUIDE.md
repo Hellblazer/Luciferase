@@ -470,8 +470,8 @@ The workflow is `.github/workflows/maven.yml`. Its jobs are `compile`, five `tes
 
 | Job | Selection | Packages |
 |-----|-----------|----------|
-| test-batch-1 | `-pl simulation -Pci-batch-1` | bubble, behavior, metrics, validation, tumbler, viz, spatial, lifecycle, config, events |
-| test-batch-2 | `-pl simulation -Pci-batch-2` | von, transport, integration, topology, animation, entity, persistence, scheduling, tick |
+| test-batch-1 | `-pl simulation -Pci-batch-1` | bubble, behavior, metrics, validation, tumbler, viz, spatial, lifecycle, config, events, SingleBubble*Test (top-level simulation package) |
+| test-batch-2 | `-pl simulation -Pci-batch-2` | von, transport, integration, topology, animation, entity, persistence, scheduling, tick, spike, examples |
 | test-batch-3 | `-pl simulation -Pci-batch-3` | causality, distributed/migration, distributed/grid |
 | test-batch-4 | `-pl simulation -Pci-batch-4` | distributed (top level), distributed/integration, distributed/network, delos |
 | test-batch-5 | `-pl simulation -Pci-batch-5` | consensus, ghost |

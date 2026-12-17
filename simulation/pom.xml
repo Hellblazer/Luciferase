@@ -266,6 +266,8 @@
                         <include>**/lifecycle/**/*Test.java</include>
                         <include>**/config/**/*Test.java</include>
                         <include>**/events/**/*Test.java</include>
+                        <!-- tests that sit directly in the simulation package (SingleBubble*Test) -->
+                        <include>**/simulation/SingleBubble*Test.java</include>
                     </includes>
                 </configuration>
             </plugin></plugins></build>
@@ -286,6 +288,10 @@
                         <include>**/persistence/**/*Test.java</include>
                         <include>**/scheduling/**/*Test.java</include>
                         <include>**/tick/**/*Test.java</include>
+                        <include>**/spike/**/*Test.java</include>
+                        <!-- examples/TwoNodeExampleTest spawns two JVMs; it skips itself when CI=true
+                             (PrimeMover transform NPE under CI load), so on GitHub it reports Skipped -->
+                        <include>**/examples/**/*Test.java</include>
                     </includes>
                 </configuration>
             </plugin></plugins></build>

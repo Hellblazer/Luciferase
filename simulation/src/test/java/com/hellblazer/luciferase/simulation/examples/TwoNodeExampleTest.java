@@ -43,6 +43,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Tag("integration")
 public class TwoNodeExampleTest {
 
+    /** Ceiling on how long in-flight departures get to arrive after both nodes are frozen. */
+    private static final Duration SETTLE_TIMEOUT = Duration.ofSeconds(5);
+
     private final List<Process> processes = new ArrayList<>();
     private final List<Path> logFiles = new ArrayList<>();
 
@@ -60,9 +63,16 @@ public class TwoNodeExampleTest {
         }
         processes.clear();
 
-        // Clean up log files
+        // Clean up log files. With -Dtwonode.logdir=DIR (passed to the forked test JVM by surefire) the
+        // node logs are copied there first, so a run on another host can be inspected afterwards.
+        var keepDir = System.getProperty("twonode.logdir");
         for (var logFile : logFiles) {
             try {
+                if (keepDir != null && Files.exists(logFile)) {
+                    Files.createDirectories(Path.of(keepDir));
+                    Files.copy(logFile, Path.of(keepDir).resolve(logFile.getFileName()),
+                               java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
                 Files.deleteIfExists(logFile);
             } catch (IOException e) {
                 // Ignore cleanup errors
@@ -119,10 +129,8 @@ public class TwoNodeExampleTest {
         Thread.sleep(10_000);
 
         // Phase 5: Verify no entity duplication or loss
-        // Both nodes should report consistent entity counts
-        assertThat(verifyEntityAccountingConsistent(node1, node2))
-            .as("Entity accounting should be consistent (no duplication or loss)")
-            .isTrue();
+        // Freeze both nodes, then both counts must sum to the 50 spawned entities
+        verifyEntityAccountingConsistent(node1, node2);
         System.out.println("✓ Entity accounting consistent");
 
         System.out.println("✓ TwoNodeExample test PASSED");
@@ -238,100 +246,133 @@ public class TwoNodeExampleTest {
         return lines.stream().anyMatch(line -> line.contains(marker));
     }
 
+    /** One REPORT reply: entities in the bubble, departures dispatched, arrivals added. */
+    private record Report(int count, int sent, int received) { }
+
+    private static final java.util.regex.Pattern REPORT_LINE = java.util.regex.Pattern.compile(
+        "FINAL_COUNT:\\s+(\\d+)\\s+SENT:\\s+(\\d+)\\s+RECEIVED:\\s+(\\d+)");
+
     /**
-     * Verify entity accounting is consistent across both nodes.
+     * Verify entity accounting is consistent across both nodes: no entity duplicated or lost.
      *
-     * Checks that total entity count matches initial spawn count
-     * and no entities are duplicated or lost.
+     * <p>The nodes keep migrating entities across x=50 several times a second and log ENTITY_COUNT on
+     * their own 500 ms schedules, so the last count of one node and the last count of the other are taken
+     * at different instants and rarely sum to the spawn count. Instead, freeze both nodes (no further
+     * departures) and wait for FROZEN from each. FROZEN does not mean settled: a departure is an async RPC
+     * that returns once dispatched, and the peer adds the entity later on its own executor. Each node
+     * therefore reports the departures it sent and the arrivals it added, and the population is settled
+     * when each node's SENT equals the peer's RECEIVED. Only then must the two counts sum to the 50
+     * entities Node1 spawned. If the counters do not close within the settle deadline, an entity was lost
+     * (sent more than the peer received) or duplicated (received more than the peer sent).
      */
-    private boolean verifyEntityAccountingConsistent(Process node1, Process node2) throws IOException, InterruptedException {
-        // ENTITY_COUNT is logged every 500ms independently by each node.
-        // A migration happening between the two log events causes a momentary
-        // inconsistency (sum 49 or 51). Retry a few times to catch a quiescent window.
+    private void verifyEntityAccountingConsistent(Process node1, Process node2) throws Exception {
         var expectedCount = 50; // Node1 spawns 50 entities
 
-        for (int attempt = 0; attempt < 6; attempt++) {
-            var node1Count = parseEntityCount(0);
-            var node2Count = parseEntityCount(1);
+        sendCommand(node1, "FREEZE");
+        sendCommand(node2, "FREEZE");
+        assertThat(pollForMarker(0, "FROZEN", Duration.ofSeconds(10)))
+            .as("Node 1 should stop migrating after FREEZE").isTrue();
+        assertThat(pollForMarker(1, "FROZEN", Duration.ofSeconds(10)))
+            .as("Node 2 should stop migrating after FREEZE").isTrue();
 
-            if (node1Count < 0 || node2Count < 0) {
-                System.err.println("Attempt " + attempt + ": Failed to parse entity counts");
-                Thread.sleep(200);
-                continue;
+        // Poll REPORT until the in-flight departures have all been received, or the settle deadline passes.
+        var settleDeadline = System.nanoTime() + SETTLE_TIMEOUT.toNanos();
+        Report r1;
+        Report r2;
+        boolean settled;
+        do {
+            r1 = report(0, node1);
+            r2 = report(1, node2);
+            settled = r1.sent() == r2.received() && r2.sent() == r1.received();
+            if (!settled) {
+                Thread.sleep(100);
             }
+        } while (!settled && System.nanoTime() < settleDeadline);
 
-            var totalCount = node1Count + node2Count;
+        var totalCount = r1.count() + r2.count();
+        System.out.println("Entity distribution after freeze (settled=" + settled + "):");
+        System.out.println("  Node 1: " + r1);
+        System.out.println("  Node 2: " + r2);
+        System.out.println("  Total:  " + totalCount + " (expected: " + expectedCount + ")");
 
-            System.out.println("Entity distribution (attempt " + attempt + "):");
-            System.out.println("  Node 1: " + node1Count + " entities");
-            System.out.println("  Node 2: " + node2Count + " entities");
-            System.out.println("  Total:  " + totalCount + " (expected: " + expectedCount + ")");
-
-            if (totalCount == expectedCount) {
-                return true;
-            }
-
-            // Brief pause lets any in-flight entity complete its migration
-            Thread.sleep(200);
+        if (!settled || totalCount != expectedCount) {
+            dumpProcessLogs(node1, node2);
         }
-
-        // Final attempt: log the mismatch clearly
-        var node1Count = parseEntityCount(0);
-        var node2Count = parseEntityCount(1);
-        System.err.println("FINAL: Node1=" + node1Count + " Node2=" + node2Count +
-                          " Total=" + (node1Count + node2Count) + " Expected=" + expectedCount);
-        return (node1Count + node2Count) == expectedCount;
+        var lost = Math.max(0, r1.sent() - r2.received()) + Math.max(0, r2.sent() - r1.received());
+        var duplicated = Math.max(0, r2.received() - r1.sent()) + Math.max(0, r1.received() - r2.sent());
+        assertThat(settled)
+            .as("Departures should all be received within %s of the freeze: lost=%d (sent more than the peer "
+                + "received), duplicated=%d (received more than the peer sent); Node1 %s, Node2 %s",
+                SETTLE_TIMEOUT, lost, duplicated, r1, r2)
+            .isTrue();
+        assertThat(totalCount)
+            .as("Entity accounting should be consistent (no duplication or loss): Node1 %s + Node2 %s",
+                r1, r2)
+            .isEqualTo(expectedCount);
     }
 
     /**
-     * Parse entity count from node log file.
-     * Looks for "ENTITY_COUNT: N" marker emitted by node.
+     * Send REPORT to one node and return its reply. Waits for a new FINAL_COUNT line, since earlier
+     * REPORT replies stay in the log.
      */
-    private int parseEntityCount(int logIndex) throws IOException {
-        if (logIndex >= logFiles.size()) {
-            return -1;
+    private Report report(int logIndex, Process node) throws Exception {
+        var before = countLines(logIndex, "FINAL_COUNT:");
+        sendCommand(node, "REPORT");
+        var deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (countLines(logIndex, "FINAL_COUNT:") <= before) {
+            if (System.nanoTime() > deadline || !node.isAlive()) {
+                dumpProcessLogs(node);
+                throw new AssertionError("Node " + (logIndex + 1) + " did not answer REPORT");
+            }
+            Thread.sleep(20);
         }
+        var lines = Files.readAllLines(logFiles.get(logIndex));
+        for (int i = lines.size() - 1; i >= 0; i--) {
+            var m = REPORT_LINE.matcher(lines.get(i));
+            if (m.find()) {
+                return new Report(Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)),
+                                  Integer.parseInt(m.group(3)));
+            }
+        }
+        dumpProcessLogs(node);
+        throw new AssertionError("Node " + (logIndex + 1) + " REPORT line did not parse");
+    }
 
+    private long countLines(int logIndex, String marker) throws IOException {
         var logFile = logFiles.get(logIndex);
         if (!Files.exists(logFile)) {
-            return -1;
+            return 0;
         }
-
-        var lines = Files.readAllLines(logFile);
-
-        // Search backwards for most recent ENTITY_COUNT marker
-        for (int i = lines.size() - 1; i >= 0; i--) {
-            var line = lines.get(i);
-            if (line.contains("ENTITY_COUNT:")) {
-                try {
-                    // Extract number after "ENTITY_COUNT: "
-                    var parts = line.split("ENTITY_COUNT:");
-                    if (parts.length > 1) {
-                        var countStr = parts[1].trim().split("\\s+")[0]; // First token after colon
-                        return Integer.parseInt(countStr);
-                    }
-                } catch (NumberFormatException e) {
-                    // Continue searching
-                }
-            }
+        try (var lines = Files.lines(logFile)) {
+            return lines.filter(l -> l.contains(marker)).count();
         }
-
-        return -1;
     }
 
     /**
-     * Dump process logs for debugging.
+     * Send one control line to a node's stdin.
      */
-    private void dumpProcessLogs(Process... processes) throws IOException {
-        for (int i = 0; i < processes.length; i++) {
-            if (i < logFiles.size()) {
-                var logFile = logFiles.get(i);
-                System.err.println("\n=== Log for process " + (i + 1) + " ===");
-                if (Files.exists(logFile)) {
-                    Files.readAllLines(logFile).forEach(System.err::println);
-                } else {
-                    System.err.println("Log file does not exist: " + logFile);
-                }
+    private void sendCommand(Process node, String command) throws IOException {
+        var out = node.getOutputStream();
+        out.write((command + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        out.flush();
+    }
+
+    /**
+     * Dump the log of each given process (the log at the same index as the process in {@code processes}).
+     */
+    private void dumpProcessLogs(Process... toDump) throws IOException {
+        for (var process : toDump) {
+            var index = processes.indexOf(process);
+            System.err.println("\n=== Log for node " + (index + 1) + " ===");
+            if (index < 0 || index >= logFiles.size()) {
+                System.err.println("No log registered for this process");
+                continue;
+            }
+            var logFile = logFiles.get(index);
+            if (Files.exists(logFile)) {
+                Files.readAllLines(logFile).forEach(System.err::println);
+            } else {
+                System.err.println("Log file does not exist: " + logFile);
             }
         }
     }
