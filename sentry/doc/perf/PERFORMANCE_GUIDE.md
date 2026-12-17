@@ -32,7 +32,7 @@ var grid = new MutableGrid(MutableGrid.AllocationStrategy.DIRECT);
 
 `MutableGrid.getLandmarkStatistics()` returns a summary of the landmark index. `MutableGrid.getAllocator()` is package-private, so code outside `com.hellblazer.sentry` cannot read the allocator statistics. Inside the package, `TetrahedronAllocator.getStatistics()` returns a summary string.
 
-The property `sentry.enableSIMD` appears in `sentry/pom.xml` but no Java code reads it. See `SIMD_GUIDE.md`.
+No Java code reads a `sentry.enableSIMD` property. See `SIMD_GUIDE.md`.
 
 ## Running the performance tests
 
@@ -48,7 +48,7 @@ mvn test -pl sentry -Dtest=RebuildPerformanceTest
 mvn test -pl sentry -Dtest=AllocationPerformanceTest
 ```
 
-The `performance` profile is defined in the root `pom.xml`, not in `sentry/pom.xml`. The sentry module's own profiles are `default`, `simd-preview` and `benchmark-simd`, selected with `-P` on `mvn -pl sentry`.
+The `performance` profile is defined in the root `pom.xml`, not in `sentry/pom.xml`. `sentry/pom.xml` defines no profiles.
 
 ## Benchmarks
 

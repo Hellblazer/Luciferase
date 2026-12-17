@@ -99,8 +99,8 @@ operation are in the class javadoc.
 From `lucien/pom.xml`:
 
 - `common`: optimised collections and geometry helpers. It also brings in `javax.vecmath`.
-- `h2-mvstore`, `guava`, `slf4j-api`
-- Test scope: `logback-classic`, `junit-jupiter`, `mockito-core`, `assertj-core`, JMH, Jackson, LWJGL
+- `slf4j-api`
+- Test scope: `logback-classic`, `junit-jupiter`, `mockito-core`, `assertj-core`, JMH, Jackson
 
 `lucien-distributed` depends on this module and adds the gRPC transport. `geometry` is not a dependency.
 

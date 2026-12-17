@@ -47,7 +47,7 @@ java -cp "<same classpath>" com.hellblazer.sentry.benchmark.ObjectPoolBenchmark
 
 ## Build configuration
 
-`sentry/pom.xml` declares `jmh-core` and `jmh-generator-annprocess` in test scope. The `benchmark-simd` profile runs `com.hellblazer.sentry.benchmark.SIMDBenchmark` through `exec-maven-plugin`, but that class does not exist (see `SIMD_GUIDE.md`).
+`sentry/pom.xml` declares `jmh-core` and `jmh-generator-annprocess` in test scope. The module has no SIMD benchmark (see `SIMD_GUIDE.md`).
 
 The root `pom.xml` has a `performance` profile. Its contents were not reviewed for this document.
 
