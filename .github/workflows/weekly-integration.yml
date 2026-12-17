@@ -54,6 +54,9 @@ jobs:
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Maven wrapper distribution
+        uses: ./.github/actions/maven-wrapper
+
       # Restore-only, with the same paths as maven.yml so the cache version matches.
       # Saving here would add a second multi-hundred-MB entry once a week for no benefit.
       - name: Restore Maven cache from maven.yml
