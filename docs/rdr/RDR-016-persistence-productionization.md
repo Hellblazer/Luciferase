@@ -58,7 +58,7 @@ Consequences:
   loss defense) can never fire, because `recover()` is never called on a populated log.
 - A node restart after a crash silently starts fresh with no state replay and no integrity check.
 
-## Decision (candidate options as written before research; the locked choice, Option A, is in the next Decision section)
+## Decision (candidate options — NOT yet locked; pending research + gate)
 
 - **(A) Fence / document as non-production.** Mark the persistence subsystem explicitly test-only /
   experimental; remove or `@Deprecated`-document `PersistenceManagerAdapter`'s lifecycle pretense. Cheapest;

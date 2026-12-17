@@ -76,7 +76,7 @@ therefore not a same-level spatial partition; even an escaped entity has ambiguo
 `locateDestinationBubble` (which returns the first level with a matching bubble) would resolve most positions
 to the all-containing L0 root.
 
-## Decision (candidate options as written before research; the locked choice, Option B, is in Acceptance Criteria)
+## Decision (candidate options — NOT yet locked; pending research + gate)
 
 - **(A) Status quo / fence.** Document the migration path as non-functional and gate it off (or remove the
   dead metric), accepting that bubble-to-bubble migration is not a supported feature. Cheapest; abandons the
@@ -127,7 +127,7 @@ generically. See `## Scope decision` below for the split/merge boundary (Critica
    replacement) builds a SINGLE-level partition tiling the WorldBounds domain:
    - **Level selection:** the partition level `L` is chosen so a level-`L` Tet cell-edge ≤
      `WorldBounds.size() / cbrt(N_bubbles)` (i.e. cells are no coarser than the requested bubble granularity);
-     reuse RDR-003's `SpatialLevelHeuristic` if/when shipped, otherwise compute `L` directly. `L` MUST be > 0
+     reuse RDR-003's `SpatialLevelHeuristic` if/when shipped *[shipped: PR #74, `simulation/src/main/java/com/hellblazer/luciferase/simulation/bubble/SpatialLevelHeuristic.java`, used by `von/Manager` and `von/SpatialNeighborIndex`]*, otherwise compute `L` directly. `L` MUST be > 0
      (no L0 root bubble).
    - **Seeding + tiling:** seed from the level-`L` Tet containing the WorldBounds centre
      (`Tet.locatePointBeyRefinementFromRoot` / Morton conversion, the `PredatorPreyGridDemo` pattern), then

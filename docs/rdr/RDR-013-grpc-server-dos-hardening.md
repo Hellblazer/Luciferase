@@ -1,8 +1,9 @@
 ---
 id: RDR-013
 title: gRPC Server DoS Hardening — Explicit Inbound Message-Size Bounds for Ghost/Balance
-status: partial
+status: accepted
 date: 2026-06-03
+accepted_date: 2026-06-03
 supersedes: []
 related: [RDR-005, RDR-007]
 beads: [Luciferase-06ujn]
@@ -12,8 +13,7 @@ beads: [Luciferase-06ujn]
 
 ## Status
 
-Partial. Accepted (2026-06-03). The Ghost server side is implemented: `GhostCommunicationManager` applies
-`GrpcServerHardening.applyInboundLimit` (line 176) and `GhostExchangeServiceImpl` caps streaming sessions and rejects oversized requests with `INVALID_ARGUMENT`. The work is tracked under `Luciferase-06ujn`, which is still OPEN (`bd show Luciferase-06ujn`, 2026-06-14 comment): the Balance server has no production host, so its size bound and auth are not wired anywhere, and the audit found two more open sites (`GhostSyncVONIntegration.onGhostBatchReceived` neighbor growth, `VonTransportFilter` wire-type allow list).
+Accepted (2026-06-03). The RDR's scope is delivered. Decision 1 (Ghost inbound bound) is in `GhostCommunicationManager` (`applyInboundLimit`, line 176). Decision 2 (`GrpcServerHardening`) is applied to the Ghost server and to `GrpcBubbleNetworkChannel` (line 226). Decision 4 (document the Balance gap) is the class Javadoc of `BalanceCoordinatorServer`. Bead `Luciferase-06ujn` stays open for audit items outside this RDR's scope.
 
 ## Context
 

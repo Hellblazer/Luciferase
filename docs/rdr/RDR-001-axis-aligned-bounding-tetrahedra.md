@@ -18,7 +18,7 @@ related_issues: []
 > Revise during planning; lock at implementation.
 > If wrong, abandon code and iterate RDR.
 
-**Superseded by [RDR-002](RDR-002-12dop-exact-containment.md).** RDR-002 replaced `containsUltraFast()` with the 12-DOP exact containment test (`Tet.contains12DOP`); `containsUltraFast` no longer appears in `lucien/src/main` (checked 2026-12-16). The statements below that name `containsUltraFast()` as the correct primitive record the view at the time of this RDR and are left as written.
+**Superseded by [RDR-002](RDR-002-12dop-exact-containment.md).** RDR-002 replaced `containsUltraFast()` with the 12-DOP containment test (`Tet.contains12DOP`), and replaced the SAT intersection methods (`TetrahedralGeometry.aabbIntersectsTetrahedron()`, `tetrahedronIntersectsVolume`, `tetrahedronIntersectsVolumeBounds`) with 12-DOP intersection (`Tet.intersects12DOP`). `containsUltraFast` no longer appears in `lucien/src/main`, and `aabbIntersectsTetrahedron` is no longer in `lucien/src/main` (checked 2026-12-16). What still stands from RDR-001 is the `Spatial.aabt` interface it introduced (`Spatial.java:195`) and the intersection bug findings recorded in post-mortem 001. The statements below that name `containsUltraFast()` or SAT as the correct primitive record the view at the time of this RDR and are left as written.
 
 ## Problem Statement
 

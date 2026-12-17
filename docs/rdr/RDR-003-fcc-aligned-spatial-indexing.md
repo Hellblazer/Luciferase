@@ -2,14 +2,15 @@
 title: "FCC-Aligned Spatial Indexing for Luciferase — VoN Spatialization, RD Overlay, and Optional TetOctree"
 id: RDR-003
 type: Architecture
-status: partial
+status: closed
 priority: medium
 author: hal.hildebrand
 reviewed-by: self
 created: 2026-05-23
 accepted_date: 2026-05-23
 implemented_date: 2026-05-23
-close_reason: implemented
+closed_date: 2026-05-23
+close_reason: partial
 post_mortem: docs/rdr/post-mortem/003-fcc-aligned-spatial-indexing.md
 related_issues: [Luciferase-tol, Luciferase-gig, Luciferase-ay7, Luciferase-lgs, Luciferase-6oa, RDR-002]
 ---
@@ -19,7 +20,7 @@ related_issues: [Luciferase-tol, Luciferase-gig, Luciferase-ay7, Luciferase-lgs,
 > Revise during planning; lock at implementation.
 > If wrong, abandon code and iterate RDR.
 
-**Status: partial.** Phase 0 shipped (PRs #74–#83, see the post-mortem). Phase 1 (RD overlay) and Phase 2 (TetOctree via Greiner-Grosso) are not in code: no `RDView` or `OctahedronKey` type exists in the tree (checked 2026-12-16), and the post-mortem records both as deferred.
+**Closed, close_reason partial.** Phase 0 shipped (PRs #74–#83, see the post-mortem). Phases 1 and 2 were conditional on Phase 0's measurement and were deferred by that measurement, as the plan designed (post-mortem 003). Neither is in code: no `RDView` or `OctahedronKey` type exists (checked 2026-12-16). They are tracked as epics `Luciferase-u88` (Phase 1, DEFERRED, defer date 2027-01-01) and `Luciferase-9vb` (Phase 2, DEFERRED, defer date 2027-01-01).
 
 ## Problem Statement
 
