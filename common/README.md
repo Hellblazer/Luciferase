@@ -1,10 +1,10 @@
 # Common Module
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-17
 **Status**: Active
 **Owner**: Project maintainers
 
-Shared utilities for Luciferase: primitive list and hash-set collections, geometry helpers, a `Clock` abstraction, and gRPC security helpers. Counts below were taken from the tree on 2026-12-16: 30 main Java files and 9 test classes.
+Shared utilities for Luciferase: primitive list and hash-set collections, geometry helpers, a `Clock` abstraction, and gRPC security helpers. Counts below were taken from the tree on 2026-12-17: 20 main Java files and 12 test files.
 
 ## Packages
 
@@ -12,6 +12,7 @@ Shared utilities for Luciferase: primitive list and hash-set collections, geomet
 |---------|----------|
 | `com.hellblazer.luciferase.common` | `FloatArrayList`, `IntArrayList`, `ShortArrayList`, `OpenAddressingSet` (abstract), `OaHashSet`, `IdentitySet` |
 | `com.hellblazer.luciferase.geometry` | `Geometry`, `GeometryAdaptive`, `MortonCurve`, `HilbertCurveComparator`, `KdTree`, `Point3i`, `PshOffsetTable`, `Rotor3f` |
+| `com.hellblazer.luciferase.geometry.rd` | `RDGCoordinates` (rhombic-dodecahedron / FCC coordinate math on `javax.vecmath`; moved here from the former `geometry` module in SU-4.1, same package name; importers are `simulation` `bubble/BubbleBounds.java` and `portal` `Tetrahedral.java`) |
 | `com.hellblazer.luciferase.common.time` | `Clock` (injectable time source; use it instead of `System.currentTimeMillis()` or `System.nanoTime()`) |
 | `com.hellblazer.luciferase.common.grpc` | `GrpcCredentialFactory`, `GrpcServerHardening`, `PeerAuthInterceptor`, `PeerVerifier` |
 
@@ -84,10 +85,12 @@ Test classes are in `common/src/test/java/com/hellblazer/luciferase/common` (fou
 
 From `common/pom.xml`:
 
-- `javax.vecmath` (3D vector types used by the geometry package)
+- `javax.vecmath` (3D vector types used by the geometry packages)
 - `grpc-api` (used by the `grpc` package)
 - `logback-classic` (runtime logging)
-- JUnit 5 (test scope)
+- JUnit 5 and AssertJ (test scope)
+
+`common` must stay headless. A `maven-enforcer-plugin` `bannedDependencies` rule in `common/pom.xml` (execution `ban-ui-toolkits`, bound to `validate`) fails the build if `org.openjfx:*` or `org.lwjgl:*` appears in its dependency tree, transitive dependencies included. This keeps JavaFX off the classpath of `simulation` and the other headless modules (RDR-006).
 
 ## License
 

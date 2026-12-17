@@ -34,10 +34,6 @@
             <groupId>${project.groupId}</groupId>
             <artifactId>lucien</artifactId>
         </dependency>
-        <dependency>
-            <groupId>${project.groupId}</groupId>
-            <artifactId>geometry</artifactId>
-        </dependency>
         <!-- simulation.viz.render uses ONLY render's pure-data ESVT types
              (esvt.core.ESVTData/ESVTNodeUnified, esvt.builder.ESVTBuilder — none of which import
              javafx or lwjgl). render itself declares javafx-controls + lwjgl for its GPU/UI

@@ -54,18 +54,16 @@ graph TD
     render[render<br/>ESVO/ESVT, LWJGL, OpenCL]
     sentry[sentry<br/>Delaunay tetrahedralization]
     lucien[lucien<br/>spatial indexing]
-    geometry[geometry<br/>RD coordinates]
     common[common<br/>Clock, Morton curve, collections]
     grpc[grpc<br/>protobuf definitions]
     dyada[dyada-java<br/>math utilities]
 
     portal --> sentry
     portal --> lucien
-    portal --> geometry
+    portal --> common
     portal --> render
     simulation --> common
     simulation --> lucien
-    simulation --> geometry
     simulation --> render
     simulation --> grpc
     lucienDist --> lucien
@@ -77,20 +75,19 @@ graph TD
     lucien --> common
 ```
 
-`dyada-java` declares no Luciferase dependency. `grpc` contains only `.proto` files and declares none. `geometry` depends only on `javax.vecmath`.
+`dyada-java` declares no Luciferase dependency. `grpc` contains only `.proto` files and declares none. `common` declares no JavaFX or LWJGL dependency, and a `maven-enforcer-plugin` `bannedDependencies` rule in `common/pom.xml` (`ban-ui-toolkits`) fails the build if `org.openjfx:*` or `org.lwjgl:*` appears in its dependency tree, so headless modules that depend on `common` stay off the JavaFX classpath.
 
 ### Module Dependencies
 
 | Module | Luciferase dependencies | Purpose |
 |--------|-------------------------|---------|
-| **common** | none | `Clock` interface, `MortonCurve`, optimized collections, geometry utilities |
+| **common** | none | `Clock` interface, `MortonCurve`, optimized collections, geometry utilities, RD coordinate kernel (`RDGCoordinates`) |
 | **lucien** | common | Spatial indexes, collision, forest, occlusion, ghost layer logic |
 | **lucien-distributed** | lucien, common, grpc | gRPC balancing and ghost exchange (client and server) |
-| **geometry** | none | RD coordinate utilities |
 | **render** | common, lucien | ESVO and ESVT rendering |
 | **sentry** | common | Delaunay tetrahedralization, kinetic tracking |
-| **portal** | sentry, lucien, geometry, render | JavaFX visualization, mesh generation |
-| **simulation** | common, lucien, geometry, render, grpc | Distributed simulation, entity migration, bubbles, VON perception (`von` package) |
+| **portal** | sentry, lucien, common, render | JavaFX visualization, mesh generation |
+| **simulation** | common, lucien, render, grpc | Distributed simulation, entity migration, bubbles, VON perception (`von` package) |
 | **grpc** | none | Protocol buffer definitions (`src/main/proto/lucien`) |
 | **dyada-java** | none | Mathematical utilities and data structures |
 
