@@ -17,12 +17,12 @@ beads: [Luciferase-0frcy.131]
 
 ## Status
 
-Draft (2026-06-06). Created from `Luciferase-0frcy.131`, a defect surfaced during the `Luciferase-0frcy`
+Closed (2026-06-06), implemented. Accepted (2026-06-06) after research and gate. Created from `Luciferase-0frcy.131`, a defect surfaced during the `Luciferase-0frcy`
 simulation deep-review remediation (specifically while hardening the vacuous migration test `j6ybd`). The
 migration subsystem is **dead on the live path**: `MultiBubbleSimulation.tick()` commits zero successful
 migrations across every fixture probed. Root cause is a coordinate-space mismatch (below). This RDR scopes the
-decision of how to reconcile the entity coordinate space with the bubble-grid spatial domain. Not yet
-researched or gated.
+decision of how to reconcile the entity coordinate space with the bubble-grid spatial domain. The locked
+decision is in Acceptance Criteria.
 
 ## Context
 
@@ -127,7 +127,7 @@ generically. See `## Scope decision` below for the split/merge boundary (Critica
    replacement) builds a SINGLE-level partition tiling the WorldBounds domain:
    - **Level selection:** the partition level `L` is chosen so a level-`L` Tet cell-edge ≤
      `WorldBounds.size() / cbrt(N_bubbles)` (i.e. cells are no coarser than the requested bubble granularity);
-     reuse RDR-003's `SpatialLevelHeuristic` if/when shipped, otherwise compute `L` directly. `L` MUST be > 0
+     reuse RDR-003's `SpatialLevelHeuristic` if/when shipped *[shipped: PR #74, `simulation/src/main/java/com/hellblazer/luciferase/simulation/bubble/SpatialLevelHeuristic.java`, used by `von/Manager` and `von/SpatialNeighborIndex`]*, otherwise compute `L` directly. `L` MUST be > 0
      (no L0 root bubble).
    - **Seeding + tiling:** seed from the level-`L` Tet containing the WorldBounds centre
      (`Tet.locatePointBeyRefinementFromRoot` / Morton conversion, the `PredatorPreyGridDemo` pattern), then

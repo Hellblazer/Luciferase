@@ -16,7 +16,7 @@ beads: [Luciferase-hwqjk]
 
 ## Status
 
-Draft (2026-06-06). Created from `Luciferase-hwqjk` after investigation revealed the bead's premise was
+Closed (2026-06-06), implemented. Accepted (2026-06-06). Created from `Luciferase-hwqjk` after investigation revealed the bead's premise was
 understated: the gap is not merely that `PersistenceManager.recover()` has no production caller — the
 **entire WAL persistence subsystem is never instantiated in production**. This RDR scopes whether and how
 to wire write-ahead-log persistence + crash recovery into the simulation node lifecycle.
