@@ -1,0 +1,210 @@
+name: Weekly Integration (failsafe)
+
+# Non-gating failsafe run for the simulation multi-process integration tests
+# (simulation/src/integration-test, *Test classes under integration/multiprocess).
+#
+# maven.yml calls surefire:test directly, and surefire excludes these classes, so
+# without this job they never run anywhere in CI. Five of them also carry
+# @DisabledIfEnvironmentVariable(CI=true) because child-JVM timing is not
+# deterministic on shared runners (Luciferase-nz5). GitHub sets CI=true on every
+# runner, so this job overrides it to "false"; otherwise every test would be
+# skipped and the job would pass having verified nothing.
+#
+# Test failures are reported in the job summary and, while FAIL_ON_TEST_FAILURE is
+# 'false', do not turn the run red: the failsafe step is continue-on-error. A run in
+# which the harness verified nothing (zero or too few tests executed, any skipped,
+# missing or unparseable reports) does turn it red, so the job cannot go quietly
+# green on a vacuous pass. A schedule only runs on the default branch, so this never
+# touches a PR or branch status.
+
+on:
+  schedule:
+    - cron: '17 5 * * 0'   # Sundays 05:17 UTC, off the top of the hour
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  failsafe-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      # Override the runner's CI=true so @DisabledIfEnvironmentVariable(CI) does not skip the tests.
+      CI: 'false'
+      # Owner decision (non-gating for now): when 'true', a failing integration test
+      # also turns the run red. One-line change to make the job gating.
+      FAIL_ON_TEST_FAILURE: 'false'
+      # Non-vacuity floors. 11 tests in 5 classes (report files) were measured on
+      # 2026-12-16. Raise these when tests or classes are added; never lower them to
+      # make a run pass.
+      MIN_EXECUTED_TESTS: '11'
+      MIN_REPORT_FILES: '5'
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # Restore-only, with the same paths as maven.yml so the cache version matches.
+      # Saving here would add a second multi-hundred-MB entry once a week for no benefit.
+      - name: Restore Maven cache from maven.yml
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.m2/repository
+            **/target/
+          key: luciferase-maven-weekly-integration-${{ github.sha }}
+          restore-keys: |
+            luciferase-maven-
+
+      - name: Configure Maven for GitHub Packages
+        run: |
+          mkdir -p ~/.m2
+          cat > ~/.m2/settings.xml <<EOF
+          <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"
+                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                    xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0
+                                        https://maven.apache.org/xsd/settings-1.0.0.xsd">
+            <servers>
+              <server>
+                <id>github</id>
+                <username>\${env.GITHUB_ACTOR}</username>
+                <password>\${env.GITHUB_TOKEN}</password>
+              </server>
+              <server>
+                <id>github-prime-mover</id>
+                <username>\${env.GITHUB_ACTOR}</username>
+                <password>\${env.PACKAGES_TOKEN}</password>
+              </server>
+            </servers>
+          </settings>
+          EOF
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+
+      # clean: a restored target/ may hold classes from another commit. install -DskipTests
+      # compiles the integration-test sources (build-helper adds them) and runs the
+      # PrimeMover transform; it does not run any test.
+      - name: Build simulation and its upstream modules
+        run: ./mvnw -batch-mode clean install -DskipTests -pl simulation -am --file pom.xml
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+
+      # Non-gating: a red step here leaves the job green. failsafe:verify is what turns
+      # test failures into a non-zero exit, so the failure is visible on the step.
+      - name: Run failsafe integration tests (non-gating)
+        id: failsafe
+        continue-on-error: true
+        run: ./mvnw -batch-mode failsafe:integration-test failsafe:verify -pl simulation --file pom.xml
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+
+      # Red when the harness verified nothing, so a vacuous pass cannot hide. Test failures
+      # are red only when FAIL_ON_TEST_FAILURE is 'true'.
+      - name: Write job summary
+        if: always()
+        env:
+          FAILSAFE_OUTCOME: ${{ steps.failsafe.outcome }}
+        run: |
+          python3 - <<'PY'
+          import glob, os, sys
+          import xml.etree.ElementTree as ET
+
+          outcome = os.environ.get("FAILSAFE_OUTCOME", "unknown")
+          fail_on_test_failure = os.environ.get("FAIL_ON_TEST_FAILURE", "false") == "true"
+          min_executed = int(os.environ["MIN_EXECUTED_TESTS"])
+          min_files = int(os.environ["MIN_REPORT_FILES"])
+          report_glob = os.environ.get("REPORT_GLOB", "simulation/target/failsafe-reports/TEST-*.xml")
+
+          total = skipped = failed = 0
+          per_class = {}   # classname -> [tests, failed, skipped, seconds]
+          bad = []
+          harness = []     # reasons the harness verified nothing / too little
+          reports = sorted(glob.glob(report_glob))
+          for path in reports:
+              try:
+                  root = ET.parse(path).getroot()
+                  cases = list(root.iter("testcase"))
+              except Exception as exc:
+                  harness.append(f"report {os.path.basename(path)} does not parse: {exc}")
+                  continue
+              for case in cases:
+                  cls = case.get("classname") or os.path.basename(path)
+                  row = per_class.setdefault(cls, [0, 0, 0, 0.0])
+                  total += 1
+                  row[0] += 1
+                  try:
+                      row[3] += float(case.get("time") or 0)
+                  except ValueError:
+                      harness.append(f"report {os.path.basename(path)} has a non-numeric time")
+                  if case.find("skipped") is not None:
+                      skipped += 1
+                      row[2] += 1
+                  for kind in ("failure", "error"):
+                      node = case.find(kind)
+                      if node is not None:
+                          failed += 1
+                          row[1] += 1
+                          bad.append((f"{cls}.{case.get('name')}", kind, (node.get("message") or "").strip()[:300]))
+          executed = total - skipped
+
+          if executed == 0:
+              harness.append("no test executed")
+          if skipped > 0:
+              harness.append(f"{skipped} test(s) skipped (check that CI=false reached the test JVM)")
+          if 0 < executed < min_executed:
+              harness.append(f"only {executed} executed, floor is {min_executed}")
+          if len(reports) < min_files:
+              harness.append(f"only {len(reports)} report file(s), floor is {min_files}")
+          if outcome in ("skipped", "cancelled"):
+              harness.append(f"failsafe step outcome was {outcome}")
+
+          red = bool(harness) or (fail_on_test_failure and failed > 0)
+          lines = ["## Weekly failsafe integration tests", ""]
+          if harness:
+              lines.append("HARNESS FAILURE (this run verified less than it should): " + "; ".join(harness) + ".")
+          elif failed > 0 or outcome != "success":
+              gate = "gating" if fail_on_test_failure else "non-gating"
+              lines.append(f"TEST FAILURES ({gate}): {failed} failed of {executed} executed (failsafe step outcome: {outcome}).")
+          else:
+              lines.append(f"PASS: {executed} executed, 0 skipped, 0 failed, {len(reports)} report files.")
+          if per_class:
+              lines += ["", "| Class | Tests | Failed | Skipped | Seconds |", "|---|---|---|---|---|"]
+              for cls in sorted(per_class):
+                  t, f, k, sec = per_class[cls]
+                  lines.append(f"| {cls.rsplit('.', 1)[-1]} | {t} | {f} | {k} | {sec:.1f} |")
+          if bad:
+              lines += ["", "| Failing test | Kind | Message |", "|---|---|---|"]
+              lines += [f"| {n} | {k} | {m.replace('|', '/').replace(chr(10), ' ')} |" for n, k, m in bad]
+          text = "\n".join(lines) + "\n"
+          print(text)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              out.write(text)
+          if harness:
+              print("::error::weekly failsafe harness verified too little; see job summary")
+          elif failed > 0 or outcome != "success":
+              print("::warning::weekly failsafe integration tests failed; see job summary")
+          sys.exit(1 if red else 0)
+          PY
+
+      - name: Upload failsafe reports
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: failsafe-reports
+          path: simulation/target/failsafe-reports/
+          retention-days: 14
+          if-no-files-found: ignore

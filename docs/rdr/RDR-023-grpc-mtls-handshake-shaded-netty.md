@@ -17,10 +17,9 @@ beads: [Luciferase-7m9kh, Luciferase-l9dny]
 
 ## Status
 
-Draft (2026-06-13). **Research complete** under `Luciferase-7m9kh` — Critical Assumption 1 is **VERIFIED**
+Implemented (2026-06-13). Accepted 2026-06-13, closed the same day. **Research complete** under `Luciferase-7m9kh` — Critical Assumption 1 is **VERIFIED**
 (see §Research Findings): the failure is client-side TLS hostname verification, NOT a shaded-netty problem.
-The fix is **Strategy C** (no dependency change). Ready for gate once the §Decision/§Approach below are
-finalized to the confirmed fix.
+The fix is **Strategy C** (no dependency change), as the §Decision and §Approach below record.
 
 ## Context
 

@@ -12,8 +12,6 @@ Other render documentation:
 - `render/src/test/java/com/hellblazer/luciferase/esvo/ESVO_COMPLETION_SUMMARY.md`: September 2025 completion report for ESVO (a dated record; the path is inside the test tree, not `render/doc/`)
 - `render/src/test/java/com/hellblazer/luciferase/esvo/validation/README_ARCHITECTURAL_GUARDRAILS.md`: what the ESVO reference-validation tests cover
 
-`render/README_UPDATED.md` is a second, older copy of the module overview. Use `render/README.md`.
-
 ## DAG compression
 
 | Document | Lines | Purpose | Audience |
