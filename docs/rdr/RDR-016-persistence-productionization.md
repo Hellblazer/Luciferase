@@ -16,7 +16,7 @@ beads: [Luciferase-hwqjk]
 
 ## Status
 
-Draft (2026-06-06). Created from `Luciferase-hwqjk` after investigation revealed the bead's premise was
+Closed (2026-06-06), implemented. Accepted (2026-06-06). Created from `Luciferase-hwqjk` after investigation revealed the bead's premise was
 understated: the gap is not merely that `PersistenceManager.recover()` has no production caller — the
 **entire WAL persistence subsystem is never instantiated in production**. This RDR scopes whether and how
 to wire write-ahead-log persistence + crash recovery into the simulation node lifecycle.
@@ -58,7 +58,7 @@ Consequences:
   loss defense) can never fire, because `recover()` is never called on a populated log.
 - A node restart after a crash silently starts fresh with no state replay and no integrity check.
 
-## Decision (candidate options — NOT yet locked; pending research + gate)
+## Decision (candidate options as written before research; the locked choice, Option A, is in the next Decision section)
 
 - **(A) Fence / document as non-production.** Mark the persistence subsystem explicitly test-only /
   experimental; remove or `@Deprecated`-document `PersistenceManagerAdapter`'s lifecycle pretense. Cheapest;

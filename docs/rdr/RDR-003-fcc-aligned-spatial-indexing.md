@@ -2,7 +2,7 @@
 title: "FCC-Aligned Spatial Indexing for Luciferase — VoN Spatialization, RD Overlay, and Optional TetOctree"
 id: RDR-003
 type: Architecture
-status: implemented
+status: partial
 priority: medium
 author: hal.hildebrand
 reviewed-by: self
@@ -18,6 +18,8 @@ related_issues: [Luciferase-tol, Luciferase-gig, Luciferase-ay7, Luciferase-lgs,
 
 > Revise during planning; lock at implementation.
 > If wrong, abandon code and iterate RDR.
+
+**Status: partial.** Phase 0 shipped (PRs #74–#83, see the post-mortem). Phase 1 (RD overlay) and Phase 2 (TetOctree via Greiner-Grosso) are not in code: no `RDView` or `OctahedronKey` type exists in the tree (checked 2026-12-16), and the post-mortem records both as deferred.
 
 ## Problem Statement
 

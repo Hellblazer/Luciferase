@@ -17,12 +17,12 @@ beads: [Luciferase-0frcy.131]
 
 ## Status
 
-Draft (2026-06-06). Created from `Luciferase-0frcy.131`, a defect surfaced during the `Luciferase-0frcy`
+Closed (2026-06-06), implemented. Accepted (2026-06-06) after research and gate. Created from `Luciferase-0frcy.131`, a defect surfaced during the `Luciferase-0frcy`
 simulation deep-review remediation (specifically while hardening the vacuous migration test `j6ybd`). The
 migration subsystem is **dead on the live path**: `MultiBubbleSimulation.tick()` commits zero successful
 migrations across every fixture probed. Root cause is a coordinate-space mismatch (below). This RDR scopes the
-decision of how to reconcile the entity coordinate space with the bubble-grid spatial domain. Not yet
-researched or gated.
+decision of how to reconcile the entity coordinate space with the bubble-grid spatial domain. The locked
+decision is in Acceptance Criteria.
 
 ## Context
 
@@ -76,7 +76,7 @@ therefore not a same-level spatial partition; even an escaped entity has ambiguo
 `locateDestinationBubble` (which returns the first level with a matching bubble) would resolve most positions
 to the all-containing L0 root.
 
-## Decision (candidate options — NOT yet locked; pending research + gate)
+## Decision (candidate options as written before research; the locked choice, Option B, is in Acceptance Criteria)
 
 - **(A) Status quo / fence.** Document the migration path as non-functional and gate it off (or remove the
   dead metric), accepting that bubble-to-bubble migration is not a supported feature. Cheapest; abandons the

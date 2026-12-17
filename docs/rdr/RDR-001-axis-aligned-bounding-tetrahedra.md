@@ -18,6 +18,8 @@ related_issues: []
 > Revise during planning; lock at implementation.
 > If wrong, abandon code and iterate RDR.
 
+**Superseded by [RDR-002](RDR-002-12dop-exact-containment.md).** RDR-002 replaced `containsUltraFast()` with the 12-DOP exact containment test (`Tet.contains12DOP`); `containsUltraFast` no longer appears in `lucien/src/main` (checked 2026-12-16). The statements below that name `containsUltraFast()` as the correct primitive record the view at the time of this RDR and are left as written.
+
 ## Problem Statement
 
 The Tetree spatial index subdivides space into S0-S5 characteristic tetrahedra that tile a cube, but all bounding volume queries use traditional Axis-Aligned Bounding Boxes (AABBs) — rectangular volumes aligned to orthogonal XYZ axes. Each S0-S5 tetrahedron occupies only 1/6 of its enclosing cube, meaning per-cell AABB containment tests have a theoretical worst-case false-positive rate of 5/6 at the same refinement level. For range queries, the practical overestimation depends on query shape and alignment — empirical benchmarking is needed to quantify the actual reduction (estimated 2-6x fewer candidates). Additionally, two intersection methods (`tetrahedronIntersectsVolume` at line 642 and `tetrahedronIntersectsVolumeBounds` at line 664) have incomplete tests that produce additional false positives. The existing `Spatial.aabt` type is structurally identical to `aabb` (6 floats with rectangular comparisons), providing no actual tetrahedral geometry.
@@ -448,7 +450,7 @@ Document is right-sized for an architectural change affecting core spatial query
 - `lucien/src/main/java/com/hellblazer/luciferase/lucien/Simplex.java` — `containedBy`/`intersects` return `false` unconditionally
 - `lucien/src/main/java/com/hellblazer/luciferase/lucien/tetree/RangeHandle.java:191` — `BoundingBox.containedBy(aabt)` reads 6-float accessors
 - `lucien/doc/LUCIEN_ARCHITECTURE.md` — Architecture overview
-- `lucien/doc/TETREE_T8CODE_PARTITION_ANALYSIS.md` — T8code partition analysis
+- `lucien/doc/TETREE_T8CODE_PARTITION_ANALYSIS.md` — T8code partition analysis *(retired: this file no longer exists; RDR-010 is the authoritative record)*
 
 ## Revision History
 

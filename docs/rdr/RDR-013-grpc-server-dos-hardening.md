@@ -1,7 +1,7 @@
 ---
 id: RDR-013
 title: gRPC Server DoS Hardening — Explicit Inbound Message-Size Bounds for Ghost/Balance
-status: accepted
+status: partial
 date: 2026-06-03
 supersedes: []
 related: [RDR-005, RDR-007]
@@ -12,7 +12,8 @@ beads: [Luciferase-06ujn]
 
 ## Status
 
-Accepted (2026-06-03). Implemented under `Luciferase-06ujn` (critique-2026-06-02 remediation).
+Partial. Accepted (2026-06-03). The Ghost server side is implemented: `GhostCommunicationManager` applies
+`GrpcServerHardening.applyInboundLimit` (line 176) and `GhostExchangeServiceImpl` caps streaming sessions and rejects oversized requests with `INVALID_ARGUMENT`. The work is tracked under `Luciferase-06ujn`, which is still OPEN (`bd show Luciferase-06ujn`, 2026-06-14 comment): the Balance server has no production host, so its size bound and auth are not wired anywhere, and the audit found two more open sites (`GhostSyncVONIntegration.onGhostBatchReceived` neighbor growth, `VonTransportFilter` wire-type allow list).
 
 ## Context
 
