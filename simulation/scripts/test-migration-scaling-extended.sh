@@ -1,8 +1,11 @@
 #!/bin/bash
 # Extended migration scaling test - continue from 6400 to find saturation
-# Usage: ./test-migration-scaling-extended.sh
+# Usage: simulation/scripts/test-migration-scaling-extended.sh (from any directory)
 
 set -e
+
+# The simulation module directory, whatever the caller's working directory is.
+SIM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 RESULTS_FILE="/tmp/migration-scaling-extended-results.txt"
 echo "Entity Count, Node1 Migrations, Node2 Migrations, Total Migrations, Migrations/sec, Duration(s), Scaling Efficiency(%)" > $RESULTS_FILE
@@ -21,7 +24,7 @@ for ENTITY_COUNT in 12800 25600 51200 102400; do
     sleep 2
 
     # Start Node2 (receiver)
-    cd /Users/hal.hildebrand/git/Luciferase/simulation
+    cd "$SIM_DIR"
     mvn process-classes exec:java -pl . \
       -Dexec.mainClass="com.hellblazer.luciferase.simulation.examples.benchmarks.SimpleMigrationNode" \
       -Dexec.args="Node2 9001 9000 0" \
