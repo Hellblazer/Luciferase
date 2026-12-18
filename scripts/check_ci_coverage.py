@@ -88,6 +88,11 @@ UNNAMED_TEST_ALLOWLIST = [
 ]
 
 # --- Non-vacuity floors (today's counts, 2026-12-17) ----------------------------
+# These bound what THIS script examines (modules, batches, test files), so that a check
+# that looked at too little cannot pass. They are not executed-test counts: those are in
+# .github/test-floors.json, checked by scripts/check_test_floors.py against the surefire
+# reports. The two measure different things and stay separate; a PR that merges or
+# removes a module, or deletes many tests, may have to change both.
 # modules in the root pom: 8; of those with test sources: 7; ci-batch profiles: 5;
 # simulation *Test.java: 419 (floor 400 leaves room for deletions). A change that
 # legitimately lowers one of these (SU-4.1 merged geometry into common: modules
