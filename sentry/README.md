@@ -10,7 +10,7 @@ Incremental 3D Delaunay tetrahedralization for tracking moving points in Lucifer
 
 Sentry builds a 3D Delaunay tetrahedralization of a set of tracked points. Points are inserted one at a time (`MutableGrid.track`), located by a walk from a starting tetrahedron, and the mesh is restored to the Delaunay property with bistellar flips. When tracked points move, their coordinates are changed directly and `MutableGrid.rebuild` rebuilds the mesh from the current positions. Topology is kept, relative position is the goal, and exact geometry is not.
 
-The module is small and self-contained. Its only consumer in the repository is the `portal` module, which imports `com.hellblazer.sentry.Grid`, `MutableGrid`, `Tetrahedron` and `Vertex` in its mesh explorer classes. Nothing else in the repository imports sentry, and the `cast` package has no consumer.
+The module is small and self-contained. Its only consumer in the repository is the `portal` module, which imports `com.hellblazer.sentry.Grid`, `MutableGrid`, `Tetrahedron` and `Vertex` in its mesh explorer classes. Nothing else in the repository imports sentry.
 
 ## Implementation details
 
@@ -46,11 +46,7 @@ com.hellblazer.sentry/
 ├── DirectAllocator.java          # Allocator with no pooling
 ├── DirectAllocatorSingleton.java # Enum singleton of DirectAllocator
 ├── TetrahedronPoolContext.java   # Thread-local allocator and release collector
-├── DeferredReleaseCollector.java # Collects tetrahedra marked for later release
-└── cast/                         # Spatial publish/subscribe classes (no consumers)
-    ├── AbstractSpatial.java
-    ├── SpatialPublish.java
-    └── SpatialSubscription.java  # abstract
+└── DeferredReleaseCollector.java # Collects tetrahedra marked for later release
 ```
 
 ## Usage
@@ -107,10 +103,6 @@ v.visitNeighbors((center, t, a, b, c) -> {       // center is a V (A, B, C or D)
 var pooled = new MutableGrid();                                    // POOLED is the default
 var direct = new MutableGrid(MutableGrid.AllocationStrategy.DIRECT);
 ```
-
-### Spatial publish and subscribe
-
-The `cast` classes store a location. `SpatialPublish` is concrete and `SpatialSubscription` is abstract with no subclass. They do no lookups in the mesh. Nothing in the repository uses them, in main code or in tests.
 
 ## Degeneracies and limits
 
