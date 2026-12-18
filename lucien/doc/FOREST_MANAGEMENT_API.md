@@ -16,7 +16,6 @@ A forest is a set of spatial index trees, each with metadata, managed as one uni
 | `AdaptiveForest` | Subdivides and merges trees on entity count, density and volume |
 | `HierarchicalForest` | Trees grouped into levels by distance from a viewer |
 | `ForestEntityManager` | Entity lifecycle across the trees of one `Forest` |
-| `AdaptiveForestEntityManager` | Entity lifecycle for an `AdaptiveForest`; can trigger adaptation |
 | `DynamicForestManager` | Splits and merges trees, with pluggable split and merge strategies |
 | `ForestLoadBalancer` | Identifies overloaded and underloaded trees and plans migrations |
 | `TreeConnectivityManager` | Records connections between trees and finds connected components |
@@ -57,12 +56,9 @@ Constructors:
 received the entity. Lookups: `getEntityLocation`, `getEntityPosition`, `getEntityContent`, `getEntitiesInTree`,
 `getEntityDistribution`, `containsEntity`, `getAllEntityIds`, `getEntityCount`.
 
-`AdaptiveForestEntityManager` is built on an `AdaptiveForest`. It has the same `insert(ID, Content, Point3f, EntityBounds)`
-shape, plus `migrateEntity(ID, String targetTreeId)`, `triggerAdaptationCheck()` and `getAdaptationStats()`.
-
 ## Adaptive forest
 
-`AdaptiveForest` subdivides a tree when it grows past a threshold, and merges trees that become small. The thresholds are
+`AdaptiveForest` subdivides a tree when it grows past a threshold, and merges trees that become small. It decides from per-tree density counts that are updated only by `trackEntityInsertion`, `trackEntityRemoval` and `trackEntityMovement`. Nothing in the main code calls those for entities added through a `ForestEntityManager`, so a caller that wants adaptation has to call them itself. The thresholds are
 set on an `AdaptiveForest.AdaptationConfig`, which has a `builder()`:
 
 ```java

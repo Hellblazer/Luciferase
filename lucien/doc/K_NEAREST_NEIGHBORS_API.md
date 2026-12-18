@@ -69,10 +69,7 @@ those counters from the searcher; this document does not quote values for them.
 List<ID> ids = forest.findKNearestNeighbors(point, k);
 ```
 
-`Forest.findKNearestNeighbors(Point3f, int)` searches across the trees. `ForestQuery` also declares
-`kNearestNeighbors(Point3f, int)`, `kNearestNeighbors(Point3f, int, float)` and
-`kNearestNeighborsMatching(Point3f, int, Predicate<Content>)`. The third form filters by content. Check the implementation
-class before relying on a given overload.
+`Forest.findKNearestNeighbors(Point3f, int)` searches across the trees.
 
 ## Tetree
 
