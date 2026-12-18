@@ -23,6 +23,7 @@ Spawn multiple parallel subtasks of claude whenever applicable. Leverage the cap
 ## Quick Commands
 
 - **Run specific module tests**: `mvn test -pl <module-name>`
+- **Before any `-pl` run**: `./mvnw install -DskipTests` once, and again after changing a class in the `common` test-jar (`TestClock`, `CIEnvironmentCheck`). A `-pl` run without `-am` resolves `common` and its test-jar from the local repository, so a stale install gives stale test support.
 - **Performance benchmarks**: `mvn test -Pperformance` (excludes `performance-long`; `mvn test -Pperformance-long` runs those)
 - **Specific benchmark**: `mvn test -pl lucien -Dtest=OctreeVsTetreeVsPrismBenchmark`
 - **Single test without retries**: `mvn test -pl <module> -Dtest=TestName -Dsurefire.rerunFailingTestsCount=0`
