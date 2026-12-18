@@ -191,7 +191,7 @@ Surgical incision point: `BeySubdivision.subdivide` lines 143-152, replaced with
 | 48-element Oh symmetry group | `portal/RDG.symmetryOrtho:98` | Lift verbatim (verified correct); audit `RDG.symmetry` companion (Luciferase-f2z) |
 | RD-cell ↔ tet-cell mapping | None — new | Build in Phase 1 |
 | RDView query API | None — new | Build in Phase 1 |
-| Octahedron geometry primitive | None — new | Build in Phase 2 |
+| Octahedron geometry primitive | None — new [2026-12-18: the portal JavaFX mesh class `Octahedron` (polyhedra/plato) is a different class and was removed as unreferenced, Luciferase-8znoq.29.] | Build in Phase 2 |
 | OctahedronKey + hybrid SFC | None — new | Build in Phase 2 (no published precedent) |
 | 12-DOP containment for **Kuhn corner tets** (S0-S5, from Bey corner-tet refinement) | RDR-002 (closed) | **Reuse verbatim** — axes {x, y, z, x-y, x-z, y-z} from pairwise-difference family |
 | **14-DOP containment for Greiner-Grosso regular octahedra** (Phase 2 new cell type) | None — new | Implement from T2 `luciferase_rdr/003-research-002`: 4 body-diagonal axes {(1,1,1), (1,1,-1), (1,-1,1), (-1,1,1)}, point-contains 17 ops |

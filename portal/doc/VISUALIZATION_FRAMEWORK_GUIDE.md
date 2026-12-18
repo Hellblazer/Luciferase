@@ -70,7 +70,6 @@ public class MyApp extends MagicMirror {
 
 ## Camera and transform helpers
 
-- **CameraBoom** (`portal`): wraps a `Camera` with a transform chain. Methods: `translate(float, float, float)`, `rotate(float, float, float)`, `rotate(RotationOrder, float, float, float)`, `setXY(float, float)`, `reset()`, `getCamera()`, `getControl()`, `getRoot()`, `getTranslation()`, `getInverse()`.
 - **OrientedGroup** (`portal`): a `Group` that applies an `OrientedTxfm`. `apply()` runs the transform, and `getTransform()` returns it.
 - **OrientedTxfm** (`portal`): an orientation-aware transform chain. Methods include `next()`, `next(OrientedTxfm)`, `accept(Node)`, `rotate(RotationOrder, ...)`, `scale()`, `pivot(Tuple3f)`, `orientation()` and `reset()`.
 - **Xform** (`portal.mesh.explorer`): a `Group` with translation, rotation, and a `Scale` (`s`) component. Its constructors take an optional `RotateOrder`, and `setScale(double)` sets the scale factor.
