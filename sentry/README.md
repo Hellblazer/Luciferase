@@ -23,7 +23,7 @@ The module is small and self-contained. Its only consumer in the repository is t
 
 ## Architecture
 
-Classes in `sentry/src/main/java/com/hellblazer/sentry/` (25 files, counted 2026-12-16):
+Classes in `sentry/src/main/java/com/hellblazer/sentry/` (20 files, counted 2026-12-18):
 
 ```
 com.hellblazer.sentry/
