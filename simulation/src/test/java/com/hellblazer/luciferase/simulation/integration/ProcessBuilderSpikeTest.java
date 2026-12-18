@@ -3,7 +3,7 @@
  * Part of Luciferase Simulation Framework. Licensed under AGPL v3.0.
  */
 
-package com.hellblazer.luciferase.simulation.spike;
+package com.hellblazer.luciferase.simulation.integration;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
@@ -26,12 +26,10 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Spike test to validate ProcessBuilder multi-JVM testing pattern.
- *
- * Goal: Prove that ProcessBuilder can spawn 2 JVMs that communicate
- * via GrpcBubbleNetworkChannel for distributed testing.
- *
- * This is a MANDATORY spike - if this fails, we switch to Docker Compose.
+ * Two-JVM test of the ProcessBuilder multi-JVM testing pattern: ProcessBuilder spawns 2 JVMs
+ * (see {@link NodeProcess}) that communicate via GrpcBubbleNetworkChannel. It started as a spike
+ * (Luciferase-8znoq.59 moved it out of the former {@code spike} package) and is the cross-JVM gRPC
+ * test that ci-batch-2 runs.
  *
  * @author hal.hildebrand
  */
@@ -130,7 +128,7 @@ public class ProcessBuilderSpikeTest {
         var pb = new ProcessBuilder(
             javaHome + "/bin/java",
             "-cp", classPath,
-            "com.hellblazer.luciferase.simulation.spike.NodeProcess",
+            "com.hellblazer.luciferase.simulation.integration.NodeProcess",
             name,
             nodeId.toString(),
             String.valueOf(listenPort),

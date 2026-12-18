@@ -71,6 +71,9 @@ public class TwoNodeExample {
     private static final Random RANDOM = new Random(42);
     private static final CountDownLatch shutdownLatch = new CountDownLatch(1);
 
+    /** Exit when stdin reaches end of input; set with -Dtwonode.exitOnStdinEof=true (see startCommandReader). */
+    private static final boolean EXIT_ON_STDIN_EOF = Boolean.getBoolean("twonode.exitOnStdinEof");
+
     /**
      * Control protocol on stdin, one command per line, used by a controlling process (TwoNodeExampleTest):
      * <ul>
@@ -194,7 +197,10 @@ public class TwoNodeExample {
 
     /**
      * Read control lines from stdin (FREEZE and REPORT, see {@link #frozen}). Stdin is a pipe when a
-     * controlling process spawns the node, and end of input just ends the reader.
+     * controlling process spawns the node. End of input ends the reader and, when the node was started with
+     * {@code -Dtwonode.exitOnStdinEof=true} (TwoNodeExampleTest does), shuts the node down, so that a
+     * controlling process that dies leaves no orphan. It is off by default: a node run in the background
+     * or under a service manager has an empty stdin and must keep running.
      */
     private static void startCommandReader(String nodeName, EnhancedBubble bubble) {
         var reader = new Thread(() -> {
@@ -216,6 +222,12 @@ public class TwoNodeExample {
                 }
             } catch (IOException e) {
                 log.warn("[{}] Command reader stopped: {}", nodeName, e.getMessage());
+            }
+            // End of input: the controlling process closed its end of the pipe or died. Without this exit the
+            // node would run forever, since main waits on a latch only the shutdown hook counts down.
+            if (EXIT_ON_STDIN_EOF) {
+                log.info("[{}] Stdin closed, shutting down", nodeName);
+                System.exit(0);
             }
         }, "command-reader-" + nodeName);
         reader.setDaemon(true);
