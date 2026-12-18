@@ -171,10 +171,12 @@ jobs:
           # instead of shipping review-only (Luciferase-ai9tw).
           # -am builds the in-reactor upstream modules (common, lucien, ...): this is a standalone
           # job with no prior install step, so without -am render's SNAPSHOT deps fail to resolve.
-          # render.forkCount=1: serialize the GL test classes into ONE JVM. render defaults to
-          # forkCount=2, which runs gl-software classes in parallel forks that race on LWJGL native
-          # extraction (UnsatisfiedLinkError: liblwjgl_opengl.so / NoClassDefFoundError: org.lwjgl.
-          # opengl.GL). One fork loads the GL natives once — no cross-fork race.
+          # render.forkCount=1: run the GL test classes in ONE JVM, so one X client at a time
+          # uses the Xvfb display started above. render defaults to forkCount=2. The LWJGL native
+          # extraction race that once motivated this flag is fixed in render's pom (each fork has
+          # its own SharedLibraryExtractPath, Luciferase-8znoq.77); what remains is a GLFW init
+          # failure seen when two forks share one display (Luciferase-8znoq.82, cause not yet
+          # confirmed). Revisit this flag once that cause is known.
           RUN_GPU_TESTS=true ./mvnw test -pl render -am -Dgroups=gl-software -Drender.forkCount=1
 
           # Gate-integrity guard (Luciferase-ai9tw): Surefire returns BUILD SUCCESS for 0 tests
