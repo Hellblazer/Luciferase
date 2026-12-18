@@ -34,19 +34,19 @@ import java.util.*;
  *   <li>Chaos - Random failures at specified probability</li>
  * </ul>
  */
-public class FaultSimulator {
+public class DetectorFaultSimulator {
 
     private final List<FailureDetector> detectors;
     private final Map<Integer, UUID> rankToPartition;
     private final Random random = new Random();
 
     /**
-     * Create a FaultSimulator with specified detectors and rank mappings.
+     * Create a DetectorFaultSimulator with specified detectors and rank mappings.
      *
      * @param detectors list of failure detectors to control
      * @param rankToPartition mapping from rank to partition UUID
      */
-    public FaultSimulator(List<FailureDetector> detectors,
+    public DetectorFaultSimulator(List<FailureDetector> detectors,
                          Map<Integer, UUID> rankToPartition) {
         this.detectors = Objects.requireNonNull(detectors, "detectors must not be null");
         this.rankToPartition = Objects.requireNonNull(rankToPartition,

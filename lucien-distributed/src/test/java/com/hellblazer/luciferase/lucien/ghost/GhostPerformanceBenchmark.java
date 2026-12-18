@@ -17,7 +17,7 @@
 
 package com.hellblazer.luciferase.lucien.ghost;
 
-import com.hellblazer.luciferase.lucien.benchmark.CIEnvironmentCheck;
+import com.hellblazer.luciferase.common.testing.CIEnvironmentCheck;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.forest.ghost.*;

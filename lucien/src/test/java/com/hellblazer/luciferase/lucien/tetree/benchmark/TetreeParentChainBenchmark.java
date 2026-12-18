@@ -16,7 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.tetree.benchmark;
 
-import com.hellblazer.luciferase.lucien.benchmark.CIEnvironmentCheck;
+import com.hellblazer.luciferase.common.testing.CIEnvironmentCheck;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import com.hellblazer.luciferase.lucien.tetree.Tet;
 import org.openjdk.jmh.annotations.*;

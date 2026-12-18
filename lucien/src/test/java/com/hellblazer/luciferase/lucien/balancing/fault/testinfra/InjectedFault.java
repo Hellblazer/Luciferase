@@ -9,7 +9,7 @@ import java.util.Objects;
  * Immutable record containing all details about a fault injection event:
  * timestamp, type, and fault-specific parameters.
  * <p>
- * Used by {@link FaultSimulator} to maintain a complete history of all
+ * Used by {@link TestInfraFaultSimulator} to maintain a complete history of all
  * injected faults for debugging and validation purposes.
  *
  * @param faultId unique fault identifier (monotonically increasing)

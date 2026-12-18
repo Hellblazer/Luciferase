@@ -73,8 +73,8 @@
                 </executions>
             </plugin>
             <plugin>
-                <!-- SU-4.2: the one TestClock (com.hellblazer.luciferase.common.time.TestClock) is shared as
-                     common:test-jar. Only that class is packaged, so the test-jar puts nothing else on a
+                <!-- SU-4.2: the one TestClock (common.time.TestClock) and the one CIEnvironmentCheck
+                     (common.testing.CIEnvironmentCheck) are shared as common:test-jar. Only those two classes are packaged, so the test-jar puts nothing else on a
                      consumer's test classpath. Consumers declare it with <type>test-jar</type> and
                      <scope>test</scope>. The compile job of maven.yml runs `install -DskipTests`, which builds
                      and installs this jar; -Dmaven.test.skip=true would not. -->
@@ -89,6 +89,7 @@
                         <configuration>
                             <includes>
                                 <include>com/hellblazer/luciferase/common/time/TestClock.class</include>
+                                <include>com/hellblazer/luciferase/common/testing/CIEnvironmentCheck.class</include>
                             </includes>
                         </configuration>
                     </execution>

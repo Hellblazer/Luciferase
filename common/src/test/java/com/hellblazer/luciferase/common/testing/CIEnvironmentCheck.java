@@ -1,8 +1,10 @@
-package com.hellblazer.luciferase.lucien.benchmark;
+package com.hellblazer.luciferase.common.testing;
 
 /**
  * Utility class to check if tests are running in a CI environment. This helps skip performance and benchmark tests that
  * should only run locally.
+ * <p>
+ * One copy, in the {@code common} test-jar.
  */
 public class CIEnvironmentCheck {
 

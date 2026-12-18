@@ -6,15 +6,15 @@ import com.hellblazer.luciferase.common.time.TestClock;
  * @deprecated Use {@link FaultInjector} instead.
  * <p>
  * This class has been renamed to avoid conflict with the existing
- * FaultSimulator in the parent package.
+ * DetectorFaultSimulator in the parent package.
  */
 @Deprecated(since = "P5.1", forRemoval = true)
-public class FaultSimulator extends FaultInjector {
+public class TestInfraFaultSimulator extends FaultInjector {
     /**
      * @deprecated Use {@link FaultInjector} constructor instead.
      */
     @Deprecated(since = "P5.1", forRemoval = true)
-    public FaultSimulator(TestClock clock) {
+    public TestInfraFaultSimulator(TestClock clock) {
         super(clock);
     }
 }
