@@ -89,12 +89,13 @@ UNNAMED_TEST_ALLOWLIST = [
     (_P + "viz/render/RegionStreamerPoolingBenchmark.java", _UNNAMED),
 ]
 
-# --- Non-vacuity floors (today's counts, 2026-12-16) ----------------------------
-# modules in the root pom: 10; of those with test sources: 9; ci-batch profiles: 5;
-# simulation *Test.java: 418 (floor 400 leaves room for deletions). A change that
-# legitimately lowers one of these (for example merging geometry into common,
-# SU-4.1) lowers the floor in the same PR; raise a floor when the count grows.
-FLOORS = {"modules": 10, "modules_with_tests": 9, "batches": 5, "sim_tests": 400}
+# --- Non-vacuity floors (today's counts, 2026-12-17) ----------------------------
+# modules in the root pom: 9; of those with test sources: 8; ci-batch profiles: 5;
+# simulation *Test.java: 419 (floor 400 leaves room for deletions). A change that
+# legitimately lowers one of these (SU-4.1 merged geometry into common: modules
+# 10 to 9, with tests 9 to 8) lowers the floor in the same PR; raise a floor when
+# the count grows.
+FLOORS = {"modules": 9, "modules_with_tests": 8, "batches": 5, "sim_tests": 400}
 
 TEST_GOALS = {"surefire:test", "test", "verify", "integration-test", "install", "package"}
 SEPARATORS = {"&&", "||", ";", "|", "&"}

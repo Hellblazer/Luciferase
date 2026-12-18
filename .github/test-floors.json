@@ -1,9 +1,8 @@
 {
-  "about": "Minimum tests executed (tests minus skipped) per module in one CI run, read from the surefire XML and summed over the test jobs. These are EXECUTIONS, not distinct tests: a class that two jobs both run (23 simulation classes match two ci-batch profiles) counts twice, so removing a duplicate include lowers the simulation count. Checked by scripts/check_test_floors.py in the build-status job of maven.yml. Raise a floor when tests are added. A PR that lowers a floor must name a bead in its description and commit message. Values are from the green CI runs of PR #305 on 2026-12-16 (run 49955715098, after merging main with #307 and #309). render is 1645, the lower of two observed values (1649 in earlier runs): surefire writes the report of GPUTestExtensionTest$ClassLevelAnnotationTests twice (2 and 6 tests) and the last write wins.",
+  "about": "Minimum tests executed (tests minus skipped) per module in one CI run, read from the surefire XML and summed over the test jobs. These are EXECUTIONS, not distinct tests: a class that two jobs both run (23 simulation classes match two ci-batch profiles) counts twice, so removing a duplicate include lowers the simulation count. Checked by scripts/check_test_floors.py in the build-status job of maven.yml. Raise a floor when tests are added. A PR that lowers a floor must name a bead in its description and commit message. Values are from the green CI runs of PR #305 on 2026-12-16 (run 49955715098, after merging main with #307 and #309). render is 1645, the lower of two observed values (1649 in earlier runs): surefire writes the report of GPUTestExtensionTest$ClassLevelAnnotationTests twice (2 and 6 tests) and the last write wins. common is 76: its earlier 66 plus the 10 RDGCoordinatesTest tests moved from the removed geometry module (SU-4.1, Luciferase-8znoq.20).",
   "modules": {
-    "common": 66,
+    "common": 76,
     "dyada-java": 854,
-    "geometry": 10,
     "lucien": 3214,
     "lucien-distributed": 91,
     "portal": 261,

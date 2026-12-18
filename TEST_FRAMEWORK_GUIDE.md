@@ -402,7 +402,7 @@ The H3 epic plan (`simulation/doc/H3_DETERMINISM_EPIC.md`) has its own phase cou
 - render: 104
 - portal: 19
 - simulation: 4, all under `simulation/src/main/.../examples/`
-- common, sentry, lucien-distributed, grpc, geometry, dyada-java: 0
+- common, sentry, lucien-distributed, grpc, dyada-java: 0
 - Total: 175
 
 ### Best Practices
@@ -486,7 +486,7 @@ The workflow is `.github/workflows/maven.yml`. Its jobs are `compile`, five `tes
 | test-batch-5 | `-pl simulation -Pci-batch-5` | consensus, ghost |
 | test-other-modules | `-pl grpc,common,lucien,lucien-distributed,sentry,render,portal,dyada-java` | All tests in those modules, with `render.excludedGroups` and `portal.excludedGroups` overridden to exclude memory-intensive and JavaFX tests |
 
-The `geometry` module (one test class) is in no job. The longest batches were 2 and 4, at 8-9 minutes each in the 2026-01-13 runs (`.github/CI_PERFORMANCE_METRICS.md`). Those figures predate the current batch composition.
+The longest batches were 2 and 4, at 8-9 minutes each in the 2026-01-13 runs (`.github/CI_PERFORMANCE_METRICS.md`). Those figures predate the current batch composition.
 
 ### Executed-Test Floors
 

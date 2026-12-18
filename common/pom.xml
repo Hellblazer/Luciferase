@@ -34,10 +34,44 @@
             <artifactId>junit-jupiter</artifactId>
             <scope>test</scope>
         </dependency>
+        <dependency>
+            <groupId>org.assertj</groupId>
+            <artifactId>assertj-core</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
         <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-enforcer-plugin</artifactId>
+                <executions>
+                    <!-- SU-4.1 (D2): common is the headless leaf. The RD coordinate kernel now lives
+                         here instead of in a JavaFX-free geometry module (RDR-006). This rule fails
+                         the build if common's own dependency graph, transitive dependencies
+                         included, contains org.openjfx or org.lwjgl artifacts. It checks only
+                         common; other modules are not covered by it. -->
+                    <execution>
+                        <id>ban-ui-toolkits</id>
+                        <goals>
+                            <goal>enforce</goal>
+                        </goals>
+                        <configuration>
+                            <rules>
+                                <bannedDependencies>
+                                    <excludes>
+                                        <exclude>org.openjfx:*</exclude>
+                                        <exclude>org.lwjgl:*</exclude>
+                                    </excludes>
+                                    <searchTransitive>true</searchTransitive>
+                                    <message>common must stay headless: no JavaFX (org.openjfx) or LWJGL (org.lwjgl) dependencies (SU-4.1, RDR-006).</message>
+                                </bannedDependencies>
+                            </rules>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>

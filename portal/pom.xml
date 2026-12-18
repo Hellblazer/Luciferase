@@ -25,11 +25,11 @@
             <artifactId>lucien</artifactId>
         </dependency>
         <dependency>
-            <!-- RDR-006: Tetrahedral delegates its UI-free RD math to the geometry kernel
-                 (RDGCoordinates) so there is a single source of truth for the 7jk/6oa/xnf
-                 fixes. geometry depends only on vecmath, so no dependency cycle. -->
+            <!-- RDR-006, SU-4.1: Tetrahedral delegates its UI-free RD math to RDGCoordinates
+                 (com.hellblazer.luciferase.geometry.rd), which lives in common. Declared here
+                 because portal imports it directly. -->
             <groupId>${project.groupId}</groupId>
-            <artifactId>geometry</artifactId>
+            <artifactId>common</artifactId>
         </dependency>
         <dependency>
             <groupId>${project.groupId}</groupId>
