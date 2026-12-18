@@ -58,7 +58,7 @@ received the entity. Lookups: `getEntityLocation`, `getEntityPosition`, `getEnti
 
 ## Adaptive forest
 
-`AdaptiveForest` subdivides a tree when it grows past a threshold, and merges trees that become small. The thresholds are
+`AdaptiveForest` subdivides a tree when it grows past a threshold, and merges trees that become small. It decides from per-tree density counts that are updated only by `trackEntityInsertion`, `trackEntityRemoval` and `trackEntityMovement`. Nothing in the main code calls those for entities added through a `ForestEntityManager`, so a caller that wants adaptation has to call them itself. The thresholds are
 set on an `AdaptiveForest.AdaptationConfig`, which has a `builder()`:
 
 ```java
