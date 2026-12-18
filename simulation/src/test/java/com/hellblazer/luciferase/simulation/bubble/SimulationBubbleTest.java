@@ -103,9 +103,9 @@ class SimulationBubbleTest {
         // Capture initial positions
         var initialPositions = capturePositions(bubble);
 
-        simulation.start();
-        Thread.sleep(200);  // Let entities move for 200ms
-        simulation.stop();
+        for (int i = 0; i < 12; i++) {  // about 200 ms at 16 ms per tick
+            simulation.step(0.016f);
+        }
 
         // Capture final positions
         var finalPositions = capturePositions(bubble);
@@ -131,9 +131,9 @@ class SimulationBubbleTest {
         var behavior = new RandomWalkBehavior(new Random(42), 20.0f, 30.0f, 1.0f, WorldBounds.DEFAULT);  // Fast movement
         simulation = new SimulationBubble(bubble, behavior, 16, worldBounds);
 
-        simulation.start();
-        Thread.sleep(500);  // Run for 500ms with fast movement
-        simulation.stop();
+        for (int i = 0; i < 31; i++) {  // about 500 ms at 16 ms per tick
+            simulation.step(0.016f);
+        }
 
         // Verify all entities are within bounds
         var entities = bubble.getAllEntityRecords();
@@ -149,58 +149,55 @@ class SimulationBubbleTest {
     }
 
     /**
-     * Test that simulations with same seed produce consistent results.
-     * Runs for longer duration (1 second) to minimize relative timing variance.
+     * Two simulations built from the same seed and driven for the same number of ticks must end in
+     * exactly the same state. Ticks are driven through {@link SimulationBubble#step(float)}, so no
+     * timer, sleep or wall clock is involved and the tick count is the same by construction.
      */
     @Test
     void testDeterminismWithSameSeed() throws Exception {
         var seed = 42L;
         var worldBounds = WorldBounds.DEFAULT;
-        var tickIntervalMs = 16L;
+        var ticks = 62;  // about one second at 16 ms per tick
+        var deltaTime = 0.016f;
 
-        // Run 1: First simulation
         var bubble1 = TestBubbleFactory.createTestBubble(10, new Random(seed));
         var behavior1 = new RandomWalkBehavior(new Random(seed), 10.0f, 20.0f, 0.5f, worldBounds);
-        var sim1 = new SimulationBubble(bubble1, behavior1, tickIntervalMs, worldBounds);
+        var sim1 = new SimulationBubble(bubble1, behavior1, 16L, worldBounds);
 
-        sim1.start();
-        Thread.sleep(1000);  // Run for 1 second to minimize relative timing variance
-        sim1.stop();
-
-        var positions1 = capturePositions(bubble1);
-        var tickCount1 = sim1.getTickCount();
-
-        // Run 2: Second simulation with SAME seed
         var bubble2 = TestBubbleFactory.createTestBubble(10, new Random(seed));
         var behavior2 = new RandomWalkBehavior(new Random(seed), 10.0f, 20.0f, 0.5f, worldBounds);
-        var sim2 = new SimulationBubble(bubble2, behavior2, tickIntervalMs, worldBounds);
+        var sim2 = new SimulationBubble(bubble2, behavior2, 16L, worldBounds);
 
-        sim2.start();
-        Thread.sleep(1000);  // Run for 1 second
-        sim2.stop();
+        try {
+            var initial = capturePositions(bubble1);
+            assertEquals(initial, capturePositions(bubble2), "Same seed must give the same starting layout");
 
-        var positions2 = capturePositions(bubble2);
-        var tickCount2 = sim2.getTickCount();
+            for (int i = 0; i < ticks; i++) {
+                sim1.step(deltaTime);
+                sim2.step(deltaTime);
+            }
 
-        // Verify tick counts are similar (longer duration = smaller relative variance)
-        // Expected ~62 ticks in 1000ms at 16ms/tick, allow ±3 for timing variance
-        assertTrue(Math.abs(tickCount1 - tickCount2) <= 3,
-                   "Tick counts should be similar (±3): " + tickCount1 + " vs " + tickCount2);
+            assertEquals(ticks, sim1.getMetrics().getTotalTicks(), "sim1 tick count");
+            assertEquals(ticks, sim2.getMetrics().getTotalTicks(), "sim2 tick count");
 
-        // Verify positions are very similar (small epsilon for floating-point + timing variance)
-        // With same seed + similar tick counts, positions should be nearly identical
-        for (var entityId : positions1.keySet()) {
-            var pos1 = positions1.get(entityId);
-            var pos2 = positions2.get(entityId);
+            var positions1 = capturePositions(bubble1);
+            var positions2 = capturePositions(bubble2);
+            assertEquals(positions1.keySet(), positions2.keySet(), "Both runs must hold the same entities");
 
-            assertNotNull(pos2, "Entity " + entityId + " should exist in both runs");
-            assertTrue(positionsVerySimilar(pos1, pos2),
-                       "Entity " + entityId + " positions should be very similar: " +
-                       positionToString(pos1) + " vs " + positionToString(pos2));
+            var moved = 0;
+            for (var entityId : positions1.keySet()) {
+                // Point3f.equals compares x, y, z exactly
+                assertEquals(positions1.get(entityId), positions2.get(entityId),
+                             "Entity " + entityId + " must end at the same position in both runs");
+                if (!positions1.get(entityId).equals(initial.get(entityId))) {
+                    moved++;
+                }
+            }
+            assertTrue(moved > 0, "Entities must have moved, otherwise equality proves nothing");
+        } finally {
+            sim1.shutdown();
+            sim2.shutdown();
         }
-
-        sim1.shutdown();
-        sim2.shutdown();
     }
 
     @Test
@@ -303,19 +300,6 @@ class SimulationBubbleTest {
         return Math.abs(p1.x - p2.x) < epsilon &&
                Math.abs(p1.y - p2.y) < epsilon &&
                Math.abs(p1.z - p2.z) < epsilon;
-    }
-
-    private boolean positionsVerySimilar(Point3f p1, Point3f p2) {
-        // Larger epsilon to account for ±3 tick variance in 1-second run
-        // At max speed 20.0f/s, ±3 ticks at 16ms = ±48ms = ±0.96 units max drift
-        float epsilon = 1.5f;  // Conservative margin for timing variance
-        return Math.abs(p1.x - p2.x) < epsilon &&
-               Math.abs(p1.y - p2.y) < epsilon &&
-               Math.abs(p1.z - p2.z) < epsilon;
-    }
-
-    private String positionToString(Point3f p) {
-        return String.format("(%.4f, %.4f, %.4f)", p.x, p.y, p.z);
     }
 
     @Test
