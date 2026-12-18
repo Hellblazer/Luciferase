@@ -30,7 +30,7 @@ src/main/java/com/hellblazer/luciferase/simulation/viz/
     RegionBuilder.java                  # CPU ESVO and ESVT builds
     AdaptiveRegionManager.java          # entities and region state
     EntityStreamConsumer.java           # upstream WebSocket client
-    EntityPosition.java, RegionId.java, RegionBounds.java, SparseStructureType.java
+    EntityPosition.java, RegionId.java, RegionBounds.java
     SerializationUtils.java             # GZIP and ESVO/ESVT payload serialization
     ByteBufferPool.java                 # buffer pool for frame encoding
     RateLimiter.java, ClientRateLimiter.java, AuthAttemptRateLimiter.java,
