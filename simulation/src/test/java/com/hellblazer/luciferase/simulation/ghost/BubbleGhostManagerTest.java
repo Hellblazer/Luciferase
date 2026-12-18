@@ -380,7 +380,7 @@ class BubbleGhostManagerTest {
             });
         }
 
-        latch.await(10, TimeUnit.SECONDS);
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "all threads must finish");
         executor.shutdown();
 
         // Verify no exceptions and reasonable ghost count

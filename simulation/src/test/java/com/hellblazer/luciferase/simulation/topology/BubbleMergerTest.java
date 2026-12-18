@@ -539,7 +539,7 @@ class BubbleMergerTest {
             } catch (Throwable t) { errors.add(t); }
         });
 
-        ready.await(5, TimeUnit.SECONDS);
+        assertTrue(ready.await(60, TimeUnit.SECONDS), "all threads must reach the start gate");
         start.countDown();
         pool.shutdown();
         assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS),

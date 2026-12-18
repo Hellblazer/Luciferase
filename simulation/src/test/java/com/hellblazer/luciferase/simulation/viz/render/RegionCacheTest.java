@@ -481,7 +481,7 @@ class RegionCacheTest {
             }
 
             // Wait for all threads to complete
-            latch.await(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertTrue(latch.await(60, java.util.concurrent.TimeUnit.SECONDS), "all eviction threads must finish");
 
             // C4 guard verification: only one thread should have performed eviction
             long threadsWithEvictions = evictedCounts.values().stream()
@@ -569,7 +569,7 @@ class RegionCacheTest {
         }
 
         // Wait for all threads
-        latch.await(5, java.util.concurrent.TimeUnit.SECONDS);
+        assertTrue(latch.await(60, java.util.concurrent.TimeUnit.SECONDS), "all threads must finish");
 
         // Verify no errors
         assertTrue(errors.isEmpty(), "Should have no concurrency errors, got: " + errors);
@@ -707,7 +707,7 @@ class RegionCacheTest {
             }).start();
         }
 
-        pinLatch.await(2, java.util.concurrent.TimeUnit.SECONDS);
+        assertTrue(pinLatch.await(60, java.util.concurrent.TimeUnit.SECONDS), "all pin threads must finish");
 
         // C3 Fix verification: Memory counted exactly once despite concurrent pins
         assertEquals(1080, cache.getPinnedMemoryBytes(),
@@ -730,7 +730,7 @@ class RegionCacheTest {
             }).start();
         }
 
-        unpinLatch.await(2, java.util.concurrent.TimeUnit.SECONDS);
+        assertTrue(unpinLatch.await(60, java.util.concurrent.TimeUnit.SECONDS), "all unpin threads must finish");
 
         // C3 Fix verification: Memory subtracted exactly once (atomic ConcurrentHashMap.remove())
         assertEquals(0, cache.getPinnedMemoryBytes(),

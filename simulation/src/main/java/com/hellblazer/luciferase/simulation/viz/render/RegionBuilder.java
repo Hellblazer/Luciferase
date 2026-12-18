@@ -114,6 +114,20 @@ public class RegionBuilder implements AutoCloseable {
      */
     public RegionBuilder(int buildPoolSize, int maxQueueDepth, int maxDepth, int gridResolution,
                          long circuitBreakerTimeoutMs, int circuitBreakerFailureThreshold) {
+        this(buildPoolSize, maxQueueDepth, maxDepth, gridResolution, circuitBreakerTimeoutMs,
+             circuitBreakerFailureThreshold, null);
+    }
+
+    /**
+     * Create RegionBuilder that runs its builds on the given executor, for tests that need to hold the
+     * builds queued so the queue depth does not depend on how fast a worker thread starts
+     * (Luciferase-8znoq.88). The builder shuts the executor down in {@link #close()}.
+     *
+     * @param buildPoolOverride executor that runs the builds, or null for the default fixed thread pool
+     */
+    RegionBuilder(int buildPoolSize, int maxQueueDepth, int maxDepth, int gridResolution,
+                  long circuitBreakerTimeoutMs, int circuitBreakerFailureThreshold,
+                  ExecutorService buildPoolOverride) {
         // Validate thread pool size
         if (buildPoolSize < 1) {
             throw new IllegalArgumentException("buildPoolSize must be >= 1, got: " + buildPoolSize);
@@ -141,7 +155,7 @@ public class RegionBuilder implements AutoCloseable {
         this.closed = false;
 
         // S1: Fixed thread pool with daemon threads named "region-builder-*"
-        this.buildPool = Executors.newFixedThreadPool(buildPoolSize, r -> {
+        this.buildPool = buildPoolOverride != null ? buildPoolOverride : Executors.newFixedThreadPool(buildPoolSize, r -> {
             var thread = new Thread(r);
             thread.setDaemon(true);
             thread.setName("region-builder-" + thread.threadId());

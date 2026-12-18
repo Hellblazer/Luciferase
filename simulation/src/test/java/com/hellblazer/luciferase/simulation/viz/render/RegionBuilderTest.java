@@ -168,13 +168,38 @@ class RegionBuilderTest {
 
     // ===== Day 3 Tests: Backpressure, Circuit Breaker, Eviction =====
 
+    /**
+     * Executor that keeps every submitted build queued until the test runs it. With the builds held, the
+     * builder's queue depth is what the test submitted, whatever the speed of the machine: a worker that
+     * starts early would otherwise lower the depth between two submissions (Luciferase-8znoq.88).
+     */
+    private static final class HeldExecutor extends java.util.concurrent.AbstractExecutorService {
+        private final java.util.Queue<Runnable> held = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        private volatile boolean shutdown;
+
+        @Override public void execute(Runnable command) { held.add(command); }
+
+        void runAll() {
+            Runnable r;
+            while ((r = held.poll()) != null) {
+                r.run();
+            }
+        }
+
+        @Override public void shutdown() { shutdown = true; }
+        @Override public List<Runnable> shutdownNow() { shutdown = true; return new ArrayList<>(held); }
+        @Override public boolean isShutdown() { return shutdown; }
+        @Override public boolean isTerminated() { return shutdown && held.isEmpty(); }
+        @Override public boolean awaitTermination(long timeout, TimeUnit unit) { return true; }
+    }
+
     @Test
     void testQueueBackpressure_rejectsInvisibleWhenFull() throws Exception {
-        // Create small queue with single thread to slow processing
-        var smallBuilder = new RegionBuilder(1, 5, 10, 64);
+        // Builds stay queued until runAll(), so the queue is full exactly when five are submitted.
+        var held = new HeldExecutor();
+        var smallBuilder = new RegionBuilder(1, 5, 10, 64, 60_000L, 3, held);
 
         try {
-            // Use larger voxel set to make builds take longer
             var positions = new ArrayList<Point3f>();
             var random = new java.util.Random(42);
             for (int i = 0; i < 500; i++) {
@@ -212,17 +237,18 @@ class RegionBuilderTest {
             }, "Invisible build should be rejected when queue is full");
 
         } finally {
+            held.runAll();
             smallBuilder.close();
         }
     }
 
     @Test
     void testQueueBackpressure_evictsInvisibleForVisible_OLogN() throws Exception {
-        // Create small queue with single thread
-        var smallBuilder = new RegionBuilder(1, 5, 10, 64);
+        // Builds stay queued until runAll(), so the queue is full exactly when five are submitted.
+        var held = new HeldExecutor();
+        var smallBuilder = new RegionBuilder(1, 5, 10, 64, 60_000L, 3, held);
 
         try {
-            // Use larger voxel set to make builds take longer
             var positions = new ArrayList<Point3f>();
             var random = new java.util.Random(42);
             for (int i = 0; i < 500; i++) {
@@ -265,6 +291,7 @@ class RegionBuilderTest {
                     "Queue depth should remain at max after eviction");
 
         } finally {
+            held.runAll();
             smallBuilder.close();
         }
     }
