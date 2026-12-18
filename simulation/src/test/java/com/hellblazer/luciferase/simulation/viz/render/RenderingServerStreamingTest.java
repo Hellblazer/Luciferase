@@ -12,6 +12,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hellblazer.luciferase.common.time.Clock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
@@ -410,6 +411,8 @@ class RenderingServerStreamingTest {
 
     // --- Test 10: Streaming Performance ---
 
+    // Asserts only elapsed wall-clock time, so it is a performance test (Luciferase-8znoq.73).
+    @Tag("performance")
     @Test
     void testStreamingPerformance() throws Exception {
         var startTime = System.currentTimeMillis();
