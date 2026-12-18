@@ -619,7 +619,12 @@ jobs:
           # The leading " | " composes with the always-on ${test.excluded.groups}=performance
           # exclusion in each module's surefire config (excludedGroups is a JUnit tag
           # expression, so "performance | memory-intensive" excludes either tag).
-          xvfb-run -a ./mvnw -batch-mode surefire:test -pl grpc,common,lucien,lucien-distributed,sentry,render,portal "-Drender.excludedGroups= | memory-intensive" "-Dportal.excludedGroups= | javafx" --file pom.xml
+          # -noreset (Luciferase-8znoq.82): render runs two forks against this one display. By default
+          # Xvfb resets when its last client disconnects; glfwInit failures with
+          # GLFW_PLATFORM_UNAVAILABLE fit that (the mechanism itself is not shown). Two JVMs looping glfwInit/window/glfwTerminate on one
+          # xvfb-run -a display failed 24 times in 3200 iterations by default and 0 times in 3200 with
+          # -noreset (scratch/8znoq.82-xvfb-noreset, run 50330651555).
+          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" ./mvnw -batch-mode surefire:test -pl grpc,common,lucien,lucien-distributed,sentry,render,portal "-Drender.excludedGroups= | memory-intensive" "-Dportal.excludedGroups= | javafx" --file pom.xml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
