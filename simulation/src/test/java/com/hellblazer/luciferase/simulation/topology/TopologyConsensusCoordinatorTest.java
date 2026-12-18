@@ -18,6 +18,7 @@ package com.hellblazer.luciferase.simulation.topology;
 
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.simulation.bubble.TetreeBubbleGrid;
 import com.hellblazer.luciferase.simulation.consensus.committee.MigrationProposal;
 import com.hellblazer.luciferase.simulation.consensus.committee.ProposalKind;
@@ -60,8 +61,8 @@ class TopologyConsensusCoordinatorTest {
         accountant = new EntityAccountant();
         coordinator = new TopologyConsensusCoordinator(bubbleGrid, 10_000L); // 10 second cooldown for testing
 
-        testClock = new TestClock();
-        testClock.setMillis(1000L);
+        testClock = new TestClock(0L);
+        testClock.setTime(1000L);
         coordinator.setClock(testClock);
 
         mockConsensus = Mockito.mock(ViewCommitteeConsensus.class);
@@ -127,7 +128,7 @@ class TopologyConsensusCoordinatorTest {
         assertTrue(result, "First proposal should be approved");
 
         // Advance time by only 5 seconds (less than 10 second cooldown)
-        testClock.setMillis(6000L);
+        testClock.setTime(6000L);
 
         // Second proposal should be rejected by cooldown
         var proposal2 = createSplitProposal(bubble.id());
@@ -151,7 +152,7 @@ class TopologyConsensusCoordinatorTest {
         coordinator.requestConsensus(proposal).join();
 
         // Advance time beyond cooldown (10 seconds)
-        testClock.setMillis(12000L);
+        testClock.setTime(12000L);
 
         // Second proposal should now pass cooldown
         var proposal2 = createSplitProposal(bubble.id());
@@ -178,7 +179,7 @@ class TopologyConsensusCoordinatorTest {
 
     @Test
     void testClockInjection() {
-        testClock.setMillis(5000L);
+        testClock.setTime(5000L);
 
         // Create bubble and first proposal
         bubbleGrid.createBubbles(1, (byte) 1, 10);
@@ -189,7 +190,7 @@ class TopologyConsensusCoordinatorTest {
         coordinator.requestConsensus(proposal).join();
 
         // Check remaining cooldown uses injected clock
-        testClock.setMillis(8000L); // 3 seconds after approval
+        testClock.setTime(8000L); // 3 seconds after approval
         long remaining = coordinator.getRemainingCooldown(bubble.id());
         assertEquals(7000L, remaining, "Remaining cooldown should use injected clock");
     }
@@ -246,20 +247,20 @@ class TopologyConsensusCoordinatorTest {
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
         addEntities(bubble, 5100);
 
-        testClock.setMillis(1000L);
+        testClock.setTime(1000L);
         var proposal = createSplitProposal(bubble.id());
         coordinator.requestConsensus(proposal).join();
 
         // Check remaining at various points
-        testClock.setMillis(4000L); // 3 seconds after
+        testClock.setTime(4000L); // 3 seconds after
         assertEquals(7000L, coordinator.getRemainingCooldown(bubble.id()),
                     "Remaining should be 7 seconds");
 
-        testClock.setMillis(8000L); // 7 seconds after
+        testClock.setTime(8000L); // 7 seconds after
         assertEquals(3000L, coordinator.getRemainingCooldown(bubble.id()),
                     "Remaining should be 3 seconds");
 
-        testClock.setMillis(12000L); // 11 seconds after (past cooldown)
+        testClock.setTime(12000L); // 11 seconds after (past cooldown)
         assertEquals(0L, coordinator.getRemainingCooldown(bubble.id()),
                     "Remaining should be 0 after cooldown elapsed");
     }
@@ -315,12 +316,12 @@ class TopologyConsensusCoordinatorTest {
         coordinator2.setConsensusProtocol(mockConsensus);
         coordinator2.setOwnershipResolver(fixedOwnerResolver(localDigest, localDigest));
 
-        testClock.setMillis(1000L);
+        testClock.setTime(1000L);
         var proposal = createSplitProposal(bubble.id());
         coordinator2.requestConsensus(proposal).join();
 
         // Check remaining cooldown is ~30 seconds
-        testClock.setMillis(2000L); // 1 second after
+        testClock.setTime(2000L); // 1 second after
         long remaining = coordinator2.getRemainingCooldown(bubble.id());
         assertEquals(29000L, remaining, "Default cooldown should be 30 seconds");
     }
@@ -389,7 +390,7 @@ class TopologyConsensusCoordinatorTest {
         // Advance time past the 10s cooldown so the rejected proposal clears the stage-1
         // cooldown gate and actually reaches the committee (otherwise it is short-circuited
         // before consensus and the test would be vacuous in a different way).
-        testClock.setMillis(12_000L);
+        testClock.setTime(12_000L);
         assertEquals(0L, coordinator.getRemainingCooldown(bubble.id()),
                      "Cooldown must have fully elapsed before the rejected proposal");
 
@@ -527,12 +528,12 @@ class TopologyConsensusCoordinatorTest {
                 : CompletableFuture.completedFuture(true));
 
         // Stage 1: A reserves at t=1000 and parks awaiting consensus.
-        testClock.setMillis(1000L);
+        testClock.setTime(1000L);
         var proposalA = createSplitProposal(bubbleId);
         var resultA = coordinator.requestConsensus(proposalA);
 
         // Stage 2: advance past the cooldown so B can reserve the same bubble (writes 12000).
-        testClock.setMillis(12_000L);
+        testClock.setTime(12_000L);
         var proposalB = createSplitProposal(bubbleId);
         var resultB = coordinator.requestConsensus(proposalB).join();
         assertTrue(resultB, "B must be approved and hold the live reservation at t=12000");
@@ -545,7 +546,7 @@ class TopologyConsensusCoordinatorTest {
 
         // Stage 4: B's reservation (t=12000) must survive. A third proposal 1s later is still inside
         // B's 10s cooldown and must be refused — proving B's reservation was not wiped by A.
-        testClock.setMillis(13_000L);
+        testClock.setTime(13_000L);
         var proposalC = createSplitProposal(bubbleId);
         assertFalse(coordinator.canProposeTopologyChange(proposalC),
                     "Third proposal must be refused: B's live reservation must survive A's restore "
@@ -596,7 +597,7 @@ class TopologyConsensusCoordinatorTest {
                 : CompletableFuture.completedFuture(true));
 
         // Stage 1: A reserves at t=1000.
-        testClock.setMillis(1000L);
+        testClock.setTime(1000L);
         var proposalA = createSplitProposal(bubbleId);
         var resultA = coordinator.requestConsensus(proposalA); // parks, awaiting aConsensus
 
@@ -605,7 +606,7 @@ class TopologyConsensusCoordinatorTest {
         // B reserves at t=12000 (past cooldown) — use 12000 for the cooldown check, but the
         // critical point is that A's token and B's token are now from different sequence numbers
         // even though both reservation timestamps could be identical.
-        testClock.setMillis(12_000L);
+        testClock.setTime(12_000L);
         var proposalB = createSplitProposal(bubbleId);
         var resultB = coordinator.requestConsensus(proposalB).join();
         assertTrue(resultB, "B must be approved and hold the live reservation");
@@ -617,7 +618,7 @@ class TopologyConsensusCoordinatorTest {
         assertFalse(resultA.join(), "A must be rejected");
 
         // Stage 4: B's entry must survive. A third proposal 1s after B is still in cooldown.
-        testClock.setMillis(13_000L);
+        testClock.setTime(13_000L);
         var proposalC = createSplitProposal(bubbleId);
         assertFalse(coordinator.canProposeTopologyChange(proposalC),
                     "C must be refused: B's live reservation must survive A's restore (unique-token ABA guard)");
@@ -799,24 +800,4 @@ class TopologyConsensusCoordinatorTest {
         );
     }
 
-    /**
-     * Test clock for deterministic time control.
-     */
-    private static class TestClock implements Clock {
-        private long millis;
-
-        public void setMillis(long millis) {
-            this.millis = millis;
-        }
-
-        @Override
-        public long currentTimeMillis() {
-            return millis;
-        }
-
-        @Override
-        public long nanoTime() {
-            return millis * 1_000_000L;
-        }
-    }
 }

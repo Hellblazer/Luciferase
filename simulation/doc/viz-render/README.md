@@ -181,7 +181,7 @@ Notable classes:
 - `RegionStreamerConcurrencyTest`: concurrent session handling
 - `RegionStreamerBatchingBenchmark`, `RegionStreamerPoolingBenchmark`, `OctreeBuilderBenchmark`: benchmark-style classes. No benchmark results are recorded in these docs.
 
-Testability: `RegionStreamer.WsContextWrapper` is a nested interface, so tests use small fakes instead of Mockito. Time comes from `com.hellblazer.luciferase.common.time.Clock`. Tests inject `TestClock` from `com.hellblazer.luciferase.simulation.distributed.integration`.
+Testability: `RegionStreamer.WsContextWrapper` is a nested interface, so tests use small fakes instead of Mockito. Time comes from `com.hellblazer.luciferase.common.time.Clock`. Tests inject `TestClock` from `com.hellblazer.luciferase.common.time`.
 
 ## Known gaps
 

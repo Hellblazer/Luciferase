@@ -1,7 +1,7 @@
 package com.hellblazer.luciferase.portal.web.service;
 
 import com.hellblazer.luciferase.common.time.Clock;
-import com.hellblazer.luciferase.portal.web.TestClock;
+import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;

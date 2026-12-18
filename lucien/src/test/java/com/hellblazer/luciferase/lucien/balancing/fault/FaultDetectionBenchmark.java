@@ -21,7 +21,7 @@ import org.openjdk.jmh.annotations.*;
 import org.openjdk.jmh.infra.Blackhole;
 
 import com.hellblazer.luciferase.common.time.Clock;
-import com.hellblazer.luciferase.simulation.distributed.integration.TestClock;
+import com.hellblazer.luciferase.common.time.TestClock;
 import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;

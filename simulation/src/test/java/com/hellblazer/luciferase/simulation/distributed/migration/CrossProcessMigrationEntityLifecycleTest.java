@@ -215,7 +215,7 @@ class CrossProcessMigrationEntityLifecycleTest {
     @Test
     void testDuplicateMigrationCleansUp() throws Exception {
         var entityId = "entity1";
-        var clock = new com.hellblazer.luciferase.simulation.distributed.integration.TestClock(1_000L);
+        var clock = new com.hellblazer.luciferase.common.time.TestClock(1_000L);
         var trackedSource = new ClockedBubble(clock);
         var trackedDest = new ClockedBubble(clock);
         trackedSource.put(entityId);
@@ -248,7 +248,7 @@ class CrossProcessMigrationEntityLifecycleTest {
         var entityId = "entity1";
 
         // Start two migrations of same entity concurrently
-        var clock = new com.hellblazer.luciferase.simulation.distributed.integration.TestClock(1_000L);
+        var clock = new com.hellblazer.luciferase.common.time.TestClock(1_000L);
         var trackedSource = new ClockedBubble(clock);
         var trackedDest = new ClockedBubble(clock);
         trackedSource.put(entityId);

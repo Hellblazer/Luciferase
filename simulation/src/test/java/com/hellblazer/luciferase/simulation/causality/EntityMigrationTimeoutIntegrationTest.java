@@ -18,7 +18,7 @@
 package com.hellblazer.luciferase.simulation.causality;
 
 import com.hellblazer.luciferase.simulation.delos.mock.MockFirefliesView;
-import com.hellblazer.luciferase.simulation.distributed.integration.TestClock;
+import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;

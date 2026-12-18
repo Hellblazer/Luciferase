@@ -8,7 +8,7 @@
  */
 package com.hellblazer.luciferase.simulation.viz.render;
 
-import com.hellblazer.luciferase.simulation.distributed.integration.TestClock;
+import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;

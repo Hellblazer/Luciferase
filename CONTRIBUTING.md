@@ -169,7 +169,7 @@ The real `PrepareRequest` in `MigrationProtocolMessages` has more components. Th
 
 ### Test Clock Usage
 
-There are five `TestClock` classes in test sources, one per module that needed it, and they differ. The `simulation` copy (`simulation/src/test/java/com/hellblazer/luciferase/simulation/distributed/integration/TestClock.java`) has the constructor `TestClock(long)`, `advance(long)` and `setTime(long)`. Check the copy in your module before use.
+There is one `TestClock`, `com.hellblazer.luciferase.common.time.TestClock`, in the `common` test-jar (`common/src/test/java/com/hellblazer/luciferase/common/time/TestClock.java`). A module uses it by adding `common` with `<type>test-jar</type>` and `<scope>test</scope>` to its test dependencies. It has the constructors `TestClock()` and `TestClock(long)`, and `advance(long)`, `setTime(long)`, `advanceNanos(long)` and `setNanos(long)`.
 
 ```java
 @Test

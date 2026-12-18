@@ -4,7 +4,7 @@ import com.hellblazer.luciferase.lucien.balancing.fault.DefaultPartitionRecovery
 import com.hellblazer.luciferase.lucien.balancing.fault.InMemoryPartitionTopology;
 import com.hellblazer.luciferase.lucien.balancing.fault.PartitionTopology;
 import com.hellblazer.luciferase.common.time.Clock;
-import com.hellblazer.luciferase.simulation.distributed.integration.TestClock;
+import com.hellblazer.luciferase.common.time.TestClock;
 
 import java.util.*;
 import java.util.concurrent.*;

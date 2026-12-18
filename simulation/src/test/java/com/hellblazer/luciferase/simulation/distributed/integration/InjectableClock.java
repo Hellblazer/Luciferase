@@ -22,7 +22,7 @@ package com.hellblazer.luciferase.simulation.distributed.integration;
  * Implementations:
  * <ul>
  * <li>{@link #system()} - delegates to System.currentTimeMillis()</li>
- * <li>{@link TestClock} - controllable test clock with skew injection</li>
+ * <li>{@link com.hellblazer.luciferase.common.time.TestClock} - controllable test clock with skew injection</li>
  * </ul>
  *
  * @author hal.hildebrand

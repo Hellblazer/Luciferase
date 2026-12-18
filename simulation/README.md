@@ -49,7 +49,7 @@ animator.close();
 Clock injection lets tests control time. The `Clock` interface lives in the `common` module (`com.hellblazer.luciferase.common.time.Clock`). `Clock.system()` delegates to the system clock; `Clock.fixed(long)` does not support `nanoTime()`.
 
 ```java
-// Test clock: implemented in src/test/java/.../distributed/integration/TestClock.java
+// Test clock: com.hellblazer.luciferase.common.time.TestClock, from the common test-jar
 var testClock = new TestClock(1000L);   // T=1000ms
 var migration = new CrossProcessMigration(dedup, metrics);
 migration.setClock(testClock);

@@ -14,19 +14,25 @@
  * You should have received a copy of the GNU Affero General Public License
  * along with this program. If not, see <http://www.gnu.org/licenses/>.
  */
-package com.hellblazer.luciferase.simulation.distributed.integration;
-
-import com.hellblazer.luciferase.common.time.Clock;
+package com.hellblazer.luciferase.common.time;
 
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Test clock implementation with controllable time for deterministic testing.
+ * The one {@link Clock} test double for deterministic time in tests. It lives in the {@code common} test-jar
+ * ({@code common:test-jar}); a module uses it by declaring that artifact with scope {@code test}.
  * <p>
- * Provides absolute (fixed) time mode only. All tests now use this mode,
- * so relative mode complexity has been removed.
+ * Millisecond and nanosecond time are two counters:
+ * <ul>
+ * <li>{@link #advance(long)} and {@link #setTime(long)} move both and keep {@code nanoTime() == currentTimeMillis()
+ * * 1_000_000} for as long as the nanosecond counter has not been moved on its own;</li>
+ * <li>{@link #advanceNanos(long)} and {@link #setNanos(long)} move the nanosecond counter only, for tests that
+ * measure an elapsed interval with {@link #nanoTime()} at a resolution finer than a millisecond.</li>
+ * </ul>
+ * The initial nanosecond value is {@code initialTime * 1_000_000}.
  * <p>
- * Thread-safe: Uses AtomicLong for time management.
+ * Thread-safe: each counter is an {@link AtomicLong}. A concurrent reader can see one counter updated and the
+ * other not yet, because {@link #advance(long)} and {@link #setTime(long)} update them one after the other.
  *
  * @author hal.hildebrand
  */
@@ -36,7 +42,8 @@ public class TestClock implements Clock {
     private final AtomicLong absoluteNanos;
 
     /**
-     * Creates a new test clock initialized to current system time.
+     * Creates a new test clock initialized to the current system time. Use {@link #TestClock(long)} when the test
+     * needs a reproducible start.
      */
     public TestClock() {
         long now = System.currentTimeMillis();
@@ -80,6 +87,28 @@ public class TestClock implements Clock {
     public void setTime(long timeMs) {
         absoluteTime.set(timeMs);
         absoluteNanos.set(timeMs * 1_000_000);
+    }
+
+    /**
+     * Advances the nanosecond counter only; {@link #currentTimeMillis()} is unchanged.
+     *
+     * @param deltaNanos nanoseconds to advance (must be non-negative)
+     * @throws IllegalArgumentException if deltaNanos is negative
+     */
+    public void advanceNanos(long deltaNanos) {
+        if (deltaNanos < 0) {
+            throw new IllegalArgumentException("Cannot advance by negative amount: " + deltaNanos);
+        }
+        absoluteNanos.addAndGet(deltaNanos);
+    }
+
+    /**
+     * Sets the nanosecond counter to an absolute value; {@link #currentTimeMillis()} is unchanged.
+     *
+     * @param nanos the absolute nanosecond value
+     */
+    public void setNanos(long nanos) {
+        absoluteNanos.set(nanos);
     }
 
     @Override
