@@ -353,7 +353,7 @@ class SimulationBubbleTest {
      * Wait, up to 10 seconds, until the controller thread has completed {@code ticks} ticks. Polls the
      * metrics counter, which is a LongAdder: reading a value of at least {@code ticks} gives the test thread a
      * happens-before edge to the tick counter write that precedes each recordTick call, so the
-     * {@code getTickCount()} assertions after this call are not racy reads of a plain field.
+     * {@code getTickCount()} assertions after this call are guaranteed to see at least that many ticks.
      */
     private static void awaitTicks(SimulationBubble sim, long ticks) throws InterruptedException {
         var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
@@ -388,7 +388,7 @@ class SimulationBubbleTest {
             if (calls++ == parkAtCall) {
                 parked.countDown();
                 try {
-                    release.await(10, TimeUnit.SECONDS);
+                    release.await(30, TimeUnit.SECONDS);  // longer than the test's park wait, so a slow test thread cannot be overtaken
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
