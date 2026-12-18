@@ -475,15 +475,15 @@ The workflow is `.github/workflows/maven.yml`. Its jobs are `compile`, five `tes
 2. **Test jobs**: five simulation batches, each selecting a `ci-batch-N` profile in `simulation/pom.xml`, plus `test-other-modules`. The jobs run in parallel and restore the compile cache.
 3. **Aggregator job** (`build-status`): fails if any test job failed
 
-**Test batches** (composition from the current workflow and `simulation/pom.xml`, checked 2026-12-16):
+**Test batches** (composition from the current workflow and `simulation/pom.xml`, checked 2026-12-18). Each simulation test class is in exactly one batch: `scripts/check-ci-coverage.sh` fails when two `ci-batch-N` profiles include the same class.
 
 | Job | Selection | Packages |
 |-----|-----------|----------|
-| test-batch-1 | `-pl simulation -Pci-batch-1` | bubble, behavior, metrics, validation, tumbler, viz, spatial, lifecycle, config, events, SingleBubble*Test (top-level simulation package) |
-| test-batch-2 | `-pl simulation -Pci-batch-2` | von, transport, integration, topology, animation, entity, persistence, scheduling, tick, spike, examples |
+| test-batch-1 | `-pl simulation -Pci-batch-1` | bubble, behavior, metrics (including topology/metrics), validation, tumbler, viz, spatial, lifecycle, config, events (including topology/events), SingleBubble*Test (top-level simulation package) |
+| test-batch-2 | `-pl simulation -Pci-batch-2` | von, transport, integration (the top-level simulation/integration package), topology (top-level classes only), animation, entity, persistence, scheduling, tick, examples |
 | test-batch-3 | `-pl simulation -Pci-batch-3` | causality, distributed/migration, distributed/grid |
 | test-batch-4 | `-pl simulation -Pci-batch-4` | distributed (top level), distributed/integration, distributed/network, delos |
-| test-batch-5 | `-pl simulation -Pci-batch-5` | consensus, ghost |
+| test-batch-5 | `-pl simulation -Pci-batch-5` | consensus (including consensus/committee/integration), ghost |
 | test-other-modules | `-pl grpc,common,lucien,lucien-distributed,sentry,render,portal` | All tests in those modules, with `render.excludedGroups` and `portal.excludedGroups` overridden to exclude memory-intensive and JavaFX tests |
 
 The longest batches were 2 and 4, at 8-9 minutes each in the 2026-01-13 runs (`.github/CI_PERFORMANCE_METRICS.md`). Those figures predate the current batch composition.

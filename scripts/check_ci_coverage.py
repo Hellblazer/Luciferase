@@ -19,6 +19,8 @@ Exit 1 when
      @DisabledIfEnvironmentVariable(named = "CI") gate (stale). The list names classes a
      batch includes but whose tests skip themselves when CI=true, so the batch job
      reports them as Skipped on GitHub.
+  7. a simulation *Test.java matches the includes of two or more ci-batch-N profiles (after
+     the applicable <exclude>s): the class would run once per batch, in every CI run.
 Exit 2 when an input cannot be read or parsed (a truncated pom, a missing file) or a
 non-vacuity floor is not met (a check that examined too little must not pass).
 
@@ -61,13 +63,9 @@ SIMULATION_TEST_EXCLUSIONS = [
 # Skipped and they only run on a host without CI set. Listed so that "in a batch" is not
 # read as "runs in CI". Each entry must match a batch-covered file that still carries the
 # CI gate; an entry that matches nothing, matches an uncovered file or whose file lost the
-# gate fails the check.
-SKIPPED_IN_CI = [
-    ("com/hellblazer/luciferase/simulation/examples/TwoNodeExampleTest.java",
-     "its only test is gated on CI=true (PrimeMover transform NPE under CI load), so ci-batch-2 "
-     "reports it Skipped on GitHub; it runs on lab hosts and developer machines",
-     "Luciferase-8znoq.59"),
-]
+# gate fails the check. The list is empty since Luciferase-8znoq.59 removed the gate from
+# examples/TwoNodeExampleTest (the only entry); the check and its fixtures stay for the next gate.
+SKIPPED_IN_CI = []
 
 # (path relative to a simulation test source root, reason). Files not named
 # *Test.java that contain @Test but match no surefire include, so their test
@@ -336,9 +334,12 @@ def main(argv):
     inc_re = {b: [glob_to_regex(g) for g in gs] for b, gs in batches.items()}
     exc_re = {b: [glob_to_regex(g) for g in g_excl + b_excl[b]] for b in batches}
 
+    def batches_of(rel):
+        return [b for b in sorted(batches)
+                if any(r.match(rel) for r in inc_re[b]) and not any(r.match(rel) for r in exc_re[b])]
+
     def covered(rel):
-        return any(any(r.match(rel) for r in inc_re[b]) and not any(r.match(rel) for r in exc_re[b])
-                   for b in batches)
+        return bool(batches_of(rel))
 
     files = {}  # rel path -> (full path, has @Test)
     for tr in ("src/test/java", "src/integration-test/java"):
@@ -370,6 +371,14 @@ def main(argv):
         else:
             fail(f"simulation test 'simulation/.../{t}' matches no ci-batch-N include and is not in "
                  "SIMULATION_TEST_EXCLUSIONS")
+
+    duplicated = 0
+    for t in test_files:
+        bs = batches_of(t)
+        if len(bs) > 1:
+            duplicated += 1
+            fail(f"simulation test 'simulation/.../{t}' matches {len(bs)} batches ({', '.join(bs)}) and "
+                 "would run once per batch; narrow the includes so that each class is in exactly one")
 
     skipped_checked = 0
     for e in skipped_in_ci:
@@ -415,7 +424,7 @@ def main(argv):
     print(f"check-ci-coverage: modules={len(modules)} with-tests={len(with_tests)} "
           f"test-commands={sum(1 for c in cmds if c[2])} batches={len(batches)}; simulation *Test.java "
           f"examined={len(test_files)} uncovered={len(uncovered)} on-exclusion-list={excluded}; "
-          f"unnamed @Test files found={unnamed_found}; skipped-in-CI entries checked={skipped_checked}")
+          f"in-two-batches={duplicated}; unnamed @Test files found={unnamed_found}; skipped-in-CI entries checked={skipped_checked}")
     for m in errors:
         print("ERROR:", m, file=sys.stderr)
     if errors:

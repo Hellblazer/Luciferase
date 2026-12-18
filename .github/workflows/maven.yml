@@ -629,6 +629,20 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
 
+      # Crash evidence for render's GL tests (Luciferase-8znoq.81): a forked JVM that dies
+      # (exit 134) leaves hs_err_pid<pid>.log under render/target (-XX:ErrorFile in render's
+      # surefire argLine) and surefire's *.dumpstream / *.dump files in surefire-reports.
+      # Failure only: a green run skips this step and uploads nothing.
+      - name: Upload render crash evidence
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: render-crash-evidence
+          path: |
+            render/target/surefire-reports/**
+            render/target/hs_err*
+          retention-days: 7
+
       # Per-module executed-test counts for the floor check in build-status
       # (scripts/check_test_floors.py). Runs even when the tests failed; the job
       # result is judged by build-status, a missing or empty report set by the floor check.
