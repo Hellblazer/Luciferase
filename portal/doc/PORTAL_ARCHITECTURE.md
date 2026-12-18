@@ -18,7 +18,7 @@ portal/
 ├── Grid.java, CubicGrid.java, RDGCS.java, Tetrahedral.java, RDG.java
 ├── LuciferaseLauncher.java                              # menu of demos
 ├── mesh/                                                # meshes, polyhedra, adjacency, explorers, spatial views
-│   ├── polyhedra/  (plato, archimedes, sphere)
+│   ├── polyhedra/  (plato, archimedes)
 │   ├── struct/     (adjacency structures)
 │   ├── spatial/    (TetreeView, ScaledTetreeView, CellViews)
 │   ├── explorer/   (GeometryViewer, RDGridViewer, TetreeInspector, grid/GridInspector)
@@ -50,7 +50,7 @@ The `doc/` directory holds this document and the other portal guides.
 - `Mesh` (`portal.mesh`): vertex positions and normals in lists, and faces that index them. `toObjFile` writes OBJ.
 - `Face` and `Edge` (`portal.mesh`): polygon faces of any vertex count, and edges between two vertex indices.
 - `Polyhedron` (`portal.mesh.polyhedra`): a `Mesh` with Conway-style operations: `ambo`, `dual`, `expand`, `gyro`, `kis`, `snub`, `truncate`, `subdivide` and others. `propellor` is spelled that way in the code.
-- Solids: Platonic solids (`plato`: `Tetrahedron`, `Cube`, `Dodecahedron`, `Icosahedron`), Archimedean solids (`archimedes`: `RhombicDodecahedron`), and spheres (`sphere`: `Icosphere`, `Goldberg`). Prisms and pyramids are in `polyhedra` directly.
+- Solids: Platonic solids (`plato`: `Tetrahedron`, `Cube`, `Dodecahedron`) and Archimedean solids (`archimedes`: `RhombicDodecahedron`). `ThreeOrthoscheme` is in `polyhedra` directly.
 - Adjacency (`portal.mesh.struct`): `EdgeToAdjacentFace`, `VertexToAdjacentFace`, `OrderedVertexToAdjacentEdge`, `OrderedVertexToAdjacentFace`.
 
 The package has no mesh file loader. See `MESH_HANDLING_GUIDE.md`.

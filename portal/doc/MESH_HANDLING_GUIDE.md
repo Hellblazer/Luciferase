@@ -11,10 +11,9 @@ This describes the mesh classes in `portal/src/main/java/com/hellblazer/lucifera
 - **Face**: a polygon with any number of vertices. Methods include `centroid()`, `getFaceNormal()`, `divideIntoTriangles()`, `getVertices()`, `getEdges()` and `constructMeshView()`.
 - **Edge**: two vertex indices, with `getEnds()`, `getEndLocations()` and `createLine(double radius)`.
 - **Polyhedron**: `extends Mesh`. A polyhedron is a mesh and is used as one.
-- **Platonic solids** (`polyhedra/plato`): `Tetrahedron`, `Cube`, `Dodecahedron`, `Icosahedron`. Each extends `PlatonicSolid`, which extends `Polyhedron`.
+- **Platonic solids** (`polyhedra/plato`): `Tetrahedron`, `Cube`, `Dodecahedron`. Each extends `PlatonicSolid`, which extends `Polyhedron`.
 - **Archimedean solids** (`polyhedra/archimedes`): `RhombicDodecahedron`, `ArchimedeanSolid`.
-- **Spheres** (`polyhedra/sphere`): `Icosphere`, `Goldberg`.
-- **Other shapes**: `Prism`, `Pyramid`, `ThreeOrthoscheme`.
+- **Other shapes**: `ThreeOrthoscheme`.
 - **Adjacency** (`struct`): see below.
 - **Utilities** (`util`): `Canonicalize`, `Geometry`, `PolyhedraUtils`, `Struct`, `VectorMath`.
 
@@ -25,12 +24,10 @@ The package has no mesh file loader. `Mesh` writes OBJ with `toObjFile`.
 ```java
 import com.hellblazer.luciferase.portal.mesh.Mesh;
 import com.hellblazer.luciferase.portal.mesh.polyhedra.plato.Cube;
-import com.hellblazer.luciferase.portal.mesh.polyhedra.plato.Icosahedron;
-import com.hellblazer.luciferase.portal.mesh.polyhedra.sphere.Icosphere;
+import com.hellblazer.luciferase.portal.mesh.polyhedra.plato.Dodecahedron;
 
 Mesh cube = new Cube(1.0);                 // edge length
-Mesh ico = new Icosahedron(2.0);           // edge length
-Mesh sphere = new Icosphere(1.0, 3);       // circumradius, subdivisions
+Mesh dodecahedron = new Dodecahedron(2.0); // edge length
 ```
 
 For a mesh built by hand, use `Mesh.addVertexPositions(Vector3d...)`, `addVertexNormals(Vector3d...)`, and add faces with the `Face` constructors. The constructors and methods are in `Mesh.java` and `Face.java`.
@@ -57,7 +54,7 @@ The list also includes `bevel`, `chamfer`, `edgeMedial`, `exalt`, `join`, `lace`
 Chaining works because each operation returns a `Polyhedron`:
 
 ```java
-Polyhedron soccerBall = new Icosahedron(1.0).truncate();
+Polyhedron truncatedCube = new Cube(1.0).truncate();
 ```
 
 ## Faces and vertices
@@ -103,4 +100,4 @@ mesh.toObjFile(new File("output.obj"));    // throws IOException
 
 - Normals are set through `setVertexNormals` or `addVertexNormal`. `Mesh` has no `generateNormals` method.
 - `Mesh` has no `calculateCentroid` method. Compute the centroid from `getVertices` or from the faces.
-- `Polyhedron.subdivide()` takes no arguments. `Icosphere` and `Goldberg` take a circumradius and a subdivision count.
+- `Polyhedron.subdivide()` takes no arguments.
