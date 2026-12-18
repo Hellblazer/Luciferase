@@ -683,8 +683,10 @@ jobs:
           printf '%s' "$NEEDS_JSON" > "$RUNNER_TEMP/needs.json"
           args=()
           if [ "${{ github.event_name }}" = pull_request ]; then
-            # Test sources the PR deleted or renamed, named in the failure output.
-            git diff --name-status HEAD^1 HEAD -- '*/src/test/*' > "$RUNNER_TEMP/changed.txt"
+            # What the PR changed among test sources, poms and this workflow: a count above
+            # a floor fails only when the PR touches one of them; the deleted or renamed
+            # test sources are named in the failure output.
+            git diff --name-status HEAD^1 HEAD -- '*/src/test/*' '*pom.xml' .github/workflows/maven.yml > "$RUNNER_TEMP/changed.txt"
             args=(--changed "$RUNNER_TEMP/changed.txt")
           fi
           scripts/check-test-floors.sh check --floors .github/test-floors.json --needs "$RUNNER_TEMP/needs.json" "${args[@]}"
@@ -700,5 +702,13 @@ jobs:
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
         run: |
+          if ! git rev-parse --verify -q HEAD^1 > /dev/null; then
+            echo "::error::cannot compare floors: the merge commit has no first parent (checkout fetch-depth must be 2)"
+            exit 1
+          fi
+          if ! git cat-file -e HEAD^1:.github/test-floors.json 2> /dev/null; then
+            echo "::notice::the base branch has no .github/test-floors.json: nothing to compare, no floor is lowered"
+            exit 0
+          fi
           git show HEAD^1:.github/test-floors.json > "$RUNNER_TEMP/base-floors.json"
           scripts/check-test-floors.sh lowered --floors .github/test-floors.json --base "$RUNNER_TEMP/base-floors.json"

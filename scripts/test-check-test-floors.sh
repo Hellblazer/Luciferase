@@ -81,8 +81,13 @@ expectx() {
 
 # src ROOT MODULE CLASS [with-tests] : a test source file src/test/java/<CLASS as path>.java
 src() {
-  local f="$1/$2/src/test/java/$(echo "$3" | tr . /).java"; mkdir -p "$(dirname "$f")"
-  if [ "${4:-}" = with-tests ]; then printf 'class X { @Test void t() {} }\n' > "$f"; else printf 'class X { void helper() {} }\n' > "$f"; fi
+  local f="$1/$2/src/test/java/$(echo "$3" | tr . /).java" cls="${3##*.}"; mkdir -p "$(dirname "$f")"
+  if [ "${4:-}" = with-tests ]; then printf 'class %s { @Test void t() {} }\n' "$cls" > "$f"; else printf 'class %s { void helper() {} }\n' "$cls" > "$f"; fi
+}
+
+# srcc ROOT MODULE CLASS CONTENT : a test source file with the given text
+srcc() {
+  local f="$1/$2/src/test/java/$(echo "$3" | tr . /).java"; mkdir -p "$(dirname "$f")"; printf '%s\n' "$4" > "$f"
 }
 
 # ---- summarize --------------------------------------------------------------
@@ -138,14 +143,40 @@ expect "healthy run passes and prints the table" 0 'simulation +10 +1 +10 +0 +0 
 expect "table header names module, executed, floor" 0 'module +executed +skipped +floor' "$D/f.json" "$D/n.json"
 
 build rise; report "$D/j3" alpha XTest 40 0; rebuild_needs
-expect "counts above the floor fail (exact floors): table says ABOVE with the headroom" 1 'alpha +48 +0 +8 +40 +0 +ABOVE' "$D/f.json" "$D/n.json"
-expect "above the floor: failure names the module, count and floor" 1 "module 'alpha' executed 48 tests, floor is 8" "$D/f.json" "$D/n.json"
-expect "above the floor: failure says which line to change to which number" 1 'change "alpha": 8 to "alpha": 48 in .*f\.json' "$D/f.json" "$D/n.json"
-expect "above the floor: help says a PR that adds tests raises the floor" 1 'Added tests: raise the floor' "$D/f.json" "$D/n.json"
-expect "above the floor: other modules at their floor stay ok" 1 'simulation +10 +1 +10 +0 +0 +ok' "$D/f.json" "$D/n.json"
+src "$D/src" alpha MissingTest with-tests
+CF="$TMP/cf"; mkdir -p "$CF"
+printf 'A\talpha/src/test/java/NewTest.java\n' > "$CF/test.txt"
+printf 'D\talpha/src/test/java/GoneTest.java\n' > "$CF/deleted.txt"
+printf 'R100\talpha/src/test/java/OldTest.java\talpha/src/test/java/NewName.java\n' > "$CF/renamed.txt"
+printf 'M\talpha/pom.xml\n' > "$CF/pom.txt"
+printf 'M\tpom.xml\n' > "$CF/rootpom.txt"
+printf 'M\t.github/workflows/maven.yml\n' > "$CF/workflow.txt"
+printf 'M\tREADME.md\nM\talpha/src/main/java/A.java\nM\t.github/test-floors.json\nM\t.github/workflows/other.yml\nM\talpha/src/main/resources/pom.xml.txt\n' > "$CF/other.txt"
+: > "$CF/empty.txt"
+AB=(check --floors "$D/f.json" --needs "$D/n.json" --src-root "$D/src")
+expectx "above the floor, no changed-files list (a push): exit 0 with a warning annotation" 0 "^::warning::module 'alpha' executed 48 tests, floor is 8" "${AB[@]}"
+expectx "above the floor: the table says ABOVE with the headroom" 0 'alpha +48 +0 +8 +40 +0 +ABOVE' "${AB[@]}"
+expectx "above the floor: the warning says which line to change to which number" 0 'change "alpha": 8 to "alpha": 48 in .*f\.json' "${AB[@]}"
+expectx "above the floor: the warning says why it may be above and to rebase" 0 'tests were added, a skip no longer applies, or main.s floor moved since this branch was cut; rebase and take the count from this run' "${AB[@]}"
+expectx "above the floor: other modules at their floor stay ok" 0 'simulation +10 +1 +10 +0 +0 +ok' "${AB[@]}"
+expectx "above the floor: no class listing and no below-floor causes are printed" 0 '!no report in any job|newly tagged performance' "${AB[@]}"
+expectx "above the floor, PR with no relevant file: warning only (exit 0)" 0 '^::warning::module .alpha. executed 48' "${AB[@]}" --changed "$CF/other.txt"
+expectx "above the floor, PR with an empty changed list: warning only" 0 '^::warning::module .alpha. executed 48' "${AB[@]}" --changed "$CF/empty.txt"
+expectx "above the floor, PR that adds a test source: fails" 1 "^FAIL: module 'alpha' executed 48 tests, floor is 8: change \"alpha\": 8 to \"alpha\": 48" "${AB[@]}" --changed "$CF/test.txt"
+expectx "above the floor, PR that deletes a test source: fails" 1 "^FAIL: module 'alpha' executed 48" "${AB[@]}" --changed "$CF/deleted.txt"
+expectx "above the floor, PR that renames a test source: fails" 1 "^FAIL: module 'alpha' executed 48" "${AB[@]}" --changed "$CF/renamed.txt"
+expectx "above the floor, PR that changes a module pom.xml: fails" 1 "^FAIL: module 'alpha' executed 48" "${AB[@]}" --changed "$CF/pom.txt"
+expectx "above the floor, PR that changes the root pom.xml: fails" 1 "^FAIL: module 'alpha' executed 48" "${AB[@]}" --changed "$CF/rootpom.txt"
+expectx "above the floor, PR that changes maven.yml: fails" 1 "^FAIL: module 'alpha' executed 48" "${AB[@]}" --changed "$CF/workflow.txt"
+expectx "above the floor, failing: help says a PR that adds tests raises the floor" 1 'Added tests: raise the floor' "${AB[@]}" --changed "$CF/test.txt"
+expectx "above the floor, failing: no ::warning:: line, no below-floor causes, no class listing" 1 '!::warning::|newly tagged performance|no report in any job' "${AB[@]}" --changed "$CF/test.txt"
+expectx "above the floor, warning only: no FAIL line and no help text" 0 '!FAIL|Added tests: raise' "${AB[@]}" --changed "$CF/other.txt"
+expectx "above the floor, warning only: ends with OK and the warning count" 0 'check-test-floors: OK \(1 warning' "${AB[@]}" --changed "$CF/other.txt"
 
 build mixed; report "$D/j3" alpha XTest 2 0; floors "$D/f.json" simulation=11 alpha=8 beta=3; rebuild_needs
-expect "one module above and one below are both reported" 1 "module 'alpha' executed 10 tests, floor is 8" "$D/f.json" "$D/n.json"
+expect "one module above and one below are both reported (the above one as a warning)" 1 "module 'alpha' executed 10 tests, floor is 8" "$D/f.json" "$D/n.json"
+expect "a module below its floor fails even where an above one only warns" 1 '^::warning::module .alpha.' "$D/f.json" "$D/n.json"
+expect "below floor with one module above: the below-floor causes are printed" 1 'a test newly tagged performance' "$D/f.json" "$D/n.json"
 expect "one module above and one below: the below one too" 1 "module 'simulation' executed 10 tests, floor is 11" "$D/f.json" "$D/n.json"
 
 build hdr; rebuild_needs
@@ -176,6 +207,10 @@ expect "a job whose tests are all skipped fails" 1 "job 'j2' executed 0 tests" "
 
 build nomod; rm -rf "$D/j3/beta"; rebuild_needs
 expect "a floored module with no reports at all fails" 1 "module 'beta' executed 0 tests, floor is 3 \(no reports found" "$D/f.json" "$D/n.json"
+src "$D/src" beta BTest with-tests; src "$D/src" beta sub.BOtherTest with-tests; src "$D/src" beta BHelper
+expectx "a floored module with no report at all: says all N of its test classes have no report" 1 'all 2 of its test classes have no report' check --floors "$D/f.json" --needs "$D/n.json" --src-root "$D/src"
+expectx "a floored module with no report at all: its classes are named" 1 'no report in any job \(2\): BTest, sub\.BOtherTest' check --floors "$D/f.json" --needs "$D/n.json" --src-root "$D/src"
+expectx "a floored module with no report at all: does not claim no class is missing" 1 '!no test class is missing' check --floors "$D/f.json" --needs "$D/n.json" --src-root "$D/src"
 
 build nofloorskip; report "$D/j3" gamma GTest 3 3; rebuild_needs
 expect "a new module whose tests are all skipped and has no floor fails" 1 "module 'gamma' has reports \\(0 executed, 3 skipped\\) but no floor" "$D/f.json" "$D/n.json"
@@ -187,8 +222,6 @@ expect "a summary labelled for another job's slot fails" 1 "job 'j2' published a
 build dup; report "$D/j1" simulation SharedTest 4 0; report "$D/j2" simulation SharedTest 4 0
 floors "$D/f.json" simulation=18 alpha=8 beta=3; rebuild_needs
 expect "a class run by two jobs is counted twice and shown in the dup column" 0 'simulation +18 +1 +18 +0 +1/\+4 +ok' "$D/f.json" "$D/n.json"
-floors "$D/f.json" simulation=19 alpha=8 beta=3
-expect "below floor after a duplicate is removed: failure text says removing a duplicate lowers the count" 1 'removing the duplicate lowers' "$D/f.json" "$D/n.json"
 
 build nofloor; report "$D/j3" gamma GTest 2 0; rebuild_needs
 expect "a module with tests but no floor fails" 1 "module 'gamma' has reports \(2 executed, 0 skipped\) but no floor" "$D/f.json" "$D/n.json"
@@ -257,13 +290,70 @@ lowered "the failure says to name a Luciferase- bead in the PR" 1 'Luciferase-<i
 lowered "an empty PR body (null in the payload) does not satisfy it" 1 "floor of 'alpha' lowered" "Delete tests" "" lowered.json
 lowered "a lowered floor with a bead in the body passes" 0 'names Luciferase-8znoq\.58' "Delete tests" "Removes dead tests. Bead Luciferase-8znoq.58." lowered.json
 lowered "a lowered floor with a bead in the title passes" 0 'names Luciferase-qv0vf' "Luciferase-qv0vf: drop tests" "" lowered.json
-lowered "a bead of another project does not satisfy it" 1 "floor of 'alpha' lowered" "Delete tests" "see nexus-5f and bd-12" lowered.json
+lowered "a bead of another project does not satisfy it" 1 "floor of 'alpha' lowered" "Delete tests" "see nexus-5fx and bd-123abc" lowered.json
 lowered "the bare prefix does not satisfy it" 1 "floor of 'alpha' lowered" "Delete tests" "Luciferase- and Luciferase-x" lowered.json
 lowered "a removed module floor counts as lowered" 1 "floor of 'beta' lowered from 3 to none \\(removed\\)" "Remove beta" "" removed.json
 lowered "a removed module floor passes with a bead" 0 'names Luciferase-abc12' "Remove beta" "Luciferase-abc12" removed.json
 expectx "a missing base file is exit 2" 2 'cannot read base floors file' lowered --floors "$LB/same.json" --base "$LB/none.json"
 echo '{"modules": {}}' > "$LB/bad.json"
 expectx "an invalid base file is exit 2" 2 'must be' lowered --floors "$LB/same.json" --base "$LB/bad.json"
+
+
+# ---- classes CI is expected not to run are filtered; the rest is actionable ---
+build filt; floors "$D/f.json" simulation=10 alpha=99 beta=3
+src "$D/src" alpha RealMissingTest with-tests
+srcc "$D/src" alpha AbstractBaseTest 'abstract class AbstractBaseTest { @Test void t() {} }'
+srcc "$D/src" alpha PerfCaseTest '@Tag("performance")
+public class PerfCaseTest { @Test void t() {} }'
+srcc "$D/src" alpha MemCaseTest '@Tag("memory-intensive") class MemCaseTest { @Test void t() {} }'
+srcc "$D/src" alpha DisabledCaseTest '@Disabled("x")
+class DisabledCaseTest { @Test void t() {} }'
+srcc "$D/src" alpha MyBenchmarkTest 'class MyBenchmarkTest { @Test void t() {} }'
+srcc "$D/src" alpha SomeChecks 'class SomeChecks { @Test void t() {} }'
+srcc "$D/src" alpha p.integration.multiprocess.ProcTest 'package p.integration.multiprocess;
+class ProcTest { @Test void t() {} }'
+srcc "$D/src" alpha BaseTagged '@Tag("javafx")
+abstract class BaseTagged { }'
+srcc "$D/src" alpha InheritsTagTest 'class InheritsTagTest extends BaseTagged { @Test void t() {} }'
+srcc "$D/src" alpha MethodTagTest 'class MethodTagTest { @Tag("performance") @Test void t() {} }'
+srcc "$D/src" alpha SkipsItselfTest '@EnabledIfEnvironmentVariable(named = "X", matches = "1")
+class SkipsItselfTest { @Test void t() {} }'
+srcc "$D/src" alpha AssumingTest 'class AssumingTest { @Test void t() { assumeTrue(false); } }'
+report "$D/j3" alpha SkipsItselfTest 2 2; report "$D/j3" alpha AssumingTest 2 2; report "$D/j3" alpha p.q.PkgTest 3 3
+src "$D/src" alpha p.q.PkgTest with-tests
+rebuild_needs
+FA=(check --floors "$D/f.json" --needs "$D/n.json" --src-root "$D/src")
+expectx "a real missing class is listed" 1 'no report in any job \(2\): MethodTagTest, RealMissingTest' "${FA[@]}"
+expectx "abstract, class-level performance, memory-intensive, @Disabled, Benchmark, non-matching name, multiprocess and an inherited tag are not listed" 1 '!no report in any job[^:]*: .*(AbstractBase|PerfCase|MemCase|DisabledCase|MyBenchmark|SomeChecks|ProcTest|InheritsTag)' "${FA[@]}"
+expectx "a method-level tag does not hide the class" 1 'no report in any job \(2\): MethodTagTest' "${FA[@]}"
+expectx "the output says how many expected-absent classes were filtered, with the reasons" 1 'left out as not expected to run in CI \(10\): 1 @Disabled, 1 abstract' "${FA[@]}"
+expectx "executed-nothing list skips classes that skip themselves by condition or assumption" 1 'executed 0 tests \(1\): p\.q\.PkgTest' "${FA[@]}"
+expectx "classes that skip themselves are counted among the filtered ones" 1 '2 skips itself by condition' "${FA[@]}"
+
+# changed classes first, under the cap
+build cap; floors "$D/f.json" simulation=10 alpha=99 beta=3
+for i in $(seq -w 1 25); do src "$D/src" alpha "AMissing${i}Test" with-tests; done
+src "$D/src" alpha ZChangedTest with-tests
+rebuild_needs
+printf 'M\talpha/src/test/java/ZChangedTest.java\n' > "$D/chg.txt"
+CA=(check --floors "$D/f.json" --needs "$D/n.json" --src-root "$D/src")
+expectx "a list longer than the cap says how many more" 1 'no report in any job \(26\): .*, \.\.\. and 6 more' "${CA[@]}"
+expectx "without a changed list the cap cuts alphabetically" 1 '!no report in any job[^:]*: .*ZChangedTest' "${CA[@]}"
+expectx "classes changed by the PR are listed first, within the cap" 1 'no report in any job \(26\): ZChangedTest \[changed\], AMissing01Test' "${CA[@]}" --changed "$D/chg.txt"
+
+# a file whose declared class has another name
+build decl; floors "$D/f.json" simulation=10 alpha=10 beta=3
+srcc "$D/src" alpha von.RecoveryFileTest 'package von;
+class RecoveryDeclTest { @Test void t() {} }'
+report "$D/j3" alpha von.RecoveryDeclTest 1 0; rebuild_needs
+DA=(check --floors "$D/f.json" --needs "$D/n.json" --src-root "$D/src")
+expectx "a class declared under another name than its file is named in the per-class group" 1 'alpha +von\.RecoveryDeclTest +1' "${DA[@]}"
+expectx "a class declared under another name than its file is not reported missing" 1 '!no report in any job[^:]*: .*Recovery' "${DA[@]}"
+build decl2; floors "$D/f.json" simulation=10 alpha=9 beta=3
+srcc "$D/src" alpha von.RecoveryFileTest 'package von;
+class RecoveryDeclTest { @Test void t() {} }'
+rebuild_needs
+expectx "a declared class with no report is named by its declared name" 1 'no report in any job \(1\): von\.RecoveryDeclTest' check --floors "$D/f.json" --needs "$D/n.json" --src-root "$D/src"
 
 # ---- inputs -----------------------------------------------------------------
 build badf; rebuild_needs; echo '{"modules": {}}' > "$D/f.json"
