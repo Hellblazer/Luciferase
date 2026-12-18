@@ -295,8 +295,7 @@
                         <include>**/scheduling/**/*Test.java</include>
                         <include>**/tick/**/*Test.java</include>
                         <include>**/spike/**/*Test.java</include>
-                        <!-- examples/TwoNodeExampleTest spawns two JVMs; it skips itself when CI=true
-                             (PrimeMover transform NPE under CI load), so on GitHub it reports Skipped -->
+                        <!-- examples/TwoNodeExampleTest spawns two JVMs on dynamic localhost ports -->
                         <include>**/examples/**/*Test.java</include>
                     </includes>
                 </configuration>

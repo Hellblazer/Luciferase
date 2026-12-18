@@ -1,14 +1,14 @@
 # Disabled Tests Policy - Simulation Module
 
-**Last Updated**: 2026-12-17
-**Status**: Current. Inventory counted from `simulation/src/test` on 2026-12-17.
+**Last Updated**: 2026-12-18
+**Status**: Current. Inventory counted from `simulation/src/test` on 2026-12-18.
 **Scope**: Simulation module. The project-wide policy is in [TEST_FRAMEWORK_GUIDE.md](../../TEST_FRAMEWORK_GUIDE.md#flaky-test-handling).
 
 ## Summary
 
 On 2026-12-17 the simulation test tree had:
 
-- 34 `@DisabledIfEnvironmentVariable(named = "CI", matches = "true", ...)` annotations in 22 test files. These tests run locally and are skipped in CI.
+- 33 `@DisabledIfEnvironmentVariable(named = "CI", matches = "true", ...)` annotations in 21 test files (34 in 22 before `TwoNodeExampleTest` lost its gate under Luciferase-8znoq.59). These tests run locally and are skipped in CI.
 - 3 `@Disabled` annotations, all on manual benchmarks. They run through `main()` or with JUnit's condition override.
 
 ## Policy
@@ -34,7 +34,7 @@ Manual benchmarks use class- or method-level `@Disabled` with a reason that says
 
 ## Inventory
 
-The 22 files that carry `@DisabledIfEnvironmentVariable`, relative to `simulation/src/test/java/com/hellblazer/luciferase/simulation/`:
+The 21 files that carry `@DisabledIfEnvironmentVariable`, relative to `simulation/src/test/java/com/hellblazer/luciferase/simulation/`:
 
 ```
 animation/VolumeAnimatorGhostTest.java
@@ -54,7 +54,6 @@ distributed/integration/HeapMonitorTest.java
 distributed/migration/MigrationOracleTest.java
 distributed/migration/OptimisticMigratorTest.java
 distributed/network/FailureRecoveryTest.java
-examples/TwoNodeExampleTest.java
 ghost/P2PGhostChannelTest.java
 lifecycle/LifecycleCoordinatorTest.java
 viz/render/EntityStreamConsumerTest.java

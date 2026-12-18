@@ -61,7 +61,7 @@ The five simulation batches are Maven profiles `ci-batch-1` to `ci-batch-5` in `
 | Batch | Profile | Test packages (surefire includes) |
 |-------|---------|-----------------------------------|
 | 1 | `ci-batch-1` | bubble, behavior, metrics, validation, tumbler, viz, spatial, lifecycle, config, events, and `SingleBubble*Test` in the top-level simulation package |
-| 2 | `ci-batch-2` | von, transport, integration, topology, animation, entity, persistence, scheduling, tick, spike, examples (`TwoNodeExampleTest` skips itself when `CI=true`) |
+| 2 | `ci-batch-2` | von, transport, integration, topology, animation, entity, persistence, scheduling, tick, spike, examples |
 | 3 | `ci-batch-3` | causality, distributed/migration, distributed/grid |
 | 4 | `ci-batch-4` | distributed (top level), distributed/integration, distributed/network, delos |
 | 5 | `ci-batch-5` | consensus, ghost |

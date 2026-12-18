@@ -9,7 +9,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -45,6 +44,12 @@ public class TwoNodeExampleTest {
 
     /** Ceiling on how long in-flight departures get to arrive after both nodes are frozen. */
     private static final Duration SETTLE_TIMEOUT = Duration.ofSeconds(5);
+
+    /** Departures each node must have dispatched before the freeze, so entities have crossed x=50 both ways. */
+    private static final int MIN_DEPARTURES_PER_NODE = 3;
+
+    /** Ceiling on how long the nodes get to reach {@link #MIN_DEPARTURES_PER_NODE}. */
+    private static final Duration MIGRATION_TIMEOUT = Duration.ofSeconds(20);
 
     private final List<Process> processes = new ArrayList<>();
     private final List<Path> logFiles = new ArrayList<>();
@@ -83,11 +88,6 @@ public class TwoNodeExampleTest {
 
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    @DisabledIfEnvironmentVariable(
-        named = "CI",
-        matches = "true",
-        disabledReason = "Flaky: PrimeMover bytecode transformation issue under CI load (NullPointerException in Devi.java futureSailor field)"
-    )
     void testTwoNodeEntityMigration() throws Exception {
         // Setup: Dynamic ports for gRPC servers
         var node1Port = findAvailablePort();
@@ -124,9 +124,13 @@ public class TwoNodeExampleTest {
             .isTrue();
         System.out.println("✓ Entity migration detected");
 
-        // Phase 4: Let simulation run for 10 seconds to accumulate migrations
-        System.out.println("Letting simulation run for 10 seconds...");
-        Thread.sleep(10_000);
+        // Phase 4: Wait until entities have crossed the boundary in both directions several times, so the
+        // accounting below covers many migrations and not only the first arrival.
+        assertThat(pollForMigrations(node1, node2, MIN_DEPARTURES_PER_NODE, MIGRATION_TIMEOUT))
+            .as("Each node should dispatch at least %d departures within %s", MIN_DEPARTURES_PER_NODE,
+                MIGRATION_TIMEOUT)
+            .isTrue();
+        System.out.println("✓ Entities migrated in both directions");
 
         // Phase 5: Verify no entity duplication or loss
         // Freeze both nodes, then both counts must sum to the 50 spawned entities
@@ -244,6 +248,28 @@ public class TwoNodeExampleTest {
 
         var lines = Files.readAllLines(logFile);
         return lines.stream().anyMatch(line -> line.contains(marker));
+    }
+
+    /**
+     * Poll REPORT on both nodes until each has dispatched at least {@code minDepartures} departures.
+     * Returns false when the deadline passes first.
+     */
+    private boolean pollForMigrations(Process node1, Process node2, int minDepartures, Duration timeout)
+    throws Exception {
+        var deadline = System.nanoTime() + timeout.toNanos();
+        while (true) {
+            var r1 = report(0, node1);
+            var r2 = report(1, node2);
+            if (r1.sent() >= minDepartures && r2.sent() >= minDepartures) {
+                System.out.println("  Departures before freeze: Node 1 " + r1 + ", Node 2 " + r2);
+                return true;
+            }
+            if (System.nanoTime() > deadline) {
+                System.err.println("Timeout waiting for departures: Node 1 " + r1 + ", Node 2 " + r2);
+                return false;
+            }
+            Thread.sleep(200);
+        }
     }
 
     /** One REPORT reply: entities in the bubble, departures dispatched, arrivals added. */

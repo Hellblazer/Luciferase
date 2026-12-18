@@ -61,13 +61,9 @@ SIMULATION_TEST_EXCLUSIONS = [
 # Skipped and they only run on a host without CI set. Listed so that "in a batch" is not
 # read as "runs in CI". Each entry must match a batch-covered file that still carries the
 # CI gate; an entry that matches nothing, matches an uncovered file or whose file lost the
-# gate fails the check.
-SKIPPED_IN_CI = [
-    ("com/hellblazer/luciferase/simulation/examples/TwoNodeExampleTest.java",
-     "its only test is gated on CI=true (PrimeMover transform NPE under CI load), so ci-batch-2 "
-     "reports it Skipped on GitHub; it runs on lab hosts and developer machines",
-     "Luciferase-8znoq.59"),
-]
+# gate fails the check. The list is empty since Luciferase-8znoq.59 removed the gate from
+# examples/TwoNodeExampleTest (the only entry); the check and its fixtures stay for the next gate.
+SKIPPED_IN_CI = []
 
 # (path relative to a simulation test source root, reason). Files not named
 # *Test.java that contain @Test but match no surefire include, so their test
