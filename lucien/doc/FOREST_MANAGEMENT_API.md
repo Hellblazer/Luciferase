@@ -16,7 +16,6 @@ A forest is a set of spatial index trees, each with metadata, managed as one uni
 | `AdaptiveForest` | Subdivides and merges trees on entity count, density and volume |
 | `HierarchicalForest` | Trees grouped into levels by distance from a viewer |
 | `ForestEntityManager` | Entity lifecycle across the trees of one `Forest` |
-| `AdaptiveForestEntityManager` | Entity lifecycle for an `AdaptiveForest`; can trigger adaptation |
 | `DynamicForestManager` | Splits and merges trees, with pluggable split and merge strategies |
 | `ForestLoadBalancer` | Identifies overloaded and underloaded trees and plans migrations |
 | `TreeConnectivityManager` | Records connections between trees and finds connected components |
@@ -56,9 +55,6 @@ Constructors:
 `insert` takes the entity ID, the content, the position and the `EntityBounds`, and returns the ID of the tree that
 received the entity. Lookups: `getEntityLocation`, `getEntityPosition`, `getEntityContent`, `getEntitiesInTree`,
 `getEntityDistribution`, `containsEntity`, `getAllEntityIds`, `getEntityCount`.
-
-`AdaptiveForestEntityManager` is built on an `AdaptiveForest`. It has the same `insert(ID, Content, Point3f, EntityBounds)`
-shape, plus `migrateEntity(ID, String targetTreeId)`, `triggerAdaptationCheck()` and `getAdaptationStats()`.
 
 ## Adaptive forest
 

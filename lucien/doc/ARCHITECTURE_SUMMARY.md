@@ -13,7 +13,8 @@ how the packages are laid out. For design detail see [LUCIEN_ARCHITECTURE.md](./
 
 Counted 2026-12-16 from `lucien/src/main/java` (HEAD):
 
-- 299 Java source files in 28 packages (root package plus 27 subpackages).
+- 288 Java source files in 28 packages (root package plus 27 subpackages). It was 299 before Luciferase-8znoq.27
+  removed 11 unreferenced classes.
 - 12 further classes under `lucien-distributed/src/main/java` (3 in `balancing/grpc`, 9 in `forest/ghost/grpc`). These are
   not part of the lucien module jar.
 - 528 test source files under `lucien/src/test/java`. 450 of them contain `@Test`; there are 3,110 `@Test` annotations
@@ -63,30 +64,30 @@ Counts are main-source file counts at HEAD, 2026-12-16.
 
 | Package | Files | Contents |
 | ------- | ----- | -------- |
-| root | 39 | `AbstractSpatialIndex`, `SpatialIndex`, `SpatialIndexFactory`, `SpatialKey`, `SpatialNodeImpl`, geometry and frustum helpers |
+| root | 38 | `AbstractSpatialIndex`, `SpatialIndex`, `SpatialIndexFactory`, `SpatialKey`, `SpatialNodeImpl`, geometry and frustum helpers |
 | `entity` | 16 | `EntityManager`, `Entity`, entity ID types, spanning policy, lifecycle manager |
 | `octree` | 5 | `Octree`, `MortonKey`, `Octant`, `OctreeBalancer`, `OctreeSubdivisionStrategy` |
 | `octree/internal` | 1 | `NodeDistance` |
 | `sfc` | 5 | `SFCArrayIndex`, `LitmaxBigmin`, `MortonTraversal`, `SFCInterval`, `SFCTraversal` |
-| `tetree` | 32 | `Tetree`, `TetreeKey` and its variants, `Tet`, `BeySubdivision`, `TetreeConnectivity`, range iterators |
+| `tetree` | 28 | `Tetree`, `TetreeKey` and its variants, `Tet`, `BeySubdivision`, `TetreeConnectivity`, range iterators |
 | `tetree/internal` | 1 | `TetDistance` |
 | `prism` | 9 | `Prism`, `PrismKey`, `Triangle`, `Line`, collision and ray helpers |
 | `pyramid` | 10 | `PyramidIndex`, `PyramidKey` and codec/serde classes, `PyramidNeighborDetector`, `Pyramid` |
 | `balancing` | 32 | Balancing strategies, `DistributedForestImpl`, violation exchange, refinement requests |
-| `balancing/fault` | 40 | Failure detection, partition recovery (simulated only; see `FAULT_TOLERANCE.md`), fault-tolerant forest |
-| `collision` | 20 | `CollisionSystem`, shapes, `MeshBVH`, filters, resolvers |
+| `balancing/fault` | 39 | Failure detection, partition recovery (simulated only; see `FAULT_TOLERANCE.md`), fault-tolerant forest |
+| `collision` | 19 | `CollisionSystem`, shapes, `MeshBVH`, filters, resolvers |
 | `collision/ccd` | 4 | `ContinuousCollisionDetector`, `SweptSphere`, `MovingShape` |
 | `collision/physics` | 4 | `RigidBody`, `ImpulseResolver`, `PhysicsMaterial`, `InertiaTensor` |
 | `collision/physics/constraints` | 3 | `Constraint`, `ContactConstraint`, `DistanceConstraint` |
 | `cache` | 5 | `KNNCache`, `KnnSearcher`, `KnnProvider`, `KNNQueryKey` |
 | `cull` | 3 | `Culler`, `CullGeometry`, `FrustumCullProvider` |
-| `forest` | 22 | `Forest`, `AdaptiveForest`, `GridForest`, `HierarchicalForest`, `ForestConfig`, tree bounds and connectivity |
-| `forest/ghost` | 13 | `GhostLayer`, `GhostCoordinator`, `GhostBoundaryDetector`, `DistributedGhostManager`, content serializers |
+| `forest` | 20 | `Forest`, `AdaptiveForest`, `GridForest`, `HierarchicalForest`, `ForestConfig`, tree bounds and connectivity |
+| `forest/ghost` | 12 | `GhostLayer`, `GhostCoordinator`, `GhostBoundaryDetector`, `DistributedGhostManager`, `ContentSerializer` |
 | `neighbor` | 3 | `NeighborDetector` and the Morton and Tetree implementations |
 | `occlusion` | 13 | DSOC: `DsocController`, `HierarchicalZBuffer`, TBV strategies, `HierarchicalOcclusionCuller` |
 | `visitor` | 6 | `TreeVisitor`, `AbstractTreeVisitor`, traversal strategies |
 | `debug` | 4 | `SpatialIndexDebugger`, `OctreeDebugger`, `TetreeDebugger`, `PrismDebugger` |
-| `internal` | 5 | `EntityCache`, `ObjectPools`, `UnorderedPair`, `IndexedEntity`, `VectorAPISupport` |
+| `internal` | 4 | `EntityCache`, `ObjectPools`, `UnorderedPair`, `VectorAPISupport` |
 | `geometry` | 1 | `AABBIntersector` |
 | `migration` | 1 | `SpatialIndexConverter` |
 | `profiler` | 1 | `SpatialIndexProfiler` |

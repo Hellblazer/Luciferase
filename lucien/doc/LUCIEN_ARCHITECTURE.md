@@ -12,7 +12,7 @@ five concrete indexes: Octree (cubic, Morton keys), SFCArrayIndex (flat Morton-s
 The module also contains collision detection, tree balancing, forest management, ghost-layer support and
 dynamic scene occlusion culling (DSOC).
 
-Counts below were taken from `lucien/src/main/java` on 2026-12-16: 299 `.java` files in 28 packages.
+Counts below were taken from `lucien/src/main/java` on 2026-12-16: 299 `.java` files in 28 packages; 288 after Luciferase-8znoq.27 removed 11 unreferenced classes.
 There are 528 `.java` files under `lucien/src/test/java`. Counts in this file will drift; recount with
 `find lucien/src/main/java -name '*.java' | wc -l` before relying on them.
 
@@ -24,21 +24,21 @@ The gRPC clients for tree balancing and ghost exchange are not in lucien. They l
 Package directories under `com/hellblazer/luciferase/lucien/`, with main `.java` file counts:
 
 ```
-lucien/                      39  Root: abstractions, spatial types, geometry helpers, bulk operations
+lucien/                      38  Root: abstractions, spatial types, geometry helpers, bulk operations
 ├── balancing/               32  TreeBalancer, DefaultBalancingStrategy, ShapeWeightProvider, violation/refinement exchange
-│   └── fault/               40  Fault detection, partition recovery (simulated only; see FAULT_TOLERANCE.md), FaultTolerantDistributedForest
+│   └── fault/               39  Fault detection, partition recovery (simulated only; see FAULT_TOLERANCE.md), FaultTolerantDistributedForest
 ├── cache/                    5  KNNCache, KNNQueryKey, KnnProvider, KnnSearcher, KnnGeometry
-├── collision/               20  CollisionSystem, CollisionEngine, shape classes
+├── collision/               19  CollisionSystem, CollisionEngine, shape classes
 │   ├── ccd/                  4  ContinuousCollisionDetector, SweptSphere, MovingShape
 │   ├── physics/              4  RigidBody, ImpulseResolver, PhysicsMaterial, InertiaTensor
 │   └── physics/constraints/  3  Constraint, ContactConstraint, DistanceConstraint
 ├── cull/                     3  Culler, CullGeometry, FrustumCullProvider
 ├── debug/                    4  SpatialIndexDebugger, OctreeDebugger, TetreeDebugger, PrismDebugger
 ├── entity/                  16  Entity, EntityID, EntityManager, EntityLifecycleManager, ID types
-├── forest/                  22  Forest, GridForest, AdaptiveForest, HierarchicalForest, DynamicForestManager
-│   └── ghost/               13  GhostLayer, GhostBoundaryDetector, GhostCoordinator, GhostChannel, GhostExchange
+├── forest/                  20  Forest, GridForest, AdaptiveForest, HierarchicalForest, DynamicForestManager
+│   └── ghost/               12  GhostLayer, GhostBoundaryDetector, GhostCoordinator, GhostChannel, GhostExchange
 ├── geometry/                 1  AABBIntersector
-├── internal/                 5  EntityCache, IndexedEntity, ObjectPools, UnorderedPair, VectorAPISupport
+├── internal/                 4  EntityCache, ObjectPools, UnorderedPair, VectorAPISupport
 ├── migration/                1  SpatialIndexConverter
 ├── neighbor/                 3  NeighborDetector, MortonNeighborDetector, TetreeNeighborDetector
 ├── occlusion/               13  DsocController, HierarchicalZBuffer, VisibilityStateManager, DSOCConfiguration, TBV strategies
@@ -49,12 +49,12 @@ lucien/                      39  Root: abstractions, spatial types, geometry hel
 ├── pyramid/                 10  PyramidIndex, PyramidKey, Pyramid, PyramidNeighborDetector, PyramidKeyCodec
 ├── sfc/                      5  SFCArrayIndex, LitmaxBigmin, MortonTraversal, SFCTraversal, SFCInterval
 ├── simd/                     1  SIMDMortonEncoder
-├── tetree/                  32  Tetree, Tet, TetreeKey, TmIndex, TetreeConnectivity, TetreeNeighborFinder, ...
+├── tetree/                  28  Tetree, Tet, TetreeKey, TetreeConnectivity, TetreeNeighborFinder, ...
 │   └── internal/            1  TetDistance
 └── visitor/                  6  TreeVisitor, AbstractTreeVisitor, EntityCollectorVisitor, NodeCountVisitor, ...
 ```
 
-Root package classes (39 `.java` files) include `AbstractSpatialIndex`, `SpatialIndex`, `SpatialIndexFactory`,
+Root package classes (38 `.java` files) include `AbstractSpatialIndex`, `SpatialIndex`, `SpatialIndexFactory`,
 `SpatialNodeImpl`, `SpatialNodeStorage`, `SpatialKey`, `SpatialKeySerde`, `Spatial`, `VolumeBounds`, `Frustum3D`,
 `Plane3D`, `Ray3D`, `Simplex`, `BulkOperationProcessor`, `ParallelBulkOperations`, `DeferredSubdivisionManager`
 and `HybridElement`. The root package also contains two PNG resources (`reference-cube.png`,
@@ -261,22 +261,22 @@ expired ones.
 
 ## Forest
 
-The `forest/` package (22 files) coordinates several spatial indexes. The main types are `Forest` (addTree,
+The `forest/` package (20 files) coordinates several spatial indexes. The main types are `Forest` (addTree,
 findKNearestNeighbors), `TreeMetadata`, `TreeNode`, `ForestConfig`, `GridForest` (with
 `createOctreeGrid(EntityIDGenerator, Point3f origin, Vector3f totalSize, int gridX, int gridY, int gridZ)`),
 `AdaptiveForest`, `HierarchicalForest`, `DynamicForestManager` (with `enableAutoManagement(long intervalMs)`),
 `ForestEntityManager` and `ForestSpatialQueries`.
 
-The `forest/ghost/` package (13 files) holds element-level ghost support: `GhostLayer`, `GhostElement`,
+The `forest/ghost/` package (12 files) holds element-level ghost support: `GhostLayer`, `GhostElement`,
 `GhostType`, `GhostBoundaryDetector`, `GhostCoordinator`, `DistributedGhostManager`, `GhostExchange`,
-`GhostChannel`, `ContentSerializer` and `ContentSerializerRegistry`. The gRPC implementations of `GhostChannel`
+`GhostChannel` and `ContentSerializer`. The gRPC implementations of `GhostChannel`
 are in `lucien-distributed`, not here.
 
 ## Balancing
 
 The `balancing/` package (32 files) provides `TreeBalancer`, `TreeBalancingStrategy`,
 `DefaultBalancingStrategy`, `ShapeWeightProvider`, `ShapeWeightPartitioner` and `TwoOneBalanceChecker`.
-The `balancing/fault/` subpackage (40 files) provides failure detection, `FaultTolerantDistributedForest`, and the
+The `balancing/fault/` subpackage (39 files) provides failure detection, `FaultTolerantDistributedForest`, and the
 partition recovery classes. Those classes do not restore partition state. `recover()` returns a failed result unless
 `enableSimulatedRecovery()` is called, and the simulated walk only stands in for the work. See
 [FAULT_TOLERANCE.md](FAULT_TOLERANCE.md). The gRPC balance exchange (`GrpcBalanceExchange`) is in `lucien-distributed`.
@@ -287,7 +287,7 @@ balancing calls do nothing. See [TREE_BALANCING_API.md](TREE_BALANCING_API.md).
 
 ## Collision
 
-The `collision/` package (20 files) provides `CollisionSystem`, `CollisionEngine`, `CollisionDetector`, and
+The `collision/` package (19 files) provides `CollisionSystem`, `CollisionEngine`, `CollisionDetector`, and
 shape types such as `SphereShape`, `BoxShape`, `CapsuleShape`, `MeshShape`, `HeightmapShape` and
 `ConvexHullShape`. The subpackages hold continuous collision detection (`ccd/`, 4 files), rigid-body physics
 (`physics/`, 4 files) and constraints (`physics/constraints/`, 3 files).

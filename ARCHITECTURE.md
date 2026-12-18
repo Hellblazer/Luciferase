@@ -138,7 +138,7 @@ Most index logic (storage, k-NN, range queries, ray intersection, culling) lives
 
 ### Lucien Module Architecture
 
-299 Java files in 28 directories under `lucien/src/main/java`, counted 2026-12-16. The root package holds 39 files.
+288 Java files in 28 directories under `lucien/src/main/java` (299 on 2026-12-16, before 11 unreferenced classes were removed). The root package holds 38 files.
 
 #### Core Spatial Index Types
 
