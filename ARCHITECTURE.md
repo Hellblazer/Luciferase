@@ -44,7 +44,7 @@ Luciferase is a 3D spatial data structure library with these parts:
 
 ## Module Architecture
 
-The root `pom.xml` lists ten modules. The graph is drawn from the `<dependencies>` of each module's `pom.xml`, counting Luciferase modules only. Third-party dependencies are left out.
+The root `pom.xml` lists eight modules. The graph is drawn from the `<dependencies>` of each module's `pom.xml`, counting Luciferase modules only. Third-party dependencies are left out.
 
 ```mermaid
 graph TD

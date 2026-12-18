@@ -34,7 +34,7 @@ See [12-DOP theory](lucien/doc/AABT_12DOP_EXACT_CONTAINMENT.md) and [slab ranges
 
 ## Modules
 
-The root `pom.xml` lists ten modules. The dependency graph below is taken from the `<dependencies>` of each module's `pom.xml`, counting only Luciferase modules.
+The root `pom.xml` lists eight modules. The dependency graph below is taken from the `<dependencies>` of each module's `pom.xml`, counting only Luciferase modules.
 
 ```mermaid
 graph TD
