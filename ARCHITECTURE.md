@@ -75,7 +75,7 @@ graph TD
     lucien --> common
 ```
 
-`dyada-java` declares no Luciferase dependency. `grpc` contains only `.proto` files and declares none. `common` declares no JavaFX or LWJGL dependency, and a `maven-enforcer-plugin` `bannedDependencies` rule in `common/pom.xml` (`ban-ui-toolkits`) fails the build if `org.openjfx:*` or `org.lwjgl:*` appears in its dependency tree, so headless modules that depend on `common` stay off the JavaFX classpath.
+`dyada-java` declares no Luciferase dependency. `grpc` contains only `.proto` files and declares none. `common` declares no JavaFX or LWJGL dependency, and a `maven-enforcer-plugin` `bannedDependencies` rule in `common/pom.xml` (`ban-ui-toolkits`) fails the build if `org.openjfx:*` or `org.lwjgl:*` appears in its dependency tree, so `common` itself cannot pick up either. The rule checks only the dependency graph of `common`; other modules are not covered by it.
 
 ### Module Dependencies
 

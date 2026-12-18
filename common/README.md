@@ -79,7 +79,7 @@ mvn test -pl common
 mvn test -pl common -Dtest=FloatArrayListTest
 ```
 
-Test classes are in `common/src/test/java/com/hellblazer/luciferase/common` (four top-level test classes plus a `grpc` subpackage).
+Test classes are in `common/src/test/java/com/hellblazer/luciferase/common` (four top-level test classes plus a `grpc` subpackage with `GrpcAuthTest`) and in `.../geometry` (six files: `HilbertCurveComparatorTest`, `HilbertCurveExample`, `KdTreeTest`, `Point3iTest`, `PshSmokeTest`, `TestMorton`) and `.../geometry/rd` (`RDGCoordinatesTest`).
 
 ## Dependencies
 
@@ -90,7 +90,7 @@ From `common/pom.xml`:
 - `logback-classic` (runtime logging)
 - JUnit 5 and AssertJ (test scope)
 
-`common` must stay headless. A `maven-enforcer-plugin` `bannedDependencies` rule in `common/pom.xml` (execution `ban-ui-toolkits`, bound to `validate`) fails the build if `org.openjfx:*` or `org.lwjgl:*` appears in its dependency tree, transitive dependencies included. This keeps JavaFX off the classpath of `simulation` and the other headless modules (RDR-006).
+`common` must stay headless. A `maven-enforcer-plugin` `bannedDependencies` rule in `common/pom.xml` (execution `ban-ui-toolkits`, bound to `validate`) fails the build if `org.openjfx:*` or `org.lwjgl:*` appears in its dependency tree, transitive dependencies included. The rule inspects only the dependency graph of `common` itself; it does not check other modules, which keep JavaFX and LWJGL out of their own graphs through their own dependency declarations and exclusions (RDR-006).
 
 ## License
 

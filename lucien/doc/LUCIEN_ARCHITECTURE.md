@@ -300,8 +300,7 @@ and its measured effect are documented in [PERFORMANCE_METRICS_MASTER.md](PERFOR
 ## Related modules
 
 - `lucien-distributed`: gRPC balancing and ghost transport (12 main files). Depends on `lucien`.
-- `common`: optimised collections and `com.hellblazer.luciferase.geometry.MortonCurve`, which `lucien` imports.
-- `geometry`: headless coordinate kernel (`rd/RDGCoordinates`). `lucien` does not depend on it.
+- `common`: optimised collections, `com.hellblazer.luciferase.geometry.MortonCurve`, which `lucien` imports, and the headless coordinate kernel `geometry/rd/RDGCoordinates` (moved here from the former `geometry` module). `lucien` depends on `common` and does not use `RDGCoordinates`.
 
 ## Testing
 

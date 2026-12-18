@@ -39,8 +39,8 @@
              javafx or lwjgl). render itself declares javafx-controls + lwjgl for its GPU/UI
              renderers, which simulation's code path never touches. RDR-006 PR2 excludes those so
              the headless simulation/distributed classpath carries no JavaFX/LWJGL via render.
-             (The remaining javafx-graphics on the compile classpath comes from common -> MeshLoader,
-             tracked separately; simulation does not use MeshLoader.) -->
+             The exclusions below are what keep simulation free of JavaFX and LWJGL; common carries
+             neither. -->
         <dependency>
             <groupId>${project.groupId}</groupId>
             <artifactId>render</artifactId>
