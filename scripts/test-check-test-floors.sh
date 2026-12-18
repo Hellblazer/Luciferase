@@ -50,7 +50,7 @@ P
 # expect NAME WANT_EXIT OUTPUT_REGEX FLOORS NEEDS
 expect() {
   local name="$1" want="$2" re="$3" out got
-  out="$(bash "$TOOL" check --floors "$4" --needs "$5" 2>&1)"; got=$?
+  out="$(bash "$TOOL" check --floors "$4" --needs "$5" --src-root "$TMP/nosrc" 2>&1)"; got=$?
   if [ "$got" != "$want" ]; then
     echo "not ok - $name: exit $got, wanted $want"; echo "$out" | sed 's/^/    /'; bad=$((bad + 1)); return
   fi
@@ -58,6 +58,31 @@ expect() {
     echo "not ok - $name: output lacks /$re/"; echo "$out" | sed 's/^/    /'; bad=$((bad + 1)); return
   fi
   echo "ok - $name"; pass=$((pass + 1))
+}
+
+# expectx NAME WANT_EXIT REGEX ARGS... : like expect, any `check` or `lowered` arguments;
+# a REGEX starting with ! must NOT match the output.
+expectx() {
+  local name="$1" want="$2" re="$3" out got neg=0; shift 3
+  case "$re" in '!'*) neg=1; re="${re#!}";; esac
+  out="$(bash "$TOOL" "$@" 2>&1)"; got=$?
+  if [ "$got" != "$want" ]; then
+    echo "not ok - $name: exit $got, wanted $want"; echo "$out" | sed 's/^/    /'; bad=$((bad + 1)); return
+  fi
+  if [ "$neg" = 1 ]; then
+    if printf '%s\n' "$out" | grep -Eq -- "$re"; then
+      echo "not ok - $name: output has /$re/"; echo "$out" | sed 's/^/    /'; bad=$((bad + 1)); return
+    fi
+  elif ! printf '%s\n' "$out" | grep -Eq -- "$re"; then
+    echo "not ok - $name: output lacks /$re/"; echo "$out" | sed 's/^/    /'; bad=$((bad + 1)); return
+  fi
+  echo "ok - $name"; pass=$((pass + 1))
+}
+
+# src ROOT MODULE CLASS [with-tests] : a test source file src/test/java/<CLASS as path>.java
+src() {
+  local f="$1/$2/src/test/java/$(echo "$3" | tr . /).java"; mkdir -p "$(dirname "$f")"
+  if [ "${4:-}" = with-tests ]; then printf 'class X { @Test void t() {} }\n' > "$f"; else printf 'class X { void helper() {} }\n' > "$f"; fi
 }
 
 # ---- summarize --------------------------------------------------------------
@@ -113,7 +138,15 @@ expect "healthy run passes and prints the table" 0 'simulation +10 +1 +10 +0 +0 
 expect "table header names module, executed, floor" 0 'module +executed +skipped +floor' "$D/f.json" "$D/n.json"
 
 build rise; report "$D/j3" alpha XTest 40 0; rebuild_needs
-expect "counts above the floor pass" 0 'alpha +48 +0 +8 +40 +0 +ok' "$D/f.json" "$D/n.json"
+expect "counts above the floor fail (exact floors): table says ABOVE with the headroom" 1 'alpha +48 +0 +8 +40 +0 +ABOVE' "$D/f.json" "$D/n.json"
+expect "above the floor: failure names the module, count and floor" 1 "module 'alpha' executed 48 tests, floor is 8" "$D/f.json" "$D/n.json"
+expect "above the floor: failure says which line to change to which number" 1 'change "alpha": 8 to "alpha": 48 in .*f\.json' "$D/f.json" "$D/n.json"
+expect "above the floor: help says a PR that adds tests raises the floor" 1 'Added tests: raise the floor' "$D/f.json" "$D/n.json"
+expect "above the floor: other modules at their floor stay ok" 1 'simulation +10 +1 +10 +0 +0 +ok' "$D/f.json" "$D/n.json"
+
+build mixed; report "$D/j3" alpha XTest 2 0; floors "$D/f.json" simulation=11 alpha=8 beta=3; rebuild_needs
+expect "one module above and one below are both reported" 1 "module 'alpha' executed 10 tests, floor is 8" "$D/f.json" "$D/n.json"
+expect "one module above and one below: the below one too" 1 "module 'simulation' executed 10 tests, floor is 11" "$D/f.json" "$D/n.json"
 
 build hdr; rebuild_needs
 expect "table has a headroom column (executed minus floor)" 0 'floor +headroom' "$D/f.json" "$D/n.json"
@@ -124,7 +157,7 @@ expect "module below its floor fails, naming module, count and floor" 1 "module 
 expect "failure message says how to change a floor and to name a bead" 1 'test-floors.json.*bead' "$D/f.json" "$D/n.json"
 
 build causes; floors "$D/f.json" simulation=11 alpha=8 beta=3; rebuild_needs
-expect "failure text lists the usual causes" 1 '@Disabled, tagged performance .*excluded group' "$D/f.json" "$D/n.json"
+expect "failure text lists the usual causes" 1 'a test newly tagged performance \(or another excluded group\)' "$D/f.json" "$D/n.json"
 
 build skipped; report "$D/j3" alpha YTest 4 4; floors "$D/f.json" simulation=10 alpha=13 beta=3; rebuild_needs
 expect "@Disabled tests (skipped) do not count as executed" 1 "module 'alpha' executed 8 tests, floor is 13" "$D/f.json" "$D/n.json"
@@ -171,6 +204,66 @@ expect "an unreadable report fails (a lost report must not lower a count silentl
 
 build dropjob; needs "$D/n.json" "j1=$(summ "$D/j1" j1)" "j3=$(summ "$D/j3" j3)"
 expect "dropping a job from needs trips the floor of the module it carried" 1 "module 'simulation' executed 6 tests, floor is 10" "$D/f.json" "$D/n.json"
+
+
+# ---- help text names the usual causes (item: failure message) ----------------
+build causes2; floors "$D/f.json" simulation=11 alpha=8 beta=3; rebuild_needs
+expect "help names a test newly skipped in CI (assumption or environment condition)" 1 'newly skipped in CI.*(assumption|@EnabledIf)' "$D/f.json" "$D/n.json"
+expect "help names a module removed from a CI job" 1 'module removed from a CI job|dropped from a job' "$D/f.json" "$D/n.json"
+expect "help names a test newly tagged performance" 1 'newly tagged performance' "$D/f.json" "$D/n.json"
+expect "help names a deleted or renamed test" 1 'deleted or renamed' "$D/f.json" "$D/n.json"
+
+# ---- per-class counts and named classes (item: which classes disappeared) ---
+build named; floors "$D/f.json" simulation=10 alpha=9 beta=3
+src "$D/src" alpha ATest with-tests                    # ran: 8 tests in j3
+src "$D/src" alpha MissingTest with-tests              # has @Test, no report in any job
+src "$D/src" alpha p.q.PkgTest with-tests              # report below: every test skipped
+src "$D/src" alpha Helper                               # no @Test: never listed
+report "$D/j3" alpha p.q.PkgTest 3 3; rebuild_needs
+printf 'D\talpha/src/test/java/GoneTest.java\nR100\talpha/src/test/java/OldTest.java\talpha/src/test/java/p/NewTest.java\nD\tbeta/src/test/java/BGone.java\nM\talpha/src/test/java/ATest.java\n' > "$D/changed.txt"
+NA=(check --floors "$D/f.json" --needs "$D/n.json" --src-root "$D/src")
+expectx "below floor: a test class in the source with no report is named" 1 'no report in any job \(1\): MissingTest' "${NA[@]}"
+expectx "below floor: a class whose reports executed nothing is named with its package" 1 'executed 0 tests \(1\): p\.q\.PkgTest' "${NA[@]}"
+expectx "below floor: a class that ran is not listed as missing" 1 '!no report in any job[^:]*: .*ATest' "${NA[@]}"
+expectx "below floor: a source file with no test annotation is not listed" 1 '!Helper' "${NA[@]}"
+expectx "below floor: test sources deleted by the change are named" 1 'removed or renamed by this change \(2\): .*GoneTest\.java' "${NA[@]}" --changed "$D/changed.txt"
+expectx "below floor: a renamed test source is named by its old path" 1 'removed or renamed by this change .*OldTest\.java' "${NA[@]}" --changed "$D/changed.txt"
+expectx "below floor: only the failing module's deletions are listed" 1 '!BGone' "${NA[@]}" --changed "$D/changed.txt"
+expectx "below floor: a modified file is not reported as removed" 1 '!removed or renamed[^:]*: .*ATest' "${NA[@]}" --changed "$D/changed.txt"
+expectx "an unreadable --changed file is exit 2" 2 'cannot read changed-files file' "${NA[@]}" --changed "$D/none.txt"
+
+build clsok; src "$D/src" alpha ATest with-tests; rebuild_needs
+expectx "a passing run prints per-class counts with resolved names" 0 'alpha +ATest +8' check --floors "$D/f.json" --needs "$D/n.json" --src-root "$D/src"
+expectx "per-class counts are in a collapsed log group" 0 '::group::.*per-class' check --floors "$D/f.json" --needs "$D/n.json" --src-root "$D/src"
+expectx "a class with no source in the tree is printed by its hash" 0 'alpha +#[0-9a-f]{8} +8' check --floors "$D/f.json" --needs "$D/n.json" --src-root "$D/nowhere"
+expectx "a passing run lists no failure details" 0 '!no report in any job' check --floors "$D/f.json" --needs "$D/n.json" --src-root "$D/src"
+
+# ---- lowered: a PR that lowers a floor must name a bead ----------------------
+LB="$TMP/lb"; mkdir -p "$LB"
+floors "$LB/base.json" simulation=10 alpha=8 beta=3
+floors "$LB/same.json" simulation=10 alpha=8 beta=3
+floors "$LB/raised.json" simulation=12 alpha=8 beta=3
+floors "$LB/lowered.json" simulation=10 alpha=7 beta=3
+floors "$LB/removed.json" simulation=10 alpha=8
+floors "$LB/added.json" simulation=10 alpha=8 beta=3 gamma=5
+lowered() {  # lowered NAME WANT RE TITLE BODY FLOORS
+  PR_TITLE="$4" PR_BODY="$5" expectx "$1" "$2" "$3" lowered --floors "$LB/$6" --base "$LB/base.json"
+}
+lowered "unchanged floors pass without a bead" 0 'no floor lowered' "Fix typo" "" same.json
+lowered "a raised floor passes without a bead" 0 'no floor lowered' "Add tests" "" raised.json
+lowered "a new module floor passes without a bead" 0 'no floor lowered' "Add module" "" added.json
+lowered "a lowered floor with no bead fails and names the module and numbers" 1 "floor of 'alpha' lowered from 8 to 7" "Delete tests" "cleanup" lowered.json
+lowered "the failure says to name a Luciferase- bead in the PR" 1 'Luciferase-<id>' "Delete tests" "cleanup" lowered.json
+lowered "an empty PR body (null in the payload) does not satisfy it" 1 "floor of 'alpha' lowered" "Delete tests" "" lowered.json
+lowered "a lowered floor with a bead in the body passes" 0 'names Luciferase-8znoq\.58' "Delete tests" "Removes dead tests. Bead Luciferase-8znoq.58." lowered.json
+lowered "a lowered floor with a bead in the title passes" 0 'names Luciferase-qv0vf' "Luciferase-qv0vf: drop tests" "" lowered.json
+lowered "a bead of another project does not satisfy it" 1 "floor of 'alpha' lowered" "Delete tests" "see nexus-5f and bd-12" lowered.json
+lowered "the bare prefix does not satisfy it" 1 "floor of 'alpha' lowered" "Delete tests" "Luciferase- and Luciferase-x" lowered.json
+lowered "a removed module floor counts as lowered" 1 "floor of 'beta' lowered from 3 to none \\(removed\\)" "Remove beta" "" removed.json
+lowered "a removed module floor passes with a bead" 0 'names Luciferase-abc12' "Remove beta" "Luciferase-abc12" removed.json
+expectx "a missing base file is exit 2" 2 'cannot read base floors file' lowered --floors "$LB/same.json" --base "$LB/none.json"
+echo '{"modules": {}}' > "$LB/bad.json"
+expectx "an invalid base file is exit 2" 2 'must be' lowered --floors "$LB/same.json" --base "$LB/bad.json"
 
 # ---- inputs -----------------------------------------------------------------
 build badf; rebuild_needs; echo '{"modules": {}}' > "$D/f.json"

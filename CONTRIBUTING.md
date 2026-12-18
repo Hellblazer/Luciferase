@@ -261,7 +261,7 @@ public class MyBenchmark {
 
 ### Test Floors
 
-CI fails when a module executes fewer tests than its floor in `.github/test-floors.json` (tests minus skipped, summed over the CI test jobs; a class that two simulation batch jobs both run counts twice). Deleting, renaming out of the surefire includes, `@Disabled`, or tagging tests can lower a count. Raise the floor in your PR when you add tests. A PR that lowers a floor must name the bead that justifies it in the PR description and commit message. See `TEST_FRAMEWORK_GUIDE.md`, "Executed-Test Floors".
+CI fails when a module executes fewer tests than its floor in `.github/test-floors.json` (tests minus skipped, summed over the CI test jobs; a class that two simulation batch jobs both run counts twice). Deleting, renaming out of the surefire includes, `@Disabled`, or tagging tests can lower a count. The floors are exact: when you add tests, raise the floor in your PR, or the check fails with the line to change and the number to put in it. A PR that lowers or removes a floor must name the bead that justifies it (`Luciferase-<id>`) in the PR title or description, and in the commit message; CI compares the file with the base branch's and fails without the id. Edit the description, then push a commit. A failing module is reported with the test classes that have no report and the test sources your PR removed. `scripts/check_ci_coverage.py` has its own minimums (modules, batches, simulation test files) that a module change can also touch. See `TEST_FRAMEWORK_GUIDE.md`, "Executed-Test Floors".
 
 ### PR Description Template
 
