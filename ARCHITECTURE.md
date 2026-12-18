@@ -44,7 +44,7 @@ Luciferase is a 3D spatial data structure library with these parts:
 
 ## Module Architecture
 
-The root `pom.xml` lists ten modules. The graph is drawn from the `<dependencies>` of each module's `pom.xml`, counting Luciferase modules only. Third-party dependencies are left out.
+The root `pom.xml` lists eight modules. The graph is drawn from the `<dependencies>` of each module's `pom.xml`, counting Luciferase modules only. Third-party dependencies are left out.
 
 ```mermaid
 graph TD
@@ -56,7 +56,6 @@ graph TD
     lucien[lucien<br/>spatial indexing]
     common[common<br/>Clock, Morton curve, collections]
     grpc[grpc<br/>protobuf definitions]
-    dyada[dyada-java<br/>math utilities]
 
     portal --> sentry
     portal --> lucien
@@ -75,7 +74,7 @@ graph TD
     lucien --> common
 ```
 
-`dyada-java` declares no Luciferase dependency. `grpc` contains only `.proto` files and declares none. `common` declares no JavaFX or LWJGL dependency, and a `maven-enforcer-plugin` `bannedDependencies` rule in `common/pom.xml` (`ban-ui-toolkits`) fails the build if `org.openjfx:*` or `org.lwjgl:*` appears in its dependency tree, so `common` itself cannot pick up either. The rule checks only the dependency graph of `common`; other modules are not covered by it.
+`grpc` contains only `.proto` files and declares none. `common` declares no JavaFX or LWJGL dependency, and a `maven-enforcer-plugin` `bannedDependencies` rule in `common/pom.xml` (`ban-ui-toolkits`) fails the build if `org.openjfx:*` or `org.lwjgl:*` appears in its dependency tree, so `common` itself cannot pick up either. The rule checks only the dependency graph of `common`; other modules are not covered by it.
 
 ### Module Dependencies
 
@@ -89,7 +88,8 @@ graph TD
 | **portal** | sentry, lucien, common, render | JavaFX visualization, mesh generation |
 | **simulation** | common, lucien, render, grpc | Distributed simulation, entity migration, bubbles, VON perception (`von` package) |
 | **grpc** | none | Protocol buffer definitions (`src/main/proto/lucien`) |
-| **dyada-java** | none | Mathematical utilities and data structures |
+
+`dyada-java`, the adaptive-refinement math library that used to be a module here, now lives in its own repository: [Hellblazer/dyada-java](https://github.com/Hellblazer/dyada-java). Nothing in this repository depends on it.
 
 In `src/main`, only `portal` imports the `com.hellblazer.sentry` package, and only three of its files do: `GraphicsView`, `GridInspector` and `GridView` (grep, 2026-12-16). No other module's `src/main` imports it.
 
@@ -124,7 +124,7 @@ Most index logic (storage, k-NN, range queries, ray intersection, culling) lives
 ### 4. Deterministic Testing
 
 - `Clock` (`common/src/main/java/com/hellblazer/luciferase/common/time/Clock.java`): `currentTimeMillis()` is abstract, `nanoTime()` has a default, and `Clock.system()` and `Clock.fixed(long)` are factories.
-- `TestClock`: there is no `TestClock` in main code. Test sources hold five copies, in `lucien`, `lucien-distributed`, `portal`, `render` and `simulation`. The copies do not share one API, so check the copy in the module you work in.
+- `TestClock`: there is no `TestClock` in main code. The one `TestClock` is `com.hellblazer.luciferase.common.time.TestClock`, in the `common` test-jar (`common/src/test/java/com/hellblazer/luciferase/common/time/TestClock.java`). A module uses it by adding `common` with `<type>test-jar</type>` and `<scope>test</scope>` to its test dependencies.
 
 ### 5. Distributed by Design
 
@@ -138,7 +138,7 @@ Most index logic (storage, k-NN, range queries, ray intersection, culling) lives
 
 ### Lucien Module Architecture
 
-299 Java files in 28 directories under `lucien/src/main/java`, counted 2026-12-16. The root package holds 39 files.
+288 Java files in 28 directories under `lucien/src/main/java` (299 on 2026-12-16, before 11 unreferenced classes were removed). The root package holds 38 files.
 
 #### Core Spatial Index Types
 
@@ -252,14 +252,14 @@ public class MyService {
 
 ESVO (Efficient Sparse Voxel Octrees) is based on Laine & Karras 2010. ESVT (Efficient Sparse Voxel Tetrahedra) is a tetrahedral variant in the `esvt` packages.
 
-The `render` module has 264 Java files in 41 directories (counted 2026-12-16).
+The `render` module has 241 Java files in 40 directories under `src/main/java` (counted 2026-12-18).
 
 #### ESVO Nodes and Traversal
 
 - 8-byte unified node (`esvo/core/ESVONodeUnified.java`): a 32-bit child descriptor (leaf mask, child mask, child pointer) and a 32-bit contour descriptor (contour mask, contour pointer).
-- Ray traversal: `esvo/traversal` (`BasicRayTraversal`, `StackBasedRayTraversal`, `AdvancedRayTraversal`).
+- Ray traversal: `esvo/traversal` (`StackBasedRayTraversal`, `AdvancedRayTraversal`).
 - CPU reference: `esvo/cpu/ESVOCPUTraversal`.
-- Validation: `esvo/validation` (`ESVOReferenceComparator`, `ESVOQualityValidator`, `ESVOPerformanceBenchmark`).
+- Validation: `esvo/validation` (`ESVOQualityValidator`).
 
 #### GPU Path
 

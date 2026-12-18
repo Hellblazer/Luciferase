@@ -90,12 +90,13 @@ UNNAMED_TEST_ALLOWLIST = [
 ]
 
 # --- Non-vacuity floors (today's counts, 2026-12-17) ----------------------------
-# modules in the root pom: 9; of those with test sources: 8; ci-batch profiles: 5;
+# modules in the root pom: 8; of those with test sources: 7; ci-batch profiles: 5;
 # simulation *Test.java: 419 (floor 400 leaves room for deletions). A change that
 # legitimately lowers one of these (SU-4.1 merged geometry into common: modules
-# 10 to 9, with tests 9 to 8) lowers the floor in the same PR; raise a floor when
-# the count grows.
-FLOORS = {"modules": 9, "modules_with_tests": 8, "batches": 5, "sim_tests": 400}
+# 10 to 9, with tests 9 to 8; SU-4.4 moved dyada-java to its own repository:
+# modules 9 to 8, with tests 8 to 7) lowers the floor in the same PR; raise a
+# floor when the count grows.
+FLOORS = {"modules": 8, "modules_with_tests": 7, "batches": 5, "sim_tests": 400}
 
 TEST_GOALS = {"surefire:test", "test", "verify", "integration-test", "install", "package"}
 SEPARATORS = {"&&", "||", ";", "|", "&"}

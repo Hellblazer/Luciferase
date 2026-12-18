@@ -46,7 +46,7 @@ compile (saves cache luciferase-maven-${{ github.sha }})
    |-> test-batch-3  (simulation, -Pci-batch-3)
    |-> test-batch-4  (simulation, -Pci-batch-4)
    |-> test-batch-5  (simulation, -Pci-batch-5)
-   `-> test-other-modules  (grpc, common, lucien, lucien-distributed, sentry, render, portal, dyada-java)
+   `-> test-other-modules  (grpc, common, lucien, lucien-distributed, sentry, render, portal)
           |
           v
        build-status  (needs all six; if: always())
@@ -65,7 +65,7 @@ The five simulation batches are Maven profiles `ci-batch-1` to `ci-batch-5` in `
 | 3 | `ci-batch-3` | causality, distributed/migration, distributed/grid |
 | 4 | `ci-batch-4` | distributed (top level), distributed/integration, distributed/network, delos |
 | 5 | `ci-batch-5` | consensus, ghost |
-| Other | none (module list) | grpc, common, lucien, lucien-distributed, sentry, render, portal, dyada-java |
+| Other | none (module list) | grpc, common, lucien, lucien-distributed, sentry, render, portal |
 
 Timings from the first clean run (commit 94e31da, 2026-01-13): batch 1 1m07s, batch 2 8m42s, batch 3 4m31s, batch 4 8m28s, batch 5 48s, other modules 3m15s. Batches 2 and 4 set the total. As of 2026-12-16 both are still single jobs; the split proposed under Future improvements has not been made.
 
@@ -95,7 +95,7 @@ The `-pl` arguments take Maven module names (directories with a `pom.xml`). The 
 - `timeout-minutes` set per job (15 for the simulation batches, 20 for the other modules).
 - `if: always()` on the aggregator, so it reports even when a test job fails.
 - `xvfb-run -a` on the test commands, for the JavaFX and portal tests.
-- Test commands: `./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-N`. The other-modules job runs `-pl grpc,common,lucien,lucien-distributed,sentry,render,portal,dyada-java`, with the excluded groups passed as `-Drender.excludedGroups` and `-Dportal.excludedGroups`.
+- Test commands: `./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-N`. The other-modules job runs `-pl grpc,common,lucien,lucien-distributed,sentry,render,portal`, with the excluded groups passed as `-Drender.excludedGroups` and `-Dportal.excludedGroups`.
 
 ### 5. Module list correction
 

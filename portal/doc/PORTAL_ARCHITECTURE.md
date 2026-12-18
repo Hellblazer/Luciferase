@@ -13,7 +13,7 @@ Package layout under `portal/src/main/java/com/hellblazer/luciferase/portal/`:
 
 ```
 portal/
-├── MagicMirror.java, CameraView.java, CameraBoom.java   # base app, first-person camera, camera boom
+├── MagicMirror.java, CameraView.java                    # base app, first-person camera
 ├── OrientedGroup.java, OrientedTxfm.java                # transform chains
 ├── Grid.java, CubicGrid.java, RDGCS.java, Tetrahedral.java, RDG.java
 ├── LuciferaseLauncher.java                              # menu of demos
@@ -43,7 +43,6 @@ The `doc/` directory holds this document and the other portal guides.
 ### 2. Camera and transforms
 
 - `CameraView` (`portal`): an `ImageView` that renders a `SubScene` through a `PerspectiveCamera` and shows the snapshot. It has first-person keyboard and mouse control, enabled with `setFirstPersonNavigationEnabled(true)`. See `CAMERA_CONTROLS_ENHANCEMENT.md`.
-- `CameraBoom` (`portal`): wraps a `Camera` with a transform chain and offers `translate`, `rotate`, `setXY` and `reset`.
 - `OrientedGroup` (`portal`, extends `Group`) and `OrientedTxfm` (`portal`): a group that applies an orientation-aware transform chain.
 
 ### 3. Mesh handling
@@ -51,8 +50,8 @@ The `doc/` directory holds this document and the other portal guides.
 - `Mesh` (`portal.mesh`): vertex positions and normals in lists, and faces that index them. `toObjFile` writes OBJ.
 - `Face` and `Edge` (`portal.mesh`): polygon faces of any vertex count, and edges between two vertex indices.
 - `Polyhedron` (`portal.mesh.polyhedra`): a `Mesh` with Conway-style operations: `ambo`, `dual`, `expand`, `gyro`, `kis`, `snub`, `truncate`, `subdivide` and others. `propellor` is spelled that way in the code.
-- Solids: Platonic solids (`plato`: `Tetrahedron`, `Cube`, `Octahedron`, `Dodecahedron`, `Icosahedron`), Archimedean solids (`archimedes`), and spheres (`sphere`: `Icosphere`, `Goldberg`). Prisms, antiprisms and pyramids are in `polyhedra` directly.
-- Adjacency (`portal.mesh.struct`): `EdgeToAdjacentFace`, `FaceToAdjacentFace`, `VertexToAdjacentFace`, `OrderedVertexToAdjacentEdge`, `OrderedVertexToAdjacentFace`.
+- Solids: Platonic solids (`plato`: `Tetrahedron`, `Cube`, `Dodecahedron`, `Icosahedron`), Archimedean solids (`archimedes`: `RhombicDodecahedron`), and spheres (`sphere`: `Icosphere`, `Goldberg`). Prisms and pyramids are in `polyhedra` directly.
+- Adjacency (`portal.mesh.struct`): `EdgeToAdjacentFace`, `VertexToAdjacentFace`, `OrderedVertexToAdjacentEdge`, `OrderedVertexToAdjacentFace`.
 
 The package has no mesh file loader. See `MESH_HANDLING_GUIDE.md`.
 
@@ -71,7 +70,7 @@ The package has no mesh file loader. See `MESH_HANDLING_GUIDE.md`.
 - `SpatialIndexDebugVisualizer`: shows spatial index nodes, entities, bounds and hotspots, with level filtering.
 - `CollisionProfiler`: timing and collision-pair statistics. Obtained with `getInstance()`.
 - `CollisionEventRecorder`: records collision events, saves and loads sessions, and replays them.
-- `WireframeBox` and `PerformanceVisualization`: supporting nodes for the above.
+- `WireframeBox`: a supporting node for the above.
 
 ### 6. Tree and spatial visualizations
 

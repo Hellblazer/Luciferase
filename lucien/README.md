@@ -13,7 +13,7 @@ Lucien provides five spatial index types behind one generic base class, `Abstrac
 Each index uses its own key type (`MortonKey`, `TetreeKey`, `PrismKey`, `PyramidKey`). The key type is part of the
 generic signature, so indexes with incompatible keys cannot be mixed by accident.
 
-Counts are from `lucien/src/main/java` on 2026-12-16: 299 `.java` files in 28 packages. See
+Counts are from `lucien/src/main/java` on 2026-12-16: 299 `.java` files in 28 packages (288 after 11 unreferenced classes were removed, Luciferase-8znoq.27). See
 [doc/LUCIEN_ARCHITECTURE.md](doc/LUCIEN_ARCHITECTURE.md) for the full layout.
 
 ## Index types
@@ -33,16 +33,16 @@ Counts are from `lucien/src/main/java` on 2026-12-16: 299 `.java` files in 28 pa
 
 ```
 com.hellblazer.luciferase.lucien/
-├── (root)          39 classes   AbstractSpatialIndex, SpatialIndex, SpatialIndexFactory, bulk operations
-├── balancing/      32 classes   tree balancing; fault/ has 40 more (failure detection; partition recovery is simulated only, see doc/FAULT_TOLERANCE.md)
+├── (root)          38 classes   AbstractSpatialIndex, SpatialIndex, SpatialIndexFactory, bulk operations
+├── balancing/      32 classes   tree balancing; fault/ has 39 more (failure detection; partition recovery is simulated only, see doc/FAULT_TOLERANCE.md)
 ├── cache/           5 classes   KNN cache and k-NN searcher
-├── collision/      20 classes   CollisionSystem and shapes; ccd/ (4), physics/ (4), physics/constraints/ (3)
+├── collision/      19 classes   CollisionSystem and shapes; ccd/ (4), physics/ (4), physics/constraints/ (3)
 ├── cull/            3 classes   frustum culling
 ├── debug/           4 classes   per-index debuggers
 ├── entity/         16 classes   entities, IDs, EntityManager
-├── forest/         22 classes   multi-tree coordination; ghost/ has 13 more
+├── forest/         20 classes   multi-tree coordination; ghost/ has 12 more
 ├── geometry/        1 class     AABBIntersector
-├── internal/        5 classes   pools and helpers
+├── internal/        4 classes   pools and helpers
 ├── migration/       1 class     index type conversion
 ├── neighbor/        3 classes   neighbour detection
 ├── occlusion/      13 classes   DSOC
@@ -52,7 +52,7 @@ com.hellblazer.luciferase.lucien/
 ├── pyramid/        10 classes   PyramidIndex, PyramidKey, Pyramid
 ├── sfc/             5 classes   SFCArrayIndex and LITMAX/BIGMIN helpers
 ├── simd/            1 class     SIMD Morton encoding
-├── tetree/         32 classes   Tetree, Tet, TetreeKey; internal/ has 1 more
+├── tetree/         28 classes   Tetree, Tet, TetreeKey; internal/ has 1 more
 └── visitor/         6 classes   tree traversal visitors
 ```
 

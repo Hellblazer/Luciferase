@@ -455,7 +455,7 @@ class BuildIntegrationTest {
         // Integration test for circuit breaker behavior using CircuitBreakerState directly
         // This verifies the core circuit breaker logic that RegionBuilder uses
         var breaker = new RegionBuilder.CircuitBreakerState();
-        var testClock = new com.hellblazer.luciferase.simulation.distributed.integration.TestClock();
+        var testClock = new com.hellblazer.luciferase.common.time.TestClock();
         testClock.setTime(1000L);
 
         // Circuit breaker config from testing: 10s timeout, 3 failure threshold
@@ -526,7 +526,7 @@ class BuildIntegrationTest {
         // Thread safety test for CircuitBreakerState
         // Verifies concurrent recordFailure() calls don't lose updates
         var breaker = new RegionBuilder.CircuitBreakerState();
-        var testClock = new com.hellblazer.luciferase.simulation.distributed.integration.TestClock();
+        var testClock = new com.hellblazer.luciferase.common.time.TestClock();
         testClock.setTime(1000L);
 
         int numThreads = 10;

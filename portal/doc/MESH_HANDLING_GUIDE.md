@@ -11,10 +11,10 @@ This describes the mesh classes in `portal/src/main/java/com/hellblazer/lucifera
 - **Face**: a polygon with any number of vertices. Methods include `centroid()`, `getFaceNormal()`, `divideIntoTriangles()`, `getVertices()`, `getEdges()` and `constructMeshView()`.
 - **Edge**: two vertex indices, with `getEnds()`, `getEndLocations()` and `createLine(double radius)`.
 - **Polyhedron**: `extends Mesh`. A polyhedron is a mesh and is used as one.
-- **Platonic solids** (`polyhedra/plato`): `Tetrahedron`, `Cube`, `Octahedron`, `Dodecahedron`, `Icosahedron`. Each extends `PlatonicSolid`, which extends `Polyhedron`.
-- **Archimedean solids** (`polyhedra/archimedes`): `Cuboctahedron`, `Icosidodecahedron`, `RhombicDodecahedron`, `ArchimedeanSolid`.
+- **Platonic solids** (`polyhedra/plato`): `Tetrahedron`, `Cube`, `Dodecahedron`, `Icosahedron`. Each extends `PlatonicSolid`, which extends `Polyhedron`.
+- **Archimedean solids** (`polyhedra/archimedes`): `RhombicDodecahedron`, `ArchimedeanSolid`.
 - **Spheres** (`polyhedra/sphere`): `Icosphere`, `Goldberg`.
-- **Other shapes**: `Prism`, `Antiprism`, `Pyramid`, `ThreeOrthoscheme`.
+- **Other shapes**: `Prism`, `Pyramid`, `ThreeOrthoscheme`.
 - **Adjacency** (`struct`): see below.
 - **Utilities** (`util`): `Canonicalize`, `Geometry`, `PolyhedraUtils`, `Struct`, `VectorMath`.
 
@@ -79,9 +79,6 @@ Each structure is built from a mesh and answers one kind of query:
 var edgeToFaces = new EdgeToAdjacentFace(mesh);
 Face[] facesOnEdge = edgeToFaces.getAdjacentFaces(edge);
 
-var faceToFaces = new FaceToAdjacentFace(mesh);
-List<Face> neighbours = faceToFaces.getNeighborFaces(face);
-
 var vertexToFaces = new VertexToAdjacentFace(mesh);
 Set<Face> facesAtVertex = vertexToFaces.getAdjacentFaces(vertexIndex);
 
@@ -92,7 +89,7 @@ var orderedFaces = new OrderedVertexToAdjacentFace(mesh);
 List<Face> faceRing = orderedFaces.getAdjacentFaces(vertexIndex);
 ```
 
-`EdgeToAdjacentFace` returns arrays. `FaceToAdjacentFace` and the two `Ordered` classes return lists. `VertexToAdjacentFace` returns a set. All five are in the `struct` package.
+`EdgeToAdjacentFace` returns arrays. The two `Ordered` classes return lists. `VertexToAdjacentFace` returns a set. All four are in the `struct` package.
 
 ## Export and display
 

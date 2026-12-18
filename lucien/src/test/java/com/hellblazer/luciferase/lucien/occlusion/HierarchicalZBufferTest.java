@@ -17,7 +17,7 @@
 package com.hellblazer.luciferase.lucien.occlusion;
 
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
-import com.hellblazer.luciferase.simulation.distributed.integration.TestClock;
+import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 

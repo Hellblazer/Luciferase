@@ -32,7 +32,7 @@ import java.util.UUID;
  * <p>
  * Enables Clock injection for immutable Message records. Production code uses
  * {@link #system()} factory for default System clock behavior. Test code can inject
- * a {@link com.hellblazer.luciferase.simulation.distributed.integration.TestClock}
+ * a {@link com.hellblazer.luciferase.common.time.TestClock}
  * for deterministic time control.
  * <p>
  * Usage:

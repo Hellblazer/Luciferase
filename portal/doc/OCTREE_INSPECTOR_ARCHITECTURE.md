@@ -20,8 +20,6 @@ The ESVO octree inspector is a JavaFX tool for building a voxel shape, convertin
 | `VoxelRenderer` | `esvo.renderer` | Draws the voxel list. `RenderMode` is `FILLED`, `WIREFRAME` or `POINTS`. `MaterialScheme` selects the colouring. |
 | `ESVOOpenCLRenderBridge` | `esvo.renderer` | Optional GPU renderer. `isAvailable()` reports whether OpenCL can be used. Implements `AutoCloseable`. |
 | `RayCastVisualizer` | `esvo.visualization` | Draws a ray cast and its traversal result. |
-| `OctreeControlPanel` | `esvo.ui` | Control panel with display toggles, shape and resolution, render and material modes, and pan and speed settings. No code in `src/main` constructs it. |
-| `OctreeStructureDiagram` | `esvo.ui` | Structure diagram of the octree. No code in `src/main` constructs it. |
 
 The `ESVO*` types in the `esvo` and `esvo.bridge` packages come from the `render` module (packages `com.hellblazer.luciferase.esvo.*`). The `Point3i` voxel type comes from `common`.
 
@@ -35,8 +33,6 @@ classDiagram
     class VoxelRenderer
     class ESVOOpenCLRenderBridge
     class RayCastVisualizer
-    class OctreeControlPanel
-    class OctreeStructureDiagram
 
     SpatialInspectorApp <|-- OctreeInspectorApp
     OctreeInspectorApp --> ProceduralVoxelGenerator
@@ -47,7 +43,7 @@ classDiagram
     OctreeInspectorApp --> ESVOBridge
 ```
 
-The diagram shows the fields that `OctreeInspectorApp` declares or creates. `OctreeControlPanel` and `OctreeStructureDiagram` have no edge because nothing in `src/main` constructs them. The `ESVOBridge` edge is the bridge the base class creates through `createBridge`. The `SpatialBridge` interface is in `inspector`.
+The diagram shows the fields that `OctreeInspectorApp` declares or creates. The `ESVOBridge` edge is the bridge the base class creates through `createBridge`. The `SpatialBridge` interface is in `inspector`.
 
 ## Base class
 

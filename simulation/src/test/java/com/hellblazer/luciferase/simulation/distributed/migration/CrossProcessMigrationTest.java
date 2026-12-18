@@ -154,7 +154,7 @@ class CrossProcessMigrationTest {
     @Timeout(60)
     void testIdempotentMigration() throws Exception {
         var entityId = "test-entity-2";
-        var clock = new com.hellblazer.luciferase.simulation.distributed.integration.TestClock(1_000L);
+        var clock = new com.hellblazer.luciferase.common.time.TestClock(1_000L);
         var source = new ClockedBubble(clock);
         var dest = new ClockedBubble(clock);
         source.put(entityId);
@@ -219,7 +219,7 @@ class CrossProcessMigrationTest {
         var entityId = "test-entity-4";
         // Stateful bubbles on an injected clock: the late add advances the clock past the phase timeout
         // and the test can see where the entity ends up.
-        var clock = new com.hellblazer.luciferase.simulation.distributed.integration.TestClock(1_000L);
+        var clock = new com.hellblazer.luciferase.common.time.TestClock(1_000L);
         migration.setClock(clock);
         var source = new ClockedBubble(clock);
         var dest = new ClockedBubble(clock);

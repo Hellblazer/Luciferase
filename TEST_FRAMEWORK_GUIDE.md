@@ -390,7 +390,7 @@ void testTimeBasedBehavior() {
 }
 ```
 
-**TestClock**: five copies exist in test sources (`lucien`, `lucien-distributed`, `portal`, `render`, `simulation`). They are not one shared class, and their APIs differ. The `simulation` and `lucien` copies provide `TestClock(long)`, `advance(long)` and `setTime(long)`. The `portal` and `lucien-distributed` copies have fewer methods. Check the copy in your module.
+**TestClock**: one class, `com.hellblazer.luciferase.common.time.TestClock`, in the `common` test-jar. A module uses it by adding `common` with `<type>test-jar</type>` and `<scope>test</scope>` to its test dependencies. It has `TestClock()` (system time), `TestClock(long)`, `advance(long)`, `setTime(long)`, `advanceNanos(long)` and `setNanos(long)`. `advance` and `setTime` move `currentTimeMillis()` and `nanoTime()` together (`nanoTime() == millis * 1_000_000`); `advanceNanos` and `setNanos` move `nanoTime()` only. A module built alone with `-pl` resolves the test-jar from the local Maven repository, so run `./mvnw install -DskipTests` once first (the compile job in `maven.yml` does).
 
 **Record classes**: a record cannot hold a mutable `Clock` field. Pass a `Clock` to an overloaded constructor that computes the timestamp, as described in [CONTRIBUTING.md](CONTRIBUTING.md#record-classes). `VonMessageFactory` is not in the tree.
 
@@ -402,7 +402,7 @@ The H3 epic plan (`simulation/doc/H3_DETERMINISM_EPIC.md`) has its own phase cou
 - render: 104
 - portal: 19
 - simulation: 4, all under `simulation/src/main/.../examples/`
-- common, sentry, lucien-distributed, grpc, dyada-java: 0
+- common, sentry, lucien-distributed, grpc: 0
 - Total: 175
 
 ### Best Practices
@@ -484,13 +484,21 @@ The workflow is `.github/workflows/maven.yml`. Its jobs are `compile`, five `tes
 | test-batch-3 | `-pl simulation -Pci-batch-3` | causality, distributed/migration, distributed/grid |
 | test-batch-4 | `-pl simulation -Pci-batch-4` | distributed (top level), distributed/integration, distributed/network, delos |
 | test-batch-5 | `-pl simulation -Pci-batch-5` | consensus, ghost |
-| test-other-modules | `-pl grpc,common,lucien,lucien-distributed,sentry,render,portal,dyada-java` | All tests in those modules, with `render.excludedGroups` and `portal.excludedGroups` overridden to exclude memory-intensive and JavaFX tests |
+| test-other-modules | `-pl grpc,common,lucien,lucien-distributed,sentry,render,portal` | All tests in those modules, with `render.excludedGroups` and `portal.excludedGroups` overridden to exclude memory-intensive and JavaFX tests |
 
 The longest batches were 2 and 4, at 8-9 minutes each in the 2026-01-13 runs (`.github/CI_PERFORMANCE_METRICS.md`). Those figures predate the current batch composition.
 
 ### Executed-Test Floors
 
 `.github/test-floors.json` holds, per module, the minimum number of tests one CI run must execute (tests minus skipped, read from the surefire XML). Each test job publishes its counts; `build-status` sums them per module and fails below a floor, when a job's reports are missing or empty, or when a module with reports has no floor. This catches tests lost by selection (a tag, an excluded group, a module `<excludes>`, a rename, `@Disabled`), which the reachability check `scripts/check-ci-coverage.sh` cannot see. The figures are executions summed over the jobs, not distinct tests: a class matched by two `ci-batch` profiles runs in both and counts twice, so removing a duplicate include lowers the simulation count. To change a floor, edit the file in your PR (raise it when you add tests). A PR that lowers a floor must name a bead in its description and commit message. Tool: `scripts/check_test_floors.py`; fixtures: `scripts/test-check-test-floors.sh`.
+
+### Reference Check Before Deleting a Class or File
+
+`scripts/refcheck.sh <SimpleName|path>` runs steps 2 to 4 of the shape-up R-CHECK and prints one markdown row per subject: counts of text hits in `src/main`, `src/test`, non-Java files (a binary file that contains the name counts), the fully qualified name, and `*.md` files, plus a verdict. `--header` adds the table header and a line saying what was searched (working tree or commit, short id, clean or dirty). `--verbose` lists the excluded own file and own tests, the hit locations and the markdown hits with line numbers. `--all` prints every file when a simple name is ambiguous (otherwise exit 3). `--at <rev>` searches a commit, so a deletion PR can check the class at the commit before its deletion. Exit 1 is a usage error (methods and `Outer.Inner` are rejected), 2 means the subject is not in the tree, 4 means git failed. `scripts/refcheck.sh --help` has the counting rules.
+
+Verdicts are inputs to the plan's DEAD / TEST-ONLY / LIVE decision, not that decision: `text-refs` points at LIVE, `test-text-refs` at TEST-ONLY, `no-text-refs` at DEAD, and a resource with no literal hit is `not-checked` (names built at run time, such as `String.format("/tuning/%s-profile.json", v)`, are invisible). When markdown mentions the subject the cell ends with `(docs: N)`. The symbol-aware search (step 1) and a green build are still required.
+
+Limits: reflection, `Class.forName`, ServiceLoader file names, string-built class and resource names and PrimeMover transformation are invisible. Matching is case-sensitive, and comment and javadoc mentions count, so it can over-report. The FQN column has no word boundary and can over-count. Only tracked files are searched (not untracked files, not submodules). Files under `src/integration-test/` count as main. The own test of `Foo.java` is `FooTest.java` in the same module (same top-level directory); `FooTests`, `FooIT`, `TestFoo` and a `FooTest` in another module count as test references. Other classes with the same simple name are counted in each row, so for a duplicated simple name only the symbol-aware step decides. The script does not check whether code lists a directory (resource rows say "directory listing: not checked"). Fixtures: `scripts/test-refcheck.sh`, run in the `compile` job next to the other script fixtures.
 
 ### Performance Metrics
 
@@ -588,7 +596,7 @@ VERBOSE_TESTS=true mvn test
 1. Inject Clock field: `private volatile Clock clock = Clock.system();`
 2. Add setter: `public void setClock(Clock clock) { this.clock = clock; }`
 3. Use in code: `clock.currentTimeMillis()` instead of `System.currentTimeMillis()`
-4. Update tests with TestClock injection (check the copy in your module for its constructor and setter)
+4. Update tests with TestClock injection (`com.hellblazer.luciferase.common.time.TestClock`)
 
 ---
 
@@ -611,7 +619,6 @@ VERBOSE_TESTS=true mvn test
 
 - **lucien**: ForestConcurrencyTest, spatial indexing tests
 - **simulation**: VolumeAnimatorGhostTest, MultiBubbleLoadTest, topology tests, and the `von` package (network integration and distributed tests)
-- **render, portal, lucien-distributed**: each has its own `TestClock` copy
 - **Clock interface conversion**: 175 call sites remain in `src/main`, outside `Clock.java` (2026-12-16)
 
 ---

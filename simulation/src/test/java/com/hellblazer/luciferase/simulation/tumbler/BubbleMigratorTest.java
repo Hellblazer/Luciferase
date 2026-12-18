@@ -8,12 +8,12 @@
  */
 package com.hellblazer.luciferase.simulation.tumbler;
 
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.simulation.von.Bubble;
 import com.hellblazer.luciferase.simulation.von.Transport;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.persistence.PersistenceManager;
 import javax.vecmath.Point3f;
 import java.io.IOException;
@@ -23,7 +23,6 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -598,7 +597,7 @@ class BubbleMigratorTest {
     @Test
     void testMigrate_neighborAckTimeout_returnsFalseMigrationResult() throws Exception {
         // Arrange: a TestClock so time is controlled; a very short ack timeout
-        var testClock = new TestClock();
+        var testClock = new TestClock(0L);
         testClock.setTime(1000L);
         migrator.setClock(testClock);
         migrator.setNeighborAckTimeout(Duration.ofMillis(50));
@@ -652,7 +651,7 @@ class BubbleMigratorTest {
     @Test
     void testMigrate_neighborAckTimeout_clockDrivenNotWallClock() throws Exception {
         // TestClock frozen — wall clock advances but TestClock does not
-        var frozenClock = new TestClock();
+        var frozenClock = new TestClock(0L);
         frozenClock.setTime(5000L);
         migrator.setClock(frozenClock);
         migrator.setNeighborAckTimeout(Duration.ofMillis(50));
@@ -674,31 +673,4 @@ class BubbleMigratorTest {
             .isFalse();
     }
 
-    /**
-     * Minimal TestClock for this test class — mirrors the pattern used throughout the simulation tests.
-     */
-    private static class TestClock implements Clock {
-        private final AtomicLong millis = new AtomicLong(0);
-        private final AtomicLong nanos  = new AtomicLong(0);
-
-        void setTime(long ms) {
-            millis.set(ms);
-            nanos.set(ms * 1_000_000L);
-        }
-
-        void advance(long deltaMs) {
-            millis.addAndGet(deltaMs);
-            nanos.addAndGet(deltaMs * 1_000_000L);
-        }
-
-        @Override
-        public long currentTimeMillis() {
-            return millis.get();
-        }
-
-        @Override
-        public long nanoTime() {
-            return nanos.get();
-        }
-    }
 }

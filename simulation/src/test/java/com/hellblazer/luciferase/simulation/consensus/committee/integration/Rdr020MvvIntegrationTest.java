@@ -22,7 +22,7 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.MockMember;
-import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubbleMigrationIntegration;
@@ -684,16 +684,6 @@ class Rdr020MvvIntegrationTest {
     // -------------------------------------------------------------------------
     // Inner helpers
     // -------------------------------------------------------------------------
-
-    /** Deterministic clock backed by a mutable long. */
-    private static class TestClock implements Clock {
-        private long millis;
-
-        TestClock(long millis) { this.millis = millis; }
-
-        @Override public long currentTimeMillis() { return millis; }
-        @Override public long nanoTime() { return millis * 1_000_000L; }
-    }
 
     /** Minimal FirefliesViewMonitor stand-in providing a fixed viewId. */
     private static class ScheduledViewMonitor extends FirefliesViewMonitor {

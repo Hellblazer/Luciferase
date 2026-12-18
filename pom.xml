@@ -28,7 +28,6 @@
         <prime-mover.version>1.0.6</prime-mover.version>
         <delos.version>0.5.1</delos.version>
         <jmh.version>1.37</jmh.version>
-        <jqwik.version>1.8.4</jqwik.version>
         <lwjgl.version>3.3.6</lwjgl.version>
         <!-- Default LWJGL natives - will be overridden by profiles -->
         <lwjgl.natives>natives-linux</lwjgl.natives>
@@ -64,7 +63,6 @@
         <module>simulation</module>
         <module>sentry</module>
         <module>render</module>
-        <module>dyada-java</module>
     </modules>
 
     <dependencyManagement>
@@ -73,6 +71,15 @@
                 <groupId>${project.groupId}</groupId>
                 <version>${project.version}</version>
                 <artifactId>common</artifactId>
+            </dependency>
+            <!-- SU-4.2: TestClock, the one shared Clock test double. Modules that use it list this
+                 dependency (type test-jar, scope test) without a version. -->
+            <dependency>
+                <groupId>${project.groupId}</groupId>
+                <version>${project.version}</version>
+                <artifactId>common</artifactId>
+                <type>test-jar</type>
+                <scope>test</scope>
             </dependency>
             <dependency>
                 <groupId>${project.groupId}</groupId>
@@ -93,11 +100,6 @@
                 <groupId>${project.groupId}</groupId>
                 <version>${project.version}</version>
                 <artifactId>portal</artifactId>
-            </dependency>
-            <dependency>
-                <groupId>${project.groupId}</groupId>
-                <version>${project.version}</version>
-                <artifactId>dyada-java</artifactId>
             </dependency>
             <dependency>
                 <groupId>${project.groupId}</groupId>
@@ -405,11 +407,6 @@
                 <version>${junit.version}</version>
             </dependency>
             <dependency>
-                <groupId>net.jqwik</groupId>
-                <artifactId>jqwik</artifactId>
-                <version>${jqwik.version}</version>
-            </dependency>
-            <dependency>
                 <groupId>org.mockito</groupId>
                 <artifactId>mockito-core</artifactId>
                 <version>4.8.1</version>
@@ -550,6 +547,11 @@
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-enforcer-plugin</artifactId>
                     <version>3.1.0</version>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-jar-plugin</artifactId>
+                    <version>3.4.1</version>
                 </plugin>
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>

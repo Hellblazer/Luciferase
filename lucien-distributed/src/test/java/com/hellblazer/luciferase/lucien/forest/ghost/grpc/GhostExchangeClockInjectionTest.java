@@ -5,7 +5,7 @@
  */
 package com.hellblazer.luciferase.lucien.forest.ghost.grpc;
 
-import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.forest.ghost.ContentSerializer;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostElement;
@@ -27,7 +27,6 @@ import org.junit.jupiter.api.Timeout;
 import javax.vecmath.Point3f;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -79,16 +78,6 @@ class GhostExchangeClockInjectionTest {
         @Override public void updateGhostElement(GhostElement<MortonKey, LongEntityID, String> e) { }
         @Override public boolean removeGhostElement(String entityId, long treeId) { return false; }
         @Override public StatsResponse getGlobalStats() { return StatsResponse.getDefaultInstance(); }
-    }
-
-    /** Controllable clock for deterministic assertions. */
-    private static final class TestClock implements Clock {
-        private final AtomicLong millis;
-
-        TestClock(long initialMillis) { this.millis = new AtomicLong(initialMillis); }
-
-        @Override public long currentTimeMillis() { return millis.get(); }
-        @Override public long nanoTime() { return millis.get() * 1_000_000L; }
     }
 
     /**

@@ -273,7 +273,7 @@ Add new factory method for fixed millis + advancing nanos.
 ## References
 
 - **H3 Determinism Epic**: `simulation/doc/H3_DETERMINISM_EPIC.md`
-- **TestClock Implementation**: `simulation/src/main/java/.../integration/TestClock.java`
+- **TestClock Implementation**: `common/src/test/java/com/hellblazer/luciferase/common/time/TestClock.java`
 - **Clock Interface**: `simulation/src/main/java/.../integration/Clock.java`
 - **Related Bead**: Luciferase-d15x (P1, 1 hour)
 - **Blocked Bead**: Luciferase-ie8x (VolumeAnimator ghost timing fix)

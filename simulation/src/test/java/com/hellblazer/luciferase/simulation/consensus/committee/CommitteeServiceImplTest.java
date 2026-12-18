@@ -20,7 +20,7 @@ package com.hellblazer.luciferase.simulation.consensus.committee;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.luciferase.simulation.consensus.committee.proto.CommitteeMigrationProposal;
 import com.hellblazer.luciferase.simulation.consensus.committee.proto.QuorumAchieved;
-import com.hellblazer.luciferase.simulation.distributed.integration.TestClock;
+import com.hellblazer.luciferase.common.time.TestClock;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;

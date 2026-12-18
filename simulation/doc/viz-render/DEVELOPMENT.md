@@ -30,7 +30,7 @@ src/main/java/com/hellblazer/luciferase/simulation/viz/
     RegionBuilder.java                  # CPU ESVO and ESVT builds
     AdaptiveRegionManager.java          # entities and region state
     EntityStreamConsumer.java           # upstream WebSocket client
-    EntityPosition.java, RegionId.java, RegionBounds.java, SparseStructureType.java
+    EntityPosition.java, RegionId.java, RegionBounds.java
     SerializationUtils.java             # GZIP and ESVO/ESVT payload serialization
     ByteBufferPool.java                 # buffer pool for frame encoding
     RateLimiter.java, ClientRateLimiter.java, AuthAttemptRateLimiter.java,
@@ -111,7 +111,7 @@ private static class FakeWsContext implements RegionStreamer.WsContextWrapper {
 
 ### Clock injection
 
-Time-dependent components hold a `Clock` (`com.hellblazer.luciferase.common.time.Clock`) and expose `setClock(Clock)`. Tests use `TestClock` from `com.hellblazer.luciferase.simulation.distributed.integration`:
+Time-dependent components hold a `Clock` (`com.hellblazer.luciferase.common.time.Clock`) and expose `setClock(Clock)`. Tests use `TestClock` from `com.hellblazer.luciferase.common.time` (the `common` test-jar):
 
 ```java
 var testClock = new TestClock();

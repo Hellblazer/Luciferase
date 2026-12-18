@@ -1,6 +1,6 @@
 package com.hellblazer.luciferase.lucien.balancing.fault.testinfra;
 
-import com.hellblazer.luciferase.simulation.distributed.integration.TestClock;
+import com.hellblazer.luciferase.common.time.TestClock;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;

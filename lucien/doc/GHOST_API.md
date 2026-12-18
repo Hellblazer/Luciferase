@@ -20,7 +20,7 @@ transport and its client are in the `lucien-distributed` module, under `forest/g
 | `DistributedGhostManager` | lucien | Keeps ghost layers in sync with other processes |
 | `GhostChannel`, `GhostExchange` | lucien | Transport abstraction used by the distributed manager |
 | `ServiceDiscovery` | lucien | Maps a process rank to its endpoint |
-| `ContentSerializer`, `ContentSerializerRegistry` | lucien | Converts content to bytes for transfer |
+| `ContentSerializer` | lucien | Converts content to bytes for transfer |
 | `GhostCommunicationManager` | lucien-distributed | gRPC server and client for ghost requests and syncs |
 | `SimpleServiceDiscovery` | lucien-distributed | A `ServiceDiscovery` implementation |
 
@@ -102,8 +102,8 @@ public interface ContentSerializer<Content> {
 }
 ```
 
-Register the serializer with `ContentSerializerRegistry.getInstance().register(serializer)`. The registry is looked up by
-content type string or by content class, and `hasSerializer` tests for one.
+Pass the serializer to the constructor of `GhostCommunicationManager`, `GhostServiceClient` or `GhostExchangeServiceImpl`
+(all in `lucien-distributed`). There is no registry: each component holds the one serializer it was given.
 
 ## Tests
 

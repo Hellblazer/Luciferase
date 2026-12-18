@@ -1,5 +1,6 @@
 package com.hellblazer.luciferase.simulation.ghost;
 
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.lucien.entity.EntityData;
 import com.hellblazer.luciferase.simulation.bubble.BubbleBounds;
 import com.hellblazer.luciferase.simulation.entity.StringEntityID;
@@ -490,13 +491,13 @@ class GhostStateManagerTest {
     @Test
     void testStalenessWarningWindow_getStateIsAuthoritative() {
         var lc = new GhostLifecycleStateMachine(500L, 300L);
-        var testClock = new TestClock();
+        var testClock = new TestClock(0L);
         lc.setClock(testClock);
 
         var entityId = "stale-window-entity";
         var sourceBubble = UUID.randomUUID();
 
-        testClock.setMillis(1000L);
+        testClock.setTime(1000L);
         lc.onCreate(entityId, sourceBubble, 1000L);
         lc.onUpdate(entityId, 1000L);   // CREATED → ACTIVE, lastUpdate = 1000
 
@@ -507,14 +508,14 @@ class GhostStateManagerTest {
         assertFalse(lc.isExpired(entityId), "Should not be expired at t=1000");
 
         // t=1350: 350ms elapsed — past staleness threshold (300ms), before TTL (500ms)
-        testClock.setMillis(1350L);
+        testClock.setTime(1350L);
         assertEquals(GhostLifecycleStateMachine.State.STALE,
                      lc.getState(entityId), "At t=1350 (350ms > threshold 300ms) state must be STALE");
         assertTrue(lc.isStale(entityId), "isStale() must be true in warning window");
         assertFalse(lc.isExpired(entityId), "isExpired() must be false in warning window (before TTL 500ms)");
 
         // t=1501: 501ms elapsed — past TTL (500ms) → EXPIRED
-        testClock.setMillis(1501L);
+        testClock.setTime(1501L);
         assertEquals(GhostLifecycleStateMachine.State.EXPIRED,
                      lc.getState(entityId), "At t=1501 (501ms > TTL 500ms) state must be EXPIRED");
         assertTrue(lc.isExpired(entityId), "isExpired() must be true past TTL");
@@ -527,15 +528,15 @@ class GhostStateManagerTest {
     @Test
     void testGetState_consistentWithIsStaleAndIsExpired() {
         var lc = new GhostLifecycleStateMachine();  // defaults: 300ms stale, 500ms TTL
-        lc.setClock(new TestClock());
+        lc.setClock(new TestClock(0L));
 
         var id = "consistency-entity";
         var bubble = UUID.randomUUID();
 
         // Capture the clock reference for advancing
         var lc2 = new GhostLifecycleStateMachine();
-        var tc2 = new TestClock();
-        tc2.setMillis(1000L);
+        var tc2 = new TestClock(0L);
+        tc2.setTime(1000L);
         lc2.setClock(tc2);
         lc2.onCreate(id, bubble, 1000L);
         lc2.onUpdate(id, 1000L);
@@ -547,24 +548,17 @@ class GhostStateManagerTest {
         assertFalse(lc2.isExpired(id), "fresh ghost: isExpired must be false");
 
         // In STALE window: isStale true, isExpired false, getState STALE
-        tc2.setMillis(1400L); // 400ms > 300ms threshold, < 500ms TTL
+        tc2.setTime(1400L); // 400ms > 300ms threshold, < 500ms TTL
         assertEquals(GhostLifecycleStateMachine.State.STALE,
                      lc2.getState(id), "400ms: getState() must return STALE");
         assertTrue(lc2.isStale(id), "400ms: isStale must be true");
         assertFalse(lc2.isExpired(id), "400ms: isExpired must be false");
 
         // Past TTL: getState EXPIRED
-        tc2.setMillis(1600L); // 600ms > 500ms TTL
+        tc2.setTime(1600L); // 600ms > 500ms TTL
         assertEquals(GhostLifecycleStateMachine.State.EXPIRED,
                      lc2.getState(id), "600ms: getState() must return EXPIRED");
         assertTrue(lc2.isExpired(id), "600ms: isExpired must be true");
     }
 
-    // Inner TestClock to avoid importing the lifecycle test's private class
-    private static class TestClock implements com.hellblazer.luciferase.common.time.Clock {
-        private long millis = 0L;
-        void setMillis(long t) { millis = t; }
-        @Override public long currentTimeMillis() { return millis; }
-        @Override public long nanoTime() { return millis * 1_000_000L; }
-    }
 }

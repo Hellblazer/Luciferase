@@ -1,7 +1,7 @@
 package com.hellblazer.luciferase.lucien.balancing.fault.testinfra;
 
 /**
- * Categories of faults that can be injected by {@link FaultSimulator}.
+ * Categories of faults that can be injected by {@link TestInfraFaultSimulator}.
  * <p>
  * Each type represents a different dimension of failure that can occur
  * in a distributed system.

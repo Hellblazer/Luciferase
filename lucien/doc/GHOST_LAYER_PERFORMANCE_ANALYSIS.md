@@ -28,7 +28,6 @@ The ghost layer implementation consists of multiple integrated components:
 4. **GhostCommunicationManager** - gRPC-based distributed communication
 5. **GhostExchangeServiceImpl** - Server-side ghost service
 6. **GhostServiceClient** - Client-side ghost requests
-7. **ContentSerializerRegistry** - Pluggable content serialization
 
 ### Ghost Types
 

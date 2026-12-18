@@ -17,7 +17,7 @@
 package com.hellblazer.luciferase.simulation.topology.metrics;
 
 import com.hellblazer.luciferase.simulation.distributed.integration.SeededUuidSupplier;
-import com.hellblazer.luciferase.simulation.distributed.integration.TestClock;
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.simulation.topology.events.DensityStateChangeEvent;
 import com.hellblazer.luciferase.simulation.topology.events.TopologyEvent;
 import org.junit.jupiter.api.BeforeEach;

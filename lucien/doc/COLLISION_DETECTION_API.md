@@ -55,10 +55,11 @@ for (var pair : all) {
 Optional<CollisionPair<LongEntityID, String>> hit = index.checkCollision(id1, id2);
 hit.ifPresent(this::handleCollision);
 
-index.setCollisionShape(entityId, CollisionShapeFactory.createBox(center, halfExtents));
+index.setCollisionShape(entityId, new BoxShape(center, halfExtents));
 ```
 
-`CollisionShapeFactory` has factory methods for the shape types. The `createBox` and `createCapsule` methods are checked.
+Build a shape with its constructor: `new BoxShape(center, halfExtents)`, `new SphereShape(center, radius)` or
+`new CapsuleShape(endpoint1, endpoint2, radius)`. The shape classes are listed below.
 
 ## Shapes
 

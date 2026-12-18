@@ -18,6 +18,7 @@
 package com.hellblazer.luciferase.simulation.ghost;
 
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -56,35 +57,11 @@ class GhostLifecycleStateMachineTest {
     private GhostLifecycleStateMachine lifecycle;
     private TestClock testClock;
 
-    private static class TestClock implements Clock {
-        private long currentTimeMillis = 0L;
-        private long currentNanoTime = 0L;
-
-        public void setMillis(long millis) {
-            this.currentTimeMillis = millis;
-            this.currentNanoTime = millis * 1_000_000;
-        }
-
-        public void advance(long deltaMillis) {
-            setMillis(currentTimeMillis + deltaMillis);
-        }
-
-        @Override
-        public long currentTimeMillis() {
-            return currentTimeMillis;
-        }
-
-        @Override
-        public long nanoTime() {
-            return currentNanoTime;
-        }
-    }
-
     @BeforeEach
     void setUp() {
         lifecycle = new GhostLifecycleStateMachine();
-        testClock = new TestClock();
-        testClock.setMillis(1000L);
+        testClock = new TestClock(0L);
+        testClock.setTime(1000L);
         lifecycle.setClock(testClock);
     }
 
@@ -130,7 +107,7 @@ class GhostLifecycleStateMachineTest {
         lifecycle.onUpdate(entityId, 1000L); // CREATED → ACTIVE
 
         // Advance time beyond staleness threshold (300ms default)
-        testClock.setMillis(1501L);
+        testClock.setTime(1501L);
 
         assertTrue(lifecycle.isStale(entityId, testClock.currentTimeMillis()),
                   "Ghost should be stale after 501ms (threshold 300ms)");
@@ -145,7 +122,7 @@ class GhostLifecycleStateMachineTest {
         lifecycle.onUpdate(entityId, 1000L); // CREATED → ACTIVE
 
         // Advance time beyond TTL (500ms default)
-        testClock.setMillis(1600L);
+        testClock.setTime(1600L);
 
         assertTrue(lifecycle.isExpired(entityId, testClock.currentTimeMillis()),
                   "Ghost should be expired after 600ms (TTL 500ms)");
@@ -168,7 +145,7 @@ class GhostLifecycleStateMachineTest {
         lifecycle.onUpdate(entityId3, 1400L);
 
         // Advance time to expire entity1 and entity2 (TTL 500ms)
-        testClock.setMillis(1800L); // entity1 expired (1800 - 1000 = 800ms > 500ms)
+        testClock.setTime(1800L); // entity1 expired (1800 - 1000 = 800ms > 500ms)
                                     // entity2 expired (1800 - 1200 = 600ms > 500ms)
                                     // entity3 not expired (1800 - 1400 = 400ms < 500ms)
 
@@ -193,7 +170,7 @@ class GhostLifecycleStateMachineTest {
         lifecycle.onUpdate(entityId2, 1200L);
 
         // Advance time to expire entity1 only
-        testClock.setMillis(1600L);
+        testClock.setTime(1600L);
 
         var expiredCount = lifecycle.expireStaleGhosts(testClock.currentTimeMillis());
 
@@ -226,14 +203,14 @@ class GhostLifecycleStateMachineTest {
         customLifecycle.onUpdate(entityId, 1000L);
 
         // After 700ms: stale but not expired
-        testClock.setMillis(1700L);
+        testClock.setTime(1700L);
         assertTrue(customLifecycle.isStale(entityId, testClock.currentTimeMillis()),
                   "Ghost should be stale after 700ms (threshold 600ms)");
         assertFalse(customLifecycle.isExpired(entityId, testClock.currentTimeMillis()),
                    "Ghost should NOT be expired after 700ms (TTL 1000ms)");
 
         // After 1100ms: expired
-        testClock.setMillis(2100L);
+        testClock.setTime(2100L);
         assertTrue(customLifecycle.isExpired(entityId, testClock.currentTimeMillis()),
                   "Ghost should be expired after 1100ms (TTL 1000ms)");
     }
@@ -286,7 +263,7 @@ class GhostLifecycleStateMachineTest {
         lifecycle.onUpdate(entityId, 1100L);
         assertEquals(1, metricsCallback.updateCount.get(), "onUpdate should trigger metrics");
 
-        testClock.setMillis(1601L); // 1601 - 1100 = 501ms > 500ms TTL
+        testClock.setTime(1601L); // 1601 - 1100 = 501ms > 500ms TTL
         lifecycle.expireStaleGhosts(testClock.currentTimeMillis());
         assertEquals(1, metricsCallback.expireCount.get(), "expireStaleGhosts should trigger metrics");
     }
@@ -328,7 +305,7 @@ class GhostLifecycleStateMachineTest {
         lifecycle.onUpdate(entityId, 2000L);
 
         // Simulate clock going backward
-        testClock.setMillis(1500L);
+        testClock.setTime(1500L);
 
         assertFalse(lifecycle.isStale(entityId, testClock.currentTimeMillis()),
                    "Should handle negative time delta gracefully (not stale)");
@@ -358,7 +335,7 @@ class GhostLifecycleStateMachineTest {
                     "isExpired() no-arg: should be false before TTL");
 
         // Advance clock past staleness threshold (500ms) and TTL (500ms).
-        testClock.setMillis(1501L);
+        testClock.setTime(1501L);
 
         assertTrue(lifecycle.isStale(entityId),
                    "isStale() no-arg: clock advance must flip to true (clock is live)");
@@ -380,10 +357,10 @@ class GhostLifecycleStateMachineTest {
 
         // Verify expireStaleGhosts() (count-returning overload) via a fresh ghost.
         var entityId2 = "entity-noarg-2";
-        testClock.setMillis(2000L);
+        testClock.setTime(2000L);
         lifecycle.onCreate(entityId2, sourceBubbleId, testClock.currentTimeMillis());
         lifecycle.onUpdate(entityId2, testClock.currentTimeMillis());
-        testClock.setMillis(2501L);
+        testClock.setTime(2501L);
         int count = lifecycle.expireStaleGhosts();
         assertEquals(1, count, "expireStaleGhosts() no-arg: must expire exactly 1 ghost");
     }
@@ -415,19 +392,19 @@ class GhostLifecycleStateMachineTest {
         var id = "stale-window";
         var bubble = UUID.randomUUID();
 
-        testClock.setMillis(1000L);
+        testClock.setTime(1000L);
         lc.onCreate(id, bubble, 1000L);
         lc.onUpdate(id, 1000L);   // → ACTIVE, lastUpdate = 1000
 
         // t=1350: 350ms > 300ms threshold, < 500ms TTL → STALE
-        testClock.setMillis(1350L);
+        testClock.setTime(1350L);
         assertEquals(State.STALE, lc.getState(id),
                      "getState() must return STALE during the 300–500ms warning window");
         assertTrue(lc.isStale(id), "isStale() must agree with getState()=STALE");
         assertFalse(lc.isExpired(id), "isExpired() must be false before TTL");
 
         // t=1501: 501ms > 500ms TTL → EXPIRED
-        testClock.setMillis(1501L);
+        testClock.setTime(1501L);
         assertEquals(State.EXPIRED, lc.getState(id),
                      "getState() must return EXPIRED past TTL");
         assertTrue(lc.isExpired(id), "isExpired() must agree with getState()=EXPIRED");
@@ -438,7 +415,7 @@ class GhostLifecycleStateMachineTest {
         var id = "fresh-entity";
         var bubble = UUID.randomUUID();
 
-        testClock.setMillis(1000L);
+        testClock.setTime(1000L);
         lifecycle.onCreate(id, bubble, 1000L);
 
         // CREATED state before first update

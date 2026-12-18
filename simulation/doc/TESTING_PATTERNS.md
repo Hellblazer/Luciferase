@@ -24,7 +24,7 @@ Test counts as of 2026-12-16: 454 test Java files under `simulation/src/test/jav
 
 ## Deterministic time with TestClock
 
-Production code takes a `Clock` (`com.hellblazer.luciferase.common.time.Clock`, in the `common` module). `Clock.system()` delegates to the system clock. Tests inject `TestClock`, which is in `simulation/src/test/java/com/hellblazer/luciferase/simulation/distributed/integration/TestClock.java`.
+Production code takes a `Clock` (`com.hellblazer.luciferase.common.time.Clock`, in the `common` module). `Clock.system()` delegates to the system clock. Tests inject `TestClock`, which is in `common/src/test/java/com/hellblazer/luciferase/common/time/TestClock.java` and reaches this module through the `common` test-jar.
 
 ```java
 @BeforeEach
@@ -42,11 +42,12 @@ void testTimeBasedBehavior() {
 }
 ```
 
-`TestClock` API (checked 2026-12-16):
+`TestClock` API:
 
-- `new TestClock()` and `new TestClock(long initialTime)`
-- `setTime(long)`: set absolute milliseconds
-- `advance(long deltaMs)`: move forward by a delta
+- `new TestClock()` (starts at the system time) and `new TestClock(long initialTime)`
+- `setTime(long)`: set absolute milliseconds; `nanoTime()` becomes `millis * 1_000_000`
+- `advance(long deltaMs)`: move forward by a delta; both counters move
+- `advanceNanos(long)` and `setNanos(long)`: move `nanoTime()` only
 - `currentTimeMillis()` and `nanoTime()`
 
 The class uses `AtomicLong` for its time, so reads and advances are safe across threads. It has no skew mode, and there is no `setSkew` method.
