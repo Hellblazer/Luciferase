@@ -175,8 +175,14 @@
                     <!-- Add JVM args for ESVO requirements. Use property for profile override.
                          Increased heap to 4G for benchmark tests (Phase5a5BenchmarkTest with 4K frames needs significant heap).
                          enable-preview kept in sync with the root surefire argLine; this string
-                         fully overrides the inherited argLine. -->
-                    <argLine>${render.surefire.argLine} -Xmx4G -Xms1G --enable-preview --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED</argLine>
+                         fully overrides the inherited argLine.
+                         org.lwjgl.system.SharedLibraryExtractPath (Luciferase-8znoq.77): LWJGL 3.3.6
+                         extracts natives from the jars into one shared temp directory per user and
+                         does not do it atomically across processes, so two forks loading
+                         liblwjgl_opengl.so at once can see a partial file and fail with "Failed to
+                         locate library". Each fork gets its own directory;
+                         surefire replaces ${surefire.forkNumber} per fork. -->
+                    <argLine>${render.surefire.argLine} -Dorg.lwjgl.system.SharedLibraryExtractPath=${project.build.directory}/lwjgl-natives-${surefire.forkNumber} -Xmx4G -Xms1G --enable-preview --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED</argLine>
                     <!-- Exclude the performance group (root default) plus any
                          module-specific groups. render.excludedGroups is empty by
                          default and, when CI sets it, must begin with a JUnit tag
@@ -226,7 +232,7 @@
                             </systemPropertyVariables>
                             <!-- Keep enable-preview in sync with the root surefire argLine;
                                  this profile fully overrides the inherited argLine string. -->
-                            <argLine>-Xmx4G -Xms1G --enable-preview --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED</argLine>
+                            <argLine>-Dorg.lwjgl.system.SharedLibraryExtractPath=${project.build.directory}/lwjgl-natives-${surefire.forkNumber} -Xmx4G -Xms1G --enable-preview --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED</argLine>
                         </configuration>
                     </plugin>
                 </plugins>
