@@ -395,7 +395,7 @@ class CausalityPreserverTest {
             });
         }
 
-        latch.await(5, TimeUnit.SECONDS);
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "all threads must finish");
         executor.shutdown();
 
         assertEquals(sourceCount, preserver.getSourceCount(), "Should have all sources");

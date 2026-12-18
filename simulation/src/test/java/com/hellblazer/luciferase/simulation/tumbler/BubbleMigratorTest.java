@@ -224,22 +224,28 @@ class BubbleMigratorTest {
         assertThat(candidate.loadDelta()).isGreaterThan(0.5);
     }
 
+    /**
+     * The result's duration is the injected clock's elapsed time across the migration. The earlier version
+     * slept 10 ms and asserted its own measurement, which exercised no migrator code (Luciferase-8znoq.88).
+     */
     @Test
-    void testMigrationDurationCalculation() {
-        // Test that duration calculation works correctly
-        long startNanos = System.nanoTime();
-        // Simulate some work
-        try {
-            Thread.sleep(10);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-        long durationMs = (System.nanoTime() - startNanos) / 1_000_000;
+    void testMigrationDurationCalculation() throws Exception {
+        var clock = new TestClock(1_000L);
+        migrator.setClock(clock);
 
-        // Should be at least 10ms
-        assertThat(durationMs).isGreaterThanOrEqualTo(10L);
-        // Should be less than 1 second
-        assertThat(durationMs).isLessThan(1000L);
+        var sourceBubble = new Bubble(UUID.randomUUID(), (byte) 5, 16L, mock(Transport.class));
+        sourceBubble.addEntity("e1", new Point3f(1f, 0f, 0f), "content1");
+        var targetBubble = new Bubble(UUID.randomUUID(), (byte) 5, 16L, mock(Transport.class));
+        // The migration "takes" 25 ms because the factory advances the injected clock by that much.
+        migrator.setBubbleTransferFactory((tgtServerId, src) -> {
+            clock.advance(25);
+            return targetBubble;
+        });
+
+        var result = migrator.migrate(sourceBubble, sourceServerId, targetServerId).get(60, TimeUnit.SECONDS);
+
+        assertThat(result.success()).as("migration result: %s", result.message()).isTrue();
+        assertThat(result.durationMs()).isEqualTo(25L);
     }
 
     @Test

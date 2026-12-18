@@ -118,7 +118,7 @@ class ServerRegistryTest {
             });
         }
 
-        latch.await(5, TimeUnit.SECONDS);
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "all threads must finish");
         executor.shutdown();
 
         assertEquals(threadCount * bubblesPerThread, registry.getBubblesOnServer(serverId).size());

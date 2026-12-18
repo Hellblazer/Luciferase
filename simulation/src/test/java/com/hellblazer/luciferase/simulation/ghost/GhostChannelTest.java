@@ -12,7 +12,6 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
-import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.*;
@@ -165,32 +164,69 @@ class GhostChannelTest {
         assertEquals(1, batches.get(target2));
     }
 
+    /**
+     * Luciferase-0frcy.103: simulated latency is non-blocking. sendBatch() schedules delivery and
+     * returns instead of Thread.sleep()-ing the caller. The contract is checked on state, not on
+     * elapsed time: when sendBatch() returns nothing has been delivered and one delivery is scheduled
+     * with the latency as its delay; running the scheduled task delivers the batch.
+     * Luciferase-8znoq.88: the earlier version asserted that sendBatch took less than the latency, which a
+     * loaded CI runner can exceed without the channel blocking.
+     */
     @Test
-    void testSimulatedLatency() {
-        // Luciferase-0frcy.103: simulated latency is now non-blocking — sendBatch() schedules
-        // delivery on a daemon scheduler and returns immediately instead of Thread.sleep()-ing the
-        // caller. The test therefore verifies two things: (1) sendBatch() returns promptly without
-        // blocking for the latency window, and (2) delivery still occurs, just deferred. Delivery is
-        // awaited deterministically via a latch under a bounded preemptive timeout rather than
-        // asserting synchronous receipt.
+    void testSimulatedLatencyDefersDeliveryWithoutBlocking() {
         var latencyMs = 50L;
-        var channel = new InMemoryGhostChannel<TestEntityID, String>(latencyMs);
+        var scheduler = new RecordingDelayScheduler();
+        var channel = new InMemoryGhostChannel<TestEntityID, String>(latencyMs, scheduler);
+        var receivedGhosts = new AtomicInteger();
+        channel.onReceive((from, ghosts) -> receivedGhosts.addAndGet(ghosts.size()));
+
+        channel.sendBatch(UUID.randomUUID(), List.of(createTestGhost()));
+
+        assertEquals(0, receivedGhosts.get(),
+                     "sendBatch must return before the batch is delivered: delivery waits for the latency");
+        assertEquals(List.of(latencyMs), scheduler.delaysMs,
+                     "sendBatch must schedule exactly one delivery, delayed by the configured latency");
+
+        scheduler.runAll();
+
+        assertEquals(1, receivedGhosts.get(), "the scheduled delivery must hand the batch to the handler");
+        channel.close();
+    }
+
+    /**
+     * The same channel with its own scheduler: the deferred delivery arrives. The wait is a hang guard.
+     */
+    @Test
+    void testSimulatedLatencyDeliversAfterTheLatency() throws Exception {
+        var channel = new InMemoryGhostChannel<TestEntityID, String>(50L);
         var delivered = new CountDownLatch(1);
         channel.onReceive((from, ghosts) -> delivered.countDown());
 
-        var start = System.nanoTime();
         channel.sendBatch(UUID.randomUUID(), List.of(createTestGhost()));
-        var sendElapsedMs = (System.nanoTime() - start) / 1_000_000L;
 
-        // sendBatch must not block the caller for the latency window (non-blocking contract).
-        assertTrue(sendElapsedMs < latencyMs,
-                   "sendBatch must return without blocking for the latency window; took " + sendElapsedMs + "ms");
+        assertTrue(delivered.await(60, TimeUnit.SECONDS), "deferred delivery must occur");
+        channel.close();
+    }
 
-        // Delivery still happens, deferred by the scheduler. Bound the wait generously to stay
-        // robust under CI scheduling jitter while remaining deterministic.
-        assertTimeoutPreemptively(Duration.ofSeconds(2), () -> {
-            assertTrue(delivered.await(2, TimeUnit.SECONDS), "deferred delivery must occur after the latency window");
-        });
+    /**
+     * Wall-clock form of the non-blocking contract. The deterministic test above checks the contract;
+     * this one measures the real scheduler path, so it is tagged performance (Luciferase-8znoq.88).
+     */
+    @Test
+    @Tag("performance")
+    void testSendBatchReturnsWithinLatencyWindow() {
+        var latencyMs = 500L;
+        var channel = new InMemoryGhostChannel<TestEntityID, String>(latencyMs);
+        var ghosts = List.of(createTestGhost());
+        var target = UUID.randomUUID();
+
+        var start = System.nanoTime();
+        channel.sendBatch(target, ghosts);
+        var elapsedMs = (System.nanoTime() - start) / 1_000_000L;
+        channel.close();
+
+        assertTrue(elapsedMs < latencyMs,
+                   "sendBatch must return without blocking for the latency window; took " + elapsedMs + "ms");
     }
 
     @Test
@@ -238,7 +274,7 @@ class GhostChannelTest {
             });
         }
 
-        latch.await(5, TimeUnit.SECONDS);
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "all queuing threads must finish");
         executor.shutdown();
 
         assertEquals(threadCount * ghostsPerThread, channel.getPendingCount(targetId));
