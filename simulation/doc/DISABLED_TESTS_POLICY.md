@@ -6,9 +6,9 @@
 
 ## Summary
 
-On 2026-12-17 the simulation test tree had:
+On 2026-12-18 the simulation test tree had:
 
-- 33 `@DisabledIfEnvironmentVariable(named = "CI", matches = "true", ...)` annotations in 21 test files (34 in 22 before `TwoNodeExampleTest` lost its gate under Luciferase-8znoq.59). These tests run locally and are skipped in CI.
+- 31 `@DisabledIfEnvironmentVariable(named = "CI", ...)` annotations in 21 test files, counted with the pattern `scripts/check_ci_coverage.py` uses (`CI_GATE`, applied to the source with comments removed). `TwoNodeExampleTest` lost its gate under Luciferase-8znoq.59. These tests run locally and are skipped in CI.
 - 3 `@Disabled` annotations, all on manual benchmarks. They run through `main()` or with JUnit's condition override.
 
 ## Policy
@@ -73,4 +73,4 @@ The three `@Disabled` benchmarks:
 - `animation/VolumeAnimatorBenchmark.java` (performance benchmark, run manually)
 ## Review
 
-Re-count the annotations when this document is updated. The count is `grep -rn "@DisabledIfEnvironmentVariable" simulation/src/test/java | wc -l`.
+Re-count the annotations when this document is updated. `grep -rn "@DisabledIfEnvironmentVariable" simulation/src/test/java | wc -l` gives 33 on 2026-12-18, because it also counts a javadoc mention (`MultiBubbleSimulationTest`) and the name inside a `disabledReason` string (`P2PGhostChannelTest`, an annotation already counted); the 31 above does not.
