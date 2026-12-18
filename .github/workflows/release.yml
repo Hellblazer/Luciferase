@@ -84,9 +84,13 @@ jobs:
         # versioned artifact is published to GitHub Packages. If a test failure
         # blocks a release, fix the test or revert the offending change; do not
         # bypass with -DskipTests.
+        # -noreset (Luciferase-8znoq.82, .87): render runs two test forks against this one
+        # display. glfwInit failed there with GLFW_PLATFORM_UNAVAILABLE, which fits Xvfb's default
+        # reset when its last client disconnects (the mechanism is not shown), and a GL init
+        # failure now fails the test on CI. Same options as the test-other-modules job in maven.yml.
         run: |
           export DISPLAY=:99.0
-          xvfb-run -a ./mvnw -batch-mode clean install
+          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" ./mvnw -batch-mode clean install
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
