@@ -9,6 +9,7 @@
 package com.hellblazer.luciferase.simulation.viz.render;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -298,6 +299,7 @@ class BuildIntegrationTest {
     }
 
     @Test
+    @Tag("performance")
     void testPerformanceGate_buildLatencyP50Under50ms() throws Exception {
         // Performance gate: P50 build latency < 50ms
         var config = RenderingServerConfig.testing();
@@ -343,6 +345,7 @@ class BuildIntegrationTest {
     }
 
     @Test
+    @Tag("performance")
     void testPerformanceGate_buildLatencyP99Under200ms() throws Exception {
         // Performance gate: P99 build latency < 200ms
         var config = RenderingServerConfig.testing();

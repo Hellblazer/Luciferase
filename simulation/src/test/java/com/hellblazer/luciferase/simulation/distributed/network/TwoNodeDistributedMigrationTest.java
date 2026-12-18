@@ -340,6 +340,7 @@ class TwoNodeDistributedMigrationTest {
     }
 
     @Test
+    @Tag("performance")
     @DisplayName("Performance: 2-node migration latency < 100ms")
     void testMigrationPerformance() {
         int migrationCount = 50;

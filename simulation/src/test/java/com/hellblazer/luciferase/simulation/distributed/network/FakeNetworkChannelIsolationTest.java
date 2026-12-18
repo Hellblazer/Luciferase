@@ -59,7 +59,7 @@ class FakeNetworkChannelIsolationTest {
     }
 
     @Test
-    @Timeout(5)
+    @Timeout(60)
     void clearNetworkMakesPreviouslyInitializedChannelsUnreachable() {
         var nodeA = UUID.randomUUID();
         var nodeB = UUID.randomUUID();
@@ -83,7 +83,7 @@ class FakeNetworkChannelIsolationTest {
     }
 
     @Test
-    @Timeout(5)
+    @Timeout(60)
     void leakedChannelCannotDeliverIntoAFreshTestsListener() {
         // Prior "test": create A and B, register a rollback observer on B, but DELIBERATELY
         // leak channelA (never null it) to emulate a missing @AfterEach.

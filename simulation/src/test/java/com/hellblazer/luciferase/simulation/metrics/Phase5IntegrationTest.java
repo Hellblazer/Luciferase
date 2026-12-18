@@ -14,8 +14,8 @@ import com.hellblazer.luciferase.simulation.ghost.InstrumentedGhostChannel;
 import com.hellblazer.luciferase.simulation.viz.BubbleBoundsServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import javax.vecmath.Point3f;
 import java.io.IOException;
@@ -131,17 +131,39 @@ class Phase5IntegrationTest {
         assertThat(stats.avgLatencyNs()).isGreaterThan(0);
         assertThat(stats.p99LatencyNs()).isGreaterThan(0);
 
-        // With only 10 samples, p99 IS the max sample, so a single CI scheduler hiccup lands
-        // in the tail — a <10ms p99 bound flaked at 28.16ms under runner contention
-        // (Luciferase-d5afj). The average dilutes one hiccup ~10x (28ms -> ~3ms) but still
-        // fails on a uniform hot-path regression; p99 keeps only the 100ms system target.
-        assertThat(stats.avgLatencyMs()).isLessThan(10.0);
-        assertThat(stats.p99LatencyMs()).isLessThan(100.0);
-
         // Verify metric recorded
         var snapshot = metrics.getSnapshot();
         assertThat(snapshot.ghostSyncLatencyNs()).isNotNull();
         assertThat(snapshot.ghostSyncLatencyNs()).isGreaterThan(0);
+    }
+
+    /**
+     * Wall-clock bounds on the latencies measured by the flow in {@link #testLatencyTrackingEndToEnd()}. Tagged
+     * performance (Luciferase-8znoq.56): the measured values are real elapsed times, so they depend on host load.
+     *
+     * <p>With only 10 samples, p99 IS the max sample, so a single CI scheduler hiccup lands in the tail: a <10ms p99
+     * bound flaked at 28.16ms under runner contention (Luciferase-d5afj). The average dilutes one hiccup ~10x but
+     * still fails on a uniform hot-path regression; p99 keeps only the 100ms system target.
+     */
+    @Test
+    @Tag("performance")
+    void testLatencyTrackingEndToEndWithinBounds() {
+        var baseChannel = new InMemoryGhostChannel<StringEntityID, Object>();
+        var instrumentedChannel = new InstrumentedGhostChannel<>(baseChannel,
+            latencyNs -> metrics.recordGhostLatency(latencyNs)
+        );
+
+        var sourceBubbleId = UUID.randomUUID();
+        var targetBubbleId = UUID.randomUUID();
+
+        for (int i = 0; i < 10; i++) {
+            var ghosts = createGhostBatch(sourceBubbleId, 10);
+            instrumentedChannel.sendBatch(targetBubbleId, ghosts);
+        }
+
+        var stats = instrumentedChannel.getLatencyStats();
+        assertThat(stats.avgLatencyMs()).isLessThan(10.0);
+        assertThat(stats.p99LatencyMs()).isLessThan(100.0);
     }
 
     /**
@@ -232,6 +254,7 @@ class Phase5IntegrationTest {
      * Validates that InMemoryGhostChannel meets the 100ms latency target.
      */
     @Test
+    @Tag("performance")
     void testGhostLatencyUnder100ms() {
         // Use InstrumentedGhostChannel with InMemoryGhostChannel
         var baseChannel = new InMemoryGhostChannel<StringEntityID, Object>();

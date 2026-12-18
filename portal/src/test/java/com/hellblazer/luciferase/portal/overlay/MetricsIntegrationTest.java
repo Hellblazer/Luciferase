@@ -245,7 +245,14 @@ class MetricsIntegrationTest {
 
     /**
      * T36b: testOverlayUpdatePerformance - Overlay updates are efficient.
+     *
+     * <p>{@code @Tag("performance")} (Luciferase-8znoq.56): the 1 ms per-update bound is an absolute wall-clock
+     * bound (1.137 ms observed on a loaded host, 4 of 4 passes alone), the same kind as
+     * {@link #testNoPerformanceRegression()}. It runs under {@code -Pperformance}, and takes the median of
+     * several warmed-up batches for the same reason (Luciferase-r389w). The class is already CI-gated, so this
+     * moves no test out of CI. {@code testOverlayDisplaysMetrics} covers {@code updateMetrics} for correctness.
      */
+    @Tag("performance")
     @Test
     void testOverlayUpdatePerformance() throws InterruptedException {
         // Given: Controller is started
@@ -256,31 +263,34 @@ class MetricsIntegrationTest {
         });
         assertTrue(startLatch.await(2, TimeUnit.SECONDS), "Controller should start");
 
-        // When: Measuring overlay update performance
+        // When: Measuring overlay update performance (warm up, then several timed batches on the FX thread)
         var snapshot = metricsSource.get();
         var overlay = controller.getOverlay();
 
         var iterations = 100;
         var updateLatch = new CountDownLatch(1);
-        var startTime = new long[1];
-        var endTime = new long[1];
+        var avgPerUpdateSamples = new double[5];
 
         Platform.runLater(() -> {
-            startTime[0] = System.nanoTime();
             for (int i = 0; i < iterations; i++) {
-                overlay.updateMetrics(snapshot);
+                overlay.updateMetrics(snapshot);  // warmup
             }
-            endTime[0] = System.nanoTime();
+            for (int rep = 0; rep < avgPerUpdateSamples.length; rep++) {
+                var startNs = System.nanoTime();
+                for (int i = 0; i < iterations; i++) {
+                    overlay.updateMetrics(snapshot);
+                }
+                avgPerUpdateSamples[rep] = (System.nanoTime() - startNs) / 1_000_000.0 / iterations;
+            }
             updateLatch.countDown();
         });
 
         assertTrue(updateLatch.await(3, TimeUnit.SECONDS), "Updates should complete");
 
-        var totalMs = (endTime[0] - startTime[0]) / 1_000_000.0;
-        var avgPerUpdateMs = totalMs / iterations;
+        var medianPerUpdateMs = median(avgPerUpdateSamples);
 
-        // Then: Update overhead should be minimal (< 1ms per update)
-        assertTrue(avgPerUpdateMs < 1.0,
-                  String.format("Average update overhead %.3fms should be < 1ms", avgPerUpdateMs));
+        // Then: Update overhead should be minimal (< 1ms per update, median batch)
+        assertTrue(medianPerUpdateMs < 1.0,
+                  String.format("Median update overhead %.3fms should be < 1ms", medianPerUpdateMs));
     }
 }

@@ -10,6 +10,7 @@ import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.ExternalBubbleTracker;
 import com.hellblazer.luciferase.simulation.ghost.GhostLayerHealth;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
@@ -356,6 +357,7 @@ class Phase3IntegrationTest {
     }
 
     @Test
+    @Tag("performance")
     void testGhostLatencyUnder100ms() {
         // Setup: 2 bubbles for latency measurement
         var serverRegistry = new ServerRegistry();

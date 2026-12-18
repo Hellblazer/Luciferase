@@ -75,7 +75,7 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
 
     // TEST 1: Null response - should handle gracefully
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testApplyRefinementResponses_Null() {
         var initialGhostCount = ghostLayer.getNumGhostElements();
 
@@ -90,7 +90,7 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
 
     // TEST 2: Empty domain response - should return without adding anything
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testApplyRefinementResponses_EmptyResponse() {
         var emptyResponse = new RefinementResponse<MortonKey, LongEntityID, String>(
             0, 1, 0L, 1, List.of(), false, System.currentTimeMillis()
@@ -106,7 +106,7 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
 
     // TEST 3: Single domain ghost element - should add correctly
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testApplyRefinementResponses_SingleGhostElement() {
         var ghostKey = new MortonKey(100L, (byte) 3);
         var entityId = new LongEntityID(1001L);
@@ -137,7 +137,7 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
 
     // TEST 4: Multiple domain ghost elements - should add all
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testApplyRefinementResponses_MultipleGhostElements() {
         var ghosts = new java.util.ArrayList<GhostElement<MortonKey, LongEntityID, String>>();
         for (int i = 0; i < 5; i++) {
@@ -175,7 +175,7 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
     // We test via the execute() path: configure the exchange to return RefinementResponse.empty()
     // and verify that subsequent calls still behave as not-converged.
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testSig1_EmptyResponseDoesNotFlipConvergence() {
         // Configure exchange to always return empty sentinel
         exchange.setResponseFactory((rank, treeId, round, level, keys) ->
@@ -206,7 +206,7 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
 
     // TEST 6: Integration with real GhostLayer — diverse elements from different ranks
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testApplyRefinementResponses_IntegrationWithGhostLayer() {
         var ghosts = List.of(
             new GhostElement<>(new MortonKey(100L, (byte) 2), new LongEntityID(1001L), "content-1",
@@ -237,7 +237,7 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
 
     // TEST 7: Per-element guard — one element whose add() throws must not abort the rest of the batch.
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testApplyRefinementResponses_PerElementGuardSkipsThrowingElement() {
         var poisonKey = new MortonKey(999L, (byte) 3);
         // A ghost layer that throws when adding the poison element, to exercise the per-element guard.

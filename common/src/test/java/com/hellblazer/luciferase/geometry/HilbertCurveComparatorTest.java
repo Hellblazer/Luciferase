@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.geometry;
 
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import javax.vecmath.Vector3f;
 import java.util.*;
@@ -238,30 +239,49 @@ public class HilbertCurveComparatorTest {
     }
     
     @Test
-    public void testLargeDatasetPerformance() {
+    public void testLargeDatasetSortOrder() {
         HilbertCurveComparator comparator = new HilbertCurveComparator();
-        
+
         // Generate random points
         Random rand = new Random(42);
         List<Vector3f> points = new ArrayList<>();
         for (int i = 0; i < 10000; i++) {
             points.add(new Vector3f(rand.nextFloat(), rand.nextFloat(), rand.nextFloat()));
         }
-        
-        // Time the sort
-        long start = System.nanoTime();
+
         Collections.sort(points, comparator);
-        long elapsed = System.nanoTime() - start;
-        
-        // Should complete in reasonable time (< 100ms for 10k points)
-        assertTrue(elapsed < 100_000_000L, "Sort took: " + (elapsed / 1_000_000) + "ms");
-        
+
         // Verify sorted order
         for (int i = 1; i < points.size(); i++) {
             assertTrue(comparator.compare(points.get(i-1), points.get(i)) <= 0);
         }
     }
-    
+
+    /**
+     * Wall-clock bound on the sort. Tagged performance (Luciferase-8znoq.56): the elapsed time of a 10k-point sort
+     * depends on the host load, so it runs under -Pperformance, not in the default cycle. The sorted order is
+     * checked by {@link #testLargeDatasetSortOrder()} in the default cycle.
+     */
+    @Test
+    @Tag("performance")
+    public void testLargeDatasetPerformance() {
+        HilbertCurveComparator comparator = new HilbertCurveComparator();
+
+        Random rand = new Random(42);
+        List<Vector3f> points = new ArrayList<>();
+        for (int i = 0; i < 10000; i++) {
+            points.add(new Vector3f(rand.nextFloat(), rand.nextFloat(), rand.nextFloat()));
+        }
+
+        // Time the sort
+        long start = System.nanoTime();
+        Collections.sort(points, comparator);
+        long elapsed = System.nanoTime() - start;
+
+        // Should complete in reasonable time (< 100ms for 10k points)
+        assertTrue(elapsed < 100_000_000L, "Sort took: " + (elapsed / 1_000_000) + "ms");
+    }
+
     @Test
     public void testSpatialClustering() {
         HilbertCurveComparator comparator = new HilbertCurveComparator();

@@ -23,6 +23,7 @@ import com.hellblazer.luciferase.simulation.von.LocalServerTransport;
 import com.hellblazer.luciferase.simulation.von.Bubble;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
@@ -297,6 +298,33 @@ class BubbleGhostManagerP2PIntegrationTest {
     }
 
     @Test
+    void testEndToEnd_50GhostsDelivered() throws Exception {
+        var received = new AtomicInteger(0);
+        var receiveComplete = new CountDownLatch(1);
+        channel2.onReceive((fromId, ghosts) -> {
+            if (received.addAndGet(ghosts.size()) >= 50) {
+                receiveComplete.countDown();
+            }
+        });
+
+        for (int i = 0; i < 50; i++) {
+            var id = new StringEntityID("delivery-" + i);
+            var position = new Point3f(52.0f + i * 0.01f, 52.0f, 50.0f);
+            manager1.notifyEntityNearBoundary(id, position, com.hellblazer.luciferase.simulation.entity.EntityType.PREY, bubble2.id(), 1L);
+        }
+        manager1.onBucketComplete(1L);
+
+        // The wait is a hang guard, not a latency bound.
+        assertThat(receiveComplete.await(30, TimeUnit.SECONDS)).isTrue();
+        assertThat(received.get()).isGreaterThanOrEqualTo(50);
+    }
+
+    /**
+     * Latency bound for the delivery checked by {@link #testEndToEnd_50GhostsDelivered()}. Tagged performance
+     * (Luciferase-8znoq.56): runs under -Pperformance.
+     */
+    @Test
+    @Tag("performance")
     void testPerformance_endToEndUnder100ms() throws Exception {
         // Measure STEADY-STATE end-to-end latency, not cold start. The notify -> queue -> flush ->
         // convert -> deliver -> receive path runs synchronously, so the first invocation pays one-time

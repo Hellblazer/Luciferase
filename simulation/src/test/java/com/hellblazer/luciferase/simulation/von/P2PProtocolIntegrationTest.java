@@ -20,6 +20,7 @@ package com.hellblazer.luciferase.simulation.von;
 import javax.vecmath.Point3d;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
@@ -261,6 +262,7 @@ class P2PProtocolIntegrationTest {
     // ========== Performance Tests ==========
 
     @Test
+    @Tag("performance")
     void testPerformance_joinLatencyUnder100ms() throws Exception {
         // Given: 10-bubble cluster
         List<Bubble> cluster = new ArrayList<>();
@@ -285,6 +287,7 @@ class P2PProtocolIntegrationTest {
     }
 
     @Test
+    @Tag("performance")
     void testPerformance_moveLatencyUnder50ms() throws Exception {
         // Given: Two connected bubbles
         var bubble1 = createBubbleAt(50.0f, 50.0f, 50.0f);

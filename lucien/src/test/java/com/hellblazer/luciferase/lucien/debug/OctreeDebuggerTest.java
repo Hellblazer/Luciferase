@@ -20,6 +20,7 @@ import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.Octree;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
@@ -153,6 +154,7 @@ public class OctreeDebuggerTest {
     }
 
     @Test
+    @Tag("performance")
     public void testLargeOctreePerformance() {
         var idGenerator = new SequentialLongIDGenerator();
         var octree = new Octree<LongEntityID, String>(idGenerator, 10, (byte) 6);

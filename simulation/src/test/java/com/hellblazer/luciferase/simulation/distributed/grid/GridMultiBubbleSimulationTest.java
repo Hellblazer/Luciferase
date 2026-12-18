@@ -10,6 +10,7 @@ package com.hellblazer.luciferase.simulation.distributed.grid;
 
 import com.hellblazer.luciferase.simulation.behavior.FlockingBehavior;
 import com.hellblazer.luciferase.simulation.config.WorldBounds;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
@@ -214,6 +215,7 @@ class GridMultiBubbleSimulationTest {
     }
 
     @Test
+    @Tag("performance")
     @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
             disabledReason = "Wall-clock tick-throughput: asserts >= 90 ticks in a 1.7s window; tick rate varies with CI runner speed. Run via -Pperformance on dedicated hardware.")
     void testRunFor100Ticks() throws InterruptedException {

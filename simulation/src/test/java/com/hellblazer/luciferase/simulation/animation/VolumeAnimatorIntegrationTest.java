@@ -4,6 +4,7 @@ import com.hellblazer.luciferase.simulation.animation.*;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
@@ -95,6 +96,7 @@ class VolumeAnimatorIntegrationTest {
     }
 
     @Test
+    @Tag("performance")
     void testPerformanceBaseline() {
         // Measure tracking performance without tumbler (baseline)
         animator = new VolumeAnimator("test-perf-baseline");

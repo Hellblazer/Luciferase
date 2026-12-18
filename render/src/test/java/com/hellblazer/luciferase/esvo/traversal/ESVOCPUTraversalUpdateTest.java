@@ -21,6 +21,7 @@ import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
 import com.hellblazer.luciferase.esvo.cpu.ESVOCPUTraversal;
 import com.hellblazer.luciferase.esvo.dag.DAGBuilder;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -130,6 +131,7 @@ class ESVOCPUTraversalUpdateTest {
      * significantly slow down traversal (<5% overhead).
      */
     @Test
+    @Tag("performance")
     @DisplayName("Performance overhead <5% for polymorphic traversal")
     void testPerformanceOverhead() {
         var svo = createLargeSVO();

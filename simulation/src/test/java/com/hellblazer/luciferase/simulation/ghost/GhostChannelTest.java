@@ -8,6 +8,7 @@ import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostEntityHalo;
 import com.hellblazer.luciferase.simulation.ghost.SimulationGhostEntity;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
@@ -244,7 +245,7 @@ class GhostChannelTest {
     }
 
     @Test
-    void testBatchLatencyUnder100ms() {
+    void testBatchDeliversAll1000Ghosts() {
         var channel = new InMemoryGhostChannel<TestEntityID, String>();
         var targetId = UUID.randomUUID();
 
@@ -256,11 +257,29 @@ class GhostChannelTest {
         var receivedCount = new AtomicInteger(0);
         channel.onReceive((from, ghosts) -> receivedCount.addAndGet(ghosts.size()));
 
+        channel.flush(1L);
+
+        assertEquals(1000, receivedCount.get());
+    }
+
+    /** Wall-clock bound for the flush above. Tagged performance (Luciferase-8znoq.56): runs under -Pperformance. */
+    @Test
+    @Tag("performance")
+    void testBatchLatencyUnder100ms() {
+        var channel = new InMemoryGhostChannel<TestEntityID, String>();
+        var targetId = UUID.randomUUID();
+
+        // Queue 1000 ghosts (memory limit)
+        for (int i = 0; i < 1000; i++) {
+            channel.queueGhost(targetId, createTestGhost());
+        }
+
+        channel.onReceive((from, ghosts) -> { });
+
         var start = System.nanoTime();
         channel.flush(1L);
         var elapsedMs = (System.nanoTime() - start) / 1_000_000;
 
-        assertEquals(1000, receivedCount.get());
         assertTrue(elapsedMs < 100, "Expected latency < 100ms, got " + elapsedMs + "ms");
     }
 }

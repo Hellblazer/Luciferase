@@ -20,6 +20,7 @@ import com.hellblazer.luciferase.lucien.SpatialNodeImpl;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
@@ -217,7 +218,36 @@ public class TetreeStreamAPITest {
     }
 
     @Test
+    void testStreamSerialAndParallelCountsMatch() {
+        insertStreamTestEntities();
+
+        long serialCount = tetree.nodeStream().filter(node -> !node.entityIds().isEmpty()).count();
+        long parallelCount = tetree.nodeStream().parallel().filter(node -> !node.entityIds().isEmpty()).count();
+
+        assertEquals(serialCount, parallelCount, "Serial and parallel counts should match");
+    }
+
+    /** Wall-clock bounds for the streams above. Tagged performance (Luciferase-8znoq.56): runs under -Pperformance. */
+    @Test
+    @Tag("performance")
     void testStreamPerformance() {
+        insertStreamTestEntities();
+
+        // Test parallel stream performance
+        long startSerial = System.currentTimeMillis();
+        tetree.nodeStream().filter(node -> !node.entityIds().isEmpty()).count();
+        long serialTime = System.currentTimeMillis() - startSerial;
+
+        long startParallel = System.currentTimeMillis();
+        tetree.nodeStream().parallel().filter(node -> !node.entityIds().isEmpty()).count();
+        long parallelTime = System.currentTimeMillis() - startParallel;
+
+        // Both should complete quickly
+        assertTrue(serialTime < 1000, "Serial stream should complete within 1 second");
+        assertTrue(parallelTime < 1000, "Parallel stream should complete within 1 second");
+    }
+
+    private void insertStreamTestEntities() {
         // Create a large number of entities
         int entityCount = 1000;
         for (int i = 0; i < entityCount; i++) {
@@ -227,21 +257,6 @@ public class TetreeStreamAPITest {
             Point3f p = new Point3f(x, y, z);
             tetree.insert(p, (byte) 3, "entity" + i);
         }
-
-        // Test parallel stream performance
-        long startSerial = System.currentTimeMillis();
-        long serialCount = tetree.nodeStream().filter(node -> !node.entityIds().isEmpty()).count();
-        long serialTime = System.currentTimeMillis() - startSerial;
-
-        long startParallel = System.currentTimeMillis();
-        long parallelCount = tetree.nodeStream().parallel().filter(node -> !node.entityIds().isEmpty()).count();
-        long parallelTime = System.currentTimeMillis() - startParallel;
-
-        assertEquals(serialCount, parallelCount, "Serial and parallel counts should match");
-
-        // Both should complete quickly
-        assertTrue(serialTime < 1000, "Serial stream should complete within 1 second");
-        assertTrue(parallelTime < 1000, "Parallel stream should complete within 1 second");
     }
 
     @Test
