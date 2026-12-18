@@ -298,7 +298,6 @@
                         <include>**/persistence/**/*Test.java</include>
                         <include>**/scheduling/**/*Test.java</include>
                         <include>**/tick/**/*Test.java</include>
-                        <include>**/spike/**/*Test.java</include>
                         <!-- examples/TwoNodeExampleTest spawns two JVMs on dynamic localhost ports -->
                         <include>**/examples/**/*Test.java</include>
                     </includes>

@@ -3,7 +3,7 @@
  * Part of Luciferase Simulation Framework. Licensed under AGPL v3.0.
  */
 
-package com.hellblazer.luciferase.simulation.spike;
+package com.hellblazer.luciferase.simulation.integration;
 
 import com.hellblazer.luciferase.simulation.causality.EntityMigrationState;
 import com.hellblazer.luciferase.simulation.distributed.network.GrpcBubbleNetworkChannel;
@@ -14,7 +14,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Node process for ProcessBuilder spike test.
+ * Node process for ProcessBuilderSpikeTest.
  *
  * This class is executed in a separate JVM to validate multi-process
  * communication via GrpcBubbleNetworkChannel.

@@ -66,7 +66,7 @@ xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-N --file 
 | Job | Profile | Test packages included (`**/<pkg>/**/*Test.java`) |
 |-----|---------|------------------------------------------------|
 | test-batch-1 | ci-batch-1 | bubble, behavior, metrics (including topology/metrics), validation, tumbler, viz, spatial, lifecycle, config, events (including topology/events), SingleBubble*Test (top-level simulation package) |
-| test-batch-2 | ci-batch-2 | von, transport, integration (the top-level simulation/integration package), topology (top-level classes only), animation, entity, persistence, scheduling, tick, spike, examples |
+| test-batch-2 | ci-batch-2 | von, transport, integration (the top-level simulation/integration package), topology (top-level classes only), animation, entity, persistence, scheduling, tick, examples |
 | test-batch-3 | ci-batch-3 | causality, distributed/migration, distributed/grid |
 | test-batch-4 | ci-batch-4 | distributed (top-level tests), distributed/integration, distributed/network, delos |
 | test-batch-5 | ci-batch-5 | consensus (including consensus/committee/integration), ghost |
