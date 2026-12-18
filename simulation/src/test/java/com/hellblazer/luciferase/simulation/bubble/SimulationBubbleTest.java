@@ -25,6 +25,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -59,6 +61,7 @@ class SimulationBubbleTest {
         if (simulation != null) {
             simulation.shutdown();
         }
+        bubble.close();  // idempotent; covers tests that never build a simulation on the setUp bubble
     }
 
     @Test
@@ -71,7 +74,7 @@ class SimulationBubbleTest {
         simulation.start();
         assertTrue(simulation.isRunning(), "Should be running after start");
 
-        Thread.sleep(100);  // Let it tick a few times
+        awaitTicks(simulation, 1);
 
         simulation.stop();
         assertFalse(simulation.isRunning(), "Should not be running after stop");
@@ -85,14 +88,14 @@ class SimulationBubbleTest {
         simulation = new SimulationBubble(bubble, behavior);
 
         simulation.start();
-        Thread.sleep(100);  // Wait for ticks to execute (16ms interval = ~6 ticks per 100ms)
+        awaitTicks(simulation, 3);
         simulation.stop();
 
         var tickCount = simulation.getTickCount();
         assertTrue(tickCount > 0, "Should have executed at least one tick");
-        assertTrue(tickCount >= 3, "Should have executed at least 3 ticks in 100ms (expected ~6)");
+        assertTrue(tickCount >= 3, "Should have executed at least 3 ticks");
 
-        System.out.println("Executed " + tickCount + " ticks in 100ms");
+        System.out.println("Executed " + tickCount + " ticks");
     }
 
     @Test
@@ -103,9 +106,9 @@ class SimulationBubbleTest {
         // Capture initial positions
         var initialPositions = capturePositions(bubble);
 
-        simulation.start();
-        Thread.sleep(200);  // Let entities move for 200ms
-        simulation.stop();
+        for (int i = 0; i < 12; i++) {  // about 200 ms at 16 ms per tick
+            simulation.step(0.016f);
+        }
 
         // Capture final positions
         var finalPositions = capturePositions(bubble);
@@ -131,9 +134,9 @@ class SimulationBubbleTest {
         var behavior = new RandomWalkBehavior(new Random(42), 20.0f, 30.0f, 1.0f, WorldBounds.DEFAULT);  // Fast movement
         simulation = new SimulationBubble(bubble, behavior, 16, worldBounds);
 
-        simulation.start();
-        Thread.sleep(500);  // Run for 500ms with fast movement
-        simulation.stop();
+        for (int i = 0; i < 31; i++) {  // about 500 ms at 16 ms per tick
+            simulation.step(0.016f);
+        }
 
         // Verify all entities are within bounds
         var entities = bubble.getAllEntityRecords();
@@ -149,58 +152,114 @@ class SimulationBubbleTest {
     }
 
     /**
-     * Test that simulations with same seed produce consistent results.
-     * Runs for longer duration (1 second) to minimize relative timing variance.
+     * Two simulations built from the same seed and driven for the same number of ticks must end in
+     * exactly the same state. Ticks are driven through {@link SimulationBubble#step(float)}, so no
+     * timer, sleep or wall clock is involved and the tick count is the same by construction.
      */
     @Test
     void testDeterminismWithSameSeed() throws Exception {
         var seed = 42L;
         var worldBounds = WorldBounds.DEFAULT;
-        var tickIntervalMs = 16L;
+        var ticks = 62;  // about one second at 16 ms per tick
+        var deltaTime = 0.016f;
 
-        // Run 1: First simulation
         var bubble1 = TestBubbleFactory.createTestBubble(10, new Random(seed));
         var behavior1 = new RandomWalkBehavior(new Random(seed), 10.0f, 20.0f, 0.5f, worldBounds);
-        var sim1 = new SimulationBubble(bubble1, behavior1, tickIntervalMs, worldBounds);
+        var sim1 = new SimulationBubble(bubble1, behavior1, 16L, worldBounds);
 
-        sim1.start();
-        Thread.sleep(1000);  // Run for 1 second to minimize relative timing variance
-        sim1.stop();
-
-        var positions1 = capturePositions(bubble1);
-        var tickCount1 = sim1.getTickCount();
-
-        // Run 2: Second simulation with SAME seed
         var bubble2 = TestBubbleFactory.createTestBubble(10, new Random(seed));
         var behavior2 = new RandomWalkBehavior(new Random(seed), 10.0f, 20.0f, 0.5f, worldBounds);
-        var sim2 = new SimulationBubble(bubble2, behavior2, tickIntervalMs, worldBounds);
+        var sim2 = new SimulationBubble(bubble2, behavior2, 16L, worldBounds);
 
-        sim2.start();
-        Thread.sleep(1000);  // Run for 1 second
-        sim2.stop();
+        try {
+            var initial = capturePositions(bubble1);
+            assertEquals(initial, capturePositions(bubble2), "Same seed must give the same starting layout");
 
-        var positions2 = capturePositions(bubble2);
-        var tickCount2 = sim2.getTickCount();
+            for (int i = 0; i < ticks; i++) {
+                sim1.step(deltaTime);
+                sim2.step(deltaTime);
+            }
 
-        // Verify tick counts are similar (longer duration = smaller relative variance)
-        // Expected ~62 ticks in 1000ms at 16ms/tick, allow ±3 for timing variance
-        assertTrue(Math.abs(tickCount1 - tickCount2) <= 3,
-                   "Tick counts should be similar (±3): " + tickCount1 + " vs " + tickCount2);
+            assertEquals(ticks, sim1.getMetrics().getTotalTicks(), "sim1 tick count");
+            assertEquals(ticks, sim2.getMetrics().getTotalTicks(), "sim2 tick count");
 
-        // Verify positions are very similar (small epsilon for floating-point + timing variance)
-        // With same seed + similar tick counts, positions should be nearly identical
-        for (var entityId : positions1.keySet()) {
-            var pos1 = positions1.get(entityId);
-            var pos2 = positions2.get(entityId);
+            var positions1 = capturePositions(bubble1);
+            var positions2 = capturePositions(bubble2);
+            assertEquals(positions1.keySet(), positions2.keySet(), "Both runs must hold the same entities");
 
-            assertNotNull(pos2, "Entity " + entityId + " should exist in both runs");
-            assertTrue(positionsVerySimilar(pos1, pos2),
-                       "Entity " + entityId + " positions should be very similar: " +
-                       positionToString(pos1) + " vs " + positionToString(pos2));
+            var moved = 0;
+            for (var entityId : positions1.keySet()) {
+                // Point3f.equals compares x, y, z exactly
+                assertEquals(positions1.get(entityId), positions2.get(entityId),
+                             "Entity " + entityId + " must end at the same position in both runs");
+                if (!positions1.get(entityId).equals(initial.get(entityId))) {
+                    moved++;
+                }
+            }
+            assertTrue(moved > 0, "Entities must have moved, otherwise equality proves nothing");
+        } finally {
+            sim1.shutdown();
+            sim2.shutdown();
         }
+    }
 
-        sim1.shutdown();
-        sim2.shutdown();
+    /**
+     * The timer-driven path (Prime-Mover {@code physicsTick} event: tickCount++, reschedule via
+     * {@code Kronos.sleep}) must leave entities exactly where {@link SimulationBubble#step(float)} leaves
+     * them after the same number of ticks. Production deltaTime is {@code frameRateNs / 1e9f}, not wall
+     * time, so state is a function of seed and tick count.
+     * <p>
+     * {@code stop()} only interrupts the controller thread and the tick counter is a plain field, so
+     * reading them after {@code stop()} has no happens-before edge to the last tick. Instead a decorating
+     * behavior parks the controller thread at the first entity of tick {@code K + 1}; the latch gives the
+     * test thread a happens-before edge to everything the controller thread did in ticks 1..K, which are
+     * then the only completed ticks. No sleep is involved.
+     */
+    @Test
+    void testTimerDrivenTicksMatchStep() throws Exception {
+        var seed = 42L;
+        var worldBounds = WorldBounds.DEFAULT;
+        var completedTicks = 3;  // ticks 2 and 3 only run if the Kronos reschedule works
+
+        // Constructing a SimulationBubble registers it as the global Kairos controller, so the twin is
+        // built first and the timer-driven simulation last.
+        var twinBubble = TestBubbleFactory.createTestBubble(10, new Random(seed));
+        var twinBehavior = new RandomWalkBehavior(new Random(seed), 10.0f, 20.0f, 0.5f, worldBounds);
+        var twin = new SimulationBubble(twinBubble, twinBehavior, 16L, worldBounds);
+
+        var timerBubble = TestBubbleFactory.createTestBubble(10, new Random(seed));
+        var parking = new ParkingBehavior(new RandomWalkBehavior(new Random(seed), 10.0f, 20.0f, 0.5f, worldBounds),
+                                          completedTicks * 10);  // 10 entities, one call each per tick
+        simulation = new SimulationBubble(timerBubble, parking, 16L, worldBounds);
+
+        try {
+            simulation.start();
+            assertTrue(parking.parked.await(10, TimeUnit.SECONDS), "Timer-driven ticks should reach the park point");
+
+            // Controller thread is parked at the first entity of tick K+1: K ticks are complete.
+            var positions = capturePositions(timerBubble);
+            var tickCount = simulation.getTickCount();
+            var recorded = simulation.getMetrics().getTotalTicks();
+            parking.release.countDown();
+            simulation.stop();
+
+            assertEquals(completedTicks + 1, tickCount, "physicsTick increments tickCount before the tick work");
+            assertEquals(completedTicks, recorded, "Metrics record completed ticks");
+
+            for (int i = 0; i < completedTicks; i++) {
+                twin.step(0.016f);
+            }
+            var twinPositions = capturePositions(twinBubble);
+
+            assertEquals(twinPositions.keySet(), positions.keySet(), "Same entities in both runs");
+            for (var entityId : twinPositions.keySet()) {
+                assertEquals(twinPositions.get(entityId), positions.get(entityId),
+                             "Entity " + entityId + " must match step() after " + completedTicks + " ticks");
+            }
+        } finally {
+            parking.release.countDown();
+            twin.shutdown();
+        }
     }
 
     @Test
@@ -252,7 +311,7 @@ class SimulationBubbleTest {
         // Clock injection doesn't affect Prime-Mover timing (uses Kronos),
         // but it does affect nanoTime() calls in physicsTick() for metrics
         simulation.start();
-        Thread.sleep(100);
+        awaitTicks(simulation, 1);
         simulation.stop();
 
         assertTrue(simulation.getTickCount() > 0, "Should have executed ticks");
@@ -290,6 +349,64 @@ class SimulationBubbleTest {
 
     // Helper methods
 
+    /**
+     * Wait, up to 10 seconds, until the controller thread has completed {@code ticks} ticks. Polls the
+     * metrics counter, which is a LongAdder: reading a value of at least {@code ticks} gives the test thread a
+     * happens-before edge to the tick counter write that precedes each recordTick call, so the
+     * {@code getTickCount()} assertions after this call are guaranteed to see at least that many ticks.
+     */
+    private static void awaitTicks(SimulationBubble sim, long ticks) throws InterruptedException {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (sim.getMetrics().getTotalTicks() < ticks) {
+            if (System.nanoTime() > deadline) {
+                fail("Timed out waiting for " + ticks + " ticks; completed " + sim.getMetrics().getTotalTicks());
+            }
+            Thread.sleep(2);
+        }
+    }
+
+    /**
+     * Delegates to a real behavior and parks the calling (controller) thread on the call with index
+     * {@code parkAtCall} until released. Only the controller thread touches {@code calls}.
+     */
+    private static final class ParkingBehavior implements EntityBehavior {
+        final CountDownLatch parked  = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        private final EntityBehavior delegate;
+        private final int            parkAtCall;
+        private int                  calls;
+
+        ParkingBehavior(EntityBehavior delegate, int parkAtCall) {
+            this.delegate = delegate;
+            this.parkAtCall = parkAtCall;
+        }
+
+        @Override
+        public javax.vecmath.Vector3f computeVelocity(String entityId, Point3f position,
+                                                      javax.vecmath.Vector3f velocity, EnhancedBubble bubble,
+                                                      float deltaTime) {
+            if (calls++ == parkAtCall) {
+                parked.countDown();
+                try {
+                    release.await(30, TimeUnit.SECONDS);  // longer than the test's park wait, so a slow test thread cannot be overtaken
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            return delegate.computeVelocity(entityId, position, velocity, bubble, deltaTime);
+        }
+
+        @Override
+        public float getAoiRadius() {
+            return delegate.getAoiRadius();
+        }
+
+        @Override
+        public float getMaxSpeed() {
+            return delegate.getMaxSpeed();
+        }
+    }
+
     private Map<String, Point3f> capturePositions(EnhancedBubble bubble) {
         var positions = new HashMap<String, Point3f>();
         for (var entity : bubble.getAllEntityRecords()) {
@@ -303,19 +420,6 @@ class SimulationBubbleTest {
         return Math.abs(p1.x - p2.x) < epsilon &&
                Math.abs(p1.y - p2.y) < epsilon &&
                Math.abs(p1.z - p2.z) < epsilon;
-    }
-
-    private boolean positionsVerySimilar(Point3f p1, Point3f p2) {
-        // Larger epsilon to account for ±3 tick variance in 1-second run
-        // At max speed 20.0f/s, ±3 ticks at 16ms = ±48ms = ±0.96 units max drift
-        float epsilon = 1.5f;  // Conservative margin for timing variance
-        return Math.abs(p1.x - p2.x) < epsilon &&
-               Math.abs(p1.y - p2.y) < epsilon &&
-               Math.abs(p1.z - p2.z) < epsilon;
-    }
-
-    private String positionToString(Point3f p) {
-        return String.format("(%.4f, %.4f, %.4f)", p.x, p.y, p.z);
     }
 
     @Test
