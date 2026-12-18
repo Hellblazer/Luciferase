@@ -51,10 +51,6 @@ import static org.junit.jupiter.api.Assertions.*;
 class BalanceCoordinatorClientTest {
 
     // ---------------------------------------------------------------------------
-    // Minimal TestClock (inline — avoids cross-module test dependency)
-    // ---------------------------------------------------------------------------
-
-    // ---------------------------------------------------------------------------
     // Capturing gRPC service: records the first RefinementRequest it receives.
     // Used to verify the timestamp field in the wire proto (beads .84).
     // ---------------------------------------------------------------------------
