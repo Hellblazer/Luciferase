@@ -34,7 +34,6 @@ Root `pom.xml` `<properties>`:
 | `prime-mover.version` | 1.0.6 |
 | `delos.version` | 0.5.1 |
 | `jmh.version` | 1.37 |
-| `jqwik.version` | 1.8.4 |
 | `lwjgl.version` | 3.3.6 |
 | `gpu-support.version` | 1.0.8 |
 | `javalin.version` | 6.3.0 |
@@ -120,7 +119,6 @@ The root pom does not pin a `protoc` artifact version. The `protobuf-maven-plugi
 | Artifact | Version |
 |----------|---------|
 | `junit-jupiter-api`, `junit-jupiter-engine`, `junit-jupiter` | `junit.version` (5.11.4) |
-| `jqwik` | `jqwik.version` (1.8.4) |
 | `jmh-core`, `jmh-generator-annprocess` | `jmh.version` (1.37) |
 
 ### Logging

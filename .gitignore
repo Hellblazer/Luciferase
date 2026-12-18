@@ -20,7 +20,6 @@
 # Build and tool output
 *.class
 *.profraw
-.jqwik-database
 
 # Performance testing artifacts
 *.backup
