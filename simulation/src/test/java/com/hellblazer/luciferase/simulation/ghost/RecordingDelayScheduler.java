@@ -14,6 +14,9 @@ import java.util.concurrent.TimeUnit;
  * task and its delay instead of running it, so the test decides when (and whether) the delayed
  * delivery happens. That lets a test show that {@code sendBatch} only schedules the delivery, without
  * measuring how long the call took (Luciferase-8znoq.88).
+ *
+ * <p>It records only {@code schedule(Runnable, long, TimeUnit)} and returns null for it; the other
+ * scheduling overloads run on the real pool.
  */
 final class RecordingDelayScheduler extends ScheduledThreadPoolExecutor {
     final List<Runnable> tasks = new ArrayList<>();

@@ -106,7 +106,7 @@ public class InMemoryGhostChannel<ID extends EntityID, Content> implements Ghost
     /**
      * Create channel with simulated latency delivered through the given scheduler.
      * <p>
-     * A test passes a scheduler it controls, so it can observe that {@link #sendBatch} only schedules
+     * Package-private: a test in this package passes a scheduler it controls, so it can observe that {@link #sendBatch} only schedules
      * the delivery and then run the scheduled task itself, with no elapsed-time assertion. The channel
      * owns the scheduler from here on: {@link #close()} shuts it down.
      *
@@ -114,7 +114,7 @@ public class InMemoryGhostChannel<ID extends EntityID, Content> implements Ghost
      * @param delayScheduler     Scheduler that runs the delayed deliveries; required when the latency is
      *                           positive, ignored (and not shut down) when it is not
      */
-    public InMemoryGhostChannel(long simulatedLatencyMs, ScheduledExecutorService delayScheduler) {
+    InMemoryGhostChannel(long simulatedLatencyMs, ScheduledExecutorService delayScheduler) {
         this.pendingBatches = new ConcurrentHashMap<>();
         this.handlers = new CopyOnWriteArrayList<>();
         this.simulatedLatencyMs = simulatedLatencyMs;

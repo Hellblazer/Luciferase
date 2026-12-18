@@ -168,31 +168,6 @@ class RegionBuilderTest {
 
     // ===== Day 3 Tests: Backpressure, Circuit Breaker, Eviction =====
 
-    /**
-     * Executor that keeps every submitted build queued until the test runs it. With the builds held, the
-     * builder's queue depth is what the test submitted, whatever the speed of the machine: a worker that
-     * starts early would otherwise lower the depth between two submissions (Luciferase-8znoq.88).
-     */
-    private static final class HeldExecutor extends java.util.concurrent.AbstractExecutorService {
-        private final java.util.Queue<Runnable> held = new java.util.concurrent.ConcurrentLinkedQueue<>();
-        private volatile boolean shutdown;
-
-        @Override public void execute(Runnable command) { held.add(command); }
-
-        void runAll() {
-            Runnable r;
-            while ((r = held.poll()) != null) {
-                r.run();
-            }
-        }
-
-        @Override public void shutdown() { shutdown = true; }
-        @Override public List<Runnable> shutdownNow() { shutdown = true; return new ArrayList<>(held); }
-        @Override public boolean isShutdown() { return shutdown; }
-        @Override public boolean isTerminated() { return shutdown && held.isEmpty(); }
-        @Override public boolean awaitTermination(long timeout, TimeUnit unit) { return true; }
-    }
-
     @Test
     void testQueueBackpressure_rejectsInvisibleWhenFull() throws Exception {
         // Builds stay queued until runAll(), so the queue is full exactly when five are submitted.
