@@ -169,7 +169,7 @@
                         <java.awt.headless>true</java.awt.headless>
                         <lwjgl.opencl.explicitInit>true</lwjgl.opencl.explicitInit>
                         <!-- Enable LWJGL debug for development -->
-                        <org.lwjgl.util.Debug>false</org.lwjgl.util.Debug>
+                        <org.lwjgl.util.Debug>true</org.lwjgl.util.Debug>
                         <org.lwjgl.util.DebugAllocator>false</org.lwjgl.util.DebugAllocator>
                     </systemPropertyVariables>
                     <!-- Add JVM args for ESVO requirements. Use property for profile override.
