@@ -28,7 +28,6 @@
         <prime-mover.version>1.0.6</prime-mover.version>
         <delos.version>0.5.1</delos.version>
         <jmh.version>1.37</jmh.version>
-        <jqwik.version>1.8.4</jqwik.version>
         <lwjgl.version>3.3.6</lwjgl.version>
         <!-- Default LWJGL natives - will be overridden by profiles -->
         <lwjgl.natives>natives-linux</lwjgl.natives>
@@ -64,7 +63,6 @@
         <module>simulation</module>
         <module>sentry</module>
         <module>render</module>
-        <module>dyada-java</module>
     </modules>
 
     <dependencyManagement>
@@ -93,11 +91,6 @@
                 <groupId>${project.groupId}</groupId>
                 <version>${project.version}</version>
                 <artifactId>portal</artifactId>
-            </dependency>
-            <dependency>
-                <groupId>${project.groupId}</groupId>
-                <version>${project.version}</version>
-                <artifactId>dyada-java</artifactId>
             </dependency>
             <dependency>
                 <groupId>${project.groupId}</groupId>
@@ -403,11 +396,6 @@
                 <groupId>org.junit.jupiter</groupId>
                 <artifactId>junit-jupiter</artifactId>
                 <version>${junit.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>net.jqwik</groupId>
-                <artifactId>jqwik</artifactId>
-                <version>${jqwik.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.mockito</groupId>

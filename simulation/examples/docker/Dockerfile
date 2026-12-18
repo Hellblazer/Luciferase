@@ -32,7 +32,6 @@ COPY von ./von
 COPY simulation ./simulation
 COPY gpu-test-framework ./gpu-test-framework
 COPY resource ./resource
-COPY dyada-java ./dyada-java
 COPY e2e-test ./e2e-test
 
 # Build the project (skip tests for faster build)
