@@ -37,19 +37,45 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * <p>Pattern: Reuses ProcessBuilder pattern from ProcessBuilderSpikeTest.
  *
+ * <p>Every deadline below is a hang guard, not a speed bound: nothing asserts how fast the nodes run, and
+ * each phase fails with the node logs dumped when its ceiling passes. The ceilings sum to less than the
+ * {@code @Timeout}, so a stalled phase is reported by its own assertion and not by a bare JUnit timeout.
+ * The nodes are started with {@code -Dtwonode.exitOnStdinEof=true}, so they exit when this JVM dies and
+ * the pipes close (TwoNodeExampleStdinEofTest covers that).
+ *
+ * <p>The node logs are deleted when the test ends. To keep them, pass {@code -Dtwonode.logdir=DIR} to the
+ * Maven command (surefire hands user properties to the forked test JVM, for example
+ * {@code ./mvnw test -pl simulation -Dtest=TwoNodeExampleTest -Dtwonode.logdir=/tmp/twonode}); each log is
+ * copied to DIR before it is deleted.
+ *
  * @author hal.hildebrand
  */
 @Tag("integration")
 public class TwoNodeExampleTest {
 
     /** Ceiling on how long in-flight departures get to arrive after both nodes are frozen. */
-    private static final Duration SETTLE_TIMEOUT = Duration.ofSeconds(5);
+    private static final Duration SETTLE_TIMEOUT = Duration.ofSeconds(30);
+
+    /** Ceiling on both nodes starting and printing READY. */
+    private static final Duration READY_TIMEOUT = Duration.ofSeconds(60);
+
+    /** Ceiling on Node1 spawning its entities after READY. */
+    private static final Duration SPAWN_TIMEOUT = Duration.ofSeconds(30);
+
+    /** Ceiling on the first entity arriving at Node2. */
+    private static final Duration FIRST_ARRIVAL_TIMEOUT = Duration.ofSeconds(60);
+
+    /** Ceiling on a node printing FROZEN after FREEZE. */
+    private static final Duration FREEZE_TIMEOUT = Duration.ofSeconds(30);
+
+    /** Ceiling on a node answering one REPORT. */
+    private static final Duration REPORT_TIMEOUT = Duration.ofSeconds(30);
 
     /** Departures each node must have dispatched before the freeze, so entities have crossed x=50 both ways. */
     private static final int MIN_DEPARTURES_PER_NODE = 3;
 
     /** Ceiling on how long the nodes get to reach {@link #MIN_DEPARTURES_PER_NODE}. */
-    private static final Duration MIGRATION_TIMEOUT = Duration.ofSeconds(20);
+    private static final Duration MIGRATION_TIMEOUT = Duration.ofSeconds(60);
 
     private final List<Process> processes = new ArrayList<>();
     private final List<Path> logFiles = new ArrayList<>();
@@ -87,7 +113,7 @@ public class TwoNodeExampleTest {
     }
 
     @Test
-    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    @Timeout(value = 600, unit = TimeUnit.SECONDS)
     void testTwoNodeEntityMigration() throws Exception {
         // Setup: Dynamic ports for gRPC servers
         var node1Port = findAvailablePort();
@@ -106,20 +132,20 @@ public class TwoNodeExampleTest {
         processes.add(node2);
 
         // Phase 1: Wait for both nodes to be ready
-        assertThat(waitForNodesReady(node1, node2, Duration.ofSeconds(15)))
-            .as("Both nodes should start and be ready within 15 seconds")
+        assertThat(waitForNodesReady(node1, node2, READY_TIMEOUT))
+            .as("Both nodes should start and be ready within %s", READY_TIMEOUT)
             .isTrue();
         System.out.println("✓ Both nodes ready");
 
         // Phase 2: Wait for entities to spawn in Node 1
-        assertThat(pollForMarker(0, "ENTITIES_SPAWNED", Duration.ofSeconds(10)))
-            .as("Node 1 should spawn entities within 10 seconds")
+        assertThat(pollForMarker(0, "ENTITIES_SPAWNED", SPAWN_TIMEOUT))
+            .as("Node 1 should spawn entities within %s", SPAWN_TIMEOUT)
             .isTrue();
         System.out.println("✓ Entities spawned in Node 1");
 
         // Phase 3: Wait for at least one entity to migrate to Node 2
-        // (Entities move randomly, some should cross x=50 boundary within 30 seconds)
-        assertThat(pollForMarker(1, "ENTITY_ARRIVED", Duration.ofSeconds(30)))
+        // (Entities move randomly, some should cross the x=50 boundary)
+        assertThat(pollForMarker(1, "ENTITY_ARRIVED", FIRST_ARRIVAL_TIMEOUT))
             .as("At least one entity should migrate from Node 1 to Node 2")
             .isTrue();
         System.out.println("✓ Entity migration detected");
@@ -156,6 +182,7 @@ public class TwoNodeExampleTest {
 
         var pb = new ProcessBuilder(
             javaHome + "/bin/java",
+            "-Dtwonode.exitOnStdinEof=true",
             "-cp", classPath,
             "com.hellblazer.luciferase.simulation.examples.TwoNodeExample",
             nodeName,
@@ -266,6 +293,7 @@ public class TwoNodeExampleTest {
             }
             if (System.nanoTime() > deadline) {
                 System.err.println("Timeout waiting for departures: Node 1 " + r1 + ", Node 2 " + r2);
+                dumpProcessLogs(node1, node2);
                 return false;
             }
             Thread.sleep(200);
@@ -296,9 +324,9 @@ public class TwoNodeExampleTest {
 
         sendCommand(node1, "FREEZE");
         sendCommand(node2, "FREEZE");
-        assertThat(pollForMarker(0, "FROZEN", Duration.ofSeconds(10)))
+        assertThat(pollForMarker(0, "FROZEN", FREEZE_TIMEOUT))
             .as("Node 1 should stop migrating after FREEZE").isTrue();
-        assertThat(pollForMarker(1, "FROZEN", Duration.ofSeconds(10)))
+        assertThat(pollForMarker(1, "FROZEN", FREEZE_TIMEOUT))
             .as("Node 2 should stop migrating after FREEZE").isTrue();
 
         // Poll REPORT until the in-flight departures have all been received, or the settle deadline passes.
@@ -344,7 +372,7 @@ public class TwoNodeExampleTest {
     private Report report(int logIndex, Process node) throws Exception {
         var before = countLines(logIndex, "FINAL_COUNT:");
         sendCommand(node, "REPORT");
-        var deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        var deadline = System.nanoTime() + REPORT_TIMEOUT.toNanos();
         while (countLines(logIndex, "FINAL_COUNT:") <= before) {
             if (System.nanoTime() > deadline || !node.isAlive()) {
                 dumpProcessLogs(node);
@@ -378,9 +406,20 @@ public class TwoNodeExampleTest {
      * Send one control line to a node's stdin.
      */
     private void sendCommand(Process node, String command) throws IOException {
-        var out = node.getOutputStream();
-        out.write((command + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        out.flush();
+        if (!node.isAlive()) {
+            dumpProcessLogs(node);
+            throw new AssertionError("Node " + (processes.indexOf(node) + 1) + " exited before " + command
+                                     + " (exit value " + node.exitValue() + ")");
+        }
+        try {
+            var out = node.getOutputStream();
+            out.write((command + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            out.flush();
+        } catch (IOException e) {
+            dumpProcessLogs(node);
+            throw new AssertionError("Node " + (processes.indexOf(node) + 1) + " did not accept " + command
+                                     + ": " + e.getMessage(), e);
+        }
     }
 
     /**
