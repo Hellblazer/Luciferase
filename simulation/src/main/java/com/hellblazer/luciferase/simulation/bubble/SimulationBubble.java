@@ -320,6 +320,11 @@ public class SimulationBubble {
      * controller registration. Callers drive a fixed number of ticks to obtain
      * reproducible, clock-independent behavior instead of starting the bubble and
      * sleeping. Does not touch the {@code running} flag and never starts the controller.
+     * <p>
+     * It is not the whole timer-driven event. It does not increment {@link #getTickCount()}, does not
+     * emit the periodic log line, and does not run the periodic {@code cleanupRemovedEntities()}
+     * (every {@code CLEANUP_INTERVAL_TICKS} ticks). The counter it advances is
+     * {@code getMetrics().getTotalTicks()}.
      *
      * @param deltaTime time step in seconds (must be {@code > 0})
      */
