@@ -17,6 +17,7 @@
 package com.hellblazer.luciferase.lucien.balancing.grpc;
 
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.lucien.balancing.proto.*;
 import com.hellblazer.luciferase.lucien.forest.ghost.proto.GhostElement;
 import io.grpc.Server;
@@ -27,7 +28,6 @@ import org.junit.jupiter.api.*;
 
 import java.util.*;
 import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -49,19 +49,6 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 @Timeout(value = 10, unit = TimeUnit.SECONDS)
 class BalanceCoordinatorClientTest {
-
-    // ---------------------------------------------------------------------------
-    // Minimal TestClock (inline — avoids cross-module test dependency)
-    // ---------------------------------------------------------------------------
-
-    static class TestClock implements Clock {
-        private final AtomicLong millis = new AtomicLong(0L);
-
-        public void setTime(long ms) { millis.set(ms); }
-
-        @Override
-        public long currentTimeMillis() { return millis.get(); }
-    }
 
     // ---------------------------------------------------------------------------
     // Capturing gRPC service: records the first RefinementRequest it receives.
@@ -239,7 +226,7 @@ class BalanceCoordinatorClientTest {
 
     @Test
     void requestRefinement_stampsInjectedClockTime() throws Exception {
-        var clock = new TestClock();
+        var clock = new TestClock(0L);
         clock.setTime(999_000L);
         client.setClock(clock);
 
@@ -253,7 +240,7 @@ class BalanceCoordinatorClientTest {
 
     @Test
     void requestRefinementBatched_stampsInjectedClockTime() throws Exception {
-        var clock = new TestClock();
+        var clock = new TestClock(0L);
         clock.setTime(777_000L);
         client.setClock(clock);
 

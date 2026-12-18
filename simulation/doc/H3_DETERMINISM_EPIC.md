@@ -30,7 +30,7 @@ The H3 epic moved time queries in the simulation module behind the `Clock` inter
 ### Source
 
 - `common/src/main/java/com/hellblazer/luciferase/common/time/Clock.java`: the `Clock` interface, `Clock.system()` and `Clock.fixed(long)`.
-- `simulation/src/test/java/com/hellblazer/luciferase/simulation/distributed/integration/TestClock.java`: the test clock (test source only).
+- `common/src/test/java/com/hellblazer/luciferase/common/time/TestClock.java`: the test clock (test source, shared through the `common` test-jar).
 
 ---
 

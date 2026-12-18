@@ -16,7 +16,7 @@
  */
 package com.hellblazer.luciferase.simulation.viz.render;
 
-import com.hellblazer.luciferase.simulation.distributed.integration.TestClock;
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.simulation.viz.render.protocol.*;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;

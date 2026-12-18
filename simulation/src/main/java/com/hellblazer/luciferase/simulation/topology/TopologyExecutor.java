@@ -136,7 +136,7 @@ public class TopologyExecutor implements OperationTracker {
     /**
      * Sets the clock to use for event timestamps.
      * <p>
-     * For deterministic testing, inject a {@link com.hellblazer.luciferase.simulation.distributed.integration.TestClock}
+     * For deterministic testing, inject a {@link com.hellblazer.luciferase.common.time.TestClock}
      * to control time progression.
      *
      * @param clock the clock to use (must not be null)

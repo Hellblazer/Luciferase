@@ -18,7 +18,7 @@
 package com.hellblazer.luciferase.lucien.balancing.fault;
 
 import com.hellblazer.luciferase.common.time.Clock;
-import com.hellblazer.luciferase.simulation.distributed.integration.TestClock;
+import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;

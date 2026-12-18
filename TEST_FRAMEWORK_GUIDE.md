@@ -390,7 +390,7 @@ void testTimeBasedBehavior() {
 }
 ```
 
-**TestClock**: five copies exist in test sources (`lucien`, `lucien-distributed`, `portal`, `render`, `simulation`). They are not one shared class, and their APIs differ. The `simulation` and `lucien` copies provide `TestClock(long)`, `advance(long)` and `setTime(long)`. The `portal` and `lucien-distributed` copies have fewer methods. Check the copy in your module.
+**TestClock**: one class, `com.hellblazer.luciferase.common.time.TestClock`, in the `common` test-jar. A module uses it by adding `common` with `<type>test-jar</type>` and `<scope>test</scope>` to its test dependencies. It has `TestClock()` (system time), `TestClock(long)`, `advance(long)`, `setTime(long)`, `advanceNanos(long)` and `setNanos(long)`. `advance` and `setTime` move `currentTimeMillis()` and `nanoTime()` together (`nanoTime() == millis * 1_000_000`); `advanceNanos` and `setNanos` move `nanoTime()` only. A module built alone with `-pl` resolves the test-jar from the local Maven repository, so run `./mvnw install -DskipTests` once first (the compile job in `maven.yml` does).
 
 **Record classes**: a record cannot hold a mutable `Clock` field. Pass a `Clock` to an overloaded constructor that computes the timestamp, as described in [CONTRIBUTING.md](CONTRIBUTING.md#record-classes). `VonMessageFactory` is not in the tree.
 
@@ -588,7 +588,7 @@ VERBOSE_TESTS=true mvn test
 1. Inject Clock field: `private volatile Clock clock = Clock.system();`
 2. Add setter: `public void setClock(Clock clock) { this.clock = clock; }`
 3. Use in code: `clock.currentTimeMillis()` instead of `System.currentTimeMillis()`
-4. Update tests with TestClock injection (check the copy in your module for its constructor and setter)
+4. Update tests with TestClock injection (`com.hellblazer.luciferase.common.time.TestClock`)
 
 ---
 
@@ -611,7 +611,6 @@ VERBOSE_TESTS=true mvn test
 
 - **lucien**: ForestConcurrencyTest, spatial indexing tests
 - **simulation**: VolumeAnimatorGhostTest, MultiBubbleLoadTest, topology tests, and the `von` package (network integration and distributed tests)
-- **render, portal, lucien-distributed**: each has its own `TestClock` copy
 - **Clock interface conversion**: 175 call sites remain in `src/main`, outside `Clock.java` (2026-12-16)
 
 ---

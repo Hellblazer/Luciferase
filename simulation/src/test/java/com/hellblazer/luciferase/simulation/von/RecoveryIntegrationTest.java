@@ -20,7 +20,7 @@ import com.hellblazer.luciferase.lucien.balancing.fault.FaultHandler;
 import com.hellblazer.luciferase.lucien.balancing.fault.PartitionChangeEvent;
 import com.hellblazer.luciferase.lucien.balancing.fault.PartitionStatus;
 import com.hellblazer.luciferase.lucien.balancing.fault.PartitionTopology;
-import com.hellblazer.luciferase.simulation.distributed.integration.TestClock;
+import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;

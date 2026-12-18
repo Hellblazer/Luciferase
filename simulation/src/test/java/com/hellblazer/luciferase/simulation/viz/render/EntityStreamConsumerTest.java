@@ -9,6 +9,7 @@
 package com.hellblazer.luciferase.simulation.viz.render;
 
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.simulation.viz.EntityVisualizationServer;
 import io.javalin.Javalin;
 import org.junit.jupiter.api.AfterEach;
@@ -17,7 +18,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import java.net.URI;
-import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -235,7 +235,7 @@ class EntityStreamConsumerTest {
     @Test
     void testExponentialBackoffCapped_C2() {
         // C2: Exponential backoff caps at 60 seconds
-        var testClock = new TestClock();
+        var testClock = new TestClock(0L);
 
         var upstream = new UpstreamConfig(
             URI.create("ws://localhost:99999/ws/entities"),  // Invalid port
@@ -419,7 +419,7 @@ class EntityStreamConsumerTest {
 
     @Test
     void testClockInjection() {
-        var testClock = new TestClock();
+        var testClock = new TestClock(0L);
         testClock.setTime(12345L);
 
         var upstream = new UpstreamConfig(
@@ -679,23 +679,4 @@ class EntityStreamConsumerTest {
                      "Test cap must be 64 KB");
     }
 
-    /**
-     * Simple test clock for deterministic time control.
-     */
-    private static class TestClock implements Clock {
-        private volatile long currentTime = 0;
-
-        @Override
-        public long currentTimeMillis() {
-            return currentTime;
-        }
-
-        public void setTime(long time) {
-            this.currentTime = time;
-        }
-
-        public void advance(Duration duration) {
-            this.currentTime += duration.toMillis();
-        }
-    }
 }

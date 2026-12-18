@@ -7,7 +7,7 @@ import com.hellblazer.luciferase.simulation.config.SimulationMetrics;
 import com.hellblazer.luciferase.simulation.distributed.grid.BubbleCoordinate;
 import com.hellblazer.luciferase.simulation.distributed.grid.BubbleGrid;
 import com.hellblazer.luciferase.simulation.distributed.grid.GridConfiguration;
-import com.hellblazer.luciferase.simulation.distributed.integration.TestClock;
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.simulation.entity.StringEntityID;
 import com.hellblazer.luciferase.simulation.scheduling.BucketScheduler;
 import com.hellblazer.luciferase.simulation.tick.SimulationTickOrchestrator;

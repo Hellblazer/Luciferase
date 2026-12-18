@@ -2,7 +2,7 @@ package com.hellblazer.luciferase.lucien.tetree;
 
 import com.hellblazer.luciferase.geometry.MortonCurve;
 import com.hellblazer.luciferase.lucien.PerfMeasure;
-import com.hellblazer.luciferase.lucien.benchmark.CIEnvironmentCheck;
+import com.hellblazer.luciferase.common.testing.CIEnvironmentCheck;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import org.junit.jupiter.api.Tag;

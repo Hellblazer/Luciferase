@@ -125,7 +125,7 @@ controller.start();
 
 ## Clock Injection in Production Code
 
-Production code takes time from `com.hellblazer.luciferase.common.time.Clock`, not from PrimeMover and not from `System.currentTimeMillis()`. `Clock.system()` and `Clock.fixed(long)` are static factories on that interface. Tests use a `TestClock` class. Each module keeps its own copy in its test sources (for example `simulation/src/test/.../distributed/integration/TestClock.java`), with `TestClock(long)`, `advance(long)` and `setTime(long)`.
+Production code takes time from `com.hellblazer.luciferase.common.time.Clock`, not from PrimeMover and not from `System.currentTimeMillis()`. `Clock.system()` and `Clock.fixed(long)` are static factories on that interface. Tests use `TestClock` (`com.hellblazer.luciferase.common.time.TestClock`, in the `common` test-jar), with `TestClock(long)`, `advance(long)` and `setTime(long)`.
 
 ---
 

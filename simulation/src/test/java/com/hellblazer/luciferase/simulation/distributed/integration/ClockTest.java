@@ -4,7 +4,7 @@
 package com.hellblazer.luciferase.simulation.distributed.integration;
 
 import com.hellblazer.luciferase.common.time.Clock;
-
+import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.CountDownLatch;

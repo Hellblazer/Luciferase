@@ -72,6 +72,15 @@
                 <version>${project.version}</version>
                 <artifactId>common</artifactId>
             </dependency>
+            <!-- SU-4.2: TestClock, the one shared Clock test double. Modules that use it list this
+                 dependency (type test-jar, scope test) without a version. -->
+            <dependency>
+                <groupId>${project.groupId}</groupId>
+                <version>${project.version}</version>
+                <artifactId>common</artifactId>
+                <type>test-jar</type>
+                <scope>test</scope>
+            </dependency>
             <dependency>
                 <groupId>${project.groupId}</groupId>
                 <version>${project.version}</version>
@@ -538,6 +547,11 @@
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-enforcer-plugin</artifactId>
                     <version>3.1.0</version>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-jar-plugin</artifactId>
+                    <version>3.4.1</version>
                 </plugin>
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>

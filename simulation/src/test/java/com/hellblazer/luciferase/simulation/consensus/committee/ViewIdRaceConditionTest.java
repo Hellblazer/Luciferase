@@ -17,7 +17,7 @@
 
 package com.hellblazer.luciferase.simulation.consensus.committee;
 
-import com.hellblazer.luciferase.simulation.distributed.integration.TestClock;
+import com.hellblazer.luciferase.common.time.TestClock;
 
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.Digest;

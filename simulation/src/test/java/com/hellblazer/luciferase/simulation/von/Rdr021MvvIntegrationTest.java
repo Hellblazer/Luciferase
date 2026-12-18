@@ -11,7 +11,7 @@ package com.hellblazer.luciferase.simulation.von;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.balancing.fault.PartitionStatus;
 import com.hellblazer.luciferase.simulation.bubble.SpatialLevelHeuristic;
-import com.hellblazer.luciferase.simulation.distributed.integration.TestClock;
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.simulation.lifecycle.PersistenceManagerAdapter;
 import com.hellblazer.luciferase.simulation.lifecycle.SocketConnectionManagerAdapter;
 import com.hellblazer.luciferase.simulation.persistence.PersistenceManager;

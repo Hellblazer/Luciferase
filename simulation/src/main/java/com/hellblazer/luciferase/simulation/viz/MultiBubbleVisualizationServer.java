@@ -86,7 +86,7 @@ public class MultiBubbleVisualizationServer {
     /**
      * Sets the clock to use for timestamps in API responses.
      * <p>
-     * For deterministic testing, inject a {@link com.hellblazer.luciferase.simulation.distributed.integration.TestClock}
+     * For deterministic testing, inject a {@link com.hellblazer.luciferase.common.time.TestClock}
      * to control time progression.
      *
      * @param clock the clock to use (must not be null)

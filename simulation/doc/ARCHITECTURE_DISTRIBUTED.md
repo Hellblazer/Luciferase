@@ -228,7 +228,7 @@ The committee exists to stop conflicting migration decisions for one entity. In 
 
 The `Clock` interface is in the `common` module: `common/src/main/java/com/hellblazer/luciferase/common/time/Clock.java`. It has `currentTimeMillis()`, a default `nanoTime()`, `Clock.system()` and `Clock.fixed(long)`. The clock from `Clock.fixed` throws `UnsupportedOperationException` from `nanoTime()`, so elapsed-time code needs a `TestClock` or the system clock.
 
-The test clock is `TestClock` in `simulation/src/test/java/com/hellblazer/luciferase/simulation/distributed/integration/TestClock.java`. It is a test source, not a production class.
+The test clock is `TestClock` in `common/src/test/java/com/hellblazer/luciferase/common/time/TestClock.java`, shared through the `common` test-jar. It is a test source, not a production class.
 
 `von.MessageFactory` takes a `Clock` in its constructor and stamps messages with its time. `MessageFactory.system()` uses `Clock.system()`. `Manager` builds its factory from the clock it is given.
 

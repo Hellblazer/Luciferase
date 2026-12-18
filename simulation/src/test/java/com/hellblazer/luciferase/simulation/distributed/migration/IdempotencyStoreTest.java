@@ -322,7 +322,7 @@ class IdempotencyStoreTest {
      */
     @Test
     void testReleaseByExpiredOwnerLeavesNewerMigrationsKey() {
-        var clock = new com.hellblazer.luciferase.simulation.distributed.integration.TestClock(1_000L);
+        var clock = new com.hellblazer.luciferase.common.time.TestClock(1_000L);
         var shortLived = new IdempotencyStore(100);
         shortLived.setClock(clock);
         var source = UUID.randomUUID();

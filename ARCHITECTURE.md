@@ -124,7 +124,7 @@ Most index logic (storage, k-NN, range queries, ray intersection, culling) lives
 ### 4. Deterministic Testing
 
 - `Clock` (`common/src/main/java/com/hellblazer/luciferase/common/time/Clock.java`): `currentTimeMillis()` is abstract, `nanoTime()` has a default, and `Clock.system()` and `Clock.fixed(long)` are factories.
-- `TestClock`: there is no `TestClock` in main code. Test sources hold five copies, in `lucien`, `lucien-distributed`, `portal`, `render` and `simulation`. The copies do not share one API, so check the copy in the module you work in.
+- `TestClock`: there is no `TestClock` in main code. The one `TestClock` is `com.hellblazer.luciferase.common.time.TestClock`, in the `common` test-jar (`common/src/test/java/com/hellblazer/luciferase/common/time/TestClock.java`). A module uses it by adding `common` with `<type>test-jar</type>` and `<scope>test</scope>` to its test dependencies.
 
 ### 5. Distributed by Design
 

@@ -10,7 +10,7 @@ package com.hellblazer.luciferase.simulation.viz.render;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hellblazer.luciferase.common.time.Clock;
-import com.hellblazer.luciferase.simulation.distributed.integration.TestClock;
+import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -496,7 +496,7 @@ class RenderingServerTest {
         server = new RenderingServer(config);
 
         // Inject TestClock for deterministic time control
-        var testClock = new com.hellblazer.luciferase.simulation.distributed.integration.TestClock();
+        var testClock = new com.hellblazer.luciferase.common.time.TestClock();
         testClock.setTime(1000L);
         server.setClock(testClock);
 

@@ -173,7 +173,7 @@ The process needs work when:
 
 ## Troubleshooting
 
-**A tagged performance class runs nothing.** Name it with `-Dtest=<Class>`, as in Option A, or use the profile that matches its tag. Check that `CI` is not set in the environment. `CIEnvironmentCheck.java` in the `benchmark` package reads CI settings.
+**A tagged performance class runs nothing.** Name it with `-Dtest=<Class>`, as in Option A, or use the profile that matches its tag. Check that `CI` is not set in the environment. `CIEnvironmentCheck` (`com.hellblazer.luciferase.common.testing`, in the `common` test-jar) reads CI settings.
 
 **Results differ widely between runs.** Close other programs that use CPU or memory. Run the test several times and average the results. On a laptop, check for thermal throttling.
 

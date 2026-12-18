@@ -38,6 +38,13 @@
             <artifactId>common</artifactId>
         </dependency>
         <dependency>
+            <!-- TestClock, the shared Clock test double (SU-4.2) -->
+            <groupId>${project.groupId}</groupId>
+            <artifactId>common</artifactId>
+            <type>test-jar</type>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
             <groupId>${project.groupId}</groupId>
             <artifactId>lucien</artifactId>
         </dependency>
