@@ -10,7 +10,7 @@
 
 | Example | Nodes | Network | Status | Source |
 |---------|-------|---------|--------|--------|
-| **TwoNodeExample** | 2 | gRPC | Working example. Its test is disabled when `CI=true` (flaky under CI load, per the test's `@DisabledIfEnvironmentVariable` reason) | `simulation/src/main/java/com/hellblazer/luciferase/simulation/examples/TwoNodeExample.java` |
+| **TwoNodeExample** | 2 | gRPC | Working example. Its test runs in CI (ci-batch-2) | `simulation/src/main/java/com/hellblazer/luciferase/simulation/examples/TwoNodeExample.java` |
 | **MultiNodeExample** | 3-5 | gRPC | Not implemented. No `MultiNodeExample.java` exists in the tree (checked 2026-12-16) | none |
 
 ---
@@ -39,7 +39,7 @@ graph LR
 mvn test -Dtest=TwoNodeExampleTest -pl simulation
 ```
 
-The test starts two child JVMs with `ProcessBuilder` on dynamic ports (`findAvailablePort()`), waits for `READY` on both, checks `ENTITIES_SPAWNED` on node 1, waits up to 30 seconds for `ENTITY_ARRIVED` on node 2, and then checks entity accounting across the two nodes (see below). The test has a 60-second timeout. It skips itself when the environment variable `CI` is `true`, so the ci-batch-2 job on GitHub reports it as skipped (bead `Luciferase-8znoq.59`); it runs on any host where `CI` is not set. Console output and timings vary by machine; this README does not record a sample run.
+The test starts two child JVMs with `ProcessBuilder` on dynamic ports (`findAvailablePort()`), waits for `READY` on both, checks `ENTITIES_SPAWNED` on node 1, waits up to 30 seconds for `ENTITY_ARRIVED` on node 2, polls `REPORT` until each node has dispatched 3 departures (20 second deadline), and then checks entity accounting across the two nodes (see below). The test has a 60-second timeout. It carried a `CI=true` skip until bead `Luciferase-8znoq.59`; it now runs on GitHub too. Console output and timings vary by machine; this README does not record a sample run.
 
 ### Running manually (two terminals)
 

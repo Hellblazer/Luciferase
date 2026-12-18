@@ -287,8 +287,12 @@
                     <includes>
                         <include>**/von/**/*Test.java</include>
                         <include>**/transport/**/*Test.java</include>
-                        <include>**/integration/**/*Test.java</include>
-                        <include>**/topology/**/*Test.java</include>
+                        <!-- Each test class belongs to exactly one batch (scripts/check-ci-coverage.sh fails on
+                             a class that two batches include). The other integration directories are in
+                             ci-batch-4 (distributed/integration) and ci-batch-5 (consensus/committee/integration);
+                             topology/metrics and topology/events are in ci-batch-1 (metrics, events). -->
+                        <include>**/simulation/integration/**/*Test.java</include>
+                        <include>**/topology/*Test.java</include>
                         <include>**/animation/**/*Test.java</include>
                         <include>**/entity/**/*Test.java</include>
                         <include>**/persistence/**/*Test.java</include>
