@@ -66,7 +66,35 @@ put m2/src/main/java/y/Dup.java 'package y; public class Dup { }'
 # A name that only exists inside a file, never as a file of its own.
 put mod/src/main/java/a/b/Inner.java 'package a.b; class Inner { class Hidden { } }'
 
+# Binary file containing a class name (NUL byte), a formatted resource name, an FQN
+# prefix collision, CRLF source, spaces in a path, integration-test sources.
+put $M/Binned.java      'package a.b; public class Binned { }'
+printf 'abc\0 Binned xyz\n' > "$R/mod/src/main/resources/blob.bin"
+put $M/Tuner.java       'package a.b; class Tuner { String f(String v) { return String.format("/tuning/%s-profile.json", v); } }'
+put mod/src/main/resources/tuning/amd-profile.json '{}'
+put $M/Prefixed.java    'package a.b; public class Prefixed { }'
+put $M/Longer.java      'package a.b; class Longer { String s = "a.b.PrefixedMore"; }'
+printf 'package a.b;\r\npublic class Crlf { }\r\n' > "$R/$M/Crlf.java"
+printf 'package a.b;\r\nclass CrlfUser { Crlf c; }\r\n' > "$R/$M/CrlfUser.java"
+put 'mod/src/main/resources/sp ace/my file.txt' 'x'
+put $M/SpUser.java      'package a.b; class SpUser { String s = "sp ace/my file.txt"; }'
+put $M/Integrated.java  'package a.b; public class Integrated { }'
+put mod/src/integration-test/java/a/b/ItCase.java 'package a.b; class ItCase { Integrated i; }'
+# Reference outside the module of the subject; same-named test in another module.
+put $M/Remote.java      'package a.b; public class Remote { }'
+put other/src/main/java/Z.java 'class Z { a.b.Remote r; }'
+put $M/Modal.java       'package a.b; public class Modal { }'
+put $T/ModalTest.java   'package a.b; class ModalTest { Modal m; }'
+put other/src/test/java/a/b/ModalTest.java 'package a.b; class ModalTest { Modal m; }'
+# Present at the first commit, removed afterwards (--at).
+put $M/Gone.java        'package a.b; public class Gone { }'
+put $M/GoneUser.java    'package a.b; class GoneUser { Gone g; }'
+# Unreadable file, added last and used only by the final case.
+put mod/src/main/resources/secret.txt 'Secrety'
+
 git -C "$R" add -A >/dev/null 2>&1
+git -C "$R" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m fixture >/dev/null 2>&1 || { echo "fixture commit failed"; exit 3; }
+C1="$(git -C "$R" rev-parse HEAD)"; C1S="$(git -C "$R" rev-parse --short HEAD)"
 before="$(git -C "$R" status --porcelain)"
 
 # row_of SUBJECT_ARGS... : the data columns of the one row, "main test nonjava fqn docs verdict".
@@ -84,23 +112,23 @@ expect_row() {
   local name="$1" want="$2"; shift 2
   run "$@"
   local got; got="$(cols)"
-  if [ "$RC" = 0 ] && [ "$got" = "$want" ]; then ok "$name"; else
+  if [ "$RC" = 0 ] && [[ "$got" == $want ]]; then ok "$name"; else
     fail "$name" "exit $RC, columns '$got', wanted 0 / '$want'" "$OUT" "$ERR"; fi
 }
 
 # ---- class rows ------------------------------------------------------------
 # live class: User.java uses it twice on one line -> one hit line, main 1.
-expect_row "a live class reports main hits"                    "1 0 0 0 0 main-refs" Live
-expect_row "a path subject gives the same row as the simple name" "1 0 0 0 0 main-refs" "$M/Live.java"
-expect_row "word boundary: Tet does not match Tetree or TetKey" "0 0 0 0 0 no-refs" Tet
-expect_row "own file and own test class are excluded"           "0 0 0 0 0 no-refs" Dead
-expect_row "FooTests, FooIT and TestFoo are not own tests"      "0 3 0 0 0 test-only" Pair
-expect_row "a class used only by a test helper is test-only"    "0 1 0 0 0 test-only" OnlyTested
-expect_row "an FQN in a service file counts as non-Java and FQN" "0 0 1 1 0 main-refs" Reflected
-expect_row "an FQN in a Java string counts as a main ref and FQN" "1 0 0 1 0 main-refs" Strung
-expect_row "a non-Java reference by simple name is counted"     "0 0 1 0 0 main-refs" Xmlish
-expect_row "markdown mentions are counted and do not block"     "0 0 0 0 2 no-refs" Documented
-expect_row "a class in the default package has no FQN column"   "0 0 0 - 0 no-refs" Bare
+expect_row "a live class reports main hits"                    "1 0 0 0 0 text-refs" Live
+expect_row "a path subject gives the same row as the simple name" "1 0 0 0 0 text-refs" "$M/Live.java"
+expect_row "word boundary: Tet does not match Tetree or TetKey" "0 0 0 0 0 no-text-refs" Tet
+expect_row "own file and own test class are excluded"           "0 0 0 0 0 no-text-refs" Dead
+expect_row "FooTests, FooIT and TestFoo are not own tests"      "0 3 0 0 0 test-text-refs" Pair
+expect_row "a class used only by a test helper is test-text-refs"    "0 1 0 0 0 test-text-refs" OnlyTested
+expect_row "an FQN in a service file counts as non-Java and FQN" "0 0 1 1 0 text-refs" Reflected
+expect_row "an FQN in a Java string counts as a main ref and FQN" "1 0 0 1 0 text-refs" Strung
+expect_row "a non-Java reference by simple name is counted"     "0 0 1 0 0 text-refs" Xmlish
+expect_row "markdown mentions are counted and do not block"     "0 0 0 0 2 no-text-refs (docs: 2)" Documented
+expect_row "a class in the default package has no FQN column"   "0 0 0 - 0 no-text-refs" Bare
 
 # ---- absent and malformed subjects ----------------------------------------
 run NoSuchClass
@@ -112,7 +140,7 @@ run 'T.t'
 if [ "$RC" = 2 ] && [ -z "$OUT" ]; then ok "regex metacharacters in the subject are literal (T.t does not match Tet)"; else fail "metachar subject" "exit $RC" "$OUT"; fi
 run "$M/Missing.java"
 if [ "$RC" = 2 ]; then ok "a path that does not exist exits 2"; else fail "missing path" "exit $RC"; fi
-run mod
+run mod/src
 if [ "$RC" = 2 ]; then ok "a directory is not a subject"; else fail "directory" "exit $RC"; fi
 printf 'x' > "$R/untracked.txt"
 run untracked.txt
@@ -128,10 +156,10 @@ if [ "$RC" = 0 ] && printf '%s\n' "$OUT" | grep -q 'symbol-aware' && printf '%s\
   ok "--help prints the usage, the own-test rule and the symbol-aware warning"; else fail "--help" "exit $RC" "$OUT"; fi
 
 # ---- resources --------------------------------------------------------------
-expect_row "a referenced resource reports its main hit"        "1 0 0 - 0 main-refs" mod/src/main/resources/conf/app.properties
-expect_row "an unreferenced resource has no refs; md counted"  "0 0 0 - 1 no-refs"   mod/src/main/resources/conf/lonely.properties
-expect_row "resource names with regex and glob characters are literal" "1 0 0 - 0 main-refs" 'mod/src/main/resources/odd[1]+.txt'
-expect_row "a test resource nobody names has no refs"          "0 0 0 - 0 no-refs"   mod/src/test/resources/fixture.json
+expect_row "a referenced resource reports its main hit"        "1 0 0 - 0 text-refs" mod/src/main/resources/conf/app.properties
+expect_row "an unreferenced resource is not-checked, with the docs count in the cell"  "0 0 0 - 1 not-checked*"   mod/src/main/resources/conf/lonely.properties
+expect_row "resource names with regex and glob characters are literal" "1 0 0 - 0 text-refs" 'mod/src/main/resources/odd[1]+.txt'
+expect_row "a test resource nobody names is not-checked"          "0 0 0 - 0 not-checked*"   mod/src/test/resources/fixture.json
 run mod/src/main/resources/conf/lonely.properties
 case "$OUT" in *'directory listing: not checked'*) ok "resource rows say the directory listing was not checked";; *) fail "directory listing note" "$OUT";; esac
 run Live
@@ -151,11 +179,12 @@ if [ "$RC" = 0 ] && [ "$rows" = 1 ]; then ok "a path disambiguates"; else fail "
 
 # ---- output modes -----------------------------------------------------------
 run --header
-hdr="$(printf '%s\n' "$OUT" | head -1)"
-case "$hdr" in '| subject | path | main refs | test refs | non-Java refs | FQN refs | doc mentions | verdict |') ok "--header alone prints the header row and exits 0";; *) fail "--header" "$OUT";; esac
-[ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 2 ] && ok "--header prints the header and its separator only" || fail "--header lines" "$OUT"
+hdr="$(printf '%s\n' "$OUT" | grep '^| subject ')"
+[ "$hdr" = '| subject | path | main refs | test refs | non-Java refs | FQN refs | doc mentions | verdict |' ] && ok "--header alone prints the header row and exits 0 (rc $RC)" || fail "--header" "$OUT"
+[ "$RC" = 0 ] && [ "$(printf '%s\n' "$OUT" | grep -c .)" = 3 ] && ok "--header alone prints the note, the header and the separator only" || fail "--header lines" "$OUT"
+case "$OUT" in *'symbol-aware search and a green build are still required'*"Searched: working tree (HEAD $C1S); working tree clean."*) ok "--header note: symbol-aware step, build, HEAD and clean tree";; *) fail "--header note" "$OUT";; esac
 run --header Live
-if [ "$(printf '%s\n' "$OUT" | head -1)" = "$hdr" ] && printf '%s\n' "$OUT" | grep -q '^| Live | mod/src/main/java/a/b/Live.java | 1 | 0 | 0 | 0 | 0 | main-refs |$'; then
+if [ "$(printf '%s\n' "$OUT" | grep -c '^| subject ')" = 1 ] && printf '%s\n' "$OUT" | grep -q '^| Live | mod/src/main/java/a/b/Live.java | 1 | 0 | 0 | 0 | 0 | text-refs |$'; then
   ok "--header with a subject prints header, separator and the row"; else fail "--header + row" "$OUT"; fi
 run Live Dead
 if [ "$RC" = 0 ] && [ "$(printf '%s\n' "$OUT" | grep -c '^| \(Live\|Dead\) ')" = 2 ]; then ok "several subjects give several rows"; else fail "several subjects" "exit $RC" "$OUT"; fi
@@ -170,13 +199,89 @@ run --verbose Reflected
 if printf '%s\n' "$OUT" | grep -q 'fqn .*x.Spi'; then ok "--verbose lists FQN hits"; else fail "--verbose fqn" "$OUT"; fi
 
 # ---- environment ------------------------------------------------------------
-CWD="$R/mod/src/main/java/a/b" expect_row "works from a subdirectory (name)" "1 0 0 0 0 main-refs" Live
-CWD="$R/mod/src/main/java/a/b" expect_row "works from a subdirectory (cwd-relative path)" "1 0 0 0 0 main-refs" ./Live.java
-CWD="$R/mod/src/main/java/a/b" expect_row "works from a subdirectory (root-relative path)" "1 0 0 0 0 main-refs" "$M/Live.java"
+CWD="$R/mod/src/main/java/a/b" expect_row "works from a subdirectory (name)" "1 0 0 0 0 text-refs" Live
+CWD="$R/mod/src/main/java/a/b" expect_row "works from a subdirectory (cwd-relative path)" "1 0 0 0 0 text-refs" ./Live.java
+CWD="$R/mod/src/main/java/a/b" expect_row "works from a subdirectory (root-relative path)" "1 0 0 0 0 text-refs" "$M/Live.java"
 OUT="$(cd "$TMP" && bash "$TOOL" Live 2>&1)"; RC=$?
 if [ "$RC" = 4 ]; then ok "outside a git work tree exits 4"; else fail "outside repo" "exit $RC" "$OUT"; fi
+
+
+# ---- blocker 1: binary files -----------------------------------------------------
+expect_row "a tracked binary file that contains the name counts as a non-Java ref" "0 0 1 0 0 text-refs" Binned
+
+# ---- blocker 2b: a colour setting must not corrupt the parsed paths -------------------
+git -C "$R" config color.grep always; git -C "$R" config color.ui always
+expect_row "color.grep=always does not change the counts" "1 0 0 0 0 text-refs" Live
+git -C "$R" config --unset color.grep; git -C "$R" config --unset color.ui
+
+# ---- blocker 3: resources named at run time ---------------------------------------
+expect_row "a resource loaded by a formatted name is not-checked, never no-refs" "0 0 0 - 0 not-checked*" mod/src/main/resources/tuning/amd-profile.json
+case "$OUT" in *'names built at run time are invisible'*) ok "the not-checked reason is inside the row";; *) fail "not-checked reason in the row" "$OUT";; esac
+
+# ---- verdict cell ----------------------------------------------------------------
+expect_row "docs mentions show in the verdict cell" "0 0 0 0 2 no-text-refs (docs: 2)" Documented
+expect_row "FQN hit without a test ref is text-refs (a.b.Prefixed matches a.b.PrefixedMore)" "0 0 0 1 0 text-refs" Prefixed
+expect_row "CRLF sources: package parsed, reference found"  "1 0 0 0 0 text-refs" Crlf
+expect_row "a path with spaces, a resource named with spaces" "1 0 0 - 0 text-refs" 'mod/src/main/resources/sp ace/my file.txt'
+expect_row "src/integration-test/ Java files count as main"  "1 0 0 0 0 text-refs" Integrated
+
+# ---- blocker 5: unsupported subjects ----------------------------------------------
+for bad_subject in now Outer.Inner 'Foo#bar' 'foo()' 'Foo::bar'; do
+  run "$bad_subject"
+  if [ "$RC" = 1 ] && [ -z "$OUT" ] && printf '%s\n' "$ERR" | grep -q 'not supported'; then ok "unsupported subject '$bad_subject' is rejected with a message (exit 1)"; else fail "unsupported $bad_subject" "exit $RC" "$ERR"; fi
+done
+run Live now
+if [ "$RC" = 1 ] && [ -z "$OUT" ]; then ok "a rejected subject stops the run before any row is printed"; else fail "rejection prints no rows" "exit $RC" "$OUT"; fi
+
+# ---- blocker 8: own test is per module ------------------------------------------
+expect_row "a same-named test in another module is a reference, the own one is not" "0 1 0 0 0 test-text-refs" Modal
+
+# ---- item 9: references outside the cwd subtree ---------------------------------------
+CWD="$R/mod/src/main/java/a/b" expect_row "a reference outside the cwd subtree is found from a subdirectory" "1 0 0 1 0 text-refs" Remote
+CWD="$R/mod/src/main/java/a/b" expect_row "the same from a path argument" "1 0 0 1 0 text-refs" ./Remote.java
+
+# ---- verbose: excluded paths and markdown hits with line numbers -----------------------
+run --verbose Dead
+if printf '%s\n' "$OUT" | grep -q "own-file .*$M/Dead.java" && printf '%s\n' "$OUT" | grep -q "own-test .*$T/DeadTest.java"; then ok "--verbose lists the excluded own file and own test"; else fail "verbose own paths" "$OUT"; fi
+run --verbose Modal
+if printf '%s\n' "$OUT" | grep -q "own-test .*$T/ModalTest.java" && ! printf '%s\n' "$OUT" | grep -q 'own-test .*other/'; then ok "--verbose lists only the same-module own test"; else fail "verbose own test per module" "$OUT"; fi
+run --verbose Documented
+if printf '%s\n' "$OUT" | grep -q 'doc .*docs/guide.md:1:' && printf '%s\n' "$OUT" | grep -q 'doc .*docs/other.md:1:'; then ok "--verbose prints markdown hits with line numbers"; else fail "verbose md lines" "$OUT"; fi
+
+# ---- the working tree stays untouched so far -------------------------------------------
 after="$(git -C "$R" status --porcelain)"
 if [ "$before" = "$after" ]; then ok "the tree is unchanged after all runs"; else fail "tree changed" "$before" "$after"; fi
+
+# ---- --at REV ------------------------------------------------------------------------
+git -C "$R" rm -q -f "$M/Gone.java" "$M/GoneUser.java"
+put $M/Newer.java 'package a.b; public class Newer { }'; git -C "$R" add "$M/Newer.java"
+run Gone
+if [ "$RC" = 2 ]; then ok "a class removed from the working tree exits 2"; else fail "Gone in the working tree" "exit $RC" "$OUT"; fi
+expect_row "--at finds the class at the earlier commit with its references" "1 0 0 0 0 text-refs" --at "$C1" Gone
+expect_row "--at accepts a symbolic revision and a path subject" "1 0 0 0 0 text-refs" --at HEAD "$M/Gone.java"
+run --at HEAD Newer
+if [ "$RC" = 2 ] && [ -z "$OUT" ] && printf '%s\n' "$ERR" | grep -q 'at HEAD'; then ok "--at: a subject that does not exist at the revision exits 2"; else fail "--at missing subject" "exit $RC" "$OUT $ERR"; fi
+run --at no-such-rev Live
+if [ "$RC" = 1 ]; then ok "--at with an unknown revision is a usage error"; else fail "--at unknown rev" "exit $RC"; fi
+run --header --at "$C1"
+case "$OUT" in *"Searched: commit $C1S; working tree dirty."*) ok "--header --at prints the short commit id and the dirty state";; *) fail "--at header" "$OUT";; esac
+run --at "$C1" Documented
+if printf '%s\n' "$OUT" | grep -q 'no-text-refs (docs: 2)'; then ok "--at counts markdown at the revision"; else fail "--at docs" "$OUT"; fi
+run --at "$C1" --verbose Live
+if printf '%s\n' "$OUT" | grep -q 'main .*mod/src/main/java/a/b/User.java:1:'; then ok "--at --verbose strips the revision from hit paths"; else fail "--at verbose" "$OUT"; fi
+git -C "$R" reset -q --hard HEAD >/dev/null 2>&1
+
+# ---- blocker 2: git errors are not zero counts -----------------------------------------
+if [ "$(id -u)" = 0 ]; then
+  echo "skip - unreadable file case (running as root)"
+else
+  chmod 000 "$R/mod/src/main/resources/secret.txt"
+  run Live
+  chmod 644 "$R/mod/src/main/resources/secret.txt"
+  if [ "$RC" = 4 ] && [ -z "$OUT" ] && printf '%s\n' "$ERR" | grep -q 'git grep failed'; then ok "an unreadable tracked file is exit 4 with the git message, not a zero count"; else fail "unreadable file" "exit $RC" "$OUT" "$ERR"; fi
+  run Live
+  if [ "$RC" = 0 ]; then ok "readable again, the same query succeeds"; else fail "readable again" "exit $RC" "$ERR"; fi
+fi
 
 echo "$pass passed, $bad failed"
 [ "$bad" = 0 ]
