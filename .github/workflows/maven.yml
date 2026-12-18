@@ -654,7 +654,12 @@ jobs:
       contents: read
 
     steps:
+      # Depth 2 so a pull request's merge commit has its first parent (the base branch
+      # tip it was merged into): the base floors file and the list of removed test
+      # sources come from it. No extra fetch step and no full history.
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
 
       - name: Check Test Results
         run: |
@@ -690,4 +695,34 @@ jobs:
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
           printf '%s' "$NEEDS_JSON" > "$RUNNER_TEMP/needs.json"
-          scripts/check-test-floors.sh check --floors .github/test-floors.json --needs "$RUNNER_TEMP/needs.json"
+          args=()
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            # What the PR changed among test sources, poms and this workflow: a count above
+            # a floor fails only when the PR touches one of them; the deleted or renamed
+            # test sources are named in the failure output.
+            git diff --name-status HEAD^1 HEAD -- '*/src/test/*' '*pom.xml' .github/workflows/maven.yml > "$RUNNER_TEMP/changed.txt"
+            args=(--changed "$RUNNER_TEMP/changed.txt")
+          fi
+          scripts/check-test-floors.sh check --floors .github/test-floors.json --needs "$RUNNER_TEMP/needs.json" "${args[@]}"
+
+      # A PR that lowers or removes a floor in .github/test-floors.json must name a bead
+      # (Luciferase-<id>) in its title or description (Luciferase-8znoq.58). The text
+      # reaches the script through the environment, never through the command line.
+      # Runs even when an earlier step failed, so both reports show. Not run on push:
+      # main's floors are what the PRs were checked against.
+      - name: Check a lowered floor names a bead
+        if: always() && github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          if ! git rev-parse --verify -q HEAD^1 > /dev/null; then
+            echo "::error::cannot compare floors: the merge commit has no first parent (checkout fetch-depth must be 2)"
+            exit 1
+          fi
+          if ! git cat-file -e HEAD^1:.github/test-floors.json 2> /dev/null; then
+            echo "::notice::the base branch has no .github/test-floors.json: nothing to compare, no floor is lowered"
+            exit 0
+          fi
+          git show HEAD^1:.github/test-floors.json > "$RUNNER_TEMP/base-floors.json"
+          scripts/check-test-floors.sh lowered --floors .github/test-floors.json --base "$RUNNER_TEMP/base-floors.json"
