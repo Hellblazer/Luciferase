@@ -117,6 +117,14 @@
                          OR separator (e.g. " | javafx") so the composed
                          expression stays valid. -->
                     <excludedGroups>${test.excluded.groups}${portal.excludedGroups}</excludedGroups>
+                    <!-- Per-fork LWJGL native extract directory (Luciferase-8znoq.82, as in render,
+                         .77): LWJGL extracts natives into one shared directory without cross-process
+                         atomicity, so two forks loading them at once can see a half-written library.
+                         Only GpuEndpointTest loads LWJGL natives today; a second such class in another
+                         fork would reopen the race. Surefire replaces ${surefire.forkNumber} per fork. -->
+                    <systemPropertyVariables>
+                        <org.lwjgl.system.SharedLibraryExtractPath>${project.build.directory}/lwjgl-natives-${surefire.forkNumber}</org.lwjgl.system.SharedLibraryExtractPath>
+                    </systemPropertyVariables>
                 </configuration>
             </plugin>
         </plugins>
