@@ -14,7 +14,7 @@ The render module holds three sparse-voxel ray-traversal implementations and the
 - ESVT (`com.hellblazer.luciferase.esvt`): the tetrahedral variant. Builds from a `Tetree` and traverses tetrahedra, with an OpenCL renderer and an OpenGL compute renderer.
 - Sparse (`com.hellblazer.luciferase.sparse`): shared pieces used by both: the coordinate space and node interfaces, the abstract OpenCL renderer, GPU capability detection, and auto-tuning.
 
-The `render` package holds the OpenGL utilities, the tile-based dispatcher, the mesh loader, and the benchmark harness.
+The `render` package holds a camera and a mesh record, the tile-based dispatcher, the mesh loader, and the benchmark harness.
 
 GPU code uses LWJGL bindings (`org.lwjgl.opengl`, `org.lwjgl.opencl`, `org.lwjgl.system`). The module has no `java.lang.foreign` (FFM) code in `src/main`.
 
