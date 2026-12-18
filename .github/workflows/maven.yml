@@ -27,11 +27,12 @@ jobs:
 
       # Fails fast, before any build: every module with tests and every
       # simulation *Test.java must be reachable from a CI test job. The floor-check
-      # fixtures run here too; the floor check itself runs in build-status.
+      # and refcheck fixtures run here too; the floor check itself runs in build-status.
       - name: Check CI test coverage
         run: |
           scripts/test-check-ci-coverage.sh
           scripts/test-check-test-floors.sh
+          scripts/test-refcheck.sh
           scripts/check-ci-coverage.sh
 
       - uses: graalvm/setup-graalvm@v1

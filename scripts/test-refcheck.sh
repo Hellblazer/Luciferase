@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# Fixture tests for scripts/refcheck.sh (Luciferase-8znoq.26).
+# Builds one small git tree under a temp dir (git init + add, no commit needed,
+# because git grep reads tracked files) and checks the row, exit code and output
+# of each case. Expected counts come from the fixture, never from the real tree.
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TOOL="$HERE/refcheck.sh"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+pass=0; bad=0
+
+ok()   { echo "ok - $1"; pass=$((pass + 1)); }
+fail() { echo "not ok - $1"; shift; for l in "$@"; do printf '    %s\n' "$l"; done; bad=$((bad + 1)); }
+
+# put PATH CONTENT : write a file under the fixture root, creating directories.
+put() { mkdir -p "$(dirname "$R/$1")"; printf '%s\n' "$2" > "$R/$1"; }
+
+R="$TMP/repo"; mkdir -p "$R"
+git -C "$R" init -q . 2>/dev/null || { echo "git init failed"; exit 3; }
+
+M=mod/src/main/java/a/b
+T=mod/src/test/java/a/b
+
+# Live: used from main by User, from a nested file by name.
+put $M/Live.java        'package a.b; public class Live { }'
+put $M/User.java        'package a.b; class User { Live l = new Live(); String c = "conf/app.properties"; String o = "odd[1]+.txt"; }'
+# Word boundary: Tet is a name inside TetTest only; Tetree and TetKey must not match.
+put $M/Tet.java         'package a.b; public class Tet { }'
+put $M/Tetree.java      'package a.b; public class Tetree { Tetree self; TetKey k; }'
+put $T/TetTest.java     'package a.b; class TetTest { Tet t = new Tet(); }'
+# Own file and own test excluded; FooTests, FooIT and TestFoo are not.
+put $M/Dead.java        'package a.b; public class Dead { }'
+put $T/DeadTest.java    'package a.b; class DeadTest { Dead d = new Dead(); }'
+put $M/Pair.java        'package a.b; public class Pair { }'
+put $T/PairTest.java    'package a.b; class PairTest { Pair p; }'
+put $T/PairTests.java   'package a.b; class PairTests { Pair p; }'
+put $T/PairIT.java      'package a.b; class PairIT { Pair p; }'
+put $T/TestPair.java    'package a.b; class TestPair { Pair p; }'
+# Test-only: main class used by a test helper only.
+put $M/OnlyTested.java  'package a.b; public class OnlyTested { }'
+put $T/Helper.java      'package a.b; class Helper { OnlyTested o; }'
+# Fully qualified name in a string in another file (a service file and a Java string).
+put $M/Reflected.java   'package a.b; public class Reflected { }'
+put mod/src/main/resources/META-INF/services/x.Spi 'a.b.Reflected'
+put $M/Loader.java      'package a.b; class Loader { String n = "a.b.Strung"; }'
+put $M/Strung.java      'package a.b; public class Strung { }'
+# Non-Java reference by simple name in an xml file.
+put $M/Xmlish.java      'package a.b; public class Xmlish { }'
+put mod/src/main/resources/beans.xml '<bean class="Xmlish"/>'
+# Markdown mention: counted, never blocking.
+put $M/Documented.java  'package a.b; public class Documented { }'
+put docs/guide.md       'See Documented and a.b.Documented for details.'
+put docs/other.md       'Documented again.'
+# Default package: no FQN.
+put mod/src/main/java/Bare.java 'public class Bare { }'
+# Resources: referenced, unreferenced, with regex and glob metacharacters.
+put mod/src/main/resources/conf/app.properties 'k=v'
+put mod/src/main/resources/conf/lonely.properties 'k=v'
+put 'mod/src/main/resources/odd[1]+.txt' 'x'
+put mod/src/test/resources/fixture.json '{}'
+put docs/res.md         'conf/lonely.properties is described here.'
+# Ambiguous simple name.
+put m1/src/main/java/x/Dup.java 'package x; public class Dup { }'
+put m2/src/main/java/y/Dup.java 'package y; public class Dup { }'
+# A name that only exists inside a file, never as a file of its own.
+put mod/src/main/java/a/b/Inner.java 'package a.b; class Inner { class Hidden { } }'
+
+git -C "$R" add -A >/dev/null 2>&1
+before="$(git -C "$R" status --porcelain)"
+
+# row_of SUBJECT_ARGS... : the data columns of the one row, "main test nonjava fqn docs verdict".
+# Sets OUT, ERR and RC.
+run() {
+  OUT="$(cd "${CWD:-$R}" && bash "$TOOL" "$@" 2>"$TMP/err")"; RC=$?
+  ERR="$(cat "$TMP/err")"
+}
+cols() {  # cols : the six data columns of the first table row in OUT
+  printf '%s\n' "$OUT" | awk -F'|' '$2 !~ /subject|---/ && NF > 8 { for (i = 4; i <= 9; i++) { gsub(/^ +| +$/, "", $i); printf "%s%s", $i, (i < 9 ? " " : "\n") } exit }'
+}
+
+# expect_row NAME WANT_COLS ARGS... : exit 0 and exactly the wanted columns.
+expect_row() {
+  local name="$1" want="$2"; shift 2
+  run "$@"
+  local got; got="$(cols)"
+  if [ "$RC" = 0 ] && [ "$got" = "$want" ]; then ok "$name"; else
+    fail "$name" "exit $RC, columns '$got', wanted 0 / '$want'" "$OUT" "$ERR"; fi
+}
+
+# ---- class rows ------------------------------------------------------------
+# live class: User.java uses it twice on one line -> one hit line, main 1.
+expect_row "a live class reports main hits"                    "1 0 0 0 0 main-refs" Live
+expect_row "a path subject gives the same row as the simple name" "1 0 0 0 0 main-refs" "$M/Live.java"
+expect_row "word boundary: Tet does not match Tetree or TetKey" "0 0 0 0 0 no-refs" Tet
+expect_row "own file and own test class are excluded"           "0 0 0 0 0 no-refs" Dead
+expect_row "FooTests, FooIT and TestFoo are not own tests"      "0 3 0 0 0 test-only" Pair
+expect_row "a class used only by a test helper is test-only"    "0 1 0 0 0 test-only" OnlyTested
+expect_row "an FQN in a service file counts as non-Java and FQN" "0 0 1 1 0 main-refs" Reflected
+expect_row "an FQN in a Java string counts as a main ref and FQN" "1 0 0 1 0 main-refs" Strung
+expect_row "a non-Java reference by simple name is counted"     "0 0 1 0 0 main-refs" Xmlish
+expect_row "markdown mentions are counted and do not block"     "0 0 0 0 2 no-refs" Documented
+expect_row "a class in the default package has no FQN column"   "0 0 0 - 0 no-refs" Bare
+
+# ---- absent and malformed subjects ----------------------------------------
+run NoSuchClass
+if [ "$RC" = 2 ] && [ -z "$OUT" ]; then ok "a name absent from the tree exits 2 and prints nothing on stdout"; else fail "absent name" "exit $RC" "$OUT"; fi
+case "$ERR" in *NoSuchClass*) ok "the absent name is reported on stderr";; *) fail "stderr names the absent subject" "$ERR";; esac
+run Hidden
+if [ "$RC" = 2 ] && [ -z "$OUT" ]; then ok "a nested class with no file of its own is not found"; else fail "nested class" "exit $RC" "$OUT"; fi
+run 'T.t'
+if [ "$RC" = 2 ] && [ -z "$OUT" ]; then ok "regex metacharacters in the subject are literal (T.t does not match Tet)"; else fail "metachar subject" "exit $RC" "$OUT"; fi
+run "$M/Missing.java"
+if [ "$RC" = 2 ]; then ok "a path that does not exist exits 2"; else fail "missing path" "exit $RC"; fi
+run mod
+if [ "$RC" = 2 ]; then ok "a directory is not a subject"; else fail "directory" "exit $RC"; fi
+printf 'x' > "$R/untracked.txt"
+run untracked.txt
+if [ "$RC" = 2 ]; then ok "an untracked file does not exist in the tree"; else fail "untracked" "exit $RC"; fi
+rm -f "$R/untracked.txt"
+
+run
+if [ "$RC" = 1 ]; then ok "no subject is a usage error (exit 1)"; else fail "no subject" "exit $RC"; fi
+run --bogus Live
+if [ "$RC" = 1 ]; then ok "an unknown option is a usage error (exit 1)"; else fail "unknown option" "exit $RC"; fi
+run --help
+if [ "$RC" = 0 ] && printf '%s\n' "$OUT" | grep -q 'symbol-aware' && printf '%s\n' "$OUT" | grep -q 'FooTests' && printf '%s\n' "$OUT" | grep -q 'directory listing: not checked'; then
+  ok "--help prints the usage, the own-test rule and the symbol-aware warning"; else fail "--help" "exit $RC" "$OUT"; fi
+
+# ---- resources --------------------------------------------------------------
+expect_row "a referenced resource reports its main hit"        "1 0 0 - 0 main-refs" mod/src/main/resources/conf/app.properties
+expect_row "an unreferenced resource has no refs; md counted"  "0 0 0 - 1 no-refs"   mod/src/main/resources/conf/lonely.properties
+expect_row "resource names with regex and glob characters are literal" "1 0 0 - 0 main-refs" 'mod/src/main/resources/odd[1]+.txt'
+expect_row "a test resource nobody names has no refs"          "0 0 0 - 0 no-refs"   mod/src/test/resources/fixture.json
+run mod/src/main/resources/conf/lonely.properties
+case "$OUT" in *'directory listing: not checked'*) ok "resource rows say the directory listing was not checked";; *) fail "directory listing note" "$OUT";; esac
+run Live
+case "$OUT" in *'directory listing'*) fail "a class row carries no directory-listing note" "$OUT";; *) ok "a class row carries no directory-listing note";; esac
+
+# ---- ambiguity --------------------------------------------------------------
+run Dup
+rows="$(printf '%s\n' "$OUT" | grep -c '^| Dup ')"
+if [ "$RC" = 3 ] && [ "$rows" = 2 ]; then ok "an ambiguous simple name prints one row per file and exits 3"; else fail "ambiguous" "exit $RC, rows $rows" "$OUT"; fi
+case "$ERR" in *m1/src/main/java/x/Dup.java*m2/src/main/java/y/Dup.java*|*m2/src/main/java/y/Dup.java*m1/src/main/java/x/Dup.java*) ok "the ambiguity message lists both files";; *) fail "ambiguity message" "$ERR";; esac
+run --all Dup
+rows="$(printf '%s\n' "$OUT" | grep -c '^| Dup ')"
+if [ "$RC" = 0 ] && [ "$rows" = 2 ]; then ok "--all prints every match and exits 0"; else fail "--all" "exit $RC, rows $rows" "$OUT"; fi
+run "m1/src/main/java/x/Dup.java"
+rows="$(printf '%s\n' "$OUT" | grep -c '^| Dup ')"
+if [ "$RC" = 0 ] && [ "$rows" = 1 ]; then ok "a path disambiguates"; else fail "path disambiguates" "exit $RC, rows $rows" "$OUT"; fi
+
+# ---- output modes -----------------------------------------------------------
+run --header
+hdr="$(printf '%s\n' "$OUT" | head -1)"
+case "$hdr" in '| subject | path | main refs | test refs | non-Java refs | FQN refs | doc mentions | verdict |') ok "--header alone prints the header row and exits 0";; *) fail "--header" "$OUT";; esac
+[ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 2 ] && ok "--header prints the header and its separator only" || fail "--header lines" "$OUT"
+run --header Live
+if [ "$(printf '%s\n' "$OUT" | head -1)" = "$hdr" ] && printf '%s\n' "$OUT" | grep -q '^| Live | mod/src/main/java/a/b/Live.java | 1 | 0 | 0 | 0 | 0 | main-refs |$'; then
+  ok "--header with a subject prints header, separator and the row"; else fail "--header + row" "$OUT"; fi
+run Live Dead
+if [ "$RC" = 0 ] && [ "$(printf '%s\n' "$OUT" | grep -c '^| \(Live\|Dead\) ')" = 2 ]; then ok "several subjects give several rows"; else fail "several subjects" "exit $RC" "$OUT"; fi
+run Live NoSuchClass
+if [ "$RC" = 2 ] && printf '%s\n' "$OUT" | grep -q '^| Live '; then ok "a missing subject among found ones still prints the found rows and exits 2"; else fail "mixed subjects" "exit $RC" "$OUT"; fi
+
+run --verbose Live
+if printf '%s\n' "$OUT" | grep -q 'main .*mod/src/main/java/a/b/User.java:1'; then ok "--verbose lists the hit locations"; else fail "--verbose" "$OUT"; fi
+run --verbose Documented
+if printf '%s\n' "$OUT" | grep -q 'doc .*docs/guide.md' && printf '%s\n' "$OUT" | grep -q 'doc .*docs/other.md'; then ok "--verbose lists the markdown files"; else fail "--verbose docs" "$OUT"; fi
+run --verbose Reflected
+if printf '%s\n' "$OUT" | grep -q 'fqn .*x.Spi'; then ok "--verbose lists FQN hits"; else fail "--verbose fqn" "$OUT"; fi
+
+# ---- environment ------------------------------------------------------------
+CWD="$R/mod/src/main/java/a/b" expect_row "works from a subdirectory (name)" "1 0 0 0 0 main-refs" Live
+CWD="$R/mod/src/main/java/a/b" expect_row "works from a subdirectory (cwd-relative path)" "1 0 0 0 0 main-refs" ./Live.java
+CWD="$R/mod/src/main/java/a/b" expect_row "works from a subdirectory (root-relative path)" "1 0 0 0 0 main-refs" "$M/Live.java"
+OUT="$(cd "$TMP" && bash "$TOOL" Live 2>&1)"; RC=$?
+if [ "$RC" = 4 ]; then ok "outside a git work tree exits 4"; else fail "outside repo" "exit $RC" "$OUT"; fi
+after="$(git -C "$R" status --porcelain)"
+if [ "$before" = "$after" ]; then ok "the tree is unchanged after all runs"; else fail "tree changed" "$before" "$after"; fi
+
+echo "$pass passed, $bad failed"
+[ "$bad" = 0 ]

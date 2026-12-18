@@ -492,6 +492,12 @@ The longest batches were 2 and 4, at 8-9 minutes each in the 2026-01-13 runs (`.
 
 `.github/test-floors.json` holds, per module, the minimum number of tests one CI run must execute (tests minus skipped, read from the surefire XML). Each test job publishes its counts; `build-status` sums them per module and fails below a floor, when a job's reports are missing or empty, or when a module with reports has no floor. This catches tests lost by selection (a tag, an excluded group, a module `<excludes>`, a rename, `@Disabled`), which the reachability check `scripts/check-ci-coverage.sh` cannot see. The figures are executions summed over the jobs, not distinct tests: a class matched by two `ci-batch` profiles runs in both and counts twice, so removing a duplicate include lowers the simulation count. To change a floor, edit the file in your PR (raise it when you add tests). A PR that lowers a floor must name a bead in its description and commit message. Tool: `scripts/check_test_floors.py`; fixtures: `scripts/test-check-test-floors.sh`.
 
+### Reference Check Before Deleting a Class or File
+
+`scripts/refcheck.sh <SimpleName|path>` runs steps 2 to 4 of the shape-up R-CHECK on the current tree and prints one markdown table row: counts of hits in `src/main`, `src/test`, non-Java files, the fully qualified name, and `*.md` files, with a verdict (`no-refs`, `test-only`, `main-refs`) computed from those counts. `--header` adds the table header, `--verbose` lists the hit locations, `--all` prints every file when a simple name is ambiguous (otherwise exit 3). Exit 2 means the subject is not in the tree. The own test of `Foo.java` is `FooTest.java` and nothing else; `FooTests`, `FooIT` and `TestFoo` count as test references. `scripts/refcheck.sh --help` has the full counting rules.
+
+The verdict is an input to the deletion decision. The symbol-aware search (step 1) and a green build are still required, and the script does not check whether code lists a directory (it prints "directory listing: not checked" for resources). Fixtures: `scripts/test-refcheck.sh`, run in the `compile` job next to the other script fixtures.
+
 ### Performance Metrics
 
 **Reference**: `.github/CI_PERFORMANCE_METRICS.md`
