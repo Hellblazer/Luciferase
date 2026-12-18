@@ -18,7 +18,7 @@ The compression ratio depends on how much identical structure the scene contains
 import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
 import com.hellblazer.luciferase.esvo.dag.DAGBuilder;
 
-ESVOOctreeData svo = loadYourOctree();     // from ESVOCPUBuilder or a saved file
+ESVOOctreeData svo = loadYourOctree();     // from OctreeBuilder or a saved file
 
 var dag = DAGBuilder.from(svo).build();
 

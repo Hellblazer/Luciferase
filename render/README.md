@@ -4,7 +4,7 @@
 **Status**: Active
 **Owner**: Render module maintainers
 
-Counts in this file were taken from the tree on 2026-12-16: 264 main Java files, 189 test Java files, 181 test classes with `@Test` methods (about 1,990 `@Test` annotations).
+Counts in this file were taken from the tree on 2026-12-16, except the main file count, retaken on 2026-12-18 after 21 unreferenced classes were removed: 241 main Java files, 189 test Java files, 181 test classes with `@Test` methods (about 1,990 `@Test` annotations).
 
 ## Overview
 
@@ -22,21 +22,21 @@ GPU code uses LWJGL bindings (`org.lwjgl.opengl`, `org.lwjgl.opencl`, `org.lwjgl
 
 | Package | Contents |
 |---------|----------|
-| `esvo.core` | `ESVONodeUnified` (8-byte node), `ESVOOctreeData`, `ESVOTraversal`, `ESVOStack`, `ESVOConstants` (`MAX_DEPTH = 23`), `CoordinateSpace` |
-| `esvo.builder` | `ESVOCPUBuilder` (parallel CPU construction) |
+| `esvo.core` | `ESVONodeUnified` (8-byte node), `ESVOOctreeData`, `ESVOTraversal`, `ESVOStack`, `OctreeBuilder` (CPU construction from voxels), `CoordinateSpace` |
+| `esvo.builder` | `VoxelBatch` |
 | `esvo.cpu` | `ESVOCPUTraversal` |
-| `esvo.traversal` | Ray traversal variants (`BasicRayTraversal`, `StackBasedRayTraversal`, `AdvancedRayTraversal`, `DAGTraversalHelper`) |
+| `esvo.traversal` | Ray traversal variants (`StackBasedRayTraversal`, `AdvancedRayTraversal`, `DAGTraversalHelper`) |
 | `esvo.dag` | `DAGBuilder`, `DAGOctreeData`, hashing, `DAGMetadata`, `CompressionStrategy`, `BuildProgress` |
 | `esvo.dag.io`, `esvo.dag.metrics`, `esvo.dag.cache`, `esvo.dag.config`, `esvo.dag.pipeline` | DAG serialization, metrics export, cache and memory budget, configuration, and the compression coordinator |
 | `esvo.gpu` | `ESVOOpenCLRenderer`, `DAGOpenCLRenderer`, `GPUVendorDetector`, `VendorKernelConfig`, GPU memory accounting |
 | `esvo.gpu.beam` | Beam optimization: `BeamTree`, `BeamTreeBuilder`, `RayCoherenceAnalyzer`, `StreamCActivationDecision`, `BeamOptimizationGate` |
 | `esvo.gpu.profiler` | `GPUPerformanceProfiler`, `PerformanceMetrics`, `PerformanceReport`, `CoherenceProfiler` |
-| `esvo.io`, `esvo.optimization`, `esvo.validation`, `esvo.util`, `esvo.reference` | Serialization, optimizers, validators, topology helpers, reference comparison |
+| `esvo.io`, `esvo.optimization`, `esvo.validation`, `esvo.util` | Serialization, optimizers, validators, topology helpers |
 | `esvo.app` | `ESVOCommandLine` and interactive, build, inspect, ambient, optimize, and benchmark modes |
 | `esvt.builder`, `esvt.core`, `esvt.traversal`, `esvt.gpu`, `esvt.io`, `esvt.optimization`, `esvt.validation`, `esvt.util` | ESVT counterparts of the above; `ESVTBuilder` builds from a `Tetree` or from voxels |
 | `esvt.app` | `ESVTCommandLine`, `ESVTApplication` |
 | `sparse.core`, `sparse.gpu`, `sparse.io`, `sparse.optimization` | Shared coordinate space, `AbstractOpenCLRenderer`, `GPUAutoTuner`, `WorkgroupConfig`, `GPUCapabilities`, `EnhancedOpenCLKernel` |
-| `render.gpu` | `GPURenderer` and GL wrappers (`GLBuffer`, `GLProgram`, `GLFramebuffer`, `Texture2D`) |
+| `render.gpu` | GL wrappers (`GLBuffer`, `GLProgram`, `GLFramebuffer`, `Texture2D`) |
 | `render.tile` | `TileBasedDispatcher`, `HybridTileDispatcher`, `ESVOCPURenderer`, scheduling and coherence metrics |
 | `render.mesh`, `render.inspector`, `render.benchmark` | Mesh loading, spatial-data inspection, benchmark scenes and runners |
 
@@ -67,7 +67,7 @@ if (!AbstractOpenCLRenderer.isOpenCLAvailable()) {
     throw new IllegalStateException("No OpenCL device");
 }
 
-var octree = buildOctree();                       // an ESVOOctreeData, from ESVOCPUBuilder or a file
+var octree = buildOctree();                       // an ESVOOctreeData, from OctreeBuilder or a file
 var dag = DAGBuilder.from(octree).build();
 
 var renderer = new DAGOpenCLRenderer(1024, 768);
