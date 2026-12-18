@@ -1,0 +1,127 @@
+/**
+ * Copyright (C) 2025 Hal Hildebrand. All rights reserved.
+ * Part of Luciferase Simulation Framework. Licensed under AGPL v3.0.
+ */
+
+package com.hellblazer.luciferase.simulation.examples;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+import java.io.IOException;
+import java.net.ServerSocket;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * A TwoNodeExample child started with {@code -Dtwonode.exitOnStdinEof=true} exits when its stdin reaches
+ * end of input. TwoNodeExampleTest starts its nodes that way: if the test JVM is killed or its fork times
+ * out, the operating system closes the pipes to the children, and without this they would run forever.
+ *
+ * <p>The test starts both nodes, waits for READY on both, closes the stdin of Node1 only, and waits for
+ * Node1 to exit. Node2 must keep running, which shows that the exit follows the closed stdin and not a
+ * crash. The deadlines are hang guards, not speed bounds.
+ *
+ * @author hal.hildebrand
+ */
+@Tag("integration")
+public class TwoNodeExampleStdinEofTest {
+
+    /** Ceiling on startup of both nodes. */
+    private static final Duration READY_TIMEOUT = Duration.ofSeconds(60);
+
+    /** Ceiling on the exit of a node after its stdin is closed. */
+    private static final Duration EXIT_TIMEOUT = Duration.ofSeconds(60);
+
+    private final List<Process> processes = new ArrayList<>();
+    private final List<Path> logFiles = new ArrayList<>();
+
+    @AfterEach
+    void cleanup() throws Exception {
+        for (var process : processes) {
+            if (process.isAlive()) {
+                process.destroyForcibly();
+                process.waitFor(10, TimeUnit.SECONDS);
+            }
+        }
+        processes.clear();
+        for (var logFile : logFiles) {
+            Files.deleteIfExists(logFile);
+        }
+        logFiles.clear();
+    }
+
+    @Test
+    @Timeout(value = 180, unit = TimeUnit.SECONDS)
+    void nodeExitsWhenStdinCloses() throws Exception {
+        var port1 = findAvailablePort();
+        var port2 = findAvailablePort();
+        var node1 = startNode("Node1", port1, port2);
+        var node2 = startNode("Node2", port2, port1);
+
+        assertThat(waitForMarker(0, node1, "READY", READY_TIMEOUT)).as("Node1 ready").isTrue();
+        assertThat(waitForMarker(1, node2, "READY", READY_TIMEOUT)).as("Node2 ready").isTrue();
+
+        node1.getOutputStream().close();
+
+        assertThat(node1.waitFor(EXIT_TIMEOUT.toSeconds(), TimeUnit.SECONDS))
+            .as("Node1 should exit within %s of its stdin closing; log:%n%s", EXIT_TIMEOUT, log(0))
+            .isTrue();
+        assertThat(node1.exitValue()).as("Node1 exit value; log:%n%s", log(0)).isZero();
+        assertThat(node2.isAlive()).as("Node2 keeps running, its stdin is still open; log:%n%s", log(1)).isTrue();
+    }
+
+    private Process startNode(String nodeName, int serverPort, int peerPort) throws IOException {
+        var logFile = Files.createTempFile("two-node-eof-" + nodeName.toLowerCase() + "-", ".log");
+        logFiles.add(logFile);
+        var pb = new ProcessBuilder(
+            System.getProperty("java.home") + "/bin/java",
+            "-Dtwonode.exitOnStdinEof=true",
+            "-cp", System.getProperty("java.class.path"),
+            "com.hellblazer.luciferase.simulation.examples.TwoNodeExample",
+            nodeName, String.valueOf(serverPort), String.valueOf(peerPort));
+        pb.redirectErrorStream(true);
+        pb.redirectOutput(logFile.toFile());
+        var process = pb.start();
+        processes.add(process);
+        return process;
+    }
+
+    /** Poll the node's log for a marker until the deadline; false when the node dies or the deadline passes. */
+    private boolean waitForMarker(int index, Process node, String marker, Duration timeout) throws Exception {
+        var deadline = System.nanoTime() + timeout.toNanos();
+        while (System.nanoTime() < deadline) {
+            if (Files.readString(logFiles.get(index)).contains(marker)) {
+                return true;
+            }
+            if (!node.isAlive()) {
+                return false;
+            }
+            Thread.sleep(100);
+        }
+        return false;
+    }
+
+    private String log(int index) {
+        try {
+            return Files.readString(logFiles.get(index));
+        } catch (IOException e) {
+            return "(log unreadable: " + e.getMessage() + ")";
+        }
+    }
+
+    private int findAvailablePort() throws IOException {
+        try (var socket = new ServerSocket(0)) {
+            socket.setReuseAddress(true);
+            return socket.getLocalPort();
+        }
+    }
+}

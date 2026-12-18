@@ -293,6 +293,37 @@ expect "skipped-in-CI entry matching nothing fails" 1 "$D" "NoSuchTest.java' mat
 new skibead;   printf '%s\n' "$GATED" > "$S/bubble/GatedTest.java"; skip_lists "$D" '["p/bubble/GatedTest.java", "skips under CI", ""]'
 expect "skipped-in-CI entry without a bead id fails" 1 "$D" "SKIPPED_IN_CI entry .* needs"
 
+# --- a class in two batches -------------------------------------------------------
+# second_batch DIR INCLUDE [EXCLUDE] : add a ci-batch-2 profile and a workflow command that runs it.
+second_batch() {
+  local d="$1" exc=""
+  [ -n "${3:-}" ] && exc="<excludes><exclude>$3</exclude></excludes>"
+  edit "$d/simulation/pom.xml" "  </profiles>" "    <profile>
+      <id>ci-batch-2</id>
+      <build><plugins><plugin>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <configuration><includes>
+          <include>$2</include>
+        </includes>$exc</configuration>
+      </plugin></plugins></build>
+    </profile>
+  </profiles>"
+  edit "$d/.github/workflows/maven.yml" "  test-other:" "  test-sim2:
+    steps:
+      - run: xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-2 --file pom.xml
+  test-other:"
+}
+new dup;       second_batch "$D" '**/bubble/deep/*Test.java'
+expect "a class that two batches include fails" 1 "$D" "DeepTest.java' matches 2 batches \\(ci-batch-1, ci-batch-2\\)"
+new dupmany;   second_batch "$D" '**/bubble/**/*Test.java'
+expect "every class that two batches include is named" 1 "$D" "FooTest.java' matches 2 batches"
+new disjoint;  mkdir -p "$S/other"; echo 'class OtherTest {}' > "$S/other/OtherTest.java"; second_batch "$D" '**/other/*Test.java'
+expect "two batches with disjoint includes pass" 0 "$D" "in-two-batches=0"
+new dupexc;    second_batch "$D" '**/bubble/**/*Test.java' '**/bubble/*Test.java'
+expect "a batch <exclude> that removes only part of an overlap leaves the rest failing" 1 "$D" "DeepTest.java' matches 2 batches"
+new dupexc2;   second_batch "$D" '**/bubble/**/*Test.java' '**/bubble/**/*Test.java'
+expect "a batch <exclude> that removes the whole overlap passes" 0 "$D" "in-two-batches=0"
+
 # --- non-vacuity ----------------------------------------------------------------
 new nobatch;   edit "$SP" "ci-batch-1" "other-profile"
 expect "no ci-batch profiles is exit 2" 2 "$D" "batches"

@@ -15,8 +15,8 @@ renamed class, @Disabled. This tool counts what surefire actually executed.
               (.github/test-floors.json: {"modules": {module: executed tests}}).
 
 The figure is EXECUTIONS summed over the jobs, not distinct tests. A class that two
-jobs both run (simulation: 23 classes match two ci-batch profiles) counts twice, so
-removing a duplicate include from a profile lowers the count. The table shows how
+jobs both run counts twice. No class does today (scripts/check_ci_coverage.py fails
+on a simulation class matched by two ci-batch profiles); the table still shows how
 many classes ran in more than one job and the executions they add ("dup").
 
   lowered     run in the build-status job of a pull request: compare the floor file with
