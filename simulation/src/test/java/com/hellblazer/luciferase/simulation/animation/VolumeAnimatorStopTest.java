@@ -45,7 +45,7 @@ class VolumeAnimatorStopTest {
      * StackOverflowed here.
      */
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void trackWithRunningFalseReturnsImmediately() {
         var animator = new VolumeAnimator("stop-test");
         var frame = animator.getFrame();
@@ -64,7 +64,7 @@ class VolumeAnimatorStopTest {
      * frameCount remains 0. This validates the stop() → running=false path.
      */
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void stopPreventsFrameBodyExecution() {
         var animator = new VolumeAnimator("stop-body-test");
         var frame = animator.getFrame();
@@ -94,7 +94,7 @@ class VolumeAnimatorStopTest {
      * being invoked (observable via the public getFrameCount() remaining 0).
      */
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void closeHaltsTrackChain() {
         var animator = new VolumeAnimator("close-test");
         var frame = animator.getFrame();

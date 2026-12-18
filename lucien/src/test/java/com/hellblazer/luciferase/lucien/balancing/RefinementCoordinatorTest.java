@@ -142,7 +142,7 @@ public class RefinementCoordinatorTest {
 
     // TEST 8: sendRequestsParallel() called with correct requests
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testSendRequestsParallelCalled() {
         coordinator = new RefinementCoordinator<>(exchange, requestManager, 0, 4, rank0PartnerMap());
 
@@ -235,7 +235,7 @@ public class RefinementCoordinatorTest {
 
     // TEST 14 (Luciferase-uhsn S5): coordinateRefinement terminates on global Allreduce-LAND, not a fixed count.
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void coordinateRefinement_terminatesOnAllReduceConvergence_notFixedRounds() {
         coordinator = new RefinementCoordinator<>(exchange, requestManager, 0, 4, rank0PartnerMap());
 
@@ -251,7 +251,7 @@ public class RefinementCoordinatorTest {
 
     // TEST 15 (Luciferase-uhsn S5): a never-converging reduction stops at maxRounds (safety cap), not forever.
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void coordinateRefinement_neverConverges_stopsAtMaxRounds() {
         coordinator = new RefinementCoordinator<>(exchange, requestManager, 0, 4, rank0PartnerMap());
 

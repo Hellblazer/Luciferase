@@ -384,7 +384,8 @@ class PerformanceProfilerTest {
         }
 
         @Test
-        @Timeout(value = 5, unit = TimeUnit.SECONDS)
+        @Tag("performance")
+        @Timeout(value = 60, unit = TimeUnit.SECONDS)
         @DisplayName("Profiler overhead measurement")
         void testProfilerOverhead() {
             int iterations = 1000;

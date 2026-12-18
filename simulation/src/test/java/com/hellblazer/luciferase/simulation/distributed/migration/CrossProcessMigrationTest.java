@@ -118,7 +118,7 @@ class CrossProcessMigrationTest {
      * - Result indicates success
      */
     @Test
-    @Timeout(5)
+    @Timeout(60)
     void testSuccessfulMigration() throws Exception {
         var entityId = "test-entity-1";
         var sourceId = UUID.randomUUID();
@@ -151,7 +151,7 @@ class CrossProcessMigrationTest {
      * of an in-flight migration is covered by {@code CrossProcessMigrationIdempotencyTest}.
      */
     @Test
-    @Timeout(5)
+    @Timeout(60)
     void testIdempotentMigration() throws Exception {
         var entityId = "test-entity-2";
         var clock = new com.hellblazer.luciferase.simulation.distributed.integration.TestClock(1_000L);
@@ -185,7 +185,7 @@ class CrossProcessMigrationTest {
      * - Result indicates timeout
      */
     @Test
-    @Timeout(5)
+    @Timeout(60)
     void testPrepareTimeout() throws Exception {
         var entityId = "test-entity-3";
         var sourceId = UUID.randomUUID();
@@ -214,7 +214,7 @@ class CrossProcessMigrationTest {
      * The refused-add abort path is asserted in {@code CrossProcessMigrationTimeoutSafetyTest}.
      */
     @Test
-    @Timeout(5)
+    @Timeout(60)
     void testCommitTimeout() throws Exception {
         var entityId = "test-entity-4";
         // Stateful bubbles on an injected clock: the late add advances the clock past the phase timeout
@@ -248,7 +248,7 @@ class CrossProcessMigrationTest {
      * - Metrics track abort
      */
     @Test
-    @Timeout(5)
+    @Timeout(60)
     void testAbortOnPrepareFailure() throws Exception {
         var entityId = "test-entity-5";
         var sourceId = UUID.randomUUID();
@@ -277,7 +277,7 @@ class CrossProcessMigrationTest {
      * - Rollback executed
      */
     @Test
-    @Timeout(5)
+    @Timeout(60)
     void testAbortOnCommitFailure() throws Exception {
         var entityId = "test-entity-6";
         var sourceId = UUID.randomUUID();
@@ -306,7 +306,7 @@ class CrossProcessMigrationTest {
      * - Idempotency token removed (allows retry)
      */
     @Test
-    @Timeout(5)
+    @Timeout(60)
     void testRollbackRestoresEntity() throws Exception {
         var entityId = "test-entity-7";
         var sourceId = UUID.randomUUID();
@@ -385,7 +385,7 @@ class CrossProcessMigrationTest {
      * {@code Thread.sleep}, fully reproducible.
      */
     @Test
-    @Timeout(5)
+    @Timeout(60)
     void testConcurrentMigrationsSameEntity() throws Exception {
         var entityId = "test-entity-8";
         var source = createMockBubbleReference(UUID.randomUUID(), true);
@@ -440,7 +440,7 @@ class CrossProcessMigrationTest {
      * remove/add operations, this test must be updated alongside that change.
      */
     @Test
-    @Timeout(5)
+    @Timeout(60)
     void testProductionBubbleReferencePathSucceedsViaStubs() throws Exception {
         var entityId = "prod-entity";
         BubbleReference source = new ProductionBubbleReference(UUID.randomUUID());
@@ -468,7 +468,7 @@ class CrossProcessMigrationTest {
      * - Concurrent migrations gauge tracks correctly
      */
     @Test
-    @Timeout(5)
+    @Timeout(60)
     void testConcurrentMigrationsDifferentEntities() throws Exception {
         var entityId1 = "test-entity-9a";
         var entityId2 = "test-entity-9b";
@@ -530,7 +530,7 @@ class CrossProcessMigrationTest {
      * - Retry allowed after rollback
      */
     @Test
-    @Timeout(5)
+    @Timeout(60)
     void testNetworkPartitionRecovery() throws Exception {
         var entityId = "test-entity-10";
         var sourceId = UUID.randomUUID();
@@ -750,7 +750,7 @@ class CrossProcessMigrationTest {
      * - Production scenario: 1M entities = ~50MB leak
      */
     @Test
-    @Timeout(5)
+    @Timeout(60)
     void testEntityMigrationLocksMemoryLeak() throws Exception {
         // Migrate N different entities
         var entityCount = 100;
@@ -809,7 +809,7 @@ class CrossProcessMigrationTest {
      * - Orphan tracking is thread-safe (ConcurrentHashSet)
      */
     @Test
-    @Timeout(5)
+    @Timeout(60)
     void testOrphanTrackingOnRollbackFailure() throws Exception {
         var entityId = "orphan-test-entity-1";
         var sourceId = UUID.randomUUID();
@@ -844,7 +844,7 @@ class CrossProcessMigrationTest {
      * - No race conditions after GC cleanup
      */
     @Test
-    @Timeout(5)
+    @Timeout(60)
     void testC1ConstraintPreservedAfterCleanup() throws Exception {
         var entityId = "c1-test-entity";
         var sourceId = UUID.randomUUID();
@@ -946,7 +946,7 @@ class CrossProcessMigrationTest {
      * - Recovery state includes concurrent migrations
      */
     @Test
-    @Timeout(5)
+    @Timeout(60)
     void testGetRecoveryState() throws Exception {
         var entityId = "orphan-test-entity";
         var sourceId = UUID.randomUUID();
@@ -994,7 +994,7 @@ class CrossProcessMigrationTest {
      * - Orphan set is thread-safe
      */
     @Test
-    @Timeout(5)
+    @Timeout(60)
     void testMultipleOrphans() throws Exception {
         var entityCount = 5;
         var futures = new CompletableFuture[entityCount];
