@@ -110,11 +110,7 @@ var direct = new MutableGrid(MutableGrid.AllocationStrategy.DIRECT);
 
 ### Spatial publish and subscribe
 
-The `cast` classes store a location. `SpatialPublish` is concrete and `SpatialSubscription` is abstract. They do no lookups in the mesh.
-
-```java
-var publisher = new SpatialPublish(new Point3f(0, 0, 0));
-```
+The `cast` classes store a location. `SpatialPublish` is concrete and `SpatialSubscription` is abstract with no subclass. They do no lookups in the mesh. Nothing in the repository uses them, in main code or in tests.
 
 ## Degeneracies and limits
 

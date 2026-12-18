@@ -140,7 +140,7 @@ Not implemented as an operation. `MutableGrid` has no public removal method. `Mu
 
 ## Spatial publish and subscribe (cast)
 
-The `cast` package has three classes. `AbstractSpatial` holds a `Point3f` location with `getLocation`, `moveBy` and `setLocation`. `SpatialPublish` and `SpatialSubscription` extend it. `SpatialSubscription` is abstract. The classes import only `javax.vecmath` and have no dependency on the mesh.
+The `cast` package has three classes. `AbstractSpatial` holds a `Point3f` location with `getLocation`, `moveBy` and `setLocation`. `SpatialPublish` and `SpatialSubscription` extend it. `SpatialSubscription` is abstract. The classes import only `javax.vecmath` and have no dependency on the mesh. `SpatialSubscription` has no subclass, and nothing in the repository uses any of the three, in main code or in tests.
 
 ## Design decisions
 
