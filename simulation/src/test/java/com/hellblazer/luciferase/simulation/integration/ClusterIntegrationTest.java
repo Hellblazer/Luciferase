@@ -299,6 +299,45 @@ public class ClusterIntegrationTest {
     }
 
     @Test
+    void testGhostSync_batchOf100Delivered() throws Exception {
+        // Given: Cluster with ghost channels
+        setupCluster();
+        populateEntities();
+        setupGhostChannels();
+        performJoinSequence();
+
+        var bubble1 = bubbles.stream()
+            .filter(b -> !b.neighbors().isEmpty())
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("No bubble with neighbors"));
+        var neighborId = bubble1.neighbors().iterator().next();
+
+        var ghosts = new ArrayList<SimulationGhostEntity<StringEntityID, Object>>();
+        for (int i = 0; i < 100; i++) {
+            ghosts.add(createGhost("ghost-" + i, new Point3f(50.0f + i * 0.1f, 50.0f, 50.0f), bubble1.id()));
+        }
+
+        var received = new AtomicInteger(0);
+        var receiveComplete = new CountDownLatch(1);
+        ghostChannels.get(neighborId).onReceive((fromId, batch) -> {
+            if (received.addAndGet(batch.size()) >= 100) {
+                receiveComplete.countDown();
+            }
+        });
+
+        // When: one batch of 100 ghosts is sent
+        ghostChannels.get(bubble1.id()).sendBatch(neighborId, ghosts);
+
+        // Then: all 100 are delivered (the wait is a hang guard, not a latency bound)
+        assertThat(receiveComplete.await(30, TimeUnit.SECONDS)).isTrue();
+        assertThat(received.get()).isGreaterThanOrEqualTo(100);
+    }
+
+    /**
+     * Latency bound for the delivery checked by {@link #testGhostSync_batchOf100Delivered()}. Tagged performance
+     * (Luciferase-8znoq.56): runs under -Pperformance.
+     */
+    @Test
     @Tag("performance")
     void testGhostSync_performance_under100ms() throws Exception {
         // Given: Cluster with ghost channels

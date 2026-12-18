@@ -256,7 +256,8 @@ class GhostPhysicsIntegrationTest {
      * Test 4: Scale test - 1000 ghosts.
      * <p>
      * Scenario: Create, update 1000 ghosts.
-     * Expected: All operations complete within 100ms time budget.
+     * Expected: All 1000 ghosts are created. The 1000 ms time budget is checked by
+     * {@link #testScaleTest1000GhostsWithinTimeBudget()}.
      */
     @Test
     void testScaleTest1000Ghosts() {
@@ -295,6 +296,12 @@ class GhostPhysicsIntegrationTest {
         }
     }
 
+    /**
+     * Test 5: Velocity validation during rapid view changes.
+     * <p>
+     * Scenario: Ghosts experience rapid view changes while velocity validated.
+     * Expected: Validation continues to work correctly throughout.
+     */
     @Test
     void testVelocityValidationDuringViewChanges() {
         // Arrange: Create ghost

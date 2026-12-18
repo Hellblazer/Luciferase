@@ -277,6 +277,32 @@ class P2PGhostChannelTest {
     }
 
     @Test
+    void testGhostSync_batchOf100Delivered() throws Exception {
+        var ghosts = new ArrayList<SimulationGhostEntity<StringEntityID, Object>>();
+        for (int i = 0; i < 100; i++) {
+            ghosts.add(createGhost("ghost-" + i, new Point3f(50.0f + i * 0.1f, 50.0f, 50.0f)));
+        }
+
+        var received = new AtomicInteger(0);
+        var receiveComplete = new CountDownLatch(1);
+        channel2.onReceive((fromId, batch) -> {
+            if (received.addAndGet(batch.size()) >= 100) {
+                receiveComplete.countDown();
+            }
+        });
+
+        channel1.sendBatch(bubble2.id(), ghosts);
+
+        // The wait is a hang guard, not a latency bound.
+        assertThat(receiveComplete.await(30, TimeUnit.SECONDS)).isTrue();
+        assertThat(received.get()).isGreaterThanOrEqualTo(100);
+    }
+
+    /**
+     * Latency bound for the delivery checked by {@link #testGhostSync_batchOf100Delivered()}. Tagged performance
+     * (Luciferase-8znoq.56): runs under -Pperformance.
+     */
+    @Test
     @Tag("performance")
     void testPerformance_ghostSyncUnder100ms() throws Exception {
         // Given: 100 ghosts to sync

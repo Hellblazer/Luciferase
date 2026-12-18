@@ -333,11 +333,19 @@ class PersistenceTest {
 
         persistenceMgr.close();
 
-        // Verify event is durable (can be recovered without explicit flush)
-        var recovery = new EventRecovery(tempDir);
+        // Verify event is durable (can be recovered without explicit flush): the commit is replayed into the sink
+        var committed = new java.util.ArrayList<String>();
+        var recovery = new EventRecovery(tempDir, new RecoveryStateSink() {
+            @Override
+            public void onMigrationCommit(String id) {
+                committed.add(id);
+            }
+        });
         var recovered = recovery.recover(nodeId);
 
         assertNotNull(recovered, "Should recover fsynced event");
+        assertEquals(java.util.List.of(entityId.toString()), committed,
+                     "The migration-commit event must be present in the recovered state");
     }
 
     /**

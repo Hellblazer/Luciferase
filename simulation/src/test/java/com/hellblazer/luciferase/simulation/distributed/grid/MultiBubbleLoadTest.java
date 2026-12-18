@@ -11,6 +11,7 @@ package com.hellblazer.luciferase.simulation.distributed.grid;
 import com.hellblazer.luciferase.simulation.behavior.FlockingBehavior;
 import com.hellblazer.luciferase.simulation.config.WorldBounds;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 import org.slf4j.Logger;
@@ -141,13 +142,27 @@ class MultiBubbleLoadTest {
         int finalCount = simulation.getRealEntities().size();
         assertEquals(initialCount, finalCount, "100% entity retention required");
 
-        // Verify tick latency
         var metrics = simulation.getMetrics();
-        double maxFrameMs = metrics.getMaxFrameTimeMs();
-        assertTrue(maxFrameMs < 50.0, "Max tick latency should be <50ms, got " + maxFrameMs + "ms");
-
         log.info("Test 1 passed: {} ticks, {} entities, max frame {}ms",
-                 metrics.getTotalTicks(), finalCount, maxFrameMs);
+                 metrics.getTotalTicks(), finalCount, metrics.getMaxFrameTimeMs());
+    }
+
+    /**
+     * Wall-clock bound on the run in {@link #testBasic3x3GridLoad()}. Tagged performance (Luciferase-8znoq.56): the
+     * worst frame time of a 1000-tick run depends on host load, so it runs under -Pperformance.
+     */
+    @Test
+    @Tag("performance")
+    void testBasic3x3GridMaxFrameTime() throws InterruptedException {
+        var config = GridConfiguration.DEFAULT_3X3;
+        simulation = new GridMultiBubbleSimulation(config, 450, WorldBounds.DEFAULT);
+
+        simulation.start();
+        waitForTicks(1000, 30000);
+        simulation.stop();
+
+        double maxFrameMs = simulation.getMetrics().getMaxFrameTimeMs();
+        assertTrue(maxFrameMs < 50.0, "Max tick latency should be <50ms, got " + maxFrameMs + "ms");
     }
 
     // ========== Test 2: Heavy Load (500+ entities) ==========
@@ -229,7 +244,13 @@ class MultiBubbleLoadTest {
 
     // ========== Test 4: Memory Stability (2000+ ticks) ==========
 
+    /**
+     * Tagged performance (Luciferase-8znoq.56): the heap figures come from {@code MemoryMXBean} after
+     * {@code System.gc()}, so the 100 MB bound and the monotonic-growth check depend on the GC and the host. The
+     * 2000-tick run itself is exercised by the other tests in this class.
+     */
     @Test
+    @Tag("performance")
     void testMemoryStabilityLongRun() throws InterruptedException {
         log.info("Test 4: Memory Stability - 2000+ Ticks");
 
@@ -276,7 +297,11 @@ class MultiBubbleLoadTest {
 
     // ========== Test 5: Ghost Sync Overhead ==========
 
+    /**
+     * Tagged performance (Luciferase-8znoq.56): the only assertion is a 20 ms bound on measured mean tick time.
+     */
     @Test
+    @Tag("performance")
     void testGhostSyncOverhead() throws InterruptedException {
         log.info("Test 5: Ghost Sync Overhead");
 
@@ -546,17 +571,34 @@ class MultiBubbleLoadTest {
         waitForTicks(500, 25000);
 
         var samples = collectTickTimeSamples(100);
+        simulation.stop();
+
+        assertEquals(100, samples.size(), "The 25-bubble grid should keep ticking");
+
+        log.info("Test 12 passed: 5x5 grid (25 bubbles)");
+    }
+
+    /**
+     * Wall-clock bound on the run in {@link #testLargeGrid5x5()}. Tagged performance (Luciferase-8znoq.56): the
+     * p99 tick time depends on host load, so it runs under -Pperformance.
+     */
+    @Test
+    @Tag("performance")
+    void testLargeGrid5x5P99TickTime() throws InterruptedException {
+        var config = GridConfiguration.square(5, 100f);
+        simulation = new GridMultiBubbleSimulation(config, 500, WorldBounds.DEFAULT);
+
+        simulation.start();
+        waitForTicks(500, 25000);
+
+        var samples = collectTickTimeSamples(100);
         samples.sort(Long::compareTo);
-        long p99Ns = calculatePercentile(samples, 99.0);
-        double p99Ms = p99Ns / 1_000_000.0;
+        double p99Ms = calculatePercentile(samples, 99.0) / 1_000_000.0;
 
         simulation.stop();
 
         // Even with 25 bubbles, should maintain reasonable performance
         assertTrue(p99Ms < 30.0, "P99 should be <30ms even with 25 bubbles, got " + p99Ms + "ms");
-
-        log.info("Test 12 passed: 5x5 grid (25 bubbles), p99={}ms",
-                 String.format("%.2f", p99Ms));
     }
 
     // ========== Test 13: Mixed Behavior (50% moving, 50% stationary) ==========

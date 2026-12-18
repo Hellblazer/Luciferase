@@ -355,13 +355,14 @@ class SplitRetryPreventionIntegrationTest {
     }
 
     /**
-     * Test 6: Full topology cycle performance (no regression).
+     * Test 6: Full topology cycle cooldown counts.
      * <p>
      * Scenario:
      * 1. Create large grid with multiple bubbles
      * 2. Simulate topology check cycles with cooldown
-     * 3. Verify performance acceptable (<1ms per cycle)
-     * 4. Verify no excessive memory allocation
+     * 3. Verify cooldowns are still active after the cycles and do not exceed the recorded failures
+     *
+     * <p>The per-cycle time bound (<1ms) is checked by {@link #testFullTopologyCyclePerformance()}.
      */
     @Test
     void testFullTopologyCycleCooldownCounts() {

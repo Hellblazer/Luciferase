@@ -219,7 +219,7 @@ assertThat(stats.avgLatencyMs()).isLessThan(5.0);    // Replaces former <1ms p99
 **Recent Fix** (Luciferase-d5afj):
 - Problem: `<10ms` p99 assertion on an InMemoryGhostChannel flaked at 28.16ms in CI batch-1 under runner contention (run 27443289525, on a portal-only PR, so no simulation code changed)
 - Solution: **average-based regression bounds** instead of tight p99 bounds. A single scheduler hiccup dominates a small-sample p99 (with 10 samples, p99 = max), but is diluted about N-fold in the average. The average bound stays stable under CI contention and still fails on a uniform hot-path regression, such as an accidental blocking call in `InstrumentedGhostChannel.sendBatch` or `LatencyTracker.record`. p99 assertions keep only the 100ms system target (`SimulationConfig.latencyAlertThresholdMs`, default 100).
-- Same contention class as MultiBubbleLoadTest P99 (above), different remedy: avg bounds run everywhere (no CI-disabled strict variant needed) because the smoothed statistic is robust at these sample counts.
+- Same contention class as MultiBubbleLoadTest P99 (above), different remedy: avg bounds instead of tight p99 bounds, because the smoothed statistic is robust at these sample counts. Since Luciferase-8znoq.56 these bounds run under `-Pperformance` only (see below).
 
 **Threshold Values**:
 - testLatencyTrackingEndToEndWithinBounds: avg <10ms, p99 <100ms (one 28ms spike over 10 samples gives an avg of about 2.8ms)
@@ -227,7 +227,7 @@ assertThat(stats.avgLatencyMs()).isLessThan(5.0);    // Replaces former <1ms p99
 
 **When to Adjust**:
 - Since Luciferase-8znoq.56 the latency bounds run under `-Pperformance` only: `testGhostLatencyUnder100ms` is tagged, and the bounds of `testLatencyTrackingEndToEnd` moved to the tagged `testLatencyTrackingEndToEndWithinBounds`. The sample count and metric recording checks of `testLatencyTrackingEndToEnd` still run everywhere
-- If avg bounds ever flake in CI (would require sustained contention across most samples, not a single hiccup): re-diagnose before relaxing, since that pattern looks like a real regression
+- If avg bounds ever flake under `-Pperformance` (would require sustained contention across most samples, not a single hiccup): re-diagnose before relaxing, since that pattern looks like a real regression
 - Root-cause alternative: Clock injection (`InstrumentedGhostChannel.setClock`) would make latency deterministic; covered by the Clock-injection sweep (Luciferase-mt7hi)
 
 ---
@@ -300,7 +300,7 @@ void testLatencyDistribution() { ... }
 Owner decision of 2026-12-17 (Luciferase-8znoq.56): every assertion on elapsed wall-clock time, throughput or a host-dependent resource bound (a heap delta from `Runtime.totalMemory() - freeMemory()`, a thread count) carries `@Tag("performance")`. The default build and CI exclude the group (root pom `test.excluded.groups`); `-Pperformance` runs it. Do not widen the bound, add retries or sleeps.
 
 - A test that also checks correctness is split in two. The correctness half is untagged and runs in the default cycle and in CI, with no CI skip. The timing half is tagged. Example: `HilbertCurveComparatorTest.testLargeDatasetSortOrder` and `testLargeDatasetPerformance`.
-- A `@Timeout` that guards against a hang is not a performance assertion. Give it a limit far above the expected run time and state the reason. `CrossPartitionBalancePhaseTest` and `DistributedForestImplTest` use 60 s: at 5 s they failed on a runner that stalled the JVM for 5-6 s inside a method that only logs.
+- A `@Timeout` that guards against a hang is not a performance assertion. Give it a limit far above the expected run time and state the reason. Every 5 s `@Timeout` guard in the tree is 60 s (46 methods, owner decision of 2026-12-17): at 5 s `CrossPartitionBalancePhaseTest` and `DistributedForestImplTest` failed on a runner that stalled the JVM for 5-6 s inside a method that only logs. A test that waits out a production timeout keeps its own limit (`testIdentifyRefinementNeeds_AsyncTimeout`, 10 s).
 - A heap delta read from `totalMemory() - freeMemory()` moves in TLAB-sized steps and depends on the GC and heap size, so it is not a measure of what the code allocated. `CausalRollbackPrototypeTest.testMemoryFootprint` read 2097152 against a `< 2_000_000` bound on one host and 0 under other flags on another.
 - Moving tests behind the tag lowers the per-module executed counts in `.github/test-floors.json`. Lower the floor in the same PR and name the bead.
 

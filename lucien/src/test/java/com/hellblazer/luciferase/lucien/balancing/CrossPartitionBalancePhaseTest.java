@@ -24,6 +24,7 @@ import com.hellblazer.luciferase.lucien.forest.ForestConfig;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.simulation.distributed.integration.TestClock;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.slf4j.Logger;
@@ -45,7 +46,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * to GrpcBalanceExchangeTest.
  *
  * <p>The per-method {@code @Timeout} is a hang guard, not a speed bound (Luciferase-8znoq.56): 60 s. At 5 s it failed
- * on a CI runner that stalled the whole JVM for 5-6 s inside a method that only logs and returns.
+ * on a CI runner that stalled the whole JVM for 5-6 s inside a method that only logs and returns. Three methods keep
+ * 10 s: {@code testRoundTiming}, {@code testIdentifyRefinementNeeds_AsyncTimeout} (it waits out the production 5 s
+ * request timeout) and {@code testIdentifyRefinementNeeds_IntegrationWithRealChecker}.
  *
  * @author hal.hildebrand
  */
@@ -169,7 +172,20 @@ public class CrossPartitionBalancePhaseTest {
         var snapshot = result.finalMetrics();
         assertTrue(snapshot.totalTime().toNanos() > 0, "Should track total time");
         assertTrue(snapshot.averageRoundTime().toNanos() > 0, "Should track average round time");
-        assertTrue(snapshot.maxRoundTime().toMillis() < 5000,
+    }
+
+    /**
+     * Wall-clock bound on a round. Tagged performance (Luciferase-8znoq.56): 5 s on an empty forest is a speed bound
+     * that a stalled runner can exceed, so it runs under -Pperformance. The tracked-time checks stay in
+     * {@link #testRoundTiming()}.
+     */
+    @Test
+    @Tag("performance")
+    @Timeout(value = 10, unit = TimeUnit.SECONDS)
+    public void testRoundTimeWithinBound() {
+        var result = phase.execute(forest, 0, 4);
+
+        assertTrue(result.finalMetrics().maxRoundTime().toMillis() < 5000,
                   "Individual rounds should complete within 5 seconds");
     }
 

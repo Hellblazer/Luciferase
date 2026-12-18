@@ -189,7 +189,7 @@ class PhaseA2FaultTolerantDistributedForestTest {
         // When: Pause
         boolean result = tracker.pauseAndWait(5, TimeUnit.SECONDS);
 
-        // Then: pause succeeds without waiting out the 5 s timeout
+        // Then: pause reports success and the tracker is paused (the 100 ms bound is in the performance test below)
         assertTrue(result, "Pause should succeed");
         assertTrue(tracker.isPaused());
 
