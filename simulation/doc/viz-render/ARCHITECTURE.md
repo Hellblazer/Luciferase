@@ -131,7 +131,7 @@ File: `ByteBufferPool.java`. Reuses buffers for frame encoding.
 
 - `RateLimiter` (per-IP HTTP, sliding one-minute window), `ClientRateLimiter` (per-session messages, one-second window), `AuthAttemptRateLimiter` (failed auth attempts, one-minute window, package-private).
 - `protocol/BinaryFrameCodec` (frame header encode and decode), `protocol/ProtocolConstants`, `protocol/ClientMessage` and `protocol/ServerMessage` (sealed types for the Phase B protocol, see [Known gaps](#known-gaps)).
-- `ClientViewport` (validated camera), `ViewportDiff`, `VisibleRegion`, `RegionId`, `RegionBounds`, `EntityPosition`, `SparseStructureType`, `SerializationUtils`.
+- `ClientViewport` (validated camera), `ViewportDiff`, `VisibleRegion`, `RegionId`, `RegionBounds`, `EntityPosition`, `SerializationUtils`.
 - `RenderingServerConfig` and its sub-records, described in [CONFIGURATION.md](CONFIGURATION.md).
 
 ### Classes present but not on the live path

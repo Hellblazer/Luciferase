@@ -50,9 +50,7 @@ com.hellblazer.sentry/
 └── cast/                         # Spatial publish/subscribe classes (no consumers)
     ├── AbstractSpatial.java
     ├── SpatialPublish.java
-    ├── SpatialSubscription.java  # abstract
-    ├── SphericalPublish.java
-    └── SphericalSubscription.java
+    └── SpatialSubscription.java  # abstract
 ```
 
 ## Usage
@@ -112,11 +110,10 @@ var direct = new MutableGrid(MutableGrid.AllocationStrategy.DIRECT);
 
 ### Spatial publish and subscribe
 
-The `cast` classes store a location, and the spherical classes add a radius. They do no lookups in the mesh.
+The `cast` classes store a location. `SpatialPublish` is concrete and `SpatialSubscription` is abstract. They do no lookups in the mesh.
 
 ```java
-var publisher = new SphericalPublish(new Point3f(0, 0, 0), 10.0f);
-var subscription = new SphericalSubscription(new Point3f(5, 5, 5), 5.0f);
+var publisher = new SpatialPublish(new Point3f(0, 0, 0));
 ```
 
 ## Degeneracies and limits

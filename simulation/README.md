@@ -40,8 +40,6 @@ animator.close();
 
 ### Entity Interfaces
 
-- `facets.Locatable` returns the entity position from `position()`.
-- `facets.Moveable` provides `moveBy(delta)` and `moveTo(position)`.
 - `spatial.Cursor` provides `getLocation()`, `moveBy`, `moveTo` and neighbor queries, and is backed by the spatial index.
 
 ### Deterministic Testing
@@ -79,7 +77,7 @@ Four raw time calls remain in `src/main/java`, all `System.nanoTime()` calls out
 
 ## Packages
 
-Main source packages (under `com.hellblazer.luciferase.simulation`): `animation`, `behavior`, `bubble`, `causality`, `config`, `consensus`, `delos` (Fireflies membership), `distributed` (grid, integration, migration, network), `entity`, `events`, `examples`, `facets`, `ghost`, `lifecycle`, `metrics`, `persistence`, `scheduling`, `spatial`, `tick`, `topology`, `tumbler`, `viz`, and `von`. The `von` package is the Voronoi overlay network. It is a package in this module, not a separate module.
+Main source packages (under `com.hellblazer.luciferase.simulation`): `animation`, `behavior`, `bubble`, `causality`, `config`, `consensus`, `delos` (Fireflies membership), `distributed` (grid, integration, migration, network), `entity`, `events`, `examples`, `ghost`, `lifecycle`, `metrics`, `persistence`, `scheduling`, `spatial`, `tick`, `topology`, `tumbler`, `viz`, and `von`. The `von` package is the Voronoi overlay network. It is a package in this module, not a separate module.
 
 ## Dependencies
 
