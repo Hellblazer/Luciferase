@@ -8,9 +8,9 @@ package com.hellblazer.luciferase.simulation.bubble;
 import com.hellblazer.luciferase.simulation.causality.*;
 import com.hellblazer.luciferase.simulation.distributed.migration.*;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -22,10 +22,12 @@ import static org.mockito.Mockito.*;
 /**
  * Performance validation and regression test for Phase 7E Day 8
  * Validates architecture meets performance targets across all phases.
- * Disabled in CI: All tests have hard performance thresholds that vary with CI runner speed.
+ *
+ * <p>Wall-clock bounds are tagged {@code performance} and run under {@code -Pperformance} (Luciferase-8znoq.56).
+ * The correctness checks (queue limit, flush, view stability, retention) run in the default cycle and in CI. The
+ * class-level CI gate that covered the timing thresholds is gone.
  */
 @DisplayName("Performance & Regression Validation")
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true", disabledReason = "All performance tests have hard timing thresholds that vary with CI runner speed")
 class PerformanceRegressionTest {
 
     private static final Logger log = LoggerFactory.getLogger(PerformanceRegressionTest.class);
@@ -54,6 +56,7 @@ class PerformanceRegressionTest {
     }
 
     @Test
+    @Tag("performance")
     @DisplayName("Performance target: <1ms for 100 migrations")
     void testPerformance100Migrations() {
         long startNs = System.nanoTime();
@@ -68,6 +71,7 @@ class PerformanceRegressionTest {
     }
 
     @Test
+    @Tag("performance")
     @DisplayName("Performance target: <50ms for 1000 queue operations")
     void testPerformance1000QueueOps() {
         var entity = UUID.randomUUID();
@@ -82,12 +86,27 @@ class PerformanceRegressionTest {
         long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
 
         assertTrue(elapsedMs < 50, "1000 queues should be <50ms, got " + elapsedMs);
-        assertEquals(100, migrator.getDeferredQueueSize(entity), 
-                "Queue limited to 100");
         log.info("✓ 1000 queue ops: {}ms", elapsedMs);
     }
 
     @Test
+    @DisplayName("Queue is limited to 100 after 1000 deferred updates")
+    void test1000QueueOpsKeepQueueLimit() {
+        var entity = UUID.randomUUID();
+        migrator.initiateOptimisticMigration(entity, bubbles[0].id());
+
+        for (int i = 0; i < 1000; i++) {
+            migrator.queueDeferredUpdate(entity, 
+                new float[]{1.0f, 2.0f, 3.0f},
+                new float[]{0.0f, 0.0f, 0.0f});
+        }
+
+        assertEquals(100, migrator.getDeferredQueueSize(entity), 
+                "Queue limited to 100");
+    }
+
+    @Test
+    @Tag("performance")
     @DisplayName("Performance target: <100ms for 100 complete migrations")
     void testPerformance100CompleteMigrations() {
         long startNs = System.nanoTime();
@@ -166,8 +185,23 @@ class PerformanceRegressionTest {
     @Test
     @DisplayName("Regression: Multiple concurrent migrations")
     void testRegressionConcurrentMigrations() {
+        runConcurrentMigrations();
+    }
+
+    @Test
+    @Tag("performance")
+    @DisplayName("Performance target: <100ms for 50 concurrent migrations")
+    void testPerformanceConcurrentMigrations() {
         long startNs = System.nanoTime();
-        
+        runConcurrentMigrations();
+        long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
+
+        assertTrue(elapsedMs < 100, "50 concurrent migrations <100ms, got " + elapsedMs);
+        log.info("✓ 50 concurrent migrations in {}ms", elapsedMs);
+    }
+
+    /** Starts 50 migrations with 5 deferred updates each, processes all integrations, flushes, checks nothing is pending. */
+    private void runConcurrentMigrations() {
         // Start 50 concurrent migrations
         var entities = new UUID[50];
         for (int i = 0; i < 50; i++) {
@@ -191,11 +225,7 @@ class PerformanceRegressionTest {
             migrator.flushDeferredUpdates(entity);
         }
 
-        long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
         assertEquals(0, migrator.getPendingDeferredCount());
-        assertTrue(elapsedMs < 100);
-        
-        log.info("✓ 50 concurrent migrations in {}ms", elapsedMs);
     }
 
     @Test

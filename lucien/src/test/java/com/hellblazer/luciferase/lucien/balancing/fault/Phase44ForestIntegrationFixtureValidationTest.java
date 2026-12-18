@@ -17,6 +17,7 @@
 package com.hellblazer.luciferase.lucien.balancing.fault;
 
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -124,6 +125,7 @@ public class Phase44ForestIntegrationFixtureValidationTest {
     }
 
     @Test
+    @Tag("performance")
     void testFixtureInstantiationIsLightweight() {
         // Verify creating fixture doesn't do heavy work (forests created on demand)
         var start = System.currentTimeMillis();

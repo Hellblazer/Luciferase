@@ -187,16 +187,31 @@ class PhaseA2FaultTolerantDistributedForestTest {
         assertEquals(0, tracker.getActiveCount());
 
         // When: Pause
-        var startTime = System.currentTimeMillis();
         boolean result = tracker.pauseAndWait(5, TimeUnit.SECONDS);
-        var duration = System.currentTimeMillis() - startTime;
 
-        // Then: Should return immediately (< 100ms)
+        // Then: pause reports success and the tracker is paused (the 100 ms bound is in the performance test below)
         assertTrue(result, "Pause should succeed");
-        assertTrue(duration < 100, "Pause should return immediately, took " + duration + "ms");
         assertTrue(tracker.isPaused());
 
         // Cleanup
+        tracker.resume();
+    }
+
+    /**
+     * Wall-clock bound on the same call. Tagged performance (Luciferase-8znoq.56): the 100 ms bound depends on host
+     * load, so it runs under -Pperformance. The default cycle checks that the pause succeeds.
+     */
+    @Test
+    @Tag("performance")
+    void testPauseWithNoInFlightOperationsReturnsWithin100ms() throws Exception {
+        assertEquals(0, tracker.getActiveCount());
+
+        var startTime = System.currentTimeMillis();
+        tracker.pauseAndWait(5, TimeUnit.SECONDS);
+        var duration = System.currentTimeMillis() - startTime;
+
+        assertTrue(duration < 100, "Pause should return immediately, took " + duration + "ms");
+
         tracker.resume();
     }
 

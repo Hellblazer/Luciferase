@@ -256,16 +256,37 @@ class GhostPhysicsIntegrationTest {
      * Test 4: Scale test - 1000 ghosts.
      * <p>
      * Scenario: Create, update 1000 ghosts.
-     * Expected: All operations complete within 100ms time budget.
+     * Expected: All 1000 ghosts are created. The 1000 ms time budget is checked by
+     * {@link #testScaleTest1000GhostsWithinTimeBudget()}.
      */
     @Test
     void testScaleTest1000Ghosts() {
-        var ghostCount = 1000;
-        var startTime = System.currentTimeMillis();
+        createThousandGhosts("scale-1000-");
 
-        // Arrange & Act: Create 1000 ghosts
-        for (int i = 0; i < ghostCount; i++) {
-            var entityId = new StringEntityID("scale-1000-" + i);
+        // Assert: All ghosts created
+        assertEquals(1000, ghostStateManager.getActiveGhostCount(), "All 1000 ghosts should be created");
+    }
+
+    /**
+     * Wall-clock bound for the workload checked by {@link #testScaleTest1000Ghosts()}. Tagged performance
+     * (Luciferase-8znoq.56): the 1000 ms bound depends on host load, so it runs under -Pperformance.
+     */
+    @Test
+    @Tag("performance")
+    void testScaleTest1000GhostsWithinTimeBudget() {
+        var startTime = System.currentTimeMillis();
+        createThousandGhosts("scale-1000-budget-");
+        var elapsed = System.currentTimeMillis() - startTime;
+
+        assertTrue(elapsed < 1000, "1000 ghosts should be created in < 1000ms (actual: " + elapsed + "ms)");
+
+        log.info("Scale test 1000 ghosts: {} ghosts in {}ms (avg {:.3f}ms/ghost)",
+                1000, elapsed, elapsed / 1000.0);
+    }
+
+    private void createThousandGhosts(String idPrefix) {
+        for (int i = 0; i < 1000; i++) {
+            var entityId = new StringEntityID(idPrefix + i);
             transitionToGhostState(entityId);
 
             var position = new Point3f(i % 10f, (i / 10) % 10f, i / 100f);
@@ -273,15 +294,6 @@ class GhostPhysicsIntegrationTest {
             var event = new EntityUpdateEvent(entityId, position, velocity, System.currentTimeMillis(), 0L);
             ghostStateManager.updateGhost(sourceBubbleId, event);
         }
-
-        var elapsed = System.currentTimeMillis() - startTime;
-
-        // Assert: All ghosts created, within time budget
-        assertEquals(ghostCount, ghostStateManager.getActiveGhostCount(), "All 1000 ghosts should be created");
-        assertTrue(elapsed < 1000, "1000 ghosts should be created in < 1000ms (actual: " + elapsed + "ms)");
-
-        log.info("Scale test 1000 ghosts: {} ghosts in {}ms (avg {:.3f}ms/ghost)",
-                ghostCount, elapsed, elapsed / (double) ghostCount);
     }
 
     /**
@@ -364,6 +376,7 @@ class GhostPhysicsIntegrationTest {
      * Expected: Total time < 100ms (hard target).
      */
     @Test
+    @Tag("performance")
     void testPerformanceBaseline1000Ghosts() {
         // Reset metrics for clean measurement
         metrics.reset();

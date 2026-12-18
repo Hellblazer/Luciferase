@@ -19,6 +19,7 @@ package com.hellblazer.luciferase.simulation.persistence;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -328,6 +329,36 @@ class PersistenceTest {
         var entityId = UUID.randomUUID();
 
         // Act - migration commit should fsync immediately
+        persistenceMgr.logMigrationCommit(entityId);
+
+        persistenceMgr.close();
+
+        // Verify event is durable (can be recovered without explicit flush): the commit is replayed into the sink
+        var committed = new java.util.ArrayList<String>();
+        var recovery = new EventRecovery(tempDir, new RecoveryStateSink() {
+            @Override
+            public void onMigrationCommit(String id) {
+                committed.add(id);
+            }
+        });
+        var recovered = recovery.recover(nodeId);
+
+        assertNotNull(recovered, "Should recover fsynced event");
+        assertEquals(java.util.List.of(entityId.toString()), committed,
+                     "The migration-commit event must be present in the recovered state");
+    }
+
+    /**
+     * Wall-clock bound on the critical-event fsync. Tagged performance (Luciferase-8znoq.56): fsync latency depends
+     * on the host disk and load (over 100 ms on a GitHub runner), so it runs under -Pperformance. Durability of the
+     * event is checked by {@link #testFsyncOnCriticalEvent()} in the default cycle.
+     */
+    @Test
+    @Tag("performance")
+    void testFsyncOnCriticalEventLatency() throws IOException {
+        var persistenceMgr = new PersistenceManager(nodeId, tempDir);
+        var entityId = UUID.randomUUID();
+
         var startTime = System.currentTimeMillis();
         persistenceMgr.logMigrationCommit(entityId);
         var endTime = System.currentTimeMillis();
@@ -337,12 +368,6 @@ class PersistenceTest {
         // Assert - should complete quickly (fsync adds minimal overhead)
         var duration = endTime - startTime;
         assertTrue(duration < 100, "Fsync should complete in < 100ms");
-
-        // Verify event is durable (can be recovered without explicit flush)
-        var recovery = new EventRecovery(tempDir);
-        var recovered = recovery.recover(nodeId);
-
-        assertNotNull(recovered, "Should recover fsynced event");
     }
 
     @Test

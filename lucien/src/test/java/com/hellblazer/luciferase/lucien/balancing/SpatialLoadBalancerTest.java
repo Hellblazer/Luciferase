@@ -53,7 +53,7 @@ public class SpatialLoadBalancerTest {
     }
 
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testBalancedLoad() {
         log.info("Testing perfectly balanced load distribution");
 
@@ -72,7 +72,7 @@ public class SpatialLoadBalancerTest {
     }
 
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testHighlySkewedLoad() {
         log.info("Testing highly skewed load distribution");
 
@@ -92,7 +92,7 @@ public class SpatialLoadBalancerTest {
     }
 
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testLoadAnalysisDetectsOverloaded() {
         log.info("Testing detection of overloaded partitions");
 
@@ -109,7 +109,7 @@ public class SpatialLoadBalancerTest {
     }
 
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testLoadAnalysisDetectsUnderloaded() {
         log.info("Testing detection of underloaded partitions");
 
@@ -126,7 +126,7 @@ public class SpatialLoadBalancerTest {
     }
 
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testPlannedRedistribution() {
         log.info("Testing redistribution plan generation");
 
@@ -147,7 +147,7 @@ public class SpatialLoadBalancerTest {
     }
 
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testSkewReductionValidation() {
         log.info("Testing 50%+ skew reduction target validation");
 
@@ -175,7 +175,7 @@ public class SpatialLoadBalancerTest {
     }
 
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testPartialBalancing() {
         log.info("Testing partial load balancing (doesn't achieve 50%+ reduction)");
 
@@ -200,7 +200,7 @@ public class SpatialLoadBalancerTest {
     }
 
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testEmptyLoad() {
         log.info("Testing empty load distribution");
 
@@ -214,7 +214,7 @@ public class SpatialLoadBalancerTest {
     }
 
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testManyPartitions() {
         log.info("Testing load balancing with many partitions");
 
@@ -238,7 +238,7 @@ public class SpatialLoadBalancerTest {
     }
 
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testCustomSkewTarget() {
         log.info("Testing custom skew reduction target");
 

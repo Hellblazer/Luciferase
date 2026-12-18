@@ -1,13 +1,13 @@
 {
-  "about": "Minimum tests executed (tests minus skipped) per module in one CI run, read from the surefire XML and summed over the test jobs. These are EXECUTIONS, not distinct tests: a class that two jobs both run (23 simulation classes match two ci-batch profiles) counts twice, so removing a duplicate include lowers the simulation count. Checked by scripts/check_test_floors.py in the build-status job of maven.yml. Raise a floor when tests are added. A PR that lowers a floor must name a bead in its description and commit message. Values are from the green CI runs of PR #305 on 2026-12-16 (run 49955715098, after merging main with #307 and #309). render is 1645, the lower of two observed values (1649 in earlier runs): surefire writes the report of GPUTestExtensionTest$ClassLevelAnnotationTests twice (2 and 6 tests) and the last write wins. common is 76: its earlier 66 plus the 10 RDGCoordinatesTest tests moved from the removed geometry module (SU-4.1, Luciferase-8znoq.20).",
+  "about": "Minimum tests executed (tests minus skipped) per module in one CI run, read from the surefire XML and summed over the test jobs. These are EXECUTIONS, not distinct tests: a class that two jobs both run (23 simulation classes match two ci-batch profiles) counts twice, so removing a duplicate include lowers the simulation count. Checked by scripts/check_test_floors.py in the build-status job of maven.yml. Raise a floor when tests are added. A PR that lowers a floor must name a bead in its description and commit message. Values are the counts observed in CI on PR #322 (Luciferase-8znoq.56, run 50206400976), which moved wall-clock and resource-bound assertions behind @Tag(\"performance\"): common 89 (76 plus the 13 HilbertCurveComparatorTest tests that run in CI now that the class is no longer excluded there), dyada-java 853 (one memory test tagged), lucien 3208 (six timing tests tagged), simulation 3350 (19 tagged or split out, 7 PerformanceRegressionTest tests and 1 split half newly run in CI), render 1648 (one timing test tagged). render has been stable since PR #320 restored the nested-class exclusion; before that a nested class report was written twice and the count varied between 1645 and 1649. common's 76 was its earlier 66 plus the 10 RDGCoordinatesTest tests moved from the removed geometry module (Luciferase-8znoq.20).",
   "modules": {
-    "common": 76,
-    "dyada-java": 854,
-    "lucien": 3214,
+    "common": 89,
+    "dyada-java": 853,
+    "lucien": 3208,
     "lucien-distributed": 91,
     "portal": 261,
-    "render": 1645,
+    "render": 1648,
     "sentry": 88,
-    "simulation": 3361
+    "simulation": 3350
   }
 }

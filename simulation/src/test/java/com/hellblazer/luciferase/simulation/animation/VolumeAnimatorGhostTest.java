@@ -8,6 +8,7 @@ import com.hellblazer.luciferase.simulation.events.EntityUpdateEvent;
 import com.hellblazer.luciferase.simulation.ghost.InMemoryGhostChannel;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
@@ -285,6 +286,7 @@ class VolumeAnimatorGhostTest {
      * operations (animator.tick + bubble.tickGhosts) to ensure fair comparison.
      */
     @Test
+    @Tag("performance")
     @DisabledIfEnvironmentVariable(named = "CI", matches = "true", disabledReason = "Flaky performance test: Ghost animation overhead varies with CI runner performance")
     void testNoPerformanceRegression() {
         // Baseline: 100 owned entities, 0 ghosts

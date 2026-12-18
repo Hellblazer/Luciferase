@@ -1,19 +1,23 @@
 # Disabled Tests Policy - Simulation Module
 
-**Last Updated**: 2026-12-16
-**Status**: Current. Inventory counted from `simulation/src/test` on 2026-12-16.
+**Last Updated**: 2026-12-17
+**Status**: Current. Inventory counted from `simulation/src/test` on 2026-12-17.
 **Scope**: Simulation module. The project-wide policy is in [TEST_FRAMEWORK_GUIDE.md](../../TEST_FRAMEWORK_GUIDE.md#flaky-test-handling).
 
 ## Summary
 
-On 2026-12-16 the simulation test tree had:
+On 2026-12-17 the simulation test tree had:
 
-- 35 `@DisabledIfEnvironmentVariable(named = "CI", matches = "true", ...)` annotations in 23 test files. These tests run locally and are skipped in CI.
+- 34 `@DisabledIfEnvironmentVariable(named = "CI", matches = "true", ...)` annotations in 22 test files. These tests run locally and are skipped in CI.
 - 3 `@Disabled` annotations, all on manual benchmarks. They run through `main()` or with JUnit's condition override.
 
 ## Policy
 
-A test may be skipped in CI with `@DisabledIfEnvironmentVariable` when its result depends on the runner: probabilistic failure injection, wall-clock thresholds, GC behavior, or throughput under load. The `disabledReason` must say which of these applies.
+A test may be skipped in CI with `@DisabledIfEnvironmentVariable` when its result depends on the runner: probabilistic failure injection or GC behavior. The `disabledReason` must say which of these applies.
+
+An assertion on wall-clock time, throughput or a heap or other host-dependent resource bound carries `@Tag("performance")`, which the default build and CI exclude and `-Pperformance` runs (Luciferase-8znoq.56, owner decision of 2026-12-17). It needs no CI skip: the tag already keeps it out of CI. A test that also checks correctness is split in two: the correctness half stays in the default run and in CI, the timing half is tagged. A `@Timeout` that only guards against a hang is not a performance assertion; give it a limit far above the expected run time (60 s for the 5 s guards).
+
+Eight tests that were already CI-skipped for a timing or heap reason now carry both the tag and the skip, and the skip is redundant there: `VolumeAnimatorGhostTest.testNoPerformanceRegression`, `FourBubbleGridMigrationTest.testGridPerformance`, `GridMultiBubbleSimulationTest.testRunFor100Ticks`, `SimulationBubblePerformanceTest.benchmarkSingleBubblePerformance`, `MultiBubbleSimulationTest.testMemoryStability_1000Ticks_Under100mbGrowth`, `MultiBubbleSimulationTest.testLargePopulation_500Entities_deterministicConservation`, `EntityMigrationTimeoutIntegrationTest.testTimeoutPerformanceScalingCheck`, and `EntityRetentionTest.testPerformance1000Entities` (its class is skipped in CI for a hang reason as well, so that gate stays).
 
 ```java
 @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
@@ -30,14 +34,13 @@ Manual benchmarks use class- or method-level `@Disabled` with a reason that says
 
 ## Inventory
 
-The 23 files that carry `@DisabledIfEnvironmentVariable`, relative to `simulation/src/test/java/com/hellblazer/luciferase/simulation/`:
+The 22 files that carry `@DisabledIfEnvironmentVariable`, relative to `simulation/src/test/java/com/hellblazer/luciferase/simulation/`:
 
 ```
 animation/VolumeAnimatorGhostTest.java
 bubble/EntityRetentionTest.java
 bubble/FourBubbleGridMigrationTest.java
 bubble/MultiBubbleSimulationTest.java
-bubble/PerformanceRegressionTest.java
 bubble/SimulationBubblePerformanceTest.java
 bubble/SimulationBubbleTest.java
 causality/EntityMigrationStateMachineConcurrencyTest.java

@@ -23,6 +23,7 @@ import com.hellblazer.luciferase.simulation.distributed.integration.TestClock;
 import com.hellblazer.luciferase.simulation.topology.metrics.DensityMonitor;
 import com.hellblazer.luciferase.simulation.topology.metrics.DensityState;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -354,16 +355,42 @@ class SplitRetryPreventionIntegrationTest {
     }
 
     /**
-     * Test 6: Full topology cycle performance (no regression).
+     * Test 6: Full topology cycle cooldown counts.
      * <p>
      * Scenario:
      * 1. Create large grid with multiple bubbles
      * 2. Simulate topology check cycles with cooldown
-     * 3. Verify performance acceptable (<1ms per cycle)
-     * 4. Verify no excessive memory allocation
+     * 3. Verify cooldowns are still active after the cycles and do not exceed the recorded failures
+     *
+     * <p>The per-cycle time bound (<1ms) is checked by {@link #testFullTopologyCyclePerformance()}.
      */
     @Test
+    void testFullTopologyCycleCooldownCounts() {
+        runTopologyCycles();
+    }
+
+    /**
+     * Wall-clock bound for the workload checked by {@link #testFullTopologyCycleCooldownCounts()}. Tagged performance
+     * (Luciferase-8znoq.56): a fixed elapsed-time bound depends on host load, so it runs under -Pperformance; the
+     * default cycle runs the correctness half.
+     */
+    @Test
+    @Tag("performance")
     void testFullTopologyCyclePerformance() {
+        long startTime = System.nanoTime();
+        runTopologyCycles();
+        long elapsedNs = System.nanoTime() - startTime;
+        double avgCycleTimeMs = (elapsedNs / 100.0) / 1_000_000.0;
+
+        // Verify performance: <1ms per cycle (generous threshold)
+        assertTrue(avgCycleTimeMs < 1.0,
+                   String.format("Topology cycle should be <1ms, got %.3fms", avgCycleTimeMs));
+
+        log.info("testFullTopologyCyclePerformance: Average cycle time: {:.3f}ms", avgCycleTimeMs);
+    }
+
+    /** 10 bubbles, failures recorded for half, 100 cycles of cooldown checks; asserts the cooldown counts. */
+    private void runTopologyCycles() {
         // Create 10 bubbles (use maxLevel 3 to distribute across more levels)
         bubbleGrid.createBubbles(10, (byte) 3, 10);
         var bubbles = bubbleGrid.getAllBubbles().toArray();
@@ -377,7 +404,6 @@ class SplitRetryPreventionIntegrationTest {
         }
 
         // Simulate 100 topology cycles (100ms per cycle to stay within cooldown period)
-        long startTime = System.nanoTime();
         for (int cycle = 0; cycle < 100; cycle++) {
             testClock.advance(100L); // 100ms per cycle (10 seconds total)
 
@@ -387,19 +413,11 @@ class SplitRetryPreventionIntegrationTest {
                 cooldownTracker.isOnCooldown(bubbleId); // Check cooldown state
             }
         }
-        long elapsedNs = System.nanoTime() - startTime;
-        double avgCycleTimeMs = (elapsedNs / 100.0) / 1_000_000.0;
-
-        // Verify performance: <1ms per cycle (generous threshold)
-        assertTrue(avgCycleTimeMs < 1.0,
-                   String.format("Topology cycle should be <1ms, got %.3fms", avgCycleTimeMs));
 
         // Verify memory efficiency: cooldowns still active after 10 seconds (30s cooldown)
         assertTrue(cooldownTracker.getActiveCooldownCount() > 0,
                    "Should have active cooldowns after 10 seconds");
         assertTrue(cooldownTracker.getActiveCooldownCount() <= failureCount,
                    "Should not have more cooldowns than failures");
-
-        log.info("testFullTopologyCyclePerformance: Average cycle time: {:.3f}ms", avgCycleTimeMs);
     }
 }

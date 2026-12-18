@@ -20,6 +20,7 @@ package com.hellblazer.luciferase.simulation.bubble;
 import com.hellblazer.luciferase.simulation.causality.*;
 import com.hellblazer.luciferase.simulation.distributed.migration.*;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.DisplayName;
 import org.slf4j.Logger;
@@ -335,6 +336,7 @@ class TwoBubbleMigrationTest {
     }
 
     @Test
+    @Tag("performance")
     @DisplayName("Performance: migrate 100 entities between bubbles")
     void testPerformance100Entities() {
         long startNs = System.nanoTime();

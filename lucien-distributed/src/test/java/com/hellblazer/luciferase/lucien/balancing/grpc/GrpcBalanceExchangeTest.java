@@ -81,7 +81,7 @@ class GrpcBalanceExchangeTest {
     }
 
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void requestRefinementSkipsInvalidGhostElements() throws Exception {
         var valid1 = validGhostProto(new MortonKey(100L, (byte) 3), 1001L, "valid-1", 1);
         var invalid = GhostElement.newBuilder()  // missing spatial key -> deserialization fails
@@ -114,7 +114,7 @@ class GrpcBalanceExchangeTest {
     }
 
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void requestRefinementMapsScalarFieldsAndEmptyGhosts() throws Exception {
         client.refinementResponse = RefinementResponse.newBuilder()
             .setRequesterRank(7)
@@ -137,7 +137,7 @@ class GrpcBalanceExchangeTest {
     }
 
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void requestRefinementNullClientResponseMapsToEmpty() throws Exception {
         client.refinementResponse = null;  // wrapped client returns null when no connection
 

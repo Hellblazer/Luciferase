@@ -10,6 +10,7 @@ package com.hellblazer.luciferase.simulation.bubble;
 
 import com.hellblazer.luciferase.simulation.behavior.RandomWalkBehavior;
 import com.hellblazer.luciferase.simulation.config.WorldBounds;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
@@ -29,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class SimulationBubblePerformanceTest {
 
     @Test
+    @Tag("performance")
     @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
             disabledReason = "Throughput benchmark: asserts TPS >= 54 (60fps target); CI runners (4 cores) yield ~37 TPS. Run via -Pperformance on dedicated hardware.")
     void benchmarkSingleBubblePerformance() throws Exception {

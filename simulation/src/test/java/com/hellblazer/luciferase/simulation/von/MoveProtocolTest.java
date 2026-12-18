@@ -3,6 +3,7 @@ package com.hellblazer.luciferase.simulation.von;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import javax.vecmath.Point3d;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
@@ -183,6 +184,7 @@ public class MoveProtocolTest {
      * Validates: Performance requirement for MOVE protocol
      */
     @Test
+    @Tag("performance")
     public void testMoveLatencyUnder50ms() {
         // Create cluster of 10 bubbles
         var mover = createBubble(new Point3f(50.0f, 50.0f, 50.0f), 100);

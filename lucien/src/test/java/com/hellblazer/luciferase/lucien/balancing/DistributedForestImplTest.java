@@ -42,6 +42,9 @@ import static org.mockito.Mockito.*;
  *   <li>Query routing across partitions</li>
  * </ul>
  *
+ * <p>The per-method {@code @Timeout} is a hang guard, not a speed bound (Luciferase-8znoq.56): 60 s. At 5 s it failed
+ * on a CI runner that stalled the whole JVM for 5-6 s inside a method that only logs and returns.
+ *
  * @author hal.hildebrand
  */
 public class DistributedForestImplTest {
@@ -69,7 +72,7 @@ public class DistributedForestImplTest {
     }
 
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testGetLocalForest() {
         log.info("Testing getLocalForest()");
         var forest = distributedForest.getLocalForest();
@@ -79,7 +82,7 @@ public class DistributedForestImplTest {
     }
 
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testGetGhostManager() {
         log.info("Testing getGhostManager()");
         var manager = distributedForest.getGhostManager();
@@ -89,7 +92,7 @@ public class DistributedForestImplTest {
     }
 
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testGetPartitionRegistry() {
         log.info("Testing getPartitionRegistry()");
         var registry = distributedForest.getPartitionRegistry();
@@ -99,21 +102,21 @@ public class DistributedForestImplTest {
     }
 
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testGetPartitionRank() {
         log.info("Testing getPartitionRank()");
         assertEquals(0, distributedForest.getPartitionRank(), "Should return partition rank");
     }
 
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testGetTotalPartitions() {
         log.info("Testing getTotalPartitions()");
         assertEquals(4, distributedForest.getTotalPartitions(), "Should return total partition count");
     }
 
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testConstructorNullLocalForest() {
         log.info("Testing constructor with null local forest");
         assertThrows(NullPointerException.class, () -> {
@@ -122,7 +125,7 @@ public class DistributedForestImplTest {
     }
 
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testConstructorNullGhostManager() {
         log.info("Testing constructor with null ghost manager");
         assertThrows(NullPointerException.class, () -> {
@@ -131,7 +134,7 @@ public class DistributedForestImplTest {
     }
 
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testConstructorNullRegistry() {
         log.info("Testing constructor with null partition registry");
         assertThrows(NullPointerException.class, () -> {
@@ -140,7 +143,7 @@ public class DistributedForestImplTest {
     }
 
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testGetDistributedStats() {
         log.info("Testing getDistributedStats()");
 
@@ -153,7 +156,7 @@ public class DistributedForestImplTest {
     }
 
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testSubmitRefinementRequest() {
         log.info("Testing submitRefinementRequest()");
 
@@ -165,7 +168,7 @@ public class DistributedForestImplTest {
     }
 
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testMultiplePartitions() {
         log.info("Testing DistributedForest with multiple partitions");
 

@@ -3,6 +3,7 @@ package com.hellblazer.luciferase.simulation.von;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import javax.vecmath.Point3d;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
@@ -169,6 +170,7 @@ public class JoinProtocolTest {
      * Validates: Performance requirement for JOIN protocol
      */
     @Test
+    @Tag("performance")
     public void testJoinLatencyUnder100ms() {
         // Create 10-bubble cluster
         for (int i = 0; i < 10; i++) {

@@ -19,6 +19,7 @@ package com.hellblazer.luciferase.simulation.bubble;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
 import com.hellblazer.luciferase.simulation.entity.StringEntityIDGenerator;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
@@ -254,6 +255,17 @@ class EntityDistributionTest {
     }
 
     @Test
+    void testDistribute1000Entities_AllMapped() {
+        var entities = createRandomEntities(1000, 0, 200);
+
+        distribution.distribute(entities);
+
+        assertEquals(1000, distribution.getEntityToBubbleMapping().size());
+    }
+
+    /** Wall-clock bound for the distribution above. Tagged performance (Luciferase-8znoq.56): runs under -Pperformance. */
+    @Test
+    @Tag("performance")
     void testPerformance_Distribute1000Entities_Under500ms() {
         var entities = createRandomEntities(1000, 0, 200);
 
@@ -262,7 +274,6 @@ class EntityDistributionTest {
         var elapsed = System.currentTimeMillis() - start;
 
         assertTrue(elapsed < 500, "Distributing 1000 entities should take <500ms, took " + elapsed + "ms");
-        assertEquals(1000, distribution.getEntityToBubbleMapping().size());
     }
 
     // Helper methods

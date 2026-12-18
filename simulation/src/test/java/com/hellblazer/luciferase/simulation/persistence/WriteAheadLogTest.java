@@ -21,6 +21,7 @@ import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.distributed.integration.TestClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -208,7 +209,13 @@ class WriteAheadLogTest {
         assertTrue(logFiles > 1, "Expected log rotation to create multiple files");
     }
 
+    /**
+     * fsync latency bound. Tagged performance (Luciferase-8znoq.56): the 100 ms bound depends on the host disk and
+     * load (exceeded on a GitHub runner), so it runs under -Pperformance. The test checks nothing but the elapsed
+     * time; flush correctness is covered by the other WriteAheadLogTest tests.
+     */
     @Test
+    @Tag("performance")
     void testFsyncPerformance() throws IOException {
         // Given: WAL with system clock
         wal = new WriteAheadLog(nodeId, tempDir);

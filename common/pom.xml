@@ -100,7 +100,7 @@
                 </property>
             </activation>
             <properties>
-                <ci.slow.test.excludes>**/HilbertCurveComparatorTest.java</ci.slow.test.excludes>
+                <ci.slow.test.excludes></ci.slow.test.excludes>
             </properties>
         </profile>
         <profile>

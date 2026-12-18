@@ -29,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class VolumeAnimatorClockTest {
 
     @Test
-    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void cumulativeDelayDerivesFromInjectedClock_notWallClockBaseline() {
         var animator = new VolumeAnimator("9niuo-clock-test");
         try {

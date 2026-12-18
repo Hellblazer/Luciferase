@@ -19,6 +19,7 @@ package com.hellblazer.luciferase.lucien.debug;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.prism.Prism;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
@@ -169,6 +170,7 @@ public class PrismDebuggerTest {
     }
 
     @Test
+    @Tag("performance")
     public void testLargePrismPerformance() {
         var idGenerator = new SequentialLongIDGenerator();
         var prism = new Prism<LongEntityID, String>(idGenerator, 1000.0f, 8);

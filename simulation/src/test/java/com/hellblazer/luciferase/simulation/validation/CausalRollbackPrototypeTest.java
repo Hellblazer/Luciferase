@@ -2,6 +2,7 @@ package com.hellblazer.luciferase.simulation.validation;
 
 import com.hellblazer.luciferase.simulation.scheduling.*;
 
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.util.*;
@@ -278,6 +279,32 @@ public class CausalRollbackPrototypeTest {
     }
 
     @Test
+    void testCheckpointCopiesAllEntities() {
+        Map<String, EntityState> entities = new ConcurrentHashMap<>();
+        for (int i = 0; i < 1000; i++) {
+            entities.put("E" + i, new EntityState("E" + i, i * 0.1f, i * 0.1f, i * 0.1f));
+        }
+
+        var rollback = new CausalRollback(3);
+        rollback.checkpoint(0, entities);
+
+        var latest = rollback.getLatest();
+        assertEquals(1000, latest.entities.size(), "Checkpoint should hold all 1000 entities");
+        for (var entry : entities.entrySet()) {
+            assertNotSame(entry.getValue(), latest.entities.get(entry.getKey()),
+                          "Checkpoint must hold a copy of " + entry.getKey() + ", not the live instance");
+        }
+    }
+
+    /**
+     * Heap bound on one checkpoint. Tagged performance (Luciferase-8znoq.56): the figure is a
+     * {@code totalMemory() - freeMemory()} delta, which the JVM updates in TLAB-sized steps, so it depends on the GC,
+     * heap size and host: 2097152 (exactly 2 MiB, against the {@code < 2_000_000} bound) on a lab host, 0 and
+     * 213368 under other JVM flags on one machine. It does not measure the checkpoint. The deterministic check of
+     * what a checkpoint holds is {@link #testCheckpointCopiesAllEntities()}.
+     */
+    @Test
+    @Tag("performance")
     void testMemoryFootprint() {
         // Verify memory usage is reasonable for typical scenarios
         Map<String, EntityState> entities = new ConcurrentHashMap<>();
