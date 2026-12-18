@@ -26,7 +26,7 @@ The DAG kernel's `IntersectionResult` holds `hit`, `t`, `normal`, and `voxelValu
 
 - Node. 8 bytes: `childDescriptor` holds the leaf mask (bits 0 to 7), child mask (8 to 15), far flag (16), child pointer (17 to 30), and valid flag (31). `contourDescriptor` holds the contour mask and pointer. The Java type is `ESVONodeUnified`.
 - Addressing. Relative. A child is at the parent index plus the number of set child-mask bits below the octant, found with a population count.
-- Depth. The stack holds `MAX_DEPTH` levels. `ESVOConstants.MAX_DEPTH` is 23 as of 2026-12-16.
+- Depth. The stack holds `MAX_DEPTH` levels. The renderers pass it to the OpenCL build as `-DMAX_DEPTH=<maxDepth>`.
 - Traversal. Stack-based depth-first, one ray per work item. `traverseBeam` takes a ray batch that the host has grouped.
 
 ## DAG kernel (`dag_ray_traversal.cl`)
