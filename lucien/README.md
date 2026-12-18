@@ -102,7 +102,7 @@ From `lucien/pom.xml`:
 - `slf4j-api`
 - Test scope: `logback-classic`, `junit-jupiter`, `mockito-core`, `assertj-core`, JMH, Jackson
 
-`lucien-distributed` depends on this module and adds the gRPC transport. `geometry` is not a dependency.
+`lucien-distributed` depends on this module and adds the gRPC transport.
 
 ## Testing
 

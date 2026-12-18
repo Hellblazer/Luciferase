@@ -39,8 +39,6 @@ graph TD
 
 Every test job `needs: compile`, restores the Maven cache and `**/target/` written by the compile job (keyed on the commit SHA), and runs under `xvfb-run` with `CI: true`. The status job is `if: always()` and exits 1 if any test job did not succeed.
 
-The `geometry` module is in the root reactor and is compiled by the compile job, but no test job runs its tests.
-
 ---
 
 ## Compile Job

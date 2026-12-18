@@ -26,7 +26,7 @@
 
 **Total Jobs**: 8 (7 execution + 1 status)
 
-**Current `test-other-modules` module list** (`.github/workflows/maven.yml`, checked 2026-12-16): grpc, common, lucien, lucien-distributed, sentry, render, portal, dyada-java. The run records below list the modules as they were on their dates, and they do not include `lucien-distributed`. The `geometry` module is in no job. Batch contents are in [TEST_FRAMEWORK_GUIDE.md](../TEST_FRAMEWORK_GUIDE.md#cicd-test-distribution).
+**Current `test-other-modules` module list** (`.github/workflows/maven.yml`, checked 2026-12-16): grpc, common, lucien, lucien-distributed, sentry, render, portal, dyada-java. The run records below list the modules as they were on their dates, and they do not include `lucien-distributed`. Batch contents are in [TEST_FRAMEWORK_GUIDE.md](../TEST_FRAMEWORK_GUIDE.md#cicd-test-distribution).
 
 ---
 

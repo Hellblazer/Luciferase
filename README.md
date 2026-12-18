@@ -44,18 +44,16 @@ graph TD
     render[render<br/>ESVO/ESVT, LWJGL, OpenCL]
     sentry[sentry<br/>Delaunay tetrahedralization]
     lucien[lucien<br/>spatial indexing]
-    geometry[geometry<br/>RD coordinates]
     common[common<br/>collections, Clock, Morton curve]
     grpc[grpc<br/>protobuf definitions]
     dyada[dyada-java<br/>jqwik math utilities]
 
     portal --> sentry
     portal --> lucien
-    portal --> geometry
+    portal --> common
     portal --> render
     simulation --> common
     simulation --> lucien
-    simulation --> geometry
     simulation --> render
     simulation --> grpc
     lucienDist --> lucien
@@ -69,10 +67,9 @@ graph TD
 
 | Module | Description |
 |--------|-------------|
-| **common** | Clock interface, Morton curve, optimized collections (`FloatArrayList`, `OaHashSet`), geometry utilities |
+| **common** | Clock interface, Morton curve, optimized collections (`FloatArrayList`, `OaHashSet`), geometry utilities, RD coordinate kernel (`RDGCoordinates`) |
 | **lucien** | Core spatial indexing: Octree, Tetree, Prism, SFCArrayIndex, collision, forest, occlusion |
 | **lucien-distributed** | gRPC client and server pieces for balancing and ghost exchange, split out of lucien |
-| **geometry** | RD coordinate utilities (one class) |
 | **render** | ESVO and ESVT voxel rendering, LWJGL and OpenCL paths |
 | **sentry** | Delaunay tetrahedralization for kinetic point tracking |
 | **portal** | JavaFX 3D visualization, mesh handling, spatial inspector |
