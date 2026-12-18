@@ -18,9 +18,8 @@ The analyzer reads bytecode references. It misses a dependency that is used only
 | Dependency | Modules | Why it stays |
 |---|---|---|
 | `org.junit.jupiter:junit-jupiter` (test) | all | Aggregator for api, engine and params. The analyzer sees only the api and params classes. |
-| `net.jqwik:jqwik` (test) | dyada-java | Engine for the `jqwik-api` the tests import. |
 | `org.openjdk.jmh:jmh-generator-annprocess` (test) | lucien, sentry, render, simulation | Annotation processor; no source references it. lucien names it in `annotationProcessorPaths`. |
-| `ch.qos.logback:logback-classic` | common, sentry, render (test); portal, dyada-java (compile) | SLF4J backend, bound at run time by the `ServiceLoader`. |
+| `ch.qos.logback:logback-classic` | common, sentry, render (test); portal (compile) | SLF4J backend, bound at run time by the `ServiceLoader`. |
 | `org.lwjgl:*:natives-linux` (`${lwjgl.natives}`) | render | Native libraries LWJGL unpacks and loads at run time. |
 | `io.grpc:grpc-netty-shaded` (runtime) | lucien-distributed | gRPC transport, found through gRPC's `ManagedChannelProvider` and `NameResolverProvider` service files. No source names it. |
 | `org.apache.tomcat:annotations-api` | grpc | Declared for Java 9+ (comment in `grpc/pom.xml`). Not changed in 8znoq.16. |
@@ -35,7 +34,6 @@ The analyzer reads bytecode references. It misses a dependency that is used only
 |---|---|---|
 | `com.fasterxml.jackson.core:jackson-databind` | portal | Javalin `ctx.json(...)` (40 calls in `SpatialInspectorServer`) needs it at run time. Main code also imports `jackson-annotations`. |
 | `org.lwjgl:lwjgl-glfw` | render | `ESVTInteractiveMode` loads `org.lwjgl.glfw.GLFW` with `Class.forName`. |
-| `org.slf4j:slf4j-api` | dyada-java | `module-info.java` has `requires org.slf4j`. |
 
 ## Used undeclared (not changed by 8znoq.16)
 

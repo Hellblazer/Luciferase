@@ -20,7 +20,7 @@ graph TD
     D["test-batch-3<br/>-Pci-batch-3 (simulation)"]
     E["test-batch-4<br/>-Pci-batch-4 (simulation)"]
     F["test-batch-5<br/>-Pci-batch-5 (simulation)"]
-    G["test-other-modules<br/>grpc, common, lucien, lucien-distributed, sentry, render, portal, dyada-java"]
+    G["test-other-modules<br/>grpc, common, lucien, lucien-distributed, sentry, render, portal"]
     H["build-status<br/>fails unless all six succeed"]
 
     A --> B
@@ -77,7 +77,7 @@ Batch 4 sets `timeout-minutes: 15` like the other simulation batches.
 
 ```bash
 xvfb-run -a ./mvnw -batch-mode surefire:test \
-  -pl grpc,common,lucien,lucien-distributed,sentry,render,portal,dyada-java \
+  -pl grpc,common,lucien,lucien-distributed,sentry,render,portal \
   "-Drender.excludedGroups= | memory-intensive" "-Dportal.excludedGroups= | javafx" \
   --file pom.xml
 ```

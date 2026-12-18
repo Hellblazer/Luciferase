@@ -46,7 +46,6 @@ graph TD
     lucien[lucien<br/>spatial indexing]
     common[common<br/>collections, Clock, Morton curve]
     grpc[grpc<br/>protobuf definitions]
-    dyada[dyada-java<br/>jqwik math utilities]
 
     portal --> sentry
     portal --> lucien
@@ -75,7 +74,8 @@ graph TD
 | **portal** | JavaFX 3D visualization, mesh handling, spatial inspector |
 | **simulation** | Distributed simulation bubbles, entity migration, VON perception (the `von` package), committee consensus |
 | **grpc** | Protobuf definitions (`src/main/proto/lucien`): balance, committee, ghost, migration |
-| **dyada-java** | Mathematical utilities and data structures |
+
+`dyada-java` (mathematical utilities and data structures) used to be a module of this repository; it now lives in its own repository, [Hellblazer/dyada-java](https://github.com/Hellblazer/dyada-java), and nothing here depends on it.
 
 External dependencies: [gpu-support](https://github.com/Hellblazer/gpu-support) provides `resource` and `gpu-test-framework` (used by render). `e2e-test` is not a module in this repository.
 

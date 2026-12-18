@@ -56,7 +56,6 @@ graph TD
     lucien[lucien<br/>spatial indexing]
     common[common<br/>Clock, Morton curve, collections]
     grpc[grpc<br/>protobuf definitions]
-    dyada[dyada-java<br/>math utilities]
 
     portal --> sentry
     portal --> lucien
@@ -75,7 +74,7 @@ graph TD
     lucien --> common
 ```
 
-`dyada-java` declares no Luciferase dependency. `grpc` contains only `.proto` files and declares none. `common` declares no JavaFX or LWJGL dependency, and a `maven-enforcer-plugin` `bannedDependencies` rule in `common/pom.xml` (`ban-ui-toolkits`) fails the build if `org.openjfx:*` or `org.lwjgl:*` appears in its dependency tree, so `common` itself cannot pick up either. The rule checks only the dependency graph of `common`; other modules are not covered by it.
+`grpc` contains only `.proto` files and declares none. `common` declares no JavaFX or LWJGL dependency, and a `maven-enforcer-plugin` `bannedDependencies` rule in `common/pom.xml` (`ban-ui-toolkits`) fails the build if `org.openjfx:*` or `org.lwjgl:*` appears in its dependency tree, so `common` itself cannot pick up either. The rule checks only the dependency graph of `common`; other modules are not covered by it.
 
 ### Module Dependencies
 
@@ -89,7 +88,8 @@ graph TD
 | **portal** | sentry, lucien, common, render | JavaFX visualization, mesh generation |
 | **simulation** | common, lucien, render, grpc | Distributed simulation, entity migration, bubbles, VON perception (`von` package) |
 | **grpc** | none | Protocol buffer definitions (`src/main/proto/lucien`) |
-| **dyada-java** | none | Mathematical utilities and data structures |
+
+`dyada-java`, the adaptive-refinement math library that used to be a module here, now lives in its own repository: [Hellblazer/dyada-java](https://github.com/Hellblazer/dyada-java). Nothing in this repository depends on it.
 
 In `src/main`, only `portal` imports the `com.hellblazer.sentry` package, and only three of its files do: `GraphicsView`, `GridInspector` and `GridView` (grep, 2026-12-16). No other module's `src/main` imports it.
 

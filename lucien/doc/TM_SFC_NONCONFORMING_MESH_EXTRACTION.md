@@ -64,7 +64,7 @@ Green refinement, which bisects one element through its longest edge, is not imp
 
 ### 2.3 Adaptive refinement decisions
 
-The decision interface lives in the `dyada-java` module, not in `lucien`:
+The decision interface lives in the separate [dyada-java](https://github.com/Hellblazer/dyada-java) repository (it was a module of this repository until 2026-12-17), not in `lucien`:
 
 - `com.dyada.refinement.AdaptiveRefinementStrategy` declares a nested enum `RefinementDecision` with the values
   `REFINE`, `COARSEN` and `MAINTAIN`.
@@ -164,7 +164,7 @@ needs both index types builds each one from the entities.
 - Ghost boundary detection: `lucien/src/main/java/com/hellblazer/luciferase/lucien/forest/ghost/GhostBoundaryDetector.java`
 - Neighbor detection: `lucien/src/main/java/com/hellblazer/luciferase/lucien/neighbor/NeighborDetector.java`
 - Balancing: `lucien/src/main/java/com/hellblazer/luciferase/lucien/balancing/`
-- Adaptive refinement decisions: `dyada-java/src/main/java/com/dyada/refinement/AdaptiveRefinementStrategy.java`
+- Adaptive refinement decisions: `com.dyada.refinement.AdaptiveRefinementStrategy` in [dyada-java](https://github.com/Hellblazer/dyada-java)
 
 ## 8. Related documents
 
