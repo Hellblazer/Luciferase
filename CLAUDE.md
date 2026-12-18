@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-**Last Updated**: 2026-12-17
+**Last Updated**: 2026-12-18
 **Status**: Current
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
@@ -83,40 +83,40 @@ Luciferase is a 3D spatial data structure and visualization library with these c
 | -------- | ------------- |
 | **common** | `Clock` interface, `MortonCurve`, optimized collections (`FloatArrayList`, `OaHashSet`), geometry utilities, RD coordinates (`geometry/rd/RDGCoordinates`, moved from the former `geometry` module). An enforcer rule bans JavaFX and LWJGL from this module's dependency graph. |
 | **grpc** | Protocol buffer definitions (`src/main/proto/lucien`: balance, committee, ghost, migration); no Java sources |
-| **lucien** | Core spatial indexing (Octree, Tetree, SFCArrayIndex, Prism, Pyramid) - 299 Java files, 28 directories |
+| **lucien** | Core spatial indexing (Octree, Tetree, SFCArrayIndex, Prism, Pyramid) - 288 Java files, 28 directories |
 | **lucien-distributed** | gRPC balancing and ghost-exchange clients and servers (12 Java files) |
-| **render** | ESVO and ESVT rendering with LWJGL and OpenCL paths - 262 Java files |
+| **render** | ESVO and ESVT rendering with LWJGL and OpenCL paths - 241 Java files |
 | **sentry** | Delaunay tetrahedralization for kinetic point tracking |
-| **portal** | JavaFX 3D visualization and mesh handling - 130 Java files |
-| **simulation** | Distributed simulation with deterministic testing support (Clock interface) - 319 Java files |
+| **portal** | JavaFX 3D visualization and mesh handling - 121 Java files |
+| **simulation** | Distributed simulation with deterministic testing support (Clock interface) - 314 Java files |
 
-Counts are main-source `.java` files, recounted 2026-12-17. The module list is the eight entries of the root `pom.xml` `<modules>` section. The `geometry` module was merged into `common` on 2026-12-17, and `dyada-java` moved to its own repository, https://github.com/Hellblazer/dyada-java.
+Counts are main-source `.java` files, recounted 2026-12-18, after 49 unreferenced classes were deleted across lucien, render, portal, simulation and sentry. The module list is the eight entries of the root `pom.xml` `<modules>` section. The `geometry` module was merged into `common` on 2026-12-17, and `dyada-java` moved to its own repository, https://github.com/Hellblazer/dyada-java.
 
 > **Note**: `von` is a package inside the simulation module (not a separate module). `gpu-test-framework` and `resource` are external dependencies from `com.hellblazer.gpu-support`. `e2e-test` does not exist in this repository.
 
 ### Lucien Module - Spatial Indexing
 
-**Total**: 299 Java files in 28 directories under `lucien/src/main/java` (recounted 2026-12-16 with find; the previous figure of 267 was from 2026-05-24).
+**Total**: 288 Java files in 28 directories under `lucien/src/main/java` (recounted 2026-12-18, after eleven unreferenced classes were deleted).
 
-Counts below are files per package tree, recounted 2026-12-16. The number after "+" is the files in the subpackage.
+Counts below are files per package tree, recounted 2026-12-18. The number after "+" is the files in the subpackage.
 
-- **Root Package** (39 classes): Core abstractions, spatial types, geometry utilities, performance optimization
+- **Root Package** (38 classes): Core abstractions, spatial types, geometry utilities, performance optimization
 - **Entity Management** (`entity`, 16 classes): Complete entity lifecycle management
 - **Octree** (`octree`, 5 + internal/1 = 6 classes): Morton curve-based cubic subdivision
-- **Tetree** (`tetree`, 32 + internal/1 = 33 classes): Tetrahedral subdivision with six Kuhn types (0-5), 21-level support
+- **Tetree** (`tetree`, 28 + internal/1 = 29 classes): Tetrahedral subdivision with six Kuhn types (0-5), 21-level support
 - **Prism** (`prism`, 9 classes): Anisotropic spatial subdivision with triangular/linear elements
 - **Pyramid** (`pyramid`, 10 classes): Hybrid pyramid cells that connect hexahedral and tetrahedral partitions (RDR-010)
 - **SFC** (`sfc`, 5 classes): SFCArrayIndex flat Morton-sorted array, LITMAX/BIGMIN optimization
-- **Collision** (`collision`, 20 direct, 31 with ccd, physics and physics/constraints): Collision detection with CCD and physics subpackages
-- **Balancing** (`balancing`, 32 direct + fault/40 = 72 classes): Tree balancing strategies and fault-recovery subsystem. The gRPC balancing client (`GrpcBalanceExchange`, `BalanceCoordinatorClient`, `BalanceCoordinatorServer`) lives in the **lucien-distributed** module, not lucien.
+- **Collision** (`collision`, 19 direct, 30 with ccd, physics and physics/constraints): Collision detection with CCD and physics subpackages
+- **Balancing** (`balancing`, 32 direct + fault/39 = 71 classes): Tree balancing strategies and fault-recovery subsystem. The gRPC balancing client (`GrpcBalanceExchange`, `BalanceCoordinatorClient`, `BalanceCoordinatorServer`) lives in the **lucien-distributed** module, not lucien.
 - **Visitor** (`visitor`, 6 classes): Tree traversal visitor pattern
-- **Forest** (`forest`, 22 + ghost/13 = 35 classes): Multi-tree coordination, ghost layer, distributed support. The gRPC ghost client (`forest/ghost/grpc`) lives in the **lucien-distributed** module, not lucien.
+- **Forest** (`forest`, 20 + ghost/12 = 32 classes): Multi-tree coordination, ghost layer, distributed support. The gRPC ghost client (`forest/ghost/grpc`) lives in the **lucien-distributed** module, not lucien.
 - **Neighbor** (`neighbor`, 3 classes): Topological neighbor detection
 - **Cache** (`cache`, 5 classes): KNN result cache with version-tracked invalidation
 - **Occlusion** (`occlusion`, 13 classes): Dynamic Scene Occlusion Culling (DSOC) with adaptive Z-buffer
 - **Cull** (`cull`, 3 classes): Frustum and visibility culling
 - **Debug** (`debug`, 4 classes): Debugging utilities for all spatial index types
-- **Internal** (`internal`, 5 classes): Entity caching and object pool utilities (`ObjectPools`)
+- **Internal** (`internal`, 4 classes): Entity caching and object pool utilities (`ObjectPools`)
 - **Geometry** (`geometry`, 1 class): AABB intersection utilities
 - **Migration** (`migration`, 1 class): Spatial index type conversion utilities
 - **Profiler** (`profiler`, 1 class): Performance profiling utilities
