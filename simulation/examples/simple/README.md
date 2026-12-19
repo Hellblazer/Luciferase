@@ -8,7 +8,7 @@
 
 ## Overview
 
-`PredatorPreyGridDemo` runs in one JVM. `PredatorPreyGridSimulation` builds a `TetreeBubbleGrid` partition (`createBubbles(1, WorldBounds(0, worldSize), 10)`). The world size is a setting, `Config.worldSize`, and must be the cube edge of a Tetree level (256, 512, 1024, and so on); any other value is refused. The demo's default is 512, which gives 48 level-12 cells: the six Kuhn tetrahedra of each of 8 cubes of edge 512. The cells cover the cube `[0,1024]^3`. Entities live in `[0,512]^3`, which is one of the 8 cubes, so 6 cells hold every entity and the other 42 lie outside the world box the page draws and stay empty. The page reads the world size from the server's bubble messages. The demo spawns 1120 entities: three herds of 260 prey, 300 scattered prey and 40 predators. Positions are raw Tetree coordinates; nothing is scaled.
+`PredatorPreyGridDemo` runs in one JVM. `PredatorPreyGridSimulation` builds a `TetreeBubbleGrid` partition of one cube (`createOneCubeBubbles(worldSize, 10)`): the six Kuhn tetrahedra of the cube `[0,worldSize]^3`. The world size is a setting, `Config.worldSize`, and must be the cube edge of a Tetree level (256, 512, 1024, and so on); any other value is refused. The demo's default is 512, which gives 6 level-12 cells that fill the world exactly. The page reads the world size from the server's bubble messages. The demo spawns 1120 entities: three herds of 260 prey, 300 scattered prey and 40 predators. Positions are raw Tetree coordinates; nothing is scaled.
 
 Entity ownership is the grid's router: after every move, `TetreeBubbleGrid.resolveLeafKey` returns the deepest leaf bubble that contains the entity's position, and the entity migrates there through `EntityAccountant.moveBetweenBubbles`.
 
@@ -18,7 +18,7 @@ Topology changes go through `TopologyExecutor.execute`, checked once a second:
 - Eight sibling leaves with fewer than 60 entities in total get a `CollapseProposal` and are replaced by their parent. A new leaf set cannot collapse for 15 s after its split, and a collapsed parent cannot split for 15 s.
 - The demo never sends a `MergeProposal`. An arbitrary two-bubble merge is rejected by design (RDR-018); `CollapseProposal` is the merge.
 
-Each herd is spawned inside one cell, so the three herd cells split at about 1 s. A herd then steers toward a waypoint that changes every 20 s: it fills a cell, the cell splits, the herd moves on and the children collapse. There are 12 waypoints spread over the six cells of the world. With seed 42 the next splits come at about 24 s, after the first waypoint change, and the first collapse at about 39 s.
+Each herd is spawned inside one cell, so the three herd cells split at about 1 s. A herd then steers toward a waypoint that changes every 20 s: it fills a cell, the cell splits, the herd moves on and the children collapse. There are 12 waypoints spread over the six cells of the world. With seed 42 the next split comes at about 23 s, after the first waypoint change, and the first collapse at about 24 s.
 
 One refinement level only: a child of a split can hold more than 150 entities (a herd of 260 often leaves one child over the threshold) but is not split again. The page shows such a bubble as `AT_CAP`, not as needing a split. A base cell is never shown as needing a merge, because only the 8 children of a split can collapse.
 
