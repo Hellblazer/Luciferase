@@ -15,8 +15,10 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 const MAX_ENTITIES_PER_TYPE = 2500;
 const ENTITY_SIZE = 2.0;
-// The simulation world is [0,100]^3 in raw Tetree coordinates (PredatorPreyGridSimulation.WORLD).
-const WORLD_SIZE = 100;
+// The simulation world is [0,worldSize]^3 in raw Tetree coordinates. The server sends worldSize in every
+// bubble message (PredatorPreyGridSimulation.Config.worldSize); it is 0 here until the first one arrives,
+// and the world box, grid, camera and fog are sized by applyWorldSize() then.
+let worldSize = 0;
 
 const ENTITY_COLORS = {
     'PREY': 0x4A90E2,      // Blue
@@ -51,17 +53,22 @@ const camera = new THREE.PerspectiveCamera(
     1,
     2000
 );
-// CRITICAL: Tetree space is 0-100, so center is at (50,50,50) not (100,100,100)
-camera.position.set(170, 130, 170);
-camera.lookAt(50, 50, 50);
+// The camera is placed by resetCamera() once the world size is known: the world's centre is at
+// (worldSize/2, worldSize/2, worldSize/2).
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.05;
-controls.target.set(50, 50, 50);
-controls.minDistance = 30;
-controls.maxDistance = 400;
 controls.update();
+
+function resetCamera() {
+    if (worldSize <= 0) {
+        return;
+    }
+    camera.position.set(1.7 * worldSize, 1.3 * worldSize, 1.7 * worldSize);
+    controls.target.set(worldSize / 2, worldSize / 2, worldSize / 2);
+    controls.update();
+}
 
 // ============================================================================
 // Lighting
@@ -85,19 +92,48 @@ scene.add(hemisphereLight);
 // Visual Aids
 // ============================================================================
 
-const gridHelper = new THREE.GridHelper(WORLD_SIZE, 20, 0x444444, 0x222222);
-gridHelper.position.set(WORLD_SIZE / 2, 0, WORLD_SIZE / 2);
-scene.add(gridHelper);
+let gridHelper = null;
+let worldLine = null;
 
-// World bounds
-const worldGeometry = new THREE.BoxGeometry(WORLD_SIZE, WORLD_SIZE, WORLD_SIZE);
-const worldEdges = new THREE.EdgesGeometry(worldGeometry);
-const worldLine = new THREE.LineSegments(
-    worldEdges,
-    new THREE.LineBasicMaterial({ color: 0x4a90d9, opacity: 0.3, transparent: true })
-);
-worldLine.position.set(WORLD_SIZE / 2, WORLD_SIZE / 2, WORLD_SIZE / 2);
-scene.add(worldLine);
+// Builds the floor grid and the world box for a world of edge `size`, and scales the fog, the clip planes
+// and the orbit limits to it. The camera is moved only when the size changes.
+function applyWorldSize(size) {
+    if (!(size > 0) || size === worldSize) {
+        return;
+    }
+    worldSize = size;
+
+    for (const old of [gridHelper, worldLine]) {
+        if (old) {
+            scene.remove(old);
+            old.geometry.dispose();
+            old.material.dispose();
+        }
+    }
+
+    gridHelper = new THREE.GridHelper(worldSize, 20, 0x444444, 0x222222);
+    gridHelper.position.set(worldSize / 2, 0, worldSize / 2);
+    scene.add(gridHelper);
+
+    // World bounds
+    const worldGeometry = new THREE.BoxGeometry(worldSize, worldSize, worldSize);
+    worldLine = new THREE.LineSegments(
+        new THREE.EdgesGeometry(worldGeometry),
+        new THREE.LineBasicMaterial({ color: 0x4a90d9, opacity: 0.3, transparent: true })
+    );
+    worldGeometry.dispose();
+    worldLine.position.set(worldSize / 2, worldSize / 2, worldSize / 2);
+    scene.add(worldLine);
+
+    // All in proportion to the world, so the view is the same at every world size.
+    scene.fog.density = 0.15 / worldSize;
+    camera.near = worldSize / 100;
+    camera.far = 20 * worldSize;
+    camera.updateProjectionMatrix();
+    controls.minDistance = 0.3 * worldSize;
+    controls.maxDistance = 4 * worldSize;
+    resetCamera();
+}
 
 // ============================================================================
 // Boid Geometry Creation (Fish/Shark shapes)
@@ -684,6 +720,7 @@ function connectWebSockets() {
 
     bubbleWs.onmessage = (event) => {
         const data = JSON.parse(event.data);
+        applyWorldSize(data.worldSize);
         if (data.bubbles) {
             if (topologyAnimations > 0) {
                 // Keep the old outlines on screen until the split/collapse animation has played.
@@ -1060,10 +1097,7 @@ function updateStatus(connected) {
 }
 
 document.getElementById('btn-reset-camera').addEventListener('click', () => {
-    // CRITICAL: Tetree space is 0-100, center at (50,50,50)
-    camera.position.set(170, 130, 170);
-    controls.target.set(50, 50, 50);
-    controls.update();
+    resetCamera();
 });
 
 document.getElementById('btn-toggle-bubbles').addEventListener('click', () => {
@@ -1074,6 +1108,9 @@ document.getElementById('btn-toggle-bubbles').addEventListener('click', () => {
 });
 
 document.getElementById('btn-toggle-grid').addEventListener('click', () => {
+    if (!gridHelper) {
+        return; // no bubble message yet, so no world to draw
+    }
     gridHelper.visible = !gridHelper.visible;
     worldLine.visible = !worldLine.visible;
 });

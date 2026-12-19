@@ -72,8 +72,8 @@ class TetreeBubbleGridAdjacencyCompletenessTest {
     void uniform48CellGrid_matchesBruteForceAndIsSymmetric() {
         var grid = new TetreeBubbleGrid((byte) 21);
         grid.createBubbles(1, WORLD, 10L);
-        assertEquals(48, grid.getBubbleCount(), "the PredatorPreyGridSimulation grid");
-        assertEquals(15, grid.getBaseLevel(), "the PredatorPreyGridSimulation base level");
+        assertEquals(48, grid.getBubbleCount(), "a world of 100 gives 48 cells");
+        assertEquals(15, grid.getBaseLevel(), "a world of 100 is partitioned at level 15 (cube edge 64)");
 
         var stats = assertCompleteAndSymmetric(grid);
         assertEquals(48, stats.leaves);

@@ -112,6 +112,8 @@ class PredatorPreyGridWebTest {
                     assertEquals(bubbles, count(message, "\"vertices\""), "a listed bubble has no vertices");
                     assertEquals(bubbles, count(message, "\"tetType\""), "a listed bubble has no tet type");
                     assertEquals(bubbles, count(message, "\"sphere\""), "a listed bubble has no sphere");
+                    assertTrue(message.startsWith("{\"worldSize\":" + sim.config().worldSize() + ","),
+                               "a bubble message must carry the simulation's world size: " + message.substring(0, 60));
                     assertFalse(message.contains("-100.0"), "stub bounds mean geometry was missing: " + message.substring(0, 200));
                 }
                 int lastBubbleCount = count(bubbleMessages.get(bubbleMessages.size() - 1), "\"entityCount\"");

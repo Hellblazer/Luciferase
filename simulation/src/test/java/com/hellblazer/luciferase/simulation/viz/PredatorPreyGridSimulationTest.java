@@ -43,11 +43,13 @@ class PredatorPreyGridSimulationTest {
     /**
      * Two herds of 80 prey, 20 scattered prey, 6 predators (186 entities). A leaf over 40 splits; 8 sibling
      * leaves under 16 in total collapse; topology is checked every 10 ticks; a new leaf set cannot collapse
-     * for 20 ticks; herds hop every 40 ticks. The first split is at tick 10 and the first collapse at tick 60.
+     * for 20 ticks; herds hop every 40 ticks. The world is 512, the demo's default. The first split is at tick 10
+     * and the first collapse at tick 200 (it was tick 60 in the world of 100: the waypoints are 5.12 times as
+     * far apart and prey are no faster).
      */
     /** Shared with {@link PredatorPreyGridWebTest}. */
     static final PredatorPreyGridSimulation.Config SMALL =
-        new PredatorPreyGridSimulation.Config(7L, 2, 80, 20, 6, 40, 16, 10, 20, 1, 40);
+        new PredatorPreyGridSimulation.Config(7L, 512f, 2, 80, 20, 6, 40, 16, 10, 20, 1, 40);
 
     /** The configuration the browser demo runs: 1120 entities, first topology check at tick 20, which splits three cells. */
     @Test
@@ -56,7 +58,8 @@ class PredatorPreyGridSimulationTest {
         try (var sim = new PredatorPreyGridSimulation(defaults)) {
             int baseCells = sim.grid().getBubbleCount();
             int entities  = sim.probe().accountantTotal();
-            assertEquals(48, baseCells, "createBubbles(1, [0,100]) gives the 48-cell level-15 partition");
+            assertEquals(48, baseCells, "createBubbles(1, [0,512]) gives 48 cells: the six tetrahedra of each of 8 cubes of edge 512");
+            assertEquals(12, sim.grid().getBaseLevel(), "a world of 512 is partitioned at level 12 (cube edge 512)");
             assertEquals(1120, entities);
             assertTrue(sim.probe().consistent());
 
@@ -83,7 +86,8 @@ class PredatorPreyGridSimulationTest {
 
             int baseCells = sim.grid().getBubbleCount();
             int entities  = sim.probe().accountantTotal();
-            assertEquals(48, baseCells, "createBubbles(1, [0,100]) gives the 48-cell level-15 partition");
+            assertEquals(48, baseCells, "createBubbles(1, [0,512]) gives 48 cells: the six tetrahedra of each of 8 cubes of edge 512");
+            assertEquals(12, sim.grid().getBaseLevel(), "a world of 512 is partitioned at level 12 (cube edge 512)");
             assertEquals(186, entities);
             assertTrue(sim.probe().consistent());
 
@@ -127,8 +131,7 @@ class PredatorPreyGridSimulationTest {
                     var p = record.position();
                     assertTrue(tet.contains12DOP(p.x, p.y, p.z),
                                "entity at " + p + " is not inside its leaf " + entry.getKey());
-                    assertTrue(p.x >= 0 && p.x <= 100 && p.y >= 0 && p.y <= 100 && p.z >= 0 && p.z <= 100,
-                               "entity left the world: " + p);
+                    assertInsideWorld(p, SMALL.worldSize());
                     checked++;
                 }
             }
@@ -156,6 +159,61 @@ class PredatorPreyGridSimulationTest {
                 assertTrue(level >= cap && counts.getOrDefault(id, 0) > splitThreshold, "AT_CAP needs a capped leaf over the threshold");
             }
         }
+    }
+
+    /** The world size must be the cube edge of a Tetree level; anything else is refused, and the message names it. */
+    @Test
+    void worldSizeMustBeALevelsCubeEdge() {
+        for (float refused : new float[] { 100f, 300f, 0f, -512f, 384f, 4194304f, Float.NaN }) {
+            var e = assertThrows(IllegalArgumentException.class, () -> withWorldSize(refused),
+                                 "a world of " + refused + " must be refused");
+            assertTrue(e.getMessage().contains(Float.toString(refused)), "the message must name the value: " + e.getMessage());
+        }
+        for (float accepted : new float[] { 256f, 512f, 1024f }) {
+            assertEquals(accepted, withWorldSize(accepted).worldSize());
+        }
+        assertEquals(512f, PredatorPreyGridSimulation.Config.defaults().worldSize(), "the demo's default world");
+    }
+
+    /** Spawn, the herd pull and the wall reflection all follow the setting: no entity is ever outside [0, worldSize]. */
+    @Test
+    void entitiesStayInsideTheConfiguredWorld() {
+        for (float worldSize : new float[] { 256f, 512f, 1024f }) {
+            try (var sim = new PredatorPreyGridSimulation(withWorldSize(worldSize))) {
+                assertEquals(worldSize, sim.world().max());
+                assertEquals(0f, sim.world().min());
+                float furthest = 0f;
+                for (int tick = 0; tick <= 200; tick++) {
+                    if (tick > 0) {
+                        sim.tick();
+                    }
+                    for (var bubble : sim.grid().getAllBubbles()) {
+                        for (var record : bubble.getAllEntityRecords()) {
+                            var p = record.position();
+                            assertInsideWorld(p, worldSize);
+                            furthest = Math.max(furthest, Math.max(p.x, Math.max(p.y, p.z)));
+                        }
+                    }
+                }
+                assertTrue(sim.probe().consistent());
+                // Scattered entities spawn over the whole world, so some lie in its far half: a run that
+                // still used a world of 100 would fail here at every size tested.
+                assertTrue(furthest > worldSize / 2, "no entity beyond " + worldSize / 2 + " in a world of " + worldSize);
+            }
+        }
+    }
+
+    private static PredatorPreyGridSimulation.Config withWorldSize(float worldSize) {
+        return new PredatorPreyGridSimulation.Config(SMALL.seed(), worldSize, SMALL.herdCount(), SMALL.preyPerHerd(),
+                                                     SMALL.scatteredPrey(), SMALL.predators(), SMALL.splitThreshold(),
+                                                     SMALL.collapseThreshold(), SMALL.topologyCheckInterval(),
+                                                     SMALL.minAgeTicks(), SMALL.maxRefinementLevels(),
+                                                     SMALL.herdHopTicks());
+    }
+
+    private static void assertInsideWorld(javax.vecmath.Point3f p, float worldSize) {
+        assertTrue(p.x >= 0 && p.x <= worldSize && p.y >= 0 && p.y <= worldSize && p.z >= 0 && p.z <= worldSize,
+                   "entity left the world [0," + worldSize + "]: " + p);
     }
 
     @Test
