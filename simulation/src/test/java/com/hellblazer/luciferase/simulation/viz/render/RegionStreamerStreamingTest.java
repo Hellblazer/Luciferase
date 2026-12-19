@@ -11,7 +11,6 @@ package com.hellblazer.luciferase.simulation.viz.render;
 import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
@@ -422,11 +421,7 @@ class RegionStreamerStreamingTest {
      * Deterministic: the builder's executor holds the build, an entity is updated while it is held, the
      * build is released (and discarded), and the streaming cycle then runs a bounded number of times
      * with every rebuild it asks for released. No wall-clock assertion and no backfill.
-     * <p>
-     * Disabled until Luciferase-8znoq.89 is fixed; the fix PR enables it. Enabled today it fails on
-     * the cache assertion with the cache empty.
      */
-    @Disabled("Luciferase-8znoq.89: a discarded region build is never rebuilt")
     @Test
     void testRegionBuildDiscardedByEntityUpdate_isRebuiltForTheClient() {
         var held = new HeldExecutor();
@@ -456,11 +451,11 @@ class RegionStreamerStreamingTest {
 
             // The region changes while the build is held, then the build finishes and is discarded as stale.
             manager.updateEntity("entity-2", 33f, 33f, 32f, "PREY");
-            held.runAll();
-            assertEquals(0, regionCache.getStats().totalCount(), "the stale build must not be cached");
+            held.runAll();   // the stale build is discarded and the manager builds again at the new count
+            assertEquals(2, builder.getTotalBuilds(), "the stale build and its rebuild");
 
-            // The streamer must ask again. A bounded number of cycles, each followed by running whatever
-            // build it asked for; the cycle count is not a time bound.
+            // Whatever is still missing is asked for again by the streamer. A bounded number of cycles, each
+            // followed by running whatever build it asked for; the cycle count is not a time bound.
             for (int cycle = 0; cycle < 5 && regionCache.getStats().totalCount() == 0; cycle++) {
                 testClock.advance(60L);
                 streamer.streamingCycle();

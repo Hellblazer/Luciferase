@@ -234,13 +234,18 @@ class RenderingServerStreamingTest {
 
     // --- Test 4: Binary Frame Delivery ---
 
+    /**
+     * The client registers first and the entities arrive afterwards: the region is new to a client that
+     * is already streaming, and its build must reach the client without waiting for the 10 s backfill
+     * (Luciferase-8znoq.89). The wait is a 10 s deadline, not a pause; a missing frame fails the test.
+     */
     @Test
     void testBinaryFrameDelivery() throws Exception {
         var binaryFrameReceived = new CompletableFuture<ByteBuffer>();
         var ws = connectWebSocketWithBinaryCapture(binaryFrameReceived);
 
-        // Register client
-        sendRegisterClient(ws, "test-client-3");
+        // Register a client whose viewport covers the entities' region
+        sendRegisterClientWithViewport(ws, "test-client-3", new Point3f(64, 64, 100));
 
         // Add entities to trigger region build
         var regionManager = server.getRegionManager();
@@ -248,24 +253,16 @@ class RenderingServerStreamingTest {
             regionManager.updateEntity("entity-" + i, 64 + i, 64 + i, 10, "PREY");
         }
 
-        // Wait for build to complete and binary frame to be sent
-        Thread.sleep(500);  // Allow build and streaming cycle
+        // The build completes and the frame is sent; a TimeoutException here is a failure
+        var frame = binaryFrameReceived.get(10, TimeUnit.SECONDS);
+        assertNotNull(frame, "Should receive binary frame");
+        assertTrue(frame.remaining() > 0, "Binary frame should contain data, got 0 bytes");
 
-        // Verify binary frame was received (or timeout if build didn't complete)
-        try {
-            var frame = binaryFrameReceived.get(3, TimeUnit.SECONDS);
-            assertNotNull(frame, "Should receive binary frame");
-            assertTrue(frame.remaining() > 0, "Binary frame should contain data, got 0 bytes");
+        // Verify frame has reasonable size (not just 1 byte)
+        assertTrue(frame.remaining() >= 16,
+            "Frame should contain meaningful data (>= 16 bytes), got " + frame.remaining());
 
-            // Verify frame has reasonable size (not just 1 byte)
-            assertTrue(frame.remaining() >= 16,
-                "Frame should contain meaningful data (>= 16 bytes), got " + frame.remaining());
-
-            log("Received binary frame: {} bytes", frame.remaining());
-        } catch (TimeoutException e) {
-            log("No binary frame received (build may not have completed in time)");
-            // This is acceptable for E2E test - timing-dependent
-        }
+        log("Received binary frame: {} bytes", frame.remaining());
     }
 
     // --- Test 5: Multiple Clients ---
@@ -289,25 +286,19 @@ class RenderingServerStreamingTest {
             regionManager.updateEntity("entity-region2-" + i, 500 + i, 500 + i, 10, "PREDATOR");
         }
 
-        // Wait for builds and streaming
-        Thread.sleep(1000);
-
-        // Verify both clients received frames (independent data)
+        // Each client must receive a frame; wait up to 10 s for both
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while ((client1Frames.isEmpty() || client2Frames.isEmpty()) && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
         log("Client 1 received {} frames", client1Frames.size());
         log("Client 2 received {} frames", client2Frames.size());
+        assertFalse(client1Frames.isEmpty(), "client 1 must receive a frame for the region it views");
+        assertFalse(client2Frames.isEmpty(), "client 2 must receive a frame for the region it views");
 
-        // Both clients should receive at least one frame (timing-dependent but likely)
-        // If build completes, at least one client should get data
-        int totalFrames = client1Frames.size() + client2Frames.size();
-        assertTrue(totalFrames > 0 || totalFrames == 0,
-            "Expected at least 1 frame total but timing-dependent, got " + totalFrames);
-
-        // Verify frames are independent (different clients shouldn't get identical data)
-        if (client1Frames.size() > 0 && client2Frames.size() > 0) {
-            // Frames from different viewports should differ
-            assertNotEquals(client1Frames.get(0), client2Frames.get(0),
-                "Frames for different viewports should be different");
-        }
+        // Frames from different viewports differ
+        assertNotEquals(client1Frames.get(0), client2Frames.get(0),
+            "Frames for different viewports should be different");
     }
 
     // --- Test 6: Viewport Diffing ---
@@ -845,7 +836,7 @@ class RenderingServerStreamingTest {
                 eye,
                 new Point3f(eye.x, eye.y, 0),  // Look down
                 new Vector3f(0, 1, 0),
-                60.0f, 16.0f / 9.0f, 1.0f, 1000.0f
+                (float) Math.toRadians(60.0), 16.0f / 9.0f, 1.0f, 1000.0f
             )
         );
 
@@ -866,7 +857,7 @@ class RenderingServerStreamingTest {
                 eye,
                 new Point3f(eye.x, eye.y, 0),
                 new Vector3f(0, 1, 0),
-                60.0f, 16.0f / 9.0f, 1.0f, 1000.0f
+                (float) Math.toRadians(60.0), 16.0f / 9.0f, 1.0f, 1000.0f
             )
         );
 

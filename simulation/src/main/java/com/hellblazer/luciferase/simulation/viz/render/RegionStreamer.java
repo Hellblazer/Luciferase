@@ -64,6 +64,22 @@ public class RegionStreamer implements AutoCloseable {
     // same uncached region in the same streaming cycle. Cleared in onRegionBuilt().
     private final ConcurrentHashMap<RegionId, Boolean> pendingBuilds;
 
+    /** Regions with a build requested and not yet completed or abandoned; test hook. */
+    int pendingBuildCount() {
+        return pendingBuilds.size();
+    }
+
+    /**
+     * Times one region is asked for again after its build request ended without a build (queue full,
+     * circuit open, build error), counted from the last success (Luciferase-8znoq.89). At the default 50 ms
+     * streaming interval that is under half a second; a region that still fails is left to the periodic
+     * backfill, so a permanently failing region cannot make every cycle submit a build.
+     */
+    static final int MAX_BUILD_RETRIES = 5;
+
+    // Consecutive build requests per region that ended without a build; removed on success.
+    private final ConcurrentHashMap<RegionId, Integer> buildRetries = new ConcurrentHashMap<>();
+
     // --- Streaming State (Day 6) ---
     private final AtomicBoolean streaming;
     private volatile Thread streamingThread;
@@ -648,12 +664,17 @@ public class RegionStreamer implements AutoCloseable {
      * Remember a region the client could not take because it was at its pending-send limit, and count it.
      */
     private void deferForBackpressure(ClientSession session, VisibleRegion region) {
-        session.deferred.put(region.regionId(), region);
-        // Still in view, so still protected from eviction until the retry sends it.
-        addViewer(session, region.regionId());
+        deferForRetry(session, region);
         backpressureSkips.incrementAndGet();
         log.debug("Deferring region {} for client {} - backpressure (pending: {})",
             region.regionId(), session.sessionId, session.pendingSends.get());
+    }
+
+    /** Retry the region for this session on the next streaming cycle, before any newly visible region. */
+    private void deferForRetry(ClientSession session, VisibleRegion region) {
+        session.deferred.put(region.regionId(), region);
+        // Still in view, so still protected from eviction until the retry sends it.
+        addViewer(session, region.regionId());
     }
 
     /**
@@ -861,6 +882,7 @@ public class RegionStreamer implements AutoCloseable {
         // Luciferase-bm5e: Clear pending flag so future cache misses (e.g. after eviction)
         // can trigger a new build.
         pendingBuilds.remove(regionId);
+        buildRetries.remove(regionId);
         log.debug("Region {} built, notifying streaming clients", regionId);
 
         // Find all clients that need this region and send it immediately
@@ -907,6 +929,40 @@ public class RegionStreamer implements AutoCloseable {
                     });
                 }
             }
+        }
+    }
+
+    /**
+     * Callback from AdaptiveRegionManager when a build this streamer asked for ended without a built
+     * region: the queue refused it, the circuit was open, the build failed, or the region needed no build
+     * (Luciferase-8znoq.89).
+     * <p>
+     * Clears the pending mark so the region can be requested again. With {@code retry} set, every client
+     * viewing the region has it deferred to the next streaming cycle, where the cache miss asks again, up to
+     * {@link #MAX_BUILD_RETRIES} times in a row; a client only learns of a region through the viewport diff
+     * once, so without the retry the region would stay empty until the periodic backfill.
+     *
+     * @param regionId Region whose build request ended
+     * @param retry    Whether to ask again on the next streaming cycle
+     */
+    public void onBuildNotCompleted(RegionId regionId, boolean retry) {
+        pendingBuilds.remove(regionId);
+        if (!retry) {
+            return;
+        }
+        var attempt = buildRetries.merge(regionId, 1, Integer::sum);
+        if (attempt > MAX_BUILD_RETRIES) {
+            log.warn("Region {} build request failed {} times in a row, leaving it to the backfill", regionId, attempt);
+            return;
+        }
+        for (var session : sessions.values()) {
+            if (session.state != ClientSessionState.STREAMING) {
+                continue;
+            }
+            viewportTracker.peekVisibleRegions(session.sessionId).stream()
+                            .filter(vr -> vr.regionId().equals(regionId))
+                            .findFirst()
+                            .ifPresent(vr -> deferForRetry(session, vr));
         }
     }
 
