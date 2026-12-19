@@ -193,3 +193,24 @@ common-leaf cleanup (PR #153), and the Clock rename done (PR #128). No outstandi
 items. (The residual `simulation/src/test/.../distributed/integration/` files —
 TestClock, InjectableClock, ClockTest — are simulation's own test utilities and
 correctly placed.)
+
+### Implementation note: geometry merged into common (2026-12-17, Luciferase-8znoq.20)
+
+The vecmath-only `geometry` module this RDR created was merged into `common` by PR #323
+(merge commit `3beb0ed6`, change commit `a0f39bd3`). The classes kept their package, so the RD
+coordinate code is still `com.hellblazer.luciferase.geometry.rd` (for example `RDGCoordinates`),
+now built from `common/src/main/java`.
+
+The separate module existed because `common` pulled `javafx-graphics` when this RDR was written.
+That stopped being true on 2026-05-28: commit `120399cb` (PR #153) moved `MeshLoader` to `render`
+and removed `javafx-graphics` from `common/pom.xml`. The Approach, Research Findings, Open Questions
+and Decision text above that rules `common` out describes the state before that commit.
+
+An enforcer `bannedDependencies` rule in `common/pom.xml` now does the job the module boundary
+did. It bans `org.openjfx:*` and `org.lwjgl:*`, transitive dependencies included, and fails the
+build of `common` if either appears. The rule covers `common` only. Simulation depends on
+`render`, which carries JavaFX and LWJGL, and stays free of both through the exclusions on that
+dependency in `simulation/pom.xml`; no enforcer rule checks simulation.
+
+Checked 2026-12-19 at main `d7a3f160`: `./mvnw -o dependency:tree -pl common` and
+`./mvnw -o dependency:tree -pl simulation` each list no `org.openjfx` or `org.lwjgl` artifact.
