@@ -48,7 +48,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * Predator/prey simulation on a partition grid with live bubble splits and sibling collapses.
  * <p>
- * The world is {@code [0,100]^3} in raw Tetree coordinates; no scaling is applied anywhere. The grid is
+ * The world is {@code [0,worldSize]^3} in raw Tetree coordinates, where {@link Config#worldSize()} is the
+ * cube edge of a Tetree level; positions are not scaled. The grid is
  * a {@link TetreeBubbleGrid} partition ({@code createBubbles(int, WorldBounds, long)}): every point of
  * the world is owned by exactly one leaf bubble, and an entity's owner is always resolved by
  * {@link TetreeBubbleGrid#resolveLeafKey} (the deepest registered leaf containing the point), never by
@@ -68,7 +69,10 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(PredatorPreyGridSimulation.class);
 
-    public static final WorldBounds WORLD            = new WorldBounds(0f, 100f);
+    /** The world edge the herd waypoints, herd spread and spawn margin below were tuned for. */
+    private static final float      REFERENCE_WORLD  = 100f;
+    /** Tetree coordinates run from 0 to 2^21, so a level's cube edge is a power of two up to this. */
+    private static final float      MAX_WORLD_SIZE   = 1 << 21;
     public static final long        TICK_MS          = 50L;
     public static final int         PROBE_INTERVAL   = 100;
     private static final float      DELTA_TIME       = TICK_MS / 1000.0f;
@@ -79,11 +83,16 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     private static final int        FAILED_SPLIT_RETRY_TICKS = 200;
 
     /**
-     * Herd waypoints: each is inside one level-15 cell of the 48-cell partition, at least 8 units from
-     * that cell's faces, and inside {@code [24,77]^3} (prey turn away from the world wall within 23.5
-     * units of it). The 12 points are in 12 different cells over 4 of the 8 cubes, ordered so that
-     * consecutive waypoints are far apart. A herd spawns at the waypoint with its own index and moves
-     * to the next one every {@link Config#herdHopTicks()} ticks.
+     * Herd waypoints, given for a world of {@link #REFERENCE_WORLD} and multiplied by
+     * {@code worldSize / 100} for the configured world, as are {@link #HERD_SIGMA} and
+     * {@link #SPAWN_MARGIN}. A herd spawns at the waypoint with its own index and moves to the next one
+     * every {@link Config#herdHopTicks()} ticks.
+     * <p>
+     * In the reference world the 12 points are in 12 different level-15 cells over 4 of the 8 cubes, at
+     * least 8 units from a cell face and inside {@code [24,77]^3} (prey turn away from the world wall
+     * within 23.5 units of it), ordered so that consecutive waypoints are far apart. That does not carry
+     * over: a world that is a level's cube edge is one cube of six leaves (the grid's other 42 leaves lie
+     * outside it and stay empty), so there the 12 waypoints share six leaves.
      */
     private static final Point3f[] HERD_CENTRES = {
         new Point3f(52f, 24f, 38f), new Point3f(72f, 48f, 30f), new Point3f(24f, 52f, 38f),
@@ -96,6 +105,10 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
      * Simulation parameters.
      *
      * @param seed                   seed for every random source
+     * @param worldSize              edge of the world cube {@code [0,worldSize]^3}; it must be the cube edge
+     *                               of a Tetree level (a power of two up to 2^21: 256, 512, 1024, and so
+     *                               on) and at least {@code 2^maxRefinementLevels}, so that a leaf can be
+     *                               split that many times before level 21; any other value is refused
      * @param herdCount              prey herds, 1 to 12
      * @param preyPerHerd            prey spawned around each herd centre
      * @param scatteredPrey          prey spawned uniformly over the world
@@ -107,10 +120,15 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
      * @param maxRefinementLevels    a leaf this many levels below the base partition level is never split
      * @param herdHopTicks           ticks between herd waypoint changes
      */
-    public record Config(long seed, int herdCount, int preyPerHerd, int scatteredPrey, int predators,
+    public record Config(long seed, float worldSize, int herdCount, int preyPerHerd, int scatteredPrey, int predators,
                          int splitThreshold, int collapseThreshold, int topologyCheckInterval,
                          int minAgeTicks, int maxRefinementLevels, int herdHopTicks) {
         public Config {
+            if (!isLevelCubeEdge(worldSize)) {
+                throw new IllegalArgumentException("worldSize must be the cube edge of a Tetree level (a power of two from 1 to "
+                                                   + (int) MAX_WORLD_SIZE + ", for example 256, 512 or 1024), got "
+                                                   + worldSize);
+            }
             if (herdCount < 1 || herdCount > HERD_CENTRES.length) {
                 throw new IllegalArgumentException("herdCount must be 1.." + HERD_CENTRES.length);
             }
@@ -120,12 +138,30 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
             if (topologyCheckInterval <= 0 || herdHopTicks <= 0 || minAgeTicks < 0 || maxRefinementLevels < 1) {
                 throw new IllegalArgumentException("intervals must be positive");
             }
+            // The base cells have the world's edge, at level 21 - log2(worldSize); level 21 is the deepest.
+            if (maxRefinementLevels > 21 || worldSize < (1 << maxRefinementLevels)) {
+                throw new IllegalArgumentException("worldSize " + worldSize + " leaves no room for " + maxRefinementLevels
+                                                   + " refinement level(s) above Tetree level 21; it must be at least "
+                                                   + (maxRefinementLevels > 21 ? "2^" + maxRefinementLevels
+                                                                               : String.valueOf(1 << maxRefinementLevels)));
+            }
         }
 
-        /** The browser demo: 3 herds of 260 prey, 300 scattered prey, 40 predators; a herd hops every 20 s. */
+        /**
+         * The browser demo: a world of 512, 3 herds of 260 prey, 300 scattered prey, 40 predators; a herd
+         * hops every 20 s.
+         */
         public static Config defaults() {
-            return new Config(42L, 3, 260, 300, 40, 150, 60, 20, 300, 1, 400);
+            return new Config(42L, 512f, 3, 260, 300, 40, 150, 60, 20, 300, 1, 400);
         }
+    }
+
+    /** True when {@code size} is {@code 2^(21-L)} for a Tetree level {@code L} from 0 to 21. */
+    static boolean isLevelCubeEdge(float size) {
+        if (!(size >= 1f) || size > MAX_WORLD_SIZE || size != (int) size) {
+            return false;
+        }
+        return Integer.bitCount((int) size) == 1;
     }
 
     /** Entity bookkeeping seen from three independent sides; all three totals must be equal. */
@@ -140,6 +176,8 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     private volatile long                 tick;
     private final Config                   config;
+    private final WorldBounds              world;
+    private final float                    worldScale;
     private final Random                   random;
     private final TetreeBubbleGrid         grid;
     private final EntityAccountant         accountant = new EntityAccountant();
@@ -166,9 +204,11 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     public PredatorPreyGridSimulation(Config config) {
         this.config = config;
         this.random = new Random(config.seed());
+        this.world = new WorldBounds(0f, config.worldSize());
+        this.worldScale = config.worldSize() / REFERENCE_WORLD;
 
         grid = new TetreeBubbleGrid((byte) 21);
-        grid.createBubbles(1, WORLD, 10L);
+        grid.createBubbles(1, world, 10L);
 
         executor = new TopologyExecutor(grid, accountant, metrics);
         executor.setClock(simClock);
@@ -177,9 +217,9 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         densityMonitor = new DensityMonitor(config.splitThreshold(), Math.max(1, config.collapseThreshold() / 8));
         densityMonitor.setClock(simClock);
 
-        preyBehavior = new PreyBehavior(35.0f, 18.0f, 25.0f, 0.6f, 1.5f, 1.0f, 1.0f, 3.0f, WORLD,
+        preyBehavior = new PreyBehavior(35.0f, 18.0f, 25.0f, 0.6f, 1.5f, 1.0f, 1.0f, 3.0f, world,
                                         new Random(config.seed() + 1));
-        predatorBehavior = new PackHuntingBehavior(45.0f, 13.0f, 18.0f, 0.8f, WORLD,
+        predatorBehavior = new PackHuntingBehavior(45.0f, 13.0f, 18.0f, 0.8f, world,
                                                    new Random(config.seed() + 2));
 
         spawn();
@@ -195,6 +235,14 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     // ---------------------------------------------------------------------------------------------
 
     public TetreeBubbleGrid grid() { return grid; }
+
+    public Config config() { return config; }
+
+    /** The world cube, {@code [0, config.worldSize()]} on each axis. */
+    public WorldBounds world() { return world; }
+
+    /** Where herd {@code herd} spawns: its first waypoint, scaled to the configured world. */
+    Point3f herdSpawnCentre(int herd) { return herdCentre(herd); }
 
     public EntityAccountant accountant() { return accountant; }
 
@@ -344,7 +392,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         if (herd == null) {
             return;
         }
-        var target = HERD_CENTRES[(int) ((herd + tick / config.herdHopTicks()) % HERD_CENTRES.length)];
+        var target = herdCentre((int) ((herd + tick / config.herdHopTicks()) % HERD_CENTRES.length));
         var pull = new Vector3f(target.x - position.x, target.y - position.y, target.z - position.z);
         if (pull.lengthSquared() > 1e-6f) {
             pull.normalize();
@@ -356,9 +404,15 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         }
     }
 
-    private static void reflect(Point3f p, Vector3f v) {
-        float lo = WORLD.min() + POSITION_EPSILON;
-        float hi = WORLD.max() - POSITION_EPSILON;
+    /** Herd waypoint {@code index}, scaled from the reference world to the configured one. */
+    private Point3f herdCentre(int index) {
+        var c = HERD_CENTRES[index];
+        return new Point3f(c.x * worldScale, c.y * worldScale, c.z * worldScale);
+    }
+
+    private void reflect(Point3f p, Vector3f v) {
+        float lo = world.min() + POSITION_EPSILON;
+        float hi = world.max() - POSITION_EPSILON;
         if (p.x < lo) { p.x = lo; v.x = Math.abs(v.x); } else if (p.x > hi) { p.x = hi; v.x = -Math.abs(v.x); }
         if (p.y < lo) { p.y = lo; v.y = Math.abs(v.y); } else if (p.y > hi) { p.y = hi; v.y = -Math.abs(v.y); }
         if (p.z < lo) { p.z = lo; v.z = Math.abs(v.z); } else if (p.z > hi) { p.z = hi; v.z = -Math.abs(v.z); }
@@ -370,11 +424,12 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     private void spawn() {
         for (int h = 0; h < config.herdCount(); h++) {
-            var centre = HERD_CENTRES[h];
+            var centre = herdCentre(h);
+            float sigma = HERD_SIGMA * worldScale;
             for (int i = 0; i < config.preyPerHerd(); i++) {
-                var p = new Point3f(clampSpawn(centre.x + (float) random.nextGaussian() * HERD_SIGMA),
-                                    clampSpawn(centre.y + (float) random.nextGaussian() * HERD_SIGMA),
-                                    clampSpawn(centre.z + (float) random.nextGaussian() * HERD_SIGMA));
+                var p = new Point3f(clampSpawn(centre.x + (float) random.nextGaussian() * sigma),
+                                    clampSpawn(centre.y + (float) random.nextGaussian() * sigma),
+                                    clampSpawn(centre.z + (float) random.nextGaussian() * sigma));
                 spawnEntity(p, EntityType.PREY, h);
             }
         }
@@ -387,14 +442,16 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     }
 
     private Point3f uniformPoint() {
-        float span = WORLD.max() - WORLD.min() - 2 * SPAWN_MARGIN;
-        return new Point3f(WORLD.min() + SPAWN_MARGIN + random.nextFloat() * span,
-                           WORLD.min() + SPAWN_MARGIN + random.nextFloat() * span,
-                           WORLD.min() + SPAWN_MARGIN + random.nextFloat() * span);
+        float margin = SPAWN_MARGIN * worldScale;
+        float span = world.max() - world.min() - 2 * margin;
+        return new Point3f(world.min() + margin + random.nextFloat() * span,
+                           world.min() + margin + random.nextFloat() * span,
+                           world.min() + margin + random.nextFloat() * span);
     }
 
     private float clampSpawn(float v) {
-        return Math.max(WORLD.min() + SPAWN_MARGIN, Math.min(WORLD.max() - SPAWN_MARGIN, v));
+        float margin = SPAWN_MARGIN * worldScale;
+        return Math.max(world.min() + margin, Math.min(world.max() - margin, v));
     }
 
     private void spawnEntity(Point3f position, EntityType type, int herd) {

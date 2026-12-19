@@ -83,6 +83,8 @@ public class MultiBubbleVisualizationServer {
     private ScheduledFuture<?> streamTask;
     private DensityMonitor densityMonitor;
     private volatile Function<UUID, String> densityStateProvider;
+    // Edge of the world cube [0,worldSize]^3; 0 until a producer sets it, and then left out of messages.
+    private volatile float worldSize;
 
     // Pluggable clock for deterministic testing - defaults to system time
     private volatile Clock clock = Clock.system();
@@ -174,7 +176,13 @@ public class MultiBubbleVisualizationServer {
 
                 return data;
             }).toList();
-            ctx.json(Map.of("bubbles", bubbleData));
+            var body = new HashMap<String, Object>();
+            float size = worldSize;
+            if (size > 0f) {
+                body.put("worldSize", size);
+            }
+            body.put("bubbles", bubbleData);
+            ctx.json(body);
         });
 
         // Density metrics
@@ -265,6 +273,21 @@ public class MultiBubbleVisualizationServer {
         });
 
         return javalin;
+    }
+
+    /**
+     * Sets the edge of the world cube {@code [0,worldSize]^3} the bubbles and entities live in. Every
+     * bubble message ({@code /ws/bubbles} and {@code /api/bubbles}) then carries it as {@code worldSize},
+     * so a page can size its world box, grid and camera from it. Call before {@link #start()} or before
+     * the first {@link #publishTopology}; a message built earlier has no {@code worldSize}.
+     *
+     * @param worldSize the world edge, greater than 0
+     */
+    public void setWorldSize(float worldSize) {
+        if (!(worldSize > 0f) || Float.isInfinite(worldSize)) {
+            throw new IllegalArgumentException("worldSize must be a positive number, got " + worldSize);
+        }
+        this.worldSize = worldSize;
     }
 
     /**
@@ -604,7 +627,12 @@ public class MultiBubbleVisualizationServer {
         var snap = snapshot;
         var bubbles = snap.bubbles();
         var sb = new StringBuilder();
-        sb.append("{\"bubbles\":[");
+        sb.append("{");
+        float size = worldSize;
+        if (size > 0f) {
+            sb.append("\"worldSize\":").append(size).append(",");
+        }
+        sb.append("\"bubbles\":[");
 
         for (int i = 0; i < bubbles.size(); i++) {
             if (i > 0) sb.append(",");

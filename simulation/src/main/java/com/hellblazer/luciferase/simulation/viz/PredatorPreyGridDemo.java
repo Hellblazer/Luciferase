@@ -112,10 +112,12 @@ public final class PredatorPreyGridDemo {
     }
 
     /**
-     * Connects a simulation to a server: topology events, the geometry after each change, one entity
+     * Connects a simulation to a server: the world size, topology events, the geometry after each change, one entity
      * frame per tick, and the density states the page shows. Call before {@code server.start()}.
      */
     static void wire(PredatorPreyGridSimulation simulation, MultiBubbleVisualizationServer server) {
+        // First, so the geometry message below already carries it: the page sizes its world from it.
+        server.setWorldSize(simulation.config().worldSize());
         publishGeometry(simulation, server);
         server.publishEntityFrame();
         simulation.addTopologyListener(server.getTopologyEventStream());
