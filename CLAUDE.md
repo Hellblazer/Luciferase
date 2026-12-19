@@ -88,7 +88,7 @@ Luciferase is a 3D spatial data structure and visualization library with these c
 | **render** | ESVO and ESVT rendering with LWJGL and OpenCL paths - 214 Java files |
 | **sentry** | Delaunay tetrahedralization for kinetic point tracking |
 | **portal** | JavaFX 3D visualization and mesh handling - 116 Java files |
-| **simulation** | Distributed simulation with deterministic testing support (Clock interface) - 314 Java files |
+| **simulation** | Distributed simulation with deterministic testing support (Clock interface) - 315 Java files |
 
 Counts are main-source `.java` files, recounted 2026-12-18, after 84 classes were deleted (76 with no reference, 8 used only by their own tests) across lucien, render, portal, simulation and sentry. The module list is the eight entries of the root `pom.xml` `<modules>` section. The `geometry` module was merged into `common` on 2026-12-17, and `dyada-java` moved to its own repository, https://github.com/Hellblazer/dyada-java.
 
