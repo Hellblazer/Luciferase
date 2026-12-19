@@ -38,7 +38,8 @@ public interface EntityBehavior {
      * bubble's own entities ({@link Perception#ownBubble}), enforcing {@link #sensingRadius()}. That adapter has
      * no run seed and no tick, so a behaviour that draws random numbers overrides this method and passes its own
      * stream. A class that implements neither this method nor the perception overload fails with an
-     * {@link UnsupportedOperationException} that names both; the two defaults never call each other in a loop.
+     * {@link UnsupportedOperationException} ("has no perception overload"); the two defaults never call each
+     * other in a loop.
      *
      * @param entityId  The entity to compute velocity for
      * @param position  Current entity position
@@ -57,8 +58,8 @@ public interface EntityBehavior {
      * entity's id and position, enforces {@link #sensingRadius()}, returns neighbours in id order, and supplies
      * the tick and the entity's random stream; see {@link Perception}.
      * <p>
-     * The default throws {@link UnsupportedOperationException}: a behaviour implements this method, the
-     * five-argument one, or both.
+     * The default throws {@link UnsupportedOperationException} ("has no perception overload"): a
+     * behaviour implements this method, the five-argument one, or both.
      *
      * @param perception what the entity senses this tick
      * @param velocity   Current entity velocity (may be modified or replaced)
@@ -67,8 +68,9 @@ public interface EntityBehavior {
      */
     default Vector3f computeVelocity(Perception perception, Vector3f velocity, float deltaTime) {
         throw new UnsupportedOperationException(
-            getClass().getName() + " implements neither computeVelocity(String, Point3f, Vector3f, EnhancedBubble, float)"
-            + " nor computeVelocity(Perception, Vector3f, float)");
+            getClass().getName() + " has no perception overload computeVelocity(Perception, Vector3f, float); a behaviour"
+            + " implements that overload, the five-argument computeVelocity(String, Point3f, Vector3f, EnhancedBubble,"
+            + " float), or both");
     }
 
     /**

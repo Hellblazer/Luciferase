@@ -184,7 +184,7 @@ public final class Perception {
      */
     public List<EntityRecord> withinRadius(float radius) {
         checkRadius(radius);
-        var found = new ArrayList<>(source.within(position, radius));
+        var found = candidates(radius);
         found.sort(BY_ID);
         return List.copyOf(found);
     }
@@ -204,11 +204,27 @@ public final class Perception {
             throw new IllegalArgumentException("k must be positive, got " + k);
         }
         checkRadius(maxRadius);
-        var found = new ArrayList<>(source.within(position, maxRadius));
+        var found = candidates(maxRadius);
         found.sort(Comparator.<EntityRecord>comparingDouble(this::distanceSquared).thenComparing(EntityRecord::id));
         var kept = new ArrayList<>(found.subList(0, Math.min(k, found.size())));
         kept.sort(BY_ID);
         return List.copyOf(kept);
+    }
+
+    /**
+     * What the source returns, less anything beyond {@code radius} of the anchor. The bound is the perception's
+     * own: it does not rest on the source having filtered by distance (the bubble's store does; a ghost source in
+     * step 3 may not).
+     */
+    private ArrayList<EntityRecord> candidates(float radius) {
+        float limit = radius * radius;
+        var kept = new ArrayList<EntityRecord>();
+        for (var r : source.within(position, radius)) {
+            if (distanceSquared(r) <= limit) {
+                kept.add(r);
+            }
+        }
+        return kept;
     }
 
     private float distanceSquared(EntityRecord r) {

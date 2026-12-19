@@ -173,7 +173,7 @@ class BehaviourPerceptionTest {
 
         var viaFive = assertThrows(UnsupportedOperationException.class,
                                    () -> neither.computeVelocity("e", AT, new Vector3f(), bubble(), 0.05f));
-        assertTrue(viaFive.getMessage().contains("implements neither"), viaFive.getMessage());
+        assertTrue(viaFive.getMessage().contains("has no perception overload"), viaFive.getMessage());
         assertThrows(UnsupportedOperationException.class,
                      () -> neither.computeVelocity(Perception.ownBubble(bubble(), "e", AT, 0f), new Vector3f(), 0.05f));
     }
@@ -201,5 +201,113 @@ class BehaviourPerceptionTest {
         bubble.addEntity("b", new Point3f(256f, 250f, 250f), EntityType.PREY);
 
         assertEquals(new Vector3f(2, 0, 0), onlyPerception.computeVelocity("e", AT, new Vector3f(), bubble, 0.05f));
+    }
+
+    // ---- The five-argument path refuses too ----------------------------------------------------------------------------
+
+    /** The default adapter passes the behaviour's declared radius on: asking for 50 when it declares 42 is refused. */
+    @Test
+    void theDefaultFiveArgumentAdapterEnforcesTheDeclaredRadius() {
+        EntityBehavior asksFifty = new EntityBehavior() {
+            @Override
+            public Vector3f computeVelocity(Perception perception, Vector3f velocity, float deltaTime) {
+                perception.withinRadius(50f);
+                return velocity;
+            }
+
+            @Override
+            public float sensingRadius() {
+                return 42f;
+            }
+
+            @Override
+            public float getAoiRadius() {
+                return 35f;
+            }
+
+            @Override
+            public float getMaxSpeed() {
+                return 1f;
+            }
+        };
+
+        var refused = assertThrows(IllegalArgumentException.class,
+                                   () -> asksFifty.computeVelocity("e", AT, new Vector3f(), bubble(), 0.05f));
+        assertTrue(refused.getMessage().contains("50.0") && refused.getMessage().contains("42.0"), refused.getMessage());
+    }
+
+    /**
+     * Prey and pack hunters build their own five-argument perception from {@code sensingRadius()}. A subclass that
+     * declares less than they query with is refused through that path, naming both numbers.
+     */
+    @Test
+    void preyAndPackHuntersFiveArgumentPathsEnforceTheirDeclaredRadius() {
+        var narrowPrey = new PreyBehavior(35.0f, 18.0f, 25.0f, 0.6f, 1.5f, 1.0f, 1.0f, 3.0f, WORLD, new Random(1)) {
+            @Override
+            public float sensingRadius() {
+                return 30f;
+            }
+        };
+        var preyRefusal = assertThrows(IllegalArgumentException.class,
+                                       () -> narrowPrey.computeVelocity("e", AT, new Vector3f(1, 0, 0), bubble(), 0.05f));
+        assertTrue(preyRefusal.getMessage().contains("42.0") && preyRefusal.getMessage().contains("30.0"), preyRefusal.getMessage());
+
+        var narrowPack = new PackHuntingBehavior(45.0f, 13.0f, 18.0f, 0.8f, WORLD, new Random(2)) {
+            @Override
+            public float sensingRadius() {
+                return 30f;
+            }
+        };
+        var packRefusal = assertThrows(IllegalArgumentException.class,
+                                       () -> narrowPack.computeVelocity("e", AT, new Vector3f(1, 0, 0), bubble(), 0.05f));
+        assertTrue(packRefusal.getMessage().contains("45.0") && packRefusal.getMessage().contains("30.0"), packRefusal.getMessage());
+    }
+
+    /** A composite has no perception overload: it dispatches by entity type through the five-argument method. */
+    @Test
+    void aCompositeHasNoPerceptionOverload() {
+        var composite = new CompositeEntityBehavior(prey());
+
+        var thrown = assertThrows(UnsupportedOperationException.class,
+                                  () -> composite.computeVelocity(Perception.ownBubble(bubble(), "e", AT, 0f), new Vector3f(), 0.05f));
+        assertTrue(thrown.getMessage().contains("has no perception overload"), thrown.getMessage());
+        assertTrue(thrown.getMessage().contains(CompositeEntityBehavior.class.getName()), thrown.getMessage());
+        assertDoesNotThrow(() -> composite.computeVelocity("e", AT, new Vector3f(1, 0, 0), bubble(), 0.05f),
+                           "its five-argument method still works");
+    }
+
+    // ---- Pack roles ---------------------------------------------------------------------------------------------------
+
+    /**
+     * Two hunters at exactly the same distance from the prey: the lower id leads. Alone with the prey a hunter
+     * pursues directly, which is what a leader does, so the leader's velocity equals its velocity without the
+     * other hunter and the follower's does not. Before the tie-break each ranked the other first, so neither led.
+     */
+    @Test
+    void hunterAtTheSameDistanceFromPreyAsAnotherLeadsOnTheLowerId() {
+        var prey = new Point3f(250f, 250f, 250f);
+        var a = new Point3f(242.5f, 250f, 270f);
+        var b = new Point3f(257.5f, 250f, 270f);
+        var heading = new Vector3f(0f, 0f, -10f);
+
+        var both = bubble();
+        both.addEntity("prey", prey, EntityType.PREY);
+        both.addEntity("a", a, EntityType.PREDATOR);
+        both.addEntity("b", b, EntityType.PREDATOR);
+        var aAlone = bubble();
+        aAlone.addEntity("prey", prey, EntityType.PREY);
+        aAlone.addEntity("a", a, EntityType.PREDATOR);
+        var bAlone = bubble();
+        bAlone.addEntity("prey", prey, EntityType.PREY);
+        bAlone.addEntity("b", b, EntityType.PREDATOR);
+
+        var pack = pack();
+        var lead = pack.computeVelocity(Perception.of(both, "a", a, 45f, 1L, 1L), new Vector3f(heading), 0.05f);
+        var follow = pack.computeVelocity(Perception.of(both, "b", b, 45f, 1L, 1L), new Vector3f(heading), 0.05f);
+        var leadAlone = pack.computeVelocity(Perception.of(aAlone, "a", a, 45f, 1L, 1L), new Vector3f(heading), 0.05f);
+        var followAlone = pack.computeVelocity(Perception.of(bAlone, "b", b, 45f, 1L, 1L), new Vector3f(heading), 0.05f);
+
+        assertEquals(leadAlone, lead, "the lower id leads: it pursues the prey directly");
+        assertNotEquals(followAlone, follow, "the higher id flanks: it does not pursue directly");
     }
 }

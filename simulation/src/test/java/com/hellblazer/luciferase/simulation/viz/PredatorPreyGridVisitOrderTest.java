@@ -21,6 +21,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -41,21 +42,49 @@ class PredatorPreyGridVisitOrderTest {
 
     @Test
     void theTrajectoryDoesNotChangeWhenLeavesAreVisitedInAnotherOrder() {
-        var gridOrder = trajectory(null);
+        var gridOrder = trajectory(sim -> { });
         assertTrue(gridOrder.splits() > 0, "the run must split, or ownership never changes");
         assertTrue(gridOrder.collapses() > 0, "the run must collapse, or the collapse path is not covered");
 
-        var byIdAscending  = trajectory(Comparator.comparing(EnhancedBubble::id));
-        var byIdDescending = trajectory(Comparator.comparing(EnhancedBubble::id).reversed());
-        var shuffled       = trajectory(Comparator.comparingInt((EnhancedBubble b) -> b.id().hashCode() * 0x9E3779B1));
+        var byIdAscending  = trajectory(sim -> sim.setVisitOrder(Comparator.comparing(EnhancedBubble::id)));
+        var byIdDescending = trajectory(sim -> sim.setVisitOrder(Comparator.comparing(EnhancedBubble::id).reversed()));
+        // A fixed permutation of the leaves: ordered by a mix of the leaf's key, so it is the same on every run
+        // (bubble ids are random, keys are not).
+        var shuffled = trajectory(sim -> sim.setVisitOrder(Comparator.comparingLong(b -> leafMix(sim, b))));
 
         for (var other : List.of(byIdAscending, byIdDescending, shuffled)) {
-            int first = firstDifference(gridOrder.digests(), other.digests());
-            assertEquals(-1, first, "the trajectory first differs at tick " + (first + 1)
-                                    + " (digest of ids, positions, velocities and owners)");
-            assertEquals(gridOrder.splits(), other.splits());
-            assertEquals(gridOrder.collapses(), other.collapses());
+            assertSameTrajectory(gridOrder, other);
         }
+    }
+
+    /**
+     * The order the store holds a bubble's entities in does not matter either: the tick sorts them by id. Each run
+     * shuffles the records the store returns, with a different seed, before the tick sorts them; the shuffle is the
+     * same as a store that was filled in another order.
+     */
+    @Test
+    void theTrajectoryDoesNotChangeWhenTheStoreHoldsEntitiesInAnotherOrder() {
+        var plain = trajectory(sim -> { });
+        for (long seed : new long[] { 5L, 6L, 7L }) {
+            assertSameTrajectory(plain, trajectory(sim -> sim.setStoreOrderShuffle(seed)));
+        }
+    }
+
+    private static void assertSameTrajectory(Run expected, Run actual) {
+        int first = firstDifference(expected.digests(), actual.digests());
+        assertEquals(-1, first, "the trajectory first differs at tick " + (first + 1)
+                                + " (digest of ids, positions, velocities and owners)");
+        assertEquals(expected.splits(), actual.splits());
+        assertEquals(expected.collapses(), actual.collapses());
+    }
+
+    /** A fixed function of a leaf's key and level (SplitMix64 finaliser), the same on every run. */
+    private static long leafMix(PredatorPreyGridSimulation sim, EnhancedBubble bubble) {
+        var key = sim.grid().getKeyForBubble(bubble.id());
+        long z = key.getLowBits() * 0x9E3779B97F4A7C15L + key.getHighBits() * 0xC2B2AE3D27D4EB4FL + key.getLevel() + 17L;
+        z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+        z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+        return z ^ (z >>> 31);
     }
 
     /** Index of the first tick whose digests differ, or -1 when the runs are equal. */
@@ -70,10 +99,10 @@ class PredatorPreyGridVisitOrderTest {
 
     private record Run(List<String> digests, int splits, int collapses) {}
 
-    /** Per-tick digest of every entity's id, position, velocity and owning leaf, for a run that visits leaves in {@code order}. */
-    private static Run trajectory(Comparator<EnhancedBubble> order) {
+    /** Per-tick digest of every entity's id, position, velocity and owning leaf, for a run set up by {@code setup}. */
+    private static Run trajectory(Consumer<PredatorPreyGridSimulation> setup) {
         try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
-            sim.setVisitOrder(order);
+            setup.accept(sim);
             var digests = new ArrayList<String>();
             for (int t = 1; t <= TICKS; t++) {
                 sim.tick();

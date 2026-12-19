@@ -104,14 +104,41 @@ class PerceptionTest {
         assertEquals(List.of("a", "b"), ids(perception.nearest(5, 500f)));
     }
 
-    /** The zero-radius perception reads its own bubble and nothing else: the source is the bubble's store, no ghosts. */
+    /**
+     * A zero-radius perception hands the radius it was asked for to its source, from the entity's own position:
+     * it neither refuses nor clamps. (A wider source, such as step 3's ghosts, is not added for radius zero.)
+     */
     @Test
-    void aZeroRadiusPerceptionSeesOnlyWhatItsSourceHolds() {
-        var own = new ArrayList<EntityRecord>();
-        own.add(record("own", 10f));
-        var perception = Perception.of((center, radius) -> own, "e", ORIGIN, 0f, 0L, 0L);
+    void aZeroRadiusPerceptionPassesTheRequestedRadiusAndTheAnchorToItsSource() {
+        var asked = new ArrayList<Object[]>();
+        var perception = Perception.of((center, radius) -> {
+            asked.add(new Object[] { new Point3f(center), radius });
+            return List.of();
+        }, "e", ORIGIN, 0f, 0L, 0L);
 
-        assertEquals(List.of("own"), ids(perception.withinRadius(1000f)));
+        perception.withinRadius(500f);
+        perception.nearest(3, 700f);
+
+        assertEquals(2, asked.size());
+        assertEquals(ORIGIN, asked.get(0)[0]);
+        assertEquals(500f, asked.get(0)[1]);
+        assertEquals(ORIGIN, asked.get(1)[0]);
+        assertEquals(700f, asked.get(1)[1]);
+    }
+
+    /** The bound is the perception's own: a source that returns an entity beyond the radius does not get it through. */
+    @Test
+    void aSourceThatReturnsEntitiesBeyondTheRadiusDoesNotGetThemThrough() {
+        var tooFar = List.of(record("near", 10f), record("edge", 25f), record("far", 26f), record("farther", 200f));
+        var perception = Perception.of((center, radius) -> tooFar, "e", ORIGIN, 25f, 0L, 0L);
+
+        assertEquals(List.of("edge", "near"), ids(perception.withinRadius(25f)));
+        assertEquals(List.of("near"), ids(perception.withinRadius(20f)));
+        assertEquals(List.of("edge", "near"), ids(perception.nearest(10, 25f)));
+        assertEquals(List.of("near"), ids(perception.nearest(10, 20f)));
+
+        var zero = Perception.of((center, radius) -> tooFar, "e", ORIGIN, 0f, 0L, 0L);
+        assertEquals(List.of("edge", "near"), ids(zero.withinRadius(25f)), "also at radius zero: the query radius bounds it");
     }
 
     // ---- Ordering -----------------------------------------------------------------------------------------

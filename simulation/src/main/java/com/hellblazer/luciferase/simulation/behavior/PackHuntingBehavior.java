@@ -165,8 +165,9 @@ public class PackHuntingBehavior implements EntityBehavior {
         var entityId = perception.entityId();
         var position = perception.position();
 
-        // The 20 nearest within the sensing radius, in id order. Capping at the radius gives the set the
-        // unbounded 20-nearest query gave once its results beyond the radius were dropped.
+        // The 20 nearest within the sensing radius, in id order. The query used to take the 20 nearest with no
+        // bound. The cap changes only which entities beyond the radius can appear among the 20, and none of them
+        // is used: chaseRange and packRadius lie inside the aoi, and a nearest prey beyond chaseRange means no hunt.
         var neighbors = perception.nearest(NEIGHBOUR_COUNT, aoiRadius);
 
         // Separate predators and prey
@@ -260,7 +261,8 @@ public class PackHuntingBehavior implements EntityBehavior {
 
         // Find closest prey
         var closestPrey = nearbyPrey.stream()
-            .min(Comparator.comparing(p -> distance(position, p.position())))
+            .min(Comparator.<EnhancedBubble.EntityRecord, Float>comparing(p -> distance(position, p.position()))
+                           .thenComparing(EnhancedBubble.EntityRecord::id))
             .orElse(null);
 
         if (closestPrey == null) {
@@ -276,8 +278,11 @@ public class PackHuntingBehavior implements EntityBehavior {
         var allPredators = new ArrayList<>(packMembers);
         allPredators.add(new EnhancedBubble.EntityRecord(entityId, position, EntityType.PREDATOR, 0L));
 
+        // An exact tie in distance goes to the lower id, so two hunters at the same distance cannot each rank the
+        // other as leader.
         var leader = allPredators.stream()
-            .min(Comparator.comparing(p -> distance(p.position(), closestPrey.position())))
+            .min(Comparator.<EnhancedBubble.EntityRecord, Float>comparing(p -> distance(p.position(), closestPrey.position()))
+                           .thenComparing(EnhancedBubble.EntityRecord::id))
             .orElse(null);
 
         if (leader == null || leader.id().equals(entityId)) {

@@ -49,9 +49,8 @@ class PredatorPreyGridSimulationTest {
      * far apart and prey are no faster). Both ticks are asserted. They are the same on the six-leaf grid as
      * they were on the 48-leaf grid, but the trajectory is not. Step 1c of RDR-024 (Luciferase-rfxk9.3) changed the
      * trajectory again, on purpose: neighbours are summed in id order, each entity draws from a stream of its own,
-     * and an entity that crosses a leaf face moves after every entity has decided. The two ticks did not move
-     * (the trajectory digest of this run did, and the default configuration's first collapse went from tick 480 to
-     * 500), so they are not re-derived here; {@link PredatorPreyGridVisitOrderTest} shows the order the tick visits
+     * and an entity that crosses a leaf face moves after every entity has decided. The two ticks above did
+     * not move, so they are not re-derived. {@link PredatorPreyGridVisitOrderTest} shows the order the tick visits
      * leaves in no longer matters. Shared with {@link PredatorPreyGridWebTest}.
      */
     static final PredatorPreyGridSimulation.Config SMALL =
