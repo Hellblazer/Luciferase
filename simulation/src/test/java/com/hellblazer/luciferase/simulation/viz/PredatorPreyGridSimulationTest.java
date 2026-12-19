@@ -9,6 +9,7 @@
 package com.hellblazer.luciferase.simulation.viz;
 
 import com.hellblazer.luciferase.lucien.tetree.Tet;
+import com.hellblazer.luciferase.simulation.bubble.TetreeBubbleGrid;
 import com.hellblazer.luciferase.simulation.topology.events.CollapseEvent;
 import com.hellblazer.luciferase.simulation.topology.events.SplitEvent;
 import org.junit.jupiter.api.Test;
@@ -305,23 +306,33 @@ class PredatorPreyGridSimulationTest {
         }
     }
 
-    /** At every accepted world size the wall keeps an entity where a leaf owns it, never on an upper face. */
+    /**
+     * At every accepted world size the wall keeps an entity where a leaf owns it, never on an upper face. It runs
+     * over a bare one-cube grid, not a simulation: the bound is a function of the world size alone, so no world
+     * is excluded by the sensing-radius clearance check.
+     */
     @Test
     void theWallKeepsEntitiesWhereALeafOwnsThem() {
+        int sizes = 0;
         for (float worldSize = 2f; worldSize <= 1048576f; worldSize *= 2) {
-            // No entities: this is about the bound and the grid, at sizes where a run would spawn nothing useful.
-            var empty = new PredatorPreyGridSimulation.Config(7L, worldSize, 1, 0, 0, 0, 40, 16, 10, 20, 1, 40);
-            try (var sim = new PredatorPreyGridSimulation(empty)) {
-                float hi = sim.innerMax();
-                assertTrue(hi < worldSize, "the bound " + hi + " must be below the edge of a world of " + worldSize);
-                var grid = sim.grid();
+            sizes++;
+            float hi = PredatorPreyGridSimulation.innerMax(worldSize);
+            assertTrue(hi < worldSize, "the bound " + hi + " must be below the edge of a world of " + worldSize);
+            var grid = new TetreeBubbleGrid((byte) 21);
+            try {
+                grid.createOneCubeBubbles(worldSize, 10L);
                 assertNotNull(grid.resolveLeafKey(grid.getSpatialIndex(), new javax.vecmath.Point3f(hi, hi, hi)),
                               "no leaf owns the innermost corner (" + hi + ") of a world of " + worldSize);
                 assertNotNull(grid.resolveLeafKey(grid.getSpatialIndex(), new javax.vecmath.Point3f(hi, 0.01f, hi / 2)));
                 assertNull(grid.resolveLeafKey(grid.getSpatialIndex(), new javax.vecmath.Point3f(worldSize, 0.01f, hi / 2)),
                            "the upper face is outside the six leaves; the bound is what keeps entities off it");
+            } finally {
+                for (var bubble : grid.getAllBubbles()) {
+                    bubble.close();
+                }
             }
         }
+        assertEquals(20, sizes, "world sizes 2 to 2^20");
     }
 
     private static PredatorPreyGridSimulation.Config withWorldSize(float worldSize) {

@@ -43,6 +43,12 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public class TopologyMetrics {
 
+    /**
+     * The split failure reason for a split refused because its children's clearance is not above R_max
+     * (RDR-024 step 4). A refusal is also a failed split, so it is counted in the totals as well.
+     */
+    public static final String SPLIT_REFUSED_CLEARANCE = "CLEARANCE_REFUSED";
+
     // Split operation metrics
     private final AtomicLong splitAttempts = new AtomicLong();
     private final AtomicLong splitsSuccessful = new AtomicLong();
@@ -107,6 +113,17 @@ public class TopologyMetrics {
     public void recordSplitFailure(String reason) {
         splitsFailed.incrementAndGet();
         splitFailuresByReason.computeIfAbsent(reason, k -> new AtomicLong()).incrementAndGet();
+    }
+
+    /**
+     * Splits refused because the children's clearance is not above R_max (RDR-024 Day 2 counter "splits refused
+     * by the clearance check"). Cumulative since construction or the last {@link #reset()}.
+     *
+     * @return the number of refused splits
+     */
+    public long splitsRefusedByClearance() {
+        var counter = splitFailuresByReason.get(SPLIT_REFUSED_CLEARANCE);
+        return counter == null ? 0L : counter.get();
     }
 
     /**
@@ -198,6 +215,7 @@ public class TopologyMetrics {
      * Metric names follow Prometheus naming conventions:
      * - topology_splits_successful_total
      * - topology_splits_failed_total
+     * - topology_splits_refused_clearance_total
      * - topology_merges_successful_total
      * - topology_merges_failed_total
      * - topology_moves_successful_total
@@ -211,6 +229,7 @@ public class TopologyMetrics {
         var metrics = new HashMap<String, Long>();
         metrics.put("topology_splits_successful_total", splitsSuccessful.get());
         metrics.put("topology_splits_failed_total", splitsFailed.get());
+        metrics.put("topology_splits_refused_clearance_total", splitsRefusedByClearance());
         metrics.put("topology_merges_successful_total", mergesSuccessful.get());
         metrics.put("topology_merges_failed_total", mergesFailed.get());
         metrics.put("topology_moves_successful_total", movesSuccessful.get());
