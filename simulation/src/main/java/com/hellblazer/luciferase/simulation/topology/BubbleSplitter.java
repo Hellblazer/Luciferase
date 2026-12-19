@@ -58,11 +58,27 @@ import java.util.function.Supplier;
  *   <li>No duplicates: EntityAccountant validates each entity in exactly one bubble</li>
  *   <li>Deadlock-free locking: ascending-UUID MutationLocks across source + all 8 children</li>
  *   <li>No orphans: outside-containment entities fall back to nearest child by Euclidean distance</li>
- *   <li>No stranded arrivals (Luciferase-uxgbi): the snapshot is taken and the source is removed from the grid
- *       under one hold of the source lock, so a writer that follows {@link MutationLocks} cannot add to the
- *       source in between. An unlocked arrival is redistributed by the drain loop, or fails the split with a
- *       rollback when the source cannot be emptied. Every accounted entity is under a live bubble afterwards.</li>
+ *   <li>Arrivals into the source (Luciferase-uxgbi): the entity count, the snapshot and the grid removal of the
+ *       source happen under one hold of the source and child locks. A writer that follows {@link MutationLocks}
+ *       and has not yet resolved its target waits for the removal and then routes to a child. A writer that
+ *       resolved the source before the split and queued on its lock must re-check, after it has the locks,
+ *       that the source is still in the grid ({@code TetrahedralMigration} does). A writer that adds to the
+ *       source without the lock is redistributed by the drain loop while the loop runs, and fails the split
+ *       with a rollback when the source still holds entities after the last pass.</li>
  * </ul>
+ * <p>
+ * <b>Not covered</b> (open, so splits are not yet safe on a live tick path):
+ * <ul>
+ *   <li>An unlocked add to the source after the drained check and before {@code removeBubble} is not caught
+ *       and strands the entity. {@code EntityPhysicsManager.updateBubbleEntities} writes without the lock
+ *       (Luciferase-pwhyp).</li>
+ *   <li>No catch surrounds the lock body: an exception in mid-drain leaves the children and the source in the
+ *       grid with partial moves, and {@code removeChildBubbles} does not check that a child is empty
+ *       (Luciferase-vm9ja).</li>
+ * </ul>
+ * <p>
+ * The 8 children are in the grid from step 4, before any lock is taken, so a writer can already route to and
+ * add to them while the split runs.
  * <p>
  * Phase B-core (RDR-018 AC-2.5): Bey-refinement geometry.
  *
@@ -150,6 +166,16 @@ public class BubbleSplitter {
      * ALL 8 children are kept on the SUCCESS path (empty children are valid leaves for migration).
      * On FAILURE/abort paths all 8 children are removed and the parent is preserved.
      * <p>
+     * Failure modes, each reported through {@link SplitExecutionResult#success()} and a
+     * {@code recordSplitFailure} reason: {@code SOURCE_BUBBLE_NOT_FOUND}, {@code NO_GRID_KEY},
+     * {@code MAX_LEVEL_EXCEEDED}, {@code CHILD_KEY_COLLISION}, {@code MOVE_FAILED},
+     * {@code ALL_CHILDREN_EMPTY}, and {@code SOURCE_NOT_DRAINED}. The last means writers kept adding to the
+     * source faster than the {@code MAX_DRAIN_PASSES} (4) drain passes emptied it, or the accountant lists an
+     * entity under the source that its store does not hold. The splitter has then rolled itself back
+     * ({@link SplitExecutionResult#stateRestored()} is true). <b>Caller contract</b>: back off and retry
+     * later; do not treat it as a permanent refusal, and do not replay a pre-split snapshot of the accountant
+     * over it.
+     * <p>
      * The {@link SplitProposal}'s embedded {@link SplitPlane} is no longer consulted for
      * geometry or key selection; it may remain present in the proposal for consensus
      * compatibility but is ignored by this method.
@@ -222,16 +248,18 @@ public class BubbleSplitter {
 
         // 5. Acquire ascending-UUID locks: source + all 8 children (deadlock-free, n7io1).
         //
-        // children[0..7] are freshly created and not yet visible to concurrent writers
-        // (no other thread has a reference), so in practice only the source lock contends.
-        // We still include all children in the lock call to honour the invariant.
+        // The children are already in the grid (step 4), so writers can route to them while the split
+        // runs; their locks are taken with the source so that a writer that does is serialized with the
+        // redistribution.
         //
         // The lock is held from the snapshot to the source's removal from the grid (Luciferase-uxgbi).
         // Taking the snapshot before the lock, or releasing the lock before removeBubble, left a window in
         // which an entity migrating INTO the source was never redistributed and stayed in the accountant
         // under a bubble that no longer existed. A writer that follows the MutationLocks protocol now waits
-        // for the removal; one that does not (it adds to the source without the lock) is caught by the
-        // drain loop and the drained check below.
+        // for the removal. A writer that resolved the source before the split and queued on its lock must
+        // re-check the grid once it has the lock (TetrahedralMigration does). A writer that adds without the
+        // lock is redistributed by the drain loop, or fails the split in the drained check; an unlocked add
+        // after the drained check and before removeBubble is still not caught (Luciferase-pwhyp).
         var allBubbles = new EnhancedBubble[9];
         allBubbles[0] = sourceBubble;
         System.arraycopy(childBubbles, 0, allBubbles, 1, 8);
@@ -378,7 +406,7 @@ public class BubbleSplitter {
             log.error("[SPLIT-{}] Entity validation failed: {}", correlationId, validation.details());
             return new SplitExecutionResult(false,
                                             "Entity validation failed: " + validation.details().get(0),
-                                            allChildIds, entitiesBefore, entitiesBefore, 0);
+                                            allChildIds, entitiesBefore, entitiesBefore, 0, false);
         }
 
         log.info("[SPLIT-{}] Bey split successful: {} redistributed across 8 children "
@@ -389,7 +417,7 @@ public class BubbleSplitter {
         metrics.recordSplitSuccess();
 
         return new SplitExecutionResult(true, "Bey split successful",
-                                        allChildIds, entitiesBefore, entitiesBefore, entitiesRedistributed);
+                                        allChildIds, entitiesBefore, entitiesBefore, entitiesRedistributed, false);
     }
 
     // -----------------------------------------------------------------------
@@ -474,6 +502,13 @@ public class BubbleSplitter {
      * @param entitiesBefore        entity count in source before split
      * @param entitiesAfter         total entity count snapshot after split (== entitiesBefore for a conserving split)
      * @param entitiesRedistributed number of entities actually moved into child bubbles
+     * @param stateRestored         true when the splitter has itself left the grid and the accountant as it found
+     *                              them (success is always false then): the failure happened before any change, or
+     *                              the splitter rolled back every change it made. A caller that keeps its own
+     *                              pre-operation snapshot must then not replay it: entities that other writers moved
+     *                              after the snapshot would be reverted in the accountant but not in the stores.
+     *                              False on success, and on the failure after the source was removed, which leaves
+     *                              the grid changed and needs the caller's rollback.
      */
     public record SplitExecutionResult(
         boolean success,
@@ -481,11 +516,12 @@ public class BubbleSplitter {
         List<UUID> childBubbleIds,
         int entitiesBefore,
         int entitiesAfter,
-        int entitiesRedistributed
+        int entitiesRedistributed,
+        boolean stateRestored
     ) {
-        /** Convenience constructor for failure paths. */
+        /** Failure that changed nothing, or that the splitter rolled back completely. */
         static SplitExecutionResult failure(String reason) {
-            return new SplitExecutionResult(false, reason, List.of(), 0, 0, 0);
+            return new SplitExecutionResult(false, reason, List.of(), 0, 0, 0, true);
         }
     }
 }

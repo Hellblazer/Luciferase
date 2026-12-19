@@ -262,7 +262,14 @@ public class TopologyExecutor implements OperationTracker {
                     success = result.success();
                     message = result.message();
                     if (!success) {
-                        rollback(snapshot, "Split failed: " + message);
+                        // A splitter that restored its own changes (every failure before the source was
+                        // removed) leaves the accountant and the stores in step. Replaying our snapshot
+                        // on top would move the accountant entry of every entity that another writer
+                        // moved after the snapshot back to its old bubble, while its store entry stays
+                        // put (Luciferase-uxgbi). So the structural undo still runs, the entity restore
+                        // does not. A failure after the source was removed leaves the grid changed and
+                        // takes the full rollback.
+                        rollback(snapshot, "Split failed: " + message, !result.stateRestored());
                     }
                     // entitiesRedistributed is the actual relocation count, not
                     // (after - before): a conserving split has after == before, so that
@@ -448,6 +455,15 @@ public class TopologyExecutor implements OperationTracker {
      * @param reason   human-readable reason for the rollback
      */
     private void rollback(Map<UUID, Set<UUID>> snapshot, String reason) {
+        rollback(snapshot, reason, true);
+    }
+
+    /**
+     * @param restoreEntities false skips Step 2 (the entity restore) for an operation that has already
+     *                        put the accountant back itself; grid undo and the purge of empty transient
+     *                        bubbles still run
+     */
+    private void rollback(Map<UUID, Set<UUID>> snapshot, String reason, boolean restoreEntities) {
         log.warn("ROLLBACK TRIGGERED: {}", reason);
         log.warn("Snapshot state: {} bubbles with {} total entities",
                 snapshot.size(),
@@ -488,7 +504,8 @@ public class TopologyExecutor implements OperationTracker {
         int restored = 0;
         int failed = 0;
 
-        for (var entry : snapshot.entrySet()) {
+        var toRestore = restoreEntities ? snapshot : Map.<UUID, Set<UUID>>of();
+        for (var entry : toRestore.entrySet()) {
             var snapBubble = entry.getKey();
             for (var entityId : entry.getValue()) {
                 var current = accountant.getLocationOfEntity(entityId);

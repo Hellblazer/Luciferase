@@ -22,6 +22,7 @@ import com.hellblazer.luciferase.lucien.tetree.Tet;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.MutationLocks;
+import com.hellblazer.luciferase.simulation.bubble.TetrahedralMigration;
 import com.hellblazer.luciferase.simulation.bubble.TetreeBubbleGrid;
 import com.hellblazer.luciferase.simulation.config.WorldBounds;
 import com.hellblazer.luciferase.simulation.distributed.integration.EntityAccountant;
@@ -52,7 +53,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * <p>
  * The interleavings are forced without sleeps or thread timing: an {@link EntityAccountant}
  * subclass runs a one-shot action at a fixed point inside {@link BubbleSplitter#execute} (the
- * count the splitter takes of the source, and the first accountant move), and an
+ * count the splitter takes of the source, and the first accountant move, and every move out of the source), and an
  * {@link OperationTracker} runs the arrival from another thread at the instant the splitter
  * announces the source removal.
  *
@@ -123,23 +124,27 @@ class BubbleSplitArrivalTest {
     }
 
     /**
-     * An arriver that follows the mutation-lock protocol and starts after the splitter moved
-     * everything but before the source leaves the grid. The splitter must keep the source lock
-     * until the source is gone, so the arriver cannot land in it; the arriver revalidates once it
-     * has the locks and leaves the entity in the peer when the source is no longer live.
+     * The production migration writer ({@link TetrahedralMigration#checkMigrations}) starts at the
+     * instant the splitter announces the source removal: after the last move, with the source still in
+     * the grid. The splitter must still hold the locks then, so the migration is held back until the
+     * split is done, and the entity it moves ends in a live bubble. The old splitter had released the
+     * locks by then and the migration ran to completion inside the window.
      */
     @Test
-    void arrivalBetweenLastMoveAndRemoval_cannotLandInRemovedSource() throws Exception {
+    void productionMigrationStartingBeforeRemoval_isHeldUntilTheSplitIsDone() throws Exception {
         populate(source, 40);
-        var arrival = addToPeer();
-        var arriver = new Thread(() -> {
-            try (var ignored = MutationLocks.lock(peer, source)) {
-                if (grid.getBubbleById(source.id()) == null) {
-                    return; // source was removed while we waited: the entity stays in the peer
-                }
-                arriveLocked(arrival);
-            }
-        }, "arriver");
+        var target = interiorPoint();
+        var origin = grid.getAllBubbles().stream()
+                         .filter(b -> !b.id().equals(source.id()))
+                         .max(java.util.Comparator.comparingDouble(b -> distance2(centroid(grid, b), target)))
+                         .orElseThrow();
+        var migrant = UUID.randomUUID();
+        origin.addEntity(migrant.toString(), target, null);
+        accountant.register(origin.id(), migrant);
+        int storeTotalBefore = storeTotal();
+
+        var migration = new TetrahedralMigration(grid, grid.getSpatialIndex());
+        var arriver   = new Thread(() -> migration.checkMigrations(1L), "arriver");
 
         var tracker = new OperationTracker() {
             @Override
@@ -151,13 +156,15 @@ class BubbleSplitArrivalTest {
                     return;
                 }
                 arriver.start();
-                // Wait until the arriver is either done (the splitter did not hold the source lock)
-                // or queued behind the splitter on it. One of the two always becomes true.
+                // The arriver is either finished or queued on a lock the splitter holds (the scan of
+                // the source or of a child, or the migration's own locks). One of the two always
+                // becomes true.
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-                while (arriver.isAlive() && !source.getMutationLock().hasQueuedThread(arriver)) {
-                    assertTrue(System.nanoTime() < deadline, "arriver neither finished nor queued on the source lock");
+                while (arriver.isAlive() && !queuedOnAnyGridBubble(arriver)) {
+                    assertTrue(System.nanoTime() < deadline, "arriver neither finished nor queued on a lock");
                     LockSupport.parkNanos(100_000L);
                 }
+                assertTrue(arriver.isAlive(), "the migration must not run to completion while the splitter holds the locks");
             }
         };
 
@@ -167,7 +174,15 @@ class BubbleSplitArrivalTest {
         assertFalse(arriver.isAlive(), "arriver must finish once the splitter releases the locks");
         assertTrue(result.success(), "split must succeed: " + result.message());
         assertNull(grid.getBubbleById(source.id()), "source must be removed");
-        assertInvariants(46);
+        assertFalse(source.getEntities().contains(migrant.toString()), "the removed source must not receive the entity");
+        int holders = 0;
+        for (var bubble : grid.getAllBubbles()) {
+            if (bubble.getEntities().contains(migrant.toString())) {
+                holders++;
+            }
+        }
+        assertEquals(1, holders, "the migrant must be in exactly one live bubble");
+        assertEquals(storeTotalBefore, storeTotal(), "store-side total must be conserved");
     }
 
     /**
@@ -194,6 +209,59 @@ class BubbleSplitArrivalTest {
         assertTrue(accountant.entitiesInBubble(source.id()).contains(stray));
         assertEveryAccountedEntityUnderLiveBubble();
         assertTrue(accountant.validate().success());
+    }
+
+    /**
+     * Arrivals that outrun the splitter's drain passes: one more entity reaches the source for every
+     * entity the splitter moves out, so the store is never empty at the end of the last pass. The
+     * splitter must fail and roll back instead of removing a source that still holds entities.
+     */
+    @Test
+    void arrivalsOutrunningTheDrain_failTheSplitAndRollBack() {
+        populate(source, 40);
+        var arrivals = addArrivalsToPeer(200);
+        accountant.afterEveryMoveFrom(source.id(), () -> arriveNext(arrivals));
+        int bubblesBefore = grid.getBubbleCount();
+
+        var result = split();
+
+        assertFalse(result.success(), "a source that keeps refilling must fail the split: " + result.message());
+        assertEquals(1L, metrics.getSplitMetrics().failedSplits());
+        assertNotNull(grid.getBubbleById(source.id()), "source must stay in the grid");
+        assertEquals(bubblesBefore, grid.getBubbleCount(), "the failed split leaves no child bubbles");
+        assertAgreement();
+        assertEveryAccountedEntityUnderLiveBubble();
+        assertEquals(245, accountedTotal(), "no entity lost");
+    }
+
+    /**
+     * The same refilling source through {@link TopologyExecutor#execute}. After the splitter has rolled
+     * itself back, the executor's own rollback must not move accountant entries of entities that
+     * arrived after its snapshot back to the bubbles they left: their store entries stay in the source,
+     * and the accountant would then disagree with the stores and every retry would fail with
+     * MOVE_FAILED. A retry without arrivals must succeed.
+     */
+    @Test
+    void executorRollbackAfterRefillingSource_keepsAccountantAndStoresInAgreement() {
+        populate(source, 40);
+        var arrivals = addArrivalsToPeer(200);
+        accountant.afterEveryMoveFrom(source.id(), () -> arriveNext(arrivals));
+        var executor = new TopologyExecutor(grid, accountant, metrics);
+
+        var failed = executor.execute(proposal());
+
+        assertFalse(failed.success(), "the refilling source must fail the split: " + failed.message());
+        assertNotNull(grid.getBubbleById(source.id()), "source must stay in the grid");
+        assertAgreement();
+        assertEveryAccountedEntityUnderLiveBubble();
+        assertEquals(245, accountedTotal(), "no entity lost");
+
+        // Retry once the arrivals have stopped.
+        accountant.afterEveryMoveFrom(source.id(), null);
+        var retry = executor.execute(proposal());
+
+        assertTrue(retry.success(), "a retry without arrivals must succeed: " + retry.message());
+        assertInvariants(245);
     }
 
     // -----------------------------------------------------------------------------------------------
@@ -236,6 +304,67 @@ class BubbleSplitArrivalTest {
             var id = UUID.randomUUID();
             peer.addEntity(id.toString(), interiorPoint(), null);
             accountant.register(peer.id(), id);
+        }
+    }
+
+    /** {@code count} more entities in the peer, destined to migrate into the source one by one. */
+    private java.util.ArrayDeque<UUID> addArrivalsToPeer(int count) {
+        var queue = new java.util.ArrayDeque<UUID>();
+        for (int i = 0; i < count; i++) {
+            queue.add(addToPeer());
+        }
+        return queue;
+    }
+
+    private void arriveNext(java.util.ArrayDeque<UUID> arrivals) {
+        var id = arrivals.poll();
+        if (id != null) {
+            arrive(id);
+        }
+    }
+
+    private boolean queuedOnAnyGridBubble(Thread thread) {
+        for (var bubble : grid.getAllBubbles()) {
+            if (bubble.getMutationLock().hasQueuedThread(thread)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Store-side entity total over every grid bubble and the peer. */
+    private int storeTotal() {
+        int total = peer.entityCount();
+        for (var bubble : grid.getAllBubbles()) {
+            total += bubble.entityCount();
+        }
+        return total;
+    }
+
+    private static Point3f centroid(TetreeBubbleGrid g, EnhancedBubble bubble) {
+        var v = Tet.tetrahedron(g.getKeyForBubble(bubble.id())).coordinates();
+        return new Point3f((v[0].x + v[1].x + v[2].x + v[3].x) / 4f, (v[0].y + v[1].y + v[2].y + v[3].y) / 4f,
+                           (v[0].z + v[1].z + v[2].z + v[3].z) / 4f);
+    }
+
+    private static double distance2(Point3f a, Point3f b) {
+        double dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
+        return dx * dx + dy * dy + dz * dz;
+    }
+
+    private int accountedTotal() {
+        return accountant.getDistribution().values().stream().mapToInt(Integer::intValue).sum();
+    }
+
+    /** For the source (if live), every grid bubble and the peer: accountant and store hold the same ids. */
+    private void assertAgreement() {
+        var bubbles = new java.util.ArrayList<>(grid.getAllBubbles());
+        bubbles.add(peer);
+        for (var bubble : bubbles) {
+            var held = new HashSet<UUID>();
+            bubble.getEntities().forEach(e -> held.add(UUID.fromString(e)));
+            assertEquals(accountant.entitiesInBubble(bubble.id()), held,
+                         "accountant and store must agree for bubble " + bubble.id());
         }
     }
 
@@ -307,10 +436,18 @@ class BubbleSplitArrivalTest {
         private final AtomicReference<Runnable> beforeCount = new AtomicReference<>();
         private final AtomicReference<Runnable> afterMove   = new AtomicReference<>();
         private volatile UUID                   countedBubble;
+        private volatile UUID                   movedFrom;
+        private volatile Runnable               afterEveryMove;
 
         void beforeFirstCountOfSource(UUID sourceId, Runnable action) {
             countedBubble = sourceId;
             beforeCount.set(action);
+        }
+
+        /** Runs {@code action} after every successful move out of {@code bubbleId}; {@code null} stops it. */
+        void afterEveryMoveFrom(UUID bubbleId, Runnable action) {
+            movedFrom      = bubbleId;
+            afterEveryMove = action;
         }
 
         void afterFirstMove(Runnable action) {
@@ -330,6 +467,10 @@ class BubbleSplitArrivalTest {
             boolean moved = super.moveBetweenBubbles(entityId, fromBubble, toBubble);
             if (moved) {
                 runOnce(afterMove);
+                var every = afterEveryMove;
+                if (every != null && fromBubble.equals(movedFrom)) {
+                    every.run();
+                }
             }
             return moved;
         }
