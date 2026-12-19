@@ -4,7 +4,7 @@
 **Status**: Active
 **Owner**: Render module maintainers
 
-Counts in this file were taken from the tree on 2026-12-18: 215 main Java files, 186 test Java files, 178 test classes with `@Test` methods (1,902 `@Test` annotations).
+Counts in this file were taken from the tree on 2026-12-18: 214 main Java files, 186 test Java files, 178 test classes with `@Test` methods (1,902 `@Test` annotations).
 
 ## Overview
 
