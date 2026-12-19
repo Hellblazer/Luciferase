@@ -1,18 +1,28 @@
-# Simple Local Demo (Single Process)
+# Predator-Prey Grid Demo (Single Process)
 
-**Purpose**: Single-process predator-prey animation with a browser visualization
+**Purpose**: Single-process predator-prey animation on a bubble grid whose bubbles split and collapse as herds move, shown in a browser
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-18
 
 ---
 
 ## Overview
 
-`PredatorPreyGridDemo` runs in one JVM. It creates a grid of 64 `EnhancedBubble` cells (4 x 4 x 4 on a `TetreeBubbleGrid`), places 1800 prey and 10 predators in them, and advances the simulation with PrimeMover's `RealTimeController` at 50 ms per tick (20 TPS). No network channel is used between the bubbles.
+`PredatorPreyGridDemo` runs in one JVM. `PredatorPreyGridSimulation` builds a `TetreeBubbleGrid` partition of the world `[0,100]^3` (`createBubbles(1, WorldBounds(0,100), 10)`, 48 level-15 cells) and spawns about 1100 entities in it: three herds of 260 prey, 300 scattered prey and 40 predators. The positions are raw Tetree coordinates; nothing is scaled.
 
-The visualization is a web page served by `MultiBubbleVisualizationServer` over WebSocket. It is not a JavaFX window.
+Entity ownership is the grid's router: after every move, `TetreeBubbleGrid.resolveLeafKey` returns the deepest leaf bubble that contains the entity's position, and the entity migrates there through `EntityAccountant.moveBetweenBubbles`.
 
-**Source**: `simulation/src/main/java/com/hellblazer/luciferase/simulation/viz/PredatorPreyGridDemo.java`
+Topology changes go through `TopologyExecutor.execute`, checked once a second:
+
+- A bubble with more than 150 entities gets a `SplitProposal` and is replaced by its 8 Bey children. A cell is refined one level at most.
+- Eight sibling leaves with fewer than 60 entities in total get a `CollapseProposal` and are replaced by their parent. A new leaf set cannot collapse for 15 s after its split, and a collapsed parent cannot split for 15 s.
+- The demo never sends a `MergeProposal`. An arbitrary two-bubble merge is rejected by design (RDR-018); `CollapseProposal` is the merge.
+
+Each herd steers toward a waypoint that changes every 20 s, so a herd fills a cell, the cell splits, the herd moves on and the children collapse. The first splits come at about 1 s, the first collapse at about 20 s.
+
+The visualization is a web page served by `MultiBubbleVisualizationServer` over WebSocket. It is not a JavaFX window. The simulation ticks every 50 ms (20 TPS) on one scheduler thread; the demo does not use PrimeMover.
+
+**Sources**: `simulation/src/main/java/com/hellblazer/luciferase/simulation/viz/PredatorPreyGridDemo.java` (launcher and web server wiring), `PredatorPreyGridSimulation.java` (simulation), page in `simulation/src/main/resources/web/predator-prey-grid.{html,js}`.
 
 ---
 
@@ -20,49 +30,37 @@ The visualization is a web page served by `MultiBubbleVisualizationServer` over 
 
 ```bash
 cd simulation
-mvn process-classes exec:java \
+mvn exec:java \
   -Dexec.mainClass="com.hellblazer.luciferase.simulation.viz.PredatorPreyGridDemo" \
   -Dexec.args="7081"
 ```
 
-The port argument is optional; it defaults to 7081. Then open `http://localhost:7081/predator-prey-grid.html` (the page is `src/main/resources/web/predator-prey-grid.html`).
+The port is the first argument, else the `predatorprey.port` system property, else 7081. `-Dpredatorprey.runSeconds=90` stops the demo after 90 s; without it the demo runs until you stop it with Ctrl+C. Open `http://localhost:7081/predator-prey-grid.html`.
 
-The `process-classes` phase is required. PrimeMover transforms `@Entity` classes in that phase, and `mvn exec:java` alone fails with a "should have been rewritten" error.
+From an IDE or Maven test runner, `PredatorPreyGridWebDemo` (a JUnit class in the test tree) starts the same demo: `mvn test -pl simulation -Dtest=PredatorPreyGridWebDemo`.
 
-Stop it with Ctrl+C.
+The log prints a `PPDEMO` line every 100 ticks with the entity total seen by the accountant, by the bubbles and as distinct ids, the validation result, and the split and collapse counts. The three totals stay equal.
 
 ---
 
-## What the demo exercises
+## What the page shows
 
-- **Spatial indexing**: each `EnhancedBubble` holds its entities in a Tetree index. The grid is a `TetreeBubbleGrid`.
-- **Behavior**: `PreyBehavior` and `PackHuntingBehavior` (in `behavior/`) compute the entity updates.
-- **Simulation loop**: `SimulationEntity` is a `@Entity` that calls `Kronos.sleep(TICK_INTERVAL_NS)` each tick.
-- **Accounting**: `EntityAccountant` (`distributed/integration/`) checks entity counts.
-- **Visualization**: bubble bounds and entity positions are sent to the browser through `MultiBubbleVisualizationServer`.
+Each bubble is drawn as its tetrahedron, coloured by density state. A split flashes the source bubble white; a collapse flashes the 8 child bubbles orange; the new outlines replace the old ones when the flash ends. The panel counts splits and collapses since the page loaded.
 
 ---
 
 ## Changing the demo
 
-Constants at the top of `PredatorPreyGridDemo.java`:
-
-- `PREY_COUNT` (1800) and `PREDATOR_COUNT` (10); `TOTAL_ENTITIES` is their sum.
-- `TICK_INTERVAL_NS` (50 ms).
-
-The grid is built in `createSpatialGrid(bubbleGrid, 4, 50f, 10)`: grid size 4, cell size 50, target frame time 10 ms.
-
-The class Javadoc gives a 2 x 2 x 2 grid with 900 prey and 100 predators. The constants in the code are the values the example uses.
+`PredatorPreyGridSimulation.Config.defaults()` holds the seed, herd count and size, scattered prey, predators, split threshold (150), collapse threshold (60), topology check interval (20 ticks), minimum leaf age (300 ticks), refinement depth (1 level) and herd hop interval (400 ticks).
 
 ---
 
 ## Troubleshooting
 
-- **Transformation error**: use `process-classes`, not `compile`.
 - **Browser shows nothing**: check the port in the console log, and that the URL uses the same port.
-- **Low frame rate**: the grid and entity counts set the load. The demo does not record performance figures.
+- **Low frame rate**: the entity count and the number of bubbles set the load. The demo does not record performance figures.
 
 ---
 
-**Document Version**: 2.0
-**Last Updated**: 2026-12-16
+**Document Version**: 3.0
+**Last Updated**: 2026-12-18

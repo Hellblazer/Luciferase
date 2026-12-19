@@ -130,8 +130,8 @@ class TopologyEvolutionTest {
         var result = executor.execute(proposal);
 
         // RDR-018 AC-4: an arbitrary two-bubble merge is fenced (it would untile bubble2's region).
-        // The "natural merge evolution" is no longer a supported single-step operation; it becomes
-        // available once B-core (AC-2.5) supplies coverage-preserving sibling-collapse merges.
+        // A two-bubble MergeProposal stays rejected by design. The merge that preserves coverage is
+        // CollapseProposal (8 sibling leaves into their parent), which TopologyExecutor already runs.
         assertFalse(result.success(), "Arbitrary two-bubble merge must be fenced (RDR-018 AC-4): " + result.message());
         assertEquals(500, totalEntitiesBefore, "Should start with 500 entities");
         assertEquals(500, getTotalEntityCount(), "Entity count must be conserved by a fenced merge");

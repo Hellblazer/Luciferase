@@ -49,8 +49,8 @@ import static org.mockito.Mockito.doReturn;
  * <b>RDR-018 AC-4:</b> the public {@link BubbleMerger#execute} entry point now hard-fences every
  * arbitrary two-bubble merge (it would punch a partition coverage hole — see
  * {@link BubbleMergerCoverageFenceTest}). The move machinery these tests exercise is still
- * correct and is the foundation B-core (AC-2.5) will wrap with a coverage-preserving re-tile, so
- * they drive it directly through the package-private {@link BubbleMerger#executeMerge} seam.
+ * correct. The merge that preserves coverage is {@code CollapseProposal} ({@code executeCollapse});
+ * these tests drive the two-bubble mechanism directly through the package-private {@link BubbleMerger#executeMerge} seam.
  * Tests of the public contract that survive unchanged (null proposal, "not found") still call
  * {@link BubbleMerger#execute}.
  *
