@@ -43,7 +43,7 @@ mvn test -pl simulation -Dtest=TopologyEvolutionTest
 ## Safety properties the tests exercise
 
 - Proposals are validated before voting (`ByzantineTopologyTest` covers rejection of invalid proposals).
-- `TopologyExecutorSplitFenceTest` covers the split fence in the executor.
+- `TopologyExecutorSplitTest` covers a split through the executor's public `execute` on a partition grid, and the permanent rejection of `MergeProposal`.
 - Entity count conservation is checked after operations (`TopologyConsistencyValidator`, and `EntityAccountant` in `distributed/integration`).
 
 ## Performance

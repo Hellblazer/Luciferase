@@ -99,8 +99,7 @@ class DynamicTopologyDemo {
         );
 
         System.out.println("Executing split proposal...");
-        // TODO(RDR-018 AC-2.5): revert to executor.execute() once the split fence lifts.
-        var splitResult0 = executor.executeInternal(splitProposal0); // public execute(SplitProposal) fenced — RDR-018 AC-0; demo drives the mechanism
+        var splitResult0 = executor.execute(splitProposal0);
         System.out.println("Split result: " + (splitResult0.success() ? "SUCCESS" : "FAILED"));
         System.out.println("  " + splitResult0.message());
 
@@ -130,8 +129,7 @@ class DynamicTopologyDemo {
         );
 
         System.out.println("Executing split proposal...");
-        // TODO(RDR-018 AC-2.5): revert to executor.execute() once the split fence lifts.
-        var splitResult1 = executor.executeInternal(splitProposal1); // public execute(SplitProposal) fenced — RDR-018 AC-0; demo drives the mechanism
+        var splitResult1 = executor.execute(splitProposal1);
         System.out.println("Split result: " + (splitResult1.success() ? "SUCCESS" : "FAILED"));
         System.out.println("  " + splitResult1.message());
 

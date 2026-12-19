@@ -19,9 +19,9 @@ substantive-critic; T2 critique/review memos retained per bead):
 | AC | What | Bead |
 |----|------|------|
 | AC-0 | `TopologyExecutor.execute()` returns documented failure (not exception/no-op) on `SplitProposal` pre-B-core; pinning test | a4ser |
-| AC-4 | Merge coverage-hole hard-fenced fail-loud (interim), then superseded by real merge (q37mx) | t8lg1 |
+| AC-4 | Merge coverage-hole hard-fenced fail-loud (interim), the fence on an arbitrary two-bubble `MergeProposal` stays by design; the coverage-preserving merge is `CollapseProposal` (q37mx) | t8lg1 |
 | AC-2.5 | `BubbleSplitter` redesigned as true Bey refinement (parent L leaf → 8 L+1 children, assigned by `contains12DOP`); `SplitPlaneStrategy` no longer selects keys; `AdaptiveSplitPolicy.performSplit` replaced | 6a5o7 |
-| AC-3 prereq | Coverage-preserving inverse-Bey sibling-collapse merge (re-tile + atomic parent re-registration; lifts AC-4 fence) | q37mx |
+| AC-3 prereq | Coverage-preserving inverse-Bey sibling-collapse merge (re-tile + atomic parent re-registration; `CollapseProposal` is un-fenced, the AC-4 fence on `MergeProposal` stays) | q37mx |
 | AC-1 | Option B design validated: leaf-partition invariant (open-interior + `contains12DOP` tie-break), up-walk + `maxLeafLevel` watermark, capacity model RQ-2 stated | 0sxck |
 | AC-2 | Router invariants re-stated for Option B; `getPartitionLevel()` → base-level rename at the `## Decision` call sites | pg344 |
 | AC-3 | Split+merge migration regression (entities in cell interiors; validated by **involution reciprocity**, never shared-vertex count) | viurt |
@@ -31,6 +31,14 @@ substantive-critic; T2 critique/review memos retained per bead):
 The original defect **Luciferase-9eyqy** (split pushes the grid to mixed-level → flat
 `getPartitionLevel` router silently mis-routes/drops the finer cell) is the exact failure
 Option B's up-walk router resolves; closed as resolved-by-RDR-018.
+
+**Amendment 2026-12-18 (Luciferase-0lwv8).** The AC-0 split fence was meant to come down once
+the splitter was true Bey refinement (AC-2.5, 6a5o7) and AC-2/AC-3 had landed, all on 2026-06-07.
+The lift was skipped: the fence, its pinning test and a TODO naming the closed 6a5o7 stayed in the
+code, and the lift is not on the xtyki deferral ledger. It was done on 2026-12-18 under
+Luciferase-0lwv8: `TopologyExecutor.execute(SplitProposal)` now runs the Bey splitter, and
+`TopologyExecutorSplitTest` replaces `TopologyExecutorSplitFenceTest`. The AC-4 fence on
+`MergeProposal` is not lifted and is meant to stay; wording above that said otherwise is corrected.
 
 ## Key findings (validated during implementation)
 
@@ -44,7 +52,7 @@ Option B's up-walk router resolves; closed as resolved-by-RDR-018.
 - **F4** — The merge path had a genuine coverage hole (`BubbleMerger` arbitrary two-bubble
   removal). Unlike split (where an RDR-012 D2 doc-only boundary note sufficed), merge required
   real code: first a hard fail-loud fence (AC-4), then the coverage-preserving inverse-Bey
-  sibling-collapse re-tile (q37mx) that lifted the fence.
+  sibling-collapse re-tile (q37mx), reached through `CollapseProposal`; the AC-4 fence on arbitrary two-bubble `MergeProposal` stays.
 
 ## Divergences from the accepted decision
 

@@ -120,7 +120,7 @@ class TopologyRemediationTest {
         int before = accountant.entitiesInBubble(bubble.id()).size();
 
         var proposal = splitProposal(bubble);
-        var result = executor.executeInternal(proposal); // public execute(SplitProposal) fenced — AC-0
+        var result = executor.execute(proposal);
 
         assertTrue(result.success(), () -> "Split should succeed: " + result.message());
         assertEquals(before, getTotal(), "Entity conservation: total must equal pre-split count");
@@ -130,7 +130,7 @@ class TopologyRemediationTest {
                    "Source bubble must be removed from the grid after a successful Bey split");
 
         // At least one child bubble must exist in the grid with entities.
-        // executor.executeInternal returns TopologyExecutionResult (no childBubbleIds field);
+        // executor.execute returns TopologyExecutionResult (no childBubbleIds field);
         // find child bubbles by scanning the accountant for non-empty, non-source IDs.
         var childIds = accountant.getDistribution().keySet().stream()
                                  .filter(id -> !id.equals(bubble.id()))
@@ -151,7 +151,7 @@ class TopologyRemediationTest {
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
         addEntities(bubble, 5100);
 
-        var result = executor.executeInternal(splitProposal(bubble));
+        var result = executor.execute(splitProposal(bubble));
         assertTrue(result.success(), () -> "Split should succeed: " + result.message());
 
         assertEquals(1L, metrics.getSplitMetrics().successfulSplits(),
@@ -165,7 +165,7 @@ class TopologyRemediationTest {
         var proposal = new SplitProposal(UUID.randomUUID(), missing,
                                          new SplitPlane(new Point3f(1f, 0f, 0f), 0f),
                                          DigestAlgorithm.DEFAULT.getOrigin(), 0L);
-        executor.executeInternal(proposal); // public execute(SplitProposal) fenced — AC-0
+        executor.execute(proposal);
         assertEquals(1L, metrics.getSplitMetrics().failedSplits(),
                      "recordSplitFailure must be invoked exactly once per failed split");
     }
@@ -181,7 +181,7 @@ class TopologyRemediationTest {
         List<TopologyEvent> events = new ArrayList<>();
         executor.addListener(events::add);
 
-        var result = executor.executeInternal(splitProposal(bubble));
+        var result = executor.execute(splitProposal(bubble));
         assertTrue(result.success(), () -> "Split should succeed: " + result.message());
 
         assertEquals(1, events.size());
@@ -234,7 +234,7 @@ class TopologyRemediationTest {
         List<TopologyEvent> events = new ArrayList<>();
         executor.addListener(events::add);
 
-        var result = executor.executeInternal(splitProposal(bubble));
+        var result = executor.execute(splitProposal(bubble));
         assertTrue(result.success());
         assertEquals(1, events.size());
         // On the committed happy path the event's success flag must be true.

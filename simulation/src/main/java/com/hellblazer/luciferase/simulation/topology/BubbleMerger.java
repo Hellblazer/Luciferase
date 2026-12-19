@@ -40,9 +40,9 @@ import java.util.concurrent.locks.ReentrantLock;
  * currently REJECTS every arbitrary two-bubble merge fail-loud. Removing one of two arbitrary
  * bubbles leaves its tetrahedral region untiled (a partition coverage hole, RDR-018 F4); the
  * only coverage-preserving merge under Option B is the inverse-Bey collapse of a complete
- * sibling-leaf set, which lands with B-core (AC-2.5). The entity-move machinery below survives
- * as the package-private {@link #executeMerge(MergeProposal)} and is exercised directly by unit
- * tests; it is the foundation the coverage-preserving merge will wrap.
+ * sibling-leaf set ({@link #executeCollapse}, driven by a {@link CollapseProposal}). The
+ * entity-move machinery below survives as the package-private
+ * {@link #executeMerge(MergeProposal)} and is exercised directly by unit tests.
  * <p>
  * The remainder of this contract describes the {@link #executeMerge(MergeProposal)} mechanism,
  * which merges two underpopulated bubbles (<500 entities each) by:
@@ -159,19 +159,19 @@ public class BubbleMerger {
         // NOTE: unlike the RDR-012 split fence, a documentation-only note is INSUFFICIENT for
         // merge (RDR-018 gate S5): merge is reachable independently of the live tick path and
         // actively removes coverage, so it must be hard-fenced in code. The entity-move
-        // mechanism survives as the package-private executeMerge(), gated here until B-core
-        // supplies coverage-safe (sibling-collapse) proposals.
+        // mechanism survives as the package-private executeMerge(), gated here; the
+        // coverage-safe path is executeCollapse(CollapseProposal).
         // The result's entity-count fields carry no operational meaning on a rejected proposal
         // (nothing is mutated), so they are reported as 0 rather than reading the accountant
         // outside any lock — which would otherwise produce a stale count under concurrent
         // splits/migrations. Callers that need live counts query the accountant directly.
         log.warn("Rejecting arbitrary two-bubble merge {} + {} (RDR-018 AC-4 coverage fence): "
-                 + "would leave bubble2 region untiled; coverage-preserving sibling-collapse merge "
-                 + "deferred to B-core (AC-2.5)", bubble1Id, bubble2Id);
+                 + "would leave bubble2 region untiled; use a CollapseProposal for the "
+                 + "coverage-preserving merge", bubble1Id, bubble2Id);
         return new MergeExecutionResult(false,
                                         "RDR-018 AC-4 fence: arbitrary two-bubble merge rejected — removing bubble2 "
                                         + "would leave its tetrahedral region untiled (coverage hole); "
-                                        + "coverage-preserving sibling-collapse merge deferred to B-core (AC-2.5)",
+                                        + "the coverage-preserving merge is a CollapseProposal (sibling collapse)",
                                         0, 0, 0);
     }
 
@@ -184,9 +184,7 @@ public class BubbleMerger {
      * mechanism does NOT preserve partition coverage — its terminal {@code removeBubble(bubble2)}
      * leaves bubble2's tetrahedral region untiled (RDR-018 F4). It is gated behind
      * {@link #execute(MergeProposal)}'s coverage fence and is invoked directly only by unit
-     * tests of the move/conservation/rollback machinery (the machinery itself is correct and
-     * is the foundation the B-core sibling-collapse merge — RDR-018 AC-2.5 — will build on,
-     * wrapping it with the coverage-preserving re-tile step).
+     * tests of the move/conservation/rollback machinery.
      *
      * @param proposal the merge proposal with two existing bubble IDs
      * @return execution result with success status and details
