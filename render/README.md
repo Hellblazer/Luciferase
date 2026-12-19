@@ -4,7 +4,7 @@
 **Status**: Active
 **Owner**: Render module maintainers
 
-Counts in this file were taken from the tree on 2026-12-16, except the main file count, retaken on 2026-12-18: 226 main Java files, 189 test Java files, 181 test classes with `@Test` methods (about 1,990 `@Test` annotations).
+Counts in this file were taken from the tree on 2026-12-16, except the main file count, retaken on 2026-12-18: 223 main Java files, 189 test Java files, 181 test classes with `@Test` methods (about 1,990 `@Test` annotations).
 
 ## Overview
 
@@ -14,7 +14,7 @@ The render module holds three sparse-voxel ray-traversal implementations and the
 - ESVT (`com.hellblazer.luciferase.esvt`): the tetrahedral variant. Builds from a `Tetree` and traverses tetrahedra, with an OpenCL renderer and an OpenGL compute renderer.
 - Sparse (`com.hellblazer.luciferase.sparse`): shared pieces used by both: the coordinate space and node interfaces, the abstract OpenCL renderer, GPU capability detection, and auto-tuning.
 
-The `render` package holds a camera and a mesh record, the tile-based dispatcher, the mesh loader, and the benchmark harness.
+The `render` package holds the tile-based dispatcher, the mesh loader, and the benchmark harness.
 
 GPU code uses LWJGL bindings (`org.lwjgl.opengl`, `org.lwjgl.opencl`, `org.lwjgl.system`). The module has no `java.lang.foreign` (FFM) code in `src/main`.
 
@@ -35,7 +35,6 @@ GPU code uses LWJGL bindings (`org.lwjgl.opengl`, `org.lwjgl.opencl`, `org.lwjgl
 | `esvt.builder`, `esvt.core`, `esvt.traversal`, `esvt.gpu`, `esvt.io`, `esvt.optimization`, `esvt.validation`, `esvt.util` | ESVT counterparts of the above; `ESVTBuilder` builds from a `Tetree` or from voxels |
 | `esvt.app` | `ESVTCommandLine`, `ESVTApplication` |
 | `sparse.core`, `sparse.gpu`, `sparse.io`, `sparse.optimization` | Shared coordinate space, `AbstractOpenCLRenderer`, `GPUAutoTuner`, `WorkgroupConfig`, `GPUCapabilities`, `EnhancedOpenCLKernel` |
-| `render.gpu` | `Camera`, `MeshData` |
 | `render.tile` | `TileBasedDispatcher`, `HybridTileDispatcher`, `ESVOCPURenderer`, scheduling and coherence metrics |
 | `render.mesh`, `render.inspector`, `render.benchmark` | Mesh loading, spatial-data inspection, benchmark scenes and runners |
 

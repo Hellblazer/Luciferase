@@ -252,7 +252,7 @@ public class MyService {
 
 ESVO (Efficient Sparse Voxel Octrees) is based on Laine & Karras 2010. ESVT (Efficient Sparse Voxel Tetrahedra) is a tetrahedral variant in the `esvt` packages.
 
-The `render` module has 226 Java files in 38 directories under `src/main/java` (counted 2026-12-18).
+The `render` module has 223 Java files in 37 directories under `src/main/java` (counted 2026-12-18).
 
 #### ESVO Nodes and Traversal
 
