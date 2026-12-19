@@ -29,7 +29,10 @@ import javax.vecmath.Point3i;
  * (a shared vertex, edge or face, or one inside the other) is therefore "no strictly separating axis". All
  * arithmetic is integer: the vertices are lattice points, taken relative to the first vertex of {@code a} and
  * divided by their common power-of-two factor so the products stay small; {@code Math.*Exact} fails loudly if
- * they ever would not.
+ * they ever would not. <b>The two tetrahedra must be near each other in level</b>: with a level-1 tet against a
+ * level-21 tet that touch or overlap in bounding box, the products approach the {@code long} limit and
+ * {@code Math.*Exact} throws {@code ArithmeticException}. Leaves of one grid differ by a few levels, far inside
+ * the limit. Tetrahedra whose bounding boxes are apart are rejected before any such arithmetic.
  *
  * @author hal.hildebrand
  */
@@ -41,6 +44,9 @@ final class TetTouch {
     /** True iff the closed tetrahedra {@code a} and {@code b} share at least one point. */
     static boolean touches(Tet a, Tet b) {
         Point3i[] ca = a.coordinates(), cb = b.coordinates();
+        if (boxesApart(ca, cb)) {
+            return false; // cheap reject, and keeps far-apart tets out of the long arithmetic
+        }
         long[][] pa = new long[4][3], pb = new long[4][3];
         long bits = 0;
         for (int i = 0; i < 4; i++) {
@@ -78,6 +84,25 @@ final class TetTouch {
             }
         }
         return true;
+    }
+
+    /** True iff the axis-aligned bounding boxes of the two vertex sets do not meet (closed boxes). */
+    private static boolean boxesApart(Point3i[] a, Point3i[] b) {
+        for (int d = 0; d < 3; d++) {
+            int minA = Integer.MAX_VALUE, maxA = Integer.MIN_VALUE, minB = Integer.MAX_VALUE, maxB = Integer.MIN_VALUE;
+            for (int i = 0; i < 4; i++) {
+                int va = d == 0 ? a[i].x : d == 1 ? a[i].y : a[i].z;
+                int vb = d == 0 ? b[i].x : d == 1 ? b[i].y : b[i].z;
+                minA = Math.min(minA, va);
+                maxA = Math.max(maxA, va);
+                minB = Math.min(minB, vb);
+                maxB = Math.max(maxB, vb);
+            }
+            if (maxA < minB || maxB < minA) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static long[] faceNormal(long[][] p, int skip) {

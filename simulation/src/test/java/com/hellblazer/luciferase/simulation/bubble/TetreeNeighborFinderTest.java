@@ -155,6 +155,15 @@ class TetreeNeighborFinderTest {
             // Can be 0 in a sparse tree; never exceeds the 70-tet vertex star neighbourhood.
             assertThat(neighbors.size()).isBetween(0, 70);
         }
+
+        // An interior tet of any type has exactly 70 (not "between 0 and 70": that passed at 21 too).
+        for (byte level : new byte[] { 10, 15 }) {
+            int h = com.hellblazer.luciferase.lucien.Constants.lengthAtLevel(level);
+            for (byte type = 0; type < 6; type++) {
+                var interior = new Tet(40 * h, 40 * h, 40 * h, level, type).tmIndex();
+                assertThat(finder.findNeighbors(interior)).as("level %d type %d", level, type).hasSize(70);
+            }
+        }
     }
 
     @Test

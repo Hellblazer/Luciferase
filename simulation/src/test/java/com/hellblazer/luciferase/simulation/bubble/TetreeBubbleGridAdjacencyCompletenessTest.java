@@ -130,6 +130,71 @@ class TetreeBubbleGridAdjacencyCompletenessTest {
                      "the best-connected leaf must return its whole touching set (" + best + ")");
     }
 
+    /**
+     * One leaf refined k levels deeper than the rest (a chain of Bey replacements, an antichain throughout):
+     * the answer stays exact, and the finer step looks at exactly the registered leaves deeper than the queried
+     * one, not at anything that grows with the level gap. No clock is involved.
+     */
+    @Test
+    void deepRefinementElsewhere_staysExactAndWorkIsBoundedByRegisteredLeaves() {
+        for (int k : new int[] { 0, 2, 4, 6 }) {
+            var grid = new TetreeBubbleGrid((byte) 21);
+            grid.createBubbles(1, WORLD, 10L);
+            byte base = grid.getBaseLevel();
+            var cur = sortedLeaves(grid).keySet().iterator().next();
+            for (int i = 0; i < k; i++) {
+                var tet = Tet.tetrahedron(cur);
+                grid.removeBubble(grid.getBubble(cur).id());
+                var children = tet.geometricSubdivide();
+                for (var c : children) {
+                    grid.addBubble(new EnhancedBubble(UUID.randomUUID(), (byte) (base + i + 1), 10L), c.tmIndex());
+                }
+                cur = children[0].tmIndex();
+            }
+            assertEquals(base + k, grid.getMaxLeafLevel(), "the deep chain is registered");
+
+            var leaves = sortedLeaves(grid);
+            int worst = 0;
+            for (var key : leaves.keySet()) {
+                int[] examined = { -1 };
+                var actual = grid.resolveAdjacentLeafKeys(key, n -> examined[0] = n);
+                assertEquals(touching(leaves, key), actual, "k=" + k + " " + key);
+                long deeper = leaves.keySet().stream().filter(o -> o.getLevel() > key.getLevel()).count();
+                assertEquals(deeper, examined[0], "k=" + k + ": candidates examined must be the deeper registered leaves");
+                worst = Math.max(worst, examined[0]);
+            }
+            assertTrue(worst <= 8 * Math.max(k, 1), "k=" + k + ": at most the chain's leaves, got " + worst);
+        }
+    }
+
+    /**
+     * A legacy {@code createBubbles(count, maxLevel)} grid registers ancestors and descendants together (not an
+     * antichain), where the touching-set contract is documented as not guaranteed. What is pinned: a leaf is
+     * never adjacent to itself or to its own registered descendants, and every returned key is registered.
+     */
+    @Test
+    void legacyNonAntichainGrid_neverReturnsTheLeafOrItsOwnDescendants() {
+        var grid = new TetreeBubbleGrid((byte) 5);
+        grid.createBubbles(16, (byte) 2, 16L);
+        var keys = sortedLeaves(grid).keySet();
+        assertTrue(levelsPresent(grid).size() > 1, "the legacy grid must register several levels");
+        int examined = 0;
+        for (var key : keys) {
+            for (var adjacent : grid.resolveAdjacentLeafKeys(key)) {
+                examined++;
+                assertTrue(grid.containsBubble(adjacent), "returned keys are registered");
+                assertTrue(!adjacent.equals(key), "never itself");
+                var anc = Tet.tetrahedron(adjacent);
+                while (anc.l() > key.getLevel()) {
+                    anc = anc.parent();
+                }
+                assertTrue(adjacent.getLevel() <= key.getLevel() || !anc.tmIndex().equals(key),
+                           key + " must not be adjacent to its own descendant " + adjacent);
+            }
+        }
+        assertTrue(examined > 0, "some adjacency must be returned, else the check is vacuous");
+    }
+
     // ------------------------------------------------------------------------------------------------
     // Fixture: a partition grid refined through the public TopologyExecutor
     // ------------------------------------------------------------------------------------------------

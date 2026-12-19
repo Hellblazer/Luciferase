@@ -472,22 +472,41 @@ public class TetreeBubbleGrid {
      *   <li><b>Same-level / coarser (up-walk):</b> each same-level neighbour key is walked up its parent
      *       chain to the first registered ancestor (the deepest existing leaf owning that region),
      *       terminating at the base level. This resolves a refined child to its coarse neighbour.</li>
-     *   <li><b>Finer (down-resolve):</b> a same-level neighbour key with no registered leaf at or above it
-     *       is descended through its Bey children, pruned to the children whose closed tetrahedron touches
-     *       {@code ownKey}'s ({@link TetTouch}); the first registered leaf on each path is included. This
-     *       resolves a coarse leaf to the children that refined its neighbour region, and only to those
-     *       that actually touch it.</li>
+     *   <li><b>Finer:</b> each registered leaf deeper than {@code ownKey} is kept iff its closed tetrahedron
+     *       touches {@code ownKey}'s ({@link TetTouch}). This resolves a coarse leaf to the children that
+     *       refined its neighbour region, and only to those that actually touch it.</li>
      * </ol>
-     * The result is exactly the registered leaves whose closed tetrahedron touches {@code ownKey}'s (shares at
-     * least a vertex): the same set seen from either side, so the relation is symmetric (Luciferase-nasdz). An
+     * The result is the registered leaves whose closed tetrahedron touches {@code ownKey}'s (shares at least a
+     * vertex): the same set seen from either side, so the relation is symmetric (Luciferase-nasdz). An
      * interior leaf of a uniform grid touches about 70 leaves. Callers may further filter by bounds overlap /
      * area-of-interest. {@code ownKey} itself is never included.
+     * <p>
+     * <b>Antichain assumption.</b> The set is exact when the registered leaves form an antichain, no
+     * registered key being an ancestor of another. Partition grids ({@code createBubbles(int, WorldBounds, long)})
+     * and the splitter, which replaces a parent by its children, keep that. A legacy grid built by
+     * {@code createBubbles(int, byte, long)} can register an ancestor and its descendant together; then the
+     * up-walk reports only the deepest registered ancestor of each neighbour key (a shadowed ancestor is not
+     * returned) while the finer step reports every touching registered descendant, so the relation is not
+     * guaranteed symmetric there.
+     * <p>
+     * <b>Cost.</b> The same-level keys are cached in {@link TetreeNeighborFinder} (cleared on add, remove and
+     * clear), but this method is not: it does the up-walk (about one parent chain per neighbour key) and one
+     * bounding-box check per registered deeper leaf on every call. Warm, that is about 10 to 20 microseconds
+     * on the 48-cell grid, flat in how deep any leaf is registered.
      *
      * @param ownKey the leaf whose adjacent registered leaves to resolve
      * @return the set of registered adjacent leaf keys across levels (never includes {@code ownKey})
      * @throws NullPointerException if {@code ownKey} is null
      */
     public Set<TetreeKey<?>> resolveAdjacentLeafKeys(TetreeKey<?> ownKey) {
+        return resolveAdjacentLeafKeys(ownKey, null);
+    }
+
+    /**
+     * As {@link #resolveAdjacentLeafKeys(TetreeKey)}; {@code candidatesExamined}, when non-null, is told how
+     * many registered deeper leaves step (2) looked at, so a test can bound the work without a clock.
+     */
+    Set<TetreeKey<?>> resolveAdjacentLeafKeys(TetreeKey<?> ownKey, java.util.function.IntConsumer candidatesExamined) {
         Objects.requireNonNull(ownKey, "ownKey cannot be null");
         var result    = new HashSet<TetreeKey<?>>();
         byte base     = partitionLevel;
@@ -498,15 +517,12 @@ public class TetreeBubbleGrid {
         var sameLevel = neighborFinder.findNeighbors(ownKey);
 
         // (1) Same-level or coarser: up-walk each neighbour key to its deepest registered ancestor.
-        var unowned = new ArrayList<TetreeKey<?>>(); // neighbour keys with no registered leaf at or above them
         for (var nk : sameLevel) {
             var t = Tet.tetrahedron(nk);
-            boolean owned = false;
             while (true) {
                 var k = t.tmIndex();
                 if (containsBubble(k)) {
                     result.add(k);
-                    owned = true;
                     break;
                 }
                 if (base <= 0 || t.l() <= base) {
@@ -514,39 +530,34 @@ public class TetreeBubbleGrid {
                 }
                 t = t.parent();
             }
-            if (!owned) {
-                unowned.add(nk);
-            }
         }
 
-        // (2) Finer: a neighbour key with no registered leaf at or above it may be refined into registered
-        //     leaves below it. Descend through its Bey children, keeping only the children whose closed
-        //     tetrahedron touches ownKey's (a child that does not touch cannot have a touching descendant),
-        //     and stop at the first registered leaf on each path or at the deepest registered level.
-        byte deepest = getMaxLeafLevel();
-        if (!unowned.isEmpty() && ownLevel < deepest) {
-            var own   = Tet.tetrahedron(ownKey);
-            var stack = new ArrayDeque<Tet>();
-            for (var nk : unowned) {
-                stack.push(Tet.tetrahedron(nk));
+        // (2) Finer: every registered leaf deeper than ownKey whose closed tetrahedron touches ownKey's and
+        //     whose ancestor at ownKey's level is a same-level neighbour (so ownKey's own registered
+        //     descendants, possible only on a legacy grid, are not adjacent leaves). The cost is one
+        //     bounding-box check per registered deeper leaf, whatever the level gap, so it does not depend on
+        //     how deep the grid has been refined elsewhere; the ancestor walk runs only for leaves that touch.
+        var own      = Tet.tetrahedron(ownKey);
+        int examined = 0;
+        for (var dk : bubblesByKey.keySet()) {
+            if (dk.getLevel() <= ownLevel) {
+                continue;
             }
-            while (!stack.isEmpty()) {
-                var t = stack.pop();
-                if (t.l() >= deepest) {
-                    continue;
-                }
-                for (var child : t.geometricSubdivide()) {
-                    if (!TetTouch.touches(own, child)) {
-                        continue;
-                    }
-                    var ck = child.tmIndex();
-                    if (containsBubble(ck)) {
-                        result.add(ck);
-                    } else {
-                        stack.push(child);
-                    }
-                }
+            examined++;
+            var deeper = Tet.tetrahedron(dk);
+            if (!TetTouch.touches(own, deeper)) {
+                continue;
             }
+            var anc = deeper;
+            while (anc.l() > ownLevel) {
+                anc = anc.parent();
+            }
+            if (sameLevel.contains(anc.tmIndex())) {
+                result.add(dk);
+            }
+        }
+        if (candidatesExamined != null) {
+            candidatesExamined.accept(examined);
         }
 
         result.remove(ownKey);
