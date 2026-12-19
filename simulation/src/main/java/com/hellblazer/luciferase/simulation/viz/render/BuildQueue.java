@@ -88,31 +88,42 @@ public final class BuildQueue {
      */
     public void submit(SpatialKey<?> key, RegionBuilder.KeyedBuildRequest.Priority priority) {
         // TODO: wire priority into build executor ordering (Task 6.1 follow-up)
-        // INVARIANT (Luciferase-jifjt): builder.buildKeyed must complete on a pool thread, never
-        // synchronously on the caller. The whenComplete callback calls inFlight.remove(k); if the
-        // future were already complete (e.g. CompletableFuture.completedFuture in a test stub), that
-        // remove would run re-entrantly inside this computeIfAbsent — a forbidden ConcurrentHashMap
-        // self-mutation. Any synchronous/test build path must still resolve asynchronously (supplyAsync).
-        inFlight.computeIfAbsent(key, k -> {
-            var expectedVersion = dirtyTracker.version(k);
-            return builder.buildKeyed(k, facade, expectedVersion)
-                          .whenComplete((result, err) -> {
-                              // Store result BEFORE removing from inFlight. This guarantees
-                              // that any awaitBuilds() caller observing an empty inFlight
-                              // will always find the result already in pending.
-                              if (result != null) {
-                                  pending.put(k, result);
-                              } else if (err != null) {
-                                  // Swallowed failure: no pending entry → cache stays stale for this key
-                                  // until a later resubmit succeeds. Count it and log at error so the
-                                  // otherwise-silent staleness is observable (Luciferase-8pygn).
-                                  long failureCount = totalBuildFailures.incrementAndGet();
-                                  log.error("Build failed for key {} (cache left stale, lifetime failures={}): {}",
-                                            k, failureCount, err.getMessage(), err);
-                              }
-                              inFlight.remove(k);
-                          })
-                          .thenApply(r -> (Void) null);
+        // Reserve the key first and start the build outside the map (Luciferase-44a0a). A build can
+        // finish before whenComplete is attached, for instance when this thread is preempted after
+        // buildPool.submit; the completion handler then runs on this thread, before submit returns. If
+        // that happened inside computeIfAbsent, inFlight.remove(key) would throw "Recursive update" or
+        // find nothing, and computeIfAbsent would then install the finished future: the key would stay
+        // in flight for good and its region would never be rebuilt. Do not call buildKeyed or attach
+        // handlers inside a ConcurrentHashMap compute function.
+        var done = new CompletableFuture<Void>();
+        if (inFlight.putIfAbsent(key, done) != null) {
+            return;
+        }
+        var expectedVersion = dirtyTracker.version(key);
+        CompletableFuture<RegionBuilder.BuiltKeyedRegion> build;
+        try {
+            build = builder.buildKeyed(key, facade, expectedVersion);
+        } catch (Throwable e) {
+            // Undo the reservation so a later submit for this key can run.
+            inFlight.remove(key, done);
+            done.complete(null);
+            throw e;
+        }
+        build.whenComplete((result, err) -> {
+            // Store result BEFORE removing from inFlight. This guarantees that any awaitBuilds()
+            // caller observing an empty inFlight will always find the result already in pending.
+            if (result != null) {
+                pending.put(key, result);
+            } else if (err != null) {
+                // Swallowed failure: no pending entry → cache stays stale for this key
+                // until a later resubmit succeeds. Count it and log at error so the
+                // otherwise-silent staleness is observable (Luciferase-8pygn).
+                long failureCount = totalBuildFailures.incrementAndGet();
+                log.error("Build failed for key {} (cache left stale, lifetime failures={}): {}",
+                          key, failureCount, err.getMessage(), err);
+            }
+            inFlight.remove(key, done);
+            done.complete(null);
         });
     }
 
