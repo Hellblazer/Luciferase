@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.simulation.topology;
 
+import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.tetree.Tet;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
@@ -107,6 +108,9 @@ public class BubbleSplitter {
     // Pluggable UUID supplier for deterministic testing - defaults to random UUIDs
     private volatile Supplier<UUID> uuidSupplier = UUID::randomUUID;
 
+    // R_max, the run's largest sensing radius (RDR-024 step 4); 0 means no behaviour senses, which always passes
+    private volatile float maxSensingRadius = 0f;
+
     /**
      * Creates a bubble splitter with default LongestAxisStrategy.
      * <p>
@@ -160,6 +164,26 @@ public class BubbleSplitter {
     }
 
     /**
+     * Sets R_max, the largest sensing radius of the run (RDR-024 step 4). A split whose children would have a
+     * clearance (cube edge over the square root of 3) at or below it is refused before anything changes, and
+     * counted in {@link TopologyMetrics#splitsRefusedByClearance()}. The default 0 never refuses.
+     *
+     * @param maxSensingRadius zero or positive
+     * @throws IllegalArgumentException if it is NaN or negative
+     */
+    public void setMaxSensingRadius(float maxSensingRadius) {
+        if (!(maxSensingRadius >= 0f)) {
+            throw new IllegalArgumentException("maxSensingRadius must be zero or positive, got " + maxSensingRadius);
+        }
+        this.maxSensingRadius = maxSensingRadius;
+    }
+
+    /** R_max as set by {@link #setMaxSensingRadius(float)}; 0 when none was set. */
+    public float maxSensingRadius() {
+        return maxSensingRadius;
+    }
+
+    /**
      * Executes a split operation on a bubble using TRUE Bey spatial refinement.
      * <p>
      * Replaces the source level-L leaf with its 8 level-(L+1) Bey children.
@@ -172,7 +196,7 @@ public class BubbleSplitter {
      * <p>
      * Failure modes, each reported through {@link SplitExecutionResult#success()} and a
      * {@code recordSplitFailure} reason: {@code SOURCE_BUBBLE_NOT_FOUND}, {@code NO_GRID_KEY},
-     * {@code MAX_LEVEL_EXCEEDED}, {@code CHILD_KEY_COLLISION}, {@code MOVE_FAILED},
+     * {@code MAX_LEVEL_EXCEEDED}, {@code CLEARANCE_REFUSED}, {@code CHILD_KEY_COLLISION}, {@code MOVE_FAILED},
      * {@code ALL_CHILDREN_EMPTY}, {@code RECORD_REFUSED} and {@code SOURCE_NOT_DRAINED}. {@code RECORD_REFUSED}
      * means a child already held an id the split was moving into it (a duplicate id; an earlier bug, or an
      * unlocked writer that re-added an id after it was moved). It is not cleared by backing off and retrying:
@@ -223,6 +247,22 @@ public class BubbleSplitter {
             metrics.recordSplitFailure("MAX_LEVEL_EXCEEDED");
             return SplitExecutionResult.failure(
                 "cannot refine at max level " + parentLevel + " for bubble " + sourceBubbleId);
+        }
+
+        // 2b. Clearance check (RDR-024 step 4): the children's clearance must stay above R_max. Nothing has
+        // changed yet, so the failure leaves the grid and the accountant as they were.
+        byte childLevelForClearance = (byte) (parentLevel + 1);
+        float childClearance = Clearance.ofLevel(childLevelForClearance);
+        float rMax = maxSensingRadius;
+        if (!Clearance.allows(rMax, childClearance)) {
+            log.warn("[SPLIT-{}] Bubble {} split refused: children at level {} have clearance {} and R_max is {}",
+                     correlationId, sourceBubbleId, childLevelForClearance, childClearance, rMax);
+            metrics.recordSplitFailure(TopologyMetrics.SPLIT_REFUSED_CLEARANCE);
+            return SplitExecutionResult.failure(
+                "split refused: R_max " + rMax + " is not below the clearance " + childClearance
+                + " of the children at level " + childLevelForClearance + " (cube edge "
+                + Constants.lengthAtLevel(childLevelForClearance) + ", clearance = edge / sqrt(3)); source="
+                + sourceBubbleId);
         }
 
         // 3. Compute 8 Bey children and their TetreeKeys

@@ -20,6 +20,7 @@ import com.hellblazer.luciferase.simulation.bubble.TetreeBubbleGrid;
 import com.hellblazer.luciferase.simulation.config.WorldBounds;
 import com.hellblazer.luciferase.simulation.distributed.integration.EntityAccountant;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
+import com.hellblazer.luciferase.simulation.topology.Clearance;
 import com.hellblazer.luciferase.simulation.topology.CollapseProposal;
 import com.hellblazer.luciferase.simulation.topology.SplitPlane;
 import com.hellblazer.luciferase.simulation.topology.SplitProposal;
@@ -196,6 +197,8 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
      * simulation.
      */
     private final Map<EntityType, EntityBehavior> behaviorOf = new EnumMap<>(EntityType.class);
+    /** R_max: the largest sensing radius over the run's behaviours (RDR-024 step 4). */
+    private final float                    maxSensingRadius;
     private final Map<String, Integer>     herdOf     = new HashMap<>();
     private final Map<UUID, Long>          noSplitUntil    = new HashMap<>();
     private final Map<UUID, Long>          noCollapseUntil = new HashMap<>();
@@ -238,6 +241,20 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         behaviorOf.put(EntityType.PREY, preyBehavior);
         behaviorOf.put(EntityType.PREDATOR, predatorBehavior);
 
+        // RDR-024 step 4: R_max must be below the clearance of the smallest leaf present, and of every leaf a split makes.
+        float rMax = 0f;
+        for (var behavior : behaviorOf.values()) {
+            rMax = Math.max(rMax, behavior.sensingRadius());
+        }
+        maxSensingRadius = rMax;
+        try {
+            Clearance.require(grid, rMax);
+        } catch (IllegalArgumentException refused) {
+            close();
+            throw new IllegalArgumentException("worldSize " + config.worldSize() + ": " + refused.getMessage(), refused);
+        }
+        executor.setMaxSensingRadius(rMax);
+
         spawn();
         densityMonitor.update(accountant.getDistribution());
         displayStates = computeDisplayStates(accountant.getDistribution());
@@ -271,6 +288,12 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     public int splitsSucceeded() { return splitsOk.get(); }
 
     public int splitsFailed() { return splitsFailed.get(); }
+
+    /** Splits the clearance check refused (also counted in {@link #splitsFailed()}); RDR-024 Day 2 counter. */
+    public long splitsRefusedByClearance() { return metrics.splitsRefusedByClearance(); }
+
+    /** R_max, the largest sensing radius over the run's behaviours. */
+    float maxSensingRadius() { return maxSensingRadius; }
 
     public int collapsesSucceeded() { return collapsesOk.get(); }
 

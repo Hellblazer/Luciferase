@@ -9,6 +9,7 @@
 package com.hellblazer.luciferase.simulation.viz;
 
 import com.hellblazer.luciferase.lucien.tetree.Tet;
+import com.hellblazer.luciferase.simulation.topology.Clearance;
 import com.hellblazer.luciferase.simulation.topology.events.CollapseEvent;
 import com.hellblazer.luciferase.simulation.topology.events.SplitEvent;
 import org.junit.jupiter.api.Test;
@@ -311,6 +312,13 @@ class PredatorPreyGridSimulationTest {
         for (float worldSize = 2f; worldSize <= 1048576f; worldSize *= 2) {
             // No entities: this is about the bound and the grid, at sizes where a run would spawn nothing useful.
             var empty = new PredatorPreyGridSimulation.Config(7L, worldSize, 1, 0, 0, 0, 40, 16, 10, 20, 1, 40);
+            // RDR-024 step 4: R_max 45 needs a leaf clearance above 45, so a world below 128 is refused (the bound
+            // below is checked on the worlds that are accepted).
+            if (!Clearance.allows(45f, Clearance.ofEdge(worldSize))) {
+                var refused = assertThrows(IllegalArgumentException.class, () -> new PredatorPreyGridSimulation(empty));
+                assertTrue(refused.getMessage().contains("45.0"), refused.getMessage());
+                continue;
+            }
             try (var sim = new PredatorPreyGridSimulation(empty)) {
                 float hi = sim.innerMax();
                 assertTrue(hi < worldSize, "the bound " + hi + " must be below the edge of a world of " + worldSize);

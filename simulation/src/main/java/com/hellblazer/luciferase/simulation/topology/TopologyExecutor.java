@@ -78,6 +78,11 @@ import java.util.function.Supplier;
  * untiled); the coverage-preserving merge is {@link CollapseProposal}, the inverse-Bey collapse of
  * a complete sibling set. Move is not yet implemented and returns a failure.
  * <p>
+ * <b>Clearance (RDR-024 step 4).</b> The splitter refuses a {@link SplitProposal} whose children would have a
+ * clearance at or below {@link #setMaxSensingRadius R_max}. The check is in {@link BubbleSplitter#execute}, the
+ * one place a split runs, so it covers this executor and a splitter used directly. A refusal changes nothing
+ * and is counted in {@link TopologyMetrics#splitsRefusedByClearance()}.
+ * <p>
  * Phase 9C: Topology Reorganization & Execution
  *
  * @author hal.hildebrand
@@ -131,6 +136,23 @@ public class TopologyExecutor implements OperationTracker {
      */
     public TopologyMetrics getMetrics() {
         return metrics;
+    }
+
+    /**
+     * Sets R_max, the run's largest sensing radius, on the splitter that executes every {@link SplitProposal}
+     * (RDR-024 step 4). A split whose children would have a clearance at or below it is refused and counted in
+     * {@link TopologyMetrics#splitsRefusedByClearance()}. The default 0 never refuses.
+     *
+     * @param maxSensingRadius zero or positive
+     * @throws IllegalArgumentException if it is NaN or negative
+     */
+    public void setMaxSensingRadius(float maxSensingRadius) {
+        splitter.setMaxSensingRadius(maxSensingRadius);
+    }
+
+    /** R_max as set by {@link #setMaxSensingRadius(float)}; 0 when none was set. */
+    public float maxSensingRadius() {
+        return splitter.maxSensingRadius();
     }
 
     /**
