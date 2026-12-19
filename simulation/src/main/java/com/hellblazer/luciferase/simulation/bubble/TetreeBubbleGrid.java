@@ -91,7 +91,7 @@ public class TetreeBubbleGrid {
      * <p>
      * {@link AtomicInteger} with a {@code getAndUpdate(max)} raise, NOT a plain volatile
      * check-then-set: two concurrent {@code addBubble} calls inserting leaves at different levels
-     * (e.g. racing splits once AC-3 lifts the fences) must not clobber the deeper watermark with the
+     * (e.g. racing splits) must not clobber the deeper watermark with the
      * shallower write, which would make the up-walk locate too shallow and silently mis-route to a
      * coarser ancestor. Stored as an {@code int} (levels 0..21); read back as a byte.
      */
@@ -424,9 +424,10 @@ public class TetreeBubbleGrid {
         // Legacy non-partition grid (base == -1: built via createBubbles(int,byte,long), or empty):
         // fall back to the coarse->fine scan for the first existing bubble. No base partition level to
         // anchor an up-walk. NOTE: this is the same level-0-first pattern AC-2 replaces; it is R1-safe
-        // ONLY because such a grid is single-level (it never contains leaves deeper than its keys while
-        // the AC-0/AC-4 split/merge fences are up). choosePartitionLevel starts at level 1, so a
-        // partition grid never has base == 0 — only -1 reaches here.
+        // ONLY for a single-level grid. A legacy grid whose bubbles nest (createBubbles(int,byte,long)
+        // with several levels) resolves to the coarsest bubble that contains the point. Use
+        // createBubbles(int, WorldBounds, long) for a partition. choosePartitionLevel starts at
+        // level 1, so a partition grid never has base == 0 — only -1 reaches here.
         if (base <= 0) {
             for (byte level = 0; level <= 10; level++) {
                 var tet = tetree.locateTetrahedron(position, level);

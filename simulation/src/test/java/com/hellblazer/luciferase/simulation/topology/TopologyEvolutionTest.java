@@ -83,8 +83,7 @@ class TopologyEvolutionTest {
             JC1KH_CLOCK.currentTimeMillis()
         );
 
-        // Execute split via the mechanism — public execute(SplitProposal) is AC-0-fenced
-        var result = executor.executeInternal(proposal);
+        var result = executor.execute(proposal);
 
         // Verify evolution
         assertTrue(result.success(), "Split should succeed: " + result.message());
@@ -237,7 +236,7 @@ class TopologyEvolutionTest {
         );
 
         int bubbleCountBefore = bubbleGrid.getAllBubbles().size();
-        var splitResult = executor.executeInternal(splitProposal); // public execute(SplitProposal) fenced — AC-0
+        var splitResult = executor.execute(splitProposal);
         assertTrue(splitResult.success(), "Split should succeed");
 
         // FIX 5: Bey split always produces exactly 8 children (ALL kept) and removes 1 parent → net +7.
@@ -324,7 +323,7 @@ class TopologyEvolutionTest {
         );
 
         int bubbleCountBefore = bubbleGrid.getAllBubbles().size();
-        var splitResult = executor.executeInternal(splitProposal); // public execute(SplitProposal) fenced — AC-0
+        var splitResult = executor.execute(splitProposal);
         assertTrue(splitResult.success(), "Split must succeed for +7 test: " + splitResult.message());
 
         // FIX 5: Bey split always produces exactly 8 children (ALL kept) and removes 1 parent → net +7.
