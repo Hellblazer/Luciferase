@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -50,7 +51,7 @@ class LatencyTrackerStatsConsistencyTest {
      */
     @Test
     void concurrentRecordAndStatsIsConsistent() {
-        assertTimeoutPreemptively(Duration.ofSeconds(30), () -> {
+        assertTimeoutPreemptively(Duration.ofSeconds(150), () -> {
             var tracker = new LatencyTracker();
             var start = new CountDownLatch(1);
             var error = new AtomicReference<Throwable>();
@@ -71,7 +72,8 @@ class LatencyTrackerStatsConsistencyTest {
                     start.await();
                     for (int i = 0; i < 200_000 && error.get() == null; i++) {
                         var stats = tracker.getStats();
-                        if (stats.sampleCount() > 0 && (stats.minLatencyNs() <= 0 || stats.p99LatencyNs() <= 0)) {
+                        if (stats.sampleCount() > 0 && (stats.minLatencyNs() < 10 || stats.p99LatencyNs() < 10
+                                                        || stats.maxLatencyNs() > 99)) {
                             throw new AssertionError("torn snapshot: count=" + stats.sampleCount()
                                                      + " min=" + stats.minLatencyNs()
                                                      + " p99=" + stats.p99LatencyNs());
@@ -82,15 +84,25 @@ class LatencyTrackerStatsConsistencyTest {
                 }
             }, "latency-reader");
 
+            writer.setDaemon(true);
+            reader.setDaemon(true);
             writer.start();
             reader.start();
             start.countDown();
-            writer.join(TimeUnit.SECONDS.toMillis(25));
-            reader.join(TimeUnit.SECONDS.toMillis(25));
+            writer.join(TimeUnit.SECONDS.toMillis(60));
+            reader.join(TimeUnit.SECONDS.toMillis(60));
 
+            assertFalse(writer.isAlive(), "writer thread must finish");
+            assertFalse(reader.isAlive(), "reader thread must finish");
             if (error.get() != null) {
                 fail("concurrent record/getStats inconsistency: " + error.get(), error.get());
             }
+
+            // Quiescent snapshot is exact: 200_000 samples of 10..99 ns
+            var stats = tracker.getStats();
+            assertEquals(200_000L, stats.sampleCount());
+            assertEquals(10L, stats.minLatencyNs());
+            assertEquals(99L, stats.maxLatencyNs());
         });
     }
 }

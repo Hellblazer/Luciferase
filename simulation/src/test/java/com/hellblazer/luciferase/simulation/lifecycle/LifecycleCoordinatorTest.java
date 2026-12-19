@@ -357,6 +357,7 @@ class LifecycleCoordinatorTest {
 
         var threadCount = 10;
         var latch = new CountDownLatch(threadCount);
+        var failures = new java.util.concurrent.ConcurrentLinkedQueue<Throwable>();
         ExecutorService executor = Executors.newFixedThreadPool(threadCount);
 
         // Act
@@ -371,20 +372,22 @@ class LifecycleCoordinatorTest {
                         Thread.sleep(50);
                         coordinator.stop(1000);
                     }
-                } catch (Exception e) {
-                    // Expected - some calls may fail due to state conflicts
-                    // We're testing that no ConcurrentModificationException occurs
+                } catch (Throwable t) {
+                    // start() and stop() are CAS-idempotent: a lost race is a no-op, not an exception, so any
+                    // throwable here (ConcurrentModificationException included) is a defect.
+                    failures.add(t);
                 } finally {
                     latch.countDown();
                 }
             });
         }
 
-        assertTrue(latch.await(5, TimeUnit.SECONDS), "All threads should complete");
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "All threads should complete");
         executor.shutdown();
-        assertTrue(executor.awaitTermination(1, TimeUnit.SECONDS), "Executor should terminate");
+        assertTrue(executor.awaitTermination(60, TimeUnit.SECONDS), "Executor should terminate");
 
         // Assert
+        assertTrue(failures.isEmpty(), "concurrent start()/stop() must not throw, got: " + failures);
         var finalState = coordinator.getState("A");
         assertTrue(finalState == LifecycleState.RUNNING || finalState == LifecycleState.STOPPED,
                    "Component should be in consistent state: " + finalState);
@@ -703,7 +706,8 @@ class LifecycleCoordinatorTest {
         assertDoesNotThrow(() -> coordinator.stopAndUnregister("A"),
                           "stopAndUnregister should handle gracefully during coordinator stop");
 
-        stopThread.join(2000);
+        stopThread.join(60_000);
+        assertFalse(stopThread.isAlive(), "coordinator stop must finish");
     }
 
     // ========== Phase 1: Additional Tests from Plan Audit ==========

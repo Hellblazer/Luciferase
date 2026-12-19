@@ -64,8 +64,9 @@ class VelocityBufferSwapRemediationWave2Test {
             swap.invoke(behavior);
         }
         stop.set(true);
-        reader.join(TimeUnit.SECONDS.toMillis(5));
+        reader.join(TimeUnit.SECONDS.toMillis(60));
 
+        assertFalse(reader.isAlive(), "reader thread must stop once the stop flag is set");
         assertFalse(failed.get(),
                     "previous and current velocity buffers must never alias the same map during swap");
 

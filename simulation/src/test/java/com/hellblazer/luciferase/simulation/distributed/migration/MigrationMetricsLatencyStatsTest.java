@@ -74,7 +74,7 @@ class MigrationMetricsLatencyStatsTest {
                 start.await();
                 for (int i = 0; i < 50_000 && error.get() == null; i++) {
                     var snap = stats.snapshot();
-                    if (snap.p99() < 0 || (snap.count() > 0 && snap.p99() == 0)) {
+                    if (snap.count() > 0 && (snap.p99() < 10 || snap.p99() > 99)) {
                         throw new AssertionError("inconsistent percentile snapshot: p99=" + snap.p99()
                                                  + " count=" + snap.count());
                     }
@@ -84,14 +84,23 @@ class MigrationMetricsLatencyStatsTest {
             }
         });
 
+        writer.setDaemon(true);
+        reader.setDaemon(true);
         writer.start();
         reader.start();
         start.countDown();
-        writer.join(TimeUnit.SECONDS.toMillis(30));
-        reader.join(TimeUnit.SECONDS.toMillis(30));
+        writer.join(TimeUnit.SECONDS.toMillis(60));
+        reader.join(TimeUnit.SECONDS.toMillis(60));
 
+        assertFalse(writer.isAlive(), "writer thread must finish");
+        assertFalse(reader.isAlive(), "reader thread must finish");
         if (error.get() != null) {
             fail("concurrent record/percentile inconsistency: " + error.get(), error.get());
         }
+
+        // Quiescent state is exact: 50_000 samples of 10..99 ms
+        assertEquals(50_000L, stats.count());
+        assertEquals(10L, stats.min());
+        assertEquals(99L, stats.max());
     }
 }

@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -90,26 +91,34 @@ public class JoinProtocolTest {
      */
     @Test
     public void testRouteToAcceptor() {
-        // Create 3 existing bubbles at different positions
+        // Create 3 existing bubbles. The neighbour list is the set of bubbles whose bounds overlap the joiner's.
+        // BubbleBoundsTracker starts every bubble at the level-10 root tetrahedron and only expands it, so all
+        // bubble bounds share that cell and overlap: the joiner is linked to all three, the closest included.
+        // Bead Luciferase-59ui2: when bounds stop sharing the root cell this assertion will need changing.
         var bubble1 = createBubble(new Point3f(100.0f, 100.0f, 100.0f), 100);
         var bubble2 = createBubble(new Point3f(20.0f, 20.0f, 20.0f), 100);  // Closest
         var bubble3 = createBubble(new Point3f(200.0f, 200.0f, 200.0f), 100);
 
-        index.insert(wrapBubble(bubble1));
-        index.insert(wrapBubble(bubble2));
-        index.insert(wrapBubble(bubble3));
+        var node1 = wrapBubble(bubble1);
+        var node2 = wrapBubble(bubble2);
+        var node3 = wrapBubble(bubble3);
+        index.insert(node1);
+        index.insert(node2);
+        index.insert(node3);
 
         // Joiner wants to join near (10, 10, 10)
         var joiner = createBubble(new Point3f(10.0f, 10.0f, 10.0f), 100);
         var joinerNode = wrapBubble(joiner);
 
+        assertSame(node2, index.findClosestTo(joinerNode.position()), "bubble2 is the closest acceptor");
+
         // Perform join
         joinProtocol.join(joinerNode, joinerNode.position());
 
-        // Verify joiner received neighbors
-        // Closest bubble (bubble2) should be in neighbor list
-        assertTrue(joinerNode.neighbors().size() >= 0,
-                  "Joiner should have neighbors after routing to acceptor");
+        // The closest bubble (the acceptor) must be in the joiner's neighbour list, and the link bidirectional
+        assertTrue(joinerNode.neighbors().contains(bubble2.id()),
+                   "Closest bubble (acceptor) must be in the joiner's neighbour list");
+        assertTrue(node2.neighbors().contains(joiner.id()), "Acceptor must list the joiner");
     }
 
     /**
@@ -153,15 +162,20 @@ public class JoinProtocolTest {
         var existingWithEvents = new BubbleNode(existingBubble, existingEvents::add);
         index.insert(existingWithEvents);  // Replace with event-tracking wrapper
 
-        // Joiner joins nearby
+        // Joiner joins nearby. Bubble bounds always share the root tetrahedron cell, so they overlap and the
+        // neighbour link is made. Bead Luciferase-59ui2: when that is fixed this assertion will need changing.
         var joiner = createBubble(new Point3f(55.0f, 55.0f, 55.0f), 100);
         var joinerNode = wrapBubble(joiner);
 
         joinProtocol.join(joinerNode, joinerNode.position());
 
-        // Verify existing bubble's neighbor list was updated
-        // Note: This depends on bounds overlap - may not always trigger
-        // The test validates the protocol executes without error
+        // The existing bubble was notified of the joiner (JOIN event) and lists it as a neighbour
+        assertTrue(existingEvents.stream().anyMatch(e -> e instanceof Event.Join j && j.nodeId().equals(joiner.id())),
+                   "Existing bubble must receive a JOIN notification for the joiner");
+        assertTrue(existingWithEvents.neighbors().contains(joiner.id()),
+                   "Existing bubble's neighbour list must include the joiner");
+        assertEquals(Set.of(existingBubble.id()), joinerNode.neighbors(),
+                     "Joiner must list exactly the existing bubble");
     }
 
     /**

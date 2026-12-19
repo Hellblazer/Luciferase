@@ -602,27 +602,18 @@ class RenderingServerStreamingTest {
         ws.sendText(JSON.writeValueAsString(malformedMsg), true)
           .get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
 
-        // Expect error response or connection close
-        try {
-            var error = errorReceived.get(2, TimeUnit.SECONDS);
-            assertTrue(error.contains("ERROR") || error.contains("error"),
-                "Should receive error for malformed viewport");
-            log("Received error for malformed viewport: {}", error);
-        } catch (TimeoutException e) {
-            // Server may close connection instead of sending error
-            log("No error message (connection may have closed)");
-        }
+        // RegionStreamer.parseViewport rejects the missing eye.z / lookAt / up fields and answers with an
+        // ERROR message on the same connection (it does not close the socket and does not register a viewport).
+        var error = errorReceived.get(10, TimeUnit.SECONDS);
+        var errorJson = JSON.readTree(error);
+        assertEquals("ERROR", errorJson.get("type").asText(), "malformed viewport must be answered with an ERROR");
+        assertTrue(errorJson.get("message").asText().startsWith("Invalid viewport: Missing eye, lookAt, or up field"),
+            "error must name the missing viewport fields, got: " + error);
+        log("Received error for malformed viewport: {}", error);
 
-        // Note: Current implementation doesn't strictly validate viewport fields
-        // Server accepts malformed viewport (lenient parsing)
-        // This is acceptable behavior - client gets registered even with incomplete data
-        Thread.sleep(200);
-        var actualCount = getRegionStreamerFromServer().connectedClientCount();
-
-        // Server currently accepts malformed viewport (lenient behavior)
-        // Future enhancement could add strict validation
-        assertTrue(actualCount >= 0 && actualCount <= 1,
-            "Client count should be 0 or 1 after malformed viewport, got " + actualCount);
+        // The WebSocket session itself stays connected: one session, no streaming started for it
+        assertEquals(1, getRegionStreamerFromServer().connectedClientCount(),
+            "the connection stays open after the error");
     }
 
     // --- Test 16: Edge Case - Disconnect During Active Streaming ---
