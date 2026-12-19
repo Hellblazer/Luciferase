@@ -74,7 +74,8 @@ the bubble it is addressed to.
 A bubble's extent is where its entities are now, as opposed to the cell it
 owns. `BubbleBoundsTracker` computes it, but it starts as the root cell of the
 level (which lies partly outside the world), is rebuilt from every position on
-every move, and has no live reader. The demo drew the live extent until
+every move. Nothing uses it to decide ghost exchange, and nothing draws it;
+its only readers are in topology and VON code that the demo does not reach. The demo drew the live extent until
 2026-01-16; since commit `ded5bc34` it draws the fixed cell.
 
 #### Gap 5: The ghost margin has no relation to the sensing radius
@@ -116,7 +117,8 @@ face, and one in six of the leaves that share only an edge or a vertex (58 of
 348 such pairs on the 48-cell grid). It is also asymmetric: 268 of 2,256
 ordered pairs have `B` in `A`'s set and `A` missing from `B`'s. A point 0.64
 units outside a leaf lies in an unreturned leaf 3.3 percent of the time. Bead
-`Luciferase-nasdz`.
+`Luciferase-nasdz`. This gap was closed by PR 361 on 2026-12-19, ahead of the
+rest of this RDR, because it is a plain defect in `lucien`.
 
 ## Relationship to Prior RDRs
 
@@ -130,8 +132,8 @@ units outside a leaf lies in an unreturned leaf 3.3 percent of the time. Bead
   the grid code. This RDR replaces that figure with a derived one.
 - **RDR-014 (cross-level tet neighbours), dependency.** Its neighbour traversal
   is what `TetreeBubbleGrid.resolveAdjacentLeafKeys` uses to find adjacent
-  leaves across refinement levels. Gap 9 is a defect in that traversal that
-  its tests did not catch; fixing it is a prerequisite here.
+  leaves across refinement levels. Gap 9 was a defect in that traversal that
+  its tests did not catch; PR 361 fixed it.
 - **RDR-004, RDR-005, RDR-013, RDR-023, adjacent.** They cover lucien's gRPC
   ghost exchange for a partitioned spatial index. That layer replicates index
   elements, not simulation entities. Owner decision of 2026-12-19: the two stay
@@ -228,172 +230,209 @@ assumptions below).
   union of entity AOIs" (AOI: area of interest, the sphere an entity senses).
   `BubbleBoundCalculator.fromAOIs` still carries the note "Future: incorporate
   AOI radius".
-- **Assumed**: the cost of cross-cell sensing at the new scale is acceptable
-  for 1,000 to 10,000 entities. Needs a measurement.
+- **Verified** (sampling, 300,000 points per case): a tetrahedron of a cube of
+  edge E has an inscribed sphere of radius 0.207·E. In one cube of edge 256
+  cut into six leaves, 87 percent of uniformly placed points lie within 45 of
+  another leaf; at 512, 58 percent; at 1024, 33 percent. After one split the
+  figures are 100, 95 and 70 percent.
+- **Verified** (timing on a loaded machine, no ghosts): a bubble's range query
+  visits every entity in its leaf, so a tick is quadratic in leaf population.
+  At edge 256 with uniform prey a tick takes 7.6 ms at 1,120 entities, 25 ms
+  at 2,500, 77 ms at 5,000 and 306 ms at 10,000. Inserting entities at a finer
+  level of the store's index made it slower.
+- **Verified** (probe): splits from level 13 to 14 work: six of six, eight
+  registered children each, keys and containment correct.
+- **Documented** (source, read by the gate critic): the limits of the earlier
+  ghost code listed under Alternative 2; prey query at 42 while
+  `getAoiRadius()` returns 35; pack hunters take the 20 nearest with no radius;
+  velocities and behaviour bindings are simulation-wide maps.
+- **Assumed**: the exchange costs little next to sensing. Needs a measurement
+  at step 3.
 
 ### Critical Assumptions
 
 | # | Assumption | Status | Method |
 |---|---|---|---|
-| A1 | Every point within c·E of a leaf lies in it or in a leaf that shares a vertex with it, where E is the edge of the finest leaf present and c is constant across mixed levels | Verified for the geometry, c = 1/√3. Fails for `resolveAdjacentLeafKeys` as it is (Gap 9) | Spike: exact distances, cross-checked by sampling |
+| A1 | Every point closer than c·E to a leaf lies in it or in a leaf that touches it, where E is the cube edge of the finest leaf present and c is constant across mixed levels | Verified, c = 1/√3, by two independent oracles. The lookup returns the touching set since PR 361 | Spike: exact distances, cross-checked by sampling |
 | A2 | Sensing from a tick-start snapshot is independent of iteration order | Verified on one bubble with the real behaviours, on condition that neighbour sums run in id order. The two-bubble tick is not built yet | Spike |
 | A3 | Behaviours' random draws can be made independent of how space is partitioned | Fails as the code stands; holds with a stream derived from seed, entity id and tick | Source search and a draw count |
-| A4 | The in-memory channel can route by target with no change to `GhostChannel` | Verified by reading: a routed in-memory channel and a channel supplier at the four sites that create bubbles | Source search |
+| A4 | The in-memory channel can route by target with no change to `GhostChannel` | Withdrawn. Routing was verified, but the channel has no message for an extent, so the design uses a new exchange interface | Source search |
+| A5 | A snapshot grid index makes sensing cost follow local density, not leaf population | Unverified | Measure at step 1 |
 
 ## Proposed Solution
 
 ### Approach
 
 One rule decides everything: **a bubble must hold a ghost of every entity that
-any of its own entities can sense.** The extent, the margin, the neighbour set
-and the tick order all follow from it.
+any of its own entities can sense.** The extent, the neighbour set and the tick
+order follow from it.
+
+The design builds a small, exact exchange for bubbles in one process and does
+not reuse the three earlier ghost generations. Those were built around
+wall-clock staleness, dead reckoning (estimating a ghost's position between
+updates from its last velocity) and a network channel. Round 1 of the gate
+showed that almost every part of them would need changing to serve an exact
+per-tick exchange. They stay in the tree, unused by this design, as the
+starting point for exchange between hosts, which is future work.
 
 ### Technical Design
 
-**Terms.** `r(e)` is the sensing radius of entity `e`, the largest radius its
-behaviour queries. `R(B)` is the largest `r(e)` over the entities bubble `B`
-owns. The *entity bounds* of `B` are the tight box around the positions of its
-entities. The *extent* of `B` is its entity bounds grown by `R(B)`. It is the
-region `B` can sense, and it is empty when `B` owns nothing. This is the "union
-of entity AOIs" of the original design, as a box. The box is axis-aligned in
-ordinary coordinates, and "inside the extent" means within `R(B)` of the entity
-bounds. `BubbleBounds`, the skewed RDG box, stays as the description of the
-cell.
+**Terms.** A *leaf* is a cell of the partition that has no children; each
+bubble owns one leaf. `r(e)` is the sensing radius of entity `e`: the largest
+distance at which another entity can change `e`'s next move. `R(B)` is the
+largest `r(e)` over the entities bubble `B` owns. The *entity box* of `B` is the
+tight axis-aligned box around its entities' positions. The *extent* of `B` is
+its entity box grown by `R(B)`; it is empty when `B` owns nothing.
 
-**Ghost rule.** Bubble `A` sends entity `e` to bubble `B` when `e`'s position
-lies inside `B`'s extent. No separate margin constant exists. An entity that
-`B` cannot sense is not sent; an empty bubble receives nothing.
+**Sensing radius is declared.** `EntityBehavior` gains `sensingRadius()`. Prey
+return 42 (they query at 1.2 times their area of interest of 35). Pack hunters
+return 45. The existing `getAoiRadius()` is left alone; it returns 35 for prey
+and would under-ghost by 7.
 
-**Extent advertisement.** `A` can apply the rule only if it knows `B`'s extent.
-Each bubble sends its extent to its candidate neighbours at the start of every
-exchange, over the same channel as ghosts.
+**Per-entity state lives in the bubble.** A bubble's record for an entity holds
+position, velocity, type and sensing radius. Today velocity and the behaviour
+binding are simulation-wide maps. The record moves with the entity when its
+owner changes.
 
-**Candidate neighbours.** The candidates of `A` are the leaves adjacent to its
-cell by face, edge or vertex, across refinement levels, from
-`resolveAdjacentLeafKeys` once Gap 9 is fixed. That is about 70 leaves for an
-interior cell; the extent overlap test then prunes it to the few that matter. This is sufficient only while no entity can sense
-beyond that ring. Define the *clearance* of a cell as the largest distance `d`
-such that every point within `d` of the cell lies in the cell or an adjacent
-leaf. The design holds the invariant
+**Snapshot.** At the start of a tick each bubble freezes its records into a
+snapshot. The snapshot carries a uniform grid index with cells of side
+`R_max` (the largest sensing radius in the run), so a range query visits the
+cells near the query point and not the bubble's whole population. Research
+found that today's store scans every entity in the leaf for each query, which
+makes a tick quadratic in leaf population.
 
-    R_max <= clearance of the smallest cell the topology may create
+**Ghost rule.** Bubble `A` sends entity `e` to bubble `B` when `B` is not empty
+and both hold:
 
-and checks it when a simulation is configured and before a split is approved. A
-split that would break it is refused, the same way RDR-018 refuses a split at
-the level limit. The clearance is the cell's cube edge divided by the square
-root of 3, so the invariant reads: finest edge >= 1.732 · `R_max`.
+- the distance from `e` to `B`'s leaf (the tetrahedron) is at most `R(B)`;
+- the distance from `e` to `B`'s entity box is at most `R(B)`.
 
-**Scale.** Cell size comes from the Tetree level, so "grow the world" means
-choosing a coarser level for the initial cells and a larger world, with no
-change to the behaviours. The level is the finest one for which the invariant
-holds after the allowed number of splits. With `R_max` 45 the finest edge must
-be at least 78, so 128 (level 14). With one level of refinement the initial
-cells are level 13, edge 256. Today's level-15 cells, edge 64, fail the
-invariant before any split.
+Every entity of `B` lies inside both the leaf and the entity box, so anything
+it can sense passes both tests. The rule is sufficient, and it may send some
+entities that nothing in `B` senses. The leaf test matters because a
+tetrahedron's box is its whole cube; the entity box alone would send nearly
+everything. Both tests use a small tolerance so that rounding cannot drop an
+entity that sits exactly at the radius.
 
-The demo world becomes one level-13 cube of edge 256, cut into its six
-tetrahedra, each able to split once. That is the six-cell scene of the January
-video. `createBubbles` returns at least 48 cells today, so starting from one
-cube needs either a small change there or the existing `CubeForest`. The volume
-is about 17 times today's, so the entity count rises to keep flocks dense; the
-count is tuned in step 6 and is not fixed here.
+**Candidate neighbours.** `A` considers the leaves that touch its own leaf,
+from `TetreeBubbleGrid.resolveAdjacentLeafKeys` (complete and symmetric since
+PR 361). This is enough while
 
-**Receive side.** `GhostStateManager` keeps its record
-(`SimulationGhostEntity`: position, velocity, type, source bubble, epoch,
-version) and gains a spatial index over ghost positions, so it can answer range
-and nearest-neighbour queries. The clamp to the receiver's bounds is removed. A
-ghost's age is counted in ticks, not wall-clock milliseconds.
+    R_max < clearance of the smallest leaf present
 
-**Sensing.** `EnhancedBubble` gains a sensing view with the two queries
-behaviours use: entities within a radius, and the `k` nearest. Each merges
-owned entities and ghosts first and truncates after. Ties in distance break on
-entity id, and results are returned in id order so that sums over neighbours do
-not depend on storage order. A neighbour's velocity comes from the snapshot for
-an owned entity and from the ghost record for a ghost; the velocity map shared
-by all bubbles goes away.
+where the clearance of a leaf is its cube edge divided by the square root of 3.
+The inequality is strict: at exactly that distance a point can lie on a leaf
+that does not touch. The check runs when a simulation is configured and before
+a split is approved; a split that would break it is refused. The candidate set
+is read from the grid at each exchange, so a split or collapse needs no
+separate notice to the ghost layer.
 
-**Random numbers.** A behaviour draws from a stream derived from the run's
-seed, the entity's id and the tick, in place of one stream shared in iteration
-order. `queryRange`, `kNearestNeighbors` and `getEntities` keep their
-meaning (owned entities only), because accounting and migration depend on it.
-The behaviours change the one call they make.
+**Exchange.** A new interface, `BubbleExchange`, carries two message types
+between bubbles:
 
-**Send side.** `BubbleGhostCoordinator` gains the sending half: for each
-candidate neighbour whose advertised extent overlaps this bubble's entity
-bounds, it sends the entities inside that extent as one batch, and a removal
-for each entity it sent last time and no longer sends. `GhostChannel` carries
-the batch, and its interface does not change. A routed in-memory channel
-delivers each batch to the addressed bubble only; the sites that create bubbles
-take a channel supplier. The coordinator reads the source bubble from the ghost
-record, not from the handler's first argument, which the two existing channels
-fill differently.
+- `Extent`: the sender's leaf key, entity box, `R`, and the tick;
+- `GhostBatch`: the sender's leaf key, the tick, and a list of ghost records
+  (entity id, position, velocity, type).
 
-**Tick order.** Each tick has five phases, and no phase reads what a later
-phase writes:
+The in-process implementation delivers each message to the addressed bubble.
+`GhostChannel` and its implementations are not used and not changed.
 
-1. Snapshot: every bubble records its entities' positions and velocities.
-2. Exchange: bubbles advertise extents, then send ghosts, both from the
-   snapshot.
-3. Sense and decide: every entity computes its next velocity from the snapshot
-   plus the ghosts.
-4. Apply: positions change; an entity that left its cell changes owner.
-5. Topology: split and collapse checks.
+A `GhostBatch` replaces everything the receiver held from that sender. The
+receiver stores ghosts by sender and entity id. Nothing is removed by a
+separate message, and nothing expires by a clock: ghosts are valid for the tick
+they were sent in and are discarded at the next snapshot. The order in which
+messages arrive therefore cannot change the result.
 
-With an exchange every tick a ghost is exact for the tick it is used in, and
-dead reckoning is not needed. The exchange interval is a parameter. For an
-interval of `n` ticks the extent is grown by a further `v_max · n` (the
-farthest an entity can travel between exchanges), and ghosts are advanced by
-dead reckoning in between. The in-process default is 1.
+**Sensing.** Behaviours receive a *perception* for the tick, with two queries:
+entities within a radius of a point, and the `k` nearest within a maximum
+radius. Both draw on the bubble's snapshot and its ghosts, merge before they
+truncate, break distance ties on entity id, and return results in id order so
+that sums over neighbours do not depend on storage order. The perception also
+supplies the tick and a random stream derived from the run's seed, the entity's
+id and the tick. `EntityBehavior` gains a `computeVelocity` overload that takes
+a perception. The existing five-argument method stays and, by default, adapts
+to a perception over the bubble's own entities, so `SimulationBubble`,
+`EntityPhysicsManager`, `EntityUpdateExecutor` and the behaviours the demo does
+not use keep working unchanged. Prey and pack hunters are moved to the
+overload.
 
-**Migration.** When an entity moves from `A` to `B`, `B` adds it as owned and
-drops any ghost it holds with that id, in the same step. Invariant: within one
-bubble an id is never both owned and a ghost. Whether `A` then holds a ghost of
-it is decided by the ghost rule at the next exchange, like any other entity.
+**Tick order.** Six barriered phases; each completes for every bubble before
+the next begins:
 
-**Topology.** The ghost layer registers the initial bubbles itself and listens
-to `TopologyExecutor`. On a successful split it drops the parent's ghost state
-and registers the eight children. On a successful collapse it does the reverse.
-The neighbour cache is invalidated on both. An unsuccessful event changes
-nothing.
+1. Snapshot: every bubble freezes its records and discards last tick's ghosts.
+2. Advertise: every non-empty bubble sends its `Extent` to its candidates.
+3. Send: every bubble sends one `GhostBatch` to each candidate that advertised,
+   holding the snapshot entities that pass the ghost rule. An empty batch is
+   still sent.
+4. Sense and decide: every entity computes its next velocity from its
+   perception.
+5. Apply: positions and velocities change; an entity that left its leaf moves,
+   with its record, to the bubble that owns its new position.
+6. Topology: split and collapse checks.
 
-**Live extent.** `BubbleBoundsTracker` starts empty, grows on add, and is
-recomputed at the snapshot phase once per tick, not on every move. The
-visualization server sends each bubble's entity bounds every frame (the eight
-corner path that the server and the web client still have) along with the fixed
-cell. The page draws the cell faintly and the extent clearly.
+A bubble never receives a ghost of an entity it owns, because only the owner
+sends an entity and ownership is exclusive.
 
-**Demo.** The herd waypoints are removed. Prey flock freely through the grown
-world. Cells split when a flock makes one dense.
+**Live extent.** `EnhancedBubble` gains `extent()`, computed at the snapshot.
+`bounds()` and `BubbleBoundsTracker` are not changed; `bounds()` has readers in
+topology and VON code (VON: the Voronoi overlay network that finds neighbouring
+bubbles), and its defects stay with beads `Luciferase-59ui2` and
+`Luciferase-1510l`. The visualization server sends each bubble's entity box
+with each entity frame; the page draws leaves faintly and entity boxes clearly.
+
+**Scale.** The world size becomes a setting; today it is a constant of 100. The
+grid gains a way to create the six leaves of one cube (today the smallest grid
+is 48 leaves, because the overlap test counts cubes that only touch the world).
+
+Measured share of uniformly placed points that lie within 45 of another leaf,
+for one cube of edge `E` cut into six leaves, before and after one split:
+
+| E | Level | Before split | After split | Clearance after split |
+|---|---|---|---|---|
+| 256 | 13 | 87% | 100% | 73.9 |
+| 512 | 12 | 58% | 95% | 147.8 |
+| 1024 | 11 | 33% | 70% | 295.6 |
+
+A tetrahedron is thin (its inscribed sphere has radius 0.207 of `E`), so in a
+small world most entities are ghosted somewhere. That is correct and costs one
+record copy per ghost per tick; it is not a defect. It does mean the entity
+box of a bubble fills its leaf when the world is small, so the live extent is
+only visibly distinct from the leaf in a larger world with flocks smaller than
+a leaf.
+
+The default for the demo is one cube of edge 512 with one level of refinement
+allowed, and prey spawned in loose groups with no waypoint pull. Edge 256 is
+the fallback if flocks look too sparse. The choice is a setting, made in step 6
+from recordings at 256, 512 and 1024, and can be changed later at no cost.
+
+**Not in this design.** An exchange less often than every tick, dead reckoning,
+exchange between hosts, mobile bubbles, and lucien's element ghost layer.
 
 ### Existing Infrastructure Audit
 
 | Need | Existing | Action |
 |---|---|---|
-| Ghost record | `SimulationGhostEntity`, `GhostEntityHalo` | Keep |
-| Ghost store and lifecycle | `GhostStateManager`, `GhostLifecycleStateMachine` | Keep; add spatial index, remove clamp, count age in ticks |
-| Per-bubble coordination | `BubbleGhostCoordinator` | Keep; add the sending half |
-| Transport | `GhostChannel` | Keep, unchanged |
-| Neighbour resolution | `TetreeBubbleGrid.resolveAdjacentLeafKeys`, `TetreeNeighborDetector` | Keep; fix completeness and symmetry (Gap 9) |
-| Extent | `BubbleBoundsTracker` | Keep; ordinary-coordinate box, empty start, once per tick |
-| Cell | `BubbleBounds` | Keep as is |
-| Transport, in process | `InMemoryGhostChannel` | Left as is for its tests; a routed channel is added |
-| Topology events | `TopologyExecutor` listeners | Keep |
-| Boundary selection | `TetreeGhostSyncAdapter`, `GhostBoundarySync` | Superseded by the ghost rule |
-| Earlier generations | `BubbleGhostManager`, `GhostSyncVONIntegration`, `SameServerOptimizer`, `ServerRegistry`, `GridGhostSyncAdapter`, `GridBoundaryDetector`, `GridMultiBubbleSimulation`, `MultiBubbleSimulation`, `BubbleDynamicsManager`, `InstrumentedGhostChannel`, `GhostPhysicsMetrics` | Not used by this design |
-| Network transport | `P2PGhostChannel` | Not used now; the interface it implements is kept for the distributed step |
+| Touching leaves | `TetreeBubbleGrid.resolveAdjacentLeafKeys` | Use (fixed in PR 361) |
+| Point to tetrahedron distance | none found in `simulation` | Add |
+| Split and collapse | `TopologyExecutor`, `BubbleSplitter` | Use; add the clearance check to split approval |
+| Behaviour contract | `EntityBehavior` | Add `sensingRadius()` and the perception overload |
+| Bubble | `EnhancedBubble` | Add per-entity record fields, snapshot, `extent()` |
+| Entity bounds for other code | `bounds()`, `BubbleBoundsTracker` | Unchanged |
+| Earlier ghost code | `GhostChannel`, `InMemoryGhostChannel`, `P2PGhostChannel`, `GhostStateManager`, `GhostLifecycleStateMachine`, `BubbleGhostCoordinator`, `SimulationGhostEntity`, `GhostBoundarySync`, `TetreeGhostSyncAdapter`, `BubbleGhostManager`, `GhostSyncVONIntegration`, `SameServerOptimizer`, `ServerRegistry`, `GridGhostSyncAdapter`, `GridBoundaryDetector`, `GridMultiBubbleSimulation`, `MultiBubbleSimulation`, `BubbleDynamicsManager` | Not used, not changed |
 
-Deleting the superseded and unused classes is a separate decision for the
-owner after this design is implemented and is not part of this RDR's plan.
+Whether to delete the unused ghost code is a separate decision for the owner
+and is not part of this plan.
 
 ### Decision Rationale
 
-Deriving the extent from the sensing radius removes the margin constant that
-drifted to four different values. Using the extent as the ghost trigger makes
-the dynamic extent the owner asked for do real work, and makes an empty or
-distant bubble cost nothing. Sending over the channel in process keeps one code
-path for one host and many. A snapshot per tick makes the result independent of
-how space is cut up, which gives the design its strongest test: a partitioned
-run can be compared with an unpartitioned one.
+Declaring the sensing radius removes the margin constant that drifted to four
+values. A full replacement each tick removes removal messages, expiry and
+delivery order as sources of error. Freezing a snapshot makes the result
+independent of how space is cut up, which gives the design its strongest test:
+a partitioned run can be compared, value for value, with an unpartitioned one.
+A new, small exchange is preferred to adapting the earlier code because the
+gate found that the store's key, its position clamp, its clock, its capacity
+limit and its driver would all have to change.
 
 ## Alternatives Considered
 
@@ -403,24 +442,36 @@ run can be compared with an unpartitioned one.
 adjacent bubbles' stores. The January v3 design did this for bubbles on one
 server (`SameServerOptimizer`).
 
-**Pros**: smallest change; no copies, so nothing goes stale.
+**Pros**: smallest change; no copies.
 
-**Cons**: works only while every bubble is in one process; exercises none of
-the ghost protocol.
+**Cons**: works only while every bubble is in one process.
 
 **Reason for rejection**: the owner confirmed that a bubble may use only what
 it holds.
 
-### Alternative 2: Repair and adopt `TetreeGhostSyncAdapter`
+### Alternative 2: Adapt `GhostStateManager`, `BubbleGhostCoordinator` and `GhostChannel`
 
-**Description**: fix its construction order, register split children, and
-merge its private ghost map into the sensing query.
+**Description**: add a sender, a spatial query and routing to the per-bubble
+ghost store every bubble already constructs. This was the first draft of this
+RDR.
 
-**Pros**: batching and neighbour discovery exist.
+**Pros**: reuses a tested lifecycle and dead reckoning.
 
-**Cons**: its selection test is distance to a centroid, its margin is a
-constant, it bypasses the channel and the per-bubble ghost store, and it would
-leave two receive paths.
+**Cons**: the store is keyed by entity id alone, clamps positions into the
+receiver's bounds, expires by wall clock, drops ghosts silently past 1,000, is
+driven by a controller the demo never starts, and its channel has no message
+for an extent.
+
+**Reason for rejection**: every one of those would change, and what would be
+left is the new design under old names.
+
+### Alternative 3: Repair and adopt `TetreeGhostSyncAdapter`
+
+**Description**: fix its construction order, register split children, and merge
+its private ghost map into the sensing query.
+
+**Cons**: selects by distance to a centroid with a constant margin and bypasses
+both the channel and the per-bubble store.
 
 **Reason for rejection**: it repairs the jumble, not the intent.
 
@@ -437,92 +488,92 @@ leave two receive paths.
 
 ### Consequences
 
-- Every tick now has an exchange phase. In process it is a copy of the entities
-  that lie inside a neighbour's extent.
-- Behaviours sense the state at tick start. Today they sense a mix of old and
-  new positions, so trajectories change for every seed. Tests that pin exact
-  trajectories or topology history for a seed will need their expected values
-  re-derived.
-- The world and cells grow. Density thresholds for split and collapse must be
-  re-tuned for the demo.
+- Every tick copies each ghosted entity once per receiving bubble. At edge 512
+  that is on average 0.8 copies per entity before a split and 2.6 after.
+- Behaviours sense the state at tick start, and prey read neighbour velocities
+  from the snapshot instead of a one-tick-old buffer. Trajectories change for
+  every seed. Tests that depend on how many splits a seeded run produces need
+  their expected values re-derived.
+- The unused ghost code grows by none, but it is now clearly a fourth body of
+  ghost code beside three unused ones until the owner decides on deletion.
 
 ### Risks and Mitigations
 
-- **Risk**: the fix for Gap 9 is larger than the one-root cause suggests. The
-  cause is confirmed at one vertex only. **Mitigation**: step 0 comes first and
-  is tested against a brute-force set; if the traversal cannot be made
-  complete, candidates come from a query for all leaves that intersect the
-  extent.
-- **Risk**: the grown world leaves flocks too sparse or the tick too slow at
-  the entity count that restores density. **Mitigation**: step 6 measures both
-  before the demo's numbers are fixed.
-- **Risk**: an entity moves farther than the extent allows between exchanges.
-  **Mitigation**: the default interval is one tick; for longer intervals the
-  growth term covers it and a configuration check enforces it.
+- **Risk**: flocks are too sparse at edge 512, or the tick is too slow at the
+  count that makes them dense. Measured without ghosts or the snapshot index at
+  edge 256: 2,500 uniform entities take 25 ms a tick and 5,000 take 77 ms.
+  **Mitigation**: the snapshot index removes the quadratic term; step 1
+  measures it. World size and count are settings, and edge 256 is the fallback.
+- **Risk**: bit-equal positions against the unpartitioned run are not reached
+  because of an order effect not yet found. **Mitigation**: the test compares
+  sensed sets first, then velocities, then positions, so the first difference
+  names its cause. Any difference is treated as a defect.
+- **Risk**: an entity moves farther in one tick than the tolerance allows for.
+  It cannot matter: sensing uses only the snapshot of the same tick.
 
 ### Failure Modes
 
-- A ghost batch for a bubble that no longer exists (it split or collapsed in
-  the same tick) is dropped and counted; the next exchange uses the new
-  topology.
-- A bubble whose extent advertisement is missing receives no ghosts that tick.
-  In process this cannot happen; between hosts it is the staleness case the
-  growth term and dead reckoning exist for.
+- A bubble that advertised no extent (it is empty) receives no batch and holds
+  no ghosts.
+- A leaf created by a split in phase 6 takes part in the next tick's exchange
+  as an ordinary leaf; its parent is gone from the grid and is sent nothing.
+- A sensing radius at or above the clearance fails configuration with both
+  numbers in the message; a split that would cause it is refused and counted.
 
 ## Implementation Plan
 
 ### Prerequisites
 
-Research steps R1 to R4 are done (see Critical Assumptions). What remains
-unmeasured: the two-bubble five-phase tick end to end, the cost of sensing at
-1,000 to 10,000 entities, and clearance beyond two refinement levels.
+Done: the adjacent-leaf lookup is complete and symmetric (PR 361, bead
+`Luciferase-nasdz`). Not yet measured: the cost of the exchange, a second level
+of refinement, and collapse at levels 12 to 14.
 
 ### Minimum Viable Validation
 
-Two adjacent bubbles, one prey in each, 5 units apart across the shared face.
-Each prey's sensing view returns the other. Today it returns nothing.
+Two bubbles on touching leaves, one prey in each, 5 units apart across the
+shared face. Each prey's perception returns the other. Today it returns
+nothing.
 
 ### Phase 1: Code Implementation
 
-#### Step 0: Complete and symmetric adjacent-leaf lookup
+#### Step 1: Perception, per-bubble state and the snapshot tick
 
-Fix `TetreeNeighborDetector` so `resolveAdjacentLeafKeys` returns every leaf at
-distance zero, on uniform and mixed-level grids, and is symmetric. Test against
-a brute-force set. Bead `Luciferase-nasdz`.
-
-#### Step 1: Sensing view and snapshot tick
-
-Add the sensing view to `EnhancedBubble` (owned entities only at this step) and
-restructure the demo tick into snapshot, sense, apply, topology. Switch the
-behaviours to the view, with results in id order and per-entity random streams.
-No ghosts yet; this isolates the change in trajectories.
+Add `sensingRadius()` and the perception overload to `EntityBehavior`. Move
+velocity and type into the bubble's entity record and carry the record on
+ownership change. Add the snapshot with its grid index. Restructure the demo
+tick into snapshot, sense, apply, topology. Move prey and pack hunters to the
+overload with id-ordered results and per-entity random streams. No ghosts yet.
+Measure the tick at 1,120, 5,000 and 10,000 entities against the figures in
+Risks.
 
 #### Step 2: Live extent
 
-Fix `BubbleBoundsTracker` (ordinary-coordinate box, empty start, once per
-tick). Add the extent (entity
-bounds grown by `R`). Test growth, shrink and the empty case.
+Add the entity box and `extent()`. Test growth, shrink and the empty bubble.
 
-#### Step 3: Ghost store
+#### Step 3: Exchange and ghosts
 
-Spatial index in `GhostStateManager`; remove the clamp; age in ticks. The view
-now merges ghosts, with the tie-break.
+Add `BubbleExchange`, `Extent`, `GhostBatch`, the in-process implementation,
+point-to-tetrahedron distance, the ghost rule and the per-sender ghost store.
+Add the advertise and send phases. The perception now includes ghosts. Add the
+unpartitioned oracle harness: the same behaviours over one store holding every
+entity.
 
-#### Step 4: Channel routing and the sending half
+#### Step 4: Clearance check
 
-Add the routed in-memory channel and the channel supplier. Add extent advertisement and ghost sending to
-`BubbleGhostCoordinator`, with removals. Add the exchange phase to the tick.
+Check `R_max` against the clearance at configuration and at split approval.
 
-#### Step 5: Migration and topology
+#### Step 5: World size and the one-cube grid
 
-Ownership handoff drops the ghost. Listener for split and collapse. The
-clearance check at configuration and at split approval.
+Make the world size a setting. Add grid creation for the six leaves of one
+cube. Tests: one cube gives 6 leaves; the existing world of 100 still gives 48.
 
-#### Step 6: Scale and demo
+#### Step 6: Demo
 
-One level-13 cube, six cells, one level of refinement. Remove the herd
-waypoints. Tune the entity count and the split and collapse thresholds. Tests
-that hard-code 48 cells, level 15 and a world of 100 are re-derived. Send and draw the live extent; cells faint.
+One cube of edge 512, one level of refinement. Remove the herd waypoints; spawn
+prey in loose groups. Tune the entity count and the split and collapse
+thresholds from recordings at 256, 512 and 1024. Send the entity box with each
+entity frame and draw it; draw leaves faintly. Re-derive the demo tests that
+hard-code 48 leaves, level 15 and a world of 100. Update the demo documentation.
 
 ### Phase 2: Operational Activation
 
@@ -533,8 +584,8 @@ is compared with the January video.
 
 ### Day 2 Operations
 
-Counters, per bubble and per tick: ghosts held, ghosts sent, batches dropped,
-extent volume. They are exposed with the existing demo status.
+Counters per bubble and per tick: ghosts held, ghosts sent, splits refused by
+the clearance check, entity box volume. They are exposed with the demo status.
 
 ### New Dependencies
 
@@ -543,27 +594,26 @@ None.
 ## Test Plan
 
 - **Scenario**: two bubbles, entities each side of the face within radius —
-  **Verify**: each senses the other; beyond the radius, neither does.
-- **Scenario**: the same seed run on one bubble and on the partitioned grid —
-  **Verify**: every entity's sensed neighbour set and position are equal at
-  every tick.
-- **Scenario**: an entity crosses a face — **Verify**: at no tick is its id
-  both owned and a ghost in one bubble, and no bubble's sensing view returns it
-  twice.
+  **Verify**: each perceives the other; beyond the radius, neither does.
+- **Scenario**: the same seed on the unpartitioned oracle and on the grid —
+  **Verify**: at every tick, each entity's radius-filtered sensed set, velocity
+  and position are equal, bit for bit.
+- **Scenario**: an entity crosses a face — **Verify**: at no tick does any
+  perception return its id twice, and no bubble holds it as both owned and
+  ghost.
 - **Scenario**: a bubble splits, then its children collapse — **Verify**:
-  sensing across the new faces works the tick after each event, and no ghost
-  state remains for a removed bubble.
-- **Scenario**: uniform and mixed-level grids — **Verify**: the adjacent-leaf
-  lookup equals the brute-force set of leaves at distance zero and is
-  symmetric.
-- **Scenario**: a sensing radius larger than the clearance — **Verify**:
+  perception across the new faces is correct on the tick after each event, and
+  the oracle comparison still holds.
+- **Scenario**: an entity moves from bubble A to bubble C, both touching B —
+  **Verify**: B holds exactly one ghost of it on every tick it is in range.
+- **Scenario**: a sensing radius equal to the clearance — **Verify**:
   configuration fails with a message naming both numbers.
 - **Scenario**: the last entity leaves a bubble — **Verify**: its extent is
-  empty, it receives no ghosts, and nothing throws.
-- **Scenario**: exchange interval of 3 ticks — **Verify**: sensed neighbour
-  sets still contain every entity truly in range.
-- **Scenario**: same seed twice on the partitioned grid — **Verify**: equal
-  entities and topology history (the existing determinism test, re-derived).
+  empty, it receives no batch, and nothing throws.
+- **Scenario**: more ghosts than owned entities in one bubble — **Verify**:
+  none is dropped.
+- **Scenario**: same seed twice on the grid — **Verify**: equal entities and
+  topology history.
 
 ## Validation
 
@@ -574,58 +624,62 @@ and runs in the default build. Cost measurements carry the `performance` tag.
 
 ### Performance Expectations
 
-Unknown until measured. To record: time per tick with and without the exchange
-at 1,000 and 10,000 entities, and ghosts held per bubble. Moving the bounds
-rebuild from every move to once per tick should lower the current cost (bead
-`Luciferase-1510l`).
+To record at step 1 and step 3: time per tick at 1,120, 5,000 and 10,000
+entities, ghosts held per bubble, and copies per tick. Baseline without ghosts
+or the snapshot index, edge 256, uniform prey, on a loaded machine: 7.6 ms at
+1,120, 77 ms at 5,000, 306 ms at 10,000. Expected ghost copies per entity at
+edge 512: 0.8 before a split, 2.6 after.
 
 ## Open Questions for the Owner
 
-1. `MultiBubbleSimulation` and `GridMultiBubbleSimulation` have no caller in
-   `src/main` and are not used by this design. Keep, or delete after
-   implementation?
-2. Should predators' nearest-neighbour count (20) stay as it is once it draws
-   from a much larger sensed set?
+1. The unused ghost code (the list in the audit table): keep as the base for
+   exchange between hosts, or delete after implementation?
+2. Predators take the 20 nearest of any type. With ghosts that set comes from a
+   wider area. Keep 20?
 
 ## Finalization Gate
 
 ### Contradiction Check
 
-The ghost rule, the extent and the clearance invariant use one radius, `R`.
-The cell (who owns) and the extent (what is sensed) are kept apart in every
-section: `queryRange` stays owned-only, the sensing view adds ghosts. RDR-018's
-decisions on cells, split and collapse are unchanged.
+One radius, `R`, is used by the ghost rule, the extent and the clearance check.
+Ownership (the leaf) and sensing (the perception) are kept apart: `queryRange`,
+`kNearestNeighbors`, `getEntities` and `bounds()` keep their meaning, and
+ghosts are visible only through the perception. `GhostChannel` is neither used
+nor changed. RDR-018's decisions on leaves, split and collapse are unchanged.
 
 ### Assumption Verification
 
-A1 to A4 were tested on 2026-12-19; results are in Critical Assumptions and in
-research records 024-research-1 to 5. A1 holds for the geometry and fails for
-the current lookup, which is why step 0 exists. Not yet measured: the
-two-bubble tick end to end, sensing cost at 1,000 to 10,000 entities, and
-clearance beyond two refinement levels.
+Research records 024-research-1 to 7. Verified by spike: the clearance, the
+lookup defect and its fix, snapshot order independence on one bubble, the scale
+table and the no-ghost tick cost. Read in source: random draws, the behaviours'
+actual queries, the earlier ghost code's limits. Not yet measured: the exchange
+end to end on two bubbles, its cost, a second level of refinement, and collapse
+at levels 12 to 14.
 
 #### API Verification
 
-No external API. `GhostChannel`, `TopologyExecutor` listeners and
-`resolveAdjacentLeafKeys` were read in source.
+No external API.
 
 ### Scope Verification
 
-In scope: entity ghosts between bubbles of one grid, live extent, the snapshot
-tick, the neighbour lookup fix, and the demo. Out of scope: mobile bubbles,
-ghosts between hosts over `P2PGhostChannel`, lucien's element ghost layer, and
-deleting the superseded classes.
+In scope: entity ghosts between bubbles of one grid in one process, live
+extent, the snapshot tick, declared sensing radius, world size as a setting,
+and the demo. Out of scope: mobile bubbles, exchange between hosts, exchange
+less often than every tick, lucien's element ghost layer, `bounds()` and its
+tracker, and deleting unused ghost code.
 
 ### Cross-Cutting Concerns
 
 - **Versioning**: N/A
 - **Build tool compatibility**: N/A; no new dependency
 - **Licensing**: N/A
-- **Deployment model**: in process only; the channel interface is kept so a
-  network channel can replace the in-memory one
-- **Determinism**: ticks, not wall-clock time, for ghost age; per-entity random
-  streams; id-ordered results
-- **CI**: every step adds tests, so each PR raises the simulation or lucien
-  floor in `.github/test-floors.json`
+- **Deployment model**: in process only; `BubbleExchange` is the seam for a
+  network implementation
+- **Determinism**: no clock in the ghost path; per-entity random streams;
+  id-ordered results; full replacement makes delivery order irrelevant
+- **CI**: every step adds tests, so each PR raises the simulation floor in
+  `.github/test-floors.json`
 
 ## Revision History
+
+- 2026-12-19: Gate round 1 — BLOCKED (2 Critical, 8 Significant, 1 ship-blocker(s)); blob `a184efd1dc37`; critique `Luciferase_rdr/024-gate-critique-2026-12-19-r1`.
