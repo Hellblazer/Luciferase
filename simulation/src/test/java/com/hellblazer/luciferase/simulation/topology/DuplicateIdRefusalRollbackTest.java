@@ -1,0 +1,418 @@
+package com.hellblazer.luciferase.simulation.topology;
+
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.luciferase.lucien.tetree.Tet;
+import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
+import com.hellblazer.luciferase.simulation.bubble.TetreeBubbleGrid;
+import com.hellblazer.luciferase.simulation.distributed.integration.EntityAccountant;
+import com.hellblazer.luciferase.simulation.distributed.integration.EntityValidationResult;
+import com.hellblazer.luciferase.simulation.entity.EntityType;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.spy;
+
+/**
+ * Luciferase-onv6v: {@code putRecord} refuses an id the bubble already holds. Ownership is exclusive, so a
+ * duplicate needs an earlier bug; these tests plant one (an id held by two bubbles, set up directly through
+ * the stores) and check that the refusal no longer leaves a split, collapse or merge half done.
+ * <p>
+ * Each test takes a snapshot before the operation (the record every bubble holds for every id, and what the
+ * accountant holds for every bubble) and compares it with the state afterwards: the same ids in the same
+ * number of bubbles, every record whole (velocity, type, sensing radius), the accountant agreeing with the
+ * stores, and the operation reported as failed. Where the duplicate is planted in the middle of the operation
+ * (an unlocked writer adding an id that was already moved), the planted record is equal to the one it copies,
+ * so the snapshot taken before the operation still describes the correct end state.
+ */
+@Timeout(value = 60, unit = TimeUnit.SECONDS)  // a hang guard, not a performance bound
+class DuplicateIdRefusalRollbackTest {
+
+    private static final int ENTITIES = 48;
+
+    private TetreeBubbleGrid grid;
+    private HookAccountant accountant;
+    private TopologyMetrics metrics;
+    private TopologyExecutor executor;
+    private EnhancedBubble source;
+    private Tet sourceCell;
+    private int baseBubbles;
+    private final Random rnd = new Random(0x0DD1DL);
+
+    @BeforeEach
+    void setUp() {
+        grid = new TetreeBubbleGrid((byte) 21);
+        grid.createOneCubeBubbles(512f, 10L);
+        accountant = new HookAccountant();
+        metrics = new TopologyMetrics();
+        executor = new TopologyExecutor(grid, accountant, metrics);
+        baseBubbles = grid.getBubbleCount();
+
+        var first = grid.getBubblesWithKeys().entrySet().iterator().next();
+        source = first.getValue();
+        sourceCell = Tet.tetrahedron(first.getKey());
+    }
+
+    @AfterEach
+    void tearDown() {
+        for (var bubble : new ArrayList<>(grid.getAllBubbles())) {
+            bubble.close();
+        }
+    }
+
+    // ---- collapse ----
+
+    /**
+     * Two children hold one id. The collapse reaches the second holder after the earlier children's entities
+     * have moved into the parent; the parent refuses the id. Everything goes back, and the collapse fails.
+     */
+    @Test
+    void collapse_whenTwoChildrenHoldOneId_failsAndPutsEveryRecordBack() {
+        splitSource();
+        var order = childrenInCollapseOrder();
+        var nonEmpty = order.stream().filter(b -> b.entityCount() > 0).toList();
+        var holder = nonEmpty.get(0);
+        var latePlace = nonEmpty.get(nonEmpty.size() - 1);
+        assertNotSame(holder, latePlace);
+        var duplicated = holder.getAllEntityRecords().get(0);
+        latePlace.putRecord(duplicated);   // the planted duplicate: only the store knows it
+        var before = snapshot();
+        assertTrue(before.holders(duplicated.id()) == 2);
+
+        var result = executor.execute(collapseProposal());
+
+        assertFalse(result.success(), "the collapse must report failure: " + result.message());
+        assertEquals(baseBubbles + 7, grid.getBubbleCount(), "the children stay in the grid");
+        assertEquals(before, snapshot());
+        assertAccountantAgrees(before);
+    }
+
+    // ---- merge (the entity-move mechanism, package-private since the AC-4 fence) ----
+
+    @Test
+    void merge_whenBubble1AlreadyHoldsAnIdOfBubble2_failsAndPutsEveryRecordBack() {
+        var other = secondBubble();
+        populate(source, ENTITIES / 2);
+        populate(other, ENTITIES / 2);
+        var records = other.getAllEntityRecords();
+        var duplicated = records.get(records.size() - 1);   // reached last, after the others moved
+        source.putRecord(duplicated);                       // planted: the accountant keeps it under bubble2
+        var before = snapshot();
+        var merger = new BubbleMerger(grid, accountant, OperationTracker.NOOP, metrics);
+
+        var result = merger.executeMerge(new MergeProposal(UUID.randomUUID(), source.id(), other.id(),
+                                                           DigestAlgorithm.DEFAULT.getOrigin(), 1_000L));
+
+        assertFalse(result.success(), "the merge must report failure: " + result.message());
+        assertSame(other, grid.getBubbleById(other.id()), "bubble2 stays in the grid");
+        assertEquals(before, snapshot());
+        assertAccountantAgrees(before);
+    }
+
+    // ---- split ----
+
+    /**
+     * An unlocked writer re-adds an id that the split already moved into a child. The next drain pass moves it
+     * to the same child, which refuses it. The split rolls back and fails; the id's copy in the child, which
+     * the rollback finds already in the source, is dropped, so the id is held once, as before.
+     */
+    @Test
+    void split_whenAMovedIdIsReAddedToTheSource_failsAndPutsEveryRecordBack() {
+        populate(source, ENTITIES);
+        var before = snapshot();
+        reAddFirstMovedRecordToTheSourceAtMove(3, -1);
+
+        var result = executor.execute(splitProposal(source));
+
+        assertFalse(result.success(), "the split must report failure: " + result.message());
+        assertSame(source, grid.getBubbleById(source.id()), "the source stays in the grid");
+        assertEquals(baseBubbles, grid.getBubbleCount(), "no child is left behind");
+        assertEquals(before, snapshot());
+        assertAccountantAgrees(before);
+    }
+
+    /**
+     * The same id is back in the source when a later move is refused. The split's rollback puts the id's moved
+     * record back into the source, which refuses it; the rollback must not abort there. It goes on with every
+     * other record, and the id stays held once.
+     */
+    @Test
+    void split_rollbackThatMeetsADuplicateInTheSource_stillRestoresEveryOtherRecord() {
+        populate(source, ENTITIES);
+        var before = snapshot();
+        reAddFirstMovedRecordToTheSourceAtMove(ENTITIES / 2, ENTITIES / 2);
+
+        var result = executor.execute(splitProposal(source));
+
+        assertFalse(result.success(), "the split must report failure: " + result.message());
+        assertSame(source, grid.getBubbleById(source.id()));
+        assertEquals(baseBubbles, grid.getBubbleCount(), "no child is left behind");
+        assertEquals(before, snapshot());
+        assertAccountantAgrees(before);
+    }
+
+    // ---- the executor's late rollback ----
+
+    /**
+     * The splitter's validation fails after the source has left the grid, and an unlocked writer has put one of
+     * the moved ids back into the source. The late rollback cannot put the child's record there. The source
+     * keeps the copy it holds; every other record is restored; the result says which entity was not restored
+     * cleanly.
+     */
+    @Test
+    void split_lateRollback_whenTheSourceAlreadyHoldsAnId_keepsItsCopyAndReportsTheEntity() {
+        populate(source, ENTITIES);
+        var before = snapshot();
+        var victim = new AtomicReference<String>();
+        accountant.onValidationFailure(() -> {
+            for (var bubble : grid.getAllBubbles()) {
+                var records = bubble.getAllEntityRecords();
+                if (!records.isEmpty() && bubble != source) {
+                    victim.set(records.get(0).id());
+                    source.putRecord(records.get(0));   // an unlocked writer re-adds it to the removed source
+                    return;
+                }
+            }
+            fail("no child holds a record");
+        });
+        accountant.failValidation(1);
+
+        var result = executor.execute(splitProposal(source));
+
+        assertFalse(result.success(), "the split must report failure: " + result.message());
+        assertEquals(1, accountant.validationFailures());
+        assertNotNull(victim.get());
+        assertSame(source, grid.getBubbleById(source.id()), "the grid undo puts the source back");
+        assertEquals(baseBubbles, grid.getBubbleCount());
+        assertEquals(before, snapshot());
+        assertAccountantAgrees(before);
+        assertEquals(List.of(UUID.fromString(victim.get())), result.unrestoredEntities(),
+                     "the result names the entity whose record could not be moved back");
+        assertTrue(result.message().contains(victim.get()), "the message names it too: " + result.message());
+    }
+
+    /**
+     * A record that the destination refuses for another reason cannot be moved back to the grid at all. No
+     * bubble in the grid can take it, so there is no consistent state to restore: the failure is counted, logged
+     * and put in the result, and the record stays in the discarded child it came from.
+     */
+    @Test
+    void split_lateRollback_whenAPutThrows_theResultNamesTheRecordThatWasNotRestored() {
+        populate(source, ENTITIES);
+        var key = grid.getKeyForBubble(source.id());
+        grid.removeBubble(source.id());
+        var spySource = spy(source);
+        grid.addBubble(spySource, key);
+        var all = new ArrayList<>(spySource.getAllEntityRecords());
+        var victim = all.get(0).id();
+        doThrow(new RuntimeException("put refused")).doCallRealMethod().when(spySource)
+            .putRecord(argThat(r -> r != null && r.id().equals(victim)));
+        accountant.failValidation(1);
+
+        var result = executor.execute(splitProposal(spySource));
+
+        assertFalse(result.success(), "the split must fail: " + result.message());
+        assertEquals(List.of(UUID.fromString(victim)), result.unrestoredEntities());
+        assertTrue(result.message().contains(victim), "the message names the entity: " + result.message());
+        assertEquals(ENTITIES - 1, spySource.entityCount(), "every other record is back in the source");
+    }
+
+    // ---- helpers ----
+
+    /**
+     * An unlocked writer adds, to the source, a copy of the record the split moved first, just before move
+     * number {@code addAt}; if {@code refuseAt} is positive, that move is refused. The copy is taken from the
+     * source at move 1, before the split takes it out.
+     */
+    private void reAddFirstMovedRecordToTheSourceAtMove(int addAt, int refuseAt) {
+        var first = new AtomicReference<EnhancedBubble.EntityRecord>();
+        accountant.onMove((number, entityId) -> {
+            if (number == 1) {
+                first.set(source.getAllEntityRecords().stream().filter(r -> r.id().equals(entityId.toString()))
+                                .findFirst().orElseThrow());
+            }
+            if (number == addAt) {
+                source.putRecord(first.get());
+            }
+        });
+        if (refuseAt > 0) {
+            accountant.refuseMove(refuseAt);
+        }
+    }
+
+    private EnhancedBubble secondBubble() {
+        for (var entry : grid.getBubblesWithKeys().entrySet()) {
+            if (entry.getValue() != source) {
+                return entry.getValue();
+            }
+        }
+        throw new IllegalStateException("a one-cube grid has six leaves");
+    }
+
+    /** Puts {@code count} entities with distinct velocity, type and radius into {@code bubble}, inside its leaf. */
+    private void populate(EnhancedBubble bubble, int count) {
+        var cell = Tet.tetrahedron(grid.getKeyForBubble(bubble.id()));
+        for (int i = 0; i < count; i++) {
+            var uuid = new UUID(rnd.nextLong(), rnd.nextLong());
+            var type = i % 2 == 0 ? EntityType.PREY : EntityType.PREDATOR;
+            var record = new EnhancedBubble.EntityRecord(uuid.toString(), interiorPoint(cell), type, 3L,
+                                                         new Vector3f(rnd.nextFloat() * 18f - 9f, rnd.nextFloat() * 18f - 9f,
+                                                                      rnd.nextFloat() * 18f - 9f),
+                                                         type, type == EntityType.PREY ? 42f : 45f);
+            bubble.putRecord(record);
+            accountant.register(bubble.id(), uuid);
+        }
+    }
+
+    /** A seeded point strictly inside the tetrahedron. */
+    private Point3f interiorPoint(Tet cell) {
+        var v = cell.coordinates();
+        var w = new double[4];
+        double sum = 0;
+        for (int k = 0; k < 4; k++) {
+            w[k] = 0.05 + rnd.nextDouble();
+            sum += w[k];
+        }
+        double x = 0, y = 0, z = 0;
+        for (int k = 0; k < 4; k++) {
+            x += w[k] / sum * v[k].x;
+            y += w[k] / sum * v[k].y;
+            z += w[k] / sum * v[k].z;
+        }
+        return new Point3f((float) x, (float) y, (float) z);
+    }
+
+    private SplitProposal splitProposal(EnhancedBubble bubble) {
+        return new SplitProposal(UUID.randomUUID(), bubble.id(), new SplitPlane(new Point3f(1f, 0f, 0f), 0f),
+                                 DigestAlgorithm.DEFAULT.getOrigin(), 1_000L);
+    }
+
+    private CollapseProposal collapseProposal() {
+        var anchor = grid.getAllBubbles().stream()
+                         .filter(b -> Tet.tetrahedron(grid.getKeyForBubble(b.id())).l() > sourceCell.l())
+                         .findFirst().orElseThrow();
+        return new CollapseProposal(UUID.randomUUID(), anchor.id(), DigestAlgorithm.DEFAULT.getOrigin(), 1_000L);
+    }
+
+    private void splitSource() {
+        populate(source, ENTITIES);
+        var result = executor.execute(splitProposal(source));
+        assertTrue(result.success(), result.message());
+        assertEquals(baseBubbles + 7, grid.getBubbleCount());
+    }
+
+    /** The eight children of the split, in the order the collapse visits them. */
+    private List<EnhancedBubble> childrenInCollapseOrder() {
+        var anchorKey = grid.getAllBubbles().stream().map(b -> grid.getKeyForBubble(b.id()))
+                            .filter(k -> Tet.tetrahedron(k).l() > sourceCell.l()).findFirst().orElseThrow();
+        var siblings = Tet.tetrahedron(anchorKey).parent().geometricSubdivide();
+        var children = new ArrayList<EnhancedBubble>();
+        for (var sibling : siblings) {
+            children.add(grid.getBubble(sibling.tmIndex()));
+        }
+        return children;
+    }
+
+    /** What every bubble holds (the whole record for every id) and what the accountant holds for every bubble. */
+    private record Snapshot(Map<UUID, Map<String, EnhancedBubble.EntityRecord>> stores, Map<UUID, Set<UUID>> accounted) {
+        int holders(String id) {
+            return (int) stores.values().stream().filter(m -> m.containsKey(id)).count();
+        }
+    }
+
+    private Snapshot snapshot() {
+        var stores = new HashMap<UUID, Map<String, EnhancedBubble.EntityRecord>>();
+        for (var bubble : grid.getAllBubbles()) {
+            var records = new HashMap<String, EnhancedBubble.EntityRecord>();
+            for (var r : bubble.getAllEntityRecords()) {
+                records.put(r.id(), r);
+            }
+            stores.put(bubble.id(), records);
+        }
+        var accounted = new HashMap<UUID, Set<UUID>>();
+        for (var bubbleId : accountant.getDistribution().keySet()) {
+            accounted.put(bubbleId, new TreeSet<>(accountant.entitiesInBubble(bubbleId)));
+        }
+        return new Snapshot(stores, accounted);
+    }
+
+    /**
+     * The accountant holds, for every bubble, the ids the bubble held before the operation, except that it never
+     * knew the planted duplicate: its set for a bubble is the snapshot's, and it validates.
+     */
+    private void assertAccountantAgrees(Snapshot before) {
+        assertEquals(before.accounted(), snapshot().accounted(), "the accountant holds what it held before");
+        assertTrue(accountant.validate().success());
+    }
+
+    /** An accountant that can run a hook before each move, refuse its n-th move, or fail its n-th validation, once. */
+    private static final class HookAccountant extends EntityAccountant {
+        private int refuseMoveNumber = -1;
+        private int moves;
+        private int failValidationNumber = -1;
+        private int validations;
+        private int validationFailures;
+        private Runnable onValidationFailure = () -> { };
+        private java.util.function.BiConsumer<Integer, UUID> onMove = (n, id) -> { };
+
+        void onMove(java.util.function.BiConsumer<Integer, UUID> hook) {
+            onMove = hook;
+            moves = 0;
+        }
+
+        void onValidationFailure(Runnable action) {
+            onValidationFailure = action;
+        }
+
+        void refuseMove(int n) {
+            refuseMoveNumber = n;
+            moves = 0;
+        }
+
+        void failValidation(int n) {
+            failValidationNumber = n;
+            validations = 0;
+        }
+
+        int validationFailures() {
+            return validationFailures;
+        }
+
+        @Override
+        public boolean moveBetweenBubbles(UUID entityId, UUID fromBubble, UUID toBubble) {
+            moves++;
+            onMove.accept(moves, entityId);
+            if (refuseMoveNumber > 0 && moves == refuseMoveNumber) {
+                return false;
+            }
+            return super.moveBetweenBubbles(entityId, fromBubble, toBubble);
+        }
+
+        @Override
+        public EntityValidationResult validate() {
+            if (failValidationNumber > 0 && ++validations == failValidationNumber) {
+                validationFailures++;
+                onValidationFailure.run();
+                return new EntityValidationResult(false, 1, List.of("injected validation failure"));
+            }
+            return super.validate();
+        }
+    }
+}

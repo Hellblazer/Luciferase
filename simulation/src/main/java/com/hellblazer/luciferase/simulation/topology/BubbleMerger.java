@@ -273,8 +273,22 @@ public class BubbleMerger {
                 continue;
             }
 
-            // Put the whole record in bubble1 first (velocity, type and sensing radius travel with it)
-            bubble1.putRecord(record);
+            // Put the whole record in bubble1 first (velocity, type and sensing radius travel with it).
+            // bubble1 refuses an id it already holds, which only an earlier bug can cause (the accountant
+            // does not list the id under bubble1). Nothing of this entity has moved yet, so undoing the
+            // entities moved so far is the whole rollback (Luciferase-onv6v).
+            try {
+                bubble1.putRecord(record);
+            } catch (IllegalStateException refused) {
+                log.error("[{}] bubble {} refused entity {} (already holds that id) — aborting merge, rolling back {} partial moves",
+                          correlationId, bubble1Id, entityId, entitiesMoved, refused);
+                rollbackMergeMoves(correlationId, movedRecords, bubble1, bubble2, bubble1Id, bubble2Id);
+                metrics.recordMergeFailure();
+                return new MergeExecutionResult(false,
+                                               "bubble " + bubble1Id + " refused entity " + entityId
+                                               + " (it already holds that id); merge aborted and rolled back",
+                                               totalBefore, totalBefore, duplicates.size());
+            }
 
             // Move in accountant (atomic under its internal lock)
             boolean moved = accountant.moveBetweenBubbles(entityId, bubble2Id, bubble1Id);
@@ -282,38 +296,8 @@ public class BubbleMerger {
                 // FAIL FAST: undo all in-progress moves and abort the merge.
                 log.error("[{}] Failed to move entity {} from {} to {} — aborting merge, rolling back {} partial moves",
                           correlationId, entityId, bubble2Id, bubble1Id, entitiesMoved);
-                // Undo: move already-moved entities back to bubble2.
-                // Rollback is best-effort: if a rollback move itself fails, the entity is
-                // logged as an orphan but we continue reversing the rest.  Full 2PC
-                // (rollback-of-rollback) is out of scope; the log.error below makes
-                // any orphan diagnosable.
                 bubble1.takeRecord(record.id()); // undo bubble-side add for this entity
-                for (var done : movedRecords) {
-                    var doneId = UUID.fromString(done.id());
-                    boolean rolledBack = accountant.moveBetweenBubbles(doneId, bubble1Id, bubble2Id);
-                    if (!rolledBack) {
-                        log.error("[{}] Rollback move FAILED for entity {} (from bubble1 {} back to bubble2 {}) — entity may be orphaned",
-                                  correlationId, doneId, bubble1Id, bubble2Id);
-                    }
-                    try {
-                        bubble2.putRecord(done);
-                    } catch (Exception rollbackEx) {
-                        // MERGE-ROLLBACK-FAILED: bubble2.putRecord threw during rollback.
-                        // Entity {} is now in bubble1's spatial index but the accountant
-                        // mapping was already reversed (moveBetweenBubbles above moved it
-                        // back to bubble2). Wrong-bubble misplacement: entity lives in
-                        // bubble1 spatially but accountant believes it is in bubble2.
-                        // DuplicateEntityDetector scans for duplicates, not misplacements,
-                        // so this will NOT be auto-detected. Log at ERROR with a unique
-                        // marker so it is diagnosable.
-                        log.error("[{}] MERGE-ROLLBACK-FAILED entity {} may be misplaced in bubble {} "
-                                  + "(putRecord to bubble2 threw during rollback; "
-                                  + "accountant reverted but spatial index did not)",
-                                  correlationId, done.id(), bubble1Id, rollbackEx);
-                        // Continue best-effort: attempt to unwind remaining entities
-                    }
-                    bubble1.takeRecord(done.id());
-                }
+                rollbackMergeMoves(correlationId, movedRecords, bubble1, bubble2, bubble1Id, bubble2Id);
                 metrics.recordMergeFailure();
                 return new MergeExecutionResult(false,
                                                "moveBetweenBubbles failed for entity " + entityId
@@ -405,6 +389,42 @@ public class BubbleMerger {
 
         return new MergeExecutionResult(true, "Merge successful",
                                        totalBefore, totalAfter, duplicates.size(), entitiesMoved);
+    }
+
+    /**
+     * Undoes the entities already moved from bubble2 into bubble1: reverse accountant move, the record back
+     * into bubble2, and out of bubble1. Rollback is best-effort: if a rollback move itself fails, the entity is
+     * logged as an orphan but we continue reversing the rest. Full 2PC (rollback-of-rollback) is out of scope;
+     * the log.error calls make any orphan diagnosable.
+     */
+    private void rollbackMergeMoves(String correlationId, List<EnhancedBubble.EntityRecord> movedRecords,
+                                    EnhancedBubble bubble1, EnhancedBubble bubble2, UUID bubble1Id, UUID bubble2Id) {
+        for (var done : movedRecords) {
+            var doneId = UUID.fromString(done.id());
+            boolean rolledBack = accountant.moveBetweenBubbles(doneId, bubble1Id, bubble2Id);
+            if (!rolledBack) {
+                log.error("[{}] Rollback move FAILED for entity {} (from bubble1 {} back to bubble2 {}) — entity may be orphaned",
+                          correlationId, doneId, bubble1Id, bubble2Id);
+            }
+            try {
+                bubble2.putRecord(done);
+            } catch (Exception rollbackEx) {
+                // MERGE-ROLLBACK-FAILED: bubble2.putRecord threw during rollback.
+                // Entity {} is now in bubble1's spatial index but the accountant
+                // mapping was already reversed (moveBetweenBubbles above moved it
+                // back to bubble2). Wrong-bubble misplacement: entity lives in
+                // bubble1 spatially but accountant believes it is in bubble2.
+                // DuplicateEntityDetector scans for duplicates, not misplacements,
+                // so this will NOT be auto-detected. Log at ERROR with a unique
+                // marker so it is diagnosable.
+                log.error("[{}] MERGE-ROLLBACK-FAILED entity {} may be misplaced in bubble {} "
+                          + "(putRecord to bubble2 threw during rollback; "
+                          + "accountant reverted but spatial index did not)",
+                          correlationId, done.id(), bubble1Id, rollbackEx);
+                // Continue best-effort: attempt to unwind remaining entities
+            }
+            bubble1.takeRecord(done.id());
+        }
     }
 
     /**
@@ -519,8 +539,22 @@ public class BubbleMerger {
                 for (var record : records) {
                     var entityId = UUID.fromString(record.id());
 
-                    // Put in the parent first, then move in accountant, then take from the child.
-                    parentBubble.putRecord(record);
+                    // Put in the parent first, then move in accountant, then take from the child. The parent
+                    // refuses an id it already holds: two children held one id, and an earlier child's copy
+                    // moved in first. Nothing of this entity has moved yet, so undoing the moves so far is the
+                    // whole rollback (Luciferase-onv6v).
+                    try {
+                        parentBubble.putRecord(record);
+                    } catch (IllegalStateException refused) {
+                        log.error("[COLLAPSE-{}] parent {} refused entity {} (child {} → parent; another child held the same id) "
+                                  + "— aborting collapse, rolling back {} moves",
+                                  correlationId, parentId, entityId, childId, movedRecords.size(), refused);
+                        rollbackCollapseMoves(correlationId, movedRecords, movedFromChild,
+                                              parentBubble, parentId, childBubbles, childIds);
+                        metrics.recordMergeFailure();
+                        return CollapseExecutionResult.failure(
+                            "parent refused entity " + entityId + " (it already holds that id); collapse aborted and rolled back");
+                    }
                     boolean moved = accountant.moveBetweenBubbles(entityId, childId, parentId);
                     if (!moved) {
                         log.error("[COLLAPSE-{}] moveBetweenBubbles failed for entity {} (child {} → parent {}) "
@@ -607,7 +641,14 @@ public class BubbleMerger {
             // Restore child-side membership.
             for (int i = 0; i < childIds.length; i++) {
                 if (childIds[i].equals(srcChild)) {
-                    childBubbles[i].putRecord(record);
+                    try {
+                        childBubbles[i].putRecord(record);
+                    } catch (IllegalStateException refused) {
+                        // The child holds this id again (a writer that does not take the mutation lock added
+                        // it). It keeps its copy, the accountant now says the child, and the rollback goes on.
+                        log.error("[COLLAPSE-{}] Rollback: child {} already holds entity {}; its copy stays and the parent's copy is dropped",
+                                  correlationId, srcChild, entityId, refused);
+                    }
                     break;
                 }
             }

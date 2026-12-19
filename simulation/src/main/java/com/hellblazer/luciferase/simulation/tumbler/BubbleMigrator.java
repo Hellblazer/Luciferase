@@ -299,9 +299,9 @@ public class BubbleMigrator {
      *       source.close() — source deactivated. Target becomes the sole authoritative copy.</li>
      *   <li>Source metrics decremented exactly once (.44 behavior preserved).</li>
      * </ol>
-     * On ANY exception before the commit point: all staged entities are removed from the target
-     * bubble and the source bubble is left open. The rollback is:
-     * {@code entities.forEach(e -> targetBubble.removeEntity(e.id()));}
+     * On ANY exception before the commit point: the entities this migration staged are removed from the target
+     * bubble and the source bubble is left open. Only the staged ones: an id the target already held, and that
+     * {@code putRecord} refused, is the target's own and stays (Luciferase-onv6v).
      * Metrics are never updated on rollback so they cannot double-count.
      */
     private MigrationResult executeMigration(Bubble sourceBubble, UUID sourceServerId, UUID targetServerId,
@@ -329,6 +329,7 @@ public class BubbleMigrator {
         // addEntity throw) rolls back the staging.
         // On exception: remove all staged entities from target (rollback); leave source open.
         // Metrics are NEVER updated in the rollback path — no double-count possible.
+        var staged = new java.util.ArrayList<String>(entities.size());
         try {
             // WAL bracket open: ENTITY_DEPARTURE logged before staging (inside try so a WAL
             // failure that is re-thrown would also be rolled back, though in practice the
@@ -351,9 +352,11 @@ public class BubbleMigrator {
             }
 
             // Stage entities onto target — source still authoritative (not yet closed).
-            // If putRecord throws mid-loop the catch below removes all already-staged entities.
+            // If putRecord throws mid-loop the catch below removes the entities this migration staged,
+            // and only those: the target may already hold an id of its own, which putRecord refuses.
             for (var entity : entities) {
                 targetBubble.putRecord(entity);
+                staged.add(entity.id());
             }
             log.debug("Staged {} entities onto target {} (source {} still authoritative)",
                       entities.size(), targetBubble.id(), bubbleId);
@@ -437,10 +440,10 @@ public class BubbleMigrator {
             // ROLLBACK: remove all staged entities from target so no entity exists in both bubbles.
             // Source is left open (close() was not called); it remains authoritative.
             log.warn("Migration of bubble {} failed, rolling back {} staged entities from target {}: {}",
-                     bubbleId, entities.size(), targetBubble.id(), e.getMessage());
-            entities.forEach(entity -> targetBubble.removeEntity(entity.id()));
+                     bubbleId, staged.size(), targetBubble.id(), e.getMessage());
+            staged.forEach(targetBubble::removeEntity);
             log.info("Rollback complete: {} entities removed from target {}; source {} remains authoritative",
-                     entities.size(), targetBubble.id(), bubbleId);
+                     staged.size(), targetBubble.id(), bubbleId);
             return new MigrationResult(bubbleId, targetServerId, false,
                                        "Error: " + e.getMessage(), 0);
         }

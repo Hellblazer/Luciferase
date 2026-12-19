@@ -16,6 +16,9 @@
  */
 package com.hellblazer.luciferase.simulation.topology;
 
+import java.util.List;
+import java.util.UUID;
+
 /**
  * Result of a topology change execution.
  *
@@ -23,11 +26,22 @@ package com.hellblazer.luciferase.simulation.topology;
  * @param message         description of result or error
  * @param entitiesBefore  entity count before operation
  * @param entitiesAfter   entity count after operation
+ * @param unrestoredEntities entities whose record a rollback could not move back to the bubble the accountant
+ *                        restored them to (the destination refused it, or already held a copy of the id); empty
+ *                        when the operation succeeded or every record went back. The message names them too.
  */
 public record TopologyExecutionResult(
     boolean success,
     String message,
     int entitiesBefore,
-    int entitiesAfter
+    int entitiesAfter,
+    List<UUID> unrestoredEntities
 ) {
+    public TopologyExecutionResult {
+        unrestoredEntities = List.copyOf(unrestoredEntities);
+    }
+
+    public TopologyExecutionResult(boolean success, String message, int entitiesBefore, int entitiesAfter) {
+        this(success, message, entitiesBefore, entitiesAfter, List.of());
+    }
 }

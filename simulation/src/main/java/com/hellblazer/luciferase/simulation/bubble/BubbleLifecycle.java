@@ -3,6 +3,7 @@ package com.hellblazer.luciferase.simulation.bubble;
 import com.hellblazer.luciferase.simulation.bubble.*;
 import com.hellblazer.luciferase.common.time.Clock;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -117,9 +118,17 @@ public class BubbleLifecycle {
         long mergedFrameMs = Math.max(b1.getTargetFrameMs(), b2.getTargetFrameMs());
         var merged = new EnhancedBubble(uuidSupplier.get(), mergedLevel, mergedFrameMs);
 
-        // Transfer all entities from both bubbles to the new merged bubble
+        // Transfer all entities from both bubbles to the new merged bubble. If the second transfer is refused
+        // (an id both bubbles hold), the first one is undone, so both bubbles hold what they held and the
+        // merged bubble is empty; the refusal is rethrown (Luciferase-onv6v).
         transferEntities(b1, merged);
-        transferEntities(b2, merged);
+        try {
+            transferEntities(b2, merged);
+        } catch (RuntimeException refused) {
+            transferEntities(merged, b1);
+            merged.close();
+            throw refused;
+        }
 
         // Merge VON neighbors: merged gets union of both neighbor sets
         for (UUID neighbor : b1.getVonNeighbors()) {
@@ -178,9 +187,22 @@ public class BubbleLifecycle {
         try (var ignored = MutationLocks.lock(source, target)) {
             var entities = source.getAllEntityRecords();
 
-            // Transfer each entity to target as a whole record (velocity, type and sensing radius included)
-            for (var entity : entities) {
-                target.putRecord(entity);
+            // Transfer each entity to target as a whole record (velocity, type and sensing radius included).
+            // The target refuses an id it already holds. Then the ids this call has put are taken out again, so
+            // the target holds what it held before (including its own copy of the refused id) and the source,
+            // which is not touched until every put has succeeded, still holds everything. The refusal is
+            // rethrown (Luciferase-onv6v).
+            var put = new ArrayList<String>(entities.size());
+            try {
+                for (var entity : entities) {
+                    target.putRecord(entity);
+                    put.add(entity.id());
+                }
+            } catch (RuntimeException refused) {
+                for (var id : put) {
+                    target.takeRecord(id);
+                }
+                throw refused;
             }
 
             // Take all entities from source

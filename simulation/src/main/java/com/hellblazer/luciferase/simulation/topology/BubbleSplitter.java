@@ -318,8 +318,23 @@ public class BubbleSplitter {
                         nearestFallback++;
                     }
 
-                    // Put the whole record (velocity, type and sensing radius included) in the assigned child
-                    assignedChild.putRecord(entityRecord);
+                    // Put the whole record (velocity, type and sensing radius included) in the assigned child.
+                    // The child refuses an id it already holds: an unlocked writer re-added an id that an earlier
+                    // pass moved. Nothing of this entity has moved yet, so the rollback of the moves made so far
+                    // is the whole undo (Luciferase-onv6v).
+                    try {
+                        assignedChild.putRecord(entityRecord);
+                    } catch (IllegalStateException refused) {
+                        log.error("[SPLIT-{}] child {} refused entity {} (already holds it) — aborting split, rolling back {} moves",
+                                  correlationId, assignedChildId, entityId, movedRecords.size(), refused);
+                        rollbackMovedRecords(correlationId, movedRecords, sourceBubble, sourceBubbleId,
+                                            childBubbles, childIds);
+                        removeChildBubbles(childIds);
+                        metrics.recordSplitFailure("RECORD_REFUSED");
+                        return SplitExecutionResult.failure(
+                            "child " + assignedChildId + " refused entity " + entityId
+                            + " (it already holds that id); split aborted and rolled back");
+                    }
 
                     // Move in accountant (atomic under its internal lock)
                     boolean moved = accountant.moveBetweenBubbles(entityId, sourceBubbleId, assignedChildId);
@@ -480,7 +495,16 @@ public class BubbleSplitter {
                           correlationId, doneId, currentChild, sourceBubbleId);
             }
             // The child's record is the current one; the snapshot record is the same unless the child lost it.
-            sourceBubble.putRecord(held != null ? held : done);
+            try {
+                sourceBubble.putRecord(held != null ? held : done);
+            } catch (IllegalStateException refused) {
+                // The source holds a copy of this id already (a writer that does not take the mutation lock
+                // added it again after the split moved it). The source keeps the copy it holds, the accountant
+                // now says the source, and the taken copy is dropped; the rollback goes on with the others
+                // (Luciferase-onv6v).
+                log.error("[SPLIT-{}] Rollback: source {} already holds entity {}; its copy stays and the child's copy is dropped",
+                          correlationId, sourceBubbleId, doneId, refused);
+            }
         }
     }
 

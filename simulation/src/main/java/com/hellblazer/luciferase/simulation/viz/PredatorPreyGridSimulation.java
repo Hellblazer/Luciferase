@@ -388,7 +388,21 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
             // The accountant agreed: the record leaves one bubble and arrives in the other whole, with its
             // new position and velocity. A refusal (below) has taken nothing out of the source.
             var taken = bubble.takeRecord(id);
-            owner.putRecord((taken != null ? taken : record).withMotion(newPosition, newVelocity));
+            var arriving = (taken != null ? taken : record).withMotion(newPosition, newVelocity);
+            try {
+                owner.putRecord(arriving);
+            } catch (IllegalStateException refused) {
+                // The owner already holds this id, which only an earlier bug can cause. The move is undone:
+                // the record goes back into the source as it was taken, and the accountant follows it, so the
+                // entity stays where it was and nothing is lost (Luciferase-onv6v).
+                log.error("Bubble {} refused entity {} (it already holds that id); keeping it in bubble {}",
+                          owner.id(), id, bubble.id(), refused);
+                bubble.putRecord(taken != null ? taken : record);
+                if (!accountant.moveBetweenBubbles(UUID.fromString(id), owner.id(), bubble.id())) {
+                    log.error("Accountant would not move entity {} back from {} to {}; it still names {}",
+                              id, owner.id(), bubble.id(), owner.id());
+                }
+            }
         } else {
             log.warn("Accountant refused to move entity {} from {} to {}", id, bubble.id(), owner.id());
         }
