@@ -41,9 +41,9 @@ import java.util.Random;
  * and only for a perception whose radius is above zero). A perception with a radius above zero refuses a query
  * wider than that radius.
  * <p>
- * <b>The entity itself</b> is in the results when the store holds it, as it was in the bubble queries this
- * replaces; a behaviour skips it by id. Results are copies: the records are fresh, and the position of the
- * perception is a copy too.
+ * <b>The entity itself</b> is in the results when the source holds it, as it was in the bubble queries this
+ * replaces; a behaviour skips it by id. A bubble's store returns copies. A snapshot returns its own records,
+ * shared and read-only, and a behaviour does not modify them; the position of the perception is a copy.
  * <p>
  * A perception is for one entity on one tick and is used by one thread.
  *
@@ -51,7 +51,11 @@ import java.util.Random;
  */
 public final class Perception {
 
-    /** Where a perception's candidates come from: the entities within a radius of a point. The bubble's live store today. */
+    /**
+     * Where a perception's candidates come from: the entities within a radius of a point. The demo's tick uses
+     * {@link com.hellblazer.luciferase.simulation.bubble.BubbleSnapshot} (RDR-024 step 1d); the five-argument
+     * path of other callers uses the bubble's live store.
+     */
     @FunctionalInterface
     public interface Source {
         /** Entities within {@code radius} of {@code center}, in any order. */
@@ -68,10 +72,11 @@ public final class Perception {
     private final long streamSeed;
     private final Random legacyStream;
     private final boolean seeded;
+    private final boolean recordVelocities;
     private Random stream;
 
     private Perception(Source source, String entityId, Point3f position, float sensingRadius, long tick,
-                       long streamSeed, Random legacyStream, boolean seeded) {
+                       long streamSeed, Random legacyStream, boolean seeded, boolean recordVelocities) {
         if (source == null) {
             throw new IllegalArgumentException("source cannot be null");
         }
@@ -92,6 +97,7 @@ public final class Perception {
         this.streamSeed = streamSeed;
         this.legacyStream = legacyStream;
         this.seeded = seeded;
+        this.recordVelocities = recordVelocities;
     }
 
     /**
@@ -108,7 +114,7 @@ public final class Perception {
     /** As {@link #of(EnhancedBubble, String, Point3f, float, long, long)}, over any candidate source. */
     public static Perception of(Source source, String entityId, Point3f position, float sensingRadius, long tick,
                                 long seed) {
-        return new Perception(source, entityId, position, sensingRadius, tick, streamSeed(seed, entityId, tick), null, true);
+        return new Perception(source, entityId, position, sensingRadius, tick, streamSeed(seed, entityId, tick), null, true, true);
     }
 
     /**
@@ -117,7 +123,7 @@ public final class Perception {
      * That path has no run seed and no tick, so it has no per-entity stream: {@link #random()} throws.
      */
     public static Perception ownBubble(EnhancedBubble bubble, String entityId, Point3f position, float sensingRadius) {
-        return new Perception(bubble::queryRange, entityId, position, sensingRadius, 0L, 0L, null, false);
+        return new Perception(bubble::queryRange, entityId, position, sensingRadius, 0L, 0L, null, false, false);
     }
 
     /**
@@ -130,12 +136,24 @@ public final class Perception {
         if (stream == null) {
             throw new IllegalArgumentException("stream cannot be null");
         }
-        return new Perception(bubble::queryRange, entityId, position, sensingRadius, 0L, 0L, stream, false);
+        return new Perception(bubble::queryRange, entityId, position, sensingRadius, 0L, 0L, stream, false, false);
     }
 
     /** The entity this perception is for. */
     public String entityId() {
         return entityId;
+    }
+
+    /**
+     * Whether a neighbour's velocity is the one its record carries. It is for a perception built with
+     * {@code of(...)}: the demo's tick senses a {@link com.hellblazer.luciferase.simulation.bubble.BubbleSnapshot},
+     * whose records hold every entity's velocity as it was at the start of the tick, so a behaviour reads it from
+     * there and keeps no velocity cache of its own. It is false for {@link #ownBubble}, the five-argument path of
+     * callers that have not moved to snapshots: those behaviours keep the double-buffered velocity cache they
+     * always kept.
+     */
+    public boolean sensesRecordVelocities() {
+        return recordVelocities;
     }
 
     /** The entity's position, from which every query is measured (a copy). */

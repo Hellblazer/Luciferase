@@ -70,6 +70,27 @@ class PredatorPreyGridVisitOrderTest {
         }
     }
 
+    /**
+     * Within a bubble, the entities are visited in reverse id order, alone and together with the leaves in reverse
+     * order. Sensing reads the snapshot and every move is applied after every decision, so the order of either
+     * changes nothing; a tick that moves entities as it goes does not pass this, because a later entity then senses
+     * an earlier one at its new position (the design step 1c left in place).
+     */
+    @Test
+    void theTrajectoryDoesNotChangeWhenEntitiesWithinABubbleAreVisitedInReverse() {
+        var plain = trajectory(sim -> { });
+        Comparator<EnhancedBubble.EntityRecord> byId = Comparator.comparing(EnhancedBubble.EntityRecord::id);
+
+        assertSameTrajectory(plain, trajectory(sim -> sim.setEntityOrder(byId.reversed())));
+        assertSameTrajectory(plain, trajectory(sim -> {
+            sim.setEntityOrder(byId.reversed());
+            sim.setVisitOrder(Comparator.comparing(EnhancedBubble::id).reversed());
+        }));
+        // A fixed permutation of the entities, not only the reverse: ordered by a mix of the id.
+        assertSameTrajectory(plain, trajectory(sim -> sim.setEntityOrder(
+            Comparator.comparingLong((EnhancedBubble.EntityRecord r) -> r.id().hashCode() * 0x9E3779B97F4A7C15L))));
+    }
+
     private static void assertSameTrajectory(Run expected, Run actual) {
         int first = firstDifference(expected.digests(), actual.digests());
         assertEquals(-1, first, "the trajectory first differs at tick " + (first + 1)

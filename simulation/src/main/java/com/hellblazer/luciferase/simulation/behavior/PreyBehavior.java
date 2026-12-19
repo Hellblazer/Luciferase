@@ -134,7 +134,9 @@ public class PreyBehavior implements EntityBehavior {
     }
 
     /**
-     * Swap velocity buffers at tick start.
+     * Swap velocity buffers at tick start. Only the five-argument path uses them: a perception over a snapshot
+     * ({@link Perception#sensesRecordVelocities()}) reads neighbour velocities from the snapshot's records and
+     * writes no cache, so the demo, which does that, does not call this.
      */
     public void swapVelocityBuffers() {
         var completed = buffers.current();
@@ -157,8 +159,12 @@ public class PreyBehavior implements EntityBehavior {
         var entityId = perception.entityId();
         var position = perception.position();
 
-        // Store current velocity for alignment
-        buffers.current().put(entityId, new Vector3f(velocity));
+        // The five-argument path keeps its own velocity cache for the next tick's alignment. A perception over a
+        // snapshot carries every neighbour's velocity in its record, so that path writes nothing and reads no cache.
+        boolean fromRecords = perception.sensesRecordVelocities();
+        if (!fromRecords) {
+            buffers.current().put(entityId, new Vector3f(velocity));
+        }
 
         // Neighbours within the extended predator detection range, in id order: every sum below runs in that order
         var neighbors = perception.withinRadius(predatorDetectionRadius);
@@ -179,7 +185,7 @@ public class PreyBehavior implements EntityBehavior {
 
         // Compute flocking forces with other prey
         var separation = computeSeparation(entityId, position, prey);
-        var alignment = computeAlignment(entityId, prey);
+        var alignment = computeAlignment(entityId, prey, fromRecords);
         var cohesion = computeCohesion(entityId, position, prey);
 
         // Weight and combine forces
@@ -298,12 +304,14 @@ public class PreyBehavior implements EntityBehavior {
     /**
      * Alignment with other prey.
      */
-    private Vector3f computeAlignment(String entityId, java.util.List<EnhancedBubble.EntityRecord> prey) {
+    private Vector3f computeAlignment(String entityId, java.util.List<EnhancedBubble.EntityRecord> prey,
+                                     boolean fromRecords) {
         var avgVelocity = new Vector3f();
         int count = 0;
 
         for (var other : prey) {
-            var neighborVel = buffers.previous().get(other.id());
+            // From a snapshot: the velocity the neighbour had when the tick began. Otherwise the one cached last tick.
+            var neighborVel = fromRecords ? other.velocity() : buffers.previous().get(other.id());
             if (neighborVel != null) {
                 avgVelocity.add(neighborVel);
                 count++;

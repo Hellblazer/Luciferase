@@ -419,6 +419,18 @@ public class EnhancedBubble implements AutoCloseable {
     }
 
     /**
+     * Freeze this bubble's records into a snapshot with a grid index of cell side {@code cellSide} (RDR-024 step
+     * 1d). The snapshot holds its own copies, so later changes to the bubble do not reach it. It is taken at the
+     * start of a tick, before any entity moves.
+     *
+     * @param cellSide the cell side to ask for, normally R_max, the run's largest sensing radius; see
+     *                 {@link BubbleSnapshot#cellSide()} for how it is raised
+     */
+    public BubbleSnapshot snapshot(float cellSide) {
+        return BubbleSnapshot.ofOwned(getAllEntityRecords(), cellSide);
+    }
+
+    /**
      * Find k nearest neighbors to a query point.
      *
      * @param query Query point

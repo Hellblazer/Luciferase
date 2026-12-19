@@ -1,0 +1,254 @@
+/*
+ * Copyright (c) 2025, Hal Hildebrand. All rights reserved.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as
+ * published by the Free Software Foundation, either version 3 of the
+ * License, or (at your option) any later version.
+ */
+package com.hellblazer.luciferase.simulation.bubble;
+
+import com.hellblazer.luciferase.simulation.behavior.Perception;
+import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble.EntityRecord;
+
+import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * A bubble's records frozen at the start of a tick, with a uniform grid index over their positions (RDR-024 step
+ * 1d, Luciferase-rfxk9.4).
+ * <p>
+ * <b>Frozen.</b> The snapshot holds its own copies of every record, so nothing the bubble does afterwards (a move,
+ * an owner change, a split) changes what it answers. Every entity of a tick senses the same snapshot, whichever
+ * entity is visited first, and a result is therefore the same in any visiting order. The records a query returns
+ * are the snapshot's own, shared and read-only: a caller does not modify their positions or velocities.
+ * <p>
+ * <b>Grid index.</b> Space is cut into cubes of side {@link #cellSide()}, anchored at the lowest corner of the
+ * records, and each record sits in the cube that holds its position. A range query visits the cubes its sphere
+ * can touch and tests each record in them against the sphere, so with a cell side no smaller than the query radius
+ * it visits at most 27 cubes however many records the bubble holds. The store it replaces tests every record of the
+ * leaf for every query, which makes a tick quadratic in the leaf's population.
+ * <p>
+ * <b>Cell side.</b> The side asked for is the run's largest sensing radius, R_max. It is raised to
+ * {@link #MIN_CELL_SIDE} when it is smaller (R_max is zero when every behaviour senses its own bubble only, and a
+ * grid needs a positive side), and further when the records are so far apart that a smaller side would need 2^21
+ * cubes along one axis. A query of any radius answers correctly with any cell side; the side only decides how
+ * many cubes it visits. When the cubes a query would visit outnumber the records, it tests the records directly.
+ * <p>
+ * <b>Distance.</b> A record is in the answer when its squared distance from the query point, computed in single
+ * precision as {@link Perception} computes it, is at most the squared radius. The grid only decides which records
+ * are tested; its range is widened by a few units in the last place, so no record that passes the test falls
+ * outside the cubes visited, a radius that ends exactly on a cube face included.
+ * <p>
+ * Immutable, and safe to read from any number of threads.
+ *
+ * @author hal.hildebrand
+ */
+public final class BubbleSnapshot implements Perception.Source {
+
+    /**
+     * The smallest cell side, in world units, used when the requested side is smaller (including zero, which is
+     * R_max when no behaviour senses beyond its own bubble). One unit is the scale entities are placed at; with
+     * cubes this small a query of any real radius finds more cubes than records and tests the records directly,
+     * which is what the store did before the index.
+     */
+    public static final float MIN_CELL_SIDE = 1.0f;
+
+    /** Cubes along one axis are numbered in 21 bits, so three numbers pack into one long. */
+    private static final int AXIS_BITS = 21;
+    private static final long AXIS_LIMIT = 1L << AXIS_BITS;
+    private static final long AXIS_MASK = AXIS_LIMIT - 1L;
+
+    private final List<EntityRecord> records;
+    private final float cellSide;
+    private final double originX;
+    private final double originY;
+    private final double originZ;
+    private final int cellsX;
+    private final int cellsY;
+    private final int cellsZ;
+    private final Map<Long, List<EntityRecord>> cells;
+
+    private BubbleSnapshot(List<EntityRecord> records, float requestedCellSide) {
+        this.records = Collections.unmodifiableList(records);
+        double lowX = Double.POSITIVE_INFINITY, lowY = Double.POSITIVE_INFINITY, lowZ = Double.POSITIVE_INFINITY;
+        double highX = Double.NEGATIVE_INFINITY, highY = Double.NEGATIVE_INFINITY, highZ = Double.NEGATIVE_INFINITY;
+        for (var r : records) {
+            var p = r.position();
+            lowX = Math.min(lowX, p.x);
+            lowY = Math.min(lowY, p.y);
+            lowZ = Math.min(lowZ, p.z);
+            highX = Math.max(highX, p.x);
+            highY = Math.max(highY, p.y);
+            highZ = Math.max(highZ, p.z);
+        }
+        double side = Math.max(requestedCellSide, MIN_CELL_SIDE);
+        if (records.isEmpty()) {
+            this.cellSide = (float) side;
+            originX = originY = originZ = 0d;
+            cellsX = cellsY = cellsZ = 0;
+            cells = Map.of();
+            return;
+        }
+        double span = Math.max(highX - lowX, Math.max(highY - lowY, highZ - lowZ));
+        while (span / side >= AXIS_LIMIT - 1) {
+            side *= 2d;
+        }
+        this.cellSide = (float) side;
+        // The cell numbers are computed in double from the float side, so a cube's faces are the same numbers
+        // when a record is placed and when a query is ranged.
+        double s = this.cellSide;
+        originX = lowX;
+        originY = lowY;
+        originZ = lowZ;
+        cellsX = (int) Math.floor((highX - lowX) / s) + 1;
+        cellsY = (int) Math.floor((highY - lowY) / s) + 1;
+        cellsZ = (int) Math.floor((highZ - lowZ) / s) + 1;
+        cells = new HashMap<>(Math.max(16, records.size() * 2));
+        for (var r : records) {
+            var p = r.position();
+            cells.computeIfAbsent(key(cell(p.x, originX), cell(p.y, originY), cell(p.z, originZ)), k -> new ArrayList<>(4))
+                 .add(r);
+        }
+    }
+
+    /**
+     * A snapshot of {@code records}, copied: a later change to the given records or their vectors does not reach it.
+     * The order of {@code records} is kept in {@link #records()}.
+     *
+     * @param requestedCellSide the cell side to ask for, normally R_max; zero or more (NaN and negative are refused)
+     */
+    public static BubbleSnapshot of(List<EntityRecord> records, float requestedCellSide) {
+        checkSide(requestedCellSide);
+        var copies = new ArrayList<EntityRecord>(records.size());
+        for (var r : records) {
+            copies.add(new EntityRecord(r.id(), new Point3f(r.position()), r.content(), r.addedBucket(),
+                                        new Vector3f(r.velocity()), r.type(), r.sensingRadius()));
+        }
+        return new BubbleSnapshot(copies, requestedCellSide);
+    }
+
+    /**
+     * As {@link #of}, without the copy: the snapshot takes the list and its records over, and the caller keeps
+     * neither and modifies none of them afterwards. For records a bubble has just returned, which are copies
+     * nothing else holds ({@link EnhancedBubble#getAllEntityRecords()}).
+     */
+    public static BubbleSnapshot ofOwned(List<EntityRecord> records, float requestedCellSide) {
+        checkSide(requestedCellSide);
+        return new BubbleSnapshot(records, requestedCellSide);
+    }
+
+    private static void checkSide(float side) {
+        if (!(side >= 0f) || Float.isInfinite(side)) {
+            throw new IllegalArgumentException("cell side must be zero or a positive finite number, got " + side);
+        }
+    }
+
+    /** The frozen records, in the order given when the snapshot was made. Unmodifiable. */
+    public List<EntityRecord> records() {
+        return records;
+    }
+
+    /** The number of frozen records. */
+    public int size() {
+        return records.size();
+    }
+
+    /** The side of the index's cubes: the side asked for, raised to {@link #MIN_CELL_SIDE} or to fit; see the class comment. */
+    public float cellSide() {
+        return cellSide;
+    }
+
+    /** The records within {@code radius} of {@code center}, in no particular order. */
+    @Override
+    public List<EntityRecord> within(Point3f center, float radius) {
+        var found = new ArrayList<EntityRecord>();
+        within(center, radius, found);
+        return found;
+    }
+
+    /**
+     * Adds to {@code into} the records within {@code radius} of {@code center}, and returns how many records were
+     * tested against the sphere: the number the index visited, which is the whole snapshot when the cubes the
+     * sphere touches outnumber the records.
+     */
+    public int within(Point3f center, float radius, List<EntityRecord> into) {
+        if (records.isEmpty() || !(radius >= 0f)) {
+            return 0;
+        }
+        float limit = radius * radius;
+        long loX = lo(center.x, radius, originX, cellsX), hiX = hi(center.x, radius, originX, cellsX);
+        long loY = lo(center.y, radius, originY, cellsY), hiY = hi(center.y, radius, originY, cellsY);
+        long loZ = lo(center.z, radius, originZ, cellsZ), hiZ = hi(center.z, radius, originZ, cellsZ);
+        if (loX > hiX || loY > hiY || loZ > hiZ) {
+            return 0;
+        }
+        long touched = (hiX - loX + 1) * (hiY - loY + 1) * (hiZ - loZ + 1);
+        if (touched > cells.size()) {
+            // More cubes than occupied ones: asking each is dearer than testing every record.
+            for (var r : records) {
+                if (distanceSquared(r, center) <= limit) {
+                    into.add(r);
+                }
+            }
+            return records.size();
+        }
+        int tested = 0;
+        for (long x = loX; x <= hiX; x++) {
+            for (long y = loY; y <= hiY; y++) {
+                for (long z = loZ; z <= hiZ; z++) {
+                    var inCell = cells.get(key((int) x, (int) y, (int) z));
+                    if (inCell == null) {
+                        continue;
+                    }
+                    for (var r : inCell) {
+                        tested++;
+                        if (distanceSquared(r, center) <= limit) {
+                            into.add(r);
+                        }
+                    }
+                }
+            }
+        }
+        return tested;
+    }
+
+    /** The cube number of coordinate {@code v} along one axis; non-negative for any record, which is not below the origin. */
+    private int cell(float v, double origin) {
+        return (int) Math.floor((v - origin) / cellSide);
+    }
+
+    /** The lowest cube number a sphere around {@code c} can touch, clamped to the occupied range. */
+    private long lo(float c, float radius, double origin, int cellCount) {
+        return Math.max(0L, (long) Math.floor((c - (double) radius - pad(c, radius) - origin) / cellSide));
+    }
+
+    /** The highest cube number a sphere around {@code c} can touch, clamped to the occupied range. */
+    private long hi(float c, float radius, double origin, int cellCount) {
+        return Math.min(cellCount - 1L, (long) Math.floor((c + (double) radius + pad(c, radius) - origin) / cellSide));
+    }
+
+    /**
+     * Slack on the range of cubes, in world units: more than the single-precision error of the distance test at
+     * this coordinate and radius, so no record that passes the test is left outside the cubes visited.
+     */
+    private static double pad(float c, float radius) {
+        return radius * 1e-5 + 4.0 * Math.ulp(Math.abs(c) + radius);
+    }
+
+    private static long key(int x, int y, int z) {
+        return (x & AXIS_MASK) | ((y & AXIS_MASK) << AXIS_BITS) | ((z & AXIS_MASK) << (2 * AXIS_BITS));
+    }
+
+    private static float distanceSquared(EntityRecord r, Point3f c) {
+        float dx = r.position().x - c.x;
+        float dy = r.position().y - c.y;
+        float dz = r.position().z - c.z;
+        return dx * dx + dy * dy + dz * dz;
+    }
+}
