@@ -121,16 +121,25 @@ class VolumeAnimatorIntegrationTest {
         animator = new VolumeAnimator("test-concurrent");
 
         var threads = new Thread[4];
+        var cursors = new java.util.concurrent.atomic.AtomicInteger();
+        var errors = new java.util.concurrent.ConcurrentLinkedQueue<Throwable>();
         for (int t = 0; t < threads.length; t++) {
             final int threadId = t;
             threads[t] = new Thread(() -> {
-                for (int i = 0; i < 25; i++) {
-                    var x = 1000f + threadId * 1000f + i * 10f;
-                    var y = 1000f + threadId * 1000f + i * 10f;
-                    var z = 1000f + threadId * 1000f + i * 10f;
-                    animator.track(new Point3f(x, y, z));
+                try {
+                    for (int i = 0; i < 25; i++) {
+                        var x = 1000f + threadId * 1000f + i * 10f;
+                        var y = 1000f + threadId * 1000f + i * 10f;
+                        var z = 1000f + threadId * 1000f + i * 10f;
+                        if (animator.track(new Point3f(x, y, z)) != null) {
+                            cursors.incrementAndGet();
+                        }
+                    }
+                } catch (Throwable e) {
+                    errors.add(e);
                 }
             });
+            threads[t].setDaemon(true);
         }
 
         // Start all threads
@@ -141,13 +150,15 @@ class VolumeAnimatorIntegrationTest {
         // Wait for completion
         for (var thread : threads) {
             try {
-                thread.join(5000); // 5 second timeout
+                thread.join(60_000);
             } catch (InterruptedException e) {
                 fail("Thread interrupted: " + e.getMessage());
             }
+            assertFalse(thread.isAlive(), "tracking thread must finish");
         }
 
-        // Verify completed without errors (entity count validation not possible without tumbler)
-        assertTrue(true, "Concurrent tracking should complete without errors");
+        assertTrue(errors.isEmpty(), "Concurrent tracking must not throw: " + errors);
+        // Every position is inside the world, so each of the 4 x 25 tracks yields a cursor
+        assertEquals(100, cursors.get(), "every concurrent track() must return a cursor");
     }
 }

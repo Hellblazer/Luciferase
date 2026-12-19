@@ -165,14 +165,18 @@ class GhostStateManagerNullSafetyTest {
     void testStressTestNoNullPointerException() {
         var entityCount = 10_000;
 
+        var random = new java.util.Random(42L);
+        var positions = new Point3f[entityCount];
+
         // Create and update 10K ghosts
         for (int i = 0; i < entityCount; i++) {
             var entityId = new StringEntityID("entity" + i);
             var position = new Point3f(
-                (float) (Math.random() * 100),
-                (float) (Math.random() * 100),
-                (float) (Math.random() * 100)
+                random.nextFloat() * 100,
+                random.nextFloat() * 100,
+                random.nextFloat() * 100
             );
+            positions[i] = position;
 
             var event = new EntityUpdateEvent(
                 entityId,
@@ -188,16 +192,27 @@ class GhostStateManagerNullSafetyTest {
             }, "Ghost update should not throw for entity" + i);
         }
 
-        // Get positions for all ghosts (stress test getGhostPosition)
+        // The manager admits at most maxGhosts (1000) distinct entities and drops updates for the rest
+        assertEquals(1000, manager.getActiveGhostCount(), "ghost count must be capped at the 1000 limit");
+
+        // Get positions for all ghosts (stress test getGhostPosition) at the update timestamp
         var currentTime = testClock.currentTimeMillis();
         for (int i = 0; i < entityCount; i++) {
             var entityId = new StringEntityID("entity" + i);
+            var position = manager.getGhostPosition(entityId, currentTime);
 
-            // Should not throw NullPointerException
-            assertDoesNotThrow(() -> {
-                var position = manager.getGhostPosition(entityId, currentTime);
-                // Position may be null if ghost doesn't exist, but shouldn't throw
-            }, "Get ghost position should not throw for entity" + i);
+            if (i < 1000) {
+                // Admitted: the position at the update time is the reported one, clamped into the bounds
+                assertNotNull(position, "admitted ghost entity" + i + " must have a position");
+                assertTrue(bounds.contains(position), "position of entity" + i + " must lie inside the bounds");
+                if (bounds.contains(positions[i])) {
+                    assertEquals(positions[i].x, position.x, 0.01f, "x of entity" + i);
+                    assertEquals(positions[i].y, position.y, 0.01f, "y of entity" + i);
+                    assertEquals(positions[i].z, position.z, 0.01f, "z of entity" + i);
+                }
+            } else {
+                assertNull(position, "entity" + i + " was dropped at the ghost limit");
+            }
         }
     }
 
@@ -209,14 +224,32 @@ class GhostStateManagerNullSafetyTest {
      */
     @Test
     void testSimulationGhostEntityConstructorValidation() {
-        // This test would require creating a GhostEntity with null position,
-        // which is blocked by GhostEntityHalo constructor validation.
-        // The SimulationGhostEntity compact constructor provides defense-in-depth
-        // in case GhostEntity validation is bypassed or changed.
+        var entityId = new StringEntityID("entity1");
+        var position = new Point3f(10.0f, 10.0f, 10.0f);
 
-        // The test is implicit: if we can create a ghost via updateGhost with valid position,
-        // and cannot create with null position, the constructor validation is working.
-        assertTrue(true, "Constructor validation tested via updateGhost tests");
+        // GhostEntityHalo rejects a null position, so a SimulationGhostEntity cannot be built around one
+        assertThrows(NullPointerException.class,
+                     () -> new com.hellblazer.luciferase.lucien.forest.ghost.GhostEntityHalo<>(
+                         entityId, new Object(), null, null, "src", 1L));
+
+        var halo = new com.hellblazer.luciferase.lucien.forest.ghost.GhostEntityHalo<StringEntityID, Object>(
+            entityId, new Object(), position, null, "src", 1L);
+        var velocity = new javax.vecmath.Vector3f(1f, 2f, 3f);
+
+        // The record's compact constructor guards every component (defense-in-depth)
+        assertThrows(NullPointerException.class,
+                     () -> new SimulationGhostEntity<>(null, sourceBubbleId, 1L, 0L, 1L, velocity));
+        assertThrows(NullPointerException.class,
+                     () -> new SimulationGhostEntity<>(halo, null, 1L, 0L, 1L, velocity));
+        assertThrows(NullPointerException.class,
+                     () -> new SimulationGhostEntity<>(halo, sourceBubbleId, 1L, 0L, 1L, null));
+
+        // A valid ghost keeps its position and takes a defensive copy of the velocity
+        var ghost = new SimulationGhostEntity<>(halo, sourceBubbleId, 1L, 0L, 1L, velocity);
+        assertEquals(position, ghost.position());
+        velocity.set(9f, 9f, 9f);
+        assertEquals(new javax.vecmath.Vector3f(1f, 2f, 3f), ghost.velocity(),
+                     "velocity must be copied, not aliased");
     }
 
     /**

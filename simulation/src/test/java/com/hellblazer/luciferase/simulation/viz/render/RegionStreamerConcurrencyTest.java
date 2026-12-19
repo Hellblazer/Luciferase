@@ -239,43 +239,63 @@ class RegionStreamerConcurrencyTest {
 
     @Test
     void testConsistentLocking_NoMessageCorruption() throws Exception {
-        // Given: A connected client that tracks sent messages
+        // Given: A connected client that tracks sent messages. FakeWsContext.sentMessages is a plain ArrayList,
+        // so the only thing keeping it intact under concurrent sends is synchronized(session) in sendSafe().
         var ctx = new FakeWsContext("session-corruption-test");
         streamer.onConnectInternal(ctx);
 
-        // When: Concurrent sends from multiple threads
+        // When: Concurrent sends from multiple threads. Each message is valid JSON with a type unique to
+        // (thread, message) that the streamer rejects, echoing the type back in an ERROR message, so every
+        // message produces exactly one distinguishable reply.
         int threadCount = 20;
         int messagesPerThread = 50;
         var executor = Executors.newFixedThreadPool(threadCount);
         var latch = new CountDownLatch(threadCount);
         var messagesSent = new AtomicInteger(0);
+        var errors = new CopyOnWriteArrayList<Throwable>();
 
         for (int i = 0; i < threadCount; i++) {
             final int threadId = i;
             executor.submit(() -> {
                 try {
                     for (int j = 0; j < messagesPerThread; j++) {
-                        // Each message has unique ID to detect corruption
-                        var json = String.format("{\"type\": \"PING\", \"id\": %d-%d}", threadId, j);
+                        var json = String.format("{\"type\": \"MSG-%d-%d\", \"id\": \"%d-%d\"}",
+                                                 threadId, j, threadId, j);
                         streamer.onMessageInternal(ctx, json);
                         messagesSent.incrementAndGet();
                     }
+                } catch (Throwable t) {
+                    errors.add(t);
                 } finally {
                     latch.countDown();
                 }
             });
         }
 
-        boolean completed = latch.await(10, TimeUnit.SECONDS);
+        boolean completed = latch.await(60, TimeUnit.SECONDS);
         executor.shutdown();
 
         // Then: Lock consistency prevents corruption
         assertTrue(completed, "All sends should complete");
+        assertTrue(errors.isEmpty(), "No sender may throw: " + errors);
         assertEquals(threadCount * messagesPerThread, messagesSent.get(), "All messages should be sent");
 
-        // The fact that this completes without exceptions proves synchronized(session)
-        // is protecting all send operations consistently
-        assertTrue(ctx.sentMessages.size() >= 0, "Messages were sent (count may vary due to filtering)");
+        // Exactly one reply per message, none lost and none duplicated
+        assertEquals(threadCount * messagesPerThread, ctx.sentMessages.size(), "one reply per message");
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var replies = new java.util.HashSet<String>();
+        for (var reply : ctx.sentMessages) {
+            var node = mapper.readTree(reply);
+            assertEquals("ERROR", node.get("type").asText(), "reply must be an intact ERROR message: " + reply);
+            replies.add(node.get("message").asText());
+        }
+        var expected = new java.util.HashSet<String>();
+        for (int t = 0; t < threadCount; t++) {
+            for (int j = 0; j < messagesPerThread; j++) {
+                expected.add("Unknown message type: MSG-" + t + "-" + j);
+            }
+        }
+        assertEquals(expected, replies, "every message must be answered exactly once, with its own content");
     }
 
     @Test

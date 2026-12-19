@@ -21,6 +21,13 @@ Exit 1 when
      reports them as Skipped on GitHub.
   7. a simulation *Test.java matches the includes of two or more ci-batch-N profiles (after
      the applicable <exclude>s): the class would run once per batch, in every CI run.
+  8. a test source file (src/test/java or src/integration-test/java of any module of the
+     root pom) declares a package that differs from its directory (Luciferase-8znoq.84).
+     Surefire matches the compiled class file, whose path comes from the package
+     statement, while checks 3 and 7 match the source path: with the two out of step a
+     class can look covered here and be selected by no batch (SimRemediationWave4Test sat
+     in .../simulation/bubble/ with the package .../simulation and ran in no CI job). A
+     file with no package statement is expected to sit at the root of its source tree.
 Exit 2 when an input cannot be read or parsed (a truncated pom, a missing file) or a
 non-vacuity floor is not met (a check that examined too little must not pass).
 
@@ -94,12 +101,13 @@ UNNAMED_TEST_ALLOWLIST = [
 # reports. The two measure different things and stay separate; a PR that merges or
 # removes a module, or deletes many tests, may have to change both.
 # modules in the root pom: 8; of those with test sources: 7; ci-batch profiles: 5;
-# simulation *Test.java: 419 (floor 400 leaves room for deletions). A change that
+# simulation *Test.java: 419 (floor 400 leaves room for deletions); test source files
+# whose package is compared with their directory: 1302, 2026-12-19 (floor 1200). A change that
 # legitimately lowers one of these (SU-4.1 merged geometry into common: modules
 # 10 to 9, with tests 9 to 8; SU-4.4 moved dyada-java to its own repository:
 # modules 9 to 8, with tests 8 to 7) lowers the floor in the same PR; raise a
 # floor when the count grows.
-FLOORS = {"modules": 8, "modules_with_tests": 7, "batches": 5, "sim_tests": 400}
+FLOORS = {"modules": 8, "modules_with_tests": 7, "batches": 5, "sim_tests": 400, "pkg_files": 1200}
 
 TEST_GOALS = {"surefire:test", "test", "verify", "integration-test", "install", "package"}
 SEPARATORS = {"&&", "||", ";", "|", "&"}
@@ -286,6 +294,28 @@ def has_tests(module_dir):
     return False
 
 
+PACKAGE_STMT = re.compile(r"\bpackage\s+([\w.]+)\s*;")
+
+
+def package_mismatches(module_dir):
+    """-> (files examined, [(path relative to module_dir, declared package, directory package)])
+    over the *.java files of the module's test source roots. A file with no package
+    statement has the package "" and so must sit directly in the source root."""
+    examined, bad = 0, []
+    for sub in ("src/test/java", "src/integration-test/java"):
+        base = module_dir / sub
+        if not base.is_dir():
+            continue
+        for f in sorted(base.rglob("*.java")):
+            examined += 1
+            m = PACKAGE_STMT.search(strip_java_comments(f.read_text(errors="replace")))
+            declared = m.group(1) if m else ""
+            expected = ".".join(f.relative_to(base).parent.parts)
+            if declared != expected:
+                bad.append((f.relative_to(module_dir).as_posix(), declared, expected))
+    return examined, bad
+
+
 def strip_java_comments(src):
     src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
     return re.sub(r"//[^\n]*", "", src)
@@ -419,9 +449,21 @@ def main(argv):
                 fail(f"simulation file 'simulation/.../{rel}' contains @Test but matches no surefire "
                      "include; rename it, move it, or list it in UNNAMED_TEST_ALLOWLIST")
 
+    # 8. every test source file's package statement agrees with its directory
+    pkg_examined, pkg_bad = 0, 0
+    for m in modules:
+        n, bad = package_mismatches(root / m)
+        pkg_examined += n
+        for path, declared, expected in bad:
+            pkg_bad += 1
+            fail(f"'{m}/{path}' declares package '{declared or '(none)'}' but sits in the directory for "
+                 f"'{expected or '(the source root)'}': surefire selects the compiled class by that package, so "
+                 "no batch include may match it; fix the package statement or move the file")
+
     # non-vacuity floors
     for key, have in (("modules", len(modules)), ("modules_with_tests", len(with_tests)),
-                      ("batches", len(batches)), ("sim_tests", len(test_files))):
+                      ("batches", len(batches)), ("sim_tests", len(test_files)),
+                      ("pkg_files", pkg_examined)):
         if have < floors[key]:
             errors.append(f"examined {have} {key.replace('_', ' ')}, floor is {floors[key]} "
                           f"(check parsing, or lower the floor in {Path(__file__).name} in a PR that says why)")
@@ -429,7 +471,8 @@ def main(argv):
     print(f"check-ci-coverage: modules={len(modules)} with-tests={len(with_tests)} "
           f"test-commands={sum(1 for c in cmds if c[2])} batches={len(batches)}; simulation *Test.java "
           f"examined={len(test_files)} uncovered={len(uncovered)} on-exclusion-list={excluded}; "
-          f"in-two-batches={duplicated}; unnamed @Test files found={unnamed_found}; skipped-in-CI entries checked={skipped_checked}")
+          f"in-two-batches={duplicated}; test files package-checked={pkg_examined} "
+          f"package-mismatches={pkg_bad}; unnamed @Test files found={unnamed_found}; skipped-in-CI entries checked={skipped_checked}")
     for m in errors:
         print("ERROR:", m, file=sys.stderr)
     if errors:

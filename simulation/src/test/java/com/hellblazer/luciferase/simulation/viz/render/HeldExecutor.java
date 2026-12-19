@@ -24,6 +24,16 @@ final class HeldExecutor extends AbstractExecutorService {
     /** Number of builds waiting to run. */
     int heldCount() { return held.size(); }
 
+    /** Run the oldest held task only, so a test can change the world between two builds of a chain. */
+    boolean runOne() {
+        Runnable r = held.poll();
+        if (r == null) {
+            return false;
+        }
+        r.run();
+        return true;
+    }
+
     /** Run every held task on the calling thread, including tasks submitted while running. */
     void runAll() {
         Runnable r;
