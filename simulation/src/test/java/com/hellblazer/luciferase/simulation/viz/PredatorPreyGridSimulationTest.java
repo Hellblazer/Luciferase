@@ -45,9 +45,8 @@ class PredatorPreyGridSimulationTest {
      * leaves under 16 in total collapse; topology is checked every 10 ticks; a new leaf set cannot collapse
      * for 20 ticks; herds hop every 40 ticks. The world is 512, the demo's default. The first split is at tick 10
      * and the first collapse at tick 200 (it was tick 60 in the world of 100: the waypoints are 5.12 times as
-     * far apart and prey are no faster).
+     * far apart and prey are no faster). Both ticks are asserted. Shared with {@link PredatorPreyGridWebTest}.
      */
-    /** Shared with {@link PredatorPreyGridWebTest}. */
     static final PredatorPreyGridSimulation.Config SMALL =
         new PredatorPreyGridSimulation.Config(7L, 512f, 2, 80, 20, 6, 40, 16, 10, 20, 1, 40);
 
@@ -91,6 +90,7 @@ class PredatorPreyGridSimulationTest {
             assertEquals(186, entities);
             assertTrue(sim.probe().consistent());
 
+            long splitTick = -1;
             long collapseTick = -1;
             for (int i = 0; i < 400 && (collapseTick < 0 || sim.currentTick() < collapseTick + SMALL.topologyCheckInterval() * 2); i++) {
                 sim.tick();
@@ -100,12 +100,20 @@ class PredatorPreyGridSimulationTest {
                     assertEquals(entities, p.accountantTotal(), "entity total changed at tick " + p.tick());
                     assertDisplayStatesFollowTheGrid(sim, SMALL.splitThreshold());
                 }
+                if (splitTick < 0 && sim.splitsSucceeded() > 0) {
+                    splitTick = sim.currentTick();
+                }
                 if (collapseTick < 0 && sim.collapsesSucceeded() > 0) {
                     collapseTick = sim.currentTick();
                 }
             }
 
             assertTrue(collapseTick > 0, "the small configuration must collapse within 400 ticks (20 s)");
+            // Seed 7 in a world of 512. The run is deterministic, so these are exact; a world-size reader that
+            // did not follow the setting (spawn span, wall reflection, the behaviours' bounds, the herd
+            // scaling) moves the collapse tick.
+            assertEquals(10, splitTick, "first split tick");
+            assertEquals(200, collapseTick, "first collapse tick");
             assertTrue(sim.splitsSucceeded() >= 3, "expected at least 3 splits, got " + sim.splitsSucceeded());
             assertEquals(0, sim.splitsFailed(), "no split may fail");
             assertEquals(0, sim.collapsesFailed(), "no collapse may fail");
@@ -173,6 +181,12 @@ class PredatorPreyGridSimulationTest {
             assertEquals(accepted, withWorldSize(accepted).worldSize());
         }
         assertEquals(512f, PredatorPreyGridSimulation.Config.defaults().worldSize(), "the demo's default world");
+
+        // A world of 1 is a level's cube edge (level 21), but its cells could never be split.
+        var tooSmall = assertThrows(IllegalArgumentException.class, () -> withWorldSize(1f));
+        assertTrue(tooSmall.getMessage().contains("1.0") && tooSmall.getMessage().contains("at least 2"),
+                   tooSmall.getMessage());
+        assertEquals(2f, withWorldSize(2f).worldSize(), "2 leaves room for the one refinement level SMALL allows");
     }
 
     /** Spawn, the herd pull and the wall reflection all follow the setting: no entity is ever outside [0, worldSize]. */
@@ -182,6 +196,8 @@ class PredatorPreyGridSimulationTest {
             try (var sim = new PredatorPreyGridSimulation(withWorldSize(worldSize))) {
                 assertEquals(worldSize, sim.world().max());
                 assertEquals(0f, sim.world().min());
+                // Taken after the first tick, so after one pass of the wall reflection: a reflection that
+                // still clamped to a world of 100 would have pulled every entity back by then.
                 float furthest = 0f;
                 for (int tick = 0; tick <= 200; tick++) {
                     if (tick > 0) {
@@ -191,7 +207,9 @@ class PredatorPreyGridSimulationTest {
                         for (var record : bubble.getAllEntityRecords()) {
                             var p = record.position();
                             assertInsideWorld(p, worldSize);
-                            furthest = Math.max(furthest, Math.max(p.x, Math.max(p.y, p.z)));
+                            if (tick > 0) {
+                                furthest = Math.max(furthest, Math.max(p.x, Math.max(p.y, p.z)));
+                            }
                         }
                     }
                 }
@@ -199,6 +217,43 @@ class PredatorPreyGridSimulationTest {
                 // Scattered entities spawn over the whole world, so some lie in its far half: a run that
                 // still used a world of 100 would fail here at every size tested.
                 assertTrue(furthest > worldSize / 2, "no entity beyond " + worldSize / 2 + " in a world of " + worldSize);
+            }
+        }
+    }
+
+    /** A herd spawns around its waypoint scaled to the world, with a spread scaled the same way. */
+    @Test
+    void herdSpawnsAroundItsWaypointScaledToTheWorld() {
+        for (float worldSize : new float[] { 256f, 512f, 1024f }) {
+            // One herd of 400 prey and nothing else, so every entity belongs to herd 0.
+            var oneHerd = new PredatorPreyGridSimulation.Config(7L, worldSize, 1, 400, 0, 0, 1000, 16, 10, 20, 1, 40);
+            try (var sim = new PredatorPreyGridSimulation(oneHerd)) {
+                float scale = worldSize / 100f;
+                var centre = sim.herdSpawnCentre(0);
+                assertEquals(52f * scale, centre.x, 1e-3f);
+                assertEquals(24f * scale, centre.y, 1e-3f);
+                assertEquals(38f * scale, centre.z, 1e-3f);
+
+                double sx = 0, sy = 0, sz = 0, sq = 0;
+                int n = 0;
+                for (var bubble : sim.grid().getAllBubbles()) {
+                    for (var record : bubble.getAllEntityRecords()) {
+                        var p = record.position();
+                        sx += p.x; sy += p.y; sz += p.z;
+                        sq += (p.x - centre.x) * (p.x - centre.x);
+                        n++;
+                    }
+                }
+                assertEquals(400, n);
+                // The spread is 6 per axis in a world of 100. The mean of 400 draws lies within 0.3 x 6 x scale
+                // of the centre with a wide margin (its standard error is 0.05 x 6 x scale), and an unscaled
+                // waypoint is at least 1.56 x 24 = 37 away at the smallest world tested.
+                double tolerance = 0.3 * 6 * scale;
+                assertEquals(centre.x, sx / n, tolerance, "herd mean x in a world of " + worldSize);
+                assertEquals(centre.y, sy / n, tolerance, "herd mean y in a world of " + worldSize);
+                assertEquals(centre.z, sz / n, tolerance, "herd mean z in a world of " + worldSize);
+                double sigmaX = Math.sqrt(sq / n);
+                assertEquals(6 * scale, sigmaX, 0.15 * 6 * scale, "herd spread along x in a world of " + worldSize);
             }
         }
     }

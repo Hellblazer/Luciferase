@@ -85,6 +85,35 @@ class MultiBubbleVisualizationServerTest {
     }
 
     @Test
+    void bubblesEndpointCarriesTheWorldSizeOnceSet() throws Exception {
+        var grid = new TetreeBubbleGrid((byte) 2);
+        grid.createBubbles(4, (byte) 2, 10);
+        server.setBubbles(grid.getAllBubbles().stream().toList());
+        server.start();
+
+        var request = HttpRequest.newBuilder()
+            .uri(URI.create("http://localhost:" + port + "/api/bubbles"))
+            .GET()
+            .build();
+
+        var before = httpClient.send(request, HttpResponse.BodyHandlers.ofString()).body();
+        assertFalse(before.contains("worldSize"), "no world size was set: " + before);
+
+        server.setWorldSize(512f);
+        var after = httpClient.send(request, HttpResponse.BodyHandlers.ofString()).body();
+        assertTrue(after.contains("\"worldSize\":512.0"), "the bubble list must carry the world size: " + after);
+        assertTrue(after.contains("\"bubbles\""), after);
+    }
+
+    @Test
+    void worldSizeMustBeAPositiveFiniteNumber() {
+        for (float refused : new float[] { 0f, -1f, Float.NaN, Float.POSITIVE_INFINITY }) {
+            var e = assertThrows(IllegalArgumentException.class, () -> server.setWorldSize(refused));
+            assertTrue(e.getMessage().contains(Float.toString(refused)), e.getMessage());
+        }
+    }
+
+    @Test
     void testBubblesEndpointWithBubbles() throws Exception {
         // Create a small tetree grid
         var grid = new TetreeBubbleGrid((byte) 2);

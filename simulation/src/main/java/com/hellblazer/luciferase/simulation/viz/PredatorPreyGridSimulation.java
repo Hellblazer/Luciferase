@@ -83,15 +83,16 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     private static final int        FAILED_SPLIT_RETRY_TICKS = 200;
 
     /**
-     * Herd waypoints for a world of {@link #REFERENCE_WORLD}; they, {@link #HERD_SIGMA} and
-     * {@link #SPAWN_MARGIN} are multiplied by {@code worldSize / 100} for the configured world. The rest
-     * of this text describes the reference world only. The partition does not scale the same way: a
-     * world that is a level's cube edge is one cube of six leaves (the grid's other 42 leaves lie outside
-     * it and stay empty), so there the 12 waypoints share six leaves. Each is inside one level-15 cell of the 48-cell partition, at least 8 units from
-     * that cell's faces, and inside {@code [24,77]^3} (prey turn away from the world wall within 23.5
-     * units of it). The 12 points are in 12 different cells over 4 of the 8 cubes, ordered so that
-     * consecutive waypoints are far apart. A herd spawns at the waypoint with its own index and moves
-     * to the next one every {@link Config#herdHopTicks()} ticks.
+     * Herd waypoints, given for a world of {@link #REFERENCE_WORLD} and multiplied by
+     * {@code worldSize / 100} for the configured world, as are {@link #HERD_SIGMA} and
+     * {@link #SPAWN_MARGIN}. A herd spawns at the waypoint with its own index and moves to the next one
+     * every {@link Config#herdHopTicks()} ticks.
+     * <p>
+     * In the reference world the 12 points are in 12 different level-15 cells over 4 of the 8 cubes, at
+     * least 8 units from a cell face and inside {@code [24,77]^3} (prey turn away from the world wall
+     * within 23.5 units of it), ordered so that consecutive waypoints are far apart. That does not carry
+     * over: a world that is a level's cube edge is one cube of six leaves (the grid's other 42 leaves lie
+     * outside it and stay empty), so there the 12 waypoints share six leaves.
      */
     private static final Point3f[] HERD_CENTRES = {
         new Point3f(52f, 24f, 38f), new Point3f(72f, 48f, 30f), new Point3f(24f, 52f, 38f),
@@ -105,8 +106,9 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
      *
      * @param seed                   seed for every random source
      * @param worldSize              edge of the world cube {@code [0,worldSize]^3}; it must be the cube edge
-     *                               of a Tetree level (a power of two from 1 to 2^21: 256, 512, 1024, and so
-     *                               on), and any other value is refused
+     *                               of a Tetree level (a power of two up to 2^21: 256, 512, 1024, and so
+     *                               on) and at least {@code 2^maxRefinementLevels}, so that a leaf can be
+     *                               split that many times before level 21; any other value is refused
      * @param herdCount              prey herds, 1 to 12
      * @param preyPerHerd            prey spawned around each herd centre
      * @param scatteredPrey          prey spawned uniformly over the world
@@ -135,6 +137,13 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
             }
             if (topologyCheckInterval <= 0 || herdHopTicks <= 0 || minAgeTicks < 0 || maxRefinementLevels < 1) {
                 throw new IllegalArgumentException("intervals must be positive");
+            }
+            // The base cells have the world's edge, at level 21 - log2(worldSize); level 21 is the deepest.
+            if (maxRefinementLevels > 21 || worldSize < (1 << maxRefinementLevels)) {
+                throw new IllegalArgumentException("worldSize " + worldSize + " leaves no room for " + maxRefinementLevels
+                                                   + " refinement level(s) above Tetree level 21; it must be at least "
+                                                   + (maxRefinementLevels > 21 ? "2^" + maxRefinementLevels
+                                                                               : String.valueOf(1 << maxRefinementLevels)));
             }
         }
 
@@ -231,6 +240,9 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     /** The world cube, {@code [0, config.worldSize()]} on each axis. */
     public WorldBounds world() { return world; }
+
+    /** Where herd {@code herd} spawns: its first waypoint, scaled to the configured world. */
+    Point3f herdSpawnCentre(int herd) { return herdCentre(herd); }
 
     public EntityAccountant accountant() { return accountant; }
 

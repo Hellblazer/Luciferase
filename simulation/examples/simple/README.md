@@ -53,7 +53,7 @@ Each bubble is drawn as its tetrahedron, coloured by the state the demo reports 
 
 ## Changing the demo
 
-`PredatorPreyGridSimulation.Config.defaults()` holds the seed, herd count (1 to 12) and size, scattered prey, predators, split threshold (150), collapse threshold (60), topology check interval (20 ticks), minimum leaf age (300 ticks), refinement depth (1 level) and herd hop interval (400 ticks).
+`PredatorPreyGridSimulation.Config.defaults()` holds the seed, world size (512; a Tetree level's cube edge), herd count (1 to 12) and size, scattered prey, predators, split threshold (150), collapse threshold (60), topology check interval (20 ticks), minimum leaf age (300 ticks), refinement depth (1 level) and herd hop interval (400 ticks).
 
 ---
 
