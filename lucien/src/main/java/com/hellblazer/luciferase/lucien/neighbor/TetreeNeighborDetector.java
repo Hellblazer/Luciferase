@@ -249,29 +249,20 @@ public class TetreeNeighborDetector implements NeighborDetector<TetreeKey<? exte
      * Find neighbors (siblings AND cross-parent non-siblings) that share a given edge or vertex with
      * {@code tet}, at the same refinement level.
      *
-     * <p>Implementation (Luciferase-v9vm): a same-level tetrahedron is a neighbor across the element iff its
-     * vertex set contains all of the element's grid points (both endpoints for an edge, the single point for
-     * a vertex). We enumerate those tets by a pruned top-down descent over the canonical Bey tiling: from the
-     * root, recurse only into children whose cube encloses the target point, and at the target level keep the
-     * tets that actually carry the point as a vertex. For an edge we intersect the sharer sets of its two
-     * endpoints.
+     * <p>Implementation (Luciferase-v9vm, completed by Luciferase-nasdz): a same-level tetrahedron is a
+     * neighbor across the element iff its vertex set contains all of the element's grid points (both
+     * endpoints for an edge, the single point for a vertex). {@link #sharersOfPoint} enumerates those tets
+     * directly: every cube whose closed extent holds the point, all six Kuhn types in each. For an edge we
+     * intersect the sharer sets of its two endpoints.
      *
-     * <p>The descent uses {@code child()} exclusively, so it only ever yields canonical tiling tets — tets
-     * that the tree can actually store. This is deliberately NOT a {@link Tet#faceNeighbor(int)} flood: the
-     * Bey-SFC face neighbor is non-conforming (it returns geometrically-adjacent tets of types that are not
-     * the tiling's type at that cell), so a face flood wanders off the tiling and reports phantom neighbors.
-     * A tet's cube is exactly its axis-aligned bounding box (vertices span {@code v0..v7}), so cube-encloses
-     * is an exact, cheap prune that keeps the descent narrow (only the &le;8 cubes around the point at each
-     * level) and complete (every ancestor of a qualifying tet also encloses the point). The cost is therefore
-     * LINEAR in the level, not exponential: measured node visits are ~64 per level (1409 visits, &lt;1ms, at
-     * the max level 21), since the enclosing fan stays bounded at every level.
+     * <p>The enumeration is exact and independent of the level (at most 48 candidate tets per point). It is
+     * deliberately NOT a {@link Tet#faceNeighbor(int)} flood: the Bey-SFC face neighbor is non-conforming (it
+     * returns geometrically-adjacent tets of types that are not the tiling's type at that cell), so a face
+     * flood wanders off the tiling and reports phantom neighbors.
      *
-     * <p>Scope: {@code TetreeNeighborDetector} is a pure-Tetree detector — the descent roots a fresh
-     * {@code Tet(0,0,0,0,0)} with {@code minTetLevel == NO_TET_ANCESTOR}. The self-exclusion
-     * {@code sharers.remove(tet)} relies on {@code Tet.equals} (which includes {@code minTetLevel}); it is
-     * correct here because the query {@code tet} also carries {@code NO_TET_ANCESTOR}. A hybrid/pyramid
-     * caller passing a tet with a real {@code minTetLevel} would not self-exclude — not a concern today, but
-     * a trap if this detector is ever reused outside pure-Tetree context.
+     * <p>Scope: the sharers are built with {@code minTetLevel == NO_TET_ANCESTOR}, and the self-exclusion
+     * {@code sharers.remove(tet)} relies on {@code Tet.equals}, which does not include {@code minTetLevel}.
+     * This is a pure-Tetree detector; a hybrid/pyramid caller is outside its contract.
      *
      * @param elementIndex edge index (0-5) when {@code isEdge}, else vertex index (0-3)
      */
@@ -299,38 +290,54 @@ public class TetreeNeighborDetector implements NeighborDetector<TetreeKey<? exte
     }
 
     /**
-     * All in-domain canonical tiling tets at {@code level} that carry {@code p} as one of their four
-     * vertices. Found by a pruned descent from the root: a tet's cube is its exact AABB, so we recurse only
-     * into children whose cube encloses {@code p}, and at {@code level} keep those with {@code p} as an
-     * actual vertex.
+     * All in-domain tets at {@code level} that carry {@code p} as one of their four vertices.
+     *
+     * <p>At one level the six Kuhn tets of every lattice cube tile space (types 0-5, all of them in every
+     * cube). The star of a grid point therefore lives in the (at most eight) cubes whose closed extent holds
+     * the point, and within each cube any of the six types may carry it. We enumerate those cubes and types
+     * directly and keep the tets that have {@code p} as a vertex: at most 48 candidates, independent of the
+     * level.
+     *
+     * <p>Luciferase-nasdz: this replaces a descent from the single level-0 root {@code Tet(0,0,0,0,0)}. That
+     * root is one type-0 tet; its descendants at a level are one of the six tets per cube, so the descent saw
+     * only a sixth of every vertex star (4 of 24 at an interior lattice point) and the edge and vertex
+     * neighbour sets built from it were incomplete and asymmetric. Face neighbours come from
+     * {@link Tet#faceNeighbor(int)} and were never affected.
      */
     private Set<Tet> sharersOfPoint(Point3i p, byte level) {
         var result = new HashSet<Tet>();
-        var stack = new ArrayDeque<Tet>();
-        stack.push(new Tet(0, 0, 0, (byte) 0, (byte) 0));
-        while (!stack.isEmpty()) {
-            var t = stack.pop();
-            if (!cubeEncloses(t, p)) {
-                continue; // p outside this subtree's cube — prune
-            }
-            if (t.l == level) {
-                if (isWithinDomain(t) && hasVertex(t, p)) {
-                    result.add(t);
-                }
-            } else {
-                for (int c = 0; c < 8; c++) {
-                    stack.push(t.child(c));
+        int h = Constants.lengthAtLevel(level);
+        int[] xs = cubeAnchorsHolding(p.x, h);
+        int[] ys = cubeAnchorsHolding(p.y, h);
+        int[] zs = cubeAnchorsHolding(p.z, h);
+        for (int cx : xs) {
+            for (int cy : ys) {
+                for (int cz : zs) {
+                    for (byte type = 0; type < TetreeConnectivity.TET_TYPES; type++) {
+                        var t = new Tet(cx, cy, cz, level, type);
+                        if (isWithinDomain(t) && hasVertex(t, p)) {
+                            result.add(t);
+                        }
+                    }
                 }
             }
         }
         return result;
     }
 
-    /** True iff {@code p} lies within (inclusive) the closed cube spanned by {@code t}. */
-    private boolean cubeEncloses(Tet t, Point3i p) {
-        int h = Constants.lengthAtLevel(t.l);
-        return p.x >= t.x() && p.x <= t.x() + h && p.y >= t.y() && p.y <= t.y() + h && p.z >= t.z()
-        && p.z <= t.z() + h;
+    /**
+     * Anchors (multiples of {@code h}, non-negative) of the lattice cubes along one axis whose closed
+     * interval {@code [a, a+h]} holds coordinate {@code c}: one cube strictly inside a cell, two when
+     * {@code c} lies on a cell boundary. Cubes anchored outside {@code [0, rootLength)} are left out.
+     */
+    private static int[] cubeAnchorsHolding(int c, int h) {
+        int lower = Math.floorDiv(c, h) * h;
+        int rootLen = Constants.lengthAtLevel((byte) 0);
+        boolean upperInDomain = lower < rootLen; // the cube at the far wall of the domain does not exist
+        if (c == lower && lower >= h) {
+            return upperInDomain ? new int[] { lower - h, lower } : new int[] { lower - h };
+        }
+        return upperInDomain ? new int[] { lower } : new int[0];
     }
 
     /** True iff {@code p} is one of {@code t}'s four vertices (exact integer match). */

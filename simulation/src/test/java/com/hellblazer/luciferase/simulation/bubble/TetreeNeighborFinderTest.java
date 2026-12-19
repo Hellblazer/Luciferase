@@ -143,16 +143,17 @@ class TetreeNeighborFinderTest {
 
     @Test
     void testNeighborCountIsBounded() {
-        // findNeighbors returns vertex-adjacent neighbors (face + edge + vertex). In a tetrahedral
-        // mesh many cells share a vertex, so the count is well above the old "4-12" folklore (which
-        // only held for degenerate corner-anchored keys). The geometric maximum for vertex adjacency
-        // is 26 (the 3x3x3 cell shell minus the cell itself); assert that real bound, not 12.
+        // findNeighbors returns vertex-adjacent neighbors (face + edge + vertex). Six Kuhn tets tile each
+        // cube, so an interior tet touches 70 others at its level (the tets of the 3x3x3 cube shell that
+        // share a lattice vertex with it; Luciferase-nasdz, pinned by the brute-force oracle in
+        // TetreeNeighborDetectorCompletenessTest). The earlier bound of 26 was the hexahedral
+        // cell count and held only because the detector missed five in six edge and vertex neighbours.
         for (byte level = 1; level <= 5; level++) {
             var key = validKey(level, 1L);
             var neighbors = finder.findNeighbors(key);
 
-            // Can be 0 in a sparse tree; never exceeds the 26-cell vertex shell.
-            assertThat(neighbors.size()).isBetween(0, 26);
+            // Can be 0 in a sparse tree; never exceeds the 70-tet vertex star neighbourhood.
+            assertThat(neighbors.size()).isBetween(0, 70);
         }
     }
 
@@ -316,8 +317,8 @@ class TetreeNeighborFinderTest {
         for (var key : keys) {
             var neighbors = finder.findNeighbors(key);
             assertThat(neighbors).isNotNull();
-            // Vertex adjacency is bounded by the 26-cell shell, not the old "12" folklore.
-            assertThat(neighbors.size()).isBetween(0, 26);
+            // Vertex adjacency is bounded by 70 same-level tets, not the old "12" folklore.
+            assertThat(neighbors.size()).isBetween(0, 70);
         }
     }
 }
