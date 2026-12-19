@@ -8,7 +8,7 @@ CHECK="$HERE/check-ci-coverage.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 pass=0; bad=0
-SMALL=(--min-modules 1 --min-modules-with-tests 1 --min-batches 1 --min-sim-tests 1)
+SMALL=(--min-modules 1 --min-modules-with-tests 1 --min-batches 1 --min-sim-tests 1 --min-pkg-files 1)
 
 # edit FILE OLD NEW : literal replace, fails the run if OLD is absent.
 edit() {
@@ -85,10 +85,28 @@ X
 X
 }
 
+# add_packages DIR : give every test source file below a subdirectory that has no package
+# statement the package of its directory, so that the cases that write 'class XTest {}'
+# stay about what they test. A file that declares a package, or carries the marker
+# /*nopkg*/ (the package-mismatch cases), is left as written.
+add_packages() {
+  python3 -I - "$1" <<'P'
+import re, sys
+from pathlib import Path
+for base in Path(sys.argv[1]).glob("*/src/*/java"):
+    for f in base.rglob("*.java"):
+        s = f.read_text()
+        pkg = ".".join(f.relative_to(base).parent.parts)
+        if pkg and "/*nopkg*/" not in s and not re.search(r"\bpackage\s+[\w.]+\s*;", s):
+            f.write_text("package " + pkg + ";\n" + s)
+P
+}
+
 # expect NAME WANT_EXIT DIR [OUTPUT_REGEX] [extra check args...]
 expect() {
   local name="$1" want="$2" dir="$3" re="${4:-}" out got
   shift 4 2>/dev/null || shift $#
+  add_packages "$dir"
   out="$(bash "$CHECK" --root "$dir" --exclusions-json "$dir/lists.json" "${SMALL[@]}" "$@" 2>&1)"; got=$?
   if [ "$got" != "$want" ]; then
     echo "not ok - $name: exit $got, wanted $want"; echo "$out" | sed 's/^/    /'; bad=$((bad + 1)); return
@@ -324,6 +342,26 @@ expect "a batch <exclude> that removes only part of an overlap leaves the rest f
 new dupexc2;   second_batch "$D" '**/bubble/**/*Test.java' '**/bubble/**/*Test.java'
 expect "a batch <exclude> that removes the whole overlap passes" 0 "$D" "in-two-batches=0"
 
+# --- a package statement that disagrees with the directory (Luciferase-8znoq.84) ----
+new pkgok;     printf 'package p.bubble;\nclass WrongTest {}\n' > "$S/bubble/WrongTest.java"
+expect "package matching its directory passes" 0 "$D" "package-mismatches=0"
+new pkgwrong;  printf 'package p;\nclass WrongTest {}\n' > "$S/bubble/WrongTest.java"
+expect "package shorter than the directory fails and the output names both" 1 "$D" "bubble/WrongTest.java' declares package 'p' but sits in the directory for 'p.bubble'"
+new pkgother;  printf 'package q.bubble;\nclass WrongTest {}\n' > "$S/bubble/WrongTest.java"
+expect "a different package root fails" 1 "$D" "WrongTest.java' declares package 'q.bubble'"
+new pkgnone;   printf '/*nopkg*/\nclass WrongTest {}\n' > "$S/bubble/WrongTest.java"
+expect "no package statement in a subdirectory fails" 1 "$D" "declares package '\(none\)'"
+new pkgroot;   printf 'package p;\nclass RootTest {}\n' > "$D/alpha/src/test/java/RootTest.java"
+expect "a package statement in the source root fails" 1 "$D" "alpha/src/test/java/RootTest.java' declares package 'p' but sits in the directory for '\(the source root\)'"
+new pkgalpha;  mkdir -p "$D/alpha/src/test/java/x"; printf 'package y;\nclass XTest {}\n' > "$D/alpha/src/test/java/x/XTest.java"
+expect "a mismatch in a non-simulation module fails" 1 "$D" "alpha/src/test/java/x/XTest.java' declares package 'y'"
+new pkgit;     mkdir -p "$D/simulation/src/integration-test/java/z"; printf 'package w;\nclass ZTest {}\n' > "$D/simulation/src/integration-test/java/z/ZTest.java"
+expect "a mismatch under src/integration-test fails" 1 "$D" "integration-test/java/z/ZTest.java' declares package 'w'"
+new pkgcmt;    printf '// package nope;\n/* package nope2; */\npackage p.bubble;\nclass WrongTest {}\n' > "$S/bubble/WrongTest.java"
+expect "package statements inside comments are ignored" 0 "$D"
+new pkgmain;   printf '/*nopkg*/\nclass C {}\n' > "$D/beta/src/main/java/B.java"; mkdir -p "$D/beta/src/main/java/m"; printf 'package other;\nclass M {}\n' > "$D/beta/src/main/java/m/M.java"
+expect "main sources are not checked" 0 "$D"
+
 # --- non-vacuity ----------------------------------------------------------------
 new nobatch;   edit "$SP" "ci-batch-1" "other-profile"
 expect "no ci-batch profiles is exit 2" 2 "$D" "batches"
@@ -333,6 +371,8 @@ new notestmod; rm -rf "$D/alpha/src/test" "$D/simulation/src"
 expect "zero modules with tests is exit 2" 2 "$D" "modules with tests"
 new nosim;     rm -rf "$D/simulation/src"
 expect "no simulation tests is exit 2" 2 "$D" "sim tests"
+new nopkgfiles; rm -rf "$D/alpha/src" "$D/simulation/src"
+expect "no test files to package-check is exit 2" 2 "$D" "pkg files"
 new floors;    out="$(bash "$CHECK" --root "$D" --exclusions-json "$D/lists.json" 2>&1)"; got=$?
 if [ "$got" = 2 ] && printf '%s' "$out" | grep -q 'floor is'; then echo "ok - default floors reject a small tree"; pass=$((pass + 1)); else echo "not ok - default floors: exit $got"; echo "$out"; bad=$((bad + 1)); fi
 

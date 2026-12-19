@@ -6,15 +6,12 @@
  * published by the Free Software Foundation, either version 3 of the
  * License, or (at your option) any later version.
  */
-package com.hellblazer.luciferase.simulation;
+package com.hellblazer.luciferase.simulation.bubble;
 
 import com.hellblazer.luciferase.simulation.animation.VolumeAnimator;
 import com.hellblazer.luciferase.simulation.behavior.CompositeEntityBehavior;
 import com.hellblazer.luciferase.simulation.behavior.EntityBehavior;
 import com.hellblazer.luciferase.simulation.behavior.FlockingBehavior;
-import com.hellblazer.luciferase.simulation.bubble.BubbleBoundsTracker;
-import com.hellblazer.luciferase.simulation.bubble.BucketSynchronizedController;
-import com.hellblazer.luciferase.simulation.bubble.RealTimeController;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 
 import org.junit.jupiter.api.Test;
