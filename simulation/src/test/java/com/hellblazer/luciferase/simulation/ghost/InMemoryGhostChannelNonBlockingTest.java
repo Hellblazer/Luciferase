@@ -10,10 +10,10 @@ package com.hellblazer.luciferase.simulation.ghost;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostEntityHalo;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
-import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -50,41 +50,89 @@ class InMemoryGhostChannelNonBlockingTest {
         return new SimulationGhostEntity<>(halo, UUID.randomUUID(), 1L, 0L, 0L);
     }
 
+    /**
+     * The contract is checked on state, not on elapsed time (Luciferase-8znoq.88): with a scheduler the
+     * test controls, flush() returns with nothing delivered and one delivery scheduled per target, each
+     * delayed by the latency. The old blocking code would have slept inside flush() and delivered before
+     * it returned.
+     */
     @Test
-    void flushDoesNotBlockCallerButStillDelivers() throws Exception {
-        assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
-            var channel = new InMemoryGhostChannel<TestEntityID, String>(LATENCY_MS);
-            try {
-                int targets = 5;
-                var received = new CopyOnWriteArrayList<SimulationGhostEntity<TestEntityID, String>>();
-                var delivered = new CountDownLatch(targets); // one batch per target
-                channel.onReceive((from, ghosts) -> {
-                    received.addAll(ghosts);
-                    delivered.countDown();
-                });
+    void flushSchedulesDeliveryWithoutDeliveringInline() {
+        var scheduler = new RecordingDelayScheduler();
+        var channel = new InMemoryGhostChannel<TestEntityID, String>(LATENCY_MS, scheduler);
+        try {
+            int targets = 5;
+            var received = new CopyOnWriteArrayList<SimulationGhostEntity<TestEntityID, String>>();
+            channel.onReceive((from, ghosts) -> received.addAll(ghosts));
 
-                // Queue to several targets so the OLD code would have slept LATENCY_MS PER target.
-                for (int t = 0; t < targets; t++) {
-                    channel.queueGhost(UUID.randomUUID(), ghost());
-                }
-
-                long startNs = System.nanoTime();
-                channel.flush(0L);
-                long elapsedMs = (System.nanoTime() - startNs) / 1_000_000;
-
-                // flush must return well before even a single latency interval — proving it did not
-                // block the caller for O(targets * latency) (old behavior would be >= targets*LATENCY).
-                assertTrue(elapsedMs < LATENCY_MS,
-                           "flush() blocked the caller for " + elapsedMs + "ms; it must not sleep on the "
-                           + "calling thread (Luciferase-0frcy.103)");
-
-                // Delivery still happens after the scheduled delay.
-                assertTrue(delivered.await(5, TimeUnit.SECONDS), "ghosts must still be delivered after latency");
-                assertEquals(targets, received.size(), "all queued ghosts must eventually be delivered");
-            } finally {
-                channel.close();
+            for (int t = 0; t < targets; t++) {
+                channel.queueGhost(UUID.randomUUID(), ghost());
             }
-        });
+
+            channel.flush(0L);
+
+            assertEquals(0, received.size(),
+                         "flush() must not deliver on the calling thread when a latency is configured "
+                         + "(Luciferase-0frcy.103)");
+            assertEquals(java.util.Collections.nCopies(targets, LATENCY_MS), scheduler.delaysMs,
+                         "flush() must schedule one delayed delivery per target");
+
+            scheduler.runAll();
+
+            assertEquals(targets, received.size(), "all queued ghosts must be delivered once the delay passes");
+        } finally {
+            channel.close();
+        }
+    }
+
+    /** The same flush with the channel's own scheduler: every batch arrives. The wait is a hang guard. */
+    @Test
+    void flushStillDeliversWithTheRealScheduler() throws Exception {
+        var channel = new InMemoryGhostChannel<TestEntityID, String>(LATENCY_MS);
+        try {
+            int targets = 5;
+            var received = new CopyOnWriteArrayList<SimulationGhostEntity<TestEntityID, String>>();
+            var delivered = new CountDownLatch(targets); // one batch per target
+            channel.onReceive((from, ghosts) -> {
+                received.addAll(ghosts);
+                delivered.countDown();
+            });
+            for (int t = 0; t < targets; t++) {
+                channel.queueGhost(UUID.randomUUID(), ghost());
+            }
+
+            channel.flush(0L);
+
+            assertTrue(delivered.await(60, TimeUnit.SECONDS), "ghosts must still be delivered after latency");
+            assertEquals(targets, received.size(), "all queued ghosts must eventually be delivered");
+        } finally {
+            channel.close();
+        }
+    }
+
+    /**
+     * Wall-clock form of the non-blocking contract, tagged performance (Luciferase-8znoq.88): the two
+     * tests above check the contract without a clock.
+     */
+    @Test
+    @Tag("performance")
+    void flushReturnsWithinOneLatencyInterval() {
+        var channel = new InMemoryGhostChannel<TestEntityID, String>(LATENCY_MS);
+        try {
+            for (int t = 0; t < 5; t++) {
+                channel.queueGhost(UUID.randomUUID(), ghost());
+            }
+
+            long startNs = System.nanoTime();
+            channel.flush(0L);
+            long elapsedMs = (System.nanoTime() - startNs) / 1_000_000;
+
+            assertTrue(elapsedMs < LATENCY_MS,
+                       "flush() blocked the caller for " + elapsedMs + "ms; it must not sleep on the "
+                       + "calling thread (Luciferase-0frcy.103)");
+        } finally {
+            channel.close();
+        }
     }
 
     @Test

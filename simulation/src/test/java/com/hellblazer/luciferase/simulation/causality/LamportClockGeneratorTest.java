@@ -248,7 +248,7 @@ class LamportClockGeneratorTest {
             });
         }
 
-        latch.await(5, TimeUnit.SECONDS);
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "all threads must finish");
         executor.shutdown();
 
         // Should have all ticks (order may vary but should be unique)
@@ -285,7 +285,7 @@ class LamportClockGeneratorTest {
             });
         }
 
-        latch.await(5, TimeUnit.SECONDS);
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "all threads must finish");
         executor.shutdown();
 
         // Vector timestamp should be updated to highest value seen

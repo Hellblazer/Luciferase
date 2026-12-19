@@ -10,7 +10,7 @@
 
 | Example | Nodes | Network | Status | Source |
 |---------|-------|---------|--------|--------|
-| **TwoNodeExample** | 2 | gRPC | Working example. Its test is disabled when `CI=true` (flaky under CI load, per the test's `@DisabledIfEnvironmentVariable` reason) | `simulation/src/main/java/com/hellblazer/luciferase/simulation/examples/TwoNodeExample.java` |
+| **TwoNodeExample** | 2 | gRPC | Working example. Its test runs in CI (ci-batch-2) | `simulation/src/main/java/com/hellblazer/luciferase/simulation/examples/TwoNodeExample.java` |
 | **MultiNodeExample** | 3-5 | gRPC | Not implemented. No `MultiNodeExample.java` exists in the tree (checked 2026-12-16) | none |
 
 ---
@@ -39,7 +39,7 @@ graph LR
 mvn test -Dtest=TwoNodeExampleTest -pl simulation
 ```
 
-The test starts two child JVMs with `ProcessBuilder` on dynamic ports (`findAvailablePort()`), waits for `READY` on both, checks `ENTITIES_SPAWNED` on node 1, waits up to 30 seconds for `ENTITY_ARRIVED` on node 2, and then checks entity accounting across the two nodes (see below). The test has a 60-second timeout. It skips itself when the environment variable `CI` is `true`, so the ci-batch-2 job on GitHub reports it as skipped (bead `Luciferase-8znoq.59`); it runs on any host where `CI` is not set. Console output and timings vary by machine; this README does not record a sample run.
+The test starts two child JVMs with `ProcessBuilder` on dynamic ports (`findAvailablePort()`), waits for `READY` on both, checks `ENTITIES_SPAWNED` on node 1, waits for `ENTITY_ARRIVED` on node 2, polls `REPORT` until each node has dispatched 3 departures, and then checks entity accounting across the two nodes (see below). Every wait has a hang-guard ceiling of 30 to 60 seconds, and the whole test has a 600-second timeout; none of them asserts speed. It carried a `CI=true` skip until bead `Luciferase-8znoq.59`; it now runs on GitHub too. Console output and timings vary by machine; this README does not record a sample run.
 
 ### Running manually (two terminals)
 
@@ -67,11 +67,11 @@ Arguments: `<nodeName> <myPort> <peerPort>`. Start both nodes; each one waits fo
 - Each node creates `new GrpcBubbleNetworkChannel(true)`, calls `initialize(nodeId, "localhost:<myPort>")`, and calls `registerNode(peerId, "localhost:<peerPort>")`.
 - When an entity leaves the bubble's x range, the source sends an `EntityDepartureEvent` through `sendEntityDeparture`. If the send returns true, the source calls `bubble.removeEntity` and drops the local velocity. Acknowledgement and rollback use `sendViewSynchronyAck` and `sendEntityRollback`.
 - The example prints `READY` once its peer is reachable, `ENTITIES_SPAWNED` after node 1 spawns, `ENTITY_ARRIVED` when an entity arrives and `ENTITY_COUNT: n` every 500 ms. The test matches these markers.
-- Control on stdin, one command per line: `FREEZE` stops migration (the node prints `FROZEN` and its tick loop ends); `REPORT` prints `FINAL_COUNT: n SENT: s RECEIVED: r`, where `n` is the entities in the node's bubble, `s` the departures it dispatched and `r` the arrivals it added to its bubble. Stdin is only read; a node started from a terminal ignores it unless you type a command.
+- Control on stdin, one command per line: `FREEZE` stops migration (the node prints `FROZEN` and its tick loop ends); `REPORT` prints `FINAL_COUNT: n SENT: s RECEIVED: r`, where `n` is the entities in the node's bubble, `s` the departures it dispatched and `r` the arrivals it added to its bubble. Stdin is only read; a node started from a terminal ignores it unless you type a command. With `-Dtwonode.exitOnStdinEof=true` (the test sets it) the node also exits when stdin reaches end of input, so a test JVM that dies leaves no orphan; without the property end of input is ignored, as a node run in the background has an empty stdin.
 
 ### How the test checks accounting
 
-About 8 entities per second cross x=50, and the two nodes print `ENTITY_COUNT` on independent schedules, so the last count of each node cannot be summed. The test sends `FREEZE` to both nodes and waits for `FROZEN` from each. That is not yet settled: `sendEntityDeparture` is an asynchronous RPC that returns once dispatched (with retries on transient failure), and the peer adds the entity later on its own executor. The test therefore sends `REPORT` repeatedly until node 1's `SENT` equals node 2's `RECEIVED` and node 2's `SENT` equals node 1's `RECEIVED`, for at most 5 seconds. It then asserts that the two counts sum to 50. If the counters do not close, the failure message says how many entities were lost (sent more than the peer received) or duplicated, and both node logs are dumped. With `-Dtwonode.logdir=DIR` the node logs are copied to `DIR` before they are deleted.
+About 8 entities per second cross x=50, and the two nodes print `ENTITY_COUNT` on independent schedules, so the last count of each node cannot be summed. The test sends `FREEZE` to both nodes and waits for `FROZEN` from each. That is not yet settled: `sendEntityDeparture` is an asynchronous RPC that returns once dispatched (with retries on transient failure), and the peer adds the entity later on its own executor. The test therefore sends `REPORT` repeatedly until node 1's `SENT` equals node 2's `RECEIVED` and node 2's `SENT` equals node 1's `RECEIVED`, until the counters close or a 30 second ceiling passes. It then asserts that the two counts sum to 50. If the counters do not close, the failure message says how many entities were lost (sent more than the peer received) or duplicated, and both node logs are dumped. With `-Dtwonode.logdir=DIR` the node logs are copied to `DIR` before they are deleted.
 
 ### Related code
 

@@ -11,6 +11,7 @@ package com.hellblazer.luciferase.simulation.viz.render;
 import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
@@ -409,5 +410,69 @@ class RegionStreamerStreamingTest {
         assertFalse(ctx.sentBinaryFrames.isEmpty(),
             "Far client (LOD 3) should receive binary frame via onRegionBuilt() push path. " +
             "Bug: onRegionBuilt() filtered vr.lodLevel() == builtRegion.lodLevel() (3 != 0).");
+    }
+
+    // ===== Luciferase-8znoq.89: a discarded build is never rebuilt =====
+
+    /**
+     * A build that finishes after the region's entities changed is discarded, and nothing asks for a
+     * rebuild: {@code RegionStreamer.pendingBuilds} still holds the region and the viewport diff reports
+     * a region as added only once. Until the 10 s backfill the client gets no data for the region.
+     * <p>
+     * Deterministic: the builder's executor holds the build, an entity is updated while it is held, the
+     * build is released (and discarded), and the streaming cycle then runs a bounded number of times
+     * with every rebuild it asks for released. No wall-clock assertion and no backfill.
+     * <p>
+     * Disabled until Luciferase-8znoq.89 is fixed; the fix PR enables it. Enabled today it fails on
+     * the cache assertion with the cache empty.
+     */
+    @Disabled("Luciferase-8znoq.89: a discarded region build is never rebuilt")
+    @Test
+    void testRegionBuildDiscardedByEntityUpdate_isRebuiltForTheClient() {
+        var held = new HeldExecutor();
+        var builder = new RegionBuilder(1, 5, 10, 64, 60_000L, 3, held);
+        var manager = new AdaptiveRegionManager(serverConfig);
+        manager.setClock(testClock);
+        try {
+            manager.setBuilder(builder);
+            manager.setCache(regionCache);
+            manager.updateEntity("entity-1", 32f, 32f, 32f, "PREY");
+            var regionId = manager.regionForPosition(32f, 32f, 32f);
+
+            var viewportTracker = new ViewportTracker(manager, streamingConfig);
+            viewportTracker.setClock(testClock);
+            var streamer = new RegionStreamer(viewportTracker, regionCache, manager, streamingConfig);
+            streamer.setClock(testClock);
+            manager.setRegionStreamer(streamer);
+
+            var ctx = new FakeWsContext("discarded-build-session");
+            streamer.onConnectInternal(ctx);
+            streamer.onMessageInternal(ctx, buildRegisterJson(128f, 128f, 90f, 128f, 128f, 128f));
+            assertFalse(ctx.wasClosed);
+
+            // The cache miss asks for a build; the executor holds it.
+            streamer.streamingCycle();
+            assertEquals(1, held.heldCount(), "the first streaming cycle must ask for one build");
+
+            // The region changes while the build is held, then the build finishes and is discarded as stale.
+            manager.updateEntity("entity-2", 33f, 33f, 32f, "PREY");
+            held.runAll();
+            assertEquals(0, regionCache.getStats().totalCount(), "the stale build must not be cached");
+
+            // The streamer must ask again. A bounded number of cycles, each followed by running whatever
+            // build it asked for; the cycle count is not a time bound.
+            for (int cycle = 0; cycle < 5 && regionCache.getStats().totalCount() == 0; cycle++) {
+                testClock.advance(60L);
+                streamer.streamingCycle();
+                held.runAll();
+            }
+
+            assertTrue(regionCache.getStats().totalCount() > 0,
+                       "region " + regionId + " must be rebuilt after its build was discarded, without "
+                       + "waiting for the 10 s backfill; the cache is still empty");
+        } finally {
+            held.runAll();
+            builder.close();
+        }
     }
 }

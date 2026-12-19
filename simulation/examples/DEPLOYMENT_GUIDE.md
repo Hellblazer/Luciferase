@@ -154,7 +154,7 @@ The Docker compose file sets `-Xms2g -Xmx2g` with G1 and a 20 ms pause target. T
 ## References
 
 - Bead: Luciferase-xxge (TwoNodeExample implementation), as recorded in the original guide
-- `ProcessBuilderSpikeTest` (`simulation/src/test/java/.../spike/`): the process-spawning pattern
+- `ProcessBuilderSpikeTest` (`simulation/src/test/java/.../integration/`): the process-spawning pattern
 - gRPC protocol definitions: `grpc/` module
 - [docker/README.md](docker/README.md): compose stack and its known gaps
 - Performance figures: `simulation/doc/PERFORMANCE_DISTRIBUTED.md` (check its source and date before quoting)

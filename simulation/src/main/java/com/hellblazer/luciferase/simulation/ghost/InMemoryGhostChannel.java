@@ -100,16 +100,35 @@ public class InMemoryGhostChannel<ID extends EntityID, Content> implements Ghost
      * @param simulatedLatencyMs Latency to simulate in milliseconds
      */
     public InMemoryGhostChannel(long simulatedLatencyMs) {
+        this(simulatedLatencyMs, simulatedLatencyMs > 0 ? newDelayScheduler() : null);
+    }
+
+    /**
+     * Create channel with simulated latency delivered through the given scheduler.
+     * <p>
+     * Package-private: a test in this package passes a scheduler it controls, so it can observe that {@link #sendBatch} only schedules
+     * the delivery and then run the scheduled task itself, with no elapsed-time assertion. The channel
+     * owns the scheduler from here on: {@link #close()} shuts it down.
+     *
+     * @param simulatedLatencyMs Latency to simulate in milliseconds
+     * @param delayScheduler     Scheduler that runs the delayed deliveries; required when the latency is
+     *                           positive, ignored (and not shut down) when it is not
+     */
+    InMemoryGhostChannel(long simulatedLatencyMs, ScheduledExecutorService delayScheduler) {
         this.pendingBatches = new ConcurrentHashMap<>();
         this.handlers = new CopyOnWriteArrayList<>();
         this.simulatedLatencyMs = simulatedLatencyMs;
         this.delayScheduler = simulatedLatencyMs > 0
-            ? Executors.newSingleThreadScheduledExecutor(r -> {
-                  var t = new Thread(r, "ghost-channel-delay");
-                  t.setDaemon(true);
-                  return t;
-              })
+            ? Objects.requireNonNull(delayScheduler, "delayScheduler is required when latency > 0")
             : null;
+    }
+
+    private static ScheduledExecutorService newDelayScheduler() {
+        return Executors.newSingleThreadScheduledExecutor(r -> {
+            var t = new Thread(r, "ghost-channel-delay");
+            t.setDaemon(true);
+            return t;
+        });
     }
 
     @Override

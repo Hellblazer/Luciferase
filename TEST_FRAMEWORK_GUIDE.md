@@ -475,22 +475,49 @@ The workflow is `.github/workflows/maven.yml`. Its jobs are `compile`, five `tes
 2. **Test jobs**: five simulation batches, each selecting a `ci-batch-N` profile in `simulation/pom.xml`, plus `test-other-modules`. The jobs run in parallel and restore the compile cache.
 3. **Aggregator job** (`build-status`): fails if any test job failed
 
-**Test batches** (composition from the current workflow and `simulation/pom.xml`, checked 2026-12-16):
+**Test batches** (composition from the current workflow and `simulation/pom.xml`, checked 2026-12-18). Each simulation test class is in exactly one batch: `scripts/check-ci-coverage.sh` fails when two `ci-batch-N` profiles include the same class.
 
 | Job | Selection | Packages |
 |-----|-----------|----------|
-| test-batch-1 | `-pl simulation -Pci-batch-1` | bubble, behavior, metrics, validation, tumbler, viz, spatial, lifecycle, config, events, SingleBubble*Test (top-level simulation package) |
-| test-batch-2 | `-pl simulation -Pci-batch-2` | von, transport, integration, topology, animation, entity, persistence, scheduling, tick, spike, examples |
+| test-batch-1 | `-pl simulation -Pci-batch-1` | bubble, behavior, metrics (including topology/metrics), validation, tumbler, viz, spatial, lifecycle, config, events (including topology/events), SingleBubble*Test (top-level simulation package) |
+| test-batch-2 | `-pl simulation -Pci-batch-2` | von, transport, integration (the top-level simulation/integration package), topology (top-level classes only), animation, entity, persistence, scheduling, tick, examples |
 | test-batch-3 | `-pl simulation -Pci-batch-3` | causality, distributed/migration, distributed/grid |
 | test-batch-4 | `-pl simulation -Pci-batch-4` | distributed (top level), distributed/integration, distributed/network, delos |
-| test-batch-5 | `-pl simulation -Pci-batch-5` | consensus, ghost |
+| test-batch-5 | `-pl simulation -Pci-batch-5` | consensus (including consensus/committee/integration), ghost |
 | test-other-modules | `-pl grpc,common,lucien,lucien-distributed,sentry,render,portal` | All tests in those modules, with `render.excludedGroups` and `portal.excludedGroups` overridden to exclude memory-intensive and JavaFX tests |
 
 The longest batches were 2 and 4, at 8-9 minutes each in the 2026-01-13 runs (`.github/CI_PERFORMANCE_METRICS.md`). Those figures predate the current batch composition.
 
 ### Executed-Test Floors
 
-`.github/test-floors.json` holds, per module, the minimum number of tests one CI run must execute (tests minus skipped, read from the surefire XML). Each test job publishes its counts; `build-status` sums them per module and fails below a floor, when a job's reports are missing or empty, or when a module with reports has no floor. This catches tests lost by selection (a tag, an excluded group, a module `<excludes>`, a rename, `@Disabled`), which the reachability check `scripts/check-ci-coverage.sh` cannot see. The figures are executions summed over the jobs, not distinct tests: a class matched by two `ci-batch` profiles runs in both and counts twice, so removing a duplicate include lowers the simulation count. To change a floor, edit the file in your PR (raise it when you add tests). A PR that lowers a floor must name a bead in its description and commit message. Tool: `scripts/check_test_floors.py`; fixtures: `scripts/test-check-test-floors.sh`.
+`.github/test-floors.json` holds, per module, the number of tests one CI run must execute (tests minus skipped, read from the surefire XML). Each test job publishes its counts; `build-status` sums them per module and compares them with the file. It fails when a job's reports are missing or empty, when a module with reports has no floor, and when a module is below its floor. This catches tests lost by selection (a tag, an excluded group, a module `<excludes>`, a rename, `@Disabled`), which the reachability check `scripts/check-ci-coverage.sh` cannot see. The figures are executions summed over the jobs, not distinct tests.
+
+The floors are exact. Below its floor a module lost tests, and that always fails. Above its floor, tests were added without recording them, and the unrecorded headroom would hide a later loss of the same size. That fails only on a pull request that changes test sources (`*/src/test/*`), any `pom.xml` or `.github/workflows/maven.yml`, because such a PR is the usual way the count moves (a main-source change can also move it, for example a new enum constant under `@EnumSource`; that shows as a warning on main and is recorded by the next PR). On a push to `main`, and on a PR that touches none of those, a count above the floor is a `::warning::` annotation with the module, the count, the floor and the line to write. The result table prints `executed`, `floor` and `headroom` (executed minus floor) for every module.
+
+A test that skips itself by an assumption can move a count by one without any change to the tree. Render has done this: a GL test skipped when LWJGL failed to extract its natives (Luciferase-8znoq.77).
+
+To change a floor, edit the file in your PR. A PR that lowers or removes a floor must name a bead (`Luciferase-<id>`) in the PR title or description: on pull requests `build-status` compares the file with the base branch's (the first parent of the merge commit, checked out with depth 2) and fails when a floor is lower and no bead id is present. The text reaches the check through the event payload, and a re-run of an old run reuses the old payload. After you add the id to the description, push a commit. Name the bead in the commit message too.
+
+When a module is below its floor, the failure names the usual causes (a deleted or renamed test, a test newly tagged `performance`, a test newly skipped in CI, a changed exclude, a module dropped from a job) and, for that module:
+
+- the test classes in the source tree that have no report in any job, the ones your PR changed first, and a count of the classes left out because CI is expected not to run them (a class-level `@Tag("performance")`, `memory-intensive` or `javafx`, directly or inherited from a base class in the module; `abstract`; class-level `@Disabled`; a name that surefire excludes or never selects; the failsafe-only multiprocess tests);
+- the classes whose reports executed nothing, after the same filter and without classes that skip themselves by an annotation or an assumption;
+- the test sources the PR deleted or renamed;
+- for a module with no report at all, that all N of its test classes have no report.
+
+The filter is a hand-kept mirror of the root `pom.xml` surefire configuration and the `test-other-modules` command (`EXPECTED_ABSENT` in `scripts/check_test_floors.py`): change it when those change. Every run also prints the executed count of each test class in a collapsed log group. A class that lost some but not all of its tests shows up as a difference between that group in the failing run's log and in the last green `main` run's log; there is no stored per-class baseline.
+
+What to do:
+
+| Situation | Action |
+|-----------|--------|
+| A count above the floor and you added no tests | Rebase. Another PR may have raised the floor or the count. Take the count from the run's table. If `main` itself warns, tell the owner. |
+| A merge conflict in `.github/test-floors.json` | Rebase, then set each conflicted floor to the count in the run's table. |
+| `main` warns ABOVE after two PRs each added tests | Open a one-line PR that raises the floor to the count the warning names. |
+| A module is below its floor by one and the missing test is a GL test | Do not re-run it as a fix. A GL test that skips on the CI runner is a defect: GLFW could not initialise (Luciferase-8znoq.82). Record the run on that bead. The native-extraction race (Luciferase-8znoq.77) was fixed in PR #334. |
+| You lowered a floor and the check asks for a bead | Put `Luciferase-<id>` in the PR description and push a commit. |
+
+Two files hold floors, and they measure different things. `.github/test-floors.json` is the count of tests executed in CI. `FLOORS` in `scripts/check_ci_coverage.py` is a non-vacuity minimum on what that script examines (modules, `ci-batch` profiles, simulation test files). Merging or removing a module, or deleting many tests, can need a change to both; each file's header points at the other. Tool: `scripts/check_test_floors.py`; fixtures: `scripts/test-check-test-floors.sh`.
 
 ### Reference Check Before Deleting a Class or File
 

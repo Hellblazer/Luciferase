@@ -170,11 +170,11 @@ class RegionBuilderTest {
 
     @Test
     void testQueueBackpressure_rejectsInvisibleWhenFull() throws Exception {
-        // Create small queue with single thread to slow processing
-        var smallBuilder = new RegionBuilder(1, 5, 10, 64);
+        // Builds stay queued until runAll(), so the queue is full exactly when five are submitted.
+        var held = new HeldExecutor();
+        var smallBuilder = new RegionBuilder(1, 5, 10, 64, 60_000L, 3, held);
 
         try {
-            // Use larger voxel set to make builds take longer
             var positions = new ArrayList<Point3f>();
             var random = new java.util.Random(42);
             for (int i = 0; i < 500; i++) {
@@ -212,17 +212,18 @@ class RegionBuilderTest {
             }, "Invisible build should be rejected when queue is full");
 
         } finally {
+            held.runAll();
             smallBuilder.close();
         }
     }
 
     @Test
     void testQueueBackpressure_evictsInvisibleForVisible_OLogN() throws Exception {
-        // Create small queue with single thread
-        var smallBuilder = new RegionBuilder(1, 5, 10, 64);
+        // Builds stay queued until runAll(), so the queue is full exactly when five are submitted.
+        var held = new HeldExecutor();
+        var smallBuilder = new RegionBuilder(1, 5, 10, 64, 60_000L, 3, held);
 
         try {
-            // Use larger voxel set to make builds take longer
             var positions = new ArrayList<Point3f>();
             var random = new java.util.Random(42);
             for (int i = 0; i < 500; i++) {
@@ -265,6 +266,7 @@ class RegionBuilderTest {
                     "Queue depth should remain at max after eviction");
 
         } finally {
+            held.runAll();
             smallBuilder.close();
         }
     }

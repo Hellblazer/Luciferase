@@ -45,6 +45,9 @@ import static org.mockito.Mockito.when;
  */
 class BubbleMigratorRaceTest {
 
+    /** Hang guard for every wait in this test. It bounds a hang and never asserts speed. */
+    private static final long HANG_GUARD_SECONDS = 60;
+
     @Test
     void concurrentMigrateOnSameBubbleAllowsExactlyOne() throws Exception {
         var tumbler = new SpatialTumbler((byte) 5, 16.0);
@@ -53,7 +56,9 @@ class BubbleMigratorRaceTest {
         tumbler.registerServer(sourceServerId);
         tumbler.registerServer(targetServerId);
 
-        var migrator = new BubbleMigrator(tumbler, Duration.ofSeconds(5), Duration.ofMillis(0), 50);
+        // The 60 s timeout is a hang guard, never a speed claim: the winning migration must still be
+        // in flight when the assertions run, so it is allowed to outlive any runner stall.
+        var migrator = new BubbleMigrator(tumbler, Duration.ofSeconds(60), Duration.ofMillis(0), 50);
 
         var bubbleId = UUID.randomUUID();
         var bubble = mock(Bubble.class);
@@ -62,11 +67,14 @@ class BubbleMigratorRaceTest {
         // A factory that blocks until released — keeps the winning migration in-flight while the
         // racing threads make their reservation attempt, maximising the race window.
         var releaseFactory = new CountDownLatch(1);
+        var factoryReached = new CountDownLatch(1);
         var factoryEntered = new AtomicInteger(0);
         migrator.setBubbleTransferFactory((server, src) -> {
             factoryEntered.incrementAndGet();
+            factoryReached.countDown();
             try {
-                releaseFactory.await(5, TimeUnit.SECONDS);
+                // Hang guard only: the test releases this as soon as its in-flight assertions are done.
+                releaseFactory.await(HANG_GUARD_SECONDS, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -75,7 +83,10 @@ class BubbleMigratorRaceTest {
 
         int threads = 16;
         var barrier = new CyclicBarrier(threads);
-        var startGate = new CountDownLatch(1);
+        // One count per thread, taken once that thread's migrate() call has returned. migrate() never blocks:
+        // the winner hands its work to the migration executor and returns, so every thread, the winner
+        // included, reaches the count whatever the factory is doing.
+        var migrateReturned = new CountDownLatch(threads);
         @SuppressWarnings("unchecked")
         CompletableFuture<BubbleMigrator.MigrationResult>[] futures = new CompletableFuture[threads];
         var pool = java.util.concurrent.Executors.newFixedThreadPool(threads);
@@ -84,24 +95,24 @@ class BubbleMigratorRaceTest {
                 final int idx = i;
                 pool.submit(() -> {
                     try {
-                        barrier.await(5, TimeUnit.SECONDS); // align all threads
+                        barrier.await(HANG_GUARD_SECONDS, TimeUnit.SECONDS); // align all threads
                         futures[idx] = migrator.migrate(bubble, sourceServerId, targetServerId);
                     } catch (Exception e) {
                         futures[idx] = CompletableFuture.completedFuture(
                             new BubbleMigrator.MigrationResult(bubbleId, targetServerId, false,
                                                                "thread-error", 0));
                     } finally {
-                        startGate.countDown();
+                        migrateReturned.countDown();
                     }
                 });
             }
 
-            // Wait until all threads have called migrate().
-            for (int i = 0; i < threads; i++) {
-                startGate.await(5, TimeUnit.SECONDS);
-            }
-            // Give the reservations a moment to settle, then release the blocked factory.
-            Thread.sleep(100);
+            assertThat(migrateReturned.await(HANG_GUARD_SECONDS, TimeUnit.SECONDS))
+                .as("All %d threads must return from migrate()", threads)
+                .isTrue();
+            assertThat(factoryReached.await(HANG_GUARD_SECONDS, TimeUnit.SECONDS))
+                .as("The winning migration must reach the transfer factory")
+                .isTrue();
 
             // Exactly one reservation must have won (entered the in-flight slot / factory path).
             assertThat(migrator.inFlightCount())
@@ -114,7 +125,7 @@ class BubbleMigratorRaceTest {
             int alreadyMigrating = 0;
             int proceeded = 0;
             for (var f : futures) {
-                var result = f.get(5, TimeUnit.SECONDS);
+                var result = f.get(HANG_GUARD_SECONDS, TimeUnit.SECONDS);
                 if ("Already migrating".equals(result.message())) {
                     alreadyMigrating++;
                 } else {

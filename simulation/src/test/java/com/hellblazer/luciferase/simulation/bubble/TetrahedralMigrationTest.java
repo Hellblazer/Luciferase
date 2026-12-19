@@ -573,7 +573,7 @@ class TetrahedralMigrationTest {
         }
 
         // Wait for all threads to be ready then fire
-        ready.await(5, TimeUnit.SECONDS);
+        assertTrue(ready.await(60, TimeUnit.SECONDS), "all threads must reach the start gate");
         start.countDown();
         pool.shutdown();
         assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS), "Thread pool did not finish in time");

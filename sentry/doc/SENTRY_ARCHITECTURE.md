@@ -8,7 +8,7 @@ This document describes the classes in `sentry/src/main/java/com/hellblazer/sent
 
 ## Overview
 
-Sentry keeps a 3D Delaunay tetrahedralization of tracked points. `MutableGrid` is the public entry point. It inserts points with `track`, rebuilds the mesh with `rebuild`, and exposes the mesh through `Grid`, `Vertex` and `Tetrahedron`. The `cast` package holds location classes for publish and subscribe. Nothing in the core depends on it, and nothing outside the module uses it.
+Sentry keeps a 3D Delaunay tetrahedralization of tracked points. `MutableGrid` is the public entry point. It inserts points with `track`, rebuilds the mesh with `rebuild`, and exposes the mesh through `Grid`, `Vertex` and `Tetrahedron`.
 
 ## Class structure
 
@@ -62,9 +62,6 @@ classDiagram
     class Cursor {
         <<interface>>
     }
-    class AbstractSpatial
-    class SpatialPublish
-    class SpatialSubscription
 
     Grid <|-- MutableGrid
     Vertex <|-- HilbertVertex
@@ -84,8 +81,6 @@ classDiagram
     TetrahedronAllocator <|.. PooledAllocator
     TetrahedronAllocator <|.. DirectAllocator
     PooledAllocator --> TetrahedronPool
-    AbstractSpatial <|-- SpatialPublish
-    AbstractSpatial <|-- SpatialSubscription
 ```
 
 `Tetrahedron` has four private vertex fields (`a`, `b`, `c`, `d`) and four private neighbour fields (`nA` to `nD`). Its four face classes (`FaceADB`, `FaceBCA`, `FaceCBD`, `FaceDAC`) are private inner classes that extend `OrientedFace`. The diagram shows the main relationships; it is not a full listing.
@@ -137,10 +132,6 @@ The initial flip is always `flip1to4`, because `locate` returns a tetrahedron th
 ## Vertex removal
 
 Not implemented as an operation. `MutableGrid` has no public removal method. `MutableGrid.flip4to1(Vertex)` is `protected`, and only the test sources call it (`VertexTest`, `TetrahedralizationTest`, `FlipAlgorithmValidationTest`).
-
-## Spatial publish and subscribe (cast)
-
-The `cast` package has three classes. `AbstractSpatial` holds a `Point3f` location with `getLocation`, `moveBy` and `setLocation`. `SpatialPublish` and `SpatialSubscription` extend it. `SpatialSubscription` is abstract. The classes import only `javax.vecmath` and have no dependency on the mesh. `SpatialSubscription` has no subclass, and nothing in the repository uses any of the three, in main code or in tests.
 
 ## Design decisions
 
