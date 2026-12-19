@@ -72,7 +72,7 @@ the bubble it is addressed to.
 #### Gap 4: A bubble's extent is not live, and nothing uses it
 
 A bubble's extent is where its entities are now, as opposed to the cell it
-owns. `BubbleBoundsTracker` computes it, but it starts as the root cell of the
+owns. The design below calls it the *entity box*. `BubbleBoundsTracker` computes it, but it starts as the root cell of the
 level (which lies partly outside the world), is rebuilt from every position on
 every move. Nothing uses it to decide ghost exchange, and nothing draws it;
 its only readers are in topology and VON code that the demo does not reach. The demo drew the live extent until
@@ -152,7 +152,9 @@ layer and are out of scope here.
 
 Owner decisions of 2026-12-19, recorded on bead `Luciferase-rfxk9`:
 
-1. Cell owns, extent is live. The extent decides ghost exchange and is drawn.
+1. Cell owns, extent is live. Restated on 2026-12-19 in the design's terms:
+   the cell decides ownership; the entity box is live, is drawn, and with the
+   sensing radius decides ghost exchange.
 2. Grow the world. Keep the behaviours' radii and make cells large against
    them.
 3. Simulation ghosts stay separate from lucien's ghost layer.
@@ -264,7 +266,7 @@ assumptions below).
 ### Approach
 
 One rule decides everything: **a bubble must hold a ghost of every entity that
-any of its own entities can sense.** The extent, the neighbour set and the tick
+any of its own entities can sense.** The ghost test, the neighbour set and the tick
 order follow from it.
 
 The design builds a small, exact exchange for bubbles in one process and does
@@ -281,18 +283,27 @@ starting point for exchange between hosts, which is future work.
 bubble owns one leaf. `r(e)` is the sensing radius of entity `e`: the largest
 distance at which another entity can change `e`'s next move. `R(B)` is the
 largest `r(e)` over the entities bubble `B` owns. The *entity box* of `B` is the
-tight axis-aligned box around its entities' positions. The *extent* of `B` is
-its entity box grown by `R(B)`; it is empty when `B` owns nothing.
+tight axis-aligned box around its entities' positions; it is empty when `B`
+owns nothing. The *reach* of `B` is its entity box grown by `R(B)`. Reach is a
+term for explaining and drawing the ghost region; no method returns it.
 
-**Sensing radius is declared.** `EntityBehavior` gains `sensingRadius()`. Prey
-return 42 (they query at 1.2 times their area of interest of 35). Pack hunters
-return 45. The existing `getAoiRadius()` is left alone; it returns 35 for prey
-and would under-ghost by 7.
+**Sensing radius is declared and enforced.** `EntityBehavior` gains
+`sensingRadius()` with a default of zero, which means the behaviour senses its
+own bubble only, as every behaviour does today. Prey and pack hunters compute
+it from the same fields they query with: prey return their query radius (1.2
+times their area of interest; 42 in the demo) and pack hunters their area of
+interest (45 in the demo). A perception refuses a query wider than its
+entity's declared radius, with an error that names both numbers. The existing
+`getAoiRadius()` is left alone; it returns 35 for prey and would under-ghost
+by 7.
 
 **Per-entity state lives in the bubble.** A bubble's record for an entity holds
 position, velocity, type and sensing radius. Today velocity and the behaviour
-binding are simulation-wide maps. The record moves with the entity when its
-owner changes.
+binding are simulation-wide maps. The record moves whole when an
+entity's owner changes: a bubble gains take-record and put-record, and
+`BubbleSplitter`, `BubbleMerger`, `TetrahedralMigration` and the demo's
+`moveEntity` use them, on their rollback paths too. Today each of those re-adds
+the entity by id, position and content.
 
 **Snapshot.** At the start of a tick each bubble freezes its records into a
 snapshot. The snapshot carries a uniform grid index with cells of side
@@ -330,7 +341,7 @@ separate notice to the ghost layer.
 **Exchange.** A new interface, `BubbleExchange`, carries two message types
 between bubbles:
 
-- `Extent`: the sender's leaf key, entity box, `R`, and the tick;
+- `Advert`: the sender's leaf key, entity box, `R`, and the tick;
 - `GhostBatch`: the sender's leaf key, the tick, and a list of ghost records
   (entity id, position, velocity, type).
 
@@ -360,7 +371,7 @@ overload.
 the next begins:
 
 1. Snapshot: every bubble freezes its records and discards last tick's ghosts.
-2. Advertise: every non-empty bubble sends its `Extent` to its candidates.
+2. Advertise: every non-empty bubble sends its `Advert` to its candidates.
 3. Send: every bubble sends one `GhostBatch` to each candidate that advertised,
    holding the snapshot entities that pass the ghost rule. An empty batch is
    still sent.
@@ -371,16 +382,25 @@ the next begins:
 6. Topology: split and collapse checks.
 
 A bubble never receives a ghost of an entity it owns, because only the owner
-sends an entity and ownership is exclusive.
+sends an entity and ownership is exclusive. In phase 5 a bubble that takes
+ownership of an entity drops any ghost it holds of that id, so no bubble holds
+an entity as both owned and ghost at any point in the tick.
 
-**Live extent.** `EnhancedBubble` gains `extent()`, computed at the snapshot.
-`bounds()` and `BubbleBoundsTracker` are not changed; `bounds()` has readers in
-topology and VON code (VON: the Voronoi overlay network that finds neighbouring
-bubbles), and its defects stay with beads `Luciferase-59ui2` and
-`Luciferase-1510l`. The visualization server sends each bubble's entity box
-with each entity frame; the page draws leaves faintly and entity boxes clearly.
+**Live entity box.** `EnhancedBubble` gains `entityBox()`, computed at the
+snapshot. `bounds()` keeps its values; it has readers in topology and VON code
+(VON: the Voronoi overlay network that finds neighbouring bubbles), and its
+root-cell starting value stays with bead `Luciferase-59ui2`.
+`BubbleBoundsTracker` changes only in when it computes: a move marks its box
+stale and the next read rebuilds it, where today every move rebuilds it from
+every position (bead `Luciferase-1510l`). The visualization server sends each
+bubble's entity box and `R` with each entity frame. The page draws leaves
+faintly and entity boxes clearly, and has a toggle, off by default, that also
+draws each bubble's reach.
 
-**Scale.** The world size becomes a setting; today it is a constant of 100. The
+**Scale.** The world size becomes a setting; today it is the constant `WORLD`
+of 100, read by the grid, the behaviours, the spawn code and the wall
+reflection. The setting must be the cube edge of a level (256, 512, 1024, and
+so on); any other value is refused. The
 grid gains a way to create the six leaves of one cube (today the smallest grid
 is 48 leaves, because the overlap test counts cubes that only touch the world).
 
@@ -396,7 +416,7 @@ for one cube of edge `E` cut into six leaves, before and after one split:
 A tetrahedron is thin (its inscribed sphere has radius 0.207 of `E`), so in a
 small world most entities are ghosted somewhere. That is correct and costs one
 record copy per ghost per tick; it is not a defect. It does mean the entity
-box of a bubble fills its leaf when the world is small, so the live extent is
+box of a bubble fills its leaf when the world is small, so the live entity box is
 only visibly distinct from the leaf in a larger world with flocks smaller than
 a leaf.
 
@@ -414,10 +434,11 @@ exchange between hosts, mobile bubbles, and lucien's element ghost layer.
 |---|---|---|
 | Touching leaves | `TetreeBubbleGrid.resolveAdjacentLeafKeys` | Use (fixed in PR 361) |
 | Point to tetrahedron distance | none found in `simulation` | Add |
-| Split and collapse | `TopologyExecutor`, `BubbleSplitter` | Use; add the clearance check to split approval |
+| Split and collapse | `TopologyExecutor` | Use; add the clearance check to split approval |
 | Behaviour contract | `EntityBehavior` | Add `sensingRadius()` and the perception overload |
-| Bubble | `EnhancedBubble` | Add per-entity record fields, snapshot, `extent()` |
-| Entity bounds for other code | `bounds()`, `BubbleBoundsTracker` | Unchanged |
+| Bubble | `EnhancedBubble` | Add per-entity record fields, take-record and put-record, snapshot, `entityBox()` |
+| Moving an entity between bubbles | `BubbleSplitter`, `BubbleMerger`, `TetrahedralMigration`, the demo's `moveEntity` | Change: move the whole record, rollback paths included |
+| Box for topology and VON code | `bounds()`, `BubbleBoundsTracker` | Same values; rebuilt on read, not on every move |
 | Earlier ghost code | `GhostChannel`, `InMemoryGhostChannel`, `P2PGhostChannel`, `GhostStateManager`, `GhostLifecycleStateMachine`, `BubbleGhostCoordinator`, `SimulationGhostEntity`, `GhostBoundarySync`, `TetreeGhostSyncAdapter`, `BubbleGhostManager`, `GhostSyncVONIntegration`, `SameServerOptimizer`, `ServerRegistry`, `GridGhostSyncAdapter`, `GridBoundaryDetector`, `GridMultiBubbleSimulation`, `MultiBubbleSimulation`, `BubbleDynamicsManager` | Not used, not changed |
 
 Whether to delete the unused ghost code is a separate decision for the owner
@@ -502,8 +523,9 @@ both the channel and the per-bubble store.
 - **Risk**: flocks are too sparse at edge 512, or the tick is too slow at the
   count that makes them dense. Measured without ghosts or the snapshot index at
   edge 256: 2,500 uniform entities take 25 ms a tick and 5,000 take 77 ms.
-  **Mitigation**: the snapshot index removes the quadratic term; step 1
-  measures it. World size and count are settings, and edge 256 is the fallback.
+  **Mitigation**: the snapshot index is expected to remove the sensing
+  share of the quadratic cost (A5, unverified) and the tracker change the
+  per-move rebuild; step 1 measures both shares. World size and count are settings, and edge 256 is the fallback.
 - **Risk**: bit-equal positions against the unpartitioned run are not reached
   because of an order effect not yet found. **Mitigation**: the test compares
   sensed sets first, then velocities, then positions, so the first difference
@@ -513,7 +535,7 @@ both the channel and the per-bubble store.
 
 ### Failure Modes
 
-- A bubble that advertised no extent (it is empty) receives no batch and holds
+- A bubble that sent no `Advert` (it is empty) receives no batch and holds
   no ghosts.
 - A leaf created by a split in phase 6 takes part in the next tick's exchange
   as an ordinary leaf; its parent is gone from the grid and is sent nothing.
@@ -525,7 +547,8 @@ both the channel and the per-bubble store.
 ### Prerequisites
 
 Done: the adjacent-leaf lookup is complete and symmetric (PR 361, bead
-`Luciferase-nasdz`). Not yet measured: the cost of the exchange, a second level
+`Luciferase-nasdz`). Step 0 comes first because steps 1, 3 and 4 need a world
+whose leaves have a clearance above 45; at today's world of 100 it is 36.95. Not yet measured: the cost of the exchange, a second level
 of refinement, and collapse at levels 12 to 14.
 
 ### Minimum Viable Validation
@@ -536,44 +559,60 @@ nothing.
 
 ### Phase 1: Code Implementation
 
+#### Step 0: World size as a setting
+
+Replace the constant world of 100 with a setting that must be a level's cube
+edge. Move the demo's default to 512. Re-derive the demo tests that hard-code
+48 leaves, level 15 and a world of 100. Grid creation is unchanged, so a 512
+world gives the same count of larger leaves, many of them outside the world
+and empty. No ghosts yet: flocks are sparser and still stop at leaf faces
+until step 3.
+
 #### Step 1: Perception, per-bubble state and the snapshot tick
 
-Add `sensingRadius()` and the perception overload to `EntityBehavior`. Move
-velocity and type into the bubble's entity record and carry the record on
-ownership change. Add the snapshot with its grid index. Restructure the demo
-tick into snapshot, sense, apply, topology. Move prey and pack hunters to the
-overload with id-ordered results and per-entity random streams. No ghosts yet.
-Measure the tick at 1,120, 5,000 and 10,000 entities against the figures in
-Risks.
+Add `sensingRadius()` and the perception overload to `EntityBehavior`, with
+the refusal of a query wider than the declared radius. Move velocity and type
+into the bubble's entity record; add take-record and put-record and use them
+in `BubbleSplitter`, `BubbleMerger`, `TetrahedralMigration` and the demo's
+`moveEntity`. Add the snapshot with its grid index. Change
+`BubbleBoundsTracker` to rebuild on read. Restructure the demo tick into
+snapshot, sense, apply, topology. Move prey and pack hunters to the overload
+with id-ordered results and per-entity random streams. No ghosts yet.
+Re-derive the tests that assert when a seeded run first splits or collapses.
+Measure the tick at 1,120, 5,000 and 10,000 entities, reporting sensing and
+the rest separately, against the baseline in Performance Expectations.
 
-#### Step 2: Live extent
+#### Step 2: Live entity box
 
-Add the entity box and `extent()`. Test growth, shrink and the empty bubble.
+Add the entity box and `entityBox()`. Test growth, shrink and the empty
+bubble.
 
 #### Step 3: Exchange and ghosts
 
-Add `BubbleExchange`, `Extent`, `GhostBatch`, the in-process implementation,
+Add `BubbleExchange`, `Advert`, `GhostBatch`, the in-process implementation,
 point-to-tetrahedron distance, the ghost rule and the per-sender ghost store.
-Add the advertise and send phases. The perception now includes ghosts. Add the
-unpartitioned oracle harness: the same behaviours over one store holding every
-entity.
+Add the advertise and send phases and the purge on taking ownership. Ghosts
+are added to the snapshot's grid index as they arrive, so the perception
+queries one index. Add the unpartitioned oracle harness: the same behaviours
+over one store holding every entity.
 
 #### Step 4: Clearance check
 
 Check `R_max` against the clearance at configuration and at split approval.
 
-#### Step 5: World size and the one-cube grid
+#### Step 5: One-cube grid
 
-Make the world size a setting. Add grid creation for the six leaves of one
-cube. Tests: one cube gives 6 leaves; the existing world of 100 still gives 48.
+Add grid creation for the six leaves of one cube and use it for the demo.
+Tests: one cube gives 6 leaves; a world of 100 on the existing creation path
+still gives 48.
 
 #### Step 6: Demo
 
-One cube of edge 512, one level of refinement. Remove the herd waypoints; spawn
-prey in loose groups. Tune the entity count and the split and collapse
-thresholds from recordings at 256, 512 and 1024. Send the entity box with each
-entity frame and draw it; draw leaves faintly. Re-derive the demo tests that
-hard-code 48 leaves, level 15 and a world of 100. Update the demo documentation.
+One level of refinement. Remove the herd waypoints; spawn prey in loose
+groups. Tune the entity count and the split and collapse thresholds from
+recordings at 256, 512 and 1024. Send the entity box and `R` with each entity
+frame; draw the entity box, draw leaves faintly, and add the reach toggle.
+Update the demo documentation.
 
 ### Phase 2: Operational Activation
 
@@ -599,8 +638,13 @@ None.
   **Verify**: at every tick, each entity's radius-filtered sensed set, velocity
   and position are equal, bit for bit.
 - **Scenario**: an entity crosses a face — **Verify**: at no tick does any
-  perception return its id twice, and no bubble holds it as both owned and
-  ghost.
+  perception return its id twice, and after every phase no bubble holds it as
+  both owned and ghost.
+- **Scenario**: a behaviour queries wider than its declared radius —
+  **Verify**: the query is refused with both numbers in the message.
+- **Scenario**: a cell splits — **Verify**: every entity's velocity, type and
+  sensing radius are the same in the child as in the parent, and after a
+  failed split's rollback.
 - **Scenario**: a bubble splits, then its children collapse — **Verify**:
   perception across the new faces is correct on the tick after each event, and
   the oracle comparison still holds.
@@ -608,7 +652,7 @@ None.
   **Verify**: B holds exactly one ghost of it on every tick it is in range.
 - **Scenario**: a sensing radius equal to the clearance — **Verify**:
   configuration fails with a message naming both numbers.
-- **Scenario**: the last entity leaves a bubble — **Verify**: its extent is
+- **Scenario**: the last entity leaves a bubble — **Verify**: its entity box is
   empty, it receives no batch, and nothing throws.
 - **Scenario**: more ghosts than owned entities in one bubble — **Verify**:
   none is dropped.
@@ -626,8 +670,11 @@ and runs in the default build. Cost measurements carry the `performance` tag.
 
 To record at step 1 and step 3: time per tick at 1,120, 5,000 and 10,000
 entities, ghosts held per bubble, and copies per tick. Baseline without ghosts
-or the snapshot index, edge 256, uniform prey, on a loaded machine: 7.6 ms at
-1,120, 77 ms at 5,000, 306 ms at 10,000. Expected ghost copies per entity at
+or the snapshot index, edge 256, uniform prey, one seed, on a loaded machine,
+mean of ticks 21 to 60, which is after the first split (48 leaves of edge
+128): 7.6 ms at 1,120, 77 ms at 5,000, 306 ms at 10,000. Before the split the
+same runs took about 30 ms, 400 ms and 1.6 s a tick. Step 1 reproduces the
+after-split condition at edge 256. Expected ghost copies per entity at
 edge 512: 0.8 before a split, 2.6 after.
 
 ## Open Questions for the Owner
@@ -641,7 +688,7 @@ edge 512: 0.8 before a split, 2.6 after.
 
 ### Contradiction Check
 
-One radius, `R`, is used by the ghost rule, the extent and the clearance check.
+The ghost rule uses `R(B)` and the clearance check uses `R_max`, the largest `R(B)`.
 Ownership (the leaf) and sensing (the perception) are kept apart: `queryRange`,
 `kNearestNeighbors`, `getEntities` and `bounds()` keep their meaning, and
 ghosts are visible only through the perception. `GhostChannel` is neither used
