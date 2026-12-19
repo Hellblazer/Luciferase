@@ -29,46 +29,78 @@ import com.hellblazer.luciferase.lucien.tetree.Tet;
  * tests. The rule is sufficient: it may send an entity nothing in B senses. The leaf test is needed because a
  * tetrahedron's bounding box is its whole cube; the entity box alone would send nearly everything.
  * <p>
- * Tolerance: both tests are at most {@code R + tol}, where {@link #TOLERANCE} is {@value #TOLERANCE}, so
- * rounding cannot drop an entity that sits exactly at the radius. It is about 16 times the float spacing at
- * 1024 (6.1e-5), the largest world the design considers, so a receiver that measures the same distance in
- * float cannot find an entity the sender dropped. Sending one that is just beyond R costs one record copy.
+ * <b>Tolerance.</b> Both tests are at most {@code R + tolerance(R)}. The sender measures distance to the leaf
+ * and the box in double. The receiver that decides what a behaviour senses measures entity-to-entity distance,
+ * and may do it in float. A float subtraction, three squares and a sum carry a relative error of about
+ * 2e-7 of the distance, so an entity the receiver finds at exactly R can be, in exact arithmetic, a few
+ * 1e-7 of R beyond it. That error grows with R, so the slack does too: {@link #tolerance(float)} is
+ * {@code max(1e-3, 1e-6 * R)}. The relative term covers the float receiver with margin (measured worst case
+ * in {@code GhostRuleTest}); the floor of 1e-3 covers small R, where the coordinates' own float spacing (6.1e-5
+ * just below 1024) dominates. An entity sent only because of the slack costs one record copy.
  *
  * @author hal.hildebrand
  */
 public final class GhostRule {
 
-    /** Absolute slack added to R in both tests, in world units. */
-    public static final double TOLERANCE = 1.0e-3;
+    /** Smallest slack added to R in both tests, in world units. */
+    public static final double MIN_TOLERANCE = 1.0e-3;
+
+    /** Relative slack: the fraction of R added to R in both tests, once it exceeds {@link #MIN_TOLERANCE}. */
+    public static final double RELATIVE_TOLERANCE = 1.0e-6;
 
     private GhostRule() {
     }
 
     /**
-     * Should the owner of the entity at (x, y, z) send it to bubble B?
+     * The slack the default {@code shouldSend} adds to R: {@code max(1e-3, 1e-6 * R)}.
+     *
+     * @throws IllegalArgumentException if {@code radius} is negative or NaN
+     */
+    public static double tolerance(float radius) {
+        if (!(radius >= 0.0f)) {
+            throw new IllegalArgumentException("radius must be non-negative, got " + radius);
+        }
+        return Math.max(MIN_TOLERANCE, RELATIVE_TOLERANCE * radius);
+    }
+
+    /**
+     * Should the owner of the entity at (x, y, z) send it to bubble B? Uses {@link #tolerance(float)}.
      *
      * @param leafOfB the leaf (tetrahedron) B owns
      * @param boxOfB  B's entity box; an empty box never receives
      * @param radiusB R(B), the largest sensing radius over the entities B owns
+     * @throws IllegalArgumentException if an argument is null, the radius is negative or NaN, or a coordinate
+     *                                  is NaN or infinite (checked before the empty-box test, so an empty
+     *                                  box does not hide a bad radius)
      */
     public static boolean shouldSend(float x, float y, float z, Tet leafOfB, EntityBox boxOfB, float radiusB) {
-        return shouldSend(x, y, z, leafOfB, boxOfB, radiusB, TOLERANCE);
+        return shouldSend(x, y, z, leafOfB, boxOfB, radiusB, tolerance(radiusB));
     }
 
     /** As {@link #shouldSend(float, float, float, Tet, EntityBox, float)} with an explicit tolerance. */
     public static boolean shouldSend(float x, float y, float z, Tet leafOfB, EntityBox boxOfB, float radiusB,
                                      double tol) {
+        if (leafOfB == null) {
+            throw new IllegalArgumentException("leafOfB must not be null");
+        }
+        if (boxOfB == null) {
+            throw new IllegalArgumentException("boxOfB must not be null");
+        }
+        if (!(radiusB >= 0.0f)) {
+            throw new IllegalArgumentException("radius must be non-negative, got " + radiusB);
+        }
+        if (!(tol >= 0.0)) {
+            throw new IllegalArgumentException("tolerance must be non-negative, got " + tol);
+        }
+        TetPointDistance.requireFinite(x, y, z);
         if (boxOfB.empty()) {
             return false;
-        }
-        if (!(radiusB >= 0.0f) || !(tol >= 0.0)) {
-            throw new IllegalArgumentException("radius and tolerance must be non-negative: " + radiusB + ", " + tol);
         }
         var limit = (double) radiusB + tol;
         var limitSquared = limit * limit;
         // Box first: it is the cheaper test and the one that rejects an entity inside B's leaf but far from
         // B's entities.
         return boxOfB.distanceSquared(x, y, z) <= limitSquared
-        && TetDistance.distanceSquared(leafOfB, x, y, z) <= limitSquared;
+        && TetPointDistance.distanceSquared(leafOfB, x, y, z) <= limitSquared;
     }
 }

@@ -119,4 +119,16 @@ class EntityBoxTest {
                      () -> EntityBox.of(new Point3f(0, 0, 0), new Point3f(Float.POSITIVE_INFINITY, 1, 1)));
         assertThrows(IllegalArgumentException.class, () -> EntityBox.of(null, new Point3f()));
     }
+
+    @Test
+    void nonFinitePointIsRefused_evenForTheEmptyBox() {
+        for (var b : new EntityBox[] { box(), EntityBox.EMPTY }) {
+            for (float bad : new float[] { Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY }) {
+                var e = assertThrows(IllegalArgumentException.class, () -> b.distance(bad, 0f, 0f));
+                assertTrue(e.getMessage().contains(String.valueOf(bad)), e.getMessage());
+                assertThrows(IllegalArgumentException.class, () -> b.distanceSquared(0f, bad, 0f));
+                assertThrows(IllegalArgumentException.class, () -> b.contains(0f, 0f, bad));
+            }
+        }
+    }
 }

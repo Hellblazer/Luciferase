@@ -34,9 +34,9 @@ import javax.vecmath.Point3i;
  *
  * @author hal.hildebrand
  */
-public final class TetDistance {
+public final class TetPointDistance {
 
-    private TetDistance() {
+    private TetPointDistance() {
     }
 
     /**
@@ -48,8 +48,11 @@ public final class TetDistance {
 
     /**
      * Squared distance from a point to a tetrahedron; zero when {@link Tet#contains12DOP} holds.
+     *
+     * @throws IllegalArgumentException if a coordinate is NaN or infinite
      */
     public static double distanceSquared(Tet tet, float px, float py, float pz) {
+        requireFinite(px, py, pz);
         if (tet.contains12DOP(px, py, pz)) {
             return 0.0;
         }
@@ -68,6 +71,13 @@ public final class TetDistance {
     /**
      * Squared distance from a point to the closed triangle abc (Ericson, Real-Time Collision Detection,
      * 5.1.5, evaluated by Voronoi-region cases).
+     * <p>
+     * Three of the edge guards, {@code d2 >= 0} (edge ac), {@code d4 - d3 >= 0} and {@code d5 - d6 >= 0}
+     * (edge bc), are always true when reached: if the point lies beyond the near end of the edge (parameter
+     * below 0) and on the outer side of it, the failures of the vertex test at that end, the vertex test at the
+     * far end of the adjacent edge and the adjacent edge's test together force (ab.ac)^2 > |ab|^2 |ac|^2 (or its
+     * relabelling), which Cauchy-Schwarz forbids. They are kept as written in the reference. The other guards
+     * (d1, d3 on ab; d6 on ac) are needed, and the tests kill their removal.
      */
     static double triangleDistanceSquared(Point3i a, Point3i b, Point3i c, double px, double py, double pz) {
         double abx = b.x - a.x, aby = b.y - a.y, abz = b.z - a.z;
@@ -118,6 +128,16 @@ public final class TetDistance {
         double v = vb * denom;
         double w = vc * denom;
         return sq(apx - v * abx - w * acx, apy - v * aby - w * acy, apz - v * abz - w * acz);
+    }
+
+    /**
+     * Refuse a NaN or infinite coordinate: left alone, NaN would compare false everywhere and come out as a
+     * distance of 0 or NaN, which a caller reads as "inside" or "unknown".
+     */
+    static void requireFinite(float x, float y, float z) {
+        if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) {
+            throw new IllegalArgumentException("point coordinates must be finite, got (" + x + ", " + y + ", " + z + ")");
+        }
     }
 
     private static double sq(double x, double y, double z) {

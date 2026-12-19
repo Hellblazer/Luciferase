@@ -78,18 +78,20 @@ public record EntityBox(Point3f min, Point3f max, boolean empty) {
         return new Point3f(max);
     }
 
-    /** True when the point lies in the closed box; never true for the empty box. */
+    /** True when the point lies in the closed box; never true for the empty box. NaN or infinite coordinates are refused. */
     public boolean contains(float x, float y, float z) {
+        TetPointDistance.requireFinite(x, y, z);
         return !empty && x >= min.x && x <= max.x && y >= min.y && y <= max.y && z >= min.z && z <= max.z;
     }
 
-    /** Euclidean distance from the point to the closed box; zero inside, +infinity for the empty box. */
+    /** Euclidean distance from the point to the closed box; zero inside, +infinity for the empty box. NaN or infinite coordinates are refused. */
     public double distance(float x, float y, float z) {
         return Math.sqrt(distanceSquared(x, y, z));
     }
 
     /** Squared distance from the point to the closed box; +infinity for the empty box. */
     public double distanceSquared(float x, float y, float z) {
+        TetPointDistance.requireFinite(x, y, z);
         if (empty) {
             return Double.POSITIVE_INFINITY;
         }
