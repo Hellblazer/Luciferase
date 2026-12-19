@@ -6,6 +6,13 @@ import com.hellblazer.luciferase.simulation.distributed.integration.EntityAccoun
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import org.slf4j.LoggerFactory;
+
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -55,6 +62,46 @@ class PredatorPreyGridDuplicateIdTest {
         }
     }
 
+    /**
+     * A duplicate that persists is refused again on every tick. Every refusal is logged at error, but the stack
+     * trace only the first time for each entity id; later ones are one line.
+     */
+    @Test
+    void aPersistentDuplicate_logsTheStackTraceOncePerEntityAndOneLineAfter() {
+        var accountant = new PlantingAccountant();
+        accountant.plantEveryMove = true;
+        var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(PredatorPreyGridSimulation.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try (var sim = new PredatorPreyGridSimulation(NO_TOPOLOGY, accountant)) {
+            accountant.grid = sim.grid();
+            for (int tick = 0; tick < 100; tick++) {
+                sim.tick();
+            }
+            var traces = new HashMap<String, Integer>();
+            var lines = new HashMap<String, Integer>();
+            for (var event : appender.list) {
+                if (event.getLevel() != Level.ERROR || !event.getFormattedMessage().contains("it already holds that id")) {
+                    continue;
+                }
+                var id = event.getArgumentArray()[1].toString();
+                lines.merge(id, 1, Integer::sum);
+                if (event.getThrowableProxy() != null) {
+                    traces.merge(id, 1, Integer::sum);
+                }
+            }
+            assertFalse(lines.isEmpty(), "the run must include refused moves, or the test shows nothing");
+            assertTrue(lines.values().stream().anyMatch(n -> n > 1), "some entity must be refused more than once");
+            for (var id : lines.keySet()) {
+                assertEquals(1, traces.getOrDefault(id, 0), "one stack trace for entity " + id);
+            }
+            assertTrue(sim.probe().distinctIds() == sim.probe().accountantTotal(), "no entity was lost");
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
     /** On its first move, puts a copy of the entity's record into the destination bubble, then agrees to the move. */
     private static final class PlantingAccountant extends EntityAccountant {
         TetreeBubbleGrid grid;
@@ -62,10 +109,19 @@ class PredatorPreyGridDuplicateIdTest {
         UUID from;
         UUID to;
         EnhancedBubble.EntityRecord before;
+        /** Plants a copy in the destination on every move, wherever it lacks one. */
+        boolean plantEveryMove;
 
         @Override
         public boolean moveBetweenBubbles(UUID entity, UUID fromBubble, UUID toBubble) {
-            if (grid != null && entityId == null) {
+            if (plantEveryMove && grid != null && grid.getBubbleById(fromBubble) != null
+                && grid.getBubbleById(toBubble) != null && !grid.getBubbleById(toBubble).getEntities().contains(entity.toString())
+                && grid.getBubbleById(fromBubble).getEntities().contains(entity.toString())) {
+                grid.getBubbleById(toBubble).putRecord(grid.getBubbleById(fromBubble).getAllEntityRecords().stream()
+                                                           .filter(r -> r.id().equals(entity.toString())).findFirst().orElseThrow());
+                return super.moveBetweenBubbles(entity, fromBubble, toBubble);
+            }
+            if (grid != null && entityId == null && !plantEveryMove) {
                 entityId = entity;
                 from = fromBubble;
                 to = toBubble;

@@ -38,9 +38,13 @@ import static org.mockito.Mockito.spy;
  * Each test takes a snapshot before the operation (the record every bubble holds for every id, and what the
  * accountant holds for every bubble) and compares it with the state afterwards: the same ids in the same
  * number of bubbles, every record whole (velocity, type, sensing radius), the accountant agreeing with the
- * stores, and the operation reported as failed. Where the duplicate is planted in the middle of the operation
- * (an unlocked writer adding an id that was already moved), the planted record is equal to the one it copies,
- * so the snapshot taken before the operation still describes the correct end state.
+ * stores, and the operation reported as failed.
+ * <p>
+ * Where the duplicate is planted in the middle of the operation (an unlocked writer adding an id that was already
+ * moved), most tests plant a copy equal to the record it copies, so the snapshot taken before the operation
+ * still describes the end state. The tests whose names say "differingCopies" plant a degraded copy (zero
+ * velocity, zero sensing radius, as {@code addEntity} makes it) and pin the rule: the copy in the bubble the
+ * accountant names survives, the other is dropped, and nothing else changes.
  */
 @Timeout(value = 60, unit = TimeUnit.SECONDS)  // a hang guard, not a performance bound
 class DuplicateIdRefusalRollbackTest {
@@ -234,27 +238,138 @@ class DuplicateIdRefusalRollbackTest {
         assertEquals(ENTITIES - 1, spySource.entityCount(), "every other record is back in the source");
     }
 
+    // ---- differing copies: the copy in the bubble the accountant names survives ----
+
+    /** Split rollback: the source holds a degraded copy of a moved id; that copy survives, the child's whole record is dropped. */
+    @Test
+    void split_rollbackThatMeetsADuplicate_withDifferingCopies_keepsTheSourcesCopyAndChangesNothingElse() {
+        populate(source, ENTITIES);
+        var before = snapshot();
+        var planted = reAddFirstMovedRecordToTheSourceAtMove(ENTITIES / 2, ENTITIES / 2, true);
+
+        var result = executor.execute(splitProposal(source));
+
+        assertFalse(result.success(), "the split must report failure: " + result.message());
+        assertSame(source, grid.getBubbleById(source.id()));
+        assertEquals(baseBubbles, grid.getBubbleCount(), "no child is left behind");
+        var id = planted.get().id();
+        assertNotEquals(before.stores().get(source.id()).get(id), planted.get(), "the copies differ");
+        assertEquals(0f, planted.get().sensingRadius());
+        assertSurvivor(before, id, source.id(), planted.get());
+        assertAccountantAgrees(before);
+    }
+
+    /**
+     * Collapse rollback: while the rollback moves an entity back, a writer re-adds its id to the child it came
+     * from, as a degraded copy. The child refuses the parent's record; the catch keeps the child's copy, drops the
+     * parent's, and the rollback finishes with every other record.
+     */
+    @Test
+    void collapse_rollbackThatMeetsADuplicateInAChild_withDifferingCopies_keepsTheChildsCopyAndFinishes() {
+        splitSource();
+        var before = snapshot();
+        var planted = new AtomicReference<EnhancedBubble.EntityRecord>();
+        var holderId = new AtomicReference<UUID>();
+        accountant.onMove((number, entityId) -> {
+            if (number == 31) {   // the first move of the rollback: moves 1..29 went through, 30 was refused
+                var id = entityId.toString();
+                for (var entry : before.stores().entrySet()) {
+                    if (entry.getValue().containsKey(id)) {
+                        var original = entry.getValue().get(id);
+                        planted.set(new EnhancedBubble.EntityRecord(id, original.position(), original.content(), 99L));
+                        holderId.set(entry.getKey());
+                    }
+                }
+                grid.getBubbleById(holderId.get()).putRecord(planted.get());
+            }
+        });
+        accountant.refuseMove(30);
+
+        var result = executor.execute(collapseProposal());
+
+        assertFalse(result.success(), "the collapse must report failure: " + result.message());
+        assertNotNull(planted.get(), "the rollback ran its first move");
+        assertEquals(baseBubbles + 7, grid.getBubbleCount(), "the children stay in the grid");
+        assertSurvivor(before, planted.get().id(), holderId.get(), planted.get());
+        assertAccountantAgrees(before);
+    }
+
+    /**
+     * Executor late rollback with a live source bubble: a record sits in a bubble that stays in the grid, the
+     * accountant names that bubble, and the bubble the rollback restores it to already holds a degraded copy of
+     * the id. The id is then absent from the live bubble and held once, by the destination, with its own copy.
+     * (Putting the record back where it came from, as for any other refusal, would leave it in both.)
+     */
+    @Test
+    void lateRollback_whenTheLiveSourceBubbleHoldsTheRecord_dropsItAndTheDestinationKeepsItsCopy() {
+        var other = secondBubble();
+        populate(source, ENTITIES);
+        var before = snapshot();
+        var victim = new AtomicReference<String>();
+        var planted = new AtomicReference<EnhancedBubble.EntityRecord>();
+        accountant.onValidationFailure(() -> {
+            for (var bubble : grid.getAllBubbles()) {
+                var records = bubble.getAllEntityRecords();
+                if (bubble != source && bubble != other && !records.isEmpty()) {
+                    var record = records.get(0);
+                    victim.set(record.id());
+                    bubble.takeRecord(record.id());
+                    other.putRecord(record);   // the record now sits in a bubble that stays in the grid ...
+                    assertTrue(accountant.moveBetweenBubbles(UUID.fromString(record.id()), bubble.id(), other.id()));
+                    planted.set(new EnhancedBubble.EntityRecord(record.id(), record.position(), record.content(), 99L));
+                    source.putRecord(planted.get());   // ... and the restore destination holds a degraded copy
+                    return;
+                }
+            }
+            fail("no child holds a record");
+        });
+        accountant.failValidation(1);
+
+        var result = executor.execute(splitProposal(source));
+
+        assertFalse(result.success(), "the split must report failure: " + result.message());
+        assertSame(other, grid.getBubbleById(other.id()), "the source bubble of the record stays in the grid");
+        assertFalse(other.getEntities().contains(victim.get()), "the id is absent from the live bubble it was taken from");
+        assertSurvivor(before, victim.get(), source.id(), planted.get());
+        assertEquals(1, snapshot().holders(victim.get()), "and held once, by the destination");
+        assertEquals(List.of(UUID.fromString(victim.get())), result.unrestoredEntities());
+        assertAccountantAgrees(before);
+    }
+
     // ---- helpers ----
 
     /**
      * An unlocked writer adds, to the source, a copy of the record the split moved first, just before move
-     * number {@code addAt}; if {@code refuseAt} is positive, that move is refused. The copy is taken from the
-     * source at move 1, before the split takes it out.
+     * number {@code addAt}; if {@code refuseAt} is positive, that move is refused. The original is taken from the
+     * source at move 1, before the split takes it out. The copy is equal to it, or, when {@code degraded}, made
+     * the way {@code addEntity} makes a record (zero velocity, zero sensing radius). Returns the planted copy once
+     * it exists.
      */
-    private void reAddFirstMovedRecordToTheSourceAtMove(int addAt, int refuseAt) {
+    private AtomicReference<EnhancedBubble.EntityRecord> reAddFirstMovedRecordToTheSourceAtMove(int addAt, int refuseAt,
+                                                                                               boolean degraded) {
         var first = new AtomicReference<EnhancedBubble.EntityRecord>();
+        var planted = new AtomicReference<EnhancedBubble.EntityRecord>();
         accountant.onMove((number, entityId) -> {
             if (number == 1) {
                 first.set(source.getAllEntityRecords().stream().filter(r -> r.id().equals(entityId.toString()))
                                 .findFirst().orElseThrow());
             }
             if (number == addAt) {
-                source.putRecord(first.get());
+                var original = first.get();
+                planted.set(degraded ? new EnhancedBubble.EntityRecord(original.id(), original.position(),
+                                                                        original.content(), 99L)
+                                     : original);
+                source.putRecord(planted.get());
             }
         });
         if (refuseAt > 0) {
             accountant.refuseMove(refuseAt);
         }
+        return planted;
+    }
+
+    private void reAddFirstMovedRecordToTheSourceAtMove(int addAt, int refuseAt) {
+        reAddFirstMovedRecordToTheSourceAtMove(addAt, refuseAt, false);
     }
 
     private EnhancedBubble secondBubble() {
@@ -351,6 +466,17 @@ class DuplicateIdRefusalRollbackTest {
             accounted.put(bubbleId, new TreeSet<>(accountant.entitiesInBubble(bubbleId)));
         }
         return new Snapshot(stores, accounted);
+    }
+
+    /**
+     * The state afterwards is the state before, except that bubble {@code bubbleId} holds {@code survivor} for
+     * {@code id}: the copy in the bubble the accountant names survived, and nothing else changed.
+     */
+    private void assertSurvivor(Snapshot before, String id, UUID bubbleId, EnhancedBubble.EntityRecord survivor) {
+        var expected = new HashMap<UUID, Map<String, EnhancedBubble.EntityRecord>>();
+        before.stores().forEach((k, v) -> expected.put(k, new HashMap<>(v)));
+        expected.get(bubbleId).put(id, survivor);
+        assertEquals(expected, snapshot().stores(), "only the dropped copy's id changed hands: the survivor is the named bubble's copy");
     }
 
     /**

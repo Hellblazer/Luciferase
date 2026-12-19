@@ -645,9 +645,11 @@ public class BubbleMerger {
                         childBubbles[i].putRecord(record);
                     } catch (IllegalStateException refused) {
                         // The child holds this id again (a writer that does not take the mutation lock added
-                        // it). It keeps its copy, the accountant now says the child, and the rollback goes on.
-                        log.error("[COLLAPSE-{}] Rollback: child {} already holds entity {}; its copy stays and the parent's copy is dropped",
-                                  correlationId, srcChild, entityId, refused);
+                        // it). The accountant now names the child, so the child's copy stays whatever it is, and
+                        // the parent's copy is dropped; the rollback goes on.
+                        DuplicateCopies.logDropped(log, "[COLLAPSE-" + correlationId + "] Rollback:", record.id(), srcChild,
+                                                   DuplicateCopies.recordOf(childBubbles[i], record.id()), parentId,
+                                                   record, refused);
                     }
                     break;
                 }

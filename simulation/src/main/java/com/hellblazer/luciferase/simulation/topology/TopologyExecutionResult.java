@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.simulation.topology;
 
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.UUID;
 
@@ -26,9 +27,15 @@ import java.util.UUID;
  * @param message         description of result or error
  * @param entitiesBefore  entity count before operation
  * @param entitiesAfter   entity count after operation
- * @param unrestoredEntities entities whose record a rollback could not move back to the bubble the accountant
- *                        restored them to (the destination refused it, or already held a copy of the id); empty
- *                        when the operation succeeded or every record went back. The message names them too.
+ * @param unrestoredEntities each entity once whose record a rollback could not move back to the bubble the
+ *                        accountant restored it to: the destination refused it, already held a copy of the id, or
+ *                        the move failed. For these entities the accountant and the stores can disagree, and the
+ *                        record may sit in a bubble the grid no longer holds (a discarded split child or collapse
+ *                        parent); the repair is tracked in Luciferase-fy4fu. Where the destination already held
+ *                        the id, its copy stays and the other is dropped (logged at error with both records).
+ *                        An entity the rollback found with no record to move, or with no bubble object to move
+ *                        it between, is counted in the log only and is not listed here. Empty when the
+ *                        operation succeeded or every record went back. The message names the listed entities too.
  */
 public record TopologyExecutionResult(
     boolean success,
@@ -38,7 +45,7 @@ public record TopologyExecutionResult(
     List<UUID> unrestoredEntities
 ) {
     public TopologyExecutionResult {
-        unrestoredEntities = List.copyOf(unrestoredEntities);
+        unrestoredEntities = List.copyOf(new LinkedHashSet<>(unrestoredEntities));
     }
 
     public TopologyExecutionResult(boolean success, String message, int entitiesBefore, int entitiesAfter) {

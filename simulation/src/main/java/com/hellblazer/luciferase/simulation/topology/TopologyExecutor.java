@@ -236,7 +236,7 @@ public class TopologyExecutor implements OperationTracker {
             // Take snapshot of entity distribution
             var snapshot = takeSnapshot();
             // Entities whose record a rollback could not move back (Luciferase-onv6v); surfaced in the result.
-            var unrestored = new ArrayList<UUID>();
+            var unrestored = new LinkedHashSet<UUID>();
             int totalBefore = snapshot.values().stream().mapToInt(Set::size).sum();
             log.debug("Snapshot captured: {} entities across {} bubbles",
                      totalBefore, snapshot.size());
@@ -391,7 +391,7 @@ public class TopologyExecutor implements OperationTracker {
                 return new TopologyExecutionResult(false,
                                                   withUnrestored("Entity validation failed: " + validation.details().get(0),
                                                                  unrestored),
-                                                  totalBefore, getTotalEntityCount(), unrestored);
+                                                  totalBefore, getTotalEntityCount(), List.copyOf(unrestored));
             }
 
             int totalAfter = getTotalEntityCount();
@@ -401,7 +401,7 @@ public class TopologyExecutor implements OperationTracker {
                 return new TopologyExecutionResult(false,
                                                   withUnrestored("Entity count mismatch: before=" + totalBefore
                                                                  + ", after=" + totalAfter, unrestored),
-                                                  totalBefore, totalAfter, unrestored);
+                                                  totalBefore, totalAfter, List.copyOf(unrestored));
             }
 
             // Conservation holds and no rollback occurred: the operation outcome is now committed.
@@ -410,7 +410,7 @@ public class TopologyExecutor implements OperationTracker {
 
             log.info("Topology change successful: {} entities retained", totalAfter);
             return new TopologyExecutionResult(success, withUnrestored(message, unrestored), totalBefore, totalAfter,
-                                               unrestored);
+                                               List.copyOf(unrestored));
 
         } finally {
             // Luciferase-zwyf2: drop the thread-local operation history so the list (and the
@@ -467,7 +467,7 @@ public class TopologyExecutor implements OperationTracker {
     }
 
     /** The message, with the entities a rollback could not restore appended when there are any. */
-    private static String withUnrestored(String message, List<UUID> unrestored) {
+    private static String withUnrestored(String message, Set<UUID> unrestored) {
         return unrestored.isEmpty() ? message
                                     : message + "; rollback could not move back the record of "
                                       + unrestored.size() + " entit" + (unrestored.size() == 1 ? "y" : "ies") + ": "
@@ -605,7 +605,8 @@ public class TopologyExecutor implements OperationTracker {
         NO_BUBBLE(false, false),
         /**
          * The destination already holds the id (an earlier bug left two copies). It keeps the copy it holds, which
-         * is the one the accountant now names, and the copy taken from the source is dropped.
+         * is the one the accountant now names, and the copy taken from the source is dropped. The two may differ;
+         * the drop is logged at error with both records.
          */
         DUPLICATE_AT_DESTINATION(false, true),
         /**
@@ -665,10 +666,11 @@ public class TopologyExecutor implements OperationTracker {
                 to.putRecord(record);
                 return RecordMove.MOVED;
             } catch (IllegalStateException duplicate) {
-                // putRecord refuses an id the bubble already holds. The destination keeps its copy and the
-                // accountant names the destination, so the entity is held once, where the accountant says.
-                log.error("ROLLBACK: bubble {} already holds entity {}; it keeps its copy and the copy from bubble {} is dropped",
-                          toId, entityId, fromId, duplicate);
+                // putRecord refuses an id the bubble already holds. The accountant names the destination, so the
+                // destination's copy stays, whatever it is, and the taken copy is dropped: the entity is held
+                // once, where the accountant says. The copies may differ, so the drop is logged with both.
+                DuplicateCopies.logDropped(log, "ROLLBACK:", entityId.toString(), toId,
+                                           DuplicateCopies.recordOf(to, entityId.toString()), fromId, record, duplicate);
                 return RecordMove.DUPLICATE_AT_DESTINATION;
             } catch (RuntimeException e) {
                 log.error("ROLLBACK: bubble {} refused the record of entity {} from bubble {}; putting it back",

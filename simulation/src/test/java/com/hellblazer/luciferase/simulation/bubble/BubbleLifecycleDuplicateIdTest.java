@@ -16,6 +16,10 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 /**
  * Luciferase-onv6v: {@code putRecord} refuses an id the bubble already holds. {@link BubbleLifecycle#transferEntities}
@@ -28,10 +32,18 @@ class BubbleLifecycleDuplicateIdTest {
 
     private final List<EnhancedBubble> bubbles = new ArrayList<>();
     private BubbleLifecycle lifecycle;
+    /** The bubble the join merged into, as a spy so that a test can see whether it was closed. */
+    private EnhancedBubble merged;
 
     @BeforeEach
     void setUp() {
-        lifecycle = new BubbleLifecycle(event -> { });
+        lifecycle = new BubbleLifecycle(event -> { }) {
+            @Override
+            EnhancedBubble newMergedBubble(UUID id, byte level, long targetFrameMs) {
+                merged = spy(super.newMergedBubble(id, level, targetFrameMs));
+                return merged;
+            }
+        };
     }
 
     @AfterEach
@@ -89,5 +101,27 @@ class BubbleLifecycleDuplicateIdTest {
 
         assertEquals(before1, held(b1), "b1 holds the records it held, whole");
         assertEquals(before2, held(b2), "b2 holds the records it held, whole");
+        assertEquals(0, merged.entityCount(), "the merged bubble is empty");
+        verify(merged).close();
+    }
+
+    /**
+     * The undo of the first transfer fails as well (b1 refuses to take its own records back). The caller still
+     * gets the original refusal, with the undo failure added as suppressed, and the merged bubble is closed.
+     */
+    @Test
+    void performJoin_whenTheUndoFailsToo_throwsTheRefusalWithTheUndoFailureSuppressedAndClosesMerged() {
+        var b1 = spy(bubble());
+        var b2 = bubble();
+        b1.putRecord(record("a", 10f, 1f, EntityType.PREY, 42f));
+        b2.putRecord(record("a", 11f, 4f, EntityType.PREDATOR, 45f));   // the same id as b1's "a"
+        doThrow(new IllegalStateException("undo refused")).when(b1).putRecord(any());
+
+        var thrown = assertThrows(IllegalStateException.class, () -> lifecycle.performJoin(b1, b2, 0L));
+
+        assertTrue(thrown.getMessage().contains("already in this store"), "the original refusal: " + thrown.getMessage());
+        assertEquals(1, thrown.getSuppressed().length, "the undo failure rides along");
+        assertEquals("undo refused", thrown.getSuppressed()[0].getMessage());
+        verify(merged).close();
     }
 }

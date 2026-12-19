@@ -71,6 +71,9 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(PredatorPreyGridSimulation.class);
 
+    /** Keys of the refusals whose stack trace has been logged already (once per entity id). */
+    private final java.util.Set<String> refusalsLogged = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     /** The world edge the herd waypoints, herd spread and spawn margin below were tuned for. */
     private static final float      REFERENCE_WORLD  = 100f;
     /** The cube edge of level 1, the coarsest level a grid of six leaves can be made at. */
@@ -395,16 +398,40 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
                 // The owner already holds this id, which only an earlier bug can cause. The move is undone:
                 // the record goes back into the source as it was taken, and the accountant follows it, so the
                 // entity stays where it was and nothing is lost (Luciferase-onv6v).
-                log.error("Bubble {} refused entity {} (it already holds that id); keeping it in bubble {}",
-                          owner.id(), id, bubble.id(), refused);
-                bubble.putRecord(taken != null ? taken : record);
-                if (!accountant.moveBetweenBubbles(UUID.fromString(id), owner.id(), bubble.id())) {
-                    log.error("Accountant would not move entity {} back from {} to {}; it still names {}",
-                              id, owner.id(), bubble.id(), owner.id());
+                logRefusal("refused:" + id, "Bubble {} refused entity {} (it already holds that id); keeping it in bubble {}",
+                           refused, owner.id(), id, bubble.id());
+                var original = taken != null ? taken : record;
+                try {
+                    bubble.putRecord(original);
+                    if (!accountant.moveBetweenBubbles(UUID.fromString(id), owner.id(), bubble.id())) {
+                        log.error("Accountant would not move entity {} back from {} to {}; it still names {}",
+                                  id, owner.id(), bubble.id(), owner.id());
+                    }
+                } catch (RuntimeException putBack) {
+                    // The source would not take its own record back, so the record is gone from it. The owner
+                    // holds a copy of the id, and the accountant names the owner: it stays that way, so the
+                    // accountant agrees with the one record that is left. The dropped record is logged in full.
+                    logRefusal("putback:" + id, "Bubble {} would not take back entity {} after bubble {} refused it; "
+                                                + "the record {} is dropped and the accountant keeps naming {}",
+                               putBack, bubble.id(), id, owner.id(), original, owner.id());
                 }
             }
         } else {
             log.warn("Accountant refused to move entity {} from {} to {}", id, bubble.id(), owner.id());
+        }
+    }
+
+    /**
+     * Logs a refused move at error. A duplicate that persists is refused on every tick, so the stack trace is
+     * logged the first time for each key and a one-line error after that.
+     */
+    private void logRefusal(String key, String format, Throwable cause, Object... args) {
+        if (refusalsLogged.add(key)) {
+            var withCause = java.util.Arrays.copyOf(args, args.length + 1);
+            withCause[args.length] = cause;
+            log.error(format, withCause);
+        } else {
+            log.error(format, args);
         }
     }
 

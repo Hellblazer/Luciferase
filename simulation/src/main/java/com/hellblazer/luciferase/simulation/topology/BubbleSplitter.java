@@ -75,6 +75,10 @@ import java.util.function.Supplier;
  *   <li>No catch surrounds the lock body: an exception in mid-drain leaves the children and the source in the
  *       grid with partial moves, and {@code removeChildBubbles} does not check that a child is empty
  *       (Luciferase-vm9ja).</li>
+ *   <li>A duplicate id (two bubbles hold one id, which only an earlier bug can cause) fails the split with
+ *       {@code RECORD_REFUSED}, or, when a rollback meets it, keeps the copy the source holds and drops the child's;
+ *       the drop is logged at error with both records. Backing off and retrying does not clear a persistent
+ *       duplicate: the same id is refused again.</li>
  * </ul>
  * <p>
  * The 8 children are in the grid from step 4, before any lock is taken, so a writer can already route to and
@@ -169,7 +173,10 @@ public class BubbleSplitter {
      * Failure modes, each reported through {@link SplitExecutionResult#success()} and a
      * {@code recordSplitFailure} reason: {@code SOURCE_BUBBLE_NOT_FOUND}, {@code NO_GRID_KEY},
      * {@code MAX_LEVEL_EXCEEDED}, {@code CHILD_KEY_COLLISION}, {@code MOVE_FAILED},
-     * {@code ALL_CHILDREN_EMPTY}, and {@code SOURCE_NOT_DRAINED}. The last means writers kept adding to the
+     * {@code ALL_CHILDREN_EMPTY}, {@code RECORD_REFUSED} and {@code SOURCE_NOT_DRAINED}. {@code RECORD_REFUSED}
+     * means a child already held an id the split was moving into it (a duplicate id; an earlier bug, or an
+     * unlocked writer that re-added an id after it was moved). It is not cleared by backing off and retrying:
+     * a persistent duplicate is refused on every attempt, so the caller must not loop on it. {@code SOURCE_NOT_DRAINED} means writers kept adding to the
      * source faster than the {@code MAX_DRAIN_PASSES} (4) drain passes emptied it, or the accountant lists an
      * entity under the source that its store does not hold. The splitter has then rolled itself back
      * ({@link SplitExecutionResult#stateRestored()} is true). <b>Caller contract</b>: back off and retry
@@ -495,15 +502,16 @@ public class BubbleSplitter {
                           correlationId, doneId, currentChild, sourceBubbleId);
             }
             // The child's record is the current one; the snapshot record is the same unless the child lost it.
+            var taken = held != null ? held : done;
             try {
-                sourceBubble.putRecord(held != null ? held : done);
+                sourceBubble.putRecord(taken);
             } catch (IllegalStateException refused) {
                 // The source holds a copy of this id already (a writer that does not take the mutation lock
-                // added it again after the split moved it). The source keeps the copy it holds, the accountant
-                // now says the source, and the taken copy is dropped; the rollback goes on with the others
+                // added it again after the split moved it). The accountant now names the source, so the source's
+                // copy stays whatever it is, and the taken copy is dropped; the rollback goes on with the others
                 // (Luciferase-onv6v).
-                log.error("[SPLIT-{}] Rollback: source {} already holds entity {}; its copy stays and the child's copy is dropped",
-                          correlationId, sourceBubbleId, doneId, refused);
+                DuplicateCopies.logDropped(log, "[SPLIT-" + correlationId + "] Rollback:", done.id(), sourceBubbleId,
+                                           DuplicateCopies.recordOf(sourceBubble, done.id()), currentChild, taken, refused);
             }
         }
     }

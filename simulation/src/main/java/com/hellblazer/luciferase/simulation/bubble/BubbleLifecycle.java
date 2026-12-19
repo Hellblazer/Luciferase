@@ -116,7 +116,7 @@ public class BubbleLifecycle {
         // result has enough frame time to cover the combined entity load.
         byte mergedLevel = (byte) Math.min(b1.getSpatialLevel(), b2.getSpatialLevel());
         long mergedFrameMs = Math.max(b1.getTargetFrameMs(), b2.getTargetFrameMs());
-        var merged = new EnhancedBubble(uuidSupplier.get(), mergedLevel, mergedFrameMs);
+        var merged = newMergedBubble(uuidSupplier.get(), mergedLevel, mergedFrameMs);
 
         // Transfer all entities from both bubbles to the new merged bubble. If the second transfer is refused
         // (an id both bubbles hold), the first one is undone, so both bubbles hold what they held and the
@@ -125,8 +125,15 @@ public class BubbleLifecycle {
         try {
             transferEntities(b2, merged);
         } catch (RuntimeException refused) {
-            transferEntities(merged, b1);
-            merged.close();
+            // The refusal is what the caller gets. If the undo fails as well, that failure rides along as
+            // suppressed, and the merged bubble is closed either way.
+            try {
+                transferEntities(merged, b1);
+            } catch (RuntimeException undoFailure) {
+                refused.addSuppressed(undoFailure);
+            } finally {
+                merged.close();
+            }
             throw refused;
         }
 
@@ -146,6 +153,11 @@ public class BubbleLifecycle {
         ));
 
         return merged;
+    }
+
+    /** The bubble a join merges into; a seam so a test can observe it. */
+    EnhancedBubble newMergedBubble(UUID id, byte level, long targetFrameMs) {
+        return new EnhancedBubble(id, level, targetFrameMs);
     }
 
     /**
