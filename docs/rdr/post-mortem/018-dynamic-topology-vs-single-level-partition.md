@@ -19,7 +19,7 @@ substantive-critic; T2 critique/review memos retained per bead):
 | AC | What | Bead |
 |----|------|------|
 | AC-0 | `TopologyExecutor.execute()` returns documented failure (not exception/no-op) on `SplitProposal` pre-B-core; pinning test | a4ser |
-| AC-4 | Merge coverage-hole hard-fenced fail-loud (interim), the fence on an arbitrary two-bubble `MergeProposal` stays by design; the coverage-preserving merge is `CollapseProposal` (q37mx) | t8lg1 |
+| AC-4 | Merge coverage-hole hard-fenced fail-loud (interim). The fence on an arbitrary two-bubble `MergeProposal` stays by design; the coverage-preserving merge is `CollapseProposal` (q37mx) | t8lg1 |
 | AC-2.5 | `BubbleSplitter` redesigned as true Bey refinement (parent L leaf → 8 L+1 children, assigned by `contains12DOP`); `SplitPlaneStrategy` no longer selects keys; `AdaptiveSplitPolicy.performSplit` replaced | 6a5o7 |
 | AC-3 prereq | Coverage-preserving inverse-Bey sibling-collapse merge (re-tile + atomic parent re-registration; `CollapseProposal` is un-fenced, the AC-4 fence on `MergeProposal` stays) | q37mx |
 | AC-1 | Option B design validated: leaf-partition invariant (open-interior + `contains12DOP` tie-break), up-walk + `maxLeafLevel` watermark, capacity model RQ-2 stated | 0sxck |
@@ -38,7 +38,9 @@ The lift was skipped: the fence, its pinning test and a TODO naming the closed 6
 code, and the lift is not on the xtyki deferral ledger. It was done on 2026-12-18 under
 Luciferase-0lwv8: `TopologyExecutor.execute(SplitProposal)` now runs the Bey splitter, and
 `TopologyExecutorSplitTest` replaces `TopologyExecutorSplitFenceTest`. The AC-4 fence on
-`MergeProposal` is not lifted and is meant to stay; wording above that said otherwise is corrected.
+`MergeProposal` is not lifted and is meant to stay; the AC-4 and AC-3-prereq table rows and the F4
+bullet said otherwise and are corrected in place. Deferred item 3 below (no ghost infrastructure for
+split-created children) is still open and is now reachable through `execute`.
 
 ## Key findings (validated during implementation)
 
@@ -69,7 +71,7 @@ Luciferase-0lwv8: `TopologyExecutor.execute(SplitProposal)` now runs the Bey spl
 1. **Observability disambiguation** — fence-rejections are metrically indistinguishable from
    genuine attempt-then-rollback failures (`MergeEvent(success=false)` + `topology_merges_failed_total++`
    for AC-4 fence; AC-0 fenced splits record neither successful nor failed splits — WARN log
-   only). A dedicated `MergeBlockedEvent`/reason enum + distinct `topology_merges_fenced_total`
+   only; since 2026-12-18 splits run and record their own metrics, see the amendment above). A dedicated `MergeBlockedEvent`/reason enum + distinct `topology_merges_fenced_total`
    (and a split fence counter) deferred to Stage-2 observability — no consumer exists yet.
 2. **Collapse cooldown reservation** — `TopologyConsensusCoordinator.getAffectedBubbles`
    reserves only the anchor child, not the full 8-sibling set. Safety holds (executionLock

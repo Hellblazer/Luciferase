@@ -40,7 +40,9 @@ import java.util.function.Supplier;
  *   <li><b>Sequential execution</b>: One topology change at a time (lock-based)</li>
  *   <li><b>Snapshot/rollback</b>: Captures state before operation, restores on failure</li>
  *   <li><b>100% retention guarantee</b>: Validates entity conservation pre/post operation</li>
- *   <li><b>Byzantine rejection</b>: Pre-validation via proposal.validate()</li>
+ *   <li><b>No proposal validation here</b>: {@code proposal.validate()} is called by
+ *       {@code TopologyConsensusCoordinator}, not by this class; a caller that bypasses consensus
+ *       bypasses validation</li>
  * </ul>
  * <p>
  * <b>Execution Flow</b>:
@@ -208,7 +210,9 @@ public class TopologyExecutor implements OperationTracker {
      * back on failure, and fires the deferred event. Guarantees sequential execution and 100%
      * entity retention.
      * <p>
-     * A {@link SplitProposal} runs the Bey-refinement splitter (RDR-018 AC-2.5). A
+     * A {@link SplitProposal} runs the Bey-refinement splitter (RDR-018 AC-2.5): each entity goes
+     * to the first child whose tet contains it, or to the nearest child when none does, and the
+     * proposal's {@code SplitPlane} is not used. A
      * {@link MergeProposal} (arbitrary two-bubble merge) is rejected by {@link BubbleMerger#execute}
      * (RDR-018 AC-4); the coverage-preserving merge is a {@link CollapseProposal}. Move returns its
      * not-yet-implemented failure.
