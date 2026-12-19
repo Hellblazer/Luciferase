@@ -55,6 +55,21 @@ public interface EntityBehavior {
     float getAoiRadius();
 
     /**
+     * The largest distance at which another entity can change this behaviour's next move: the radius it queries
+     * with. A behaviour that senses only the entities of its own bubble declares zero, which is the default and
+     * what every behaviour did before the bubble grid shared entities across faces.
+     * <p>
+     * It is declared separately from {@link #getAoiRadius()} because the two can differ: prey query out to 1.2
+     * times their area of interest. The declared value is what the entity record carries; it is not enforced yet
+     * (RDR-024 step 1c).
+     *
+     * @return sensing radius in world units, never negative
+     */
+    default float sensingRadius() {
+        return 0f;
+    }
+
+    /**
      * Get the maximum speed this behavior allows.
      *
      * @return Maximum speed in units per second

@@ -424,13 +424,14 @@ class BubbleMigratorTest {
         sourceBubble.addEntity("a3", new Point3f(3f, 0f, 0f), "c3");
         assertThat(sourceBubble.entityCount()).isEqualTo(3);
 
-        // Spy target: first addEntity succeeds (entity a1 staged), second throws.
-        // This exercises the mid-loop failure path.
+        // Spy target: first staging call succeeds (entity a1 staged), second throws.
+        // This exercises the mid-loop failure path. Staging puts each entity's whole record (RDR-024 step 1b,
+        // Luciferase-rfxk9.2), so the failure is injected at putRecord, where it was at addEntity before.
         var realTarget = new Bubble(UUID.randomUUID(), (byte) 5, 16L, mock(Transport.class));
         var spyTarget = spy(realTarget);
         doCallRealMethod()               // first call: stage a1 normally
             .doThrow(new RuntimeException("spatial-index constraint violation on a2"))
-            .when(spyTarget).addEntity(any(), any(), any());
+            .when(spyTarget).putRecord(any());
 
         migrator.setBubbleTransferFactory((tgtServerId, src) -> spyTarget);
 

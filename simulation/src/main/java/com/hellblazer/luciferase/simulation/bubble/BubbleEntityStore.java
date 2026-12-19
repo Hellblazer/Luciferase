@@ -2,10 +2,12 @@ package com.hellblazer.luciferase.simulation.bubble;
 
 import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
+import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.simulation.entity.StringEntityID;
 import com.hellblazer.luciferase.simulation.entity.StringEntityIDGenerator;
 
 import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -57,8 +59,9 @@ public class BubbleEntityStore {
     }
 
     /**
-     * Add an entity to this store.
-     * Inserts into spatial index and notifies listeners.
+     * Add an entity to this store with default motion state: zero velocity, a type taken from the content when it
+     * is an {@link EntityType} (otherwise none), and a sensing radius of zero. The entity's time stamp is the
+     * simulation time now. Inserts into the spatial index and notifies listeners.
      * <p>
      * Luciferase-gn3p: Maintains bidirectional mapping (forward + reverse) atomically
      * for O(1) reverse lookup in queryRange() and kNearestNeighbors().
@@ -68,22 +71,73 @@ public class BubbleEntityStore {
      * @param content  Entity content
      */
     public void addEntity(String entityId, Point3f position, Object content) {
+        // Use simulation time instead of wall-clock time for determinism
+        insert(new BubbleEntityRecord(entityId, position, content, realTimeController.getSimulationTime(),
+                                      new Vector3f(), content instanceof EntityType t ? t : null, 0f));
+    }
+
+    /**
+     * Put a whole record into this store: position, content, time stamp, velocity, type and sensing radius, as
+     * given. This is how an entity arrives from another bubble ({@link #takeRecord} is the other half). Inserts
+     * into the spatial index and notifies listeners, exactly as {@link #addEntity} does.
+     *
+     * @param record the record to store; its position and velocity are copied
+     * @throws IllegalStateException if this store already holds an entity with the record's id. Ownership is
+     *                               exclusive, so a second record for an id is a bug in the caller; it is
+     *                               refused before anything is changed. ({@link #addEntity} does not check.)
+     */
+    public void putRecord(BubbleEntityRecord record) {
         mutationLock.lock();
         try {
+            if (idMapping.containsKey(record.id())) {
+                throw new IllegalStateException("Entity " + record.id() + " is already in this store; a record cannot be put twice");
+            }
+            insert(record);
+        } finally {
+            mutationLock.unlock();
+        }
+    }
+
+    private void insert(BubbleEntityRecord record) {
+        mutationLock.lock();
+        try {
+            var entityId = record.id();
             var internalId = new StringEntityID(entityId);
             // Luciferase-gn3p: Maintain both forward and reverse mappings atomically
             idMapping.put(entityId, internalId);
             reverseMapping.put(internalId, entityId);
 
-            // Use simulation time instead of wall-clock time for determinism
-            var simulationTime = realTimeController.getSimulationTime();
-            var entityData = new BubbleEntityData(position, content, simulationTime);
-            spatialIndex.insert(internalId, position, spatialLevel, entityData);
+            var entityData = new BubbleEntityData(record.position(), record.content(), record.addedBucket(),
+                                                  record.velocity(), record.type(), record.sensingRadius());
+            spatialIndex.insert(internalId, record.position(), spatialLevel, entityData);
 
             // Notify listeners
             for (var listener : listeners) {
-                listener.onEntityAdded(entityId, position);
+                listener.onEntityAdded(entityId, record.position());
             }
+        } finally {
+            mutationLock.unlock();
+        }
+    }
+
+    /**
+     * Remove an entity and return its whole record, or {@code null} if this store does not hold it. The removal
+     * is {@link #removeEntity}'s: from the spatial index first, then both maps, then listeners.
+     *
+     * @param entityId the entity to take
+     * @return the record as it was stored, or {@code null}
+     */
+    public BubbleEntityRecord takeRecord(String entityId) {
+        mutationLock.lock();
+        try {
+            var internalId = idMapping.get(entityId);
+            if (internalId == null) {
+                return null;
+            }
+            var data = spatialIndex.getEntity(internalId);
+            var record = data == null ? null : toRecord(entityId, data);
+            removeEntity(entityId);
+            return record;
         } finally {
             mutationLock.unlock();
         }
@@ -125,13 +179,25 @@ public class BubbleEntityStore {
     }
 
     /**
-     * Update an entity's position.
+     * Update an entity's position and keep its velocity, type and sensing radius.
      * Updates spatial index and notifies listeners.
      *
      * @param entityId    Entity to update
      * @param newPosition New position
      */
     public void updateEntityPosition(String entityId, Point3f newPosition) {
+        updateEntityPosition(entityId, newPosition, null);
+    }
+
+    /**
+     * Update an entity's position and velocity and keep its type and sensing radius. The index work is the same
+     * as for the position alone: one remove and one insert.
+     *
+     * @param entityId    Entity to update
+     * @param newPosition New position
+     * @param newVelocity New velocity, or {@code null} to keep the current one
+     */
+    public void updateEntityPosition(String entityId, Point3f newPosition, Vector3f newVelocity) {
         mutationLock.lock();
         try {
             var internalId = idMapping.get(entityId);
@@ -147,7 +213,9 @@ public class BubbleEntityStore {
                 spatialIndex.removeEntity(internalId);
 
                 // Re-add with new position (BubbleEntityData is immutable record)
-                var newData = new BubbleEntityData(newPosition, oldData.content, oldData.addedBucket);
+                var newData = new BubbleEntityData(newPosition, oldData.content, oldData.addedBucket,
+                                                   newVelocity != null ? newVelocity : oldData.velocity,
+                                                   oldData.type, oldData.sensingRadius);
                 spatialIndex.insert(internalId, newPosition, spatialLevel, newData);
 
                 // Notify listeners
@@ -205,7 +273,7 @@ public class BubbleEntityStore {
                 var internalId = entry.getValue();
                 var data = spatialIndex.getEntity(internalId);
                 if (data != null) {
-                    results.add(new BubbleEntityRecord(originalId, data.position, data.content, data.addedBucket));
+                    results.add(toRecord(originalId, data));
                 }
             }
             return results;
@@ -264,7 +332,7 @@ public class BubbleEntityStore {
                     // Find the original String ID
                     var originalId = findOriginalId(entityId);
                     if (originalId != null) {
-                        results.add(new BubbleEntityRecord(originalId, data.position, data.content, data.addedBucket));
+                        results.add(toRecord(originalId, data));
                     }
                 }
             }
@@ -291,7 +359,7 @@ public class BubbleEntityStore {
                 var data = content;
                 var originalId = findOriginalId(entityId);
                 if (originalId != null) {
-                    results.add(new BubbleEntityRecord(originalId, data.position, data.content, data.addedBucket));
+                    results.add(toRecord(originalId, data));
                 }
             }
         }
@@ -320,32 +388,59 @@ public class BubbleEntityStore {
         return reverseMapping.get(internalId);  // O(1) HashMap lookup
     }
 
+    private static BubbleEntityRecord toRecord(String id, BubbleEntityData data) {
+        return new BubbleEntityRecord(id, data.position, data.content, data.addedBucket, data.velocity, data.type,
+                                      data.sensingRadius);
+    }
+
     /**
      * Internal entity data storage.
      * <p>
-     * Point3f is mutable: the compact constructor defensively copies the caller's
-     * position so later mutation of the original Point3f cannot corrupt stored state
+     * Point3f and Vector3f are mutable: the compact constructor defensively copies the caller's
+     * position and velocity so later mutation of the originals cannot corrupt stored state
      * (Luciferase-7wzml.189).
      */
-    private record BubbleEntityData(Point3f position, Object content, long addedBucket) {
+    private record BubbleEntityData(Point3f position, Object content, long addedBucket, Vector3f velocity,
+                                    EntityType type, float sensingRadius) {
         BubbleEntityData {
             // Defensive copy on store — prevents caller aliasing/mutation hazard.
             position = new Point3f(position);
+            velocity = new Vector3f(velocity);
         }
     }
 
     /**
-     * Entity record for query results.
+     * Entity record: everything the store holds for one entity. It is what a query returns and what moves
+     * between bubbles whole ({@link #takeRecord}, {@link #putRecord}).
      * <p>
-     * Point3f is mutable: the compact constructor defensively copies the stored
-     * position so callers who mutate the returned record cannot corrupt the
-     * internal BubbleEntityData (Luciferase-7wzml.189).
+     * Point3f and Vector3f are mutable: the compact constructor defensively copies the position and velocity
+     * so callers who mutate the returned record cannot corrupt the internal BubbleEntityData
+     * (Luciferase-7wzml.189).
+     *
+     * @param id            entity id
+     * @param position      position
+     * @param content       content (the demo stores the entity's {@link EntityType})
+     * @param addedBucket   simulation time the entity was first added, kept when it moves between bubbles
+     * @param velocity      velocity; zero for an entity added without one
+     * @param type          entity type, or {@code null} when none is known
+     * @param sensingRadius the largest distance at which another entity can change this entity's next move; zero
+     *                      for an entity that senses its own bubble only
      */
-    public record BubbleEntityRecord(String id, Point3f position, Object content, long addedBucket) {
+    public record BubbleEntityRecord(String id, Point3f position, Object content, long addedBucket, Vector3f velocity,
+                                     EntityType type, float sensingRadius) {
         public BubbleEntityRecord {
-            // Defensive copy on expose — callers mutating the returned position
+            if (!(sensingRadius >= 0f)) {
+                throw new IllegalArgumentException("sensingRadius must be zero or positive, got " + sensingRadius);
+            }
+            // Defensive copy on expose — callers mutating the returned position or velocity
             // must not be able to corrupt the stored entity state.
             position = new Point3f(position);
+            velocity = velocity == null ? new Vector3f() : new Vector3f(velocity);
+        }
+
+        /** A record with zero velocity, no type and a sensing radius of zero. */
+        public BubbleEntityRecord(String id, Point3f position, Object content, long addedBucket) {
+            this(id, position, content, addedBucket, new Vector3f(), content instanceof EntityType t ? t : null, 0f);
         }
     }
 }

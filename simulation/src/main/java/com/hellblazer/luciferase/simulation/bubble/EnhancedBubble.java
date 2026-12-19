@@ -2,6 +2,7 @@ package com.hellblazer.luciferase.simulation.bubble;
 
 import com.hellblazer.luciferase.lucien.entity.EntityData;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
+import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.simulation.entity.StringEntityID;
 import com.hellblazer.luciferase.simulation.ghost.GhostChannel;
 import com.hellblazer.luciferase.simulation.ghost.GhostStateManager;
@@ -9,6 +10,7 @@ import com.hellblazer.luciferase.simulation.ghost.InMemoryGhostChannel;
 import javax.vecmath.Point3d;
 
 import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -317,7 +319,7 @@ public class EnhancedBubble implements AutoCloseable {
         var bubbleRecords = entityStore.getAllEntityRecords();
         var results = new ArrayList<EntityRecord>();
         for (var record : bubbleRecords) {
-            results.add(new EntityRecord(record.id(), record.position(), record.content(), record.addedBucket()));
+            results.add(toEntityRecord(record));
         }
         return results;
     }
@@ -326,6 +328,10 @@ public class EnhancedBubble implements AutoCloseable {
      * Add an entity to this bubble.
      * Inserts into spatial index and updates bounds.
      * Uses RealTimeController's simulation time for entity timestamp.
+     * <p>
+     * The record this makes has zero velocity, a type taken from the content when it is an {@link EntityType}
+     * (otherwise none), and a sensing radius of zero. An entity that already has a record, because it comes from
+     * another bubble, is put with {@link #putRecord} instead, so that nothing is reset.
      *
      * @param entityId Entity identifier
      * @param position Entity position
@@ -333,6 +339,34 @@ public class EnhancedBubble implements AutoCloseable {
      */
     public void addEntity(String entityId, Point3f position, Object content) {
         entityStore.addEntity(entityId, position, content);
+    }
+
+    /**
+     * Put an entity's whole record into this bubble: position, content, time stamp, velocity, type and sensing
+     * radius, all as given. This is the arrival half of an owner change; {@link #takeRecord} is the other half.
+     * Inserts into the spatial index and updates bounds, as {@link #addEntity} does.
+     *
+     * @param record the record to store; its position and velocity are copied
+     * @throws IllegalStateException if this bubble already holds an entity with the record's id (see
+     *                               {@link BubbleEntityStore#putRecord})
+     */
+    public void putRecord(EntityRecord record) {
+        entityStore.putRecord(new BubbleEntityStore.BubbleEntityRecord(record.id(), record.position(), record.content(),
+                                                                       record.addedBucket(), record.velocity(),
+                                                                       record.type(), record.sensingRadius()));
+    }
+
+    /**
+     * Remove an entity from this bubble and return its whole record: the departure half of an owner change.
+     * Removes from the spatial index; the bounds are rebuilt from the remaining entities the next time they are
+     * read.
+     *
+     * @param entityId Entity to take
+     * @return the record as it was stored, or {@code null} if this bubble does not hold the entity
+     */
+    public EntityRecord takeRecord(String entityId) {
+        var record = entityStore.takeRecord(entityId);
+        return record == null ? null : toEntityRecord(record);
     }
 
     /**
@@ -357,6 +391,18 @@ public class EnhancedBubble implements AutoCloseable {
     }
 
     /**
+     * Update an entity's position and velocity; its type and sensing radius stay. The index work is the same as
+     * for the position alone.
+     *
+     * @param entityId    Entity to update
+     * @param newPosition New position
+     * @param newVelocity New velocity (copied)
+     */
+    public void updateEntityPosition(String entityId, Point3f newPosition, Vector3f newVelocity) {
+        entityStore.updateEntityPosition(entityId, newPosition, newVelocity);
+    }
+
+    /**
      * Query entities within a radius of a center point.
      *
      * @param center Center point
@@ -367,7 +413,7 @@ public class EnhancedBubble implements AutoCloseable {
         var bubbleRecords = entityStore.queryRange(center, radius);
         var results = new ArrayList<EntityRecord>();
         for (var record : bubbleRecords) {
-            results.add(new EntityRecord(record.id(), record.position(), record.content(), record.addedBucket()));
+            results.add(toEntityRecord(record));
         }
         return results;
     }
@@ -383,7 +429,7 @@ public class EnhancedBubble implements AutoCloseable {
         var bubbleRecords = entityStore.kNearestNeighbors(query, k);
         var results = new ArrayList<EntityRecord>();
         for (var record : bubbleRecords) {
-            results.add(new EntityRecord(record.id(), record.position(), record.content(), record.addedBucket()));
+            results.add(toEntityRecord(record));
         }
         return results;
     }
@@ -451,9 +497,44 @@ public class EnhancedBubble implements AutoCloseable {
         return frameMonitor.needsSplit();
     }
 
+    private static EntityRecord toEntityRecord(BubbleEntityStore.BubbleEntityRecord record) {
+        return new EntityRecord(record.id(), record.position(), record.content(), record.addedBucket(),
+                                record.velocity(), record.type(), record.sensingRadius());
+    }
+
     /**
-     * Entity record for query results.
+     * An entity's record: what a bubble holds for it, what its queries return, and what moves whole when the
+     * entity's owner changes ({@link #takeRecord}, {@link #putRecord}).
+     * <p>
+     * Like the position, the velocity is not copied by the record itself; the bubble copies both when it stores a
+     * record and when it returns one.
+     *
+     * @param id            entity id
+     * @param position      position
+     * @param content       content (the demo stores the entity's {@link EntityType})
+     * @param addedBucket   simulation time the entity was first added; it is kept when the entity moves
+     * @param velocity      velocity; zero for an entity added without one
+     * @param type          entity type, or {@code null} when none is known
+     * @param sensingRadius the largest distance at which another entity can change this entity's next move; zero
+     *                      for an entity that senses its own bubble only; negative or NaN is refused
      */
-    public record EntityRecord(String id, Point3f position, Object content, long addedBucket) {
+    public record EntityRecord(String id, Point3f position, Object content, long addedBucket, Vector3f velocity,
+                               EntityType type, float sensingRadius) {
+
+        public EntityRecord {
+            if (!(sensingRadius >= 0f)) {
+                throw new IllegalArgumentException("sensingRadius must be zero or positive, got " + sensingRadius);
+            }
+        }
+
+        /** A record with zero velocity, a type taken from the content when it is an {@link EntityType}, and radius zero. */
+        public EntityRecord(String id, Point3f position, Object content, long addedBucket) {
+            this(id, position, content, addedBucket, new Vector3f(), content instanceof EntityType t ? t : null, 0f);
+        }
+
+        /** The same record with a new position and velocity. */
+        public EntityRecord withMotion(Point3f newPosition, Vector3f newVelocity) {
+            return new EntityRecord(id, newPosition, content, addedBucket, newVelocity, type, sensingRadius);
+        }
     }
 }

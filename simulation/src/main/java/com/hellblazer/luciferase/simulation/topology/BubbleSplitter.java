@@ -75,6 +75,10 @@ import java.util.function.Supplier;
  *   <li>No catch surrounds the lock body: an exception in mid-drain leaves the children and the source in the
  *       grid with partial moves, and {@code removeChildBubbles} does not check that a child is empty
  *       (Luciferase-vm9ja).</li>
+ *   <li>A duplicate id (two bubbles hold one id, which only an earlier bug can cause) fails the split with
+ *       {@code RECORD_REFUSED}, or, when a rollback meets it, keeps the copy the source holds and drops the child's;
+ *       the drop is logged at error with both records. Backing off and retrying does not clear a persistent
+ *       duplicate: the same id is refused again.</li>
  * </ul>
  * <p>
  * The 8 children are in the grid from step 4, before any lock is taken, so a writer can already route to and
@@ -169,7 +173,10 @@ public class BubbleSplitter {
      * Failure modes, each reported through {@link SplitExecutionResult#success()} and a
      * {@code recordSplitFailure} reason: {@code SOURCE_BUBBLE_NOT_FOUND}, {@code NO_GRID_KEY},
      * {@code MAX_LEVEL_EXCEEDED}, {@code CHILD_KEY_COLLISION}, {@code MOVE_FAILED},
-     * {@code ALL_CHILDREN_EMPTY}, and {@code SOURCE_NOT_DRAINED}. The last means writers kept adding to the
+     * {@code ALL_CHILDREN_EMPTY}, {@code RECORD_REFUSED} and {@code SOURCE_NOT_DRAINED}. {@code RECORD_REFUSED}
+     * means a child already held an id the split was moving into it (a duplicate id; an earlier bug, or an
+     * unlocked writer that re-added an id after it was moved). It is not cleared by backing off and retrying:
+     * a persistent duplicate is refused on every attempt, so the caller must not loop on it. {@code SOURCE_NOT_DRAINED} means writers kept adding to the
      * source faster than the {@code MAX_DRAIN_PASSES} (4) drain passes emptied it, or the accountant lists an
      * entity under the source that its store does not hold. The splitter has then rolled itself back
      * ({@link SplitExecutionResult#stateRestored()} is true). <b>Caller contract</b>: back off and retry
@@ -318,8 +325,23 @@ public class BubbleSplitter {
                         nearestFallback++;
                     }
 
-                    // Add entity to assigned child bubble
-                    assignedChild.addEntity(entityRecord.id(), pos, entityRecord.content());
+                    // Put the whole record (velocity, type and sensing radius included) in the assigned child.
+                    // The child refuses an id it already holds: an unlocked writer re-added an id that an earlier
+                    // pass moved. Nothing of this entity has moved yet, so the rollback of the moves made so far
+                    // is the whole undo (Luciferase-onv6v).
+                    try {
+                        assignedChild.putRecord(entityRecord);
+                    } catch (IllegalStateException refused) {
+                        log.error("[SPLIT-{}] child {} refused entity {} (already holds it) — aborting split, rolling back {} moves",
+                                  correlationId, assignedChildId, entityId, movedRecords.size(), refused);
+                        rollbackMovedRecords(correlationId, movedRecords, sourceBubble, sourceBubbleId,
+                                            childBubbles, childIds);
+                        removeChildBubbles(childIds);
+                        metrics.recordSplitFailure("RECORD_REFUSED");
+                        return SplitExecutionResult.failure(
+                            "child " + assignedChildId + " refused entity " + entityId
+                            + " (it already holds that id); split aborted and rolled back");
+                    }
 
                     // Move in accountant (atomic under its internal lock)
                     boolean moved = accountant.moveBetweenBubbles(entityId, sourceBubbleId, assignedChildId);
@@ -327,7 +349,7 @@ public class BubbleSplitter {
                         // FAIL FAST: undo all in-progress moves and abort the split
                         log.error("[SPLIT-{}] moveBetweenBubbles failed for entity {} — aborting split, rolling back {} moves",
                                   correlationId, entityId, movedRecords.size());
-                        assignedChild.removeEntity(entityRecord.id()); // undo bubble-side add for this entity
+                        assignedChild.takeRecord(entityRecord.id()); // undo bubble-side add for this entity
                         rollbackMovedRecords(correlationId, movedRecords, sourceBubble, sourceBubbleId,
                                             childBubbles, childIds);
                         removeChildBubbles(childIds);
@@ -336,8 +358,8 @@ public class BubbleSplitter {
                             "moveBetweenBubbles failed for entity " + entityId + "; split aborted and rolled back");
                     }
 
-                    // Remove from source after accountant confirms the move
-                    sourceBubble.removeEntity(entityRecord.id());
+                    // Take from source after accountant confirms the move
+                    sourceBubble.takeRecord(entityRecord.id());
                     movedRecords.add(entityRecord);
                 }
                 pass = sourceBubble.getAllEntityRecords();
@@ -460,12 +482,13 @@ public class BubbleSplitter {
                                       EnhancedBubble[] childBubbles, UUID[] childIds) {
         for (var done : moved) {
             var doneId = UUID.fromString(done.id());
-            // Find which child currently holds this entity
+            // Find which child currently holds this entity, and take its record from there
             UUID currentChild = null;
+            EnhancedBubble.EntityRecord held = null;
             for (int i = 0; i < childIds.length; i++) {
                 if (accountant.entitiesInBubble(childIds[i]).contains(doneId)) {
                     currentChild = childIds[i];
-                    childBubbles[i].removeEntity(done.id());
+                    held = childBubbles[i].takeRecord(done.id());
                     break;
                 }
             }
@@ -478,7 +501,18 @@ public class BubbleSplitter {
                 log.error("[SPLIT-{}] Rollback: moveBetweenBubbles({}, {} → {}) FAILED — entity may be orphaned",
                           correlationId, doneId, currentChild, sourceBubbleId);
             }
-            sourceBubble.addEntity(done.id(), done.position(), done.content());
+            // The child's record is the current one; the snapshot record is the same unless the child lost it.
+            var taken = held != null ? held : done;
+            try {
+                sourceBubble.putRecord(taken);
+            } catch (IllegalStateException refused) {
+                // The source holds a copy of this id already (a writer that does not take the mutation lock
+                // added it again after the split moved it). The accountant now names the source, so the source's
+                // copy stays whatever it is, and the taken copy is dropped; the rollback goes on with the others
+                // (Luciferase-onv6v).
+                DuplicateCopies.logDropped(log, "[SPLIT-" + correlationId + "] Rollback:", done.id(), sourceBubbleId,
+                                           DuplicateCopies.recordOf(sourceBubble, done.id()), currentChild, taken, refused);
+            }
         }
     }
 
