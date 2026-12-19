@@ -2,6 +2,7 @@ package com.hellblazer.luciferase.simulation.bubble;
 
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
@@ -12,6 +13,8 @@ import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -29,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * Positions are multiples of 1/8, so sums of them are exact in a double and the order the tracker
  * visits its entities in cannot change a centroid.
  */
+@Timeout(value = 60, unit = TimeUnit.SECONDS)  // a hang guard, not a performance bound
 class BubbleBoundsTrackerRebuildOnReadTest {
 
     private static final byte COARSE = 10;  // cell edge 2048: root keys rarely change
@@ -155,7 +159,7 @@ class BubbleBoundsTrackerRebuildOnReadTest {
             tracker.onEntityAdded("d", extra);
             ref.add("d", extra);
 
-            assertEquals(ref.expected(), tracker.bounds(), "move then add, level " + level);
+            assertMatches(ref, tracker, "move then add, level " + level);
             if (level == FINE) {
                 assertNotEquals(BubbleBounds.fromTetreeKey(TetreeKey.create(level, 0L, 0L)).rootKey(),
                                 tracker.bounds().rootKey(), "premise: the move changed the root key");
@@ -181,7 +185,7 @@ class BubbleBoundsTrackerRebuildOnReadTest {
             tracker.onEntityAdded("e", extra);
             ref.add("e", extra);
 
-            assertEquals(ref.expected(), tracker.bounds(), "remove then add, level " + level);
+            assertMatches(ref, tracker, "remove then add, level " + level);
         }
     }
 
@@ -254,61 +258,220 @@ class BubbleBoundsTrackerRebuildOnReadTest {
                 for (int i = 0; i < 300; i++) {
                     step(tracker, ref, rnd, FINE);
                     if (i % readEvery == 0) {
-                        assertEquals(ref.expected(), tracker.bounds(), "seed " + seed + " op " + i);
+                        assertMatches(ref, tracker, "seed " + seed + " op " + i);
                     }
                 }
-                assertEquals(ref.expected(), tracker.bounds(), "seed " + seed + " every " + readEvery + " final");
+                assertMatches(ref, tracker, "seed " + seed + " every " + readEvery + " final");
             }
         }
     }
 
-    // ---- threads ----
+    @Test
+    void moveOfAnUnknownIdRecordsItsPositionLikeAnAdd() {
+        for (byte level : new byte[]{COARSE, FINE}) {
+            var tracker = new BubbleBoundsTracker(level);
+            var ref = new Reference(level);
+            var p = fixedPoint("q", level);
+            tracker.onEntityMoved("ghost", null, p);  // never added
+            ref.move("ghost", p);
+            assertMatches(ref, tracker, "unknown-id move on a fresh tracker, level " + level);
+
+            var q = fixedPoint("t", level);
+            tracker.onEntityAdded("a", q);
+            ref.add("a", q);
+            var r = fixedPoint("w", level);
+            tracker.onEntityMoved("ghost2", null, r);
+            ref.move("ghost2", r);
+            assertMatches(ref, tracker, "unknown-id move after an add, level " + level);
+        }
+    }
 
     @Test
-    void readersRunningAgainstAWriterSeeAValidBoxAndTheFinalOneMatches() throws Exception {
+    void removeOfAnUnknownIdMatchesTheEagerRule() {
+        for (byte level : new byte[]{COARSE, FINE}) {
+            var fresh = new BubbleBoundsTracker(level);
+            var freshRef = new Reference(level);
+            fresh.onEntityRemoved("nobody");
+            freshRef.remove("nobody");
+            assertNull(freshRef.expected(), "premise: the eager rule empties the root-cell box");
+            assertMatches(freshRef, fresh, "unknown-id remove on a fresh tracker, level " + level);
+
+            var tracker = new BubbleBoundsTracker(level);
+            var ref = new Reference(level);
+            for (var e : new String[]{"a", "b", "c"}) {
+                tracker.onEntityAdded(e, fixedPoint(e, level));
+                ref.add(e, fixedPoint(e, level));
+            }
+            tracker.onEntityRemoved("nobody");
+            ref.remove("nobody");
+            assertMatches(ref, tracker, "unknown-id remove with entities held, level " + level);
+        }
+    }
+
+    @Test
+    void addOfAnIdAlreadyPresentReplacesItsPositionAndOnlyGrowsTheBox() {
+        for (byte level : new byte[]{COARSE, FINE}) {
+            var tracker = new BubbleBoundsTracker(level);
+            var ref = new Reference(level);
+            tracker.onEntityAdded("a", fixedPoint("a", level));
+            ref.add("a", fixedPoint("a", level));
+            tracker.onEntityAdded("b", fixedPoint("b", level));
+            ref.add("b", fixedPoint("b", level));
+            var far = new Point3f(level == FINE ? 380 : 5000, 15, 15);
+            tracker.onEntityAdded("a", far);
+            ref.add("a", far);
+            assertMatches(ref, tracker, "duplicate add, level " + level);
+            // and after a move the rebuilt box uses the replaced position, not the original one
+            tracker.onEntityMoved("b", null, fixedPoint("c", level));
+            ref.move("b", fixedPoint("c", level));
+            assertMatches(ref, tracker, "duplicate add then move, level " + level);
+        }
+    }
+
+    @Test
+    void recalculateBoundsOnFreshAndEmptiedTrackersMatchesTheEagerRule() {
+        for (byte level : new byte[]{COARSE, FINE}) {
+            var fresh = new BubbleBoundsTracker(level);
+            var freshRef = new Reference(level);
+            fresh.recalculateBounds();
+            freshRef.recalculate();
+            assertNull(freshRef.expected(), "premise: a rebuild from no entities is null");
+            assertMatches(freshRef, fresh, "recalculate on a fresh tracker, level " + level);
+            assertEquals(0, fresh.rebuildCount(), "a rebuild with no entities builds no box");
+
+            var tracker = new BubbleBoundsTracker(level);
+            var ref = new Reference(level);
+            tracker.onEntityAdded("a", fixedPoint("a", level));
+            ref.add("a", fixedPoint("a", level));
+            tracker.onEntityRemoved("a");
+            ref.remove("a");
+            tracker.recalculateBounds();
+            ref.recalculate();
+            assertMatches(ref, tracker, "recalculate on an emptied tracker, level " + level);
+
+            tracker.onEntityAdded("b", fixedPoint("b", level));
+            ref.add("b", fixedPoint("b", level));
+            assertMatches(ref, tracker, "add after recalculate on an emptied tracker, level " + level);
+        }
+    }
+
+    // Item 5 of the review follow-up: through BubbleEntityStore a negative or out-of-range position is rejected
+    // by Tetree.insert before any listener runs, so this path is reachable only by calling the listener
+    // directly. The rebuild is where such a position is converted to bounds, so it throws at the read.
+    @Test
+    void aPositionThatMakesTheRebuildThrowSurfacesAtTheNextReadAndKeepsThrowingUntilFixed() {
+        var tracker = new BubbleBoundsTracker(FINE);
+        tracker.onEntityAdded("a", new Point3f(10, 10, 10));
+        // the only entity, so the centroid the rebuild locates is the negative position itself
+        tracker.onEntityMoved("a", null, new Point3f(-5, 10, 10));  // recorded; nothing is built yet
+        assertThrows(IllegalArgumentException.class, tracker::bounds);
+        assertThrows(IllegalArgumentException.class, tracker::bounds, "still stale, so still throws");
+        assertThrows(IllegalArgumentException.class, () -> tracker.onEntityAdded("c", new Point3f(30, 10, 10)));
+
+        tracker.onEntityMoved("a", null, new Point3f(25, 10, 10));
+        assertNotNull(tracker.bounds(), "moving the entity to a valid position repairs the box");
+    }
+
+    // ---- threads ----
+
+    /**
+     * Invariant: every box a reader gets equals the reference box after some number k of the writer's moves,
+     * with (moves completed before the read began) &lt;= k &lt;= (moves started when the read ended).
+     * <p>
+     * Why it holds for every valid interleaving: a move's writes happen under the tracker's monitor between
+     * the writer setting {@code started = i} and {@code completed = i}. A box is built from the positions after
+     * some whole number k of moves (writers are serialized, and a rebuild holds the monitor). A move completed
+     * before the read began is visible to it (completed is set after the monitor was released), so k is at least
+     * that count; a move that had not started when the read ended cannot be in it, so k is at most that count.
+     * The k = 0 box is the one the adds built. An implementation that returned a stale box after a move had
+     * completed, or a box mixing two states, fails the check.
+     */
+    @Test
+    void everyBoxAReaderGetsIsTheReferenceBoxAfterSomeNumberOfWritesInTheWindowOfThatRead() throws Exception {
+        final int movers = 30, moves = 2000, readerCount = 3;
         var tracker = new BubbleBoundsTracker(FINE);
         var ref = new Reference(FINE);
         var rnd = new Random(7);
-        for (int i = 0; i < 30; i++) {
+        for (int i = 0; i < movers; i++) {
             var p = randomPoint(rnd, FINE);
             tracker.onEntityAdded("e" + i, p);
             ref.add("e" + i, p);
         }
-        var stop = new java.util.concurrent.atomic.AtomicBoolean();
+        // the writer's whole script and the reference box after each prefix of it, computed before any thread runs
+        var ids = new String[moves];
+        var targets = new Point3f[moves];
+        var expectedAfter = new ArrayList<BubbleBounds>();
+        expectedAfter.add(ref.expected());
+        for (int i = 0; i < moves; i++) {
+            ids[i] = "e" + rnd.nextInt(movers);
+            targets[i] = randomPoint(rnd, FINE);
+            ref.move(ids[i], targets[i]);
+            expectedAfter.add(ref.expected());
+        }
+        assertTrue(new HashSet<>(expectedAfter).size() > 100, "non-vacuity: the script yields many distinct boxes");
+
+        var started = new AtomicInteger();
+        var completed = new AtomicInteger();
+        var stop = new AtomicBoolean();
         var failure = new AtomicReference<Throwable>();
-        var started = new CountDownLatch(3);
+        var firstReads = new CountDownLatch(readerCount);
+        var reads = new AtomicInteger();
         var readers = new ArrayList<Thread>();
-        for (int t = 0; t < 3; t++) {
+        for (int t = 0; t < readerCount; t++) {
             var reader = new Thread(() -> {
-                started.countDown();
+                boolean first = true;
                 try {
                     while (!stop.get()) {
-                        var b = tracker.bounds();
-                        // 30 entities stay in the bubble throughout, so the box is never null
-                        assertNotNull(b);
+                        int lo = completed.get();
+                        var box = tracker.bounds();
                         tracker.centroid();
+                        int hi = started.get();
+                        boolean found = false;
+                        for (int k = lo; k <= hi && !found; k++) {
+                            found = expectedAfter.get(k).equals(box);
+                        }
+                        assertTrue(found, "box is not the reference box after any of moves " + lo + ".." + hi);
+                        reads.incrementAndGet();
+                        if (first) {
+                            first = false;
+                            firstReads.countDown();
+                        }
                     }
                 } catch (Throwable e) {
                     failure.compareAndSet(null, e);
+                    stop.set(true);
+                    while (first && firstReads.getCount() > 0) {  // release the writer's wait
+                        firstReads.countDown();
+                    }
                 }
-            });
-            reader.start();
+            }, "bounds-reader-" + t);
+            reader.setDaemon(true);
             readers.add(reader);
         }
-        assertTrue(started.await(10, TimeUnit.SECONDS));
-        for (int i = 0; i < 3000; i++) {
-            var id = "e" + rnd.nextInt(30);
-            var p = randomPoint(rnd, FINE);
-            tracker.onEntityMoved(id, null, p);
-            ref.move(id, p);
+        try {
+            readers.forEach(Thread::start);
+            // the writer starts only once every reader has read, so reads and writes overlap
+            assertTrue(firstReads.await(30, TimeUnit.SECONDS), "readers must start reading");
+            for (int i = 0; i < moves && !stop.get(); i++) {
+                started.set(i + 1);
+                tracker.onEntityMoved(ids[i], null, targets[i]);
+                completed.set(i + 1);
+            }
+        } finally {
+            stop.set(true);
+            for (var reader : readers) {
+                reader.join(10_000);
+            }
         }
-        stop.set(true);
         for (var reader : readers) {
-            reader.join(10_000);
             assertFalse(reader.isAlive(), "reader must finish");
         }
-        assertNull(failure.get(), "no reader may fail");
-        assertEquals(ref.expected(), tracker.bounds());
+        if (failure.get() != null) {
+            throw new AssertionError("a reader failed", failure.get());
+        }
+        assertTrue(reads.get() >= readerCount, "every reader read at least once");
+        assertEquals(moves, completed.get(), "the writer ran its whole script");
+        assertEquals(expectedAfter.get(moves), tracker.bounds());
     }
 
     // ---- support ----
@@ -327,35 +490,55 @@ class BubbleBoundsTrackerRebuildOnReadTest {
                     addsAfterStale++;
                 }
             }
-            lastWasMoveOrRemove = kind != 'a';
+            if (kind != 'c') {
+                lastWasMoveOrRemove = kind != 'a';
+            }
             if (rnd.nextInt(3) == 0) {
-                var actual = tracker.bounds();
-                assertEquals(ref.expected(), actual, "seed " + seed + " op " + i + " (" + kind + ")");
+                var actual = assertMatches(ref, tracker, "seed " + seed + " op " + i + " (" + kind + ")");
                 if (actual != null) {
                     rootKeys.add(actual.rootKey());
                 }
-                var c = tracker.centroid();
-                var rc = ref.centroid();
-                if (rc == null) {
-                    assertNull(c, "seed " + seed + " op " + i);
-                } else {
-                    assertNotNull(c, "seed " + seed + " op " + i);
-                    assertEquals(rc.x, c.x, 1e-9);
-                    assertEquals(rc.y, c.y, 1e-9);
-                    assertEquals(rc.z, c.z, 1e-9);
-                }
             }
         }
-        assertEquals(ref.expected(), tracker.bounds(), "seed " + seed + " final");
+        assertMatches(ref, tracker, "seed " + seed + " final");
         return new int[]{adds, addsAfterStale};
     }
 
-    /** One random operation on both. Returns 'a', 'm' or 'r'. */
+    /**
+     * One random operation on both. Returns 'a' (add), 'm' (move), 'r' (remove) or 'c' (recalculateBounds()).
+     * Some operations name an id the bubble does not hold (a move or remove of an unknown id) or already
+     * holds (an add of a present id); the reference applies the same rule to them.
+     */
     private static char step(BubbleBoundsTracker tracker, Reference ref, Random rnd, byte level) {
         int n = ref.size();
-        int roll = rnd.nextInt(10);
+        int roll = rnd.nextInt(20);
+        if (roll == 0) {
+            tracker.recalculateBounds();
+            ref.recalculate();
+            return 'c';
+        }
+        if (roll == 1) {  // move of an id never added: the tracker records its position as it would an add
+            var id = "u" + rnd.nextInt(5);
+            var p = randomPoint(rnd, level);
+            tracker.onEntityMoved(id, null, p);
+            ref.move(id, p);
+            return 'm';
+        }
+        if (roll == 2) {  // remove of an id not held: positions unchanged, the box is still rebuilt
+            var id = "x" + rnd.nextInt(5);
+            tracker.onEntityRemoved(id);
+            ref.remove(id);
+            return 'r';
+        }
+        if (roll == 3 && n > 0) {  // add of an id already present: its position is replaced, the box only grows
+            var id = ref.anyId(rnd);
+            var p = randomPoint(rnd, level);
+            tracker.onEntityAdded(id, p);
+            ref.add(id, p);
+            return 'a';
+        }
         // keep the population near 12 entities: mostly moves, some adds and removes, sometimes empty
-        if (n == 0 || (roll < 3 && n < 25)) {
+        if (n == 0 || (roll < 8 && n < 25)) {
             var id = "e" + rnd.nextInt(40);
             if (!ref.has(id)) {
                 var p = randomPoint(rnd, level);
@@ -364,7 +547,7 @@ class BubbleBoundsTrackerRebuildOnReadTest {
                 return 'a';
             }
         }
-        if (roll < 5 || n == 0) {
+        if (roll < 11 || n == 0) {
             if (n > 0) {
                 var id = ref.anyId(rnd);
                 tracker.onEntityRemoved(id);
@@ -382,6 +565,25 @@ class BubbleBoundsTrackerRebuildOnReadTest {
         tracker.onEntityMoved(id, null, p);
         ref.move(id, p);
         return 'm';
+    }
+
+    /** Compares bounds() and centroid() with the reference. Centroid is read first, while a box may be stale. */
+    private static BubbleBounds assertMatches(Reference ref, BubbleBoundsTracker tracker, String message) {
+        var firstCentroid = tracker.centroid();
+        var actual = tracker.bounds();
+        assertEquals(ref.expected(), actual, message);
+        for (var c : new javax.vecmath.Point3d[]{firstCentroid, tracker.centroid()}) {
+            var rc = ref.centroid();
+            if (rc == null) {
+                assertNull(c, message + " centroid");
+            } else {
+                assertNotNull(c, message + " centroid");
+                assertEquals(rc.x, c.x, 1e-9, message + " centroid.x");
+                assertEquals(rc.y, c.y, 1e-9, message + " centroid.y");
+                assertEquals(rc.z, c.z, 1e-9, message + " centroid.z");
+            }
+        }
+        return actual;
     }
 
     private static Point3f randomPoint(Random rnd, byte level) {
@@ -416,6 +618,10 @@ class BubbleBoundsTrackerRebuildOnReadTest {
 
         void move(String id, Point3f p) {
             positions.put(id, p);
+            rebuild();
+        }
+
+        void recalculate() {
             rebuild();
         }
 

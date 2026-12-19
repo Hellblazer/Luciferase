@@ -57,6 +57,10 @@ public class BubbleBoundsTracker implements EntityChangeListener {
     /**
      * Get the current bounds of this bubble, rebuilding them first if a move or remove has made them stale.
      *
+     * A position that makes the rebuild throw (the rebuild is where positions are converted to bounds) now throws
+     * from the next read or add, not from the move or remove that recorded it, and keeps throwing until that
+     * entity is moved or removed.
+     *
      * @return BubbleBounds or null if no entities
      */
     public BubbleBounds bounds() {
