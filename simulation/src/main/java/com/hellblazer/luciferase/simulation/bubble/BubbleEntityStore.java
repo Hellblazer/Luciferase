@@ -72,8 +72,8 @@ public class BubbleEntityStore {
      */
     public void addEntity(String entityId, Point3f position, Object content) {
         // Use simulation time instead of wall-clock time for determinism
-        putRecord(new BubbleEntityRecord(entityId, position, content, realTimeController.getSimulationTime(),
-                                         new Vector3f(), content instanceof EntityType t ? t : null, 0f));
+        insert(new BubbleEntityRecord(entityId, position, content, realTimeController.getSimulationTime(),
+                                      new Vector3f(), content instanceof EntityType t ? t : null, 0f));
     }
 
     /**
@@ -82,8 +82,23 @@ public class BubbleEntityStore {
      * into the spatial index and notifies listeners, exactly as {@link #addEntity} does.
      *
      * @param record the record to store; its position and velocity are copied
+     * @throws IllegalStateException if this store already holds an entity with the record's id. Ownership is
+     *                               exclusive, so a second record for an id is a bug in the caller; it is
+     *                               refused before anything is changed. ({@link #addEntity} does not check.)
      */
     public void putRecord(BubbleEntityRecord record) {
+        mutationLock.lock();
+        try {
+            if (idMapping.containsKey(record.id())) {
+                throw new IllegalStateException("Entity " + record.id() + " is already in this store; a record cannot be put twice");
+            }
+            insert(record);
+        } finally {
+            mutationLock.unlock();
+        }
+    }
+
+    private void insert(BubbleEntityRecord record) {
         mutationLock.lock();
         try {
             var entityId = record.id();
@@ -414,6 +429,9 @@ public class BubbleEntityStore {
     public record BubbleEntityRecord(String id, Point3f position, Object content, long addedBucket, Vector3f velocity,
                                      EntityType type, float sensingRadius) {
         public BubbleEntityRecord {
+            if (!(sensingRadius >= 0f)) {
+                throw new IllegalArgumentException("sensingRadius must be zero or positive, got " + sensingRadius);
+            }
             // Defensive copy on expose — callers mutating the returned position or velocity
             // must not be able to corrupt the stored entity state.
             position = new Point3f(position);

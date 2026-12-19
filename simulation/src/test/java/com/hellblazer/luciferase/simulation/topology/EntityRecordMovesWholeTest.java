@@ -25,6 +25,9 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.spy;
 
 /**
  * RDR-024 step 1b (Luciferase-rfxk9.2), Test Plan scenario 5: an entity's record (position, velocity, type,
@@ -235,6 +238,98 @@ class EntityRecordMovesWholeTest {
         assertAccountantAgrees();
     }
 
+    // ---- the late rollback survives a record that cannot move (executor's moveRecordBack) ----
+
+    /**
+     * One record's put into the re-added source throws during the executor's late rollback. That record goes back
+     * into the discarded child it came from, so it is not lost; every other record is restored to the source and the
+     * rollback finishes (the accountant keeps no bubble that was not there before).
+     */
+    @Test
+    void split_lateRollback_whenOnePutThrows_keepsThatRecordAndFinishesTheRollback() {
+        populate(source, ENTITIES);
+        // Swap the source for a spy that shares its store, so a put into it can be made to throw.
+        var key = grid.getKeyForBubble(source.id());
+        grid.removeBubble(source.id());
+        var spySource = spy(source);
+        grid.addBubble(spySource, key);
+        var victim = expected.keySet().iterator().next();
+        doThrow(new RuntimeException("put refused")).doCallRealMethod().when(spySource)
+            .putRecord(argThat(r -> r != null && r.id().equals(victim)));
+        var atFailure = new ArrayList<EnhancedBubble>();
+        accountant.onValidationFailure(() -> atFailure.addAll(grid.getAllBubbles()));
+        accountant.failValidation(1);
+
+        var result = executor.execute(splitProposal(spySource));
+
+        assertFalse(result.success(), "the split must fail: " + result.message());
+        assertEquals(1, accountant.validationFailures());
+        assertEquals(baseBubbles, grid.getBubbleCount(), "the children are gone from the grid");
+        assertEquals(ENTITIES - 1, spySource.entityCount(), "every record but one is back in the source");
+        for (var r : spySource.getAllEntityRecords()) {
+            assertNotEquals(victim, r.id());
+            assertSameFields(expected.get(r.id()), r);
+        }
+        // The victim is in exactly one discarded child, whole.
+        var holders = atFailure.stream().filter(b -> b != spySource && b.getEntities().contains(victim)).toList();
+        assertEquals(1, holders.size(), "the refused record is not lost");
+        assertSameFields(expected.get(victim), holders.get(0).getAllEntityRecords().stream()
+                                                          .filter(r -> r.id().equals(victim)).findFirst().orElseThrow());
+        assertEquals(1, atFailure.stream().filter(b -> b != spySource).mapToInt(EnhancedBubble::entityCount).sum(),
+                     "nothing else is left in the discarded children");
+        assertEquals(Set.of(source.id()), accountant.getDistribution().keySet(), "the purge ran: no child is accounted");
+    }
+
+    @Test
+    void moveRecordBack_withoutABubbleObject_movesNothing() {
+        populate(source, 3);
+        var other = secondBubble();
+        var id = UUID.fromString(expected.keySet().iterator().next());
+
+        assertFalse(executor.moveRecordBack(id, source.id(), null, other.id(), other));
+        assertFalse(executor.moveRecordBack(id, source.id(), source, other.id(), null));
+
+        assertEquals(3, source.entityCount());
+        assertEquals(0, other.entityCount());
+    }
+
+    @Test
+    void moveRecordBack_fromABubbleToItself_isAlreadyThere() {
+        populate(source, 3);
+        var id = UUID.fromString(expected.keySet().iterator().next());
+
+        assertTrue(executor.moveRecordBack(id, source.id(), source, source.id(), source));
+
+        assertEquals(3, source.entityCount());
+        assertHeldWhole(List.of(source), 3);
+    }
+
+    @Test
+    void moveRecordBack_whenTheSourceHoldsNoRecord_movesNothing() {
+        populate(source, 3);
+        var other = secondBubble();
+
+        assertFalse(executor.moveRecordBack(UUID.randomUUID(), other.id(), other, source.id(), source));
+
+        assertEquals(3, source.entityCount());
+        assertEquals(0, other.entityCount());
+    }
+
+    @Test
+    void moveRecordBack_whenThePutThrows_putsTheRecordBackWhereItWas() {
+        populate(source, 3);
+        var other = secondBubble();
+        var refusing = spy(other);
+        var id = expected.keySet().iterator().next();
+        doThrow(new RuntimeException("put refused")).when(refusing).putRecord(argThat(r -> r != null));
+
+        assertFalse(executor.moveRecordBack(UUID.fromString(id), source.id(), source, other.id(), refusing));
+
+        assertEquals(3, source.entityCount(), "the record is back in the bubble it was taken from");
+        assertEquals(0, other.entityCount());
+        assertHeldWhole(List.of(source), 3);
+    }
+
     // ---- helpers ----
 
     private EnhancedBubble secondBubble() {
@@ -324,14 +419,16 @@ class EntityRecordMovesWholeTest {
         assertEquals(count, seen.size());
         assertEquals(expected.keySet(), seen.keySet());
         for (var entry : expected.entrySet()) {
-            var want = entry.getValue();
-            var got = seen.get(entry.getKey());
-            assertEquals(want.position(), got.position(), "position of " + want.id());
-            assertEquals(want.velocity(), got.velocity(), "velocity of " + want.id());
-            assertEquals(want.type(), got.type(), "type of " + want.id());
-            assertEquals(want.content(), got.content(), "content of " + want.id());
-            assertEquals(want.sensingRadius(), got.sensingRadius(), "sensing radius of " + want.id());
+            assertSameFields(entry.getValue(), seen.get(entry.getKey()));
         }
+    }
+
+    private static void assertSameFields(EnhancedBubble.EntityRecord want, EnhancedBubble.EntityRecord got) {
+        assertEquals(want.position(), got.position(), "position of " + want.id());
+        assertEquals(want.velocity(), got.velocity(), "velocity of " + want.id());
+        assertEquals(want.type(), got.type(), "type of " + want.id());
+        assertEquals(want.content(), got.content(), "content of " + want.id());
+        assertEquals(want.sensingRadius(), got.sensingRadius(), "sensing radius of " + want.id());
     }
 
     /** Each bubble's store and the accountant hold the same ids. */
@@ -353,6 +450,12 @@ class EntityRecordMovesWholeTest {
         private int failValidationNumber = -1;
         private int validations;
         private int validationFailures;
+        private Runnable onValidationFailure = () -> { };
+
+        /** Runs {@code action} at the moment a validation is made to fail. */
+        void onValidationFailure(Runnable action) {
+            onValidationFailure = action;
+        }
 
         /** The n-th move from now (1 is the next) is refused. */
         void refuseMove(int n) {
@@ -382,6 +485,7 @@ class EntityRecordMovesWholeTest {
         public EntityValidationResult validate() {
             if (failValidationNumber > 0 && ++validations == failValidationNumber) {
                 validationFailures++;
+                onValidationFailure.run();
                 return new EntityValidationResult(false, 1, List.of("injected validation failure"));
             }
             return super.validate();

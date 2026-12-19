@@ -447,26 +447,6 @@ public class BubbleMigrator {
     }
 
     /**
-     * Transfer entities from source bubble to target bubble.
-     *
-     * @deprecated Replaced by inline staging in {@link #executeMigration} for transactional
-     *             rollback support (Luciferase-7wzml.45). Retained for API compatibility.
-     */
-    @Deprecated
-    private void transferEntities(Bubble source, Bubble target) {
-        // Get all entities from source
-        var entities = source.getAllEntityRecords();
-
-        // Put each entity's whole record in target
-        for (var entity : entities) {
-            target.putRecord(entity);
-        }
-
-        log.debug("Transferred {} entities from {} to {}",
-                  entities.size(), source.id(), target.id());
-    }
-
-    /**
      * Run a migration cycle based on current load imbalance.
      *
      * @return Number of migrations initiated

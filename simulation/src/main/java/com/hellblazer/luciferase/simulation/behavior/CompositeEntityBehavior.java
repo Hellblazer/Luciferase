@@ -146,6 +146,16 @@ public class CompositeEntityBehavior implements EntityBehavior {
         return max;
     }
 
+    /** The largest sensing radius among the default and every registered behaviour, as {@link #getAoiRadius()} does for the AOI. */
+    @Override
+    public float sensingRadius() {
+        float max = defaultBehavior.sensingRadius();
+        for (var behavior : behaviors.values()) {
+            max = Math.max(max, behavior.sensingRadius());
+        }
+        return max;
+    }
+
     @Override
     public float getMaxSpeed() {
         // Return the maximum speed among all behaviors

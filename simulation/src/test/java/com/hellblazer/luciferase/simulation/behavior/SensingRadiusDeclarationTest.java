@@ -72,4 +72,25 @@ class SensingRadiusDeclarationTest {
         assertEquals(0f, new FlockingBehavior().sensingRadius());
         assertEquals(0f, new RandomWalkBehavior(1L).sensingRadius());
     }
+
+    /** Like {@code getAoiRadius()}, a composite declares the largest radius among its delegates. */
+    @Test
+    void aCompositeDeclaresTheLargestRadiusOfItsDelegates() {
+        var prey = new PreyBehavior(35.0f, 18.0f, 25.0f, 0.6f, 1.5f, 1.0f, 1.0f, 3.0f, WORLD, new Random(1));
+        var pack = new PackHuntingBehavior(45.0f, 13.0f, 18.0f, 0.8f, WORLD, new Random(2));
+
+        var none = new CompositeEntityBehavior(new PredatorBehavior());
+        assertEquals(0f, none.sensingRadius(), "nothing declared");
+
+        var preyOnly = new CompositeEntityBehavior(prey);
+        assertEquals(prey.sensingRadius(), preyOnly.sensingRadius());
+
+        var both = new CompositeEntityBehavior(prey).addBehavior(com.hellblazer.luciferase.simulation.entity.EntityType.PREDATOR, pack);
+        assertEquals(45f, both.sensingRadius());
+        assertTrue(both.sensingRadius() > prey.sensingRadius());
+
+        var smallerRegistered = new CompositeEntityBehavior(pack)
+            .addBehavior(com.hellblazer.luciferase.simulation.entity.EntityType.PREY, prey);
+        assertEquals(45f, smallerRegistered.sensingRadius(), "the default's radius counts too");
+    }
 }

@@ -185,4 +185,47 @@ class EntityRecordMoveTest {
         assertEquals(new Vector3f(1, 2, 3), find(a, "e1").velocity());
         assertEquals(new Point3f(11, 21, 31), find(a, "e1").position());
     }
+
+    // ---- refusals ----
+
+    /**
+     * addEntity of an id the bubble already holds changed nothing visible and left the index in an unspecified
+     * state. A record arriving for an id the bubble owns is a bug in the caller, because ownership is exclusive,
+     * so putRecord refuses it, before it changes anything.
+     */
+    @Test
+    void putRecord_ofAnIdTheBubbleAlreadyHolds_isRefusedAndChangesNothing() {
+        var held = record("e1", new Point3f(10, 20, 30), new Vector3f(1, 2, 3), EntityType.PREY, 42f);
+        a.putRecord(held);
+
+        var ex = assertThrows(IllegalStateException.class,
+                              () -> a.putRecord(record("e1", new Point3f(50, 60, 70), new Vector3f(9, 9, 9),
+                                                       EntityType.PREDATOR, 45f)));
+
+        assertTrue(ex.getMessage().contains("e1"), "the message names the id: " + ex.getMessage());
+        assertEquals(1, a.entityCount());
+        assertSameRecord(held, find(a, "e1"));
+    }
+
+    @Test
+    void aNegativeOrNaNSensingRadius_isRefused() {
+        var p = new Point3f(10, 20, 30);
+        var v = new Vector3f();
+
+        assertThrows(IllegalArgumentException.class, () -> new EnhancedBubble.EntityRecord("e", p, null, 0L, v, null, -1f));
+        assertThrows(IllegalArgumentException.class,
+                     () -> new EnhancedBubble.EntityRecord("e", p, null, 0L, v, null, Float.NaN));
+        assertEquals(0f, new EnhancedBubble.EntityRecord("e", p, null, 0L, v, null, 0f).sensingRadius());
+    }
+
+    @Test
+    void theStoresRecordRefusesANegativeOrNaNSensingRadiusToo() {
+        var p = new Point3f(10, 20, 30);
+        var v = new Vector3f();
+
+        assertThrows(IllegalArgumentException.class,
+                     () -> new BubbleEntityStore.BubbleEntityRecord("e", p, null, 0L, v, null, -0.5f));
+        assertThrows(IllegalArgumentException.class,
+                     () -> new BubbleEntityStore.BubbleEntityRecord("e", p, null, 0L, v, null, Float.NaN));
+    }
 }

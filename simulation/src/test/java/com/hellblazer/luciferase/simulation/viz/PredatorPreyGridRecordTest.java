@@ -1,13 +1,22 @@
 package com.hellblazer.luciferase.simulation.viz;
 
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.luciferase.lucien.tetree.Tet;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.TetreeBubbleGrid;
 import com.hellblazer.luciferase.simulation.distributed.integration.EntityAccountant;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
+import com.hellblazer.luciferase.simulation.topology.CollapseProposal;
+import com.hellblazer.luciferase.simulation.topology.SplitPlane;
+import com.hellblazer.luciferase.simulation.topology.SplitProposal;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import javax.vecmath.Point3f;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -34,7 +43,6 @@ class PredatorPreyGridRecordTest {
                 assertEquals(r.content(), r.type(), "the demo's content is the entity's type");
                 assertEquals(r.type() == EntityType.PREY ? 42f : 45f, r.sensingRadius(), 1e-4f,
                              "sensing radius of " + r.type() + " " + r.id());
-                assertTrue(r.velocity().lengthSquared() > 0f, "velocity of " + r.id() + " must not be the zero default");
                 assertTrue(Float.isFinite(r.velocity().length()), "velocity of " + r.id());
             }
         }
@@ -55,6 +63,65 @@ class PredatorPreyGridRecordTest {
             assertEveryRecordIsComplete(sim);
             assertTrue(sim.splitsSucceeded() > 0, "the run must include splits");
             assertTrue(sim.collapsesSucceeded() > 0, "the run must include collapses");
+        }
+    }
+
+    /**
+     * Velocity is exact through a split and a collapse. The check is made directly on the demo's grid and executor,
+     * after tick 9 and before any tick that could draw a fresh velocity: the next tick's moves would otherwise
+     * regenerate a velocity lost in the topology change, so a check made after another tick proves nothing.
+     * Position, type and sensing radius are compared too.
+     */
+    @Test
+    void velocitiesAreExactThroughASplitAndACollapse() {
+        try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
+            for (int i = 0; i < 9; i++) {
+                sim.tick();   // the first topology check is at tick 10
+            }
+            var before = recordsById(sim);
+            assertEquals(186, before.size());
+
+            var busiest = sim.grid().getAllBubbles().stream()
+                             .max(Comparator.comparingInt(EnhancedBubble::entityCount)).orElseThrow();
+            var split = sim.executor().execute(new SplitProposal(UUID.randomUUID(), busiest.id(),
+                                                                 new SplitPlane(new Point3f(1f, 0f, 0f), 0f),
+                                                                 DigestAlgorithm.DEFAULT.getOrigin(), 0L));
+            assertTrue(split.success(), split.message());
+            assertEquals(13, sim.grid().getBubbleCount(), "six leaves, one replaced by its eight children");
+            assertSameRecords(before, recordsById(sim), "after the split");
+            assertNull(sim.grid().getBubbleById(busiest.id()), "the split replaced the leaf");
+
+            var anchor = sim.grid().getAllBubbles().stream()
+                            .filter(b -> Tet.tetrahedron(sim.grid().getKeyForBubble(b.id())).l() > sim.grid().getBaseLevel())
+                            .findFirst().orElseThrow();
+            var collapse = sim.executor().execute(new CollapseProposal(UUID.randomUUID(), anchor.id(),
+                                                                       DigestAlgorithm.DEFAULT.getOrigin(), 0L));
+            assertTrue(collapse.success(), collapse.message());
+            assertEquals(6, sim.grid().getBubbleCount(), "the children are one leaf again");
+            assertSameRecords(before, recordsById(sim), "after the collapse");
+        }
+    }
+
+    private static Map<String, EnhancedBubble.EntityRecord> recordsById(PredatorPreyGridSimulation sim) {
+        var map = new HashMap<String, EnhancedBubble.EntityRecord>();
+        for (var bubble : sim.grid().getAllBubbles()) {
+            for (var r : bubble.getAllEntityRecords()) {
+                assertNull(map.put(r.id(), r), "entity " + r.id() + " is held twice");
+            }
+        }
+        return map;
+    }
+
+    private static void assertSameRecords(Map<String, EnhancedBubble.EntityRecord> want,
+                                          Map<String, EnhancedBubble.EntityRecord> got, String when) {
+        assertEquals(want.keySet(), got.keySet(), when);
+        for (var e : want.entrySet()) {
+            var w = e.getValue();
+            var g = got.get(e.getKey());
+            assertEquals(w.velocity(), g.velocity(), "velocity of " + w.id() + " " + when);
+            assertEquals(w.position(), g.position(), "position of " + w.id() + " " + when);
+            assertEquals(w.type(), g.type(), "type of " + w.id() + " " + when);
+            assertEquals(w.sensingRadius(), g.sensingRadius(), "sensing radius of " + w.id() + " " + when);
         }
     }
 

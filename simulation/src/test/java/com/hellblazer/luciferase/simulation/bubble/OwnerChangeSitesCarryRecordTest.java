@@ -13,7 +13,10 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 /**
@@ -62,6 +65,46 @@ class OwnerChangeSitesCarryRecordTest {
         assertEquals(0, src.entityCount());
         assertEquals(1, dst.entityCount());
         assertCarried(dst);
+    }
+
+    /**
+     * The rollback branch of {@code TetrahedralMigration.executeMigration}: the record is put in the destination,
+     * the source's take throws, and the destination's copy is taken out again. Unlike
+     * {@code TetrahedralMigrationTest.rollbackFailurePath_recordsExactlyOneFailure}, whose mock bubbles are not in
+     * the grid and so return at the pre-phase check, both bubbles here are live in the grid, so the take is reached.
+     */
+    @Test
+    void tetrahedralMigration_whenTheSourceTakeThrows_rollsBackAndTheRecordStaysInTheSourceWhole() {
+        var grid = new TetreeBubbleGrid((byte) 1);
+        grid.createBubbles(2, (byte) 1, 16);
+        var it = grid.getAllBubbles().iterator();
+        var src = it.next();
+        var dst = it.next();
+        var srcKey = src.bounds().rootKey();
+        var dstKey = dst.bounds().rootKey();
+        src.putRecord(record());
+
+        // The grid hands the migration a spy of the source whose take throws; the spy shares the real store.
+        var failingSrc = spy(src);
+        doThrow(new RuntimeException("take forced")).when(failingSrc).takeRecord("e1");
+        var spyGrid = spy(grid);
+        doReturn(failingSrc).when(spyGrid).getBubble(srcKey);
+
+        var checker = mock(TetrahedralContainmentChecker.class);
+        when(checker.checkMigrations(src)).thenReturn(List.of(new TetrahedralContainmentChecker.MigrationRecord(
+            "e1", srcKey, dstKey, new Point3f(5_000_000f, 5_000_000f, 5_000_000f), null)));
+        var router = mock(TetrahedralMigrationRouter.class);
+        when(router.routeMigration(any())).thenReturn(
+            new TetrahedralMigrationRouter.MigrationDecision("e1", srcKey, dstKey, 1.0f, false));
+
+        var migration = new TetrahedralMigration(spyGrid, checker, router);
+        migration.checkMigrations(0L);
+
+        assertEquals(0, migration.getMetrics().getTotalMigrations());
+        assertEquals(1, migration.getMetrics().getFailureCount(), "one failure, counted once");
+        assertEquals(0, dst.entityCount(), "the rollback took the destination's copy out again");
+        assertEquals(1, src.entityCount());
+        assertCarried(src);
     }
 
     @Test

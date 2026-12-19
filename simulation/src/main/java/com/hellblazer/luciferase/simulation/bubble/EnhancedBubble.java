@@ -347,6 +347,8 @@ public class EnhancedBubble implements AutoCloseable {
      * Inserts into the spatial index and updates bounds, as {@link #addEntity} does.
      *
      * @param record the record to store; its position and velocity are copied
+     * @throws IllegalStateException if this bubble already holds an entity with the record's id (see
+     *                               {@link BubbleEntityStore#putRecord})
      */
     public void putRecord(EntityRecord record) {
         entityStore.putRecord(new BubbleEntityStore.BubbleEntityRecord(record.id(), record.position(), record.content(),
@@ -514,10 +516,16 @@ public class EnhancedBubble implements AutoCloseable {
      * @param velocity      velocity; zero for an entity added without one
      * @param type          entity type, or {@code null} when none is known
      * @param sensingRadius the largest distance at which another entity can change this entity's next move; zero
-     *                      for an entity that senses its own bubble only
+     *                      for an entity that senses its own bubble only; negative or NaN is refused
      */
     public record EntityRecord(String id, Point3f position, Object content, long addedBucket, Vector3f velocity,
                                EntityType type, float sensingRadius) {
+
+        public EntityRecord {
+            if (!(sensingRadius >= 0f)) {
+                throw new IllegalArgumentException("sensingRadius must be zero or positive, got " + sensingRadius);
+            }
+        }
 
         /** A record with zero velocity, a type taken from the content when it is an {@link EntityType}, and radius zero. */
         public EntityRecord(String id, Point3f position, Object content, long addedBucket) {

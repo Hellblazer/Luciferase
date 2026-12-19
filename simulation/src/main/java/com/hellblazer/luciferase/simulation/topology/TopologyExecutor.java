@@ -524,8 +524,12 @@ public class TopologyExecutor implements OperationTracker {
                 if (!current.equals(snapBubble)) {
                     boolean moved = accountant.moveBetweenBubbles(entityId, current, snapBubble);
                     if (moved) {
-                        restored++;
-                        moveRecordBack(entityId, holders.get(current), holders.get(snapBubble));
+                        // Count the entity restored only once its record has moved too.
+                        if (moveRecordBack(entityId, current, holders.get(current), snapBubble, holders.get(snapBubble))) {
+                            restored++;
+                        } else {
+                            failed++;
+                        }
                     } else {
                         log.error("ROLLBACK: moveBetweenBubbles({}, {} → {}) failed — entity may be orphaned",
                                  entityId, current, snapBubble);
@@ -571,24 +575,46 @@ public class TopologyExecutor implements OperationTracker {
      * in, so that the stores follow the accountant. Without it a failure after a split or collapse changed the
      * grid left every record in a discarded bubble (positions, velocities and types) while the accountant said
      * the entities were back.
+     * <p>
+     * It never throws: the rollback goes on with the remaining entities whatever happens here. If the
+     * destination refuses the record it goes back into the bubble it came from, so it is not lost.
+     *
+     * @return true if the record is now in {@code to} (or was already there); false if it could not be moved
      */
-    private void moveRecordBack(UUID entityId, EnhancedBubble from, EnhancedBubble to) {
+    boolean moveRecordBack(UUID entityId, UUID fromId, EnhancedBubble from, UUID toId, EnhancedBubble to) {
         if (from == null || to == null) {
-            log.error("ROLLBACK: cannot move the record of entity {} back: bubble {} is unknown",
-                      entityId, from == null ? "it came from" : "it returns to");
-            return;
+            log.error("ROLLBACK: cannot move the record of entity {} from bubble {} to bubble {}: no bubble object for {}",
+                      entityId, fromId, toId, from == null ? "the first" : "the second");
+            return false;
         }
         if (from == to) {
-            return;
+            return true;
         }
         try (var ignored = MutationLocks.lock(from, to)) {
             var record = from.takeRecord(entityId.toString());
             if (record == null) {
-                log.warn("ROLLBACK: bubble {} holds no record of entity {}; nothing to move back to {}",
-                         from.id(), entityId, to.id());
-                return;
+                log.warn("ROLLBACK: bubble {} holds no record of entity {}; nothing to move back to bubble {}",
+                         fromId, entityId, toId);
+                return false;
             }
-            to.putRecord(record);
+            try {
+                to.putRecord(record);
+                return true;
+            } catch (RuntimeException e) {
+                log.error("ROLLBACK: bubble {} refused the record of entity {} from bubble {}; putting it back",
+                          toId, entityId, fromId, e);
+                try {
+                    from.putRecord(record);
+                } catch (RuntimeException again) {
+                    log.error("ROLLBACK: the record of entity {} is lost: neither bubble {} nor bubble {} would take it",
+                              entityId, toId, fromId, again);
+                }
+                return false;
+            }
+        } catch (RuntimeException e) {
+            log.error("ROLLBACK: moving the record of entity {} from bubble {} to bubble {} failed", entityId, fromId,
+                      toId, e);
+            return false;
         }
     }
 
