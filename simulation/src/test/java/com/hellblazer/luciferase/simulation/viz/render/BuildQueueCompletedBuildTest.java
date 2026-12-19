@@ -162,4 +162,24 @@ class BuildQueueCompletedBuildTest {
             assertFalse(queue.isInFlight(key));
         }
     }
+
+    @Test
+    void buildKeyedThatReturnsNullLeavesKeyNotInFlight() throws Exception {
+        var facade = new OctreeSpatialIndexFacade(4, 8);
+        var key = populatedKey(facade);
+        var tracker = new DirtyTracker();
+        tracker.bump(key);
+        try (var builder = new RegionBuilder(1, 10, 8, 64, 60_000L, 3, new HeldExecutor()) {
+            @Override
+            public java.util.concurrent.CompletableFuture<BuiltKeyedRegion> buildKeyed(
+                    SpatialKey<?> k, SpatialIndexFacade f, long version) {
+                return null;
+            }
+        }) {
+            var queue = new BuildQueue(facade, tracker, builder, (k, v, d) -> fail("nothing was built"));
+            assertThrows(NullPointerException.class, () -> queue.submit(key, VISIBLE));
+            assertFalse(queue.isInFlight(key), "a null build future must not leave the key reserved");
+            queue.awaitBuilds().get(60, TimeUnit.SECONDS);
+        }
+    }
 }

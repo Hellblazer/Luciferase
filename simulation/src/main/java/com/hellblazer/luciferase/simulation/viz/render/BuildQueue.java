@@ -99,32 +99,37 @@ public final class BuildQueue {
         if (inFlight.putIfAbsent(key, done) != null) {
             return;
         }
-        var expectedVersion = dirtyTracker.version(key);
-        CompletableFuture<RegionBuilder.BuiltKeyedRegion> build;
         try {
-            build = builder.buildKeyed(key, facade, expectedVersion);
+            var expectedVersion = dirtyTracker.version(key);
+            builder.buildKeyed(key, facade, expectedVersion).whenComplete((result, err) -> {
+                try {
+                    // Store result BEFORE removing from inFlight. This guarantees that any
+                    // awaitBuilds() caller observing an empty inFlight will always find the result
+                    // already in pending.
+                    if (result != null) {
+                        pending.put(key, result);
+                    } else if (err != null) {
+                        // Swallowed failure: no pending entry → cache stays stale for this key
+                        // until a later resubmit succeeds. Count it and log at error so the
+                        // otherwise-silent staleness is observable (Luciferase-8pygn).
+                        long failureCount = totalBuildFailures.incrementAndGet();
+                        log.error("Build failed for key {} (cache left stale, lifetime failures={}): {}",
+                                  key, failureCount, err.getMessage(), err);
+                    }
+                } finally {
+                    // Always release the key, even if the body above throws, or awaitBuilds hangs.
+                    inFlight.remove(key, done);
+                    done.complete(null);
+                }
+            });
         } catch (Throwable e) {
-            // Undo the reservation so a later submit for this key can run.
+            // Any exit before the handler is attached (buildKeyed threw or returned null) leaves
+            // the reservation; release it so a later submit for this key can run. Both calls are
+            // no-ops if the handler has already released it.
             inFlight.remove(key, done);
             done.complete(null);
             throw e;
         }
-        build.whenComplete((result, err) -> {
-            // Store result BEFORE removing from inFlight. This guarantees that any awaitBuilds()
-            // caller observing an empty inFlight will always find the result already in pending.
-            if (result != null) {
-                pending.put(key, result);
-            } else if (err != null) {
-                // Swallowed failure: no pending entry → cache stays stale for this key
-                // until a later resubmit succeeds. Count it and log at error so the
-                // otherwise-silent staleness is observable (Luciferase-8pygn).
-                long failureCount = totalBuildFailures.incrementAndGet();
-                log.error("Build failed for key {} (cache left stale, lifetime failures={}): {}",
-                          key, failureCount, err.getMessage(), err);
-            }
-            inFlight.remove(key, done);
-            done.complete(null);
-        });
     }
 
     /**
