@@ -368,6 +368,8 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     /**
      * Binds {@code behavior} to {@code type} from the next tick on. Entities already spawned keep the sensing
      * radius their record carries, so a test can bind a behaviour that asks for more than the record allows. For tests.
+     * The run's largest sensing radius and its clearance check were fixed at construction and are not recomputed
+     * here, so a behaviour bound this way that declares a larger radius is not checked against the clearance.
      */
     void bindBehavior(EntityType type, EntityBehavior behavior) { behaviorOf.put(type, behavior); }
 
