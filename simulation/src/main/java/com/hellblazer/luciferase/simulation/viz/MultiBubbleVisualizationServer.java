@@ -73,6 +73,10 @@ public class MultiBubbleVisualizationServer {
     private record EntityFrame(long sequence, String json) {}
 
     private volatile Snapshot snapshot = Snapshot.EMPTY;
+
+    // Serialises the writers of {@link #snapshot} (publishTopology and the four setters), so a setter
+    // that read the old snapshot cannot write it back over a newer one. Readers take no lock.
+    private final Object snapshotLock = new Object();
     private volatile EntityFrame publishedFrame;
     private long lastBroadcastSequence = -1;
     private long frameSequence;
@@ -275,8 +279,10 @@ public class MultiBubbleVisualizationServer {
      */
     public void publishTopology(List<EnhancedBubble> bubbles, Map<UUID, Point3f[]> vertices, Map<UUID, Byte> types,
                                 Map<UUID, Map<String, Object>> spheres) {
-        this.snapshot = new Snapshot(List.copyOf(bubbles), Map.copyOf(vertices), Map.copyOf(types),
-                                     Map.copyOf(spheres));
+        var next = new Snapshot(List.copyOf(bubbles), Map.copyOf(vertices), Map.copyOf(types), Map.copyOf(spheres));
+        synchronized (snapshotLock) {
+            this.snapshot = next;
+        }
         log.debug("Topology published: {} bubbles", bubbles.size());
         broadcastBubbleBoundaries();
         startStreamingIfNeeded();
@@ -298,8 +304,10 @@ public class MultiBubbleVisualizationServer {
      * Set the bubbles to visualize (typically from TetreeBubbleGrid).
      */
     public void setBubbles(List<EnhancedBubble> bubbles) {
-        var old = snapshot;
-        this.snapshot = new Snapshot(List.copyOf(bubbles), old.vertices(), old.types(), old.spheres());
+        synchronized (snapshotLock) {
+            var old = snapshot;
+            this.snapshot = new Snapshot(List.copyOf(bubbles), old.vertices(), old.types(), old.spheres());
+        }
         log.debug("Bubbles set: {} bubbles", bubbles.size());
 
         // Broadcast bubble boundaries to connected clients
@@ -313,8 +321,10 @@ public class MultiBubbleVisualizationServer {
      * @param vertices Map from bubble UUID to array of 4 Point3f vertices
      */
     public void setBubbleVertices(Map<UUID, Point3f[]> vertices) {
-        var old = snapshot;
-        this.snapshot = new Snapshot(old.bubbles(), Map.copyOf(vertices), old.types(), old.spheres());
+        synchronized (snapshotLock) {
+            var old = snapshot;
+            this.snapshot = new Snapshot(old.bubbles(), Map.copyOf(vertices), old.types(), old.spheres());
+        }
         log.debug("Bubble vertices set: {} bubbles with tetrahedral geometry", vertices.size());
 
         // Re-broadcast bubble boundaries with vertices
@@ -334,8 +344,10 @@ public class MultiBubbleVisualizationServer {
      * @param types Map from bubble UUID to tetrahedral type (0-5)
      */
     public void setBubbleTypes(Map<UUID, Byte> types) {
-        var old = snapshot;
-        this.snapshot = new Snapshot(old.bubbles(), old.vertices(), Map.copyOf(types), old.spheres());
+        synchronized (snapshotLock) {
+            var old = snapshot;
+            this.snapshot = new Snapshot(old.bubbles(), old.vertices(), Map.copyOf(types), old.spheres());
+        }
         log.debug("Bubble types set: {} bubbles with type information", types.size());
 
         // Re-broadcast bubble boundaries with types
@@ -347,8 +359,10 @@ public class MultiBubbleVisualizationServer {
      * @param spheres Map from bubble UUID to sphere data (center: Point3f, radius: float)
      */
     public void setBubbleSpheres(Map<UUID, Map<String, Object>> spheres) {
-        var old = snapshot;
-        this.snapshot = new Snapshot(old.bubbles(), old.vertices(), old.types(), Map.copyOf(spheres));
+        synchronized (snapshotLock) {
+            var old = snapshot;
+            this.snapshot = new Snapshot(old.bubbles(), old.vertices(), old.types(), Map.copyOf(spheres));
+        }
         log.debug("Bubble spheres set: {} bubbles with inscribed sphere data", spheres.size());
 
         // Re-broadcast bubble boundaries with spheres

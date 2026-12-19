@@ -71,20 +71,33 @@ class PredatorPreyGridWebTest {
             var entityClient = new Collector();
             var bubbleClient = new Collector();
             var entitySocket = http.newWebSocketBuilder()
-                                   .buildAsync(URI.create("ws://localhost:" + port + "/ws/entities"), entityClient).join();
+                                   .buildAsync(URI.create("ws://localhost:" + port + "/ws/entities"), entityClient)
+                                   .get(10, TimeUnit.SECONDS);
             var bubbleSocket = http.newWebSocketBuilder()
-                                   .buildAsync(URI.create("ws://localhost:" + port + "/ws/bubbles"), bubbleClient).join();
+                                   .buildAsync(URI.create("ws://localhost:" + port + "/ws/bubbles"), bubbleClient)
+                                   .get(10, TimeUnit.SECONDS);
 
             try {
-                // Tick until a collapse has happened after at least three splits; pace the ticks so the
-                // 33 ms stream thread sends frames while the topology changes.
+                // Tick until a collapse has happened after at least three splits. A tick takes longer
+                // than the stream's 33 ms period, so frames go out while the topology changes.
                 for (int i = 0; i < 400 && (sim.splitsSucceeded() < 3 || sim.collapsesSucceeded() < 1); i++) {
                     sim.tick();
-                    Thread.sleep(5);
                 }
                 assertTrue(sim.splitsSucceeded() >= 3 && sim.collapsesSucceeded() >= 1,
                            "the run must cover 3 splits and a collapse");
-                Thread.sleep(400); // let the last messages arrive
+                // Wait for the messages still in flight: the bubble message for the last topology
+                // change, and a stream of entity frames. Polls to a deadline; no fixed wait.
+                int liveBubbles = sim.grid().getBubbleCount();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (System.nanoTime() < deadline) {
+                    var seen = new ArrayList<>(bubbleClient.messages);
+                    boolean lastArrived = !seen.isEmpty()
+                                          && count(seen.get(seen.size() - 1), "\"entityCount\"") == liveBubbles;
+                    if (lastArrived && entityClient.messages.size() > 10) {
+                        break;
+                    }
+                    Thread.sleep(20);
+                }
 
                 var bubbleMessages = new ArrayList<>(bubbleClient.messages);
                 // One message on connect, then one per topology check that split or collapsed something
