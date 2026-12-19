@@ -41,7 +41,7 @@ mvn exec:java \
   -Dexec.args="7081"
 ```
 
-Open `http://localhost:7081/predator-prey-grid.html`. The demo starts with 48 bubbles (cells of a partition that covers `[0,1024]^3`) and 1120 entities in the world `[0,512]^3`, which 6 of those cells fill: three herds of prey, scattered prey and 40 predators. A bubble holding more than 150 entities splits into 8 child bubbles; 8 sibling bubbles holding fewer than 60 entities in total collapse back into their parent. Each herd starts inside one cell (three splits at about 1 s) and then moves between 12 waypoints, so collapses and new splits follow, the first collapse at about 39 s. The page is a WebSocket view, not a JavaFX window. Details in [simple/README.md](simple/README.md).
+Open `http://localhost:7081/predator-prey-grid.html`. The demo starts with 6 bubbles (the six tetrahedra that fill the world `[0,512]^3`) and 1120 entities: three herds of prey, scattered prey and 40 predators. A bubble holding more than 150 entities splits into 8 child bubbles; 8 sibling bubbles holding fewer than 60 entities in total collapse back into their parent. Each herd starts inside one cell (three splits at about 1 s) and then moves between 12 waypoints, so collapses and new splits follow, the first collapse at about 39 s. The page is a WebSocket view, not a JavaFX window. Details in [simple/README.md](simple/README.md).
 
 ### 2. TwoNode migration (two processes)
 

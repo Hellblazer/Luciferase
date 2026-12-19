@@ -348,7 +348,57 @@ public class TetreeBubbleGrid {
             }
         }
 
-        // Materialize the partition.
+        materializePartition(partition.keySet(), level, targetFrameMs);
+        return level;
+    }
+
+    /**
+     * Creates the six leaves of one cube: the Kuhn tetrahedra of types 0 to 5 of the cube
+     * {@code [0,cubeEdge]^3}, at the level whose cube edge is {@code cubeEdge}. They tile the cube exactly,
+     * so a world of that edge has no leaf outside it.
+     * <p>
+     * {@link #createBubbles(int, WorldBounds, long)} cannot give this grid: its inclusion test is a closed
+     * overlap, so for the same world it also takes the seven cubes that only touch the world and returns
+     * 48 leaves, 42 of them outside it.
+     * <p>
+     * Any bubbles already in the grid are replaced. Like the other creation methods this is not
+     * thread-safe: build the grid before exposing it to concurrent readers.
+     *
+     * @param cubeEdge      the cube edge; it must be the cube edge of a level from 1 to the maximum
+     *                      refinement level, that is a power of two from 1 to 2^20
+     * @param targetFrameMs per-bubble frame-time budget
+     * @return the level of the six leaves
+     * @throws IllegalArgumentException if {@code cubeEdge} is not such an edge or {@code targetFrameMs <= 0}
+     */
+    public byte createOneCubeBubbles(float cubeEdge, long targetFrameMs) {
+        if (targetFrameMs <= 0) {
+            throw new IllegalArgumentException("Target frame time must be positive, got: " + targetFrameMs);
+        }
+        byte maxLevel = Constants.getMaxRefinementLevel();
+        byte level = -1;
+        // Level 0 is the root tetrahedron's level, not a cube of six leaves this grid can register.
+        for (byte l = 1; l <= maxLevel; l++) {
+            if (Constants.lengthAtLevel(l) == cubeEdge) {
+                level = l;
+                break;
+            }
+        }
+        if (level < 0) {
+            throw new IllegalArgumentException("cubeEdge must be the cube edge of a Tetree level from 1 to " + maxLevel
+                                               + " (a power of two from 1 to " + Constants.lengthAtLevel((byte) 1)
+                                               + "), got: " + cubeEdge);
+        }
+
+        var keys = new ArrayList<TetreeKey<?>>(6);
+        for (byte type = 0; type < 6; type++) {
+            keys.add(new Tet(0, 0, 0, level, type).tmIndex());
+        }
+        materializePartition(keys, level, targetFrameMs);
+        return level;
+    }
+
+    /** Replaces the grid's bubbles with one new bubble per key, all at {@code level}, and publishes the level. */
+    private void materializePartition(Collection<TetreeKey<?>> keys, byte level, long targetFrameMs) {
         indexLock.writeLock().lock();
         try {
             bubblesByKey.clear();
@@ -357,13 +407,12 @@ public class TetreeBubbleGrid {
             indexLock.writeLock().unlock();
         }
         neighborFinder.clearCache();
-        for (var entry : partition.entrySet()) {
+        for (var key : keys) {
             var bubble = new EnhancedBubble(UUID.randomUUID(), level, targetFrameMs);
-            addBubble(bubble, entry.getKey());
+            addBubble(bubble, key);
         }
 
         partitionLevel = level;
-        return level;
     }
 
     /**

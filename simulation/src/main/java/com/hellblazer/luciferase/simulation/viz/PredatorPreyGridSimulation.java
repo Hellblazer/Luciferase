@@ -50,7 +50,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <p>
  * The world is {@code [0,worldSize]^3} in raw Tetree coordinates, where {@link Config#worldSize()} is the
  * cube edge of a Tetree level; positions are not scaled. The grid is
- * a {@link TetreeBubbleGrid} partition ({@code createBubbles(int, WorldBounds, long)}): every point of
+ * a {@link TetreeBubbleGrid} partition of that one cube into its six Kuhn tetrahedra
+ * ({@link TetreeBubbleGrid#createOneCubeBubbles}): every point of
  * the world is owned by exactly one leaf bubble, and an entity's owner is always resolved by
  * {@link TetreeBubbleGrid#resolveLeafKey} (the deepest registered leaf containing the point), never by
  * ad hoc assignment.
@@ -71,8 +72,8 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     /** The world edge the herd waypoints, herd spread and spawn margin below were tuned for. */
     private static final float      REFERENCE_WORLD  = 100f;
-    /** Tetree coordinates run from 0 to 2^21, so a level's cube edge is a power of two up to this. */
-    private static final float      MAX_WORLD_SIZE   = 1 << 21;
+    /** The cube edge of level 1, the coarsest level a grid of six leaves can be made at. */
+    private static final float      MAX_WORLD_SIZE   = 1 << 20;
     public static final long        TICK_MS          = 50L;
     public static final int         PROBE_INTERVAL   = 100;
     private static final float      DELTA_TIME       = TICK_MS / 1000.0f;
@@ -91,8 +92,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
      * In the reference world the 12 points are in 12 different level-15 cells over 4 of the 8 cubes, at
      * least 8 units from a cell face and inside {@code [24,77]^3} (prey turn away from the world wall
      * within 23.5 units of it), ordered so that consecutive waypoints are far apart. That does not carry
-     * over: a world that is a level's cube edge is one cube of six leaves (the grid's other 42 leaves lie
-     * outside it and stay empty), so there the 12 waypoints share six leaves.
+     * over: the configured world is one cube of six leaves, so there the 12 waypoints share six leaves.
      */
     private static final Point3f[] HERD_CENTRES = {
         new Point3f(52f, 24f, 38f), new Point3f(72f, 48f, 30f), new Point3f(24f, 52f, 38f),
@@ -106,7 +106,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
      *
      * @param seed                   seed for every random source
      * @param worldSize              edge of the world cube {@code [0,worldSize]^3}; it must be the cube edge
-     *                               of a Tetree level (a power of two up to 2^21: 256, 512, 1024, and so
+     *                               of a Tetree level (a power of two up to 2^20: 256, 512, 1024, and so
      *                               on) and at least {@code 2^maxRefinementLevels}, so that a leaf can be
      *                               split that many times before level 21; any other value is refused
      * @param herdCount              prey herds, 1 to 12
@@ -156,7 +156,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         }
     }
 
-    /** True when {@code size} is {@code 2^(21-L)} for a Tetree level {@code L} from 0 to 21. */
+    /** True when {@code size} is {@code 2^(21-L)} for a Tetree level {@code L} from 1 to 21. */
     static boolean isLevelCubeEdge(float size) {
         if (!(size >= 1f) || size > MAX_WORLD_SIZE || size != (int) size) {
             return false;
@@ -208,7 +208,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         this.worldScale = config.worldSize() / REFERENCE_WORLD;
 
         grid = new TetreeBubbleGrid((byte) 21);
-        grid.createBubbles(1, world, 10L);
+        grid.createOneCubeBubbles(config.worldSize(), 10L);
 
         executor = new TopologyExecutor(grid, accountant, metrics);
         executor.setClock(simClock);

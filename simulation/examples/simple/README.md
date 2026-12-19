@@ -8,7 +8,7 @@
 
 ## Overview
 
-`PredatorPreyGridDemo` runs in one JVM. `PredatorPreyGridSimulation` builds a `TetreeBubbleGrid` partition (`createBubbles(1, WorldBounds(0, worldSize), 10)`). The world size is a setting, `Config.worldSize`, and must be the cube edge of a Tetree level (256, 512, 1024, and so on); any other value is refused. The demo's default is 512, which gives 48 level-12 cells: the six Kuhn tetrahedra of each of 8 cubes of edge 512. The cells cover the cube `[0,1024]^3`. Entities live in `[0,512]^3`, which is one of the 8 cubes, so 6 cells hold every entity and the other 42 lie outside the world box the page draws and stay empty. The page reads the world size from the server's bubble messages. The demo spawns 1120 entities: three herds of 260 prey, 300 scattered prey and 40 predators. Positions are raw Tetree coordinates; nothing is scaled.
+`PredatorPreyGridDemo` runs in one JVM. `PredatorPreyGridSimulation` builds a `TetreeBubbleGrid` partition of one cube (`createOneCubeBubbles(worldSize, 10)`): the six Kuhn tetrahedra of the cube `[0,worldSize]^3`. The world size is a setting, `Config.worldSize`, and must be the cube edge of a Tetree level (256, 512, 1024, and so on); any other value is refused. The demo's default is 512, which gives 6 level-12 cells that fill the world exactly. The page reads the world size from the server's bubble messages. The demo spawns 1120 entities: three herds of 260 prey, 300 scattered prey and 40 predators. Positions are raw Tetree coordinates; nothing is scaled.
 
 Entity ownership is the grid's router: after every move, `TetreeBubbleGrid.resolveLeafKey` returns the deepest leaf bubble that contains the entity's position, and the entity migrates there through `EntityAccountant.moveBetweenBubbles`.
 

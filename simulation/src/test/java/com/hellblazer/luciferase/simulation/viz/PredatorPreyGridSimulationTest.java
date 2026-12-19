@@ -57,7 +57,7 @@ class PredatorPreyGridSimulationTest {
         try (var sim = new PredatorPreyGridSimulation(defaults)) {
             int baseCells = sim.grid().getBubbleCount();
             int entities  = sim.probe().accountantTotal();
-            assertEquals(48, baseCells, "createBubbles(1, [0,512]) gives 48 cells: the six tetrahedra of each of 8 cubes of edge 512");
+            assertEquals(6, baseCells, "a world of 512 is one cube: its six Kuhn tetrahedra");
             assertEquals(12, sim.grid().getBaseLevel(), "a world of 512 is partitioned at level 12 (cube edge 512)");
             assertEquals(1120, entities);
             assertTrue(sim.probe().consistent());
@@ -85,7 +85,7 @@ class PredatorPreyGridSimulationTest {
 
             int baseCells = sim.grid().getBubbleCount();
             int entities  = sim.probe().accountantTotal();
-            assertEquals(48, baseCells, "createBubbles(1, [0,512]) gives 48 cells: the six tetrahedra of each of 8 cubes of edge 512");
+            assertEquals(6, baseCells, "a world of 512 is one cube: its six Kuhn tetrahedra");
             assertEquals(12, sim.grid().getBaseLevel(), "a world of 512 is partitioned at level 12 (cube edge 512)");
             assertEquals(186, entities);
             assertTrue(sim.probe().consistent());
@@ -172,7 +172,7 @@ class PredatorPreyGridSimulationTest {
     /** The world size must be the cube edge of a Tetree level; anything else is refused, and the message names it. */
     @Test
     void worldSizeMustBeALevelsCubeEdge() {
-        for (float refused : new float[] { 100f, 300f, 0f, -512f, 384f, 4194304f, Float.NaN }) {
+        for (float refused : new float[] { 100f, 300f, 0f, -512f, 384f, 2097152f, 4194304f, Float.NaN }) {
             var e = assertThrows(IllegalArgumentException.class, () -> withWorldSize(refused),
                                  "a world of " + refused + " must be refused");
             assertTrue(e.getMessage().contains(Float.toString(refused)), "the message must name the value: " + e.getMessage());
