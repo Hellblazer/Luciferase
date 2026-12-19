@@ -82,6 +82,13 @@ import java.util.function.Supplier;
  *       duplicate: the same id is refused again.</li>
  * </ul>
  * <p>
+ * <b>Clearance (RDR-024 step 4).</b> A split whose children would have a clearance (cube edge over the square
+ * root of 3) at or below R_max is refused before anything changes, and counted in
+ * {@link TopologyMetrics#splitsRefusedByClearance()}. R_max is fixed at construction; the default 0 refuses
+ * nothing. The check is here because this is the only code that performs a split: the executor and a splitter
+ * used directly both run through {@link #execute}. {@link SplitProposal#validate} does not see R_max, so a
+ * consensus path would approve a split that this splitter then refuses.
+ * <p>
  * The 8 children are in the grid from step 4, before any lock is taken, so a writer can already route to and
  * add to them while the split runs.
  * <p>
@@ -108,13 +115,14 @@ public class BubbleSplitter {
     // Pluggable UUID supplier for deterministic testing - defaults to random UUIDs
     private volatile Supplier<UUID> uuidSupplier = UUID::randomUUID;
 
-    // R_max, the run's largest sensing radius (RDR-024 step 4); 0 means no behaviour senses, which always passes
-    private volatile float maxSensingRadius = 0f;
+    // R_max, the run's largest sensing radius (RDR-024 step 4); fixed at construction. 0 means no behaviour senses
+    private final float maxSensingRadius;
 
     /**
      * Creates a bubble splitter with default LongestAxisStrategy.
      * <p>
-     * Backward-compatible constructor - preserves existing behavior.
+     * Backward-compatible constructor - preserves existing behavior. The maximum sensing radius is 0: no
+     * behaviour senses, so no split is refused for clearance.
      *
      * @param bubbleGrid        the bubble grid
      * @param accountant        the entity accountant for atomic transfers
@@ -124,7 +132,24 @@ public class BubbleSplitter {
      */
     public BubbleSplitter(TetreeBubbleGrid bubbleGrid, EntityAccountant accountant, OperationTracker operationTracker,
                           TopologyMetrics metrics) {
-        this(bubbleGrid, accountant, operationTracker, metrics, SplitPlaneStrategies.longestAxis());
+        this(bubbleGrid, accountant, operationTracker, metrics, SplitPlaneStrategies.longestAxis(), 0f);
+    }
+
+    /**
+     * Creates a bubble splitter with default LongestAxisStrategy that refuses a split whose children would have
+     * a clearance at or below {@code maxSensingRadius} (RDR-024 step 4).
+     *
+     * @param bubbleGrid        the bubble grid
+     * @param accountant        the entity accountant for atomic transfers
+     * @param operationTracker  the operation tracker for rollback support
+     * @param metrics           the metrics tracker for operational monitoring
+     * @param maxSensingRadius  R_max, zero or positive; 0 means no behaviour senses, so no split is refused
+     * @throws NullPointerException     if any reference parameter is null
+     * @throws IllegalArgumentException if {@code maxSensingRadius} is NaN or negative
+     */
+    public BubbleSplitter(TetreeBubbleGrid bubbleGrid, EntityAccountant accountant, OperationTracker operationTracker,
+                          TopologyMetrics metrics, float maxSensingRadius) {
+        this(bubbleGrid, accountant, operationTracker, metrics, SplitPlaneStrategies.longestAxis(), maxSensingRadius);
     }
 
     /**
@@ -143,6 +168,27 @@ public class BubbleSplitter {
      */
     public BubbleSplitter(TetreeBubbleGrid bubbleGrid, EntityAccountant accountant, OperationTracker operationTracker,
                           TopologyMetrics metrics, SplitPlaneStrategy strategy) {
+        this(bubbleGrid, accountant, operationTracker, metrics, strategy, 0f);
+    }
+
+    /**
+     * Creates a bubble splitter with custom split plane strategy and a maximum sensing radius.
+     *
+     * @param bubbleGrid        the bubble grid
+     * @param accountant        the entity accountant for atomic transfers
+     * @param operationTracker  the operation tracker for rollback support
+     * @param metrics           the metrics tracker for operational monitoring
+     * @param strategy          the split plane calculation strategy (legacy; unused for keys)
+     * @param maxSensingRadius  R_max, zero or positive; 0 means no behaviour senses, so no split is refused
+     * @throws NullPointerException     if any reference parameter is null
+     * @throws IllegalArgumentException if {@code maxSensingRadius} is NaN or negative
+     */
+    public BubbleSplitter(TetreeBubbleGrid bubbleGrid, EntityAccountant accountant, OperationTracker operationTracker,
+                          TopologyMetrics metrics, SplitPlaneStrategy strategy, float maxSensingRadius) {
+        if (!(maxSensingRadius >= 0f)) {
+            throw new IllegalArgumentException("maxSensingRadius must be zero or positive, got " + maxSensingRadius);
+        }
+        this.maxSensingRadius = maxSensingRadius;
         this.bubbleGrid       = Objects.requireNonNull(bubbleGrid,       "bubbleGrid must not be null");
         this.accountant       = Objects.requireNonNull(accountant,       "accountant must not be null");
         this.operationTracker = Objects.requireNonNull(operationTracker, "operationTracker must not be null");
@@ -163,22 +209,7 @@ public class BubbleSplitter {
         this.uuidSupplier = Objects.requireNonNull(uuidSupplier, "uuidSupplier must not be null");
     }
 
-    /**
-     * Sets R_max, the largest sensing radius of the run (RDR-024 step 4). A split whose children would have a
-     * clearance (cube edge over the square root of 3) at or below it is refused before anything changes, and
-     * counted in {@link TopologyMetrics#splitsRefusedByClearance()}. The default 0 never refuses.
-     *
-     * @param maxSensingRadius zero or positive
-     * @throws IllegalArgumentException if it is NaN or negative
-     */
-    public void setMaxSensingRadius(float maxSensingRadius) {
-        if (!(maxSensingRadius >= 0f)) {
-            throw new IllegalArgumentException("maxSensingRadius must be zero or positive, got " + maxSensingRadius);
-        }
-        this.maxSensingRadius = maxSensingRadius;
-    }
-
-    /** R_max as set by {@link #setMaxSensingRadius(float)}; 0 when none was set. */
+    /** R_max, fixed at construction; 0 when none was given (no split is refused for clearance). */
     public float maxSensingRadius() {
         return maxSensingRadius;
     }
@@ -258,7 +289,7 @@ public class BubbleSplitter {
             log.warn("[SPLIT-{}] Bubble {} split refused: children at level {} have clearance {} and R_max is {}",
                      correlationId, sourceBubbleId, childLevelForClearance, childClearance, rMax);
             metrics.recordSplitFailure(TopologyMetrics.SPLIT_REFUSED_CLEARANCE);
-            return SplitExecutionResult.failure(
+            return SplitExecutionResult.refusal(
                 "split refused: R_max " + rMax + " is not below the clearance " + childClearance
                 + " of the children at level " + childLevelForClearance + " (cube edge "
                 + Constants.lengthAtLevel(childLevelForClearance) + ", clearance = edge / sqrt(3)); source="
@@ -468,7 +499,7 @@ public class BubbleSplitter {
             log.error("[SPLIT-{}] Entity validation failed: {}", correlationId, validation.details());
             return new SplitExecutionResult(false,
                                             "Entity validation failed: " + validation.details().get(0),
-                                            allChildIds, entitiesBefore, entitiesBefore, 0, false);
+                                            allChildIds, entitiesBefore, entitiesBefore, 0, false, false);
         }
 
         log.info("[SPLIT-{}] Bey split successful: {} redistributed across 8 children "
@@ -479,7 +510,7 @@ public class BubbleSplitter {
         metrics.recordSplitSuccess();
 
         return new SplitExecutionResult(true, "Bey split successful",
-                                        allChildIds, entitiesBefore, entitiesBefore, entitiesRedistributed, false);
+                                        allChildIds, entitiesBefore, entitiesBefore, entitiesRedistributed, false, false);
     }
 
     // -----------------------------------------------------------------------
@@ -583,6 +614,9 @@ public class BubbleSplitter {
      *                              after the snapshot would be reverted in the accountant but not in the stores.
      *                              False on success, and on the failure after the source was removed, which leaves
      *                              the grid changed and needs the caller's rollback.
+     * @param refused               true only for a clearance refusal: the split was declined before anything
+     *                              was read or changed, so there is nothing to roll back and a caller can
+     *                              return the result as it is
      */
     public record SplitExecutionResult(
         boolean success,
@@ -591,11 +625,17 @@ public class BubbleSplitter {
         int entitiesBefore,
         int entitiesAfter,
         int entitiesRedistributed,
-        boolean stateRestored
+        boolean stateRestored,
+        boolean refused
     ) {
         /** Failure that changed nothing, or that the splitter rolled back completely. */
         static SplitExecutionResult failure(String reason) {
-            return new SplitExecutionResult(false, reason, List.of(), 0, 0, 0, true);
+            return new SplitExecutionResult(false, reason, List.of(), 0, 0, 0, true, false);
+        }
+
+        /** The clearance refusal: nothing was read or changed. */
+        static SplitExecutionResult refusal(String reason) {
+            return new SplitExecutionResult(false, reason, List.of(), 0, 0, 0, true, true);
         }
     }
 }

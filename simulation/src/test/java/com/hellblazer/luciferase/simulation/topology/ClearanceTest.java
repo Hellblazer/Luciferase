@@ -16,12 +16,22 @@
  */
 package com.hellblazer.luciferase.simulation.topology;
 
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.luciferase.lucien.tetree.Tet;
+import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.TetreeBubbleGrid;
+import com.hellblazer.luciferase.simulation.distributed.integration.EntityAccountant;
+import com.hellblazer.luciferase.simulation.entity.EntityType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
+import java.math.BigDecimal;
+import java.math.MathContext;
 import java.util.ArrayList;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -102,5 +112,77 @@ class ClearanceTest {
 
         assertDoesNotThrow(() -> Clearance.require(grid, Math.nextDown(clearance)));
         assertDoesNotThrow(() -> Clearance.require(grid, 0f));
+    }
+
+    /**
+     * An independent oracle for the float rounding: with exact decimal arithmetic, the largest radius the check
+     * accepts (the float below the rounded clearance) is strictly below the true clearance edge/sqrt(3), and the
+     * rounded clearance is within one float step of it, at every level from 1 to 21.
+     */
+    @Test
+    void theRoundedClearanceIsWithinOneStepOfTheExactValueAndTheLargestAcceptedRadiusIsBelowIt() {
+        var mc = new MathContext(60);
+        var sqrt3 = new BigDecimal(3).sqrt(mc);
+        int levels = 0;
+        for (byte level = 1; level <= 21; level++) {
+            levels++;
+            var exact = new BigDecimal(1L << (21 - level)).divide(sqrt3, mc);
+            float rounded = Clearance.ofLevel(level);
+            float largestAccepted = Math.nextDown(rounded);
+            assertTrue(Clearance.allows(largestAccepted, rounded), "level " + level);
+            assertTrue(new BigDecimal((double) largestAccepted).compareTo(exact) < 0,
+                       "level " + level + ": the largest accepted radius " + largestAccepted + " must be below " + exact);
+            var error = new BigDecimal((double) rounded).subtract(exact).abs();
+            assertTrue(error.compareTo(new BigDecimal((double) Math.ulp(rounded))) <= 0,
+                       "level " + level + ": " + rounded + " is more than one float step from " + exact);
+        }
+        assertEquals(21, levels);
+    }
+
+    /**
+     * Mixed levels: after one leaf of a one-cube grid is split, the smallest leaf present is the children's, wherever
+     * that leaf sits in the grid's iteration order, and {@code require} refuses a radius the base leaves alone allow.
+     */
+    @Test
+    void theSmallestLeafPresentIsTheDeepestWhateverTheSplitLeafIs() {
+        int leavesTried = 0;
+        for (int which = 0; which < 6; which++) {
+            grid = new TetreeBubbleGrid((byte) 21);
+            grid.createOneCubeBubbles(512f, 10L);
+            var accountant = new EntityAccountant();
+            var executor = new TopologyExecutor(grid, accountant, new TopologyMetrics());
+            var keys = new ArrayList<>(grid.getBubblesWithKeys().keySet());
+            keys.sort(java.util.Comparator.comparing(Object::toString));
+            var key = keys.get(which);
+            var leaf = grid.getBubblesWithKeys().get(key);
+            var tet = Tet.tetrahedron(key);
+            var v = tet.coordinates();
+            var centre = new Point3f((v[0].x + v[1].x + v[2].x + v[3].x) / 4f, (v[0].y + v[1].y + v[2].y + v[3].y) / 4f,
+                                     (v[0].z + v[1].z + v[2].z + v[3].z) / 4f);
+            for (int i = 0; i < 4; i++) {
+                var id = new UUID(which, i);
+                leaf.putRecord(new EnhancedBubble.EntityRecord(id.toString(), centre, EntityType.PREY, 0L,
+                                                               new Vector3f(), EntityType.PREY, 0f));
+                accountant.register(leaf.id(), id);
+            }
+            assertEquals(12, Clearance.smallestLeafLevel(grid));
+            float baseOnlyAllows = Clearance.ofEdge(512f) - 1f;   // below the base leaves' 295.6, above the children's 147.8
+            assertDoesNotThrow(() -> Clearance.require(grid, baseOnlyAllows));
+
+            var result = executor.execute(new SplitProposal(UUID.randomUUID(), leaf.id(),
+                                                            new SplitPlane(new Point3f(1f, 0f, 0f), 0f),
+                                                            DigestAlgorithm.DEFAULT.getOrigin(), 1_000L));
+            assertTrue(result.success(), result.message());
+            assertEquals(5 + 8, grid.getBubbleCount());
+            assertEquals(13, Clearance.smallestLeafLevel(grid), "leaf " + which);
+            assertEquals(Clearance.ofEdge(256f), Clearance.ofSmallestLeaf(grid));
+            var refused = assertThrows(IllegalArgumentException.class, () -> Clearance.require(grid, baseOnlyAllows));
+            assertTrue(refused.getMessage().contains(Float.toString(baseOnlyAllows)), refused.getMessage());
+            assertTrue(refused.getMessage().contains(Float.toString(Clearance.ofEdge(256f))), refused.getMessage());
+            leavesTried++;
+            tearDown();
+            grid = null;
+        }
+        assertEquals(6, leavesTried);
     }
 }

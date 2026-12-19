@@ -113,7 +113,11 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
      * @param worldSize              edge of the world cube {@code [0,worldSize]^3}; it must be the cube edge
      *                               of a Tetree level (a power of two up to 2^20: 256, 512, 1024, and so
      *                               on) and at least {@code 2^maxRefinementLevels}, so that a leaf can be
-     *                               split that many times before level 21; any other value is refused
+     *                               split that many times before level 21; any other value is refused. With
+     *                               the demo's behaviours (R_max 45, the pack hunters' radius) the world must
+     *                               also be at least 128: a smaller world has leaves whose clearance (edge over
+     *                               the square root of 3) is not above 45, and the simulation constructor fails
+     *                               with R_max and the clearance in the message (RDR-024 step 4)
      * @param herdCount              prey herds, 1 to 12
      * @param preyPerHerd            prey spawned around each herd centre
      * @param scatteredPrey          prey spawned uniformly over the world
@@ -204,6 +208,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     private final Map<UUID, Long>          noCollapseUntil = new HashMap<>();
     private final AtomicInteger            splitsOk        = new AtomicInteger();
     private final AtomicInteger            splitsFailed    = new AtomicInteger();
+    private final AtomicInteger            splitsNotProposed = new AtomicInteger();
     private final AtomicInteger            collapsesOk     = new AtomicInteger();
     private final AtomicInteger            collapsesFailed = new AtomicInteger();
     private final AtomicInteger            mergeEvents     = new AtomicInteger();
@@ -227,13 +232,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         grid = new TetreeBubbleGrid((byte) 21);
         grid.createOneCubeBubbles(config.worldSize(), 10L);
 
-        executor = new TopologyExecutor(grid, accountant, metrics);
-        executor.setClock(simClock);
-        executor.addListener(this::onTopologyEvent);
-
-        densityMonitor = new DensityMonitor(config.splitThreshold(), Math.max(1, config.collapseThreshold() / 8));
-        densityMonitor.setClock(simClock);
-
+        // The behaviours do not depend on the grid or the executor, so R_max is known before the executor is built.
         preyBehavior = new PreyBehavior(35.0f, 18.0f, 25.0f, 0.6f, 1.5f, 1.0f, 1.0f, 3.0f, world,
                                         new Random(config.seed() + 1));
         predatorBehavior = new PackHuntingBehavior(45.0f, 13.0f, 18.0f, 0.8f, world,
@@ -241,19 +240,24 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         behaviorOf.put(EntityType.PREY, preyBehavior);
         behaviorOf.put(EntityType.PREDATOR, predatorBehavior);
 
-        // RDR-024 step 4: R_max must be below the clearance of the smallest leaf present, and of every leaf a split makes.
+        // RDR-024 step 4. R_max must be below the clearance of the smallest leaf present: the executor checks that
+        // against the grid when it is built. A later split is checked by the splitter, which has R_max for good.
         float rMax = 0f;
         for (var behavior : behaviorOf.values()) {
             rMax = Math.max(rMax, behavior.sensingRadius());
         }
         maxSensingRadius = rMax;
         try {
-            Clearance.require(grid, rMax);
+            executor = new TopologyExecutor(grid, accountant, metrics, rMax);
         } catch (IllegalArgumentException refused) {
             close();
             throw new IllegalArgumentException("worldSize " + config.worldSize() + ": " + refused.getMessage(), refused);
         }
-        executor.setMaxSensingRadius(rMax);
+        executor.setClock(simClock);
+        executor.addListener(this::onTopologyEvent);
+
+        densityMonitor = new DensityMonitor(config.splitThreshold(), Math.max(1, config.collapseThreshold() / 8));
+        densityMonitor.setClock(simClock);
 
         spawn();
         densityMonitor.update(accountant.getDistribution());
@@ -289,8 +293,21 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     public int splitsFailed() { return splitsFailed.get(); }
 
-    /** Splits the clearance check refused (also counted in {@link #splitsFailed()}); RDR-024 Day 2 counter. */
-    public long splitsRefusedByClearance() { return metrics.splitsRefusedByClearance(); }
+    /**
+     * RDR-024 Day 2 counter "splits refused by the clearance check": the sum of {@link #splitsNotProposedForClearance()}
+     * and the splitter's own refusals ({@code executor().getMetrics().splitsRefusedByClearance()}). Neither is in
+     * {@link #splitsFailed()}, which counts splits that were executed and failed.
+     */
+    public long splitsRefusedByClearance() {
+        return splitsNotProposed.get() + metrics.splitsRefusedByClearance();
+    }
+
+    /**
+     * Times a leaf above the split threshold was skipped because its children's clearance would not be above R_max:
+     * once per topology check per such leaf, with no proposal built. The splitter's own refusal still enforces the
+     * bound; this is the demo's cheap pre-check.
+     */
+    public long splitsNotProposedForClearance() { return splitsNotProposed.get(); }
 
     /** R_max, the largest sensing radius over the run's behaviours. */
     float maxSensingRadius() { return maxSensingRadius; }
@@ -494,7 +511,12 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
      * next float below the edge is the bound there.
      */
     float innerMax() {
-        return Math.min(world.max() - POSITION_EPSILON, Math.nextDown(world.max()));
+        return innerMax(world.max());
+    }
+
+    /** {@link #innerMax()} as a function of the world size alone. */
+    static float innerMax(float worldSize) {
+        return Math.min(worldSize - POSITION_EPSILON, Math.nextDown(worldSize));
     }
 
     private void reflect(Point3f p, Vector3f v) {
@@ -598,12 +620,25 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
             if (key == null || Tet.tetrahedron(key).l() >= grid.getBaseLevel() + config.maxRefinementLevels()) {
                 continue;
             }
+            // RDR-024 step 4: no proposal for a leaf whose children would not clear R_max. The splitter enforces the
+            // same bound; skipping here saves the snapshot and the retry delay of a refusal.
+            var childLevel = (byte) (Tet.tetrahedron(key).l() + 1);
+            if (!Clearance.allows(maxSensingRadius, Clearance.ofLevel(childLevel))) {
+                splitsNotProposed.incrementAndGet();
+                continue;
+            }
             // The Bey splitter ignores the plane; it only has to be non-null.
             var plane = new SplitPlane(new Point3f(1f, 0f, 0f), Tet.tetrahedron(key).coordinates()[0].x);
+            long refusedBefore = metrics.splitsRefusedByClearance();
             var result = executor.execute(new SplitProposal(UUID.randomUUID(), bubble.id(), plane,
                                                             DigestAlgorithm.DEFAULT.getOrigin(),
                                                             simClock.currentTimeMillis()));
-            if (result.success()) {
+            if (!result.success() && metrics.splitsRefusedByClearance() > refusedBefore) {
+                // Refused by the splitter, not executed: not a failed split. Unreachable while the check above
+                // agrees with the splitter's.
+                noSplitUntil.put(bubble.id(), tick + FAILED_SPLIT_RETRY_TICKS);
+                log.warn("SPLIT refused tick={} bubble={}: {}", tick, bubble.id(), result.message());
+            } else if (result.success()) {
                 splitsOk.incrementAndGet();
                 changed = true;
                 log.info("SPLIT ok tick={} bubble={} entities={} -> {} bubbles", tick, bubble.id(), count,

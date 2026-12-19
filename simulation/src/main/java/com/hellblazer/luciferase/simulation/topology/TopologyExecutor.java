@@ -79,7 +79,7 @@ import java.util.function.Supplier;
  * a complete sibling set. Move is not yet implemented and returns a failure.
  * <p>
  * <b>Clearance (RDR-024 step 4).</b> The splitter refuses a {@link SplitProposal} whose children would have a
- * clearance at or below {@link #setMaxSensingRadius R_max}. The check is in {@link BubbleSplitter#execute}, the
+ * clearance at or below R_max (fixed at construction). The check is in {@link BubbleSplitter#execute}, the
  * one place a split runs, so it covers this executor and a splitter used directly. A refusal changes nothing
  * and is counted in {@link TopologyMetrics#splitsRefusedByClearance()}.
  * <p>
@@ -111,7 +111,8 @@ public class TopologyExecutor implements OperationTracker {
     private final ThreadLocal<List<GridOperation>> operationHistory = ThreadLocal.withInitial(ArrayList::new);
 
     /**
-     * Creates a topology executor.
+     * Creates a topology executor with no sensing-radius limit: R_max is 0 (no behaviour senses), so no split
+     * is refused for clearance.
      *
      * @param bubbleGrid the bubble grid
      * @param accountant the entity accountant for atomic transfers
@@ -119,11 +120,36 @@ public class TopologyExecutor implements OperationTracker {
      * @throws NullPointerException if any parameter is null
      */
     public TopologyExecutor(TetreeBubbleGrid bubbleGrid, EntityAccountant accountant, TopologyMetrics metrics) {
+        this(bubbleGrid, accountant, metrics, 0f);
+    }
+
+    /**
+     * Creates a topology executor that refuses a split whose children would have a clearance at or below
+     * {@code maxSensingRadius} (RDR-024 step 4). The limit is fixed for the life of the executor. A non-zero
+     * limit is checked against the grid now, so an executor is never built over a grid whose smallest leaf
+     * already violates the bound.
+     *
+     * @param bubbleGrid       the bubble grid
+     * @param accountant       the entity accountant for atomic transfers
+     * @param metrics          the metrics tracker for operational monitoring
+     * @param maxSensingRadius R_max, zero or positive; 0 means no behaviour senses, so no split is refused
+     * @throws NullPointerException     if any reference parameter is null
+     * @throws IllegalArgumentException if {@code maxSensingRadius} is NaN or negative, or is not below the
+     *                                  clearance of the grid's smallest leaf (the message names both numbers)
+     */
+    public TopologyExecutor(TetreeBubbleGrid bubbleGrid, EntityAccountant accountant, TopologyMetrics metrics,
+                            float maxSensingRadius) {
         this.bubbleGrid = java.util.Objects.requireNonNull(bubbleGrid, "bubbleGrid must not be null");
         this.accountant = java.util.Objects.requireNonNull(accountant, "accountant must not be null");
         this.metrics = java.util.Objects.requireNonNull(metrics, "metrics must not be null");
+        if (!(maxSensingRadius >= 0f)) {
+            throw new IllegalArgumentException("maxSensingRadius must be zero or positive, got " + maxSensingRadius);
+        }
+        if (maxSensingRadius > 0f) {
+            Clearance.require(bubbleGrid, maxSensingRadius);
+        }
 
-        this.splitter = new BubbleSplitter(bubbleGrid, accountant, this, metrics);
+        this.splitter = new BubbleSplitter(bubbleGrid, accountant, this, metrics, maxSensingRadius);
         this.merger = new BubbleMerger(bubbleGrid, accountant, this, metrics);
         this.mover = new BubbleMover(bubbleGrid, accountant, metrics);
         this.executionLock = new ReentrantLock();
@@ -138,19 +164,7 @@ public class TopologyExecutor implements OperationTracker {
         return metrics;
     }
 
-    /**
-     * Sets R_max, the run's largest sensing radius, on the splitter that executes every {@link SplitProposal}
-     * (RDR-024 step 4). A split whose children would have a clearance at or below it is refused and counted in
-     * {@link TopologyMetrics#splitsRefusedByClearance()}. The default 0 never refuses.
-     *
-     * @param maxSensingRadius zero or positive
-     * @throws IllegalArgumentException if it is NaN or negative
-     */
-    public void setMaxSensingRadius(float maxSensingRadius) {
-        splitter.setMaxSensingRadius(maxSensingRadius);
-    }
-
-    /** R_max as set by {@link #setMaxSensingRadius(float)}; 0 when none was set. */
+    /** R_max, fixed at construction; 0 when none was given (no split is refused for clearance). */
     public float maxSensingRadius() {
         return splitter.maxSensingRadius();
     }
@@ -284,6 +298,13 @@ public class TopologyExecutor implements OperationTracker {
             switch (proposal) {
                 case SplitProposal split -> {
                     var result = splitter.execute(split);
+                    if (result.refused()) {
+                        // Declined before anything was read or changed: no rollback, no snapshot replay.
+                        fireEvent(new SplitEvent(uuidSupplier.get(), clock.currentTimeMillis(), split.sourceBubble(),
+                                                 result.childBubbleIds(), 0, false));
+                        return new TopologyExecutionResult(false, result.message(), totalBefore, totalBefore,
+                                                           List.of());
+                    }
                     success = result.success();
                     message = result.message();
                     if (!success) {

@@ -32,7 +32,6 @@ import javax.vecmath.Vector3f;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
@@ -81,7 +80,7 @@ class ClearanceSplitApprovalTest {
     @Test
     void aSplitWhoseChildrenHaveExactlyTheClearanceIsRefusedAndLeavesEverythingAsItWas() {
         float childClearance = Clearance.ofEdge(256f);
-        executor.setMaxSensingRadius(childClearance);
+        executor = executorWith(childClearance);
         var before = layout();
         var recordsBefore = records(source);
 
@@ -104,7 +103,7 @@ class ClearanceSplitApprovalTest {
     /** Both numbers appear in the refusal: R_max and the children's clearance. */
     @Test
     void theRefusalNamesBothNumbers() {
-        executor.setMaxSensingRadius(200f);
+        executor = executorWith(200f);
 
         var result = executor.execute(splitProposal(source));
 
@@ -116,7 +115,7 @@ class ClearanceSplitApprovalTest {
     /** R_max just below the children's clearance: the split goes through and nothing is counted. */
     @Test
     void aSplitWhoseChildrenHaveJustMoreThanRMaxIsAccepted() {
-        executor.setMaxSensingRadius(Math.nextDown(Clearance.ofEdge(256f)));
+        executor = executorWith(Math.nextDown(Clearance.ofEdge(256f)));
 
         var result = executor.execute(splitProposal(source));
 
@@ -141,7 +140,7 @@ class ClearanceSplitApprovalTest {
     /** A split can be fine and the split of its child not: the second is refused and counted, the first stands. */
     @Test
     void theSplitOfAChildIsRefusedWhenOnlyTheFirstLevelClears() {
-        executor.setMaxSensingRadius(100f);   // below 147.8 (level 13), above 73.9 (level 14)
+        executor = executorWith(100f);   // below 147.8 (level 13), above 73.9 (level 14)
         assertTrue(executor.execute(splitProposal(source)).success());
         var child = grid.getAllBubbles().stream().filter(b -> accountant.entitiesInBubble(b.id()).size() > 0)
                         .findFirst().orElseThrow();
@@ -164,7 +163,7 @@ class ClearanceSplitApprovalTest {
     /** A second refusal is a second count: the counter is cumulative. */
     @Test
     void everyRefusalIsCounted() {
-        executor.setMaxSensingRadius(400f);
+        executor = executorWith(200f);   // below the base leaves' 295.6, above the children's 147.8
         executor.execute(splitProposal(source));
         executor.execute(splitProposal(source));
         assertEquals(2L, metrics.splitsRefusedByClearance());
@@ -173,8 +172,7 @@ class ClearanceSplitApprovalTest {
     /** The check is in the splitter, so a caller that runs a splitter without the executor is covered too. */
     @Test
     void aSplitterRunDirectlyRefusesToo() {
-        var splitter = new BubbleSplitter(grid, accountant, executor, metrics);
-        splitter.setMaxSensingRadius(Clearance.ofEdge(256f));
+        var splitter = new BubbleSplitter(grid, accountant, executor, metrics, Clearance.ofEdge(256f));
         var before = layout();
 
         var result = splitter.execute(splitProposal(source));
@@ -185,22 +183,62 @@ class ClearanceSplitApprovalTest {
         assertEquals(ENTITIES, source.entityCount());
         assertEquals(1L, metrics.splitsRefusedByClearance());
 
-        splitter.setMaxSensingRadius(Math.nextDown(Clearance.ofEdge(256f)));
-        assertTrue(splitter.execute(splitProposal(source)).success());
+        var lenient = new BubbleSplitter(grid, accountant, executor, metrics, Math.nextDown(Clearance.ofEdge(256f)));
+        assertTrue(lenient.execute(splitProposal(source)).success());
         assertEquals(1L, metrics.splitsRefusedByClearance(), "an accepted split is not counted");
     }
 
-    /** A radius that is NaN or negative is not accepted as the limit. */
+    /** A radius that is NaN or negative is not accepted as the limit, by either constructor. */
     @Test
     void theLimitMustBeZeroOrPositive() {
-        assertThrows(IllegalArgumentException.class, () -> executor.setMaxSensingRadius(Float.NaN));
-        assertThrows(IllegalArgumentException.class, () -> executor.setMaxSensingRadius(-1f));
+        assertThrows(IllegalArgumentException.class, () -> new TopologyExecutor(grid, accountant, metrics, Float.NaN));
+        assertThrows(IllegalArgumentException.class, () -> new TopologyExecutor(grid, accountant, metrics, -1f));
         assertThrows(IllegalArgumentException.class,
-                     () -> new BubbleSplitter(grid, accountant, executor, metrics).setMaxSensingRadius(-0.5f));
+                     () -> new BubbleSplitter(grid, accountant, executor, metrics, -0.5f));
+        assertThrows(IllegalArgumentException.class,
+                     () -> new BubbleSplitter(grid, accountant, executor, metrics, Float.NaN));
         assertEquals(0f, executor.maxSensingRadius());
+        assertEquals(0f, new BubbleSplitter(grid, accountant, executor, metrics).maxSensingRadius());
+    }
+
+    /** An executor is never built over a grid whose smallest leaf already violates the bound. */
+    @Test
+    void anExecutorCannotBeBuiltOverAGridThatViolatesTheBound() {
+        float baseClearance = Clearance.ofEdge(512f);   // 295.6
+        var equal = assertThrows(IllegalArgumentException.class,
+                                 () -> new TopologyExecutor(grid, accountant, metrics, baseClearance));
+        assertTrue(equal.getMessage().contains(Float.toString(baseClearance)), equal.getMessage());
+        var over = assertThrows(IllegalArgumentException.class,
+                                () -> new TopologyExecutor(grid, accountant, metrics, 400f));
+        assertTrue(over.getMessage().contains("400.0"), over.getMessage());
+        assertTrue(over.getMessage().contains(Float.toString(baseClearance)), over.getMessage());
+        assertEquals(Math.nextDown(baseClearance),
+                     new TopologyExecutor(grid, accountant, metrics, Math.nextDown(baseClearance)).maxSensingRadius());
+    }
+
+    /** A refusal is returned as it is: no rollback, nothing unrestored, the failure event still reaches listeners. */
+    @Test
+    void aRefusalIsReturnedWithoutARollbackAndFiresAFailureEvent() {
+        executor = executorWith(200f);
+        var events = new ArrayList<com.hellblazer.luciferase.simulation.topology.events.TopologyEvent>();
+        executor.addListener(events::add);
+
+        var result = executor.execute(splitProposal(source));
+
+        assertFalse(result.success());
+        assertTrue(result.unrestoredEntities().isEmpty());
+        assertEquals(ENTITIES, result.entitiesBefore());
+        assertEquals(ENTITIES, result.entitiesAfter());
+        assertEquals(1, events.size());
+        var event = assertInstanceOf(com.hellblazer.luciferase.simulation.topology.events.SplitEvent.class, events.get(0));
+        assertFalse(event.success());
     }
 
     // ---- helpers ----
+
+    private TopologyExecutor executorWith(float maxSensingRadius) {
+        return new TopologyExecutor(grid, accountant, metrics, maxSensingRadius);
+    }
 
     /** Bubble id to its key's string, for every bubble in the grid. */
     private Map<UUID, String> layout() {

@@ -48,8 +48,8 @@ class PredatorPreyGridClearanceTest {
             assertEquals(45f, sim.maxSensingRadius(), "the largest radius over the prey's 42 and the hunters' 45");
             assertEquals(45f, sim.executor().maxSensingRadius(), "the split check uses the same R_max");
             assertEquals(6, sim.grid().getBubbleCount());
-            assertTrue(Clearance.allows(sim.maxSensingRadius(), Clearance.ofSmallestLeaf(sim.grid())));
-            assertTrue(Clearance.allows(sim.maxSensingRadius(), Clearance.ofEdge(256f)), "and so do the children");
+            assertEquals(295.6f, Clearance.ofSmallestLeaf(sim.grid()), 0.05f, "six leaves of edge 512");
+            assertEquals(147.8f, Clearance.ofEdge(256f), 0.05f, "their children, one refinement level");
             assertEquals(0L, sim.splitsRefusedByClearance());
         }
     }
@@ -75,12 +75,41 @@ class PredatorPreyGridClearanceTest {
     }
 
     /**
-     * A world of 128 accepts R_max 45 for its leaves (clearance 73.9) but not for their children (edge 64,
-     * clearance 36.95). A herd crowds one leaf past the split threshold: the demo asks for a split, the split
-     * is refused and counted, the grid keeps its six leaves and no entity is lost.
+     * Every world size from 2 to 2^20 against R_max 45. The threshold is literal: a world below 128 has a leaf
+     * clearance of at most 36.95 and is refused, 128 (73.9) and above is accepted.
      */
     @Test
-    void aSplitThatWouldBreakTheBoundIsRefusedAndCounted() {
+    void worldsBelow128AreRefusedAndWorldsFrom128AreAccepted() {
+        int refused = 0;
+        int accepted = 0;
+        for (float worldSize = 2f; worldSize <= 1048576f; worldSize *= 2) {
+            var empty = new PredatorPreyGridSimulation.Config(7L, worldSize, 1, 0, 0, 0, 40, 16, 10, 20, 1, 40);
+            if (worldSize < 128f) {
+                var e = assertThrows(IllegalArgumentException.class, () -> new PredatorPreyGridSimulation(empty),
+                                     "world " + worldSize);
+                assertTrue(e.getMessage().contains("45.0"), e.getMessage());
+                assertTrue(e.getMessage().contains(Float.toString(Clearance.ofEdge(worldSize))), e.getMessage());
+                refused++;
+            } else {
+                try (var sim = new PredatorPreyGridSimulation(empty)) {
+                    assertEquals(45f, sim.maxSensingRadius());
+                    assertEquals(6, sim.grid().getBubbleCount(), "world " + worldSize);
+                }
+                accepted++;
+            }
+        }
+        assertEquals(6, refused, "2, 4, 8, 16, 32, 64");
+        assertEquals(14, accepted, "128 to 2^20");
+    }
+
+    /**
+     * A world of 128 accepts R_max 45 for its leaves (clearance 73.9) but not for their children (edge 64,
+     * clearance 36.95). A herd crowds one leaf past the split threshold: at each topology check the demo skips the
+     * leaf without building a proposal, so nothing is executed and nothing fails. The sum counter reports those
+     * skips; the splitter's own refusal still enforces the bound for a proposal sent to the executor directly.
+     */
+    @Test
+    void aSplitThatWouldBreakTheBoundIsNotProposedAndAProposalIsRefused() {
         // One herd of 80 prey in a world of 128 and a split threshold of 40; a check every 10 ticks.
         var crowded = new PredatorPreyGridSimulation.Config(7L, 128f, 1, 80, 0, 0, 40, 16, 10, 20, 1, 40);
         try (var sim = new PredatorPreyGridSimulation(crowded)) {
@@ -89,13 +118,30 @@ class PredatorPreyGridClearanceTest {
                 sim.tick();
             }
 
-            assertTrue(sim.splitsRefusedByClearance() >= 1, "a split was asked for and refused");
+            assertTrue(sim.splitsNotProposedForClearance() >= 1, "a crowded leaf was skipped at a check");
+            assertEquals(0L, sim.executor().getMetrics().splitsRefusedByClearance(), "no proposal reached the splitter");
+            assertEquals(sim.splitsNotProposedForClearance(), sim.splitsRefusedByClearance(),
+                         "the sum counts the skips; the splitter's refusals are 0");
             assertEquals(0, sim.splitsSucceeded());
-            assertEquals(sim.splitsRefusedByClearance(), sim.splitsFailed(), "every failed split here is a refusal");
+            assertEquals(0, sim.splitsFailed(), "a skipped split is not a failed split");
             assertEquals(6, sim.grid().getBubbleCount(), "the grid never changed");
+            assertEquals(0L, sim.executor().getMetrics().getSplitMetrics().totalAttempts(), "no split was attempted");
             var probe = sim.probe();
             assertTrue(probe.consistent(), probe.toString());
             assertEquals(entities, probe.accountantTotal(), "no entity was lost");
+
+            // The splitter enforces the same bound for a proposal that bypasses the demo's pre-check.
+            long skipped = sim.splitsNotProposedForClearance();
+            var leaf = sim.grid().getAllBubbles().iterator().next();
+            var result = sim.executor().execute(new com.hellblazer.luciferase.simulation.topology.SplitProposal(
+                java.util.UUID.randomUUID(), leaf.id(),
+                new com.hellblazer.luciferase.simulation.topology.SplitPlane(new javax.vecmath.Point3f(1f, 0f, 0f), 0f),
+                com.hellblazer.delos.cryptography.DigestAlgorithm.DEFAULT.getOrigin(), 1L));
+            assertFalse(result.success());
+            assertEquals(1L, sim.executor().getMetrics().splitsRefusedByClearance());
+            assertEquals(skipped + 1, sim.splitsRefusedByClearance(), "the sum includes the splitter's refusal");
+            assertEquals(6, sim.grid().getBubbleCount());
+            assertTrue(sim.probe().consistent());
         }
     }
 }
