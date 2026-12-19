@@ -39,7 +39,7 @@ The project uses **parallel GitHub Actions workflow** for fast feedback:
 - **Architecture**: 1 compile job + 5 simulation test batches + test-other-modules (6 parallel test jobs) + 1 aggregator (`build-status`)
 - **Guards** (added 2026-12-16 and 2026-12-17):
   - `scripts/check_ci_coverage.py` runs first in the compile job. It fails when a module with tests is in no CI test command, when a simulation test matches no `ci-batch` profile, or when the module, batch or test counts fall below its floors.
-  - `build-status` runs `scripts/check_test_floors.py` against `.github/test-floors.json`: the tests executed per module must not fall below the floor. A PR that adds tests raises the floor; a PR that lowers one names a bead and needs the owner's approval.
+  - `build-status` runs `scripts/check_test_floors.py` against `.github/test-floors.json`: the tests executed per module must equal the floor. A count below the floor always fails. A count above it fails on a PR that touches test sources, a `pom.xml` or `maven.yml`, and warns elsewhere, so a PR that adds tests raises the floor in the same PR. A PR that lowers a floor names a bead and needs the owner's approval.
   - The compile job runs one small test before it saves the Maven cache, so the surefire provider is cached and the test jobs download nothing from Maven Central.
   - `.github/workflows/weekly-integration.yml` runs the failsafe multiprocess tests in simulation once a week and fails on any test failure.
 - **Test Distribution** (batch contents in `TEST_FRAMEWORK_GUIDE.md`; durations from the 2026-01-13 runs in `.github/CI_PERFORMANCE_METRICS.md`):
@@ -85,12 +85,12 @@ Luciferase is a 3D spatial data structure and visualization library with these c
 | **grpc** | Protocol buffer definitions (`src/main/proto/lucien`: balance, committee, ghost, migration); no Java sources |
 | **lucien** | Core spatial indexing (Octree, Tetree, SFCArrayIndex, Prism, Pyramid) - 288 Java files, 28 directories |
 | **lucien-distributed** | gRPC balancing and ghost-exchange clients and servers (12 Java files) |
-| **render** | ESVO and ESVT rendering with LWJGL and OpenCL paths - 241 Java files |
+| **render** | ESVO and ESVT rendering with LWJGL and OpenCL paths - 226 Java files |
 | **sentry** | Delaunay tetrahedralization for kinetic point tracking |
-| **portal** | JavaFX 3D visualization and mesh handling - 121 Java files |
+| **portal** | JavaFX 3D visualization and mesh handling - 116 Java files |
 | **simulation** | Distributed simulation with deterministic testing support (Clock interface) - 314 Java files |
 
-Counts are main-source `.java` files, recounted 2026-12-18, after 49 unreferenced classes were deleted across lucien, render, portal, simulation and sentry. The module list is the eight entries of the root `pom.xml` `<modules>` section. The `geometry` module was merged into `common` on 2026-12-17, and `dyada-java` moved to its own repository, https://github.com/Hellblazer/dyada-java.
+Counts are main-source `.java` files, recounted 2026-12-18, after 72 unreferenced classes were deleted across lucien, render, portal, simulation and sentry. The module list is the eight entries of the root `pom.xml` `<modules>` section. The `geometry` module was merged into `common` on 2026-12-17, and `dyada-java` moved to its own repository, https://github.com/Hellblazer/dyada-java.
 
 > **Note**: `von` is a package inside the simulation module (not a separate module). `gpu-test-framework` and `resource` are external dependencies from `com.hellblazer.gpu-support`. `e2e-test` does not exist in this repository.
 
