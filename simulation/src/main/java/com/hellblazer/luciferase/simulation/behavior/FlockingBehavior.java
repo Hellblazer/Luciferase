@@ -211,18 +211,35 @@ public class FlockingBehavior implements EntityBehavior {
         }
     }
 
+    /**
+     * The five-argument path: the bubble's own entities, drawing from this behaviour's own {@link Random}, as it
+     * always did.
+     */
     @Override
     public Vector3f computeVelocity(String entityId, Point3f position, Vector3f velocity,
                                     EnhancedBubble bubble, float deltaTime) {
+        return computeVelocity(Perception.ownBubble(bubble, entityId, position, sensingRadius(), random), velocity,
+                               deltaTime);
+    }
+
+    /**
+     * Flocking declares no sensing radius, so it senses its own bubble only; its perception answers the query
+     * out to the area of interest from the bubble's own entities, in id order.
+     */
+    @Override
+    public Vector3f computeVelocity(Perception perception, Vector3f velocity, float deltaTime) {
+        var entityId = perception.entityId();
+        var position = perception.position();
+
         // Store current velocity for next tick's alignment calculations
         buffers.current().put(entityId, new Vector3f(velocity));
 
         // Query neighbors within AOI
-        var neighbors = bubble.queryRange(position, aoiRadius);
+        var neighbors = perception.withinRadius(aoiRadius);
 
         // If no neighbors (only self), add wander behavior
         if (neighbors.size() <= 1) {
-            return applyWander(velocity, deltaTime);
+            return applyWander(velocity, deltaTime, perception);
         }
 
         // Compute steering forces
@@ -257,10 +274,11 @@ public class FlockingBehavior implements EntityBehavior {
                 newVelocity.scale(minSpeed / speed);
             } else {
                 // Random direction if nearly stopped
+                var stream = perception.random();
                 newVelocity.set(
-                    (random.nextFloat() - 0.5f) * maxSpeed,
-                    (random.nextFloat() - 0.5f) * maxSpeed,
-                    (random.nextFloat() - 0.5f) * maxSpeed
+                    (stream.nextFloat() - 0.5f) * maxSpeed,
+                    (stream.nextFloat() - 0.5f) * maxSpeed,
+                    (stream.nextFloat() - 0.5f) * maxSpeed
                 );
             }
         }
@@ -411,13 +429,14 @@ public class FlockingBehavior implements EntityBehavior {
     /**
      * Add gentle wandering when no neighbors are nearby.
      */
-    private Vector3f applyWander(Vector3f velocity, float deltaTime) {
+    private Vector3f applyWander(Vector3f velocity, float deltaTime, Perception perception) {
         var newVelocity = new Vector3f(velocity);
+        var stream = perception.random();
 
         // Add small random perturbation
-        newVelocity.x += (random.nextFloat() - 0.5f) * maxForce;
-        newVelocity.y += (random.nextFloat() - 0.5f) * maxForce;
-        newVelocity.z += (random.nextFloat() - 0.5f) * maxForce;
+        newVelocity.x += (stream.nextFloat() - 0.5f) * maxForce;
+        newVelocity.y += (stream.nextFloat() - 0.5f) * maxForce;
+        newVelocity.z += (stream.nextFloat() - 0.5f) * maxForce;
 
         // Clamp speed
         float speed = newVelocity.length();

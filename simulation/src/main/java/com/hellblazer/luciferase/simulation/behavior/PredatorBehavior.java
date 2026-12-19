@@ -50,6 +50,9 @@ public class PredatorBehavior implements EntityBehavior {
      */
     private static final float SEPARATION_RADIUS_FACTOR = 0.3f;
 
+    /** How many nearest entities a predator considers. */
+    private static final int NEIGHBOUR_COUNT = 10;
+
     private final float aoiRadius;
     private final float maxSpeed;
     private final float pursuitSpeed;
@@ -101,16 +104,40 @@ public class PredatorBehavior implements EntityBehavior {
         this.random = random;
     }
 
+    /**
+     * The five-argument path: the bubble's own entities, drawing from this behaviour's own {@link Random}, as it
+     * always did.
+     */
     @Override
     public Vector3f computeVelocity(String entityId, Point3f position, Vector3f velocity,
                                     EnhancedBubble bubble, float deltaTime) {
-        // Find nearest prey using k-NN query (efficient for sparse predators)
-        var neighbors = bubble.kNearestNeighbors(position, 10);
+        return computeVelocity(Perception.ownBubble(bubble, entityId, position, sensingRadius(), random), velocity,
+                               deltaTime);
+    }
 
-        // Filter for prey only
+    /**
+     * Predators declare no sensing radius, so they sense their own bubble only. The 10 nearest are taken within
+     * the area of interest: the old query had no bound, but a prey or predator beyond the area of interest never
+     * changed the move (it chases within {@code chaseRange} and separates within {@code separationRadius}, both
+     * fractions of it), and the 10 nearest within the radius are the 10 nearest overall with the far ones dropped.
+     */
+    @Override
+    public Vector3f computeVelocity(Perception perception, Vector3f velocity, float deltaTime) {
+        var entityId = perception.entityId();
+        var position = perception.position();
+
+        // Find the nearest prey among the nearest entities (efficient for sparse predators), in id order
+        var neighbors = perception.nearest(NEIGHBOUR_COUNT, aoiRadius);
+
+        // Filter for prey only; the nearest is the closest, the lower id on a tie
         var nearestPrey = neighbors.stream()
             .filter(n -> n.content() instanceof EntityType && n.content() == EntityType.PREY)
-            .findFirst();
+            .min(java.util.Comparator.comparingDouble((EnhancedBubble.EntityRecord n) -> {
+                float dx = n.position().x - position.x;
+                float dy = n.position().y - position.y;
+                float dz = n.position().z - position.z;
+                return dx * dx + dy * dy + dz * dz;
+            }));
 
         Vector3f newVelocity;
         boolean inPursuitMode = false;
@@ -128,11 +155,11 @@ public class PredatorBehavior implements EntityBehavior {
                 inPursuitMode = true;
             } else {
                 // Patrol mode: wander
-                newVelocity = computeWander(velocity);
+                newVelocity = computeWander(velocity, perception);
             }
         } else {
             // No prey detected: wander
-            newVelocity = computeWander(velocity);
+            newVelocity = computeWander(velocity, perception);
         }
 
         // Separation from other predators (avoid crowding)
@@ -167,10 +194,11 @@ public class PredatorBehavior implements EntityBehavior {
                 newVelocity.scale(minSpeed / speed);
             } else {
                 // Random direction if stopped
+                var stream = perception.random();
                 newVelocity.set(
-                    (random.nextFloat() - 0.5f) * maxSpeed,
-                    (random.nextFloat() - 0.5f) * maxSpeed,
-                    (random.nextFloat() - 0.5f) * maxSpeed
+                    (stream.nextFloat() - 0.5f) * maxSpeed,
+                    (stream.nextFloat() - 0.5f) * maxSpeed,
+                    (stream.nextFloat() - 0.5f) * maxSpeed
                 );
             }
         }
@@ -212,13 +240,14 @@ public class PredatorBehavior implements EntityBehavior {
     /**
      * Wander behavior when no prey is nearby.
      */
-    private Vector3f computeWander(Vector3f velocity) {
+    private Vector3f computeWander(Vector3f velocity, Perception perception) {
+        var stream = perception.random();
         var newVelocity = new Vector3f(velocity);
 
         // Add random perturbation
-        newVelocity.x += (random.nextFloat() - 0.5f) * maxForce * 1.5f;
-        newVelocity.y += (random.nextFloat() - 0.5f) * maxForce * 1.5f;
-        newVelocity.z += (random.nextFloat() - 0.5f) * maxForce * 1.5f;
+        newVelocity.x += (stream.nextFloat() - 0.5f) * maxForce * 1.5f;
+        newVelocity.y += (stream.nextFloat() - 0.5f) * maxForce * 1.5f;
+        newVelocity.z += (stream.nextFloat() - 0.5f) * maxForce * 1.5f;
 
         // Clamp to patrol speed
         float speed = newVelocity.length();

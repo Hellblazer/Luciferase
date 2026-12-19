@@ -33,6 +33,13 @@ public interface EntityBehavior {
      * <p>
      * The behavior can query the bubble for nearby entities within
      * its AOI to implement flocking, avoidance, or other behaviors.
+     * <p>
+     * By default this adapts to {@link #computeVelocity(Perception, Vector3f, float)} with a perception over the
+     * bubble's own entities ({@link Perception#ownBubble}), enforcing {@link #sensingRadius()}. That adapter has
+     * no run seed and no tick, so a behaviour that draws random numbers overrides this method and passes its own
+     * stream. A class that implements neither this method nor the perception overload fails with an
+     * {@link UnsupportedOperationException} ("has no perception overload"); the two defaults never call each
+     * other in a loop.
      *
      * @param entityId  The entity to compute velocity for
      * @param position  Current entity position
@@ -41,8 +48,30 @@ public interface EntityBehavior {
      * @param deltaTime Time step in seconds
      * @return New velocity vector
      */
-    Vector3f computeVelocity(String entityId, Point3f position, Vector3f velocity,
-                             EnhancedBubble bubble, float deltaTime);
+    default Vector3f computeVelocity(String entityId, Point3f position, Vector3f velocity,
+                                     EnhancedBubble bubble, float deltaTime) {
+        return computeVelocity(Perception.ownBubble(bubble, entityId, position, sensingRadius()), velocity, deltaTime);
+    }
+
+    /**
+     * Compute the velocity for an entity from what it perceives (RDR-024 step 1c). The perception carries the
+     * entity's id and position, enforces {@link #sensingRadius()}, returns neighbours in id order, and supplies
+     * the tick and the entity's random stream; see {@link Perception}.
+     * <p>
+     * The default throws {@link UnsupportedOperationException} ("has no perception overload"): a
+     * behaviour implements this method, the five-argument one, or both.
+     *
+     * @param perception what the entity senses this tick
+     * @param velocity   Current entity velocity (may be modified or replaced)
+     * @param deltaTime  Time step in seconds
+     * @return New velocity vector
+     */
+    default Vector3f computeVelocity(Perception perception, Vector3f velocity, float deltaTime) {
+        throw new UnsupportedOperationException(
+            getClass().getName() + " has no perception overload computeVelocity(Perception, Vector3f, float); a behaviour"
+            + " implements that overload, the five-argument computeVelocity(String, Point3f, Vector3f, EnhancedBubble,"
+            + " float), or both");
+    }
 
     /**
      * Get the Area of Interest radius for this behavior.
@@ -60,8 +89,9 @@ public interface EntityBehavior {
      * what every behaviour did before the bubble grid shared entities across faces.
      * <p>
      * It is declared separately from {@link #getAoiRadius()} because the two can differ: prey query out to 1.2
-     * times their area of interest. The declared value is what the entity record carries; it is not enforced yet
-     * (RDR-024 step 1c).
+     * times their area of interest. The declared value is what the entity record carries, and a {@link Perception}
+     * built with it refuses a query wider than it (RDR-024 step 1c). Zero is the default and does not refuse: it
+     * means this behaviour senses its own bubble only, at whatever radius it queries.
      *
      * @return sensing radius in world units, never negative
      */

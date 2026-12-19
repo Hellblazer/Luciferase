@@ -141,14 +141,27 @@ public class PreyBehavior implements EntityBehavior {
         buffers = new VelocityBuffers(completed, new ConcurrentHashMap<>());
     }
 
+    /**
+     * The five-argument path: the bubble's own entities, drawing from this behaviour's own {@link Random}, as it
+     * always did. The demo calls the perception overload instead.
+     */
     @Override
     public Vector3f computeVelocity(String entityId, Point3f position, Vector3f velocity,
                                     EnhancedBubble bubble, float deltaTime) {
+        return computeVelocity(Perception.ownBubble(bubble, entityId, position, sensingRadius(), random), velocity,
+                               deltaTime);
+    }
+
+    @Override
+    public Vector3f computeVelocity(Perception perception, Vector3f velocity, float deltaTime) {
+        var entityId = perception.entityId();
+        var position = perception.position();
+
         // Store current velocity for alignment
         buffers.current().put(entityId, new Vector3f(velocity));
 
-        // Query all neighbors within extended predator detection range
-        var neighbors = bubble.queryRange(position, predatorDetectionRadius);
+        // Neighbours within the extended predator detection range, in id order: every sum below runs in that order
+        var neighbors = perception.withinRadius(predatorDetectionRadius);
 
         // Separate prey and predators
         var prey = neighbors.stream()
@@ -199,10 +212,11 @@ public class PreyBehavior implements EntityBehavior {
                 newVelocity.scale(minSpeed / speed);
             } else {
                 // Random direction if stopped
+                var stream = perception.random();
                 newVelocity.set(
-                    (random.nextFloat() - 0.5f) * maxSpeed,
-                    (random.nextFloat() - 0.5f) * maxSpeed,
-                    (random.nextFloat() - 0.5f) * maxSpeed
+                    (stream.nextFloat() - 0.5f) * maxSpeed,
+                    (stream.nextFloat() - 0.5f) * maxSpeed,
+                    (stream.nextFloat() - 0.5f) * maxSpeed
                 );
             }
         }

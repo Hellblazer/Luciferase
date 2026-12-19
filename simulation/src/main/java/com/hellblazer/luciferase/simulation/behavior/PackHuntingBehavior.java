@@ -86,6 +86,9 @@ public class PackHuntingBehavior implements EntityBehavior {
      */
     private static final float SEPARATION_RADIUS_FACTOR = 0.25f;
 
+    /** How many nearest entities a hunter considers. */
+    private static final int NEIGHBOUR_COUNT = 20;
+
     private final float aoiRadius;
     private final float maxSpeed;
     private final float pursuitSpeed;
@@ -146,11 +149,26 @@ public class PackHuntingBehavior implements EntityBehavior {
         this.random = random;
     }
 
+    /**
+     * The five-argument path: the bubble's own entities, drawing from this behaviour's own {@link Random}, as it
+     * always did. The demo calls the perception overload instead.
+     */
     @Override
     public Vector3f computeVelocity(String entityId, Point3f position, Vector3f velocity,
                                     EnhancedBubble bubble, float deltaTime) {
-        // Find nearby predators and prey using k-NN query
-        var neighbors = bubble.kNearestNeighbors(position, 20);
+        return computeVelocity(Perception.ownBubble(bubble, entityId, position, sensingRadius(), random), velocity,
+                               deltaTime);
+    }
+
+    @Override
+    public Vector3f computeVelocity(Perception perception, Vector3f velocity, float deltaTime) {
+        var entityId = perception.entityId();
+        var position = perception.position();
+
+        // The 20 nearest within the sensing radius, in id order. The query used to take the 20 nearest with no
+        // bound. The cap changes only which entities beyond the radius can appear among the 20, and none of them
+        // is used: chaseRange and packRadius lie inside the aoi, and a nearest prey beyond chaseRange means no hunt.
+        var neighbors = perception.nearest(NEIGHBOUR_COUNT, aoiRadius);
 
         // Separate predators and prey
         var packMembers = neighbors.stream()
@@ -182,14 +200,14 @@ public class PackHuntingBehavior implements EntityBehavior {
                 case FLANKER_LEFT, FLANKER_RIGHT -> newVelocity = computeFlankerIntercept(
                     position, role.targetPrey().position(), role.leaderPosition(), role.role(), velocity);
                 case SOLO -> newVelocity = computeSoloPursuit(position, role.targetPrey().position(), velocity);
-                default -> newVelocity = computeWander(velocity);
+                default -> newVelocity = computeWander(velocity, perception);
             }
         } else {
             // Patrol mode: maintain pack cohesion or wander
             if (!packMembers.isEmpty()) {
                 newVelocity = computePackCohesion(position, packMembers, velocity);
             } else {
-                newVelocity = computeWander(velocity);
+                newVelocity = computeWander(velocity, perception);
             }
         }
 
@@ -217,10 +235,11 @@ public class PackHuntingBehavior implements EntityBehavior {
                 newVelocity.scale(minSpeed / speed);
             } else {
                 // Random direction if stopped
+                var stream = perception.random();
                 newVelocity.set(
-                    (random.nextFloat() - 0.5f) * maxSpeed,
-                    (random.nextFloat() - 0.5f) * maxSpeed,
-                    (random.nextFloat() - 0.5f) * maxSpeed
+                    (stream.nextFloat() - 0.5f) * maxSpeed,
+                    (stream.nextFloat() - 0.5f) * maxSpeed,
+                    (stream.nextFloat() - 0.5f) * maxSpeed
                 );
             }
         }
@@ -242,7 +261,8 @@ public class PackHuntingBehavior implements EntityBehavior {
 
         // Find closest prey
         var closestPrey = nearbyPrey.stream()
-            .min(Comparator.comparing(p -> distance(position, p.position())))
+            .min(Comparator.<EnhancedBubble.EntityRecord, Float>comparing(p -> distance(position, p.position()))
+                           .thenComparing(EnhancedBubble.EntityRecord::id))
             .orElse(null);
 
         if (closestPrey == null) {
@@ -258,8 +278,11 @@ public class PackHuntingBehavior implements EntityBehavior {
         var allPredators = new ArrayList<>(packMembers);
         allPredators.add(new EnhancedBubble.EntityRecord(entityId, position, EntityType.PREDATOR, 0L));
 
+        // An exact tie in distance goes to the lower id, so two hunters at the same distance cannot each rank the
+        // other as leader.
         var leader = allPredators.stream()
-            .min(Comparator.comparing(p -> distance(p.position(), closestPrey.position())))
+            .min(Comparator.<EnhancedBubble.EntityRecord, Float>comparing(p -> distance(p.position(), closestPrey.position()))
+                           .thenComparing(EnhancedBubble.EntityRecord::id))
             .orElse(null);
 
         if (leader == null || leader.id().equals(entityId)) {
@@ -451,12 +474,13 @@ public class PackHuntingBehavior implements EntityBehavior {
     /**
      * Wander behavior when no prey or pack nearby.
      */
-    private Vector3f computeWander(Vector3f velocity) {
+    private Vector3f computeWander(Vector3f velocity, Perception perception) {
+        var stream = perception.random();
         var newVelocity = new Vector3f(velocity);
 
-        newVelocity.x += (random.nextFloat() - 0.5f) * maxForce * 1.5f;
-        newVelocity.y += (random.nextFloat() - 0.5f) * maxForce * 1.5f;
-        newVelocity.z += (random.nextFloat() - 0.5f) * maxForce * 1.5f;
+        newVelocity.x += (stream.nextFloat() - 0.5f) * maxForce * 1.5f;
+        newVelocity.y += (stream.nextFloat() - 0.5f) * maxForce * 1.5f;
+        newVelocity.z += (stream.nextFloat() - 0.5f) * maxForce * 1.5f;
 
         float speed = newVelocity.length();
         if (speed > maxSpeed) {

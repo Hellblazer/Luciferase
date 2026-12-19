@@ -34,7 +34,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * <p>
  * What is no longer tested: {@link #defaultConfigSplitsAndConservesEntities} runs the demo's configuration for
  * one topology interval plus 5 ticks and asserts one split and conservation. The default configuration's first
- * collapse (tick 440) and its hold-offs are not run by any test, and on that configuration neither are the
+ * collapse (tick 500) and its hold-offs are not run by any test, and on that configuration neither are the
  * ownership check, the event counts, {@code collapsesFailed} and {@code mergeEventsSeen}. Tracked in
  * Luciferase-s786g.
  */
@@ -47,9 +47,11 @@ class PredatorPreyGridSimulationTest {
      * for 20 ticks; herds hop every 40 ticks. The world is 512, the demo's default. The first split is at tick 10
      * and the first collapse at tick 200 (it was tick 60 in the world of 100: the waypoints are 5.12 times as
      * far apart and prey are no faster). Both ticks are asserted. They are the same on the six-leaf grid as
-     * they were on the 48-leaf grid, but the trajectory is not: the tick visits leaves in the grid's map
-     * order, which differs between 6 and 48 entries, and the behaviours draw from shared random streams in
-     * that order (a later collapse moved from tick 450 to 440). Shared with {@link PredatorPreyGridWebTest}.
+     * they were on the 48-leaf grid, but the trajectory is not. Step 1c of RDR-024 (Luciferase-rfxk9.3) changed the
+     * trajectory again, on purpose: neighbours are summed in id order, each entity draws from a stream of its own,
+     * and an entity that crosses a leaf face moves after every entity has decided. The two ticks above did
+     * not move, so they are not re-derived. {@link PredatorPreyGridVisitOrderTest} shows the order the tick visits
+     * leaves in no longer matters. Shared with {@link PredatorPreyGridWebTest}.
      */
     static final PredatorPreyGridSimulation.Config SMALL =
         new PredatorPreyGridSimulation.Config(7L, 512f, 2, 80, 20, 6, 40, 16, 10, 20, 1, 40);
