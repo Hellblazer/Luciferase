@@ -1,0 +1,131 @@
+/*
+ * Copyright (c) 2025, Hal Hildebrand. All rights reserved.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as
+ * published by the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+package com.hellblazer.luciferase.simulation.viz;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.WebSocket;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * What a browser would receive from the demo's server across splits and collapses, read through real
+ * WebSocket clients on a dynamic port: every bubble message carries vertices for every bubble it lists,
+ * and every entity frame carries every entity once. The simulation is ticked in the test thread, so the
+ * run does not depend on wall-clock pacing.
+ */
+@Timeout(value = 60, unit = TimeUnit.SECONDS)
+class PredatorPreyGridWebTest {
+
+    private static final PredatorPreyGridSimulation.Config FAST =
+        new PredatorPreyGridSimulation.Config(7L, 3, 260, 300, 40, 150, 60, 20, 60, 1, 100);
+    private static final Pattern ENTITY = Pattern.compile("\\{\"id\":\"([0-9a-f-]+)\",\"x\"");
+
+    /** Collects whole text messages (a message can arrive in several fragments). */
+    private static final class Collector implements WebSocket.Listener {
+        final ConcurrentLinkedQueue<String> messages = new ConcurrentLinkedQueue<>();
+        private final StringBuilder partial = new StringBuilder();
+
+        @Override
+        public CompletionStage<?> onText(WebSocket ws, CharSequence data, boolean last) {
+            partial.append(data);
+            if (last) {
+                messages.add(partial.toString());
+                partial.setLength(0);
+            }
+            ws.request(1);
+            return null;
+        }
+
+        @Override
+        public void onOpen(WebSocket ws) {
+            ws.request(1);
+        }
+    }
+
+    @Test
+    void clientsSeeCompleteBubbleAndEntityMessagesAcrossSplitsAndCollapses() throws Exception {
+        var server = new MultiBubbleVisualizationServer(0);
+        try (var sim = new PredatorPreyGridSimulation(FAST)) {
+            PredatorPreyGridDemo.wire(sim, server);
+            server.start();
+            int port = server.port();
+            int entities = sim.probe().accountantTotal();
+
+            var http = HttpClient.newHttpClient();
+            var entityClient = new Collector();
+            var bubbleClient = new Collector();
+            var entitySocket = http.newWebSocketBuilder()
+                                   .buildAsync(URI.create("ws://localhost:" + port + "/ws/entities"), entityClient).join();
+            var bubbleSocket = http.newWebSocketBuilder()
+                                   .buildAsync(URI.create("ws://localhost:" + port + "/ws/bubbles"), bubbleClient).join();
+
+            try {
+                // Tick until a collapse has happened after at least three splits; pace the ticks so the
+                // 33 ms stream thread sends frames while the topology changes.
+                for (int i = 0; i < 400 && (sim.splitsSucceeded() < 3 || sim.collapsesSucceeded() < 1); i++) {
+                    sim.tick();
+                    Thread.sleep(5);
+                }
+                assertTrue(sim.splitsSucceeded() >= 3 && sim.collapsesSucceeded() >= 1,
+                           "the run must cover 3 splits and a collapse");
+                Thread.sleep(400); // let the last messages arrive
+
+                var bubbleMessages = new ArrayList<>(bubbleClient.messages);
+                // One message on connect, then one per topology check that split or collapsed something
+                // (a check can do several), so at least a split's and a collapse's.
+                assertTrue(bubbleMessages.size() >= 3, "got " + bubbleMessages.size() + " bubble messages");
+                for (var message : bubbleMessages) {
+                    int bubbles = count(message, "\"entityCount\"");
+                    assertEquals(bubbles, count(message, "\"vertices\""), "a listed bubble has no vertices");
+                    assertEquals(bubbles, count(message, "\"tetType\""), "a listed bubble has no tet type");
+                    assertEquals(bubbles, count(message, "\"sphere\""), "a listed bubble has no sphere");
+                    assertFalse(message.contains("-100.0"), "stub bounds mean geometry was missing: " + message.substring(0, 200));
+                }
+                int lastBubbleCount = count(bubbleMessages.get(bubbleMessages.size() - 1), "\"entityCount\"");
+                assertEquals(sim.grid().getBubbleCount(), lastBubbleCount, "the last message lists the live bubbles");
+
+                var entityMessages = new ArrayList<>(entityClient.messages);
+                assertTrue(entityMessages.size() > 10, "expected a stream of frames, got " + entityMessages.size());
+                for (var message : entityMessages) {
+                    var ids = new HashSet<String>();
+                    int n = 0;
+                    var matcher = ENTITY.matcher(message);
+                    while (matcher.find()) {
+                        n++;
+                        ids.add(matcher.group(1));
+                    }
+                    assertEquals(entities, n, "an entity frame lost or repeated entities");
+                    assertEquals(entities, ids.size(), "an entity frame repeated an id");
+                }
+            } finally {
+                entitySocket.abort();
+                bubbleSocket.abort();
+                server.stop();
+            }
+        }
+    }
+
+    private static int count(String text, String pattern) {
+        int count = 0;
+        for (int i = text.indexOf(pattern); i >= 0; i = text.indexOf(pattern, i + pattern.length())) {
+            count++;
+        }
+        return count;
+    }
+}
