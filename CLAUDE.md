@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-18
 **Status**: Current
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
@@ -23,6 +23,7 @@ Spawn multiple parallel subtasks of claude whenever applicable. Leverage the cap
 ## Quick Commands
 
 - **Run specific module tests**: `mvn test -pl <module-name>`
+- **Before any `-pl` run**: `./mvnw install -DskipTests` once, and again after changing a class in the `common` test-jar (`TestClock`, `CIEnvironmentCheck`). A `-pl` run without `-am` resolves `common` and its test-jar from the local repository, so a stale install gives stale test support.
 - **Performance benchmarks**: `mvn test -Pperformance` (excludes `performance-long`; `mvn test -Pperformance-long` runs those)
 - **Specific benchmark**: `mvn test -pl lucien -Dtest=OctreeVsTetreeVsPrismBenchmark`
 - **Single test without retries**: `mvn test -pl <module> -Dtest=TestName -Dsurefire.rerunFailingTestsCount=0`
@@ -36,13 +37,18 @@ The project uses **parallel GitHub Actions workflow** for fast feedback:
 - **Total Runtime**: 9-12 minutes (vs 20-30+ min sequential)
 - **Compile**: 54 seconds (Maven Central first optimization)
 - **Architecture**: 1 compile job + 5 simulation test batches + test-other-modules (6 parallel test jobs) + 1 aggregator (`build-status`)
+- **Guards** (added 2026-12-16 and 2026-12-17):
+  - `scripts/check_ci_coverage.py` runs first in the compile job. It fails when a module with tests is in no CI test command, when a simulation test matches no `ci-batch` profile, or when the module, batch or test counts fall below its floors.
+  - `build-status` runs `scripts/check_test_floors.py` against `.github/test-floors.json`: the tests executed per module must equal the floor. A count below the floor always fails. A count above it fails on a PR that touches test sources, a `pom.xml` or `maven.yml`, and warns elsewhere, so a PR that adds tests raises the floor in the same PR. A PR that lowers a floor names a bead and needs the owner's approval.
+  - The compile job runs one small test before it saves the Maven cache, so the surefire provider is cached and the test jobs download nothing from Maven Central.
+  - `.github/workflows/weekly-integration.yml` runs the failsafe multiprocess tests in simulation once a week and fails on any test failure.
 - **Test Distribution** (batch contents in `TEST_FRAMEWORK_GUIDE.md`; durations from the 2026-01-13 runs in `.github/CI_PERFORMANCE_METRICS.md`):
   - test-batch-1 (`-Pci-batch-1`): bubble, behavior, metrics, validation, tumbler, viz, spatial, lifecycle, config, events - 1 min
   - test-batch-2 (`-Pci-batch-2`): von, transport, integration, topology, animation, entity, persistence, scheduling, tick - 8-9 min
   - test-batch-3 (`-Pci-batch-3`): causality, distributed/migration, distributed/grid - 4-5 min
   - test-batch-4 (`-Pci-batch-4`): distributed, distributed/integration, distributed/network, delos - 8-9 min
   - test-batch-5 (`-Pci-batch-5`): consensus, ghost - 45-60 sec
-  - test-other-modules: grpc, common, lucien, lucien-distributed, sentry, render, portal, dyada-java - 3-4 min (the geometry module is in no job)
+  - test-other-modules: grpc, common, lucien, lucien-distributed, sentry, render, portal - 3-4 min
 
 **Performance Metrics**: See `.github/CI_PERFORMANCE_METRICS.md`
 **Implementation Details**: See `simulation/doc/TECHNICAL_DECISION_PARALLEL_CI.md`
@@ -75,44 +81,42 @@ Luciferase is a 3D spatial data structure and visualization library with these c
 
 | Module | Description |
 | -------- | ------------- |
-| **common** | `Clock` interface, `MortonCurve`, optimized collections (`FloatArrayList`, `OaHashSet`), geometry utilities |
+| **common** | `Clock` interface, `MortonCurve`, optimized collections (`FloatArrayList`, `OaHashSet`), geometry utilities, RD coordinates (`geometry/rd/RDGCoordinates`, moved from the former `geometry` module). An enforcer rule bans JavaFX and LWJGL from this module's dependency graph. |
 | **grpc** | Protocol buffer definitions (`src/main/proto/lucien`: balance, committee, ghost, migration); no Java sources |
-| **lucien** | Core spatial indexing (Octree, Tetree, SFCArrayIndex, Prism, Pyramid) - 299 Java files, 28 directories |
+| **lucien** | Core spatial indexing (Octree, Tetree, SFCArrayIndex, Prism, Pyramid) - 288 Java files, 28 directories |
 | **lucien-distributed** | gRPC balancing and ghost-exchange clients and servers (12 Java files) |
-| **geometry** | RD coordinate utilities (one class) |
-| **render** | ESVO and ESVT rendering with LWJGL and OpenCL paths - 264 Java files |
+| **render** | ESVO and ESVT rendering with LWJGL and OpenCL paths - 226 Java files |
 | **sentry** | Delaunay tetrahedralization for kinetic point tracking |
-| **portal** | JavaFX 3D visualization and mesh handling - 130 Java files |
-| **simulation** | Distributed simulation with deterministic testing support (Clock interface) - 321 Java files |
-| **dyada-java** | Mathematical utilities and data structures - 57 Java files |
+| **portal** | JavaFX 3D visualization and mesh handling - 116 Java files |
+| **simulation** | Distributed simulation with deterministic testing support (Clock interface) - 314 Java files |
 
-Counts are main-source `.java` files, recounted 2026-12-16. The module list is from the root `pom.xml` `<modules>` section.
+Counts are main-source `.java` files, recounted 2026-12-18, after 72 unreferenced classes were deleted across lucien, render, portal, simulation and sentry. The module list is the eight entries of the root `pom.xml` `<modules>` section. The `geometry` module was merged into `common` on 2026-12-17, and `dyada-java` moved to its own repository, https://github.com/Hellblazer/dyada-java.
 
 > **Note**: `von` is a package inside the simulation module (not a separate module). `gpu-test-framework` and `resource` are external dependencies from `com.hellblazer.gpu-support`. `e2e-test` does not exist in this repository.
 
 ### Lucien Module - Spatial Indexing
 
-**Total**: 299 Java files in 28 directories under `lucien/src/main/java` (recounted 2026-12-16 with find; the previous figure of 267 was from 2026-05-24).
+**Total**: 288 Java files in 28 directories under `lucien/src/main/java` (recounted 2026-12-18, after eleven unreferenced classes were deleted).
 
-Counts below are files per package tree, recounted 2026-12-16. The number after "+" is the files in the subpackage.
+Counts below are files per package tree, recounted 2026-12-18. The number after "+" is the files in the subpackage.
 
-- **Root Package** (39 classes): Core abstractions, spatial types, geometry utilities, performance optimization
+- **Root Package** (38 classes): Core abstractions, spatial types, geometry utilities, performance optimization
 - **Entity Management** (`entity`, 16 classes): Complete entity lifecycle management
 - **Octree** (`octree`, 5 + internal/1 = 6 classes): Morton curve-based cubic subdivision
-- **Tetree** (`tetree`, 32 + internal/1 = 33 classes): Tetrahedral subdivision with six Kuhn types (0-5), 21-level support
+- **Tetree** (`tetree`, 28 + internal/1 = 29 classes): Tetrahedral subdivision with six Kuhn types (0-5), 21-level support
 - **Prism** (`prism`, 9 classes): Anisotropic spatial subdivision with triangular/linear elements
 - **Pyramid** (`pyramid`, 10 classes): Hybrid pyramid cells that connect hexahedral and tetrahedral partitions (RDR-010)
 - **SFC** (`sfc`, 5 classes): SFCArrayIndex flat Morton-sorted array, LITMAX/BIGMIN optimization
-- **Collision** (`collision`, 20 direct, 31 with ccd, physics and physics/constraints): Collision detection with CCD and physics subpackages
-- **Balancing** (`balancing`, 32 direct + fault/40 = 72 classes): Tree balancing strategies and fault-recovery subsystem. The gRPC balancing client (`GrpcBalanceExchange`, `BalanceCoordinatorClient`, `BalanceCoordinatorServer`) lives in the **lucien-distributed** module, not lucien.
+- **Collision** (`collision`, 19 direct, 30 with ccd, physics and physics/constraints): Collision detection with CCD and physics subpackages
+- **Balancing** (`balancing`, 32 direct + fault/39 = 71 classes): Tree balancing strategies and fault-recovery subsystem. The gRPC balancing client (`GrpcBalanceExchange`, `BalanceCoordinatorClient`, `BalanceCoordinatorServer`) lives in the **lucien-distributed** module, not lucien.
 - **Visitor** (`visitor`, 6 classes): Tree traversal visitor pattern
-- **Forest** (`forest`, 22 + ghost/13 = 35 classes): Multi-tree coordination, ghost layer, distributed support. The gRPC ghost client (`forest/ghost/grpc`) lives in the **lucien-distributed** module, not lucien.
+- **Forest** (`forest`, 20 + ghost/12 = 32 classes): Multi-tree coordination, ghost layer, distributed support. The gRPC ghost client (`forest/ghost/grpc`) lives in the **lucien-distributed** module, not lucien.
 - **Neighbor** (`neighbor`, 3 classes): Topological neighbor detection
 - **Cache** (`cache`, 5 classes): KNN result cache with version-tracked invalidation
 - **Occlusion** (`occlusion`, 13 classes): Dynamic Scene Occlusion Culling (DSOC) with adaptive Z-buffer
 - **Cull** (`cull`, 3 classes): Frustum and visibility culling
 - **Debug** (`debug`, 4 classes): Debugging utilities for all spatial index types
-- **Internal** (`internal`, 5 classes): Entity caching and object pool utilities (`ObjectPools`)
+- **Internal** (`internal`, 4 classes): Entity caching and object pool utilities (`ObjectPools`)
 - **Geometry** (`geometry`, 1 class): AABB intersection utilities
 - **Migration** (`migration`, 1 class): Spatial index type conversion utilities
 - **Profiler** (`profiler`, 1 class): Performance profiling utilities
@@ -191,7 +195,7 @@ Historical reference:
 ## Performance Testing
 
 - **Process**: Follow `lucien/doc/PERFORMANCE_METRICS_MASTER.md` for standardized benchmarking
-- **Run benchmarks**: `mvn clean test -Pperformance` (tagged `performance` classes except `performance-long`; about 8 minutes on 16 cores, some tests currently fail)
+- **Run benchmarks**: `mvn clean test -Pperformance` (tests tagged `performance` except `performance-long`; some currently fail). The tree holds about 155 `@Tag("performance")` annotations as of 2026-12-17, and no workflow runs this profile (bead `Luciferase-8znoq.71`).
 - **Long classes**: `mvn test -Pperformance-long` (tagged `performance-long`, 4 hour timeout)
 - **One class**: `mvn test -pl lucien -Dtest=ClassName` runs a tagged class with no profile
 - **Full workflow**: `mvn clean verify -Pperformance-full` is known not to produce metrics (bead `ro3k6`)
@@ -312,7 +316,7 @@ public CompletableFuture<Message.Ack> sendToNeighborAsync(UUID neighborId, Messa
 ```java
 // Create test infrastructure with Fireflies components
 var controller = new RealTimeController(bubbleId, "test", 100);  // 100Hz
-var mockView = new MockFirefliesView<>();
+var mockView = new MockFirefliesView<>();  // in simulation/src/test since 2026-12-17: usable from simulation tests only
 var viewMonitor = new FirefliesViewMonitor(mockView);  // Default 30 tick threshold
 var membership = new FirefliesMembershipView(mockedDelosView);
 
@@ -337,7 +341,7 @@ var ack = ackFuture.get(500, TimeUnit.MILLISECONDS);  // Waits for view stabilit
 
 **Comprehensive Test Framework Documentation**: See `TEST_FRAMEWORK_GUIDE.md` for complete guidance on:
 - Performance test thresholds (recent adjustments for PrimeMover 1.0.6)
-- Flaky test handling patterns
+- Timing-dependent and flaky test rules (the performance tag, hang guards)
 - Concurrent test constraints
 - CI/CD test distribution and optimization
 
@@ -350,7 +354,7 @@ var ack = ackFuture.get(500, TimeUnit.MILLISECONDS);  // Waits for view stabilit
 
 **Recent Performance Test Adjustments** (PrimeMover 1.0.6):
 - ForestConcurrencyTest: Reduced to 5 threads, 30 ops/thread (high lock contention)
-- VolumeAnimatorGhostTest: `testNoPerformanceRegression` is disabled in CI (the class is not; 189% overhead recorded under test load)
+- VolumeAnimatorGhostTest: `testNoPerformanceRegression` is tagged `performance` and also skipped in CI (the class is not; 189% overhead recorded under test load)
 - MultiBubbleLoadTest: P99 threshold relaxed to 50ms from 25ms (system contention)
 
 See TEST_FRAMEWORK_GUIDE.md for full threshold values and justifications.
@@ -380,7 +384,7 @@ public class MyService {
 
 **Record Classes**:
 
-`VonMessageFactory` does not exist in the tree (checked 2026-12-16). Records take a `timestamp` component, and an overloaded constructor takes a `Clock`, as in `simulation/.../von/MigrationProtocolMessages.java` (`PrepareRequest`). Tests pass a `TestClock`, for example `new TestClock(1000L)` in the simulation copy.
+`VonMessageFactory` does not exist in the tree (checked 2026-12-16). Records take a `timestamp` component, and an overloaded constructor takes a `Clock`, as in `simulation/.../von/MigrationProtocolMessages.java` (`PrepareRequest`). Tests pass a `TestClock`, for example `new TestClock(1000L)`. There is one `TestClock`, `com.hellblazer.luciferase.common.time.TestClock`, in the `common` test-jar; modules that use it declare `common` with `<type>test-jar</type>` at test scope. A module built alone with `-pl` needs a prior `./mvnw install -DskipTests` so the test-jar is in the local repository.
 
 **Benefits**:
 
@@ -391,39 +395,40 @@ public class MyService {
 
 **See**: simulation/doc/H3_DETERMINISM_EPIC.md for complete architecture and patterns
 
-### Flaky Test Handling
+### Timing-Dependent and Flaky Tests
 
-**Pattern**: Use `@DisabledIfEnvironmentVariable` for tests with inherent non-determinism
+Owner decisions of 2026-12-17 (bead `Luciferase-8znoq.56`). `TEST_FRAMEWORK_GUIDE.md` has the full text.
+
+**Wall-clock and resource bounds carry `@Tag("performance")`.** Any assertion on elapsed time, throughput, or a host-dependent resource figure (a heap delta, a thread count) is tagged. The default build and CI exclude the tag; `mvn test -Pperformance` runs it. When a test also checks correctness, split it: the correctness half stays untagged and runs everywhere, the bound moves to a tagged test.
 
 ```java
-@DisabledIfEnvironmentVariable(
-    named = "CI",
-    matches = "true",
-    disabledReason = "Flaky: [specific reason - must be actionable]"
-)
 @Test
-void testProbabilisticBehavior() {
-    // Runs locally for development, skips in CI
+void sortsLargeDataset() {            // correctness: runs in the default build and in CI
+    // assert order
+}
+
+@Test
+@Tag("performance")
+void sortsLargeDatasetWithinBound() { // wall-clock bound: runs under -Pperformance only
+    // assert elapsed < bound
 }
 ```
 
-**Real examples from codebase**:
-- VolumeAnimatorGhostTest::testNoPerformanceRegression: "Flaky performance test: Ghost animation overhead varies with CI runner performance"
-- MultiBubbleLoadTest::testHeavyLoad500Entities: "Flaky performance test: P99 tick latency exceeds required <25ms threshold in CI environment"
-- ForestConcurrencyTest::testConcurrentEntityOperations (lock contention)
-- (A `testFailureRecovery` example, which earlier revisions cited, does not exist in the tree.)
+**A `@Timeout` that guards against a hang is not a performance bound.** Give it 60 seconds. A GitHub runner stalled a whole JVM for 5 seconds on 2026-12-17, which failed two correctness tests whose guards were 5 seconds.
 
-**When to use**:
-- Probabilistic tests (random failure injection, packet loss)
-- Performance tests (overhead varies with system load)
-- Timing-sensitive tests (race conditions, timeout windows)
-- System-resource tests (fail under CI contention)
+**Do not widen a bound to make a test pass, and do not add sleeps or retries.**
 
-**When NOT to use**:
-- Tests with fixable non-determinism (missing Clock injection, race conditions)
-- Tests that should be refactored (use TestClock instead)
+**Make the test deterministic where the code allows it.** Inject a `Clock` and pass a `TestClock`. Drive simulation ticks with `SimulationBubble.step(float)`; do not start a timer and sleep. Seed every `Random`. A test that waits for another thread polls with a long deadline (10 seconds) or uses a latch; it never sleeps a fixed interval and then asserts.
 
-See TEST_FRAMEWORK_GUIDE.md §Flaky Test Handling for diagnostic procedure.
+**`@DisabledIfEnvironmentVariable(named = "CI", ...)` is for inherent non-determinism that is not a timing bound** (random failure injection, packet loss) and for tests that need hardware a runner lacks, with a `disabledReason` that says why. It is not the treatment for a timing bound: use the tag. Fixable non-determinism (a missing `Clock` injection, a race) gets fixed, not skipped. Tests skipped in CI are listed in `simulation/doc/DISABLED_TESTS_POLICY.md`.
+
+**A test that keeps failing is a defect.** After a second failure for the same reason, file a bead and fix the cause; do not keep rerunning the job.
+
+Examples in the tree:
+- `HilbertCurveComparatorTest`: `testLargeDatasetSortOrder` (untagged) and `testLargeDatasetPerformance` (tagged).
+- `SimulationBubbleTest.testDeterminismWithSameSeed` drives two same-seed simulations with `step` and asserts exact equality; `testTimerDrivenTicksMatchStep` shows the timer-driven path matches `step`.
+- `VolumeAnimatorGhostTest.testNoPerformanceRegression` is tagged and, for now, also skipped in CI; the skip is redundant.
+- `MultiBubbleLoadTest.testHeavyLoad500Entities` is still skipped in CI and untagged (bead `Luciferase-8znoq.73`).
 
 ## Common Development Patterns
 
