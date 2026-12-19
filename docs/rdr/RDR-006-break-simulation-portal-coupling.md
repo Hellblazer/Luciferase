@@ -203,14 +203,19 @@ now built from `common/src/main/java`.
 
 The separate module existed because `common` pulled `javafx-graphics` when this RDR was written.
 That stopped being true on 2026-05-28: commit `120399cb` (PR #153) moved `MeshLoader` to `render`
-and removed `javafx-graphics` from `common/pom.xml`. The Approach, Research Findings, Open Questions
-and Decision text above that rules `common` out describes the state before that commit.
+and removed `javafx-graphics` from `common/pom.xml`. Every passage above
+that says `common` carries `javafx-graphics` or rules it out for that reason describes the state
+before that commit: in Approach, Research Findings, Open Questions, Decision and Consequences, and
+in the Phased delivery and PR2 progress entries.
 
-An enforcer `bannedDependencies` rule in `common/pom.xml` now does the job the module boundary
+An enforcer `bannedDependencies` rule in `common/pom.xml` (execution `ban-ui-toolkits`) now does the job the module boundary
 did. It bans `org.openjfx:*` and `org.lwjgl:*`, transitive dependencies included, and fails the
 build of `common` if either appears. The rule covers `common` only. Simulation depends on
 `render`, which carries JavaFX and LWJGL, and stays free of both through the exclusions on that
-dependency in `simulation/pom.xml`; no enforcer rule checks simulation.
+dependency in `simulation/pom.xml`. Those exclusions are the only mechanism: no enforcer rule and no
+CI job checks simulation's classpath, so dropping an exclusion or gaining a new transitive path would
+fail nothing (bead `Luciferase-pv2zk`).
 
-Checked 2026-12-19 at main `d7a3f160`: `./mvnw -o dependency:tree -pl common` and
-`./mvnw -o dependency:tree -pl simulation` each list no `org.openjfx` or `org.lwjgl` artifact.
+Checked by hand 2026-12-19 at main `d7a3f160`, after `./mvnw install -DskipTests`:
+`./mvnw -o dependency:tree -pl common | grep -E 'openjfx|lwjgl'` and the same with `-pl simulation`
+each print nothing.
