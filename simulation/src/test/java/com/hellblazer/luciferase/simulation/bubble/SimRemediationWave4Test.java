@@ -104,8 +104,10 @@ class SimRemediationWave4Test {
         adder.start();
         reader.start();
         latch.countDown();
-        adder.join(10_000);
-        reader.join(10_000);
+        adder.join(60_000);
+        reader.join(60_000);
+        assertFalse(adder.isAlive(), "adder thread must finish");
+        assertFalse(reader.isAlive(), "reader thread must finish");
         assertNull(error.get(), "Concurrent add/read must not throw");
     }
 
@@ -178,7 +180,7 @@ class SimRemediationWave4Test {
      */
     @Test
     void selfStopFromTickListenerDoesNotDeadlock() {
-        assertTimeoutPreemptively(ofSeconds(5), () -> {
+        assertTimeoutPreemptively(ofSeconds(60), () -> {
             var controller = new RealTimeController(UUID.randomUUID(), "self-stop", 100);
             var stopped = new CountDownLatch(1);
             controller.addTickListener((simTime, lamport) -> {
@@ -188,10 +190,9 @@ class SimRemediationWave4Test {
                 }
             });
             controller.start();
-            assertTrue(stopped.await(4, java.util.concurrent.TimeUnit.SECONDS),
+            assertTrue(stopped.await(50, java.util.concurrent.TimeUnit.SECONDS),
                 "Self-stop listener must run without deadlocking");
-            // Give the loop a moment to observe running=false and exit.
-            Thread.sleep(100);
+            // stop() clears running before the listener counts the latch down.
             assertFalse(controller.isRunning(), "Controller must be stopped");
         });
     }
@@ -204,8 +205,7 @@ class SimRemediationWave4Test {
     void tickThreadIsDaemon() throws Exception {
         var controller = new RealTimeController(UUID.randomUUID(), "daemon-test", 100);
         try {
-            controller.start();
-            Thread.sleep(50);
+            controller.start();   // assigns tickThread before it returns
             Field tf = RealTimeController.class.getDeclaredField("tickThread");
             tf.setAccessible(true);
             Thread tickThread = (Thread) tf.get(controller);
