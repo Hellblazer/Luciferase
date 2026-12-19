@@ -487,31 +487,41 @@ class SplitCooldownTest {
     void testConcurrentGetActiveCooldownCount() throws InterruptedException {
         var numThreads = 5;
         var threads = new Thread[numThreads];
+        var failures = new java.util.concurrent.ConcurrentLinkedQueue<Throwable>();
 
         // Create initial cooldowns
         for (int i = 0; i < 10; i++) {
             tracker.recordFailure(UUID.randomUUID());
         }
 
-        // Multiple threads calling getActiveCooldownCount concurrently
+        // Multiple threads calling getActiveCooldownCount concurrently. Nothing mutates the tracker and the
+        // clock is fixed, so every call must see exactly the 10 live cooldowns.
         for (int t = 0; t < numThreads; t++) {
             threads[t] = new Thread(() -> {
-                for (int i = 0; i < 100; i++) {
-                    int count = tracker.getActiveCooldownCount();
-                    assertTrue(count >= 0, "Count should never be negative");
-                    Thread.yield();
+                try {
+                    for (int i = 0; i < 100; i++) {
+                        assertEquals(10, tracker.getActiveCooldownCount(), "every reader must see all 10 cooldowns");
+                        Thread.yield();
+                    }
+                } catch (Throwable e) {
+                    failures.add(e);
                 }
             });
+            threads[t].setDaemon(true);
             threads[t].start();
         }
 
         // Wait for all threads
         for (var thread : threads) {
-            thread.join();
+            thread.join(60_000);
+            assertFalse(thread.isAlive(), "reader thread must finish");
         }
 
-        // Should still have valid state
-        int finalCount = tracker.getActiveCooldownCount();
-        assertTrue(finalCount >= 0, "Final count should be non-negative");
+        assertTrue(failures.isEmpty(), "reader failures: " + failures);
+        assertEquals(10, tracker.getActiveCooldownCount(), "final count must still be 10");
+
+        // Once the cooldown window has passed none are active
+        testClock.setTime(1000L + tracker.getCooldownDurationMs());
+        assertEquals(0, tracker.getActiveCooldownCount(), "all cooldowns must have expired");
     }
 }

@@ -117,6 +117,9 @@ class MultiBubbleSimulationGhostSyncTest {
 
         assertNotNull(simulation, "Simulation should be created");
         assertFalse(simulation.isRunning(), "Should not be running initially");
+        assertEquals(0, simulation.getTickCount(), "No ticks before start");
+        assertEquals(0, simulation.getGhostCount(), "No ghosts before the first tick");
+        assertEquals(100, simulation.getRealEntities().size(), "All 100 entities are placed at construction");
     }
 
     @Test
@@ -129,20 +132,14 @@ class MultiBubbleSimulationGhostSyncTest {
             behavior
         );
 
-        simulation.start();
+        // Drive ticks deterministically instead of start() + Thread.sleep()
+        tick(10);
 
-        try {
-            // Wait for a few ticks to allow ghost creation
-            Thread.sleep(100);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-
-        simulation.stop();
-
-        // Ghosts may or may not be created depending on entity distribution
-        var ghostCount = simulation.getGhostCount();
-        assertTrue(ghostCount >= 0, "Ghost count should be non-negative");
+        // Ghost creation itself cannot be asserted here: MultiBubbleSimulation builds its TetreeGhostSyncAdapter
+        // before the partition exists, so the adapter has no per-bubble sync and getGhostCount() stays 0
+        // (Luciferase-nojc7 finding). The invariants below hold whatever the ghost layer does.
+        assertEquals(10, simulation.getTickCount());
+        assertGhostLayerConsistent(50);
     }
 
     @Test
@@ -155,18 +152,14 @@ class MultiBubbleSimulationGhostSyncTest {
             behavior
         );
 
-        simulation.start();
+        tick(20);
 
-        try {
-            Thread.sleep(200);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-
-        simulation.stop();
-
-        var ghostCount = simulation.getGhostCount();
-        assertTrue(ghostCount >= 0, "Ghost count should be tracked");
+        // The accessor must track the ghost entities visible in the snapshots, tick after tick
+        assertEquals(20, simulation.getTickCount());
+        assertGhostLayerConsistent(200);
+        tick(5);
+        assertEquals(25, simulation.getTickCount());
+        assertGhostLayerConsistent(200);
     }
 
     @Test
@@ -182,22 +175,17 @@ class MultiBubbleSimulationGhostSyncTest {
         var initialGhostCount = simulation.getGhostCount();
         assertEquals(0, initialGhostCount, "Should start with no ghosts");
 
-        simulation.start();
-
-        try {
-            Thread.sleep(100);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-
-        simulation.stop();
+        tick(10);
 
         var finalGhostCount = simulation.getGhostCount();
-        assertTrue(finalGhostCount >= 0, "Ghost count should be valid");
+        assertEquals(10, simulation.getTickCount());
+        assertEquals(simulation.getAllEntities().stream().filter(e -> e.isGhost()).count(), finalGhostCount,
+                     "accessor must equal the ghost snapshots");
+        assertGhostLayerConsistent(50);
     }
 
     @Test
-    void testGhostLifecycle_CreateUpdateExpire() throws InterruptedException {
+    void testGhostLifecycle_CreateUpdateExpire() {
         simulation = new MultiBubbleSimulation(
             4,
             (byte) 1,
@@ -206,22 +194,23 @@ class MultiBubbleSimulationGhostSyncTest {
             behavior
         );
 
-        simulation.start();
-
-        // Run for 200ms to create ghosts
-        Thread.sleep(200);
-
+        // Early phase: ghosts (if any) are created; later phase: 60 more ticks, well past the 5-bucket TTL
+        tick(12);
         var midGhostCount = simulation.getGhostCount();
+        assertGhostLayerConsistent(100);
 
-        // Run for another 1 second to allow expiration
-        Thread.sleep(1000);
-
-        simulation.stop();
-
+        tick(60);
         var finalGhostCount = simulation.getGhostCount();
+        assertEquals(72, simulation.getTickCount());
+        assertGhostLayerConsistent(100);
 
-        // Ghosts should have lifecycle (created and possibly expired)
-        assertTrue(finalGhostCount >= 0, "Ghost count should be valid throughout lifecycle");
+        // A ghost layer that ages out stale entries never grows without bound: every ghost is of a distinct
+        // real entity on a distinct holder, so it cannot exceed (real entities x other bubbles)
+        // Ghost creation itself cannot be asserted here: MultiBubbleSimulation builds its TetreeGhostSyncAdapter
+        // before the partition exists, so the adapter has no per-bubble sync and getGhostCount() stays 0
+        // (Luciferase-nojc7 finding). The invariants below hold whatever the ghost layer does.
+        assertTrue(midGhostCount <= 100 * simulation.getAllBubbles().size());
+        assertTrue(finalGhostCount <= 100 * simulation.getAllBubbles().size());
     }
 
     /**
@@ -319,15 +308,7 @@ class MultiBubbleSimulationGhostSyncTest {
             behavior
         );
 
-        simulation.start();
-
-        // Wait for entities to initialize with polling (up to 2 seconds)
-        waitForEntityCount(simulation, 200, 2000);
-
-        simulation.stop();
-
-        // Wait for simulation to fully stop before assertions
-        waitForStop(simulation, 1000);
+        tick(10);
 
         // Verify ghost count is consistent with entity count
         // ATOMIC READ: Call getAllEntities() once to avoid race condition
@@ -337,9 +318,9 @@ class MultiBubbleSimulationGhostSyncTest {
                                       .toList();
         var ghostCount = simulation.getGhostCount();
 
-        assertTrue(allEntities.size() >= realEntities.size(),
-                  "All entities should include real entities");
-        assertTrue(ghostCount >= 0, "Ghost count should be consistent");
+        assertEquals(200, realEntities.size(), "all real entities must be present");
+        assertEquals(realEntities.size() + ghostCount, allEntities.size(),
+                     "all entities must be the real entities plus the ghosts");
     }
 
     @Test
@@ -352,15 +333,7 @@ class MultiBubbleSimulationGhostSyncTest {
             behavior
         );
 
-        simulation.start();
-
-        try {
-            Thread.sleep(200);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-
-        simulation.stop();
+        tick(12);
 
         var allEntities = simulation.getAllEntities();
         var ghostEntities = allEntities.stream().filter(e -> e.isGhost()).count();
@@ -368,6 +341,7 @@ class MultiBubbleSimulationGhostSyncTest {
         // Ghost count from snapshots should match getGhostCount()
         assertEquals(simulation.getGhostCount(), ghostEntities,
                     "Ghost count should match between accessor and snapshots");
+        assertGhostLayerConsistent(100);
     }
 
     @Test
@@ -380,15 +354,7 @@ class MultiBubbleSimulationGhostSyncTest {
             behavior
         );
 
-        simulation.start();
-
-        // Wait for entities to initialize with polling (up to 2 seconds)
-        waitForEntityCount(simulation, 50, 2000);
-
-        simulation.stop();
-
-        // Wait for simulation to fully stop before assertions
-        waitForStop(simulation, 1000);
+        tick(10);
 
         // ATOMIC READ: Call getAllEntities() once to avoid race condition
         var allEntities = simulation.getAllEntities();
@@ -397,7 +363,8 @@ class MultiBubbleSimulationGhostSyncTest {
                                       .toList();
 
         // All entities should include real + ghosts
-        assertTrue(allEntities.size() >= realEntities.size(),
+        assertEquals(50, realEntities.size());
+        assertEquals(realEntities.size() + simulation.getGhostCount(), allEntities.size(),
                   "getAllEntities should include both real and ghost entities");
     }
 
@@ -473,18 +440,36 @@ class MultiBubbleSimulationGhostSyncTest {
             behavior
         );
 
-        simulation.start();
+        tick(12);
 
-        try {
-            Thread.sleep(200);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+        // Ghost sync over a many-bubble topology keeps the entity accounting intact
+        assertEquals(12, simulation.getTickCount());
+        assertGhostLayerConsistent(200);
+    }
+
+    /** Drive {@code ticks} deterministic single-step ticks (no start(), no sleeping). */
+    private void tick(int ticks) {
+        for (int i = 0; i < ticks; i++) {
+            simulation.tick();
         }
+    }
 
-        simulation.stop();
+    /**
+     * Invariants of the ghost layer that hold at any tick: the real entities are exactly the {@code expectedReal}
+     * distinct ones, the ghost accessor equals the ghost snapshots, and every ghost is a copy of a real entity.
+     */
+    private void assertGhostLayerConsistent(int expectedReal) {
+        var all = simulation.getAllEntities();
+        var real = all.stream().filter(e -> !e.isGhost()).toList();
+        var ghosts = all.stream().filter(e -> e.isGhost()).toList();
+        var realIds = new java.util.HashSet<String>();
+        real.forEach(e -> realIds.add(e.id()));
 
-        // Verify ghost sync works with variable neighbor counts (4-12)
-        var ghostCount = simulation.getGhostCount();
-        assertTrue(ghostCount >= 0, "Should handle variable neighbor counts");
+        assertEquals(expectedReal, real.size(), "real entity count");
+        assertEquals(expectedReal, realIds.size(), "real entity ids must be unique (none lost or duplicated)");
+        assertEquals(ghosts.size(), simulation.getGhostCount(), "ghost accessor must equal the ghost snapshots");
+        for (var ghost : ghosts) {
+            assertTrue(realIds.contains(ghost.id()), "ghost " + ghost.id() + " must be a copy of a real entity");
+        }
     }
 }

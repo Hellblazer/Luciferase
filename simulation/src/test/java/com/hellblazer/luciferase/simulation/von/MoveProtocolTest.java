@@ -107,15 +107,16 @@ public class MoveProtocolTest {
         var distantNode = wrapBubble(distantBubble);
         index.insert(distantNode);
 
-        int initialNeighborCount = moverNode.neighbors().size();
+        assertTrue(moverNode.neighbors().isEmpty(), "Distant bubble (about 156 units away) is outside the AOI");
 
-        // Move mover closer to distant bubble (crossing boundary)
+        // Move mover closer to distant bubble (crossing boundary): its centroid is about (100.45, 100.45, 100),
+        // so from (80, 80, 80) the distance is sqrt(2 * 20.45^2 + 20^2), about 35.2 <= AOI_RADIUS (50)
         Point3d newPosition = new Point3d(80.0, 80.0, 80.0);
         moveProtocol.move(moverNode, newPosition);
 
-        // Verify neighbor discovery may have occurred
-        // Note: Actual discovery depends on AOI radius and bounds overlap
-        // This test validates the protocol executes without error
+        assertEquals(Set.of(distantBubble.id()), moverNode.neighbors(),
+                     "Boundary crossing must discover the distant bubble as a neighbour");
+        assertTrue(distantNode.neighbors().contains(mover.id()), "Link must be bidirectional");
     }
 
     /**
@@ -141,9 +142,10 @@ public class MoveProtocolTest {
         Point3d newPosition = new Point3d(35.0, 35.0, 35.0);
         moveProtocol.move(moverNode, newPosition);
 
-        // Verify new neighbor discovered
-        assertTrue(moverNode.neighbors().size() >= 0,
-                  "Move should trigger neighbor discovery");
+        // Nearby centroid is about (40.45, 40.45, 40): distance from (35, 35, 35) is about 9.2 <= AOI_RADIUS
+        assertEquals(Set.of(nearbyBubble.id()), moverNode.neighbors(),
+                     "Move should discover the nearby bubble as the only neighbour");
+        assertTrue(nearbyNode.neighbors().contains(mover.id()), "Link must be bidirectional");
     }
 
     /**
@@ -173,9 +175,9 @@ public class MoveProtocolTest {
         Point3d farPosition = new Point3d(200.0, 200.0, 200.0);
         moveProtocol.move(moverNode, farPosition);
 
-        // Verify out-of-range neighbor was removed
-        // Note: Removal depends on bounds not overlapping AND distance > AOI
-        // This test validates the protocol executes
+        // Neighbor centroid is about (60.45, 60.45, 60): distance from (200, 200, 200) is far beyond AOI + 10
+        assertTrue(moverNode.neighbors().isEmpty(), "Out-of-range neighbor must be dropped from the mover");
+        assertFalse(neighborNode.neighbors().contains(mover.id()), "Mover must be dropped from the neighbor too");
     }
 
     /**

@@ -766,13 +766,13 @@ class RegionCacheTest {
             // Concurrent scenario: Thread A evicts, Thread B removes concurrently
             var evictionStarted = new java.util.concurrent.CountDownLatch(1);
             var errors = new java.util.concurrent.ConcurrentHashMap<String, Exception>();
+            var evictedCount = new java.util.concurrent.atomic.AtomicInteger(-1);
 
             // Thread A: Emergency eviction
             Thread evictionThread = new Thread(() -> {
                 try {
                     evictionStarted.countDown();
-                    int evicted = smallCache.emergencyEvict();
-                    assertTrue(evicted >= 0, "Eviction should complete without error");
+                    evictedCount.set(smallCache.emergencyEvict());
                 } catch (Exception e) {
                     errors.put("eviction", e);
                 }
@@ -794,18 +794,23 @@ class RegionCacheTest {
             evictionThread.start();
             removalThread.start();
 
-            evictionThread.join(2000);
-            removalThread.join(2000);
+            evictionThread.join(60_000);
+            removalThread.join(60_000);
+
+            assertFalse(evictionThread.isAlive(), "eviction thread must finish");
+            assertFalse(removalThread.isAlive(), "removal thread must finish");
 
             // C4 Fix verification: No NPE when entry.getValue() returns null
             assertTrue(errors.isEmpty(),
                     "Should handle concurrent removal without NPE or errors, got: " + errors);
+            assertTrue(evictedCount.get() >= 0 && evictedCount.get() <= 4,
+                    "eviction must have run and evicted at most the 4 pinned regions: " + evictedCount.get());
 
-            // Final state should be consistent (no negative memory)
-            assertTrue(smallCache.getTotalMemoryBytes() >= 0,
-                    "Total memory should never be negative");
-            assertTrue(smallCache.getPinnedMemoryBytes() >= 0,
-                    "Pinned memory should never be negative");
+            // Every key was invalidated, whether the eviction or the removal got to it first, so the
+            // accounting must land on exactly zero (a double decrement would go negative, a lost one stay positive)
+            assertEquals(0L, smallCache.getPinnedMemoryBytes(), "pinned memory must be exactly 0");
+            assertEquals(0L, smallCache.getTotalMemoryBytes(), "total memory must be exactly 0");
+            assertEquals(0L, smallCache.getStats().pinnedCount(), "no pinned regions may remain");
 
         } finally {
             smallCache.close();
@@ -828,7 +833,7 @@ class RegionCacheTest {
 
         // Test no-arg method (default forceAccurate=true)
         long accurateBytes = cache.getUnpinnedMemoryBytes();
-        assertTrue(accurateBytes >= 1000, "Should return accurate bytes with default");
+        assertEquals(cached.sizeBytes(), accurateBytes, "Should return the one cached region's bytes with default");
 
         // Test explicit forceAccurate=true
         long explicitAccurate = cache.getUnpinnedMemoryBytes(true);
@@ -836,7 +841,8 @@ class RegionCacheTest {
 
         // Test forceAccurate=false (may be stale, but should not crash)
         long fastBytes = cache.getUnpinnedMemoryBytes(false);
-        assertTrue(fastBytes >= 0, "Should return non-negative bytes with forceAccurate=false");
+        assertEquals(accurateBytes, explicitAccurate, "default and explicit forceAccurate=true must agree");
+        assertEquals(accurateBytes, fastBytes, "the accurate calls ran cleanUp(), so the fast path reads the same weight");
     }
 
     /**
@@ -860,7 +866,10 @@ class RegionCacheTest {
 
         // Test forceAccurate=false
         long fastTotal = cache.getTotalMemoryBytes(false);
-        assertTrue(fastTotal >= 0, "Should return non-negative total with forceAccurate=false");
+        assertEquals(cached.sizeBytes(), accurateTotal, "accurate total must equal the one cached region");
+        assertEquals(cached.sizeBytes(), explicitAccurate);
+        // the accurate calls above ran cleanUp(), so the fast path reads the same weight
+        assertEquals(cached.sizeBytes(), fastTotal, "fast total must equal the one cached region after cleanUp");
     }
 
     /**
@@ -878,8 +887,13 @@ class RegionCacheTest {
         var stats = cache.getStats();
 
         // Verify stats contain reasonable values (may be slightly stale)
-        assertTrue(stats.totalMemoryBytes() >= 0, "Stats should have non-negative memory");
-        assertTrue(stats.totalCount() >= 0, "Stats should have non-negative count");
+        assertEquals(0L, stats.pinnedCount());
+        assertEquals(1L, stats.unpinnedCount(), "the one cached region must be counted");
+        assertEquals(1L, stats.totalCount());
+        // the fast path may lag the exact weight, but never exceeds it
+        assertTrue(stats.totalMemoryBytes() >= 0 && stats.totalMemoryBytes() <= cached.sizeBytes(),
+                   "stats memory must be within [0, region size]: " + stats.totalMemoryBytes());
+        assertEquals(cached.sizeBytes(), cache.getTotalMemoryBytes(), "accurate total must equal the region size");
     }
 
     // ===== P3: Pinned Access Sampling Tests =====

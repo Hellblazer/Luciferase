@@ -200,10 +200,18 @@ class TwoNodeDistributedMigrationTest {
     @Test
     @DisplayName("Entity migration with network latency")
     void testMigrationWithLatency() {
-        node1.setNetworkLatency(50); // 50ms one-way latency
+        // The channel's delivery time comes from its injected clock; the real scheduler fires only after the
+        // configured latency in wall time. A latency far above the test's run time keeps the scheduler out of the
+        // way, so the test delivers by advancing the clock and calling flushPendingMessages().
+        var latencyMs = 60_000L;
+        var clock = new com.hellblazer.luciferase.common.time.TestClock(1_000L);
+        channel1.setClock(clock);
+        node1.setNetworkLatency(latencyMs);
+
+        var delivered = new java.util.concurrent.CopyOnWriteArrayList<UUID>();
+        node2.getNetworkChannel().setEntityDepartureListener((sourceId, evt) -> delivered.add(evt.getEntityId()));
 
         var entityId = UUID.randomUUID();
-        var migrationStartMs = System.currentTimeMillis();
 
         migrator1.initiateOptimisticMigration(entityId, bubbleId2);
         migrator1.queueDeferredUpdate(entityId,
@@ -213,20 +221,32 @@ class TwoNodeDistributedMigrationTest {
         var event = new EntityDepartureEvent(
             entityId, bubbleId1, bubbleId2,
             EntityMigrationState.MIGRATING_OUT, 0L);
-        node1.sendEntityDeparture(bubbleId2, event);
+        assertTrue(node1.sendEntityDeparture(bubbleId2, event), "send must be accepted");
 
-        // Message should be pending initially
-        assertTrue(node2.getPendingMessageCount() >= 0,
-            "Message should be in network with latency");
+        // Pending on the sender's channel, not yet delivered
+        assertEquals(1, node1.getPendingMessageCount(), "Message must be in flight on the sending channel");
+        assertEquals(0, node2.getPendingMessageCount(), "Receiving channel has nothing outbound");
+        assertTrue(delivered.isEmpty(), "Message must not be delivered before the latency elapses");
+
+        // One millisecond short of the latency: still in flight
+        clock.advance(latencyMs - 1);
+        channel1.flushPendingMessages();
+        assertEquals(1, node1.getPendingMessageCount(), "Message must still be in flight 1 ms before delivery time");
+        assertTrue(delivered.isEmpty(), "Message must not be delivered 1 ms early");
+
+        // At the latency: delivered to node 2 and no longer pending
+        clock.advance(1);
+        channel1.flushPendingMessages();
+        assertEquals(0, node1.getPendingMessageCount(), "Message must be gone once delivered");
+        assertEquals(java.util.List.of(entityId), delivered, "Node 2 must receive exactly the departure event");
 
         // Complete migration
         migrator2.queueDeferredUpdate(entityId,
             new float[]{1.1f, 2.1f, 3.1f}, new float[]{0.1f, 0.2f, 0.3f});
         migrator2.flushDeferredUpdates(entityId);
+        assertEquals(0, migrator2.getPendingDeferredCount(), "Target deferred updates must be flushed");
 
-        long elapsedMs = System.currentTimeMillis() - migrationStartMs;
-        log.info("✓ Migration with latency: {} → {} ({}ms elapsed)",
-            bubbleId1, bubbleId2, elapsedMs);
+        log.info("✓ Migration with latency: {} → {}", bubbleId1, bubbleId2);
     }
 
     @Test

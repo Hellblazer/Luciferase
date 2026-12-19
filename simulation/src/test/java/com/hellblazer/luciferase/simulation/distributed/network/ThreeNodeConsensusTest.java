@@ -441,7 +441,12 @@ class ThreeNodeConsensusTest {
             EntityMigrationState.MIGRATING_OUT, 0L);
         node3.sendEntityDeparture(bubbleId1, event3to1);
 
-        assertTrue(path.size() >= 0, "Triangle topology message propagation tracked");
+        // No latency is configured, so each send is delivered synchronously, in send order, to its target
+        assertEquals(java.util.List.of(
+            "Node2-recv-from-" + bubbleId1.toString().substring(0, 8),
+            "Node3-recv-from-" + bubbleId2.toString().substring(0, 8),
+            "Node1-recv-from-" + bubbleId3.toString().substring(0, 8)), path,
+            "Triangle topology message propagation must follow N1->N2->N3->N1");
         log.info("✓ Triangle topology: messages propagated through 3-node triangle");
     }
 }

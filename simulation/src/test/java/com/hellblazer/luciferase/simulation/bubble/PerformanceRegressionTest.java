@@ -238,11 +238,19 @@ class PerformanceRegressionTest {
         migrator.initiateOptimisticMigration(entity1, bubbles[0].id());
         migrator.initiateOptimisticMigration(entity2, bubbles[1].id());
 
+        // A deferred update queued for each entity: two entities with non-empty queues
+        migrator.queueDeferredUpdate(entity1, new float[]{1f, 2f, 3f}, new float[]{0f, 0f, 0f});
+        migrator.queueDeferredUpdate(entity2, new float[]{4f, 5f, 6f}, new float[]{0f, 0f, 0f});
+        assertEquals(2, migrator.getPendingDeferredCount(), "both entities have a queued update before the rollback");
+
         // View change
         integrations[0].onViewChangeRollback(1, 0);
 
-        // Entities retained for recovery
-        assertTrue(migrator.getPendingDeferredCount() >= 0);
+        // The rollback is counted, and the entities and their queued updates are retained for recovery
+        assertTrue(integrations[0].getMetrics().contains("rolledBack=1"), integrations[0].getMetrics());
+        assertEquals(2, migrator.getPendingDeferredCount(), "queued updates must survive the view-change rollback");
+        assertEquals(1, migrator.getDeferredQueueSize(entity1));
+        assertEquals(1, migrator.getDeferredQueueSize(entity2));
         
         log.info("✓ Entity retention validated");
     }

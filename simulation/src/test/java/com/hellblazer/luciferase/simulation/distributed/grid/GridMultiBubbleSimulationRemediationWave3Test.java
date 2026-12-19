@@ -14,6 +14,7 @@ import java.lang.reflect.Method;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -75,11 +76,13 @@ class GridMultiBubbleSimulationRemediationWave3Test {
             var config = GridConfiguration.DEFAULT_2X2;
             try (var simulation = new GridMultiBubbleSimulation(config, 400, WORLD)) {
                 var error = new AtomicReference<Throwable>();
+                var snapshots = new AtomicLong();
                 var reader = new Thread(() -> {
                     long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
                     try {
                         while (System.nanoTime() < deadline && error.get() == null) {
                             var snapshot = simulation.getAllEntities();
+                            snapshots.incrementAndGet();
                             // Real entities must be unique within a single locked snapshot — a torn read
                             // racing with ghost writes outside the lock could otherwise surface anomalies.
                             long realCount = snapshot.stream().filter(e -> !e.isGhost()).count();
@@ -97,7 +100,11 @@ class GridMultiBubbleSimulationRemediationWave3Test {
                 simulation.start();
                 reader.start();
                 reader.join(Duration.ofSeconds(20).toMillis());
+                var readerFinished = !reader.isAlive();
                 simulation.stop();
+
+                assertTrue(readerFinished, "snapshot reader must finish within its 3 s deadline");
+                assertTrue(snapshots.get() > 0, "snapshot reader must have taken at least one snapshot");
 
                 assertNull(error.get(), () -> "concurrent getAllEntities() observed an inconsistency: "
                                               + error.get());

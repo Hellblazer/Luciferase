@@ -107,8 +107,10 @@ class SimRemediationWave4Test {
         adder.start();
         reader.start();
         latch.countDown();
-        adder.join(10_000);
-        reader.join(10_000);
+        adder.join(60_000);
+        reader.join(60_000);
+        assertFalse(adder.isAlive(), "adder thread must finish");
+        assertFalse(reader.isAlive(), "reader thread must finish");
         assertNull(error.get(), "Concurrent add/read must not throw");
     }
 
