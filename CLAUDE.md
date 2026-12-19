@@ -85,7 +85,7 @@ Luciferase is a 3D spatial data structure and visualization library with these c
 | **grpc** | Protocol buffer definitions (`src/main/proto/lucien`: balance, committee, ghost, migration); no Java sources |
 | **lucien** | Core spatial indexing (Octree, Tetree, SFCArrayIndex, Prism, Pyramid) - 288 Java files, 28 directories |
 | **lucien-distributed** | gRPC balancing and ghost-exchange clients and servers (12 Java files) |
-| **render** | ESVO and ESVT rendering with LWJGL and OpenCL paths - 226 Java files |
+| **render** | ESVO and ESVT rendering with LWJGL and OpenCL paths - 215 Java files |
 | **sentry** | Delaunay tetrahedralization for kinetic point tracking |
 | **portal** | JavaFX 3D visualization and mesh handling - 116 Java files |
 | **simulation** | Distributed simulation with deterministic testing support (Clock interface) - 314 Java files |
