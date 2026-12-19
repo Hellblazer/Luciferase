@@ -30,7 +30,12 @@ import static org.junit.jupiter.api.Assertions.*;
  * counts, thresholds and tick-based hold-offs scaled down. Per-tick cost grows with the square of the
  * entities in a bubble, so the demo's own configuration (1120 entities, a 15 s hold-off before the first
  * collapse) needs about 12 s on a laptop and over 45 s on a CI runner; {@link #SMALL} needs well under a second.
- * The demo's own configuration is covered by {@link #defaultConfigSplitsAndConservesEntities}.
+ * <p>
+ * What is no longer tested: {@link #defaultConfigSplitsAndConservesEntities} runs the demo's configuration for
+ * one topology interval plus 5 ticks and asserts one split and conservation. The default configuration's first
+ * collapse (tick 440) and its hold-offs are not run by any test, and on that configuration neither are the
+ * ownership check, the event counts, {@code collapsesFailed} and {@code mergeEventsSeen}. Tracked in
+ * Luciferase-s786g.
  */
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
 class PredatorPreyGridSimulationTest {
@@ -40,7 +45,8 @@ class PredatorPreyGridSimulationTest {
      * leaves under 16 in total collapse; topology is checked every 10 ticks; a new leaf set cannot collapse
      * for 20 ticks; herds hop every 40 ticks. The first split is at tick 10 and the first collapse at tick 60.
      */
-    private static final PredatorPreyGridSimulation.Config SMALL =
+    /** Shared with {@link PredatorPreyGridWebTest}. */
+    static final PredatorPreyGridSimulation.Config SMALL =
         new PredatorPreyGridSimulation.Config(7L, 2, 80, 20, 6, 40, 16, 10, 20, 1, 40);
 
     /** The configuration the browser demo runs: 1120 entities, first topology check at tick 20, which splits three cells. */
@@ -54,7 +60,7 @@ class PredatorPreyGridSimulationTest {
             assertEquals(1120, entities);
             assertTrue(sim.probe().consistent());
 
-            for (int i = 0; i < 25; i++) {
+            for (int i = 0; i < defaults.topologyCheckInterval() + 5; i++) {
                 sim.tick();
             }
 
@@ -62,7 +68,7 @@ class PredatorPreyGridSimulationTest {
             assertTrue(p.consistent(), "conservation broke at tick " + p.tick() + ": " + p);
             assertEquals(entities, p.accountantTotal());
             assertDisplayStatesFollowTheGrid(sim, defaults.splitThreshold());
-            assertTrue(sim.splitsSucceeded() >= 1, "the demo's herds fill a cell past 150 entities by the first check");
+            assertTrue(sim.splitsSucceeded() >= 1, "the demo's herds fill a cell past " + defaults.splitThreshold() + " entities by the first check");
             assertEquals(0, sim.splitsFailed());
             assertEquals(baseCells + 7 * sim.splitsSucceeded(), sim.grid().getBubbleCount());
         }
@@ -82,9 +88,9 @@ class PredatorPreyGridSimulationTest {
             assertTrue(sim.probe().consistent());
 
             long collapseTick = -1;
-            for (int i = 0; i < 400 && (collapseTick < 0 || sim.currentTick() < collapseTick + 20); i++) {
+            for (int i = 0; i < 400 && (collapseTick < 0 || sim.currentTick() < collapseTick + SMALL.topologyCheckInterval() * 2); i++) {
                 sim.tick();
-                if (sim.currentTick() % 10 == 0) {
+                if (sim.currentTick() % SMALL.topologyCheckInterval() == 0) {
                     var p = sim.probe();
                     assertTrue(p.consistent(), "conservation broke at tick " + p.tick() + ": " + p);
                     assertEquals(entities, p.accountantTotal(), "entity total changed at tick " + p.tick());
