@@ -199,8 +199,8 @@ class TopologyRemediationTest {
     // fenced merge carries entitiesMoved=0 (nothing moved). The "relocation count, not
     // (after-before)=0" pin for the EVENT plumbing is still covered on the split path by
     // splitEventReportsActualEntitiesMoved. Here we pin the same property at its source — the
-    // merge MECHANISM (executeMerge) — which B-core (AC-2.5) will wrap and feed back into the
-    // event once coverage-preserving merges return.
+    // merge MECHANISM (executeMerge). The merge that runs through the executor is CollapseProposal,
+    // whose event carries its own moved count.
 
     @Test
     void mergeMechanismReportsActualEntitiesMoved() {

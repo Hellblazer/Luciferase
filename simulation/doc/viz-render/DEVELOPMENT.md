@@ -16,7 +16,8 @@ src/main/java/com/hellblazer/luciferase/simulation/viz/
   EntityVisualizationServer.java        # separate viz servers; not part of render/
   MultiBubbleVisualizationServer.java
   BubbleBoundsServer.java
-  PredatorPreyGridDemo.java
+  PredatorPreyGridDemo.java             # predator/prey web demo launcher
+  PredatorPreyGridSimulation.java       # its simulation: partition grid, live splits and collapses
   dto/BubbleBoundsDTO.java
   render/                               # rendering server (38 files, plus protocol/)
     RenderingServer.java                # entry point; wires components in start()

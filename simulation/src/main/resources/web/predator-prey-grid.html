@@ -203,6 +203,10 @@
             box-shadow: 0 0 12px rgba(239, 68, 68, 0.3);
         }
 
+        .bubble-density.at-cap {
+            border-left-color: #f97316;
+        }
+
         .bubble-density.approaching-merge {
             border-left-color: #60a5fa;
         }
@@ -254,6 +258,10 @@
 
         .density-state.needs-split {
             color: #ef4444;
+        }
+
+        .density-state.at-cap {
+            color: #f97316;
         }
 
         .density-state.approaching-merge {
@@ -386,7 +394,7 @@
 
     <div class="vision-banner" id="vision-banner">
         <h1>S0-S5 Tetrahedral Forest</h1>
-        <p>6 S0-S5 Bubbles • 1000 Entities • VON Spatial Routing • PrimeMover Simulation</p>
+        <p>Adaptive tetrahedral grid • live bubble splits and sibling collapses • herds of prey and hunting packs</p>
     </div>
 
     <div id="info-panel">
@@ -398,6 +406,14 @@
         <div class="stat-row">
             <span class="stat-label">Bubbles</span>
             <span class="stat-value" id="stat-bubbles">0</span>
+        </div>
+        <div class="stat-row">
+            <span class="stat-label">Splits</span>
+            <span class="stat-value" id="stat-splits">0</span>
+        </div>
+        <div class="stat-row">
+            <span class="stat-label">Collapses</span>
+            <span class="stat-value" id="stat-collapses">0</span>
         </div>
         <div class="stat-row">
             <span class="stat-label">Total Entities</span>

@@ -15,7 +15,8 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 const MAX_ENTITIES_PER_TYPE = 2500;
 const ENTITY_SIZE = 2.0;
-const WORLD_SIZE = 200;
+// The simulation world is [0,100]^3 in raw Tetree coordinates (PredatorPreyGridSimulation.WORLD).
+const WORLD_SIZE = 100;
 
 const ENTITY_COLORS = {
     'PREY': 0x4A90E2,      // Blue
@@ -51,14 +52,14 @@ const camera = new THREE.PerspectiveCamera(
     2000
 );
 // CRITICAL: Tetree space is 0-100, so center is at (50,50,50) not (100,100,100)
-camera.position.set(200, 150, 200);
+camera.position.set(170, 130, 170);
 camera.lookAt(50, 50, 50);
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.05;
 controls.target.set(50, 50, 50);
-controls.minDistance = 50;
+controls.minDistance = 30;
 controls.maxDistance = 400;
 controls.update();
 
@@ -451,7 +452,6 @@ function createTetrahedronBoundary(vertices, tetType) {
     ];
     const color = typeColors[tetType % 6] || 0xFFFFFF;
 
-    console.log(`Creating tetrahedron type ${tetType}: v0=(${v0.x.toFixed(1)},${v0.y.toFixed(1)},${v0.z.toFixed(1)}) v3=(${v3.x.toFixed(1)},${v3.y.toFixed(1)},${v3.z.toFixed(1)}) color=0x${color.toString(16)}`);
 
     // Create edges: v0-v1, v0-v2, v0-v3, v1-v2, v1-v3, v2-v3
     const edgePoints = [
@@ -571,13 +571,34 @@ function createBubbleSphere(bubble, index) {
     return sphere;
 }
 
+/**
+ * Remove an object from the scene and free its GPU resources: geometry, material and the material's
+ * texture (the label sprites carry a canvas texture). This runs on every split and collapse; without
+ * it each topology change leaks the geometry, materials and textures of every outline on the page.
+ */
+function disposeAndRemove(object) {
+    scene.remove(object);
+    object.traverse(node => {
+        if (node.geometry) {
+            node.geometry.dispose();
+        }
+        const materials = Array.isArray(node.material) ? node.material : (node.material ? [node.material] : []);
+        materials.forEach(material => {
+            if (material.map) {
+                material.map.dispose();
+            }
+            material.dispose();
+        });
+    });
+}
+
 function updateBubbleBoundaries(bubbles) {
     // Remove old boundaries, spheres, and labels
-    bubbleBoundaries.forEach(boundary => scene.remove(boundary));
+    bubbleBoundaries.forEach(disposeAndRemove);
     bubbleBoundaries.length = 0;
-    bubbleSpheres.forEach(sphere => scene.remove(sphere));
+    bubbleSpheres.forEach(disposeAndRemove);
     bubbleSpheres.length = 0;
-    bubbleSphereLabels.forEach(label => scene.remove(label));
+    bubbleSphereLabels.forEach(disposeAndRemove);
     bubbleSphereLabels.length = 0;
     bubbleBoundaryMap.clear();
 
@@ -613,7 +634,21 @@ const MAX_RECONNECT_ATTEMPTS = 5;
 let densityMetrics = new Map();
 let bubbleBoundaryMap = new Map(); // Maps bubble ID to boundary object
 
+// Detach the handlers of the old sockets before closing them, so closing does not start another
+// reconnect and the old sockets cannot deliver events (and double the split/collapse counters).
+function closeSockets() {
+    [entityWs, bubbleWs, topologyWs].forEach(ws => {
+        if (ws) {
+            ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+            ws.close();
+        }
+    });
+    entityWs = bubbleWs = topologyWs = null;
+}
+
 function connectWebSockets() {
+    closeSockets();
+
     // Entity stream
     entityWs = new WebSocket(`${wsProtocol}//${wsHost}/ws/entities`);
 
@@ -650,8 +685,12 @@ function connectWebSockets() {
     bubbleWs.onmessage = (event) => {
         const data = JSON.parse(event.data);
         if (data.bubbles) {
-            updateBubbleBoundaries(data.bubbles);
-            document.getElementById('stat-bubbles').textContent = data.bubbles.length;
+            if (topologyAnimations > 0) {
+                // Keep the old outlines on screen until the split/collapse animation has played.
+                pendingBubbleUpdate = data.bubbles;
+            } else {
+                applyBubbleUpdate(data.bubbles);
+            }
         }
     };
 
@@ -693,7 +732,7 @@ function attemptReconnect() {
 // Topology Events & Density Metrics
 // ============================================================================
 
-function fetchDensityMetrics() {
+function fetchDensityOnce() {
     fetch(`${window.location.protocol}//${window.location.host}/api/density`)
         .then(response => response.json())
         .then(data => {
@@ -704,32 +743,61 @@ function fetchDensityMetrics() {
         .catch(error => {
             console.error('Failed to fetch density metrics:', error);
         });
+}
 
-    // Poll for updates every 5 seconds
-    setInterval(() => {
-        fetch(`${window.location.protocol}//${window.location.host}/api/density`)
-            .then(response => response.json())
-            .then(data => {
-                if (data.density) {
-                    updateDensityPanel(data.density);
-                }
-            })
-            .catch(error => {
-                console.error('Failed to fetch density metrics:', error);
-            });
-    }, 5000);
+// One poll timer for the page, however often this is called (it used to add a timer per call).
+let densityPollTimer = null;
+let densityRefreshTimer = null;
+
+function fetchDensityMetrics() {
+    fetchDensityOnce();
+    if (densityPollTimer === null) {
+        densityPollTimer = setInterval(fetchDensityOnce, 5000);
+    }
+}
+
+// Density-state events arrive in bursts after a split; coalesce them into one fetch.
+function scheduleDensityRefresh() {
+    if (densityRefreshTimer !== null) {
+        return;
+    }
+    densityRefreshTimer = setTimeout(() => {
+        densityRefreshTimer = null;
+        fetchDensityOnce();
+    }, 300);
+}
+
+let splitCount = 0;
+let collapseCount = 0;
+let topologyAnimations = 0;      // split/collapse animations in flight
+let pendingBubbleUpdate = null;  // newest /ws/bubbles payload received while animating
+
+function applyBubbleUpdate(bubbles) {
+    updateBubbleBoundaries(bubbles);
+    document.getElementById('stat-bubbles').textContent = bubbles.length;
+    scheduleDensityRefresh();
 }
 
 function handleTopologyEvent(event) {
-    console.log('Topology event:', event);
-
     switch (event.eventType) {
         case 'split':
-            console.log(`Split: Bubble ${event.sourceBubbleId} → [${(event.childBubbleIds || []).join(', ')}] (${event.entitiesMoved} entities)`);
+            console.log(`Split: Bubble ${event.sourceBubbleId} -> [${(event.childBubbleIds || []).join(', ')}] (${event.entitiesMoved} entities, success=${event.success})`);
+            if (event.success) {
+                splitCount++;
+                document.getElementById('stat-splits').textContent = splitCount;
+            }
             animateSplit(event.sourceBubbleId, event.childBubbleIds, event.entitiesMoved);
             break;
+        case 'collapse':
+            console.log(`Collapse: [${(event.childBubbleIds || []).join(', ')}] -> Bubble ${event.parentBubbleId} (${event.entitiesMoved} entities, success=${event.success})`);
+            if (event.success) {
+                collapseCount++;
+                document.getElementById('stat-collapses').textContent = collapseCount;
+            }
+            animateCollapse(event.parentBubbleId, event.childBubbleIds, event.entitiesMoved);
+            break;
         case 'merge':
-            console.log(`Merge: Bubble ${event.sourceBubbleId} → ${event.targetBubbleId} (${event.entitiesMoved} entities)`);
+            console.log(`Merge: Bubble ${event.sourceBubbleId} -> ${event.targetBubbleId} (${event.entitiesMoved} entities)`);
             animateMerge(event.sourceBubbleId, event.targetBubbleId, event.entitiesMoved);
             break;
         case 'move':
@@ -737,9 +805,8 @@ function handleTopologyEvent(event) {
             animateMove(event.bubbleId, event.oldPosition, event.newPosition);
             break;
         case 'density_state_change':
-            console.log(`Density state change: Bubble ${event.bubbleId} ${event.oldState} → ${event.newState}`);
-            // Update density metrics immediately
-            fetchDensityMetrics();
+            // Update density metrics (coalesced: a split reports one change per child)
+            scheduleDensityRefresh();
             break;
         case 'consensus_vote':
             console.log(`Consensus vote: ${event.vote} on proposal ${event.proposalId} (${event.quorum}/${event.needed})`);
@@ -748,137 +815,84 @@ function handleTopologyEvent(event) {
 }
 
 /**
- * Animate bubble split: source bubble splits into N Bey children (1-8).
- * Shows flash effect on source bubble, then fetches updated topology.
- * @param {string} sourceBubbleId - ID of the source bubble (now removed from grid)
- * @param {string[]} childBubbleIds - IDs of the non-empty child bubbles
- * @param {number} entitiesMoved - number of entities redistributed
+ * Flash the outline groups of the given bubbles in one colour and fade the flash out, then call onDone.
+ * A bubble outline is a THREE.Group of line objects, so the colour is set on each child material.
+ * The end of the animation is a timer, not a frame callback: frame callbacks stop in a hidden tab, and
+ * a stalled animation would hold back the next outline update.
  */
+function flashBoundaries(ids, colorHex, durationMs, onDone) {
+    const boundaries = (ids || []).map(id => bubbleBoundaryMap.get(id)).filter(b => b);
+    const saved = [];
+    boundaries.forEach(boundary => boundary.traverse(child => {
+        if (child.material && child.material.color) {
+            saved.push({ material: child.material, color: child.material.color.getHex(), opacity: child.material.opacity });
+        }
+    }));
+
+    topologyAnimations++;
+    const startTime = performance.now();
+    let finished = false;
+
+    function frame() {
+        if (finished) {
+            return;
+        }
+        const progress = Math.min((performance.now() - startTime) / durationMs, 1.0);
+        saved.forEach(entry => {
+            entry.material.color.setHex(colorHex);
+            entry.material.opacity = 1.0 - progress * 0.5;
+        });
+        if (progress < 1.0) {
+            requestAnimationFrame(frame);
+        }
+    }
+
+    setTimeout(() => {
+        finished = true;
+        saved.forEach(entry => {
+            entry.material.color.setHex(entry.color);
+            entry.material.opacity = entry.opacity;
+        });
+        topologyAnimations--;
+        if (onDone) {
+            onDone();
+        }
+        if (topologyAnimations === 0 && pendingBubbleUpdate) {
+            const bubbles = pendingBubbleUpdate;
+            pendingBubbleUpdate = null;
+            applyBubbleUpdate(bubbles);
+        }
+    }, durationMs);
+    frame();
+    return boundaries.length;
+}
+
+/** Split: the source outline flashes white; the 8 child outlines replace it when the flash ends. */
 function animateSplit(sourceBubbleId, childBubbleIds, entitiesMoved) {
-    const sourceBoundary = bubbleBoundaryMap.get(sourceBubbleId);
-    if (!sourceBoundary) {
+    if (flashBoundaries([sourceBubbleId], 0xffffff, 600) === 0) {
         console.warn(`Source bubble ${sourceBubbleId} not found for split animation`);
-        fetchUpdatedBubbleGeometry();
-        return;
     }
-
-    // Flash animation: bright white pulse indicating split
-    const flashMaterial = new THREE.LineBasicMaterial({
-        color: 0xffffff,
-        opacity: 1.0,
-        transparent: true,
-        linewidth: 6
-    });
-
-    // Apply flash
-    sourceBoundary.material = flashMaterial;
-
-    // Animate fade back to normal over 500ms, then fetch new topology
-    const startTime = performance.now();
-    const duration = 500;
-    const childIds = childBubbleIds || [];
-
-    function animateFlash() {
-        const elapsed = performance.now() - startTime;
-        const progress = Math.min(elapsed / duration, 1.0);
-
-        if (progress < 1.0) {
-            // Fade from white back to original color
-            flashMaterial.opacity = 1.0 - (progress * 0.5);  // 1.0 → 0.5
-            requestAnimationFrame(animateFlash);
-        } else {
-            // Animation complete - fetch updated topology
-            console.log(`Split animation complete: ${sourceBubbleId} → [${childIds.join(', ')}]`);
-            fetchUpdatedBubbleGeometry();
-        }
-    }
-
-    animateFlash();
 }
 
-/**
- * Animate bubble merge: two bubbles combine into one.
- * Shows fade effect on both bubbles, then fetches updated topology.
- */
+/** Collapse: the 8 child outlines flash orange; the parent outline replaces them when the flash ends. */
+function animateCollapse(parentBubbleId, childBubbleIds, entitiesMoved) {
+    if (flashBoundaries(childBubbleIds, 0xff9f1c, 600) === 0) {
+        console.warn(`Child bubbles of collapse into ${parentBubbleId} not found for collapse animation`);
+    }
+}
+
+/** Merge (two-bubble): both outlines flash. The demo does not send these; kept for other servers. */
 function animateMerge(sourceBubbleId, targetBubbleId, entitiesMoved) {
-    const sourceBoundary = bubbleBoundaryMap.get(sourceBubbleId);
-    const targetBoundary = bubbleBoundaryMap.get(targetBubbleId);
-
-    if (!sourceBoundary || !targetBoundary) {
+    if (flashBoundaries([sourceBubbleId, targetBubbleId], 0x8b5cf6, 500) === 0) {
         console.warn(`Bubbles ${sourceBubbleId} or ${targetBubbleId} not found for merge animation`);
-        fetchUpdatedBubbleGeometry();
-        return;
     }
-
-    // Fade both bubbles to indicate merge
-    const startTime = performance.now();
-    const duration = 500;
-
-    function animateFade() {
-        const elapsed = performance.now() - startTime;
-        const progress = Math.min(elapsed / duration, 1.0);
-
-        if (progress < 1.0) {
-            // Pulse both boundaries (opacity oscillation)
-            const opacity = 0.5 + Math.sin(progress * Math.PI * 4) * 0.3;
-            sourceBoundary.material.opacity = opacity;
-            targetBoundary.material.opacity = opacity;
-            requestAnimationFrame(animateFade);
-        } else {
-            // Animation complete - fetch updated topology
-            console.log(`Merge animation complete: [${sourceBubbleId}, ${targetBubbleId}] → ${targetBubbleId}`);
-            fetchUpdatedBubbleGeometry();
-        }
-    }
-
-    animateFade();
 }
 
-/**
- * Animate bubble move: boundary relocates to new position.
- * Shows movement trail effect, then fetches updated topology.
- */
+/** Move: the outline flashes briefly. */
 function animateMove(bubbleId, oldPosition, newPosition) {
-    const boundary = bubbleBoundaryMap.get(bubbleId);
-    if (!boundary) {
+    if (flashBoundaries([bubbleId], 0x60a5fa, 300) === 0) {
         console.warn(`Bubble ${bubbleId} not found for move animation`);
-        fetchUpdatedBubbleGeometry();
-        return;
     }
-
-    // Simple pulse to indicate boundary changed (actual geometry update from server)
-    const startTime = performance.now();
-    const duration = 300;
-
-    function animatePulse() {
-        const elapsed = performance.now() - startTime;
-        const progress = Math.min(elapsed / duration, 1.0);
-
-        if (progress < 1.0) {
-            // Pulse boundary (opacity oscillation)
-            const opacity = 0.5 + Math.sin(progress * Math.PI * 2) * 0.3;
-            boundary.material.opacity = opacity;
-            requestAnimationFrame(animatePulse);
-        } else {
-            // Animation complete - fetch updated topology
-            console.log(`Move animation complete: ${bubbleId} relocated`);
-            fetchUpdatedBubbleGeometry();
-        }
-    }
-
-    animatePulse();
-}
-
-/**
- * Fetch updated bubble geometry from server after topology change.
- * The server sends complete bubble vertex data via WebSocket, which triggers
- * updateBubbleBoundaries() to rebuild all bubble geometries.
- */
-function fetchUpdatedBubbleGeometry() {
-    // The bubble WebSocket automatically receives updates from the server
-    // The updateBubbleBoundaries() function will be called when data arrives
-    // Just trigger an immediate density metrics refresh to show new state
-    fetchDensityMetrics();
 }
 
 function updateDensityPanel(metrics) {
@@ -921,6 +935,7 @@ function updateBubbleBoundaryColor(bubbleId, densityState) {
         'NORMAL': 0x34d399,           // Green
         'APPROACHING_SPLIT': 0xfbbf24, // Yellow
         'NEEDS_SPLIT': 0xef4444,       // Red (pulsing)
+        'AT_CAP': 0xf97316,            // Orange: over the split threshold but refined as far as the demo allows
         'APPROACHING_MERGE': 0x60a5fa, // Blue
         'NEEDS_MERGE': 0x8b5cf6        // Purple (pulsing)
     };
@@ -1046,7 +1061,7 @@ function updateStatus(connected) {
 
 document.getElementById('btn-reset-camera').addEventListener('click', () => {
     // CRITICAL: Tetree space is 0-100, center at (50,50,50)
-    camera.position.set(200, 150, 200);
+    camera.position.set(170, 130, 170);
     controls.target.set(50, 50, 50);
     controls.update();
 });

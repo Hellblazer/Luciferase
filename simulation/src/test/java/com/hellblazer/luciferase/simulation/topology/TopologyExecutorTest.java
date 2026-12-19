@@ -466,9 +466,9 @@ class TopologyExecutorTest {
         var mergeEvent = (MergeEvent) event;
         assertEquals(1000L, mergeEvent.timestamp(), "Event timestamp should match TestClock time");
         // Acknowledge the weakened invariant: the fenced merge relocates nothing, so entitiesMoved
-        // is deterministically 0. When B-core (AC-2.5) un-fences merge, this becomes > 0 and the
-        // determinism assertion regains its non-trivial content.
-        assertEquals(0, mergeEvent.entitiesMoved(), "Fenced merge moves no entities (deterministic 0 until B-core)");
+        // is deterministically 0. A two-bubble merge is never un-fenced; CollapseProposal is the merge,
+        // and its event reports the entities it moved (see the collapse tests).
+        assertEquals(0, mergeEvent.entitiesMoved(), "Fenced merge moves no entities");
         assertFalse(mergeEvent.success(), "Fenced merge event must carry success=false");
     }
 
@@ -599,7 +599,7 @@ class TopologyExecutorTest {
 
         // Verify we got an event
         assertEquals(1, events.size(), "Should have captured one event");
-        // Weakened-invariant acknowledgement (fenced merge moves nothing; non-trivial again post-B-core)
+        // Weakened-invariant acknowledgement (a fenced two-bubble merge moves nothing; CollapseProposal is the merge)
         assertEquals(0, ((MergeEvent) events.get(0)).entitiesMoved(), "Fenced merge moves no entities");
 
         // Verify event has deterministic ID from SeededUuidSupplier

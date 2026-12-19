@@ -35,8 +35,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * <b>What it pins.</b> An arbitrary two-bubble merge removes bubble2 from the grid while
  * keeping bubble1's key, leaving bubble2's tetrahedral region untiled — a partition coverage
  * hole through which an escaping entity would later be silently dropped (RDR-018 F4). Under the
- * Option-B interim there is no coverage-preserving merge available (the inverse-Bey
- * sibling-collapse merge lands with B-core / AC-2.5), so the merger MUST hard-fence:
+ * Option B a two-bubble merge cannot preserve coverage; the coverage-preserving merge is the
+ * inverse-Bey sibling collapse, {@code CollapseProposal}. So the merger MUST hard-fence:
  * <ol>
  *   <li>{@code execute} returns failure (no exception, no no-op-pretending-success);</li>
  *   <li>NO mutation occurs — both bubbles remain in the grid (coverage intact) and every

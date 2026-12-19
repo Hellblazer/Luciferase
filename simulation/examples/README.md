@@ -2,7 +2,7 @@
 
 **Purpose**: Runnable examples for the simulation module, from one process to a multi-process setup
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-18
 
 ---
 
@@ -10,7 +10,7 @@
 
 | Example | Processes | Status | Start here |
 |---------|-----------|--------|------------|
-| Predator-prey grid (browser view) | 1 | Runs. Serves a web page on port 7081 | [simple/README.md](simple/README.md) |
+| Predator-prey grid (browser view) | 1 | Runs. Serves a web page on port 7081 (`predatorprey.port`). Bubbles split and collapse live | [simple/README.md](simple/README.md) |
 | TwoNode migration | 2 | Runs. Its test is skipped when `CI=true` | [distributed/README.md](distributed/README.md) |
 | MultiNode topology | 3-5 | Not implemented. No source file exists | [distributed/README.md](distributed/README.md#multinodeexample-3-5-processes-not-implemented) |
 | Docker Compose stack | 2 plus monitoring | Files exist; does not run end to end | [docker/README.md](docker/README.md) |
@@ -26,7 +26,7 @@ cd /path/to/Luciferase
 mvn clean install -DskipTests
 ```
 
-Run all example and simulation commands with `process-classes` before `exec:java`. PrimeMover transforms `@Entity` classes in that phase, and `mvn compile exec:java` fails with a "should have been rewritten" error.
+Run the TwoNode commands with `process-classes` before `exec:java`. PrimeMover transforms `@Entity` classes in that phase, and `mvn compile exec:java` fails with a "should have been rewritten" error. The predator-prey demo has no `@Entity` class and does not need it.
 
 ---
 
@@ -36,12 +36,12 @@ Run all example and simulation commands with `process-classes` before `exec:java
 
 ```bash
 cd simulation
-mvn process-classes exec:java \
+mvn exec:java \
   -Dexec.mainClass="com.hellblazer.luciferase.simulation.viz.PredatorPreyGridDemo" \
   -Dexec.args="7081"
 ```
 
-Open `http://localhost:7081/predator-prey-grid.html`. The demo runs 1800 prey and 10 predators in a 4 x 4 x 4 grid of bubbles. The page is a WebSocket view, not a JavaFX window. Details in [simple/README.md](simple/README.md).
+Open `http://localhost:7081/predator-prey-grid.html`. The demo starts with 48 bubbles (cells of a partition that covers `[0,128]^3`) and 1120 entities in `[0,100]^3`: three herds of prey, scattered prey and 40 predators. A bubble holding more than 150 entities splits into 8 child bubbles; 8 sibling bubbles holding fewer than 60 entities in total collapse back into their parent. Each herd starts inside one cell (three splits at about 1 s) and then moves between waypoints in 12 different cells, so collapses and new splits follow, the first collapse at about 22 s. The page is a WebSocket view, not a JavaFX window. Details in [simple/README.md](simple/README.md).
 
 ### 2. TwoNode migration (two processes)
 
@@ -106,4 +106,4 @@ examples/
 └── docker/                Dockerfile, compose file, Prometheus/Grafana/Jaeger config
 ```
 
-Java sources for the examples are in `simulation/src/main/java/.../viz/PredatorPreyGridDemo.java` and `simulation/src/main/java/.../examples/TwoNodeExample.java`.
+Java sources for the examples are in `simulation/src/main/java/.../viz/PredatorPreyGridDemo.java` (launcher), `.../viz/PredatorPreyGridSimulation.java` (simulation) and `simulation/src/main/java/.../examples/TwoNodeExample.java`.
