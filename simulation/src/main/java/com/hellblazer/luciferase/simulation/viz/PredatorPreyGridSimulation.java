@@ -363,7 +363,8 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
         var owner = ownerOf(newPosition);
         if (owner == null) {
-            // Cannot happen inside the world on a partition grid; stay put rather than lose the entity.
+            // reflect() keeps every position below the world's edge, where a leaf always owns it; stay
+            // put rather than lose the entity if that is ever broken.
             log.warn("No leaf owns {} (entity {}); keeping it at {}", newPosition, id, position);
             velocities.put(id, newVelocity);
             return;
@@ -410,9 +411,19 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         return new Point3f(c.x * worldScale, c.y * worldScale, c.z * worldScale);
     }
 
+    /**
+     * The largest coordinate an entity may have. It is strictly below the world's edge at every world
+     * size: the six leaves own {@code [0,worldSize)} and nothing owns a point on an upper face. From a
+     * world of 2^19 up, {@code worldSize - 0.01f} rounds back to {@code worldSize} in float, so the
+     * next float below the edge is the bound there.
+     */
+    float innerMax() {
+        return Math.min(world.max() - POSITION_EPSILON, Math.nextDown(world.max()));
+    }
+
     private void reflect(Point3f p, Vector3f v) {
         float lo = world.min() + POSITION_EPSILON;
-        float hi = world.max() - POSITION_EPSILON;
+        float hi = innerMax();
         if (p.x < lo) { p.x = lo; v.x = Math.abs(v.x); } else if (p.x > hi) { p.x = hi; v.x = -Math.abs(v.x); }
         if (p.y < lo) { p.y = lo; v.y = Math.abs(v.y); } else if (p.y > hi) { p.y = hi; v.y = -Math.abs(v.y); }
         if (p.z < lo) { p.z = lo; v.z = Math.abs(v.z); } else if (p.z > hi) { p.z = hi; v.z = -Math.abs(v.z); }

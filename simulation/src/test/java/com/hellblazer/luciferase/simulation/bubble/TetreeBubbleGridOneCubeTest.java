@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Timeout;
 import javax.vecmath.Point3f;
 import java.util.HashSet;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -27,8 +28,9 @@ import static org.junit.jupiter.api.Assertions.*;
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
 class TetreeBubbleGridOneCubeTest {
 
-    private static final float[] EDGES  = { 256f, 512f, 1024f };
-    private static final byte[]  LEVELS = { 13, 12, 11 };
+    /** The demo's sizes and both extremes: level 21 (edge 1) and level 1 (edge 2^20). */
+    private static final float[] EDGES  = { 1f, 256f, 512f, 1024f, 1048576f };
+    private static final byte[]  LEVELS = { 21, 13, 12, 11, 1 };
 
     @Test
     void oneCubeGivesSixLeavesOneOfEachTypeThatFillTheCube() {
@@ -55,9 +57,29 @@ class TetreeBubbleGridOneCubeTest {
                 sixVolumes += sixTimesVolume(tet);
             }
             assertEquals(6, types.size(), "one leaf of each Kuhn type, got " + types);
+            // Implied by six leaves at this level; the tiling itself is shown by the types above and by
+            // everyInteriorPointHasExactlyOneOwner.
             long e = (long) edge;
             assertEquals(6 * e * e * e, sixVolumes, "the six leaves' volumes sum to the cube's (both times 6)");
         }
+    }
+
+    /** A point on an upper face (a coordinate equal to the edge) has no owner; just inside it, one. */
+    @Test
+    void ownershipIsHalfOpen() {
+        var grid = new TetreeBubbleGrid((byte) 21);
+        grid.createOneCubeBubbles(512f, 10L);
+        var index = grid.getSpatialIndex();
+        float inside = Math.nextDown(512f);
+        assertNull(grid.resolveLeafKey(index, new Point3f(512f, 100f, 200f)));
+        assertNull(grid.resolveLeafKey(index, new Point3f(100f, 512f, 200f)));
+        assertNull(grid.resolveLeafKey(index, new Point3f(100f, 200f, 512f)));
+        assertNull(grid.resolveLeafKey(index, new Point3f(512f, 512f, 512f)));
+        assertNotNull(grid.resolveLeafKey(index, new Point3f(inside, 100f, 200f)));
+        assertNotNull(grid.resolveLeafKey(index, new Point3f(100f, inside, 200f)));
+        assertNotNull(grid.resolveLeafKey(index, new Point3f(100f, 200f, inside)));
+        assertNotNull(grid.resolveLeafKey(index, new Point3f(inside, inside, inside)));
+        assertNotNull(grid.resolveLeafKey(index, new Point3f(0f, 0f, 0f)));
     }
 
     /** Every point of the cube is routed to one leaf, and that leaf is the only one whose interior holds it. */
@@ -105,25 +127,48 @@ class TetreeBubbleGridOneCubeTest {
 
     @Test
     void anEdgeThatIsNotALevelsCubeEdgeIsRefused() {
-        for (float refused : new float[] { 100f, 300f, 0f, -512f, 2097152f, Float.NaN }) {
-            var grid = new TetreeBubbleGrid((byte) 21);
+        var grid = new TetreeBubbleGrid((byte) 21);
+        grid.createOneCubeBubbles(512f, 10L);
+        var before = Set.copyOf(grid.getBubblesWithKeys().values());
+        for (float refused : new float[] { 100f, 300f, 0f, -512f, 0.5f, 512.5f, 2097152f, Float.NaN,
+                                           Float.POSITIVE_INFINITY }) {
             var e = assertThrows(IllegalArgumentException.class, () -> grid.createOneCubeBubbles(refused, 10L),
                                  "an edge of " + refused + " must be refused");
             assertTrue(e.getMessage().contains(Float.toString(refused)), e.getMessage());
-            assertEquals(0, grid.getBubbleCount(), "a refused call registers nothing");
+            assertEquals(before, Set.copyOf(grid.getBubblesWithKeys().values()), "a refused call leaves the grid as it was");
         }
-        assertThrows(IllegalArgumentException.class, () -> new TetreeBubbleGrid((byte) 21).createOneCubeBubbles(512f, 0L));
+        assertThrows(IllegalArgumentException.class, () -> grid.createOneCubeBubbles(512f, 0L));
+        assertEquals(before, Set.copyOf(grid.getBubblesWithKeys().values()));
     }
 
     /** The other creation path is unchanged: the same world there is 48 leaves, 42 of them outside it. */
     @Test
     void theWorldBoundsPathStillGivesFortyEightLeaves() {
         var grid = new TetreeBubbleGrid((byte) 21);
+        assertEquals(15, grid.createBubbles(1, new WorldBounds(0f, 100f), 10L), "a world of 100: level 15, edge 64");
+        assertEquals(48, grid.getBubbleCount());
         assertEquals(12, grid.createBubbles(1, new WorldBounds(0f, 512f), 10L));
         assertEquals(48, grid.getBubbleCount());
+    }
 
+    /** A creation replaces what was there, including the deepest-leaf level the router starts from. */
+    @Test
+    void aSecondCreationReplacesTheFirst() {
+        var grid = new TetreeBubbleGrid((byte) 21);
         grid.createOneCubeBubbles(512f, 10L);
-        assertEquals(6, grid.getBubbleCount(), "a second creation replaces the first");
+        assertEquals(12, grid.getMaxLeafLevel());
+
+        assertEquals(1, grid.createOneCubeBubbles(1048576f, 10L));
+        assertEquals(6, grid.getBubbleCount());
+        assertEquals(1, grid.getBaseLevel());
+        assertEquals(1, grid.getMaxLeafLevel(), "the first grid's level 12 must not survive");
+        for (var key : grid.getBubblesWithKeys().keySet()) {
+            assertEquals(1, Tet.tetrahedron(key).l());
+        }
+
+        assertEquals(12, grid.createBubbles(1, new WorldBounds(0f, 512f), 10L));
+        assertEquals(48, grid.getBubbleCount());
+        assertEquals(12, grid.getMaxLeafLevel());
     }
 
     /** Six times the volume: the absolute determinant of the three edge vectors from vertex 0, exact in long. */

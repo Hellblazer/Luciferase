@@ -45,7 +45,10 @@ class PredatorPreyGridSimulationTest {
      * leaves under 16 in total collapse; topology is checked every 10 ticks; a new leaf set cannot collapse
      * for 20 ticks; herds hop every 40 ticks. The world is 512, the demo's default. The first split is at tick 10
      * and the first collapse at tick 200 (it was tick 60 in the world of 100: the waypoints are 5.12 times as
-     * far apart and prey are no faster). Both ticks are asserted. Shared with {@link PredatorPreyGridWebTest}.
+     * far apart and prey are no faster). Both ticks are asserted. They are the same on the six-leaf grid as
+     * they were on the 48-leaf grid, but the trajectory is not: the tick visits leaves in the grid's map
+     * order, which differs between 6 and 48 entries, and the behaviours draw from shared random streams in
+     * that order (a later collapse moved from tick 450 to 440). Shared with {@link PredatorPreyGridWebTest}.
      */
     static final PredatorPreyGridSimulation.Config SMALL =
         new PredatorPreyGridSimulation.Config(7L, 512f, 2, 80, 20, 6, 40, 16, 10, 20, 1, 40);
@@ -102,9 +105,32 @@ class PredatorPreyGridSimulationTest {
                 }
                 if (splitTick < 0 && sim.splitsSucceeded() > 0) {
                     splitTick = sim.currentTick();
+                    // The split replaced level-12 leaves with their level-13 children.
+                    for (var e : events) {
+                        if (e instanceof SplitEvent s && s.success()) {
+                            assertNull(sim.grid().getBubbleById(s.sourceBubbleId()), "a split leaf stays registered");
+                            assertEquals(8, s.childBubbleIds().size());
+                            for (var child : s.childBubbleIds()) {
+                                assertEquals(13, Tet.tetrahedron(sim.grid().getKeyForBubble(child)).l(), "level of a child of a level-12 leaf");
+                            }
+                        }
+                    }
                 }
                 if (collapseTick < 0 && sim.collapsesSucceeded() > 0) {
                     collapseTick = sim.currentTick();
+                    // The collapse put a level-12 leaf back and removed its 8 children.
+                    for (var e : events) {
+                        if (e instanceof CollapseEvent c && c.success()) {
+                            assertEquals(12, Tet.tetrahedron(sim.grid().getKeyForBubble(c.parentBubbleId())).l(), "level of a collapsed parent");
+                            assertEquals(8, c.childBubbleIds().size());
+                            for (var child : c.childBubbleIds()) {
+                                assertNull(sim.grid().getBubbleById(child), "a collapsed child stays registered");
+                            }
+                        }
+                    }
+                }
+                if (sim.currentTick() % SMALL.topologyCheckInterval() == 0) {
+                    assertLeavesFormAnAntichainOfWholeSiblingSets(sim);
                 }
             }
 
@@ -144,6 +170,27 @@ class PredatorPreyGridSimulationTest {
                 }
             }
             assertEquals(entities, checked);
+        }
+    }
+
+    /**
+     * Every leaf is at level 12 or 13; no leaf's parent is also a leaf; and the level-13 leaves come in whole
+     * sets of 8 under one level-12 parent.
+     */
+    private static void assertLeavesFormAnAntichainOfWholeSiblingSets(PredatorPreyGridSimulation sim) {
+        var keys = sim.grid().getBubblesWithKeys().keySet();
+        var childrenPerParent = new java.util.HashMap<Object, Integer>();
+        for (var key : keys) {
+            var tet = Tet.tetrahedron(key);
+            assertTrue(tet.l() == 12 || tet.l() == 13, "leaf level " + tet.l() + " at tick " + sim.currentTick());
+            if (tet.l() == 13) {
+                var parent = tet.parent().tmIndex();
+                assertFalse(keys.contains(parent), "a leaf and its parent are both registered at tick " + sim.currentTick());
+                childrenPerParent.merge(parent, 1, Integer::sum);
+            }
+        }
+        for (var count : childrenPerParent.values()) {
+            assertEquals(8, count, "children registered under one parent at tick " + sim.currentTick());
         }
     }
 
@@ -254,6 +301,25 @@ class PredatorPreyGridSimulationTest {
                 assertEquals(centre.z, sz / n, tolerance, "herd mean z in a world of " + worldSize);
                 double sigmaX = Math.sqrt(sq / n);
                 assertEquals(6 * scale, sigmaX, 0.15 * 6 * scale, "herd spread along x in a world of " + worldSize);
+            }
+        }
+    }
+
+    /** At every accepted world size the wall keeps an entity where a leaf owns it, never on an upper face. */
+    @Test
+    void theWallKeepsEntitiesWhereALeafOwnsThem() {
+        for (float worldSize = 2f; worldSize <= 1048576f; worldSize *= 2) {
+            // No entities: this is about the bound and the grid, at sizes where a run would spawn nothing useful.
+            var empty = new PredatorPreyGridSimulation.Config(7L, worldSize, 1, 0, 0, 0, 40, 16, 10, 20, 1, 40);
+            try (var sim = new PredatorPreyGridSimulation(empty)) {
+                float hi = sim.innerMax();
+                assertTrue(hi < worldSize, "the bound " + hi + " must be below the edge of a world of " + worldSize);
+                var grid = sim.grid();
+                assertNotNull(grid.resolveLeafKey(grid.getSpatialIndex(), new javax.vecmath.Point3f(hi, hi, hi)),
+                              "no leaf owns the innermost corner (" + hi + ") of a world of " + worldSize);
+                assertNotNull(grid.resolveLeafKey(grid.getSpatialIndex(), new javax.vecmath.Point3f(hi, 0.01f, hi / 2)));
+                assertNull(grid.resolveLeafKey(grid.getSpatialIndex(), new javax.vecmath.Point3f(worldSize, 0.01f, hi / 2)),
+                           "the upper face is outside the six leaves; the bound is what keeps entities off it");
             }
         }
     }

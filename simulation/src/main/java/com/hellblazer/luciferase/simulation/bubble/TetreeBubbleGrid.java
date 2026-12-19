@@ -355,7 +355,10 @@ public class TetreeBubbleGrid {
     /**
      * Creates the six leaves of one cube: the Kuhn tetrahedra of types 0 to 5 of the cube
      * {@code [0,cubeEdge]^3}, at the level whose cube edge is {@code cubeEdge}. They tile the cube exactly,
-     * so a world of that edge has no leaf outside it.
+     * so a world of that edge has no leaf outside it. Ownership is half-open: {@link #resolveLeafKey}
+     * returns a leaf for every point with all coordinates in {@code [0,cubeEdge)} and null for a point on
+     * one of the three upper faces (a coordinate equal to {@code cubeEdge}), which in the 48-leaf grid a
+     * leaf of the next cube owns. Keep entities strictly below {@code cubeEdge}.
      * <p>
      * {@link #createBubbles(int, WorldBounds, long)} cannot give this grid: its inclusion test is a closed
      * overlap, so for the same world it also takes the seven cubes that only touch the world and returns
@@ -406,6 +409,9 @@ public class TetreeBubbleGrid {
         } finally {
             indexLock.writeLock().unlock();
         }
+        // The new leaves raise it again as they are added; without this a second creation at a coarser
+        // level would keep the first one's deeper level and locate every point too deep.
+        maxLeafLevel.set(-1);
         neighborFinder.clearCache();
         for (var key : keys) {
             var bubble = new EnhancedBubble(UUID.randomUUID(), level, targetFrameMs);
