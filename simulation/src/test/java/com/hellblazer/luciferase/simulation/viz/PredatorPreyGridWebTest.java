@@ -27,13 +27,14 @@ import static org.junit.jupiter.api.Assertions.*;
  * What a browser would receive from the demo's server across splits and collapses, read through real
  * WebSocket clients on a dynamic port: every bubble message carries vertices for every bubble it lists,
  * and every entity frame carries every entity once. The simulation is ticked in the test thread, so the
- * run does not depend on wall-clock pacing.
+ * run does not depend on wall-clock pacing. It runs on {@link PredatorPreyGridSimulationTest#SMALL}: the
+ * demo's configuration (1120 entities) took 46 to 49 s on CI. At that size an entity frame is still about
+ * 28 KB and still arrives in several WebSocket fragments (measured: 18 non-final fragments over 11 frames),
+ * so the reassembly in {@link Collector} is exercised; a 1120-entity frame is about 169 KB.
  */
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
 class PredatorPreyGridWebTest {
 
-    private static final PredatorPreyGridSimulation.Config FAST =
-        new PredatorPreyGridSimulation.Config(7L, 3, 260, 300, 40, 150, 60, 20, 60, 1, 100);
     private static final Pattern ENTITY = Pattern.compile("\\{\"id\":\"([0-9a-f-]+)\",\"x\"");
 
     /** Collects whole text messages (a message can arrive in several fragments). */
@@ -61,7 +62,7 @@ class PredatorPreyGridWebTest {
     @Test
     void clientsSeeCompleteBubbleAndEntityMessagesAcrossSplitsAndCollapses() throws Exception {
         var server = new MultiBubbleVisualizationServer(0);
-        try (var sim = new PredatorPreyGridSimulation(FAST)) {
+        try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
             PredatorPreyGridDemo.wire(sim, server);
             server.start();
             int port = server.port();
@@ -78,8 +79,9 @@ class PredatorPreyGridWebTest {
                                    .get(10, TimeUnit.SECONDS);
 
             try {
-                // Tick until a collapse has happened after at least three splits. A tick takes longer
-                // than the stream's 33 ms period, so frames go out while the topology changes.
+                // Tick until a collapse has happened after at least three splits. The stream sends at most
+                // one frame per 33 ms, so a few frames go out while the topology changes and the wait below
+                // ticks on until there are enough of them.
                 for (int i = 0; i < 400 && (sim.splitsSucceeded() < 3 || sim.collapsesSucceeded() < 1); i++) {
                     sim.tick();
                 }
@@ -87,14 +89,16 @@ class PredatorPreyGridWebTest {
                            "the run must cover 3 splits and a collapse");
                 // Wait for the messages still in flight: the bubble message for the last topology
                 // change, and a stream of entity frames. Polls to a deadline; no fixed wait.
-                int liveBubbles = sim.grid().getBubbleCount();
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
                 while (System.nanoTime() < deadline) {
                     var seen = new ArrayList<>(bubbleClient.messages);
                     boolean lastArrived = !seen.isEmpty()
-                                          && count(seen.get(seen.size() - 1), "\"entityCount\"") == liveBubbles;
+                                          && count(seen.get(seen.size() - 1), "\"entityCount\"") == sim.grid().getBubbleCount();
                     if (lastArrived && entityClient.messages.size() > 10) {
                         break;
+                    }
+                    if (entityClient.messages.size() <= 10) {
+                        sim.tick(); // each tick publishes one frame; the stream sends at most one per 33 ms
                     }
                     Thread.sleep(20);
                 }
