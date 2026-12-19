@@ -15,6 +15,10 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 const MAX_ENTITIES_PER_TYPE = 2500;
 const ENTITY_SIZE = 2.0;
+// A prey is drawn at this fraction of the world edge, so entities look the same size at every world
+// size. The meshes are built at ENTITY_SIZE units and each instance is scaled by entityScale.
+const ENTITY_WORLD_FRACTION = 0.02;
+let entityScale = 1;
 // The simulation world is [0,worldSize]^3 in raw Tetree coordinates. The server sends worldSize in every
 // bubble message (PredatorPreyGridSimulation.Config.worldSize); it is 0 here until the first one arrives,
 // and the world box, grid, camera and fog are sized by applyWorldSize() then.
@@ -124,6 +128,8 @@ function applyWorldSize(size) {
     worldGeometry.dispose();
     worldLine.position.set(worldSize / 2, worldSize / 2, worldSize / 2);
     scene.add(worldLine);
+
+    entityScale = ENTITY_WORLD_FRACTION * worldSize / ENTITY_SIZE;
 
     // All in proportion to the world, so the view is the same at every world size.
     scene.fog.density = 0.15 / worldSize;
@@ -1056,6 +1062,7 @@ function updateEntities(entities) {
             // Use lookAt to orient the dummy object
             const lookAtPos = currentPos.clone().add(targetDir);
             dummy.lookAt(lookAtPos);
+            dummy.scale.setScalar(entityScale);
 
             // Update matrix for this instance
             dummy.updateMatrix();
