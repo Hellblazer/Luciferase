@@ -14,6 +14,7 @@ import com.hellblazer.luciferase.lucien.tetree.Tet;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import com.hellblazer.luciferase.simulation.behavior.EntityBehavior;
 import com.hellblazer.luciferase.simulation.behavior.PackHuntingBehavior;
+import com.hellblazer.luciferase.simulation.behavior.Perception;
 import com.hellblazer.luciferase.simulation.behavior.PreyBehavior;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.TetreeBubbleGrid;
@@ -183,6 +184,10 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     private record Work(EnhancedBubble bubble, List<EnhancedBubble.EntityRecord> records) {}
 
+    /** An entity that decided to move into the leaf {@code owner}: its record as the tick began, and where it is going. */
+    private record Crossing(EnhancedBubble source, EnhancedBubble owner, EnhancedBubble.EntityRecord record,
+                            Point3f newPosition, Vector3f newVelocity) {}
+
     private volatile long                 tick;
     private final Config                   config;
     private final WorldBounds              world;
@@ -215,6 +220,8 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     private final Clock                    simClock        = () -> tick * TICK_MS;
     private volatile Runnable              topologyChangeHook = () -> {};
     private volatile Runnable              tickHook           = () -> {};
+    /** The order the tick visits leaves in; null is the grid's own order. Set by a test that shows the order does not matter. */
+    private volatile java.util.Comparator<EnhancedBubble> visitOrder;
     private volatile Map<UUID, String>     displayStates      = Map.of();
 
     public PredatorPreyGridSimulation(Config config) {
@@ -329,6 +336,9 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         return ids;
     }
 
+    /** Makes the tick visit leaves in this order instead of the grid's map order; null restores it. For tests. */
+    void setVisitOrder(java.util.Comparator<EnhancedBubble> order) { this.visitOrder = order; }
+
     /** Called on the tick thread at the end of every tick, when no entity is moving. */
     public void setTickHook(Runnable hook) { this.tickHook = hook; }
 
@@ -360,15 +370,30 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         tick++;
         preyBehavior.swapVelocityBuffers();
 
-        // Snapshot first so an entity that migrates into a bubble not yet visited is not moved twice.
+        // Snapshot first so an entity that migrates into a bubble not yet visited is not moved twice. Within a
+        // bubble the entities move in id order, so no part of the trajectory depends on the order the store
+        // holds them in; the order the leaves are visited in is the grid's map order unless a test sets one.
         var work = new ArrayList<Work>();
         for (var bubble : grid.getAllBubbles()) {
-            work.add(new Work(bubble, bubble.getAllEntityRecords()));
+            var records = new ArrayList<>(bubble.getAllEntityRecords());
+            records.sort(java.util.Comparator.comparing(EnhancedBubble.EntityRecord::id));
+            work.add(new Work(bubble, records));
         }
+        var order = visitOrder;
+        if (order != null) {
+            work.sort((a, b) -> order.compare(a.bubble(), b.bubble()));
+        }
+        // An entity whose new position lies in another leaf does not move yet: it stays in its bubble, as it was,
+        // until every entity has decided, so which leaf is visited first cannot change what a neighbour senses.
+        var crossings = new ArrayList<Crossing>();
         for (var w : work) {
             for (var record : w.records()) {
-                moveEntity(w.bubble(), record);
+                moveEntity(w.bubble(), record, crossings);
             }
+        }
+        crossings.sort(java.util.Comparator.comparing(c -> c.record().id()));
+        for (var crossing : crossings) {
+            changeOwner(crossing);
         }
 
         if (tick % config.topologyCheckInterval() == 0) {
@@ -403,12 +428,15 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     // Movement and ownership
     // ---------------------------------------------------------------------------------------------
 
-    private void moveEntity(EnhancedBubble bubble, EnhancedBubble.EntityRecord record) {
+    private void moveEntity(EnhancedBubble bubble, EnhancedBubble.EntityRecord record, List<Crossing> crossings) {
         var id       = record.id();
         var position = record.position();
         var behavior = behaviorOf.get(record.type());
 
-        var newVelocity = behavior.computeVelocity(id, position, record.velocity(), bubble, DELTA_TIME);
+        // What the entity senses: its own bubble, out to the radius its record carries, with a random stream that
+        // depends on the run seed, its id and this tick only.
+        var perception = Perception.of(bubble, id, position, record.sensingRadius(), tick, config.seed());
+        var newVelocity = behavior.computeVelocity(perception, record.velocity(), DELTA_TIME);
         steerHerd(id, position, newVelocity);
 
         var newPosition = new Point3f(position.x + newVelocity.x * DELTA_TIME,
@@ -427,7 +455,20 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
         if (owner.id().equals(bubble.id())) {
             bubble.updateEntityPosition(id, newPosition, newVelocity);
-        } else if (accountant.moveBetweenBubbles(UUID.fromString(id), bubble.id(), owner.id())) {
+        } else {
+            crossings.add(new Crossing(bubble, owner, record, newPosition, newVelocity));
+        }
+    }
+
+    /** Moves an entity's record into the leaf that owns its new position, asking the accountant first. */
+    private void changeOwner(Crossing crossing) {
+        var bubble      = crossing.source();
+        var owner       = crossing.owner();
+        var record      = crossing.record();
+        var id          = record.id();
+        var newPosition = crossing.newPosition();
+        var newVelocity = crossing.newVelocity();
+        if (accountant.moveBetweenBubbles(UUID.fromString(id), bubble.id(), owner.id())) {
             // The accountant agreed: the record leaves one bubble and arrives in the other whole, with its
             // new position and velocity. A refusal (below) has taken nothing out of the source.
             var taken = bubble.takeRecord(id);

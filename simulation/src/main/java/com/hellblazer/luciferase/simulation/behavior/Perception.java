@@ -1,0 +1,257 @@
+/*
+ * Copyright (c) 2025, Hal Hildebrand. All rights reserved.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as
+ * published by the Free Software Foundation, either version 3 of the
+ * License, or (at your option) any later version.
+ */
+package com.hellblazer.luciferase.simulation.behavior;
+
+import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
+import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble.EntityRecord;
+
+import javax.vecmath.Point3f;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Random;
+
+/**
+ * What one entity senses on one tick (RDR-024 step 1c, Luciferase-rfxk9.3).
+ * <p>
+ * A behaviour does not query its bubble; it asks its perception. The perception
+ * <ul>
+ *   <li><b>is anchored at the entity</b>: a query has no point, only a radius, and is measured from the entity's
+ *       own position. An entity therefore cannot sense further than its radius from where it stands (RDR-024
+ *       residual S-A);</li>
+ *   <li><b>enforces the declared sensing radius</b>: a query wider than {@code r(e)} is refused with an
+ *       {@link IllegalArgumentException} that names both numbers;</li>
+ *   <li><b>returns results in id order</b>, with distance ties broken on the id, so that a sum over neighbours
+ *       does not depend on the order the store holds them in;</li>
+ *   <li><b>supplies the tick and a random stream</b> derived from the run seed, the entity's id and the tick, and
+ *       from nothing else, so the same entity draws the same values whichever bubble owns it and whichever
+ *       order the bubbles are visited in.</li>
+ * </ul>
+ * <p>
+ * <b>A declared radius of zero</b> is the default and means the behaviour senses its own bubble only, as every
+ * behaviour did before the bubble grid shared entities across faces. A zero-radius perception answers a query of
+ * any radius from the entities of its own bubble, and never from ghosts (there are none yet; step 3 adds them,
+ * and only for a perception whose radius is above zero). A perception with a radius above zero refuses a query
+ * wider than that radius.
+ * <p>
+ * <b>The entity itself</b> is in the results when the store holds it, as it was in the bubble queries this
+ * replaces; a behaviour skips it by id. Results are copies: the records are fresh, and the position of the
+ * perception is a copy too.
+ * <p>
+ * A perception is for one entity on one tick and is used by one thread.
+ *
+ * @author hal.hildebrand
+ */
+public final class Perception {
+
+    /** Where a perception's candidates come from: the entities within a radius of a point. The bubble's live store today. */
+    @FunctionalInterface
+    public interface Source {
+        /** Entities within {@code radius} of {@code center}, in any order. */
+        List<EntityRecord> within(Point3f center, float radius);
+    }
+
+    private static final Comparator<EntityRecord> BY_ID = Comparator.comparing(EntityRecord::id);
+
+    private final Source source;
+    private final String entityId;
+    private final Point3f position;
+    private final float sensingRadius;
+    private final long tick;
+    private final long streamSeed;
+    private final Random legacyStream;
+    private final boolean seeded;
+    private Random stream;
+
+    private Perception(Source source, String entityId, Point3f position, float sensingRadius, long tick,
+                       long streamSeed, Random legacyStream, boolean seeded) {
+        if (source == null) {
+            throw new IllegalArgumentException("source cannot be null");
+        }
+        if (entityId == null) {
+            throw new IllegalArgumentException("entityId cannot be null");
+        }
+        if (position == null) {
+            throw new IllegalArgumentException("position cannot be null");
+        }
+        if (!(sensingRadius >= 0f)) {
+            throw new IllegalArgumentException("sensingRadius must be zero or positive, got " + sensingRadius);
+        }
+        this.source = source;
+        this.entityId = entityId;
+        this.position = new Point3f(position);
+        this.sensingRadius = sensingRadius;
+        this.tick = tick;
+        this.streamSeed = streamSeed;
+        this.legacyStream = legacyStream;
+        this.seeded = seeded;
+    }
+
+    /**
+     * A perception for {@code entityId} at {@code position} on {@code tick} of the run seeded with {@code seed},
+     * sensing the entities of {@code bubble}.
+     *
+     * @param sensingRadius the entity's declared radius; zero means its own bubble only
+     */
+    public static Perception of(EnhancedBubble bubble, String entityId, Point3f position, float sensingRadius,
+                                long tick, long seed) {
+        return of(bubble::queryRange, entityId, position, sensingRadius, tick, seed);
+    }
+
+    /** As {@link #of(EnhancedBubble, String, Point3f, float, long, long)}, over any candidate source. */
+    public static Perception of(Source source, String entityId, Point3f position, float sensingRadius, long tick,
+                                long seed) {
+        return new Perception(source, entityId, position, sensingRadius, tick, streamSeed(seed, entityId, tick), null, true);
+    }
+
+    /**
+     * The perception the five-argument {@link EntityBehavior#computeVelocity(String, Point3f,
+     * javax.vecmath.Vector3f, EnhancedBubble, float)} adapts to: the entities of {@code bubble} only, tick zero.
+     * That path has no run seed and no tick, so it has no per-entity stream: {@link #random()} throws.
+     */
+    public static Perception ownBubble(EnhancedBubble bubble, String entityId, Point3f position, float sensingRadius) {
+        return new Perception(bubble::queryRange, entityId, position, sensingRadius, 0L, 0L, null, false);
+    }
+
+    /**
+     * As {@link #ownBubble(EnhancedBubble, String, Point3f, float)}, with {@code stream} as the random stream. A
+     * behaviour that kept a shared {@link Random} for its five-argument method passes it here, so that path draws
+     * exactly as it always did.
+     */
+    public static Perception ownBubble(EnhancedBubble bubble, String entityId, Point3f position, float sensingRadius,
+                                       Random stream) {
+        if (stream == null) {
+            throw new IllegalArgumentException("stream cannot be null");
+        }
+        return new Perception(bubble::queryRange, entityId, position, sensingRadius, 0L, 0L, stream, false);
+    }
+
+    /** The entity this perception is for. */
+    public String entityId() {
+        return entityId;
+    }
+
+    /** The entity's position, from which every query is measured (a copy). */
+    public Point3f position() {
+        return new Point3f(position);
+    }
+
+    /** The declared sensing radius this perception enforces; zero means its own bubble only. */
+    public float sensingRadius() {
+        return sensingRadius;
+    }
+
+    /** The tick this perception is for. */
+    public long tick() {
+        return tick;
+    }
+
+    /**
+     * The entity's random stream for this tick. Every call returns the same stream, so successive draws in one
+     * decision advance it. It is a function of the run seed, the entity id and the tick only.
+     *
+     * @throws UnsupportedOperationException on the perception of the five-argument path with no stream given,
+     *                                       which has no seed and no tick
+     */
+    public Random random() {
+        if (legacyStream != null) {
+            return legacyStream;
+        }
+        if (!seeded) {
+            throw new UnsupportedOperationException(
+                "this perception has no run seed or tick, so it has no random stream; build it with Perception.of(...)"
+                + " or give ownBubble(...) a stream");
+        }
+        if (stream == null) {
+            stream = new Random(streamSeed);
+        }
+        return stream;
+    }
+
+    /**
+     * The entities within {@code radius} of the entity, in id order.
+     *
+     * @param radius greater than zero; at most the declared sensing radius when that is above zero
+     * @throws IllegalArgumentException if the radius is not positive, or is wider than the declared radius (the
+     *                                  message names both)
+     */
+    public List<EntityRecord> withinRadius(float radius) {
+        checkRadius(radius);
+        var found = new ArrayList<>(source.within(position, radius));
+        found.sort(BY_ID);
+        return List.copyOf(found);
+    }
+
+    /**
+     * The {@code k} entities nearest the entity among those within {@code maxRadius}, in id order. The
+     * candidates are gathered first and truncated after, so the result is the {@code k} nearest of everything
+     * the perception can see; a tie in distance is broken on the id.
+     *
+     * @param k         greater than zero
+     * @param maxRadius greater than zero; at most the declared sensing radius when that is above zero
+     * @throws IllegalArgumentException if {@code k} or the radius is not positive, or the radius is wider than
+     *                                  the declared radius (the message names both)
+     */
+    public List<EntityRecord> nearest(int k, float maxRadius) {
+        if (k <= 0) {
+            throw new IllegalArgumentException("k must be positive, got " + k);
+        }
+        checkRadius(maxRadius);
+        var found = new ArrayList<>(source.within(position, maxRadius));
+        found.sort(Comparator.<EntityRecord>comparingDouble(this::distanceSquared).thenComparing(EntityRecord::id));
+        var kept = new ArrayList<>(found.subList(0, Math.min(k, found.size())));
+        kept.sort(BY_ID);
+        return List.copyOf(kept);
+    }
+
+    private float distanceSquared(EntityRecord r) {
+        float dx = r.position().x - position.x;
+        float dy = r.position().y - position.y;
+        float dz = r.position().z - position.z;
+        return dx * dx + dy * dy + dz * dz;
+    }
+
+    private void checkRadius(float radius) {
+        if (!(radius > 0f)) {
+            throw new IllegalArgumentException("A query radius must be positive, got " + radius + " for entity " + entityId);
+        }
+        if (sensingRadius > 0f && radius > sensingRadius) {
+            throw new IllegalArgumentException("Entity " + entityId + " asked for a query radius of " + radius
+                                               + ", wider than its declared sensing radius of " + sensingRadius);
+        }
+    }
+
+    /**
+     * The seed of an entity's stream on a tick: a function of the run seed, the id and the tick, mixed so that
+     * neighbouring ticks and ids give unrelated streams. Public so a test can state what it depends on.
+     */
+    public static long streamSeed(long seed, String entityId, long tick) {
+        long h = mix(seed ^ 0x9E3779B97F4A7C15L);
+        h = mix(h + fnv1a64(entityId));
+        return mix(h + tick * 0x9E3779B97F4A7C15L + 1L);
+    }
+
+    /** 64-bit FNV-1a over the UTF-8 bytes of the id: stable across JVMs and runs, unlike an identity hash. */
+    private static long fnv1a64(String s) {
+        long h = 0xCBF29CE484222325L;
+        for (byte b : s.getBytes(StandardCharsets.UTF_8)) {
+            h ^= (b & 0xFFL);
+            h *= 0x100000001B3L;
+        }
+        return h;
+    }
+
+    /** The SplitMix64 finaliser. */
+    private static long mix(long z) {
+        z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+        z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+        return z ^ (z >>> 31);
+    }
+}
