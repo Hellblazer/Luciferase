@@ -25,42 +25,77 @@ import static org.junit.jupiter.api.Assertions.*;
  * The predator/prey demo's simulation, run headless for a bounded number of ticks: herds fill cells
  * (splits), move on (collapses), and entities are conserved and owned by the leaf that contains them
  * throughout. A split that fails or a collapse that never happens fails this test.
+ * <p>
+ * The split-then-collapse sequence runs on {@link #SMALL}, which is the demo's code path with the entity
+ * counts, thresholds and tick-based hold-offs scaled down. Per-tick cost grows with the square of the
+ * entities in a bubble, so the demo's own configuration (1120 entities, a 15 s hold-off before the first
+ * collapse) needs about 12 s on a laptop and over 45 s on a CI runner; {@link #SMALL} needs well under a second.
+ * The demo's own configuration is covered by {@link #defaultConfigSplitsAndConservesEntities}.
  */
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
 class PredatorPreyGridSimulationTest {
 
-    /** Fast variant: herds hop every 100 ticks (5 s) and new leaf sets may collapse after 60 ticks. */
-    private static final PredatorPreyGridSimulation.Config FAST =
-        new PredatorPreyGridSimulation.Config(7L, 3, 260, 300, 40, 150, 60, 20, 60, 1, 100);
+    /**
+     * Two herds of 80 prey, 20 scattered prey, 6 predators (186 entities). A leaf over 40 splits; 8 sibling
+     * leaves under 16 in total collapse; topology is checked every 10 ticks; a new leaf set cannot collapse
+     * for 20 ticks; herds hop every 40 ticks. The first split is at tick 10 and the first collapse at tick 60.
+     */
+    private static final PredatorPreyGridSimulation.Config SMALL =
+        new PredatorPreyGridSimulation.Config(7L, 2, 80, 20, 6, 40, 16, 10, 20, 1, 40);
 
-    /** The configuration the browser demo runs, ticked until just past its first collapse (about 21 s of demo time). */
+    /** The configuration the browser demo runs: 1120 entities, first topology check at tick 20, which splits three cells. */
     @Test
-    void defaultConfigSplitsThenCollapsesWhileConservingEntities() {
-        try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulation.Config.defaults())) {
-            var events = new ArrayList<Object>();
-            sim.addTopologyListener(events::add);
-
+    void defaultConfigSplitsAndConservesEntities() {
+        var defaults = PredatorPreyGridSimulation.Config.defaults();
+        try (var sim = new PredatorPreyGridSimulation(defaults)) {
             int baseCells = sim.grid().getBubbleCount();
             int entities  = sim.probe().accountantTotal();
             assertEquals(48, baseCells, "createBubbles(1, [0,100]) gives the 48-cell level-15 partition");
             assertEquals(1120, entities);
             assertTrue(sim.probe().consistent());
 
-            long collapseTick = -1;
-            for (int i = 0; i < 800 && (collapseTick < 0 || sim.currentTick() < collapseTick + 40); i++) {
+            for (int i = 0; i < 25; i++) {
                 sim.tick();
-                if (sim.currentTick() % 20 == 0) {
+            }
+
+            var p = sim.probe();
+            assertTrue(p.consistent(), "conservation broke at tick " + p.tick() + ": " + p);
+            assertEquals(entities, p.accountantTotal());
+            assertDisplayStatesFollowTheGrid(sim, defaults.splitThreshold());
+            assertTrue(sim.splitsSucceeded() >= 1, "the demo's herds fill a cell past 150 entities by the first check");
+            assertEquals(0, sim.splitsFailed());
+            assertEquals(baseCells + 7 * sim.splitsSucceeded(), sim.grid().getBubbleCount());
+        }
+    }
+
+    /** Splits, then collapses once the herds move on, with entities conserved and owned by the right leaf throughout. */
+    @Test
+    void smallConfigSplitsThenCollapsesWhileConservingEntities() {
+        try (var sim = new PredatorPreyGridSimulation(SMALL)) {
+            var events = new ArrayList<Object>();
+            sim.addTopologyListener(events::add);
+
+            int baseCells = sim.grid().getBubbleCount();
+            int entities  = sim.probe().accountantTotal();
+            assertEquals(48, baseCells, "createBubbles(1, [0,100]) gives the 48-cell level-15 partition");
+            assertEquals(186, entities);
+            assertTrue(sim.probe().consistent());
+
+            long collapseTick = -1;
+            for (int i = 0; i < 400 && (collapseTick < 0 || sim.currentTick() < collapseTick + 20); i++) {
+                sim.tick();
+                if (sim.currentTick() % 10 == 0) {
                     var p = sim.probe();
                     assertTrue(p.consistent(), "conservation broke at tick " + p.tick() + ": " + p);
                     assertEquals(entities, p.accountantTotal(), "entity total changed at tick " + p.tick());
-                    assertDisplayStatesFollowTheGrid(sim);
+                    assertDisplayStatesFollowTheGrid(sim, SMALL.splitThreshold());
                 }
                 if (collapseTick < 0 && sim.collapsesSucceeded() > 0) {
                     collapseTick = sim.currentTick();
                 }
             }
 
-            assertTrue(collapseTick > 0, "the default configuration must collapse within 800 ticks (40 s)");
+            assertTrue(collapseTick > 0, "the small configuration must collapse within 400 ticks (20 s)");
             assertTrue(sim.splitsSucceeded() >= 3, "expected at least 3 splits, got " + sim.splitsSucceeded());
             assertEquals(0, sim.splitsFailed(), "no split may fail");
             assertEquals(0, sim.collapsesFailed(), "no collapse may fail");
@@ -96,7 +131,7 @@ class PredatorPreyGridSimulationTest {
     }
 
     /** A base-partition cell can never collapse, so it is never reported as merge-eligible; a leaf at the cap is not "needs split". */
-    private static void assertDisplayStatesFollowTheGrid(PredatorPreyGridSimulation sim) {
+    private static void assertDisplayStatesFollowTheGrid(PredatorPreyGridSimulation sim, int splitThreshold) {
         var grid = sim.grid();
         int cap = grid.getBaseLevel() + 1;
         var counts = sim.accountant().getDistribution();
@@ -112,14 +147,14 @@ class PredatorPreyGridSimulationTest {
                 assertNotEquals("APPROACHING_SPLIT", state);
             }
             if ("AT_CAP".equals(state)) {
-                assertTrue(level >= cap && counts.getOrDefault(id, 0) > 150, "AT_CAP needs a capped leaf over the threshold");
+                assertTrue(level >= cap && counts.getOrDefault(id, 0) > splitThreshold, "AT_CAP needs a capped leaf over the threshold");
             }
         }
     }
 
     @Test
     void sameSeedGivesSameEntitiesAndSameTopologyHistory() {
-        try (var a = new PredatorPreyGridSimulation(FAST); var b = new PredatorPreyGridSimulation(FAST)) {
+        try (var a = new PredatorPreyGridSimulation(SMALL); var b = new PredatorPreyGridSimulation(SMALL)) {
             assertEquals(positions(a), positions(b), "the same seed must spawn the same entities at the same positions");
 
             var historyA = new ArrayList<String>();
