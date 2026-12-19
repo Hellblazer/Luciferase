@@ -17,6 +17,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -47,6 +48,13 @@ public class AdaptiveRegionManager {
      * Adding epsilon shifts boundary entities into the correct region.
      */
     private static final float BOUNDARY_EPSILON = 1e-5f;
+
+    /**
+     * Builds of one region discarded as stale, each followed by a rebuild, before the next finished build is
+     * kept even though the region changed again (Luciferase-8znoq.89). Bounds a region whose entities move
+     * faster than it builds: it ships a slightly stale build and stays dirty for the backfill.
+     */
+    static final int MAX_STALE_DISCARDS = 3;
 
     private final int regionLevel;
     private final float worldMin;
@@ -138,25 +146,30 @@ public class AdaptiveRegionManager {
     public void scheduleBuild(RegionId region, boolean visible) {
         if (builder == null) {
             log.debug("Builder not wired, skipping build for region {}", region);
+            buildNotCompleted(region, false);
             return;
         }
 
         var state = regions.get(region);
         if (state == null) {
             log.debug("Region {} state is null, skipping build", region);
+            buildNotCompleted(region, false);
             return;
         }
 
         if (state.entities().isEmpty()) {
             log.debug("Region {} has no entities, skipping build", region);
+            buildNotCompleted(region, false);
             return;
         }
 
-        // Check cache first
+        // Check cache first. A cached build is current only while the region is clean: a dirty region
+        // changed after its last build, so the cached copy is stale and the region is rebuilt.
         if (cache != null) {
             var cacheKey = new RegionCache.CacheKey(region, 0);
-            if (cache.get(cacheKey).isPresent()) {
-                log.debug("Region {} LOD 0 found in cache, skipping build", region);
+            if (!state.dirty().get() && cache.get(cacheKey).isPresent()) {
+                log.debug("Region {} LOD 0 found in cache and clean, skipping build", region);
+                buildNotCompleted(region, false);
                 return;
             }
         }
@@ -189,18 +202,31 @@ public class AdaptiveRegionManager {
             builder.build(request).whenComplete((builtRegion, error) -> {
                 if (error != null) {
                     log.error("Build failed for region {}: {}", region, error.getMessage());
+                    buildNotCompleted(region, true);
                 } else {
-                    // Check if region was modified during the build. If so,
-                    // discard the stale result to avoid caching outdated data.
+                    // Check if region was modified during the build. If so, the result is stale: do not
+                    // cache it as current, and build again from the entities as they are now. After
+                    // MAX_STALE_DISCARDS discards the next result is kept, so a region that keeps changing
+                    // still reaches its clients; it stays dirty and the backfill rebuilds it.
                     long currentModCount = state.modificationCount().get();
-                    if (currentModCount != modCountAtBuildStart) {
-                        log.debug("Region {} modified during build (modCount {} -> {}), discarding stale result",
-                                region, modCountAtBuildStart, currentModCount);
-                        return;
+                    boolean stale = currentModCount != modCountAtBuildStart;
+                    if (stale) {
+                        if (state.staleDiscards().incrementAndGet() <= MAX_STALE_DISCARDS) {
+                            log.debug("Region {} modified during build (modCount {} -> {}), discarding stale result and rebuilding",
+                                    region, modCountAtBuildStart, currentModCount);
+                            scheduleBuild(region, visible);
+                            return;
+                        }
+                        log.debug("Region {} modified during build (modCount {} -> {}) after {} discards, keeping stale result",
+                                region, modCountAtBuildStart, currentModCount, MAX_STALE_DISCARDS);
                     }
+                    state.staleDiscards().set(0);
 
-                    // Mark region clean and stamp the monotonic build version
-                    state.dirty().set(false);
+                    // A kept stale build leaves the region dirty; a current one marks it clean
+                    if (!stale) {
+                        state.dirty().set(false);
+                    }
+                    // Stamp the monotonic build version
                     var version = state.buildVersion().incrementAndGet();
                     log.debug("Region {} built successfully (version {})", region, version);
 
@@ -228,6 +254,20 @@ public class AdaptiveRegionManager {
             });
         } catch (RegionBuilder.BuildQueueFullException | RegionBuilder.CircuitBreakerOpenException e) {
             log.warn("Failed to schedule build for region {}: {}", region, e.getMessage());
+            buildNotCompleted(region, true);
+        }
+    }
+
+    /**
+     * Tell the streamer that a build it asked for ended without a result, so it stops waiting for that
+     * build and, when {@code retry} is set, asks again (Luciferase-8znoq.89). The streamer records a region
+     * as pending from its request until {@code onRegionBuilt}; without this call every ending other than
+     * success left the region pending, and the viewport diff reports a region as added only once.
+     */
+    private void buildNotCompleted(RegionId region, boolean retry) {
+        var streamer = regionStreamer;
+        if (streamer != null) {
+            streamer.onBuildNotCompleted(region, retry);
         }
     }
 
@@ -513,6 +553,7 @@ public class AdaptiveRegionManager {
         private final AtomicBoolean dirty;
         private final AtomicLong buildVersion;
         private final AtomicLong modificationCount;
+        private final AtomicInteger staleDiscards = new AtomicInteger();
         private volatile long lastModifiedMs;
 
         public RegionState(RegionId id,
@@ -553,6 +594,14 @@ public class AdaptiveRegionManager {
          */
         public AtomicLong modificationCount() {
             return modificationCount;
+        }
+
+        /**
+         * Consecutive builds of this region discarded as stale; reset when a build is kept
+         * (Luciferase-8znoq.89).
+         */
+        AtomicInteger staleDiscards() {
+            return staleDiscards;
         }
 
         public long lastModifiedMs() {

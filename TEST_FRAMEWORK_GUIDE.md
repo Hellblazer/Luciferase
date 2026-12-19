@@ -475,7 +475,7 @@ The workflow is `.github/workflows/maven.yml`. Its jobs are `compile`, five `tes
 2. **Test jobs**: five simulation batches, each selecting a `ci-batch-N` profile in `simulation/pom.xml`, plus `test-other-modules`. The jobs run in parallel and restore the compile cache.
 3. **Aggregator job** (`build-status`): fails if any test job failed
 
-**Test batches** (composition from the current workflow and `simulation/pom.xml`, checked 2026-12-18). Each simulation test class is in exactly one batch: `scripts/check-ci-coverage.sh` fails when two `ci-batch-N` profiles include the same class.
+**Test batches** (composition from the current workflow and `simulation/pom.xml`, checked 2026-12-18). Each simulation test class is in exactly one batch: `scripts/check-ci-coverage.sh` fails when two `ci-batch-N` profiles include the same class. It also fails when a test source's `package` statement differs from its directory: the `ci-batch` includes match the compiled class path, so a class in the wrong package is selected by no batch and never runs (`SimRemediationWave4Test`, Luciferase-8znoq.84).
 
 | Job | Selection | Packages |
 |-----|-----------|----------|
@@ -517,7 +517,7 @@ What to do:
 | A module is below its floor by one and the missing test is a GL test | Do not re-run it as a fix. A GL test that skips on the CI runner is a defect: GLFW could not initialise (Luciferase-8znoq.82). Record the run on that bead. The native-extraction race (Luciferase-8znoq.77) was fixed in PR #334. |
 | You lowered a floor and the check asks for a bead | Put `Luciferase-<id>` in the PR description and push a commit. |
 
-Two files hold floors, and they measure different things. `.github/test-floors.json` is the count of tests executed in CI. `FLOORS` in `scripts/check_ci_coverage.py` is a non-vacuity minimum on what that script examines (modules, `ci-batch` profiles, simulation test files). Merging or removing a module, or deleting many tests, can need a change to both; each file's header points at the other. Tool: `scripts/check_test_floors.py`; fixtures: `scripts/test-check-test-floors.sh`.
+Two files hold floors, and they measure different things. `.github/test-floors.json` is the count of tests executed in CI. `FLOORS` in `scripts/check_ci_coverage.py` is a non-vacuity minimum on what that script examines (modules, `ci-batch` profiles, simulation test files, test sources checked for package against directory). Merging or removing a module, or deleting many tests, can need a change to both; each file's header points at the other. Tool: `scripts/check_test_floors.py`; fixtures: `scripts/test-check-test-floors.sh`.
 
 ### Reference Check Before Deleting a Class or File
 
