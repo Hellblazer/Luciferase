@@ -1,10 +1,10 @@
 # Render Module
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-18
 **Status**: Active
 **Owner**: Render module maintainers
 
-Counts in this file were taken from the tree on 2026-12-16, except the main file count, retaken on 2026-12-18: 223 main Java files, 189 test Java files, 181 test classes with `@Test` methods (about 1,990 `@Test` annotations).
+Counts in this file were taken from the tree on 2026-12-18: 215 main Java files, 186 test Java files, 178 test classes with `@Test` methods (1,902 `@Test` annotations).
 
 ## Overview
 
@@ -26,11 +26,11 @@ GPU code uses LWJGL bindings (`org.lwjgl.opengl`, `org.lwjgl.opencl`, `org.lwjgl
 | `esvo.cpu` | `ESVOCPUTraversal` |
 | `esvo.traversal` | Ray traversal variants (`StackBasedRayTraversal`, `DAGTraversalHelper`) |
 | `esvo.dag` | `DAGBuilder`, `DAGOctreeData`, hashing, `DAGMetadata`, `CompressionStrategy`, `BuildProgress` |
-| `esvo.dag.io`, `esvo.dag.metrics`, `esvo.dag.cache`, `esvo.dag.config`, `esvo.dag.pipeline` | DAG serialization, metrics export, cache and memory budget, configuration, and the compression coordinator |
+| `esvo.dag.io`, `esvo.dag.metrics`, `esvo.dag.cache`, `esvo.dag.config`, `esvo.dag.pipeline` | DAG serialization, metrics export, the cache, configuration (including the memory budget and policy), and the compression coordinator |
 | `esvo.gpu` | `ESVOOpenCLRenderer`, `DAGOpenCLRenderer`, `GPUVendorDetector`, `VendorKernelConfig`, GPU memory accounting |
 | `esvo.gpu.beam` | Beam optimization: `BeamTree`, `BeamTreeBuilder`, `RayCoherenceAnalyzer`, `StreamCActivationDecision`, `BeamOptimizationGate` |
 | `esvo.gpu.profiler` | `GPUPerformanceProfiler`, `PerformanceMetrics`, `PerformanceReport`, `CoherenceProfiler` |
-| `esvo.io`, `esvo.optimization`, `esvo.util` | Serialization, optimizers, topology helpers |
+| `esvo.io`, `esvo.util` | Serialization, topology helpers |
 | `esvo.app` | `ESVOCommandLine` and interactive, build, inspect, ambient, optimize, and benchmark modes |
 | `esvt.builder`, `esvt.core`, `esvt.traversal`, `esvt.gpu`, `esvt.io`, `esvt.optimization`, `esvt.validation`, `esvt.util` | ESVT counterparts of the above; `ESVTBuilder` builds from a `Tetree` or from voxels |
 | `esvt.app` | `ESVTCommandLine`, `ESVTApplication` |

@@ -1,8 +1,8 @@
 /**
  * Generic optimization framework for sparse voxel data structures.
  *
- * <p>This package provides the shared optimization infrastructure used by both
- * ESVO (octree) and ESVT (tetrahedral) implementations:
+ * <p>This package provides the optimization infrastructure. It is generic over the
+ * data type; the ESVT (tetrahedral) optimizers and pipeline are its implementers:
  *
  * <ul>
  *   <li>{@link com.hellblazer.luciferase.sparse.optimization.AbstractOptimizationPipeline} -
@@ -19,10 +19,10 @@
  *       Per-optimizer statistics tracking</li>
  * </ul>
  *
- * <p><b>Architecture:</b> Both ESVO and ESVT optimization pipelines extend
- * {@link com.hellblazer.luciferase.sparse.optimization.AbstractOptimizationPipeline}
- * and share ~95% of the pipeline logic. Type-specific optimizer execution is
- * handled in the subclasses.
+ * <p><b>Architecture:</b> A pipeline extends
+ * {@link com.hellblazer.luciferase.sparse.optimization.AbstractOptimizationPipeline},
+ * which holds the pipeline logic. Type-specific optimizer execution is handled in the
+ * subclass. The ESVT pipeline is the one subclass.
  *
  * @author hal.hildebrand
  */
