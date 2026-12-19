@@ -37,6 +37,7 @@ import org.slf4j.LoggerFactory;
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -180,14 +181,18 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     private final float                    worldScale;
     private final Random                   random;
     private final TetreeBubbleGrid         grid;
-    private final EntityAccountant         accountant = new EntityAccountant();
+    private final EntityAccountant         accountant;
     private final TopologyMetrics          metrics    = new TopologyMetrics();
     private final TopologyExecutor         executor;
     private final DensityMonitor           densityMonitor;
     private final PreyBehavior             preyBehavior;
     private final PackHuntingBehavior      predatorBehavior;
-    private final Map<String, Vector3f>    velocities = new HashMap<>();
-    private final Map<String, EntityBehavior> behaviors = new HashMap<>();
+    /**
+     * The run-wide binding of an entity type to its behaviour. Velocity, type and sensing radius of an entity
+     * live in its bubble's record, not here; only {@link #herdOf} is still per-entity state kept by the
+     * simulation.
+     */
+    private final Map<EntityType, EntityBehavior> behaviorOf = new EnumMap<>(EntityType.class);
     private final Map<String, Integer>     herdOf     = new HashMap<>();
     private final Map<UUID, Long>          noSplitUntil    = new HashMap<>();
     private final Map<UUID, Long>          noCollapseUntil = new HashMap<>();
@@ -202,6 +207,12 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     private volatile Map<UUID, String>     displayStates      = Map.of();
 
     public PredatorPreyGridSimulation(Config config) {
+        this(config, new EntityAccountant());
+    }
+
+    /** A simulation that uses {@code accountant}: for a test that makes it refuse a move. */
+    PredatorPreyGridSimulation(Config config, EntityAccountant accountant) {
+        this.accountant = accountant;
         this.config = config;
         this.random = new Random(config.seed());
         this.world = new WorldBounds(0f, config.worldSize());
@@ -221,6 +232,8 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
                                         new Random(config.seed() + 1));
         predatorBehavior = new PackHuntingBehavior(45.0f, 13.0f, 18.0f, 0.8f, world,
                                                    new Random(config.seed() + 2));
+        behaviorOf.put(EntityType.PREY, preyBehavior);
+        behaviorOf.put(EntityType.PREDATOR, predatorBehavior);
 
         spawn();
         densityMonitor.update(accountant.getDistribution());
@@ -350,10 +363,9 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     private void moveEntity(EnhancedBubble bubble, EnhancedBubble.EntityRecord record) {
         var id       = record.id();
         var position = record.position();
-        var velocity = velocities.get(id);
-        var behavior = behaviors.get(id);
+        var behavior = behaviorOf.get(record.type());
 
-        var newVelocity = behavior.computeVelocity(id, position, velocity, bubble, DELTA_TIME);
+        var newVelocity = behavior.computeVelocity(id, position, record.velocity(), bubble, DELTA_TIME);
         steerHerd(id, position, newVelocity);
 
         var newPosition = new Point3f(position.x + newVelocity.x * DELTA_TIME,
@@ -366,20 +378,20 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
             // reflect() keeps every position below the world's edge, where a leaf always owns it; stay
             // put rather than lose the entity if that is ever broken.
             log.warn("No leaf owns {} (entity {}); keeping it at {}", newPosition, id, position);
-            velocities.put(id, newVelocity);
+            bubble.updateEntityPosition(id, position, newVelocity);
             return;
         }
 
         if (owner.id().equals(bubble.id())) {
-            bubble.updateEntityPosition(id, newPosition);
+            bubble.updateEntityPosition(id, newPosition, newVelocity);
         } else if (accountant.moveBetweenBubbles(UUID.fromString(id), bubble.id(), owner.id())) {
-            bubble.removeEntity(id);
-            owner.addEntity(id, newPosition, record.content());
+            // The accountant agreed: the record leaves one bubble and arrives in the other whole, with its
+            // new position and velocity. A refusal (below) has taken nothing out of the source.
+            var taken = bubble.takeRecord(id);
+            owner.putRecord((taken != null ? taken : record).withMotion(newPosition, newVelocity));
         } else {
             log.warn("Accountant refused to move entity {} from {} to {}", id, bubble.id(), owner.id());
-            return;
         }
-        velocities.put(id, newVelocity);
     }
 
     /** The leaf bubble that owns {@code p}: the grid's deepest-leaf router, not an assignment. */
@@ -473,11 +485,10 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         // Seeded ids: UUID.randomUUID() would make every run different.
         var uuid = new UUID(random.nextLong(), random.nextLong());
         var id   = uuid.toString();
-        var behavior = type == EntityType.PREY ? preyBehavior : predatorBehavior;
-        owner.addEntity(id, position, type);
+        var behavior = behaviorOf.get(type);
+        var velocity = randomVelocity(behavior.getMaxSpeed());
+        owner.putRecord(new EnhancedBubble.EntityRecord(id, position, type, 0L, velocity, type, behavior.sensingRadius()));
         accountant.register(owner.id(), uuid);
-        velocities.put(id, randomVelocity(behavior.getMaxSpeed()));
-        behaviors.put(id, behavior);
         if (herd >= 0) {
             herdOf.put(id, herd);
         }

@@ -541,6 +541,12 @@ public class PackHuntingBehavior implements EntityBehavior {
         return aoiRadius;
     }
 
+    /** Pack hunters sense out to their area of interest. */
+    @Override
+    public float sensingRadius() {
+        return aoiRadius;
+    }
+
     @Override
     public float getMaxSpeed() {
         return maxSpeed;

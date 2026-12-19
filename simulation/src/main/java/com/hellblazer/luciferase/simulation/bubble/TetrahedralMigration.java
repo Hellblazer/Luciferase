@@ -346,16 +346,17 @@ public class TetrahedralMigration {
                 return false;  // Entity not found (already migrated or removed)
             }
 
-            // PHASE 2: Add to destination (atomic, still under both locks)
-            dstBubble.addEntity(entityId, entityRecord.position(), entityRecord.content());
+            // PHASE 2: Put the whole record (velocity, type and sensing radius included) in the destination
+            // (atomic, still under both locks)
+            dstBubble.putRecord(entityRecord);
 
-            // PHASE 3: Remove from source (may fail)
+            // PHASE 3: Take from source (may fail)
             try {
-                srcBubble.removeEntity(entityId);
+                srcBubble.takeRecord(entityId);
             } catch (Exception e) {
-                // ROLLBACK: Remove from destination if source remove fails
+                // ROLLBACK: Take from destination if the source take fails
                 try {
-                    dstBubble.removeEntity(entityId);
+                    dstBubble.takeRecord(entityId);
                 } catch (Exception rollbackEx) {
                     // Rollback failed: the entity now exists in BOTH source and destination
                     // bubbles (duplicate-entity state). This is unrecoverable here and must be

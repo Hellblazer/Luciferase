@@ -17,6 +17,7 @@
 package com.hellblazer.luciferase.simulation.topology;
 
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
+import com.hellblazer.luciferase.simulation.bubble.MutationLocks;
 import com.hellblazer.luciferase.simulation.bubble.TetreeBubbleGrid;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.distributed.integration.EntityAccountant;
@@ -469,6 +470,11 @@ public class TopologyExecutor implements OperationTracker {
                 snapshot.size(),
                 snapshot.values().stream().mapToInt(Set::size).sum());
 
+        // The bubbles that hold entity records, by id, taken BEFORE the grid undo: it removes the transient
+        // bubbles (a split's children, a collapse's parent) from the grid, and Step 2 must still reach their
+        // records to move them back with the accountant entries.
+        var holders = restoreEntities ? bubblesHoldingRecords(operationHistory.get()) : Map.<UUID, EnhancedBubble>of();
+
         // --- Step 1: undo grid structural changes (LIFO) ---
         // Must run BEFORE entity restore so that snapshot bubble IDs removed by the
         // operation (e.g. bubble2 in a merge) are present in the grid when entity
@@ -519,6 +525,7 @@ public class TopologyExecutor implements OperationTracker {
                     boolean moved = accountant.moveBetweenBubbles(entityId, current, snapBubble);
                     if (moved) {
                         restored++;
+                        moveRecordBack(entityId, holders.get(current), holders.get(snapBubble));
                     } else {
                         log.error("ROLLBACK: moveBetweenBubbles({}, {} → {}) failed — entity may be orphaned",
                                  entityId, current, snapBubble);
@@ -538,6 +545,51 @@ public class TopologyExecutor implements OperationTracker {
 
         log.warn("Accountant distribution restored: {} entities moved back to snapshot bubbles, {} failed",
                 restored, failed);
+    }
+
+    /**
+     * Every bubble that can hold an entity record at the start of a rollback, by id: the bubbles in the grid,
+     * the bubbles the operation added (a split's children, a collapse's parent; the grid undo is about to drop
+     * them) and the bubbles it removed (the split's source, the collapse's children; the grid undo is about to
+     * put them back).
+     */
+    private Map<UUID, EnhancedBubble> bubblesHoldingRecords(List<GridOperation> operations) {
+        var holders = new HashMap<UUID, EnhancedBubble>();
+        for (var bubble : bubbleGrid.getAllBubbles()) {
+            holders.put(bubble.id(), bubble);
+        }
+        for (var operation : operations) {
+            if (operation instanceof BubbleRemoved removed) {
+                holders.put(removed.bubbleId(), removed.bubbleSnapshot());
+            }
+        }
+        return holders;
+    }
+
+    /**
+     * Moves an entity's record from the bubble the accountant had it in to the bubble the rollback put it back
+     * in, so that the stores follow the accountant. Without it a failure after a split or collapse changed the
+     * grid left every record in a discarded bubble (positions, velocities and types) while the accountant said
+     * the entities were back.
+     */
+    private void moveRecordBack(UUID entityId, EnhancedBubble from, EnhancedBubble to) {
+        if (from == null || to == null) {
+            log.error("ROLLBACK: cannot move the record of entity {} back: bubble {} is unknown",
+                      entityId, from == null ? "it came from" : "it returns to");
+            return;
+        }
+        if (from == to) {
+            return;
+        }
+        try (var ignored = MutationLocks.lock(from, to)) {
+            var record = from.takeRecord(entityId.toString());
+            if (record == null) {
+                log.warn("ROLLBACK: bubble {} holds no record of entity {}; nothing to move back to {}",
+                         from.id(), entityId, to.id());
+                return;
+            }
+            to.putRecord(record);
+        }
     }
 
     /**

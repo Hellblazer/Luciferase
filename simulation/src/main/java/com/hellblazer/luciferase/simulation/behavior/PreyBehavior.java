@@ -374,6 +374,12 @@ public class PreyBehavior implements EntityBehavior {
         return aoiRadius;
     }
 
+    /** The radius prey query with: {@code 1.2 x aoi} (42 for an area of interest of 35), not the area of interest. */
+    @Override
+    public float sensingRadius() {
+        return predatorDetectionRadius;
+    }
+
     @Override
     public float getMaxSpeed() {
         return maxSpeed;

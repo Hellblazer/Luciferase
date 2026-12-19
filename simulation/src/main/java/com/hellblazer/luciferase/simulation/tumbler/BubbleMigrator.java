@@ -351,9 +351,9 @@ public class BubbleMigrator {
             }
 
             // Stage entities onto target — source still authoritative (not yet closed).
-            // If addEntity throws mid-loop the catch below removes all already-staged entities.
+            // If putRecord throws mid-loop the catch below removes all already-staged entities.
             for (var entity : entities) {
-                targetBubble.addEntity(entity.id(), entity.position(), entity.content());
+                targetBubble.putRecord(entity);
             }
             log.debug("Staged {} entities onto target {} (source {} still authoritative)",
                       entities.size(), targetBubble.id(), bubbleId);
@@ -457,9 +457,9 @@ public class BubbleMigrator {
         // Get all entities from source
         var entities = source.getAllEntityRecords();
 
-        // Add each entity to target
+        // Put each entity's whole record in target
         for (var entity : entities) {
-            target.addEntity(entity.id(), entity.position(), entity.content());
+            target.putRecord(entity);
         }
 
         log.debug("Transferred {} entities from {} to {}",

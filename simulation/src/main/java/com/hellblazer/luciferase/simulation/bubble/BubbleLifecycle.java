@@ -178,14 +178,14 @@ public class BubbleLifecycle {
         try (var ignored = MutationLocks.lock(source, target)) {
             var entities = source.getAllEntityRecords();
 
-            // Transfer each entity to target
+            // Transfer each entity to target as a whole record (velocity, type and sensing radius included)
             for (var entity : entities) {
-                target.addEntity(entity.id(), entity.position(), entity.content());
+                target.putRecord(entity);
             }
 
-            // Remove all entities from source
+            // Take all entities from source
             for (var entity : entities) {
-                source.removeEntity(entity.id());
+                source.takeRecord(entity.id());
             }
         }
     }

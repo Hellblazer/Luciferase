@@ -318,8 +318,8 @@ public class BubbleSplitter {
                         nearestFallback++;
                     }
 
-                    // Add entity to assigned child bubble
-                    assignedChild.addEntity(entityRecord.id(), pos, entityRecord.content());
+                    // Put the whole record (velocity, type and sensing radius included) in the assigned child
+                    assignedChild.putRecord(entityRecord);
 
                     // Move in accountant (atomic under its internal lock)
                     boolean moved = accountant.moveBetweenBubbles(entityId, sourceBubbleId, assignedChildId);
@@ -327,7 +327,7 @@ public class BubbleSplitter {
                         // FAIL FAST: undo all in-progress moves and abort the split
                         log.error("[SPLIT-{}] moveBetweenBubbles failed for entity {} — aborting split, rolling back {} moves",
                                   correlationId, entityId, movedRecords.size());
-                        assignedChild.removeEntity(entityRecord.id()); // undo bubble-side add for this entity
+                        assignedChild.takeRecord(entityRecord.id()); // undo bubble-side add for this entity
                         rollbackMovedRecords(correlationId, movedRecords, sourceBubble, sourceBubbleId,
                                             childBubbles, childIds);
                         removeChildBubbles(childIds);
@@ -336,8 +336,8 @@ public class BubbleSplitter {
                             "moveBetweenBubbles failed for entity " + entityId + "; split aborted and rolled back");
                     }
 
-                    // Remove from source after accountant confirms the move
-                    sourceBubble.removeEntity(entityRecord.id());
+                    // Take from source after accountant confirms the move
+                    sourceBubble.takeRecord(entityRecord.id());
                     movedRecords.add(entityRecord);
                 }
                 pass = sourceBubble.getAllEntityRecords();
@@ -460,12 +460,13 @@ public class BubbleSplitter {
                                       EnhancedBubble[] childBubbles, UUID[] childIds) {
         for (var done : moved) {
             var doneId = UUID.fromString(done.id());
-            // Find which child currently holds this entity
+            // Find which child currently holds this entity, and take its record from there
             UUID currentChild = null;
+            EnhancedBubble.EntityRecord held = null;
             for (int i = 0; i < childIds.length; i++) {
                 if (accountant.entitiesInBubble(childIds[i]).contains(doneId)) {
                     currentChild = childIds[i];
-                    childBubbles[i].removeEntity(done.id());
+                    held = childBubbles[i].takeRecord(done.id());
                     break;
                 }
             }
@@ -478,7 +479,8 @@ public class BubbleSplitter {
                 log.error("[SPLIT-{}] Rollback: moveBetweenBubbles({}, {} → {}) FAILED — entity may be orphaned",
                           correlationId, doneId, currentChild, sourceBubbleId);
             }
-            sourceBubble.addEntity(done.id(), done.position(), done.content());
+            // The child's record is the current one; the snapshot record is the same unless the child lost it.
+            sourceBubble.putRecord(held != null ? held : done);
         }
     }
 

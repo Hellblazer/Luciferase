@@ -273,8 +273,8 @@ public class BubbleMerger {
                 continue;
             }
 
-            // Add entity to bubble1 first
-            bubble1.addEntity(record.id(), record.position(), record.content());
+            // Put the whole record in bubble1 first (velocity, type and sensing radius travel with it)
+            bubble1.putRecord(record);
 
             // Move in accountant (atomic under its internal lock)
             boolean moved = accountant.moveBetweenBubbles(entityId, bubble2Id, bubble1Id);
@@ -287,7 +287,7 @@ public class BubbleMerger {
                 // logged as an orphan but we continue reversing the rest.  Full 2PC
                 // (rollback-of-rollback) is out of scope; the log.error below makes
                 // any orphan diagnosable.
-                bubble1.removeEntity(record.id()); // undo bubble-side add for this entity
+                bubble1.takeRecord(record.id()); // undo bubble-side add for this entity
                 for (var done : movedRecords) {
                     var doneId = UUID.fromString(done.id());
                     boolean rolledBack = accountant.moveBetweenBubbles(doneId, bubble1Id, bubble2Id);
@@ -296,9 +296,9 @@ public class BubbleMerger {
                                   correlationId, doneId, bubble1Id, bubble2Id);
                     }
                     try {
-                        bubble2.addEntity(done.id(), done.position(), done.content());
+                        bubble2.putRecord(done);
                     } catch (Exception rollbackEx) {
-                        // MERGE-ROLLBACK-FAILED: bubble2.addEntity threw during rollback.
+                        // MERGE-ROLLBACK-FAILED: bubble2.putRecord threw during rollback.
                         // Entity {} is now in bubble1's spatial index but the accountant
                         // mapping was already reversed (moveBetweenBubbles above moved it
                         // back to bubble2). Wrong-bubble misplacement: entity lives in
@@ -307,12 +307,12 @@ public class BubbleMerger {
                         // so this will NOT be auto-detected. Log at ERROR with a unique
                         // marker so it is diagnosable.
                         log.error("[{}] MERGE-ROLLBACK-FAILED entity {} may be misplaced in bubble {} "
-                                  + "(addEntity to bubble2 threw during rollback; "
+                                  + "(putRecord to bubble2 threw during rollback; "
                                   + "accountant reverted but spatial index did not)",
                                   correlationId, done.id(), bubble1Id, rollbackEx);
                         // Continue best-effort: attempt to unwind remaining entities
                     }
-                    bubble1.removeEntity(done.id());
+                    bubble1.takeRecord(done.id());
                 }
                 metrics.recordMergeFailure();
                 return new MergeExecutionResult(false,
@@ -321,8 +321,8 @@ public class BubbleMerger {
                                                totalBefore, totalBefore, duplicates.size());
             }
 
-            // Remove from bubble2 only after accountant confirms the move
-            bubble2.removeEntity(record.id());
+            // Take from bubble2 only after accountant confirms the move
+            bubble2.takeRecord(record.id());
             movedRecords.add(record);
             entitiesMoved++;
         }
@@ -519,21 +519,21 @@ public class BubbleMerger {
                 for (var record : records) {
                     var entityId = UUID.fromString(record.id());
 
-                    // Add to parent first, then move in accountant, then remove from child.
-                    parentBubble.addEntity(record.id(), record.position(), record.content());
+                    // Put in the parent first, then move in accountant, then take from the child.
+                    parentBubble.putRecord(record);
                     boolean moved = accountant.moveBetweenBubbles(entityId, childId, parentId);
                     if (!moved) {
                         log.error("[COLLAPSE-{}] moveBetweenBubbles failed for entity {} (child {} → parent {}) "
                                   + "— aborting collapse, rolling back {} moves",
                                   correlationId, entityId, childId, parentId, movedRecords.size());
-                        parentBubble.removeEntity(record.id()); // undo this entity's parent-side add
+                        parentBubble.takeRecord(record.id()); // undo this entity's parent-side add
                         rollbackCollapseMoves(correlationId, movedRecords, movedFromChild,
                                               parentBubble, parentId, childBubbles, childIds);
                         metrics.recordMergeFailure();
                         return CollapseExecutionResult.failure(
                             "moveBetweenBubbles failed for entity " + entityId + "; collapse aborted and rolled back");
                     }
-                    childBubbles[i].removeEntity(record.id());
+                    childBubbles[i].takeRecord(record.id());
                     movedRecords.add(record);
                     movedFromChild.add(childId);
                 }
@@ -607,11 +607,11 @@ public class BubbleMerger {
             // Restore child-side membership.
             for (int i = 0; i < childIds.length; i++) {
                 if (childIds[i].equals(srcChild)) {
-                    childBubbles[i].addEntity(record.id(), record.position(), record.content());
+                    childBubbles[i].putRecord(record);
                     break;
                 }
             }
-            parentBubble.removeEntity(record.id());
+            parentBubble.takeRecord(record.id());
         }
     }
 }
