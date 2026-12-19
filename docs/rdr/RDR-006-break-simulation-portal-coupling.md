@@ -193,3 +193,29 @@ common-leaf cleanup (PR #153), and the Clock rename done (PR #128). No outstandi
 items. (The residual `simulation/src/test/.../distributed/integration/` files —
 TestClock, InjectableClock, ClockTest — are simulation's own test utilities and
 correctly placed.)
+
+### Implementation note: geometry merged into common (2026-12-17, Luciferase-8znoq.20)
+
+The vecmath-only `geometry` module this RDR created was merged into `common` by PR #323
+(merge commit `3beb0ed6`, change commit `a0f39bd3`). The classes kept their package, so the RD
+coordinate code is still `com.hellblazer.luciferase.geometry.rd` (for example `RDGCoordinates`),
+now built from `common/src/main/java`.
+
+The separate module existed because `common` pulled `javafx-graphics` when this RDR was written.
+That stopped being true on 2026-05-28: commit `120399cb` (PR #153) moved `MeshLoader` to `render`
+and removed `javafx-graphics` from `common/pom.xml`. Every passage above
+that says `common` carries `javafx-graphics` or rules it out for that reason describes the state
+before that commit: in Approach, Research Findings, Open Questions, Decision and Consequences, and
+in the Phased delivery and PR2 progress entries.
+
+An enforcer `bannedDependencies` rule in `common/pom.xml` (execution `ban-ui-toolkits`) now does the job the module boundary
+did. It bans `org.openjfx:*` and `org.lwjgl:*`, transitive dependencies included, and fails the
+build of `common` if either appears. The rule covers `common` only. Simulation depends on
+`render`, which carries JavaFX and LWJGL, and stays free of both through the exclusions on that
+dependency in `simulation/pom.xml`. Those exclusions are the only mechanism: no enforcer rule and no
+CI job checks simulation's classpath, so dropping an exclusion or gaining a new transitive path would
+fail nothing (bead `Luciferase-pv2zk`).
+
+Checked by hand 2026-12-19 at main `d7a3f160`, after `./mvnw install -DskipTests`:
+`./mvnw -o dependency:tree -pl common | grep -E 'openjfx|lwjgl'` and the same with `-pl simulation`
+each print nothing.
