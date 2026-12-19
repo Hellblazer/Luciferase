@@ -560,6 +560,7 @@ class TetreeGhostSyncAdapterTest {
      * {@code findBoundaryNeighbors} reports whose bounds contain the position or whose centroid is within
      * the 10-unit AOI radius.
      */
+    // The 10.0f below mirrors TetreeGhostSyncAdapter.AOI_RADIUS, which is private and so not reachable from here.
     private Set<UUID> recipients(TetreeBubbleGrid grid, EnhancedBubble source, Point3f position) {
         var result = new HashSet<UUID>();
         for (var neighborId : adapter.findBoundaryNeighbors(source)) {

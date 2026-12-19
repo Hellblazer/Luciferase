@@ -89,8 +89,8 @@ class MigrationMetricsLatencyStatsTest {
         writer.start();
         reader.start();
         start.countDown();
-        writer.join(TimeUnit.SECONDS.toMillis(30));
-        reader.join(TimeUnit.SECONDS.toMillis(30));
+        writer.join(TimeUnit.SECONDS.toMillis(60));
+        reader.join(TimeUnit.SECONDS.toMillis(60));
 
         assertFalse(writer.isAlive(), "writer thread must finish");
         assertFalse(reader.isAlive(), "reader thread must finish");

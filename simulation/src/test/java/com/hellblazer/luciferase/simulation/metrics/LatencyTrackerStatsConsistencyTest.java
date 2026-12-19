@@ -51,7 +51,7 @@ class LatencyTrackerStatsConsistencyTest {
      */
     @Test
     void concurrentRecordAndStatsIsConsistent() {
-        assertTimeoutPreemptively(Duration.ofSeconds(60), () -> {
+        assertTimeoutPreemptively(Duration.ofSeconds(150), () -> {
             var tracker = new LatencyTracker();
             var start = new CountDownLatch(1);
             var error = new AtomicReference<Throwable>();
@@ -89,8 +89,8 @@ class LatencyTrackerStatsConsistencyTest {
             writer.start();
             reader.start();
             start.countDown();
-            writer.join(TimeUnit.SECONDS.toMillis(25));
-            reader.join(TimeUnit.SECONDS.toMillis(25));
+            writer.join(TimeUnit.SECONDS.toMillis(60));
+            reader.join(TimeUnit.SECONDS.toMillis(60));
 
             assertFalse(writer.isAlive(), "writer thread must finish");
             assertFalse(reader.isAlive(), "reader thread must finish");

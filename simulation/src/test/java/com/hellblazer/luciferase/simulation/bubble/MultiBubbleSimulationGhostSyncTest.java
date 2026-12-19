@@ -137,7 +137,7 @@ class MultiBubbleSimulationGhostSyncTest {
 
         // Ghost creation itself cannot be asserted here: MultiBubbleSimulation builds its TetreeGhostSyncAdapter
         // before the partition exists, so the adapter has no per-bubble sync and getGhostCount() stays 0
-        // (Luciferase-nojc7 finding). The invariants below hold whatever the ghost layer does.
+        // (bead Luciferase-pq144). The invariants below hold whatever the ghost layer does.
         assertEquals(10, simulation.getTickCount());
         assertGhostLayerConsistent(50);
     }
@@ -206,9 +206,6 @@ class MultiBubbleSimulationGhostSyncTest {
 
         // A ghost layer that ages out stale entries never grows without bound: every ghost is of a distinct
         // real entity on a distinct holder, so it cannot exceed (real entities x other bubbles)
-        // Ghost creation itself cannot be asserted here: MultiBubbleSimulation builds its TetreeGhostSyncAdapter
-        // before the partition exists, so the adapter has no per-bubble sync and getGhostCount() stays 0
-        // (Luciferase-nojc7 finding). The invariants below hold whatever the ghost layer does.
         assertTrue(midGhostCount <= 100 * simulation.getAllBubbles().size());
         assertTrue(finalGhostCount <= 100 * simulation.getAllBubbles().size());
     }

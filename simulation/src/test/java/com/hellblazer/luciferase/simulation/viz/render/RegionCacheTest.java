@@ -577,7 +577,11 @@ class RegionCacheTest {
         // Verify cache is still functional
         var stats = cache.getStats();
         assertNotNull(stats);
-        assertTrue(stats.totalMemoryBytes() >= 0);
+        // Each thread invalidated its own key last, so the cache is empty and the accounting is back at zero
+        assertEquals(0L, stats.pinnedCount());
+        assertEquals(0L, stats.totalCount());
+        assertEquals(0L, cache.getPinnedMemoryBytes());
+        assertEquals(0L, cache.getTotalMemoryBytes());
     }
 
     // ===== Critical Bug Coverage Tests (Luciferase-4k0q) =====

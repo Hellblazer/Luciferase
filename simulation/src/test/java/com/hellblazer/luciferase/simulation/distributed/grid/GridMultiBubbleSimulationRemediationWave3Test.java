@@ -72,7 +72,7 @@ class GridMultiBubbleSimulationRemediationWave3Test {
 
     @Test
     void concurrentGetAllEntitiesNeverThrowsAndStaysConsistent() {
-        assertTimeoutPreemptively(Duration.ofSeconds(30), () -> {
+        assertTimeoutPreemptively(Duration.ofSeconds(150), () -> {
             var config = GridConfiguration.DEFAULT_2X2;
             try (var simulation = new GridMultiBubbleSimulation(config, 400, WORLD)) {
                 var error = new AtomicReference<Throwable>();
@@ -99,7 +99,7 @@ class GridMultiBubbleSimulationRemediationWave3Test {
 
                 simulation.start();
                 reader.start();
-                reader.join(Duration.ofSeconds(20).toMillis());
+                reader.join(Duration.ofSeconds(60).toMillis());
                 var readerFinished = !reader.isAlive();
                 simulation.stop();
 

@@ -94,6 +94,7 @@ public class JoinProtocolTest {
         // Create 3 existing bubbles. The neighbour list is the set of bubbles whose bounds overlap the joiner's.
         // BubbleBoundsTracker starts every bubble at the level-10 root tetrahedron and only expands it, so all
         // bubble bounds share that cell and overlap: the joiner is linked to all three, the closest included.
+        // Bead Luciferase-59ui2: when bounds stop sharing the root cell this assertion will need changing.
         var bubble1 = createBubble(new Point3f(100.0f, 100.0f, 100.0f), 100);
         var bubble2 = createBubble(new Point3f(20.0f, 20.0f, 20.0f), 100);  // Closest
         var bubble3 = createBubble(new Point3f(200.0f, 200.0f, 200.0f), 100);
@@ -162,7 +163,7 @@ public class JoinProtocolTest {
         index.insert(existingWithEvents);  // Replace with event-tracking wrapper
 
         // Joiner joins nearby. Bubble bounds always share the root tetrahedron cell, so they overlap and the
-        // neighbour link is made.
+        // neighbour link is made. Bead Luciferase-59ui2: when that is fixed this assertion will need changing.
         var joiner = createBubble(new Point3f(55.0f, 55.0f, 55.0f), 100);
         var joinerNode = wrapBubble(joiner);
 
