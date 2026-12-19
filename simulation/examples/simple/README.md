@@ -8,7 +8,7 @@
 
 ## Overview
 
-`PredatorPreyGridDemo` runs in one JVM. `PredatorPreyGridSimulation` builds a `TetreeBubbleGrid` partition of the world `[0,100]^3` (`createBubbles(1, WorldBounds(0,100), 10)`, 48 level-15 cells) and spawns about 1100 entities in it: three herds of 260 prey, 300 scattered prey and 40 predators. The positions are raw Tetree coordinates; nothing is scaled.
+`PredatorPreyGridDemo` runs in one JVM. `PredatorPreyGridSimulation` builds a `TetreeBubbleGrid` partition (`createBubbles(1, WorldBounds(0,100), 10)`): 48 level-15 cells, the six Kuhn tetrahedra of each of 8 cubes of edge 64. The cells cover the cube `[0,128]^3`, which contains the world; entities live in `[0,100]^3` and the page draws a 100-unit box, so the cells on the far side of 100 are partly outside the box. The demo spawns 1120 entities: three herds of 260 prey, 300 scattered prey and 40 predators. Positions are raw Tetree coordinates; nothing is scaled.
 
 Entity ownership is the grid's router: after every move, `TetreeBubbleGrid.resolveLeafKey` returns the deepest leaf bubble that contains the entity's position, and the entity migrates there through `EntityAccountant.moveBetweenBubbles`.
 
@@ -18,7 +18,9 @@ Topology changes go through `TopologyExecutor.execute`, checked once a second:
 - Eight sibling leaves with fewer than 60 entities in total get a `CollapseProposal` and are replaced by their parent. A new leaf set cannot collapse for 15 s after its split, and a collapsed parent cannot split for 15 s.
 - The demo never sends a `MergeProposal`. An arbitrary two-bubble merge is rejected by design (RDR-018); `CollapseProposal` is the merge.
 
-Each herd steers toward a waypoint that changes every 20 s, so a herd fills a cell, the cell splits, the herd moves on and the children collapse. The first splits come at about 1 s, the first collapse at about 20 s.
+Each herd is spawned inside one cell, so the three herd cells split at about 1 s. A herd then steers toward a waypoint that changes every 20 s: it fills a cell, the cell splits, the herd moves on and the children collapse. There are 12 waypoints, each inside a different cell, spread over 4 of the 8 cubes, so over a few minutes herd load reaches 12 of the 48 base cells; the other cells only hold scattered prey and predators. The first collapse comes at about 22 s.
+
+One refinement level only: a child of a split can hold more than 150 entities (a herd of 260 often leaves one child over the threshold) but is not split again. The page shows such a bubble as `AT_CAP`, not as needing a split. A base cell is never shown as needing a merge, because only the 8 children of a split can collapse.
 
 The visualization is a web page served by `MultiBubbleVisualizationServer` over WebSocket. It is not a JavaFX window. The simulation ticks every 50 ms (20 TPS) on one scheduler thread; the demo does not use PrimeMover.
 
@@ -45,13 +47,13 @@ The log prints a `PPDEMO` line every 100 ticks with the entity total seen by the
 
 ## What the page shows
 
-Each bubble is drawn as its tetrahedron, coloured by density state. A split flashes the source bubble white; a collapse flashes the 8 child bubbles orange; the new outlines replace the old ones when the flash ends. The panel counts splits and collapses since the page loaded.
+Each bubble is drawn as its tetrahedron, coloured by the state the demo reports for it (`NORMAL`, `APPROACHING_SPLIT`, `NEEDS_SPLIT`, `AT_CAP`, `APPROACHING_MERGE`, `NEEDS_MERGE`). A split flashes the source bubble white; a collapse flashes the 8 child bubbles orange; the new outlines replace the old ones when the flash ends. The panel counts splits and collapses since the page loaded.
 
 ---
 
 ## Changing the demo
 
-`PredatorPreyGridSimulation.Config.defaults()` holds the seed, herd count and size, scattered prey, predators, split threshold (150), collapse threshold (60), topology check interval (20 ticks), minimum leaf age (300 ticks), refinement depth (1 level) and herd hop interval (400 ticks).
+`PredatorPreyGridSimulation.Config.defaults()` holds the seed, herd count (1 to 12) and size, scattered prey, predators, split threshold (150), collapse threshold (60), topology check interval (20 ticks), minimum leaf age (300 ticks), refinement depth (1 level) and herd hop interval (400 ticks).
 
 ---
 

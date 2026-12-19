@@ -24,6 +24,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.StampedLock;
+import java.util.function.Function;
 
 /**
  * WebSocket server for visualizing multiple bubbles with entity streaming.
@@ -58,12 +59,26 @@ public class MultiBubbleVisualizationServer {
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
     private final StampedLock streamingLock = new StampedLock();
 
-    private List<EnhancedBubble> bubbles = new ArrayList<>();
-    private Map<UUID, Point3f[]> bubbleVertices = new ConcurrentHashMap<>();
-    private Map<UUID, Byte> bubbleTypes = new ConcurrentHashMap<>();
-    private Map<UUID, Map<String, Object>> bubbleSpheres = new ConcurrentHashMap<>();
+    /**
+     * The bubble list and its geometry, replaced as one unit. Readers take the reference once, so a
+     * client never sees a new bubble list paired with the previous geometry, or a list that changes
+     * length while it is being serialized.
+     */
+    private record Snapshot(List<EnhancedBubble> bubbles, Map<UUID, Point3f[]> vertices, Map<UUID, Byte> types,
+                            Map<UUID, Map<String, Object>> spheres) {
+        static final Snapshot EMPTY = new Snapshot(List.of(), Map.of(), Map.of(), Map.of());
+    }
+
+    /** A whole entity frame, serialized by the producer at one instant. */
+    private record EntityFrame(long sequence, String json) {}
+
+    private volatile Snapshot snapshot = Snapshot.EMPTY;
+    private volatile EntityFrame publishedFrame;
+    private long lastBroadcastSequence = -1;
+    private long frameSequence;
     private ScheduledFuture<?> streamTask;
     private DensityMonitor densityMonitor;
+    private volatile Function<UUID, String> densityStateProvider;
 
     // Pluggable clock for deterministic testing - defaults to system time
     private volatile Clock clock = Clock.system();
@@ -106,7 +121,7 @@ public class MultiBubbleVisualizationServer {
         javalin.get("/api/health", ctx -> {
             ctx.json(Map.of(
                 "status", "ok",
-                "bubbles", bubbles.size(),
+                "bubbles", snapshot.bubbles().size(),
                 "entityClients", entityClients.size(),
                 "bubbleClients", bubbleClients.size(),
                 "streaming", streaming.get()
@@ -115,18 +130,19 @@ public class MultiBubbleVisualizationServer {
 
         // Bubble metadata
         javalin.get("/api/bubbles", ctx -> {
-            if (bubbles.isEmpty()) {
+            var snap = snapshot;
+            if (snap.bubbles().isEmpty()) {
                 ctx.status(404).json(Map.of("error", "No bubbles configured"));
                 return;
             }
-            var bubbleData = bubbles.stream().map(b -> {
+            var bubbleData = snap.bubbles().stream().map(b -> {
                 var data = new HashMap<String, Object>();
                 data.put("id", b.id().toString());
                 data.put("entityCount", b.entityCount());
-                data.put("bounds", getBubbleBounds(b));
+                data.put("bounds", getBubbleBounds(b, snap.vertices()));
 
                 // Include tetrahedral vertices (4) or box vertices (8) if available
-                var verts = bubbleVertices.get(b.id());
+                var verts = snap.vertices().get(b.id());
                 if (verts != null && (verts.length == 4 || verts.length == 8)) {
                     var vertexList = new ArrayList<Map<String, Float>>();
                     for (var v : verts) {
@@ -136,13 +152,13 @@ public class MultiBubbleVisualizationServer {
                 }
 
                 // Include tetrahedral type if available
-                var type = bubbleTypes.get(b.id());
+                var type = snap.types().get(b.id());
                 if (type != null) {
                     data.put("tetType", type);
                 }
 
                 // Include inscribed sphere if available
-                var sphere = bubbleSpheres.get(b.id());
+                var sphere = snap.spheres().get(b.id());
                 if (sphere != null) {
                     var center = (Point3f) sphere.get("center");
                     var radius = (Float) sphere.get("radius");
@@ -176,7 +192,7 @@ public class MultiBubbleVisualizationServer {
                 log.debug("Entity client connected: {} (total: {})", ctx.sessionId(), entityClients.size());
 
                 // Send initial state
-                if (!bubbles.isEmpty()) {
+                if (!snapshot.bubbles().isEmpty()) {
                     sendEntities(ctx);
                 }
 
@@ -205,7 +221,7 @@ public class MultiBubbleVisualizationServer {
                 log.debug("Bubble client connected: {} (total: {})", ctx.sessionId(), bubbleClients.size());
 
                 // Send bubble boundaries
-                if (!bubbles.isEmpty()) {
+                if (!snapshot.bubbles().isEmpty()) {
                     sendBubbleBoundaries(ctx);
                 }
             });
@@ -248,10 +264,42 @@ public class MultiBubbleVisualizationServer {
     }
 
     /**
+     * Replaces the bubble list and all of its geometry in one step and broadcasts the bubble
+     * boundaries once. Use this after a topology change: the four separate setters each broadcast, and
+     * the first of them pairs new geometry with the old bubble list.
+     *
+     * @param bubbles  the live bubbles
+     * @param vertices vertices per bubble id (4 for a tetrahedron, 8 for a box)
+     * @param types    tetrahedron type per bubble id
+     * @param spheres  inscribed sphere data per bubble id (center: Point3f, radius: Float)
+     */
+    public void publishTopology(List<EnhancedBubble> bubbles, Map<UUID, Point3f[]> vertices, Map<UUID, Byte> types,
+                                Map<UUID, Map<String, Object>> spheres) {
+        this.snapshot = new Snapshot(List.copyOf(bubbles), Map.copyOf(vertices), Map.copyOf(types),
+                                     Map.copyOf(spheres));
+        log.debug("Topology published: {} bubbles", bubbles.size());
+        broadcastBubbleBoundaries();
+        startStreamingIfNeeded();
+    }
+
+    /**
+     * Serializes every entity of the current bubbles now, on the calling thread, and makes that the
+     * frame the stream sends. Call it from the thread that moves the entities, between ticks: the frame
+     * then holds each entity exactly once, at its position at the end of that tick. Without a published
+     * frame the stream reads the bubbles from its own thread every 33 ms, which can catch a tick or a
+     * topology change half done.
+     */
+    public void publishEntityFrame() {
+        var json = entityListToJson(getAllEntityDTOs(snapshot.bubbles()));
+        publishedFrame = new EntityFrame(++frameSequence, json);
+    }
+
+    /**
      * Set the bubbles to visualize (typically from TetreeBubbleGrid).
      */
     public void setBubbles(List<EnhancedBubble> bubbles) {
-        this.bubbles = new ArrayList<>(bubbles);
+        var old = snapshot;
+        this.snapshot = new Snapshot(List.copyOf(bubbles), old.vertices(), old.types(), old.spheres());
         log.debug("Bubbles set: {} bubbles", bubbles.size());
 
         // Broadcast bubble boundaries to connected clients
@@ -265,7 +313,8 @@ public class MultiBubbleVisualizationServer {
      * @param vertices Map from bubble UUID to array of 4 Point3f vertices
      */
     public void setBubbleVertices(Map<UUID, Point3f[]> vertices) {
-        this.bubbleVertices = new ConcurrentHashMap<>(vertices);
+        var old = snapshot;
+        this.snapshot = new Snapshot(old.bubbles(), Map.copyOf(vertices), old.types(), old.spheres());
         log.debug("Bubble vertices set: {} bubbles with tetrahedral geometry", vertices.size());
 
         // Re-broadcast bubble boundaries with vertices
@@ -277,7 +326,7 @@ public class MultiBubbleVisualizationServer {
      * @return Map from bubble UUID to vertex arrays (4 for tetrahedra, 8 for boxes)
      */
     public Map<UUID, Point3f[]> getBubbleVertices() {
-        return new HashMap<>(bubbleVertices);
+        return new HashMap<>(snapshot.vertices());
     }
 
     /**
@@ -285,7 +334,8 @@ public class MultiBubbleVisualizationServer {
      * @param types Map from bubble UUID to tetrahedral type (0-5)
      */
     public void setBubbleTypes(Map<UUID, Byte> types) {
-        this.bubbleTypes = new ConcurrentHashMap<>(types);
+        var old = snapshot;
+        this.snapshot = new Snapshot(old.bubbles(), old.vertices(), Map.copyOf(types), old.spheres());
         log.debug("Bubble types set: {} bubbles with type information", types.size());
 
         // Re-broadcast bubble boundaries with types
@@ -297,7 +347,8 @@ public class MultiBubbleVisualizationServer {
      * @param spheres Map from bubble UUID to sphere data (center: Point3f, radius: float)
      */
     public void setBubbleSpheres(Map<UUID, Map<String, Object>> spheres) {
-        this.bubbleSpheres = new ConcurrentHashMap<>(spheres);
+        var old = snapshot;
+        this.snapshot = new Snapshot(old.bubbles(), old.vertices(), old.types(), Map.copyOf(spheres));
         log.debug("Bubble spheres set: {} bubbles with inscribed sphere data", spheres.size());
 
         // Re-broadcast bubble boundaries with spheres
@@ -308,7 +359,7 @@ public class MultiBubbleVisualizationServer {
      * Get the configured bubbles.
      */
     public List<EnhancedBubble> getBubbles() {
-        return new ArrayList<>(bubbles);
+        return new ArrayList<>(snapshot.bubbles());
     }
 
     /**
@@ -335,6 +386,17 @@ public class MultiBubbleVisualizationServer {
      */
     public void setDensityMonitor(DensityMonitor monitor) {
         this.densityMonitor = monitor;
+    }
+
+    /**
+     * Replaces the state name {@code /api/density} reports for a bubble (default: the density monitor's
+     * state). Counts and ratios still come from the monitor. A caller whose bubbles cannot all split or
+     * collapse uses this so the page shows what will actually happen to each bubble.
+     *
+     * @param provider bubble id to state name, for example {@code NORMAL}; a null result reports {@code NORMAL}
+     */
+    public void setDensityStateProvider(Function<UUID, String> provider) {
+        this.densityStateProvider = provider;
     }
 
     /**
@@ -368,7 +430,7 @@ public class MultiBubbleVisualizationServer {
     private void startStreamingIfNeeded() {
         long stamp = streamingLock.writeLock();
         try {
-            if (!entityClients.isEmpty() && !bubbles.isEmpty() && !streaming.get()) {
+            if (!entityClients.isEmpty() && !snapshot.bubbles().isEmpty() && !streaming.get()) {
                 startStreamingInternal();
             }
         } finally {
@@ -410,12 +472,21 @@ public class MultiBubbleVisualizationServer {
     }
 
     private void broadcastEntities() {
-        if (entityClients.isEmpty() || bubbles.isEmpty()) {
+        if (entityClients.isEmpty() || snapshot.bubbles().isEmpty()) {
             return;
         }
 
-        var entities = getAllEntityDTOs();
-        var json = entityListToJson(entities);
+        String json;
+        var frame = publishedFrame;
+        if (frame != null) {
+            if (frame.sequence() == lastBroadcastSequence) {
+                return; // nothing new since the last send
+            }
+            lastBroadcastSequence = frame.sequence();
+            json = frame.json();
+        } else {
+            json = entityListToJson(getAllEntityDTOs(snapshot.bubbles()));
+        }
 
         var disconnected = new ArrayList<WsContext>();
         for (var client : entityClients) {
@@ -431,8 +502,8 @@ public class MultiBubbleVisualizationServer {
     }
 
     private void sendEntities(WsContext ctx) {
-        var entities = getAllEntityDTOs();
-        var json = entityListToJson(entities);
+        var frame = publishedFrame;
+        var json = frame != null ? frame.json() : entityListToJson(getAllEntityDTOs(snapshot.bubbles()));
         try {
             ctx.send(json);
         } catch (Exception e) {
@@ -441,7 +512,7 @@ public class MultiBubbleVisualizationServer {
     }
 
     private void broadcastBubbleBoundaries() {
-        if (bubbleClients.isEmpty() || bubbles.isEmpty()) {
+        if (bubbleClients.isEmpty() || snapshot.bubbles().isEmpty()) {
             return;
         }
 
@@ -467,7 +538,7 @@ public class MultiBubbleVisualizationServer {
 
     // ========== JSON Serialization ==========
 
-    private List<Map<String, Object>> getAllEntityDTOs() {
+    private List<Map<String, Object>> getAllEntityDTOs(List<EnhancedBubble> bubbles) {
         var entities = new ArrayList<Map<String, Object>>();
 
         for (var bubble : bubbles) {
@@ -516,13 +587,15 @@ public class MultiBubbleVisualizationServer {
     }
 
     private String bubbleBoundariesToJson() {
+        var snap = snapshot;
+        var bubbles = snap.bubbles();
         var sb = new StringBuilder();
         sb.append("{\"bubbles\":[");
 
         for (int i = 0; i < bubbles.size(); i++) {
             if (i > 0) sb.append(",");
             var bubble = bubbles.get(i);
-            var bounds = getBubbleBounds(bubble);
+            var bounds = getBubbleBounds(bubble, snap.vertices());
 
             sb.append("{");
             sb.append("\"id\":\"").append(bubble.id()).append("\",");
@@ -539,7 +612,7 @@ public class MultiBubbleVisualizationServer {
             sb.append("\"entityCount\":").append(bubble.entityCount());
 
             // Add tetrahedral vertices (4) or box vertices (8) if available
-            var vertices = bubbleVertices.get(bubble.id());
+            var vertices = snap.vertices().get(bubble.id());
             if (vertices != null && (vertices.length == 4 || vertices.length == 8)) {
                 sb.append(",\"vertices\":[");
                 for (int v = 0; v < vertices.length; v++) {
@@ -552,13 +625,13 @@ public class MultiBubbleVisualizationServer {
             }
 
             // Add tetrahedral type if available (0-5 for S0-S5 subdivision)
-            var type = bubbleTypes.get(bubble.id());
+            var type = snap.types().get(bubble.id());
             if (type != null) {
                 sb.append(",\"tetType\":").append(type);
             }
 
             // Add inscribed sphere if available (center and radius)
-            var sphere = bubbleSpheres.get(bubble.id());
+            var sphere = snap.spheres().get(bubble.id());
             if (sphere != null) {
                 var center = (Point3f) sphere.get("center");
                 var radius = (Float) sphere.get("radius");
@@ -588,7 +661,7 @@ public class MultiBubbleVisualizationServer {
      * configuration that never called {@code setBubbleVertices}), fall back to the
      * legacy {@code +/-100} stub and warn so the missing geometry is observable.
      */
-    private Map<String, Float> getBubbleBounds(EnhancedBubble bubble) {
+    private Map<String, Float> getBubbleBounds(EnhancedBubble bubble, Map<UUID, Point3f[]> bubbleVertices) {
         var vertices = bubbleVertices.get(bubble.id());
         if (vertices == null || vertices.length == 0) {
             log.warn("No tetrahedral vertices registered for bubble {}; reporting stub +/-100 bounds",
@@ -634,16 +707,18 @@ public class MultiBubbleVisualizationServer {
     private Map<String, Object> formatDensityMetrics() {
         var metrics = new ArrayList<Map<String, Object>>();
 
-        for (var bubble : bubbles) {
+        for (var bubble : snapshot.bubbles()) {
             var bubbleId = bubble.id();
-            var state = densityMonitor.getState(bubbleId);
+            var provider = densityStateProvider;
+            var state = provider != null ? Objects.requireNonNullElse(provider.apply(bubbleId), "NORMAL")
+                                         : densityMonitor.getState(bubbleId).name();
             var entityCount = densityMonitor.getEntityCount(bubbleId);
             var densityRatio = densityMonitor.getSplitRatio(bubbleId);
 
             metrics.add(Map.of(
                 "bubbleId", bubbleId.toString(),
                 "entityCount", entityCount,
-                "state", state.name(),
+                "state", state,
                 "densityRatio", densityRatio
             ));
         }

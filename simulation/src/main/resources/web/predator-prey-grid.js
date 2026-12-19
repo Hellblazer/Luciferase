@@ -452,7 +452,6 @@ function createTetrahedronBoundary(vertices, tetType) {
     ];
     const color = typeColors[tetType % 6] || 0xFFFFFF;
 
-    console.log(`Creating tetrahedron type ${tetType}: v0=(${v0.x.toFixed(1)},${v0.y.toFixed(1)},${v0.z.toFixed(1)}) v3=(${v3.x.toFixed(1)},${v3.y.toFixed(1)},${v3.z.toFixed(1)}) color=0x${color.toString(16)}`);
 
     // Create edges: v0-v1, v0-v2, v0-v3, v1-v2, v1-v3, v2-v3
     const edgePoints = [
@@ -572,13 +571,34 @@ function createBubbleSphere(bubble, index) {
     return sphere;
 }
 
+/**
+ * Remove an object from the scene and free its GPU resources: geometry, material and the material's
+ * texture (the label sprites carry a canvas texture). This runs on every split and collapse; without
+ * it each topology change leaks the geometry, materials and textures of every outline on the page.
+ */
+function disposeAndRemove(object) {
+    scene.remove(object);
+    object.traverse(node => {
+        if (node.geometry) {
+            node.geometry.dispose();
+        }
+        const materials = Array.isArray(node.material) ? node.material : (node.material ? [node.material] : []);
+        materials.forEach(material => {
+            if (material.map) {
+                material.map.dispose();
+            }
+            material.dispose();
+        });
+    });
+}
+
 function updateBubbleBoundaries(bubbles) {
     // Remove old boundaries, spheres, and labels
-    bubbleBoundaries.forEach(boundary => scene.remove(boundary));
+    bubbleBoundaries.forEach(disposeAndRemove);
     bubbleBoundaries.length = 0;
-    bubbleSpheres.forEach(sphere => scene.remove(sphere));
+    bubbleSpheres.forEach(disposeAndRemove);
     bubbleSpheres.length = 0;
-    bubbleSphereLabels.forEach(label => scene.remove(label));
+    bubbleSphereLabels.forEach(disposeAndRemove);
     bubbleSphereLabels.length = 0;
     bubbleBoundaryMap.clear();
 
@@ -614,7 +634,21 @@ const MAX_RECONNECT_ATTEMPTS = 5;
 let densityMetrics = new Map();
 let bubbleBoundaryMap = new Map(); // Maps bubble ID to boundary object
 
+// Detach the handlers of the old sockets before closing them, so closing does not start another
+// reconnect and the old sockets cannot deliver events (and double the split/collapse counters).
+function closeSockets() {
+    [entityWs, bubbleWs, topologyWs].forEach(ws => {
+        if (ws) {
+            ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+            ws.close();
+        }
+    });
+    entityWs = bubbleWs = topologyWs = null;
+}
+
 function connectWebSockets() {
+    closeSockets();
+
     // Entity stream
     entityWs = new WebSocket(`${wsProtocol}//${wsHost}/ws/entities`);
 
@@ -901,6 +935,7 @@ function updateBubbleBoundaryColor(bubbleId, densityState) {
         'NORMAL': 0x34d399,           // Green
         'APPROACHING_SPLIT': 0xfbbf24, // Yellow
         'NEEDS_SPLIT': 0xef4444,       // Red (pulsing)
+        'AT_CAP': 0xf97316,            // Orange: over the split threshold but refined as far as the demo allows
         'APPROACHING_MERGE': 0x60a5fa, // Blue
         'NEEDS_MERGE': 0x8b5cf6        // Purple (pulsing)
     };

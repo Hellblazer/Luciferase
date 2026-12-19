@@ -79,24 +79,24 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     private static final int        FAILED_SPLIT_RETRY_TICKS = 200;
 
     /**
-     * Interior points of the six Kuhn tetrahedra of the cube {@code [0,64]^3}, one per tet type, each at
-     * least 11 units from every tet face. A herd centred on one of them starts inside a single level-15
-     * cell. Consecutive entries are in different cells.
+     * Herd waypoints: each is inside one level-15 cell of the 48-cell partition, at least 8 units from
+     * that cell's faces, and inside {@code [24,77]^3} (prey turn away from the world wall within 23.5
+     * units of it). The 12 points are in 12 different cells over 4 of the 8 cubes, ordered so that
+     * consecutive waypoints are far apart. A herd spawns at the waypoint with its own index and moves
+     * to the next one every {@link Config#herdHopTicks()} ticks.
      */
     private static final Point3f[] HERD_CENTRES = {
-        new Point3f(48f, 16f, 32f),   // type 0: x >= z >= y
-        new Point3f(16f, 48f, 32f),   // type 3: y >= z >= x
-        new Point3f(32f, 16f, 48f),   // type 5: z >= x >= y
-        new Point3f(48f, 32f, 16f),   // type 1: x >= y >= z
-        new Point3f(16f, 32f, 48f),   // type 4: z >= y >= x
-        new Point3f(32f, 48f, 16f),   // type 2: y >= x >= z
+        new Point3f(52f, 24f, 38f), new Point3f(72f, 48f, 30f), new Point3f(24f, 52f, 38f),
+        new Point3f(48f, 30f, 72f), new Point3f(24f, 38f, 52f), new Point3f(30f, 72f, 48f),
+        new Point3f(38f, 24f, 52f), new Point3f(72f, 30f, 48f), new Point3f(38f, 52f, 24f),
+        new Point3f(30f, 48f, 72f), new Point3f(52f, 38f, 24f), new Point3f(48f, 72f, 30f),
     };
 
     /**
      * Simulation parameters.
      *
      * @param seed                   seed for every random source
-     * @param herdCount              prey herds, 1 to 6
+     * @param herdCount              prey herds, 1 to 12
      * @param preyPerHerd            prey spawned around each herd centre
      * @param scatteredPrey          prey spawned uniformly over the world
      * @param predators              predators spawned uniformly over the world
@@ -160,6 +160,8 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     private final AtomicInteger            mergeEvents     = new AtomicInteger();
     private final Clock                    simClock        = () -> tick * TICK_MS;
     private volatile Runnable              topologyChangeHook = () -> {};
+    private volatile Runnable              tickHook           = () -> {};
+    private volatile Map<UUID, String>     displayStates      = Map.of();
 
     public PredatorPreyGridSimulation(Config config) {
         this.config = config;
@@ -182,6 +184,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
         spawn();
         densityMonitor.update(accountant.getDistribution());
+        displayStates = computeDisplayStates(accountant.getDistribution());
         log.info("Spawned {} entities in {} base cells (partition level {}), seed {}", accountant.getDistribution()
                  .values().stream().mapToInt(Integer::intValue).sum(), grid.getBubbleCount(), grid.getBaseLevel(),
                  config.seed());
@@ -214,6 +217,25 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     /** Registers a listener for every topology event the executor fires (splits and collapses). */
     public void addTopologyListener(TopologyEventListener listener) { executor.addListener(listener); }
+
+    /** Bubble ids that still hold a cooldown entry; the entries of removed bubbles are pruned. */
+    java.util.Set<UUID> cooldownBubbleIds() {
+        var ids = new HashSet<>(noSplitUntil.keySet());
+        ids.addAll(noCollapseUntil.keySet());
+        return ids;
+    }
+
+    /** Called on the tick thread at the end of every tick, when no entity is moving. */
+    public void setTickHook(Runnable hook) { this.tickHook = hook; }
+
+    /**
+     * The density state the page shows for a bubble, as of the last topology check. It follows what the
+     * demo will do: {@code NEEDS_SPLIT} only for a leaf that can still be split, {@code AT_CAP} for a
+     * leaf over the split threshold at the refinement limit, {@code NEEDS_MERGE} and
+     * {@code APPROACHING_MERGE} only for a member of a complete sibling set that is close to collapsing.
+     * A base-partition cell is never merge-eligible and is never reported as such.
+     */
+    public String displayState(UUID bubbleId) { return displayStates.getOrDefault(bubbleId, "NORMAL"); }
 
     /** Called on the tick thread after a topology check that changed the grid, once the grid is stable. */
     public void setTopologyChangeHook(Runnable hook) { this.topologyChangeHook = hook; }
@@ -248,6 +270,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         if (tick % config.topologyCheckInterval() == 0) {
             checkTopology();
         }
+        tickHook.run();
         if (tick % PROBE_INTERVAL == 0) {
             var p = probe();
             log.info("PPDEMO tick={} bubbles={} accountantTotal={} bubbleSideTotal={} distinctIds={} "
@@ -476,10 +499,54 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
             }
         }
 
-        densityMonitor.update(accountant.getDistribution());
+        counts = accountant.getDistribution();
+        densityMonitor.update(counts);
+        displayStates = computeDisplayStates(counts);
+        pruneRemovedBubbles();
         if (changed) {
             topologyChangeHook.run();
         }
+    }
+
+    /** Drops cooldown entries of bubbles a split or collapse has removed. */
+    private void pruneRemovedBubbles() {
+        noSplitUntil.keySet().removeIf(id -> grid.getBubbleById(id) == null);
+        noCollapseUntil.keySet().removeIf(id -> grid.getBubbleById(id) == null);
+    }
+
+    private Map<UUID, String> computeDisplayStates(Map<UUID, Integer> counts) {
+        var states = new HashMap<UUID, String>();
+        int cap = grid.getBaseLevel() + config.maxRefinementLevels();
+        var groupSums = new HashMap<UUID, Integer>();   // member id -> sum over its complete sibling set
+        for (var group : siblingGroups()) {
+            int sum = 0;
+            for (var id : group) {
+                sum += counts.getOrDefault(id, 0);
+            }
+            for (var id : group) {
+                groupSums.put(id, sum);
+            }
+        }
+        for (var entry : grid.getBubblesWithKeys().entrySet()) {
+            var id = entry.getValue().id();
+            int count = counts.getOrDefault(id, 0);
+            boolean splittable = Tet.tetrahedron(entry.getKey()).l() < cap;
+            String state = "NORMAL";
+            if (count > config.splitThreshold()) {
+                state = splittable ? "NEEDS_SPLIT" : "AT_CAP";
+            } else if (splittable && count > 0.9 * config.splitThreshold()) {
+                state = "APPROACHING_SPLIT";
+            } else if (groupSums.containsKey(id)) {
+                int sum = groupSums.get(id);
+                if (sum < config.collapseThreshold()) {
+                    state = "NEEDS_MERGE";
+                } else if (sum < 1.1 * config.collapseThreshold()) {
+                    state = "APPROACHING_MERGE";
+                }
+            }
+            states.put(id, state);
+        }
+        return Map.copyOf(states);
     }
 
     /**

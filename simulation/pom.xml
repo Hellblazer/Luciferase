@@ -236,7 +236,7 @@
                 <artifactId>exec-maven-plugin</artifactId>
                 <version>3.6.3</version>
                 <configuration>
-                    <!-- Use test classpath so PredatorPreyGridDemo can access test resources -->
+                    <!-- exec:java runs on the test classpath: test-scope dependencies and test resources are available -->
                     <classpathScope>test</classpathScope>
                     <!-- Critical: cleanupDaemonThreads ensures proper PrimeMover shutdown -->
                     <cleanupDaemonThreads>false</cleanupDaemonThreads>

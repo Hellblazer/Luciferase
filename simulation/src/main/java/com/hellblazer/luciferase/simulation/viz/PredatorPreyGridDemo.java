@@ -89,13 +89,7 @@ public final class PredatorPreyGridDemo {
         var simulation = new PredatorPreyGridSimulation(config);
         var server = new MultiBubbleVisualizationServer(port);
 
-        publishGeometry(simulation, server);
-        simulation.addTopologyListener(server.getTopologyEventStream());
-        simulation.densityMonitor().addListener(server.getTopologyEventStream());
-        server.setDensityMonitor(simulation.densityMonitor());
-        // After a split or collapse the browser needs the new cell outlines. The event itself has
-        // already been streamed (the executor fires it inside execute()), so the page can animate it.
-        simulation.setTopologyChangeHook(() -> publishGeometry(simulation, server));
+        wire(simulation, server);
         server.start();
 
         log.info("Predator/prey demo: http://localhost:{}/predator-prey-grid.html ({} cells, {} entities)",
@@ -115,6 +109,26 @@ public final class PredatorPreyGridDemo {
             }
         }, PredatorPreyGridSimulation.TICK_MS, PredatorPreyGridSimulation.TICK_MS, TimeUnit.MILLISECONDS);
         return new Running(simulation, server, ticker);
+    }
+
+    /**
+     * Connects a simulation to a server: topology events, the geometry after each change, one entity
+     * frame per tick, and the density states the page shows. Call before {@code server.start()}.
+     */
+    static void wire(PredatorPreyGridSimulation simulation, MultiBubbleVisualizationServer server) {
+        publishGeometry(simulation, server);
+        server.publishEntityFrame();
+        simulation.addTopologyListener(server.getTopologyEventStream());
+        server.setDensityMonitor(simulation.densityMonitor());
+        // The page shows what the demo will do with each bubble; the monitor's own states (it knows
+        // nothing of base cells or the refinement cap) are not streamed as events either.
+        server.setDensityStateProvider(simulation::displayState);
+        // After a split or collapse the browser needs the new cell outlines. The event itself has
+        // already been streamed (the executor fires it inside execute()), so the page can animate it.
+        simulation.setTopologyChangeHook(() -> publishGeometry(simulation, server));
+        // One entity frame per tick, built after movement and topology changes are done, so a frame
+        // holds every entity once.
+        simulation.setTickHook(server::publishEntityFrame);
     }
 
     /** Sends the server each leaf's tetrahedron (raw Tetree coordinates), type and inscribed-sphere data. */
@@ -151,10 +165,7 @@ public final class PredatorPreyGridDemo {
             spheres.put(id, sphere);
         }
 
-        server.setBubbleVertices(vertices);
-        server.setBubbleTypes(types);
-        server.setBubbleSpheres(spheres);
-        server.setBubbles(new ArrayList<>(grid.getAllBubbles()));
+        server.publishTopology(new ArrayList<>(grid.getBubblesWithKeys().values()), vertices, types, spheres);
         log.info("Published geometry for {} cells", vertices.size());
     }
 }
