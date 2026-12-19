@@ -589,4 +589,43 @@ rebuild from every move to once per tick should lower the current cost (bead
 
 ## Finalization Gate
 
-Not yet run.
+### Contradiction Check
+
+The ghost rule, the extent and the clearance invariant use one radius, `R`.
+The cell (who owns) and the extent (what is sensed) are kept apart in every
+section: `queryRange` stays owned-only, the sensing view adds ghosts. RDR-018's
+decisions on cells, split and collapse are unchanged.
+
+### Assumption Verification
+
+A1 to A4 were tested on 2026-12-19; results are in Critical Assumptions and in
+research records 024-research-1 to 5. A1 holds for the geometry and fails for
+the current lookup, which is why step 0 exists. Not yet measured: the
+two-bubble tick end to end, sensing cost at 1,000 to 10,000 entities, and
+clearance beyond two refinement levels.
+
+#### API Verification
+
+No external API. `GhostChannel`, `TopologyExecutor` listeners and
+`resolveAdjacentLeafKeys` were read in source.
+
+### Scope Verification
+
+In scope: entity ghosts between bubbles of one grid, live extent, the snapshot
+tick, the neighbour lookup fix, and the demo. Out of scope: mobile bubbles,
+ghosts between hosts over `P2PGhostChannel`, lucien's element ghost layer, and
+deleting the superseded classes.
+
+### Cross-Cutting Concerns
+
+- **Versioning**: N/A
+- **Build tool compatibility**: N/A; no new dependency
+- **Licensing**: N/A
+- **Deployment model**: in process only; the channel interface is kept so a
+  network channel can replace the in-memory one
+- **Determinism**: ticks, not wall-clock time, for ghost age; per-entity random
+  streams; id-ordered results
+- **CI**: every step adds tests, so each PR raises the simulation or lucien
+  floor in `.github/test-floors.json`
+
+## Revision History
