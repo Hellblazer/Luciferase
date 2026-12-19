@@ -71,22 +71,23 @@ class TetreeCrossParentNeighborTest {
         detector = new TetreeNeighborDetector(tetree);
     }
 
-    /** Every level-LEVEL tet reachable from root via Bey refinement, deduplicated. */
+    /**
+     * Every level-{@code level} tet of the domain: all six Kuhn types in every lattice cube. Luciferase-nasdz:
+     * this used to enumerate only the descendants of the single type-0 root {@code Tet(0,0,0,0,0)}, one of
+     * the six tets per cube, which is the same blind spot the detector had, so the oracle agreed with the
+     * defect. The tets of a cube tile it and the cubes tile the domain.
+     */
     private List<Tet> allTetsAtLevel(byte level) {
         var out = new ArrayList<Tet>();
-        var seen = new HashSet<Tet>();
-        var work = new ArrayDeque<Tet>();
-        work.push(new Tet(0, 0, 0, (byte) 0, (byte) 0));
-        while (!work.isEmpty()) {
-            var t = work.pop();
-            if (t.l() == level) {
-                if (seen.add(t)) {
-                    out.add(t);
+        int h = Constants.lengthAtLevel(level);
+        int cubes = 1 << level;
+        for (int i = 0; i < cubes; i++) {
+            for (int j = 0; j < cubes; j++) {
+                for (int k = 0; k < cubes; k++) {
+                    for (byte type = 0; type < 6; type++) {
+                        out.add(new Tet(i * h, j * h, k * h, level, type));
+                    }
                 }
-                continue;
-            }
-            for (int c = 0; c < 8; c++) {
-                work.push(t.child(c));
             }
         }
         return out;
@@ -106,10 +107,25 @@ class TetreeCrossParentNeighborTest {
         return false;
     }
 
+    /** Vertex index over a universe, so the exhaustive oracle stays linear in the universe size. */
+    private static java.util.Map<List<Integer>, List<Tet>> vertexIndex(List<Tet> universe) {
+        var index = new java.util.HashMap<List<Integer>, List<Tet>>();
+        for (var t : universe) {
+            for (var c : t.coordinates()) {
+                index.computeIfAbsent(pointKey(c), x -> new ArrayList<>()).add(t);
+            }
+        }
+        return index;
+    }
+
+    private static List<Integer> pointKey(Point3i p) {
+        return List.of(p.x, p.y, p.z);
+    }
+
     /** Independent brute-force oracle: all OTHER level-L tets sharing every element endpoint with `tet`. */
-    private Set<TetreeKey<?>> bruteForceSharers(Tet tet, List<Tet> universe, Point3i[] target) {
+    private Set<TetreeKey<?>> bruteForceSharers(Tet tet, java.util.Map<List<Integer>, List<Tet>> index, Point3i[] target) {
         var result = new HashSet<TetreeKey<?>>();
-        for (var other : universe) {
+        for (var other : index.getOrDefault(pointKey(target[0]), List.of())) {
             if (other.equals(tet)) {
                 continue;
             }
@@ -130,7 +146,8 @@ class TetreeCrossParentNeighborTest {
     @Test
     void edgeNeighborsMatchBruteForceGeometricGroundTruth() {
         var universe = allTetsAtLevel(LEVEL);
-        assertTrue(universe.size() >= 512, "expected full level-" + LEVEL + " coverage, got " + universe.size());
+        var index = vertexIndex(universe);
+        assertTrue(universe.size() >= 3072, "expected full level-" + LEVEL + " coverage, got " + universe.size());
         int checked = 0;
         int withCrossParent = 0;
         for (var tet : universe) {
@@ -139,7 +156,7 @@ class TetreeCrossParentNeighborTest {
                 int[] ev = edgeVertices(edge);
                 var target = new Point3i[] { coords[ev[0]], coords[ev[1]] };
 
-                var expected = bruteForceSharers(tet, universe, target);
+                var expected = bruteForceSharers(tet, index, target);
                 var actual = new HashSet<>(detector.findNeighborsSharingEdge(tet, edge));
 
                 assertEquals(expected, actual,
@@ -157,13 +174,14 @@ class TetreeCrossParentNeighborTest {
     @Test
     void vertexNeighborsMatchBruteForceGeometricGroundTruth() {
         var universe = allTetsAtLevel(LEVEL);
+        var index = vertexIndex(universe);
         int checked = 0;
         for (var tet : universe) {
             for (int vertex = 0; vertex < 4; vertex++) {
                 var coords = tet.coordinates();
                 var target = new Point3i[] { coords[vertex] };
 
-                var expected = bruteForceSharers(tet, universe, target);
+                var expected = bruteForceSharers(tet, index, target);
                 var actual = new HashSet<>(detector.findNeighborsSharingVertex(tet, vertex));
 
                 assertEquals(expected, actual,

@@ -48,7 +48,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * Key Differences from GridGhostSyncAdapter:
  * - Uses TetreeNeighborFinder instead of GridConfiguration
  * - Neighbor detection via bounds.overlaps() instead of distance calculation
- * - Supports variable neighbor count (4-12) instead of fixed 8
+ * - Supports variable neighbor count (up to 70 same-level tets) instead of fixed 8
  * - Works with TetreeBubbleGrid instead of BubbleGrid
  *
  * @author hal.hildebrand

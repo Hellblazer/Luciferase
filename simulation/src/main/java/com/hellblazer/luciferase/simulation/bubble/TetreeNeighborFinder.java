@@ -32,7 +32,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>
  * Key Features:
  * <ul>
- *   <li><b>Variable Neighbor Count</b> - Returns 4-12 neighbors depending on tree level</li>
+ *   <li><b>Variable Neighbor Count</b> - Returns every same-level tet sharing a face, edge or vertex: up to 70</li>
  *   <li><b>Face Neighbors</b> - Exactly 4 neighbors sharing a face (tetrahedron has 4 faces)</li>
  *   <li><b>Edge/Vertex Neighbors</b> - Additional neighbors for comprehensive connectivity</li>
  *   <li><b>Boundary Neighbors</b> - Spatial overlap detection for ghost synchronization</li>
@@ -70,17 +70,14 @@ public class TetreeNeighborFinder {
      * Find all topological neighbors of a tetrahedron.
      * <p>
      * Returns ALL neighbors (face-adjacent, edge-adjacent, and vertex-adjacent).
-     * The number of neighbors varies by level:
-     * <ul>
-     *   <li><b>Minimum</b>: 4 neighbors (face-only, interior tetrahedra)</li>
-     *   <li><b>Maximum</b>: 12 neighbors (includes edge and vertex neighbors)</li>
-     * </ul>
+     * The result is every same-level tet that shares a face, an edge or a vertex with {@code key}: up to 70
+     * for an interior tet (Luciferase-nasdz; fewer at the domain boundary).
      * <p>
      * Implementation uses {@link TetreeNeighborDetector#findVertexNeighbors(TetreeKey)}
      * which includes all face, edge, and vertex neighbors.
      *
      * @param key TetreeKey to find neighbors for
-     * @return Set of all neighboring TetreeKeys (4-12 neighbors)
+     * @return Set of all neighboring TetreeKeys (up to 70 neighbors)
      * @throws NullPointerException if key is null
      */
     public Set<TetreeKey<?>> findNeighbors(TetreeKey<?> key) {
