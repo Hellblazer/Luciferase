@@ -324,6 +324,17 @@ public class TetrahedralMigration {
         // (Luciferase-n7io1), so no two concurrent migrations/merges/splits on the same pair can form a
         // lock-ordering cycle.
         try (var ignored = MutationLocks.lock(srcBubble, dstBubble)) {
+            // PRE-PHASE: re-check under the locks that both bubbles are still live in the grid. They were
+            // resolved before the locks, and a split or collapse that held them while this thread was
+            // queued has since removed one from the grid. Adding to a removed bubble would drop the entity
+            // from the simulation; declining leaves it where it is, and the next tick routes it again
+            // (Luciferase-uxgbi).
+            if (bubbleGrid.getBubbleById(srcBubble.id()) == null || bubbleGrid.getBubbleById(dstBubble.id()) == null) {
+                log.debug("Skipping migration of entity {}: bubble {} or {} left the grid while queued on the locks",
+                          entityId, srcBubble.id(), dstBubble.id());
+                return false;
+            }
+
             // PHASE 1: Get entity from source under lock (latest snapshot, not stale)
             var entityRecords = srcBubble.getAllEntityRecords();
             var entityRecord = entityRecords.stream()
