@@ -183,7 +183,7 @@ jobs:
           # -Pci-batch-1 sets surefire <includes> for this batch's packages.
           # Unlike -Dtest, <includes> composes with excludedGroups so
           # @Tag("performance") tests are correctly skipped. See Luciferase-nz5.
-          xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-1 --file pom.xml
+          xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-1 -Dtest.forks=4 --file pom.xml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
@@ -271,7 +271,7 @@ jobs:
           # -Pci-batch-2: surefire <includes> compose with excludedGroups,
           # and the module's <excludes> still drops multiprocess integration
           # tests; weekly-integration.yml runs them. See Luciferase-nz5.
-          xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-2 --file pom.xml
+          xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-2 -Dtest.forks=4 --file pom.xml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
@@ -357,7 +357,7 @@ jobs:
         run: |
           export DISPLAY=:99.0
           # -Pci-batch-3. See Luciferase-nz5.
-          xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-3 --file pom.xml
+          xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-3 -Dtest.forks=4 --file pom.xml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
@@ -443,7 +443,7 @@ jobs:
         run: |
           export DISPLAY=:99.0
           # -Pci-batch-4. See Luciferase-nz5.
-          xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-4 --file pom.xml
+          xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-4 -Dtest.forks=4 --file pom.xml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
@@ -529,7 +529,7 @@ jobs:
         run: |
           export DISPLAY=:99.0
           # -Pci-batch-5. See Luciferase-nz5.
-          xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-5 --file pom.xml
+          xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-5 -Dtest.forks=4 --file pom.xml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
