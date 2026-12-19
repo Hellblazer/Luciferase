@@ -337,7 +337,7 @@ public class EnhancedBubble implements AutoCloseable {
 
     /**
      * Remove an entity from this bubble.
-     * Removes from spatial index and recalculates bounds.
+     * Removes from spatial index; the bounds are rebuilt from the remaining entities the next time they are read.
      *
      * @param entityId Entity to remove
      */
@@ -347,7 +347,7 @@ public class EnhancedBubble implements AutoCloseable {
 
     /**
      * Update an entity's position.
-     * Updates spatial index and bounds.
+     * Updates spatial index; the bounds are rebuilt from the entity positions the next time they are read.
      *
      * @param entityId    Entity to update
      * @param newPosition New position

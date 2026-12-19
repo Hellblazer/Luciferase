@@ -85,7 +85,7 @@ public class TetrahedralContainmentChecker {
 
         // Source key is the bubble's FIXED registration cell — O(1), stable across ticks (RDR-015).
         // The previous implementation tested escape against bubble.bounds(), the ADAPTIVE entity-derived
-        // AABB that BubbleBoundsTracker recomputes from the entities every tick. That box always wraps
+        // AABB that BubbleBoundsTracker rebuilds from the entities when it is read after a move or remove. That box always wraps
         // its own entities, so !contains(position) was never true and NO migration candidate was ever
         // produced — a dead-migration cause independent of the coordinate-space mismatch. Containment
         // must be tested against the fixed partition cell the bubble owns.

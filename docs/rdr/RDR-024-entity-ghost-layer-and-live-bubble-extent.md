@@ -74,8 +74,9 @@ the bubble it is addressed to.
 
 A bubble's extent is where its entities are now, as opposed to the cell it
 owns. The design below calls it the *entity box*. `BubbleBoundsTracker` computes it, but it starts as the root cell of the
-level (which lies partly outside the world), is rebuilt from every position on
-every move. Nothing uses it to decide ghost exchange, and nothing draws it;
+level (which lies partly outside the world), and until step 1a (bead
+`Luciferase-1510l`) was rebuilt from every position on every move; it is now
+rebuilt on the first read after a move or remove. Nothing uses it to decide ghost exchange, and nothing draws it;
 its only readers are in topology and VON code that the demo does not reach. The demo drew the live extent until
 2026-01-16; since commit `ded5bc34` it draws the fixed cell.
 
@@ -219,7 +220,7 @@ assumptions below).
 - **Verified** (sampling, a lower bound): a sphere of radius 42 touches a mean
   of 20 of the 48 leaves; radius 10 touches 3.5.
 - **Verified** (probe): `BubbleBoundsTracker` starts at the level's root cell,
-  only grows on add, rebuilds from all positions on move.
+  only grows on add, rebuilds from all positions on move (before step 1a).
 - **Documented** (source): no `src/main` constructor call reaches
   `MultiBubbleSimulation`, `GridMultiBubbleSimulation`, `BubbleGhostManager`,
   `P2PGhostChannel`, `GhostSyncVONIntegration` or `BubbleDynamicsManager`.
@@ -392,8 +393,8 @@ snapshot. `bounds()` keeps its values; it has readers in topology and VON code
 (VON: the Voronoi overlay network that finds neighbouring bubbles), and its
 root-cell starting value stays with bead `Luciferase-59ui2`.
 `BubbleBoundsTracker` changes only in when it computes: a move marks its box
-stale and the next read rebuilds it, where today every move rebuilds it from
-every position (bead `Luciferase-1510l`). The visualization server sends each
+stale and the next read rebuilds it, where before step 1a every move rebuilt
+it from every position (bead `Luciferase-1510l`). The visualization server sends each
 bubble's entity box and `R` with each entity frame. The page draws leaves
 faintly and entity boxes clearly, and has a toggle, off by default, that also
 draws each bubble's reach.
@@ -710,11 +711,13 @@ No external API.
 
 ### Scope Verification
 
-In scope: entity ghosts between bubbles of one grid in one process, live
-extent, the snapshot tick, declared sensing radius, world size as a setting,
+In scope: entity ghosts between bubbles of one grid in one process, the live
+entity box, and `BubbleBoundsTracker` rebuilding on read (bead
+`Luciferase-1510l`), the snapshot tick, declared sensing radius, world size as a setting,
 and the demo. Out of scope: mobile bubbles, exchange between hosts, exchange
-less often than every tick, lucien's element ghost layer, `bounds()` and its
-tracker, and deleting unused ghost code.
+less often than every tick, lucien's element ghost layer, the root-cell
+starting value of `bounds()` (bead `Luciferase-59ui2`) and its topology and
+VON uses, and deleting unused ghost code.
 
 ### Cross-Cutting Concerns
 
