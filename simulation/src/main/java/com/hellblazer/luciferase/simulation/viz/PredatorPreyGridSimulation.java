@@ -1,0 +1,507 @@
+/*
+ * Copyright (c) 2025, Hal Hildebrand. All rights reserved.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as
+ * published by the Free Software Foundation, either version 3 of the
+ * License, or (at your option) any later version.
+ */
+package com.hellblazer.luciferase.simulation.viz;
+
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.lucien.tetree.Tet;
+import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
+import com.hellblazer.luciferase.simulation.behavior.EntityBehavior;
+import com.hellblazer.luciferase.simulation.behavior.PackHuntingBehavior;
+import com.hellblazer.luciferase.simulation.behavior.PreyBehavior;
+import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
+import com.hellblazer.luciferase.simulation.bubble.TetreeBubbleGrid;
+import com.hellblazer.luciferase.simulation.config.WorldBounds;
+import com.hellblazer.luciferase.simulation.distributed.integration.EntityAccountant;
+import com.hellblazer.luciferase.simulation.entity.EntityType;
+import com.hellblazer.luciferase.simulation.topology.CollapseProposal;
+import com.hellblazer.luciferase.simulation.topology.SplitPlane;
+import com.hellblazer.luciferase.simulation.topology.SplitProposal;
+import com.hellblazer.luciferase.simulation.topology.TopologyExecutor;
+import com.hellblazer.luciferase.simulation.topology.TopologyMetrics;
+import com.hellblazer.luciferase.simulation.topology.events.CollapseEvent;
+import com.hellblazer.luciferase.simulation.topology.events.MergeEvent;
+import com.hellblazer.luciferase.simulation.topology.events.SplitEvent;
+import com.hellblazer.luciferase.simulation.topology.events.TopologyEvent;
+import com.hellblazer.luciferase.simulation.topology.events.TopologyEventListener;
+import com.hellblazer.luciferase.simulation.topology.metrics.DensityMonitor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * Predator/prey simulation on a partition grid with live bubble splits and sibling collapses.
+ * <p>
+ * The world is {@code [0,100]^3} in raw Tetree coordinates; no scaling is applied anywhere. The grid is
+ * a {@link TetreeBubbleGrid} partition ({@code createBubbles(int, WorldBounds, long)}): every point of
+ * the world is owned by exactly one leaf bubble, and an entity's owner is always resolved by
+ * {@link TetreeBubbleGrid#resolveLeafKey} (the deepest registered leaf containing the point), never by
+ * ad hoc assignment.
+ * <p>
+ * Topology changes use the public {@link TopologyExecutor#execute}: a {@link SplitProposal} replaces an
+ * overcrowded leaf with its 8 Bey children, and a {@link CollapseProposal} replaces a complete set of 8
+ * sibling leaves with their parent when their summed population is small. The arbitrary two-bubble
+ * {@code MergeProposal} is rejected by design (RDR-018 AC-4) and is never sent.
+ * <p>
+ * Prey spawn in herds. Each herd is steered toward a waypoint that changes every
+ * {@link Config#herdHopTicks()} ticks, so a herd fills a cell (split), moves on, and leaves its cell
+ * sparse (collapse). The simulation is single-threaded: call {@link #tick()} from one thread. Time for
+ * the executor, density monitor and proposals is simulation time ({@code tick * 50 ms}), not wall time.
+ */
+public final class PredatorPreyGridSimulation implements AutoCloseable {
+
+    private static final Logger log = LoggerFactory.getLogger(PredatorPreyGridSimulation.class);
+
+    public static final WorldBounds WORLD            = new WorldBounds(0f, 100f);
+    public static final long        TICK_MS          = 50L;
+    public static final int         PROBE_INTERVAL   = 100;
+    private static final float      DELTA_TIME       = TICK_MS / 1000.0f;
+    private static final float      SPAWN_MARGIN     = 2.0f;
+    private static final float      POSITION_EPSILON = 0.01f;
+    private static final float      HERD_SIGMA       = 6.0f;
+    private static final float      HERD_ACCEL       = 60.0f;
+    private static final int        FAILED_SPLIT_RETRY_TICKS = 200;
+
+    /**
+     * Interior points of the six Kuhn tetrahedra of the cube {@code [0,64]^3}, one per tet type, each at
+     * least 11 units from every tet face. A herd centred on one of them starts inside a single level-15
+     * cell. Consecutive entries are in different cells.
+     */
+    private static final Point3f[] HERD_CENTRES = {
+        new Point3f(48f, 16f, 32f),   // type 0: x >= z >= y
+        new Point3f(16f, 48f, 32f),   // type 3: y >= z >= x
+        new Point3f(32f, 16f, 48f),   // type 5: z >= x >= y
+        new Point3f(48f, 32f, 16f),   // type 1: x >= y >= z
+        new Point3f(16f, 32f, 48f),   // type 4: z >= y >= x
+        new Point3f(32f, 48f, 16f),   // type 2: y >= x >= z
+    };
+
+    /**
+     * Simulation parameters.
+     *
+     * @param seed                   seed for every random source
+     * @param herdCount              prey herds, 1 to 6
+     * @param preyPerHerd            prey spawned around each herd centre
+     * @param scatteredPrey          prey spawned uniformly over the world
+     * @param predators              predators spawned uniformly over the world
+     * @param splitThreshold         a leaf holding more entities than this is split
+     * @param collapseThreshold      8 sibling leaves holding fewer entities than this in total collapse
+     * @param topologyCheckInterval  ticks between topology checks
+     * @param minAgeTicks            ticks a new leaf set cannot collapse, and a new collapsed leaf cannot split
+     * @param maxRefinementLevels    a leaf this many levels below the base partition level is never split
+     * @param herdHopTicks           ticks between herd waypoint changes
+     */
+    public record Config(long seed, int herdCount, int preyPerHerd, int scatteredPrey, int predators,
+                         int splitThreshold, int collapseThreshold, int topologyCheckInterval,
+                         int minAgeTicks, int maxRefinementLevels, int herdHopTicks) {
+        public Config {
+            if (herdCount < 1 || herdCount > HERD_CENTRES.length) {
+                throw new IllegalArgumentException("herdCount must be 1.." + HERD_CENTRES.length);
+            }
+            if (collapseThreshold >= splitThreshold) {
+                throw new IllegalArgumentException("collapseThreshold must be below splitThreshold");
+            }
+            if (topologyCheckInterval <= 0 || herdHopTicks <= 0 || minAgeTicks < 0 || maxRefinementLevels < 1) {
+                throw new IllegalArgumentException("intervals must be positive");
+            }
+        }
+
+        /** The browser demo: 3 herds of 260 prey, 300 scattered prey, 40 predators; a herd hops every 20 s. */
+        public static Config defaults() {
+            return new Config(42L, 3, 260, 300, 40, 150, 60, 20, 300, 1, 400);
+        }
+    }
+
+    /** Entity bookkeeping seen from three independent sides; all three totals must be equal. */
+    public record Probe(long tick, int bubbles, int accountantTotal, int bubbleSideTotal, int distinctIds,
+                        boolean accountantValid) {
+        public boolean consistent() {
+            return accountantValid && accountantTotal == bubbleSideTotal && bubbleSideTotal == distinctIds;
+        }
+    }
+
+    private record Work(EnhancedBubble bubble, List<EnhancedBubble.EntityRecord> records) {}
+
+    private volatile long                 tick;
+    private final Config                   config;
+    private final Random                   random;
+    private final TetreeBubbleGrid         grid;
+    private final EntityAccountant         accountant = new EntityAccountant();
+    private final TopologyMetrics          metrics    = new TopologyMetrics();
+    private final TopologyExecutor         executor;
+    private final DensityMonitor           densityMonitor;
+    private final PreyBehavior             preyBehavior;
+    private final PackHuntingBehavior      predatorBehavior;
+    private final Map<String, Vector3f>    velocities = new HashMap<>();
+    private final Map<String, EntityBehavior> behaviors = new HashMap<>();
+    private final Map<String, Integer>     herdOf     = new HashMap<>();
+    private final Map<UUID, Long>          noSplitUntil    = new HashMap<>();
+    private final Map<UUID, Long>          noCollapseUntil = new HashMap<>();
+    private final AtomicInteger            splitsOk        = new AtomicInteger();
+    private final AtomicInteger            splitsFailed    = new AtomicInteger();
+    private final AtomicInteger            collapsesOk     = new AtomicInteger();
+    private final AtomicInteger            collapsesFailed = new AtomicInteger();
+    private final AtomicInteger            mergeEvents     = new AtomicInteger();
+    private final Clock                    simClock        = () -> tick * TICK_MS;
+    private volatile Runnable              topologyChangeHook = () -> {};
+
+    public PredatorPreyGridSimulation(Config config) {
+        this.config = config;
+        this.random = new Random(config.seed());
+
+        grid = new TetreeBubbleGrid((byte) 21);
+        grid.createBubbles(1, WORLD, 10L);
+
+        executor = new TopologyExecutor(grid, accountant, metrics);
+        executor.setClock(simClock);
+        executor.addListener(this::onTopologyEvent);
+
+        densityMonitor = new DensityMonitor(config.splitThreshold(), Math.max(1, config.collapseThreshold() / 8));
+        densityMonitor.setClock(simClock);
+
+        preyBehavior = new PreyBehavior(35.0f, 18.0f, 25.0f, 0.6f, 1.5f, 1.0f, 1.0f, 3.0f, WORLD,
+                                        new Random(config.seed() + 1));
+        predatorBehavior = new PackHuntingBehavior(45.0f, 13.0f, 18.0f, 0.8f, WORLD,
+                                                   new Random(config.seed() + 2));
+
+        spawn();
+        densityMonitor.update(accountant.getDistribution());
+        log.info("Spawned {} entities in {} base cells (partition level {}), seed {}", accountant.getDistribution()
+                 .values().stream().mapToInt(Integer::intValue).sum(), grid.getBubbleCount(), grid.getBaseLevel(),
+                 config.seed());
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Accessors
+    // ---------------------------------------------------------------------------------------------
+
+    public TetreeBubbleGrid grid() { return grid; }
+
+    public EntityAccountant accountant() { return accountant; }
+
+    public TopologyExecutor executor() { return executor; }
+
+    public DensityMonitor densityMonitor() { return densityMonitor; }
+
+    public long currentTick() { return tick; }
+
+    public int splitsSucceeded() { return splitsOk.get(); }
+
+    public int splitsFailed() { return splitsFailed.get(); }
+
+    public int collapsesSucceeded() { return collapsesOk.get(); }
+
+    public int collapsesFailed() { return collapsesFailed.get(); }
+
+    /** MergeEvents the executor fired. A MergeProposal produces one, so this stays 0: none is ever sent. */
+    public int mergeEventsSeen() { return mergeEvents.get(); }
+
+    /** Registers a listener for every topology event the executor fires (splits and collapses). */
+    public void addTopologyListener(TopologyEventListener listener) { executor.addListener(listener); }
+
+    /** Called on the tick thread after a topology check that changed the grid, once the grid is stable. */
+    public void setTopologyChangeHook(Runnable hook) { this.topologyChangeHook = hook; }
+
+    @Override
+    public void close() {
+        for (var bubble : new ArrayList<>(grid.getAllBubbles())) {
+            bubble.close();
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Tick
+    // ---------------------------------------------------------------------------------------------
+
+    /** Advances the simulation by one 50 ms step. */
+    public void tick() {
+        tick++;
+        preyBehavior.swapVelocityBuffers();
+
+        // Snapshot first so an entity that migrates into a bubble not yet visited is not moved twice.
+        var work = new ArrayList<Work>();
+        for (var bubble : grid.getAllBubbles()) {
+            work.add(new Work(bubble, bubble.getAllEntityRecords()));
+        }
+        for (var w : work) {
+            for (var record : w.records()) {
+                moveEntity(w.bubble(), record);
+            }
+        }
+
+        if (tick % config.topologyCheckInterval() == 0) {
+            checkTopology();
+        }
+        if (tick % PROBE_INTERVAL == 0) {
+            var p = probe();
+            log.info("PPDEMO tick={} bubbles={} accountantTotal={} bubbleSideTotal={} distinctIds={} "
+                     + "accountantValid={} splits={}/{} collapses={}/{} mergeEvents={}",
+                     p.tick(), p.bubbles(), p.accountantTotal(), p.bubbleSideTotal(), p.distinctIds(),
+                     p.accountantValid(), splitsOk.get(), splitsOk.get() + splitsFailed.get(),
+                     collapsesOk.get(), collapsesOk.get() + collapsesFailed.get(), mergeEvents.get());
+        }
+    }
+
+    /** Counts entities from the accountant, from the bubbles' own stores, and as distinct ids. */
+    public Probe probe() {
+        int accountantTotal = accountant.getDistribution().values().stream().mapToInt(Integer::intValue).sum();
+        int bubbleSide = 0;
+        var ids = new HashSet<String>();
+        for (var bubble : grid.getAllBubbles()) {
+            var entities = bubble.getEntities();
+            bubbleSide += entities.size();
+            ids.addAll(entities);
+        }
+        return new Probe(tick, grid.getBubbleCount(), accountantTotal, bubbleSide, ids.size(),
+                         accountant.validate().success());
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Movement and ownership
+    // ---------------------------------------------------------------------------------------------
+
+    private void moveEntity(EnhancedBubble bubble, EnhancedBubble.EntityRecord record) {
+        var id       = record.id();
+        var position = record.position();
+        var velocity = velocities.get(id);
+        var behavior = behaviors.get(id);
+
+        var newVelocity = behavior.computeVelocity(id, position, velocity, bubble, DELTA_TIME);
+        steerHerd(id, position, newVelocity);
+
+        var newPosition = new Point3f(position.x + newVelocity.x * DELTA_TIME,
+                                      position.y + newVelocity.y * DELTA_TIME,
+                                      position.z + newVelocity.z * DELTA_TIME);
+        reflect(newPosition, newVelocity);
+
+        var owner = ownerOf(newPosition);
+        if (owner == null) {
+            // Cannot happen inside the world on a partition grid; stay put rather than lose the entity.
+            log.warn("No leaf owns {} (entity {}); keeping it at {}", newPosition, id, position);
+            velocities.put(id, newVelocity);
+            return;
+        }
+
+        if (owner.id().equals(bubble.id())) {
+            bubble.updateEntityPosition(id, newPosition);
+        } else if (accountant.moveBetweenBubbles(UUID.fromString(id), bubble.id(), owner.id())) {
+            bubble.removeEntity(id);
+            owner.addEntity(id, newPosition, record.content());
+        } else {
+            log.warn("Accountant refused to move entity {} from {} to {}", id, bubble.id(), owner.id());
+            return;
+        }
+        velocities.put(id, newVelocity);
+    }
+
+    /** The leaf bubble that owns {@code p}: the grid's deepest-leaf router, not an assignment. */
+    private EnhancedBubble ownerOf(Point3f p) {
+        var key = grid.resolveLeafKey(grid.getSpatialIndex(), p);
+        return key == null ? null : grid.getBubble(key);
+    }
+
+    private void steerHerd(String id, Point3f position, Vector3f velocity) {
+        var herd = herdOf.get(id);
+        if (herd == null) {
+            return;
+        }
+        var target = HERD_CENTRES[(int) ((herd + tick / config.herdHopTicks()) % HERD_CENTRES.length)];
+        var pull = new Vector3f(target.x - position.x, target.y - position.y, target.z - position.z);
+        if (pull.lengthSquared() > 1e-6f) {
+            pull.normalize();
+            velocity.scaleAdd(HERD_ACCEL * DELTA_TIME, pull, velocity);
+        }
+        float limit = preyBehavior.getMaxSpeed() * 1.15f;
+        if (velocity.length() > limit) {
+            velocity.scale(limit / velocity.length());
+        }
+    }
+
+    private static void reflect(Point3f p, Vector3f v) {
+        float lo = WORLD.min() + POSITION_EPSILON;
+        float hi = WORLD.max() - POSITION_EPSILON;
+        if (p.x < lo) { p.x = lo; v.x = Math.abs(v.x); } else if (p.x > hi) { p.x = hi; v.x = -Math.abs(v.x); }
+        if (p.y < lo) { p.y = lo; v.y = Math.abs(v.y); } else if (p.y > hi) { p.y = hi; v.y = -Math.abs(v.y); }
+        if (p.z < lo) { p.z = lo; v.z = Math.abs(v.z); } else if (p.z > hi) { p.z = hi; v.z = -Math.abs(v.z); }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Spawn
+    // ---------------------------------------------------------------------------------------------
+
+    private void spawn() {
+        for (int h = 0; h < config.herdCount(); h++) {
+            var centre = HERD_CENTRES[h];
+            for (int i = 0; i < config.preyPerHerd(); i++) {
+                var p = new Point3f(clampSpawn(centre.x + (float) random.nextGaussian() * HERD_SIGMA),
+                                    clampSpawn(centre.y + (float) random.nextGaussian() * HERD_SIGMA),
+                                    clampSpawn(centre.z + (float) random.nextGaussian() * HERD_SIGMA));
+                spawnEntity(p, EntityType.PREY, h);
+            }
+        }
+        for (int i = 0; i < config.scatteredPrey(); i++) {
+            spawnEntity(uniformPoint(), EntityType.PREY, -1);
+        }
+        for (int i = 0; i < config.predators(); i++) {
+            spawnEntity(uniformPoint(), EntityType.PREDATOR, -1);
+        }
+    }
+
+    private Point3f uniformPoint() {
+        float span = WORLD.max() - WORLD.min() - 2 * SPAWN_MARGIN;
+        return new Point3f(WORLD.min() + SPAWN_MARGIN + random.nextFloat() * span,
+                           WORLD.min() + SPAWN_MARGIN + random.nextFloat() * span,
+                           WORLD.min() + SPAWN_MARGIN + random.nextFloat() * span);
+    }
+
+    private float clampSpawn(float v) {
+        return Math.max(WORLD.min() + SPAWN_MARGIN, Math.min(WORLD.max() - SPAWN_MARGIN, v));
+    }
+
+    private void spawnEntity(Point3f position, EntityType type, int herd) {
+        var owner = ownerOf(position);
+        if (owner == null) {
+            throw new IllegalStateException("No leaf owns spawn point " + position);
+        }
+        // Seeded ids: UUID.randomUUID() would make every run different.
+        var uuid = new UUID(random.nextLong(), random.nextLong());
+        var id   = uuid.toString();
+        var behavior = type == EntityType.PREY ? preyBehavior : predatorBehavior;
+        owner.addEntity(id, position, type);
+        accountant.register(owner.id(), uuid);
+        velocities.put(id, randomVelocity(behavior.getMaxSpeed()));
+        behaviors.put(id, behavior);
+        if (herd >= 0) {
+            herdOf.put(id, herd);
+        }
+    }
+
+    private Vector3f randomVelocity(float maxSpeed) {
+        float speed = random.nextFloat() * maxSpeed;
+        float theta = random.nextFloat() * (float) (2 * Math.PI);
+        float phi   = random.nextFloat() * (float) Math.PI;
+        return new Vector3f(speed * (float) (Math.sin(phi) * Math.cos(theta)),
+                            speed * (float) (Math.sin(phi) * Math.sin(theta)),
+                            speed * (float) Math.cos(phi));
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Topology
+    // ---------------------------------------------------------------------------------------------
+
+    private void onTopologyEvent(TopologyEvent event) {
+        switch (event) {
+            case SplitEvent e when e.success() -> {
+                // A fresh leaf set is not collapsed straight away: that would undo the split.
+                for (var child : e.childBubbleIds()) {
+                    noCollapseUntil.put(child, tick + config.minAgeTicks());
+                }
+            }
+            case CollapseEvent e when e.success() -> noSplitUntil.put(e.parentBubbleId(), tick + config.minAgeTicks());
+            case MergeEvent e -> mergeEvents.incrementAndGet();
+            default -> { }
+        }
+    }
+
+    private void checkTopology() {
+        boolean changed = false;
+
+        var counts = accountant.getDistribution();
+        for (var bubble : new ArrayList<>(grid.getAllBubbles())) {
+            int count = counts.getOrDefault(bubble.id(), 0);
+            if (count <= config.splitThreshold() || noSplitUntil.getOrDefault(bubble.id(), 0L) > tick) {
+                continue;
+            }
+            var key = grid.getKeyForBubble(bubble.id());
+            if (key == null || Tet.tetrahedron(key).l() >= grid.getBaseLevel() + config.maxRefinementLevels()) {
+                continue;
+            }
+            // The Bey splitter ignores the plane; it only has to be non-null.
+            var plane = new SplitPlane(new Point3f(1f, 0f, 0f), Tet.tetrahedron(key).coordinates()[0].x);
+            var result = executor.execute(new SplitProposal(UUID.randomUUID(), bubble.id(), plane,
+                                                            DigestAlgorithm.DEFAULT.getOrigin(),
+                                                            simClock.currentTimeMillis()));
+            if (result.success()) {
+                splitsOk.incrementAndGet();
+                changed = true;
+                log.info("SPLIT ok tick={} bubble={} entities={} -> {} bubbles", tick, bubble.id(), count,
+                         grid.getBubbleCount());
+            } else {
+                splitsFailed.incrementAndGet();
+                noSplitUntil.put(bubble.id(), tick + FAILED_SPLIT_RETRY_TICKS);
+                log.warn("SPLIT failed tick={} bubble={}: {}", tick, bubble.id(), result.message());
+            }
+        }
+
+        counts = accountant.getDistribution();
+        for (var group : siblingGroups()) {
+            int sum = 0;
+            long notBefore = 0L;
+            for (var id : group) {
+                sum += counts.getOrDefault(id, 0);
+                notBefore = Math.max(notBefore, noCollapseUntil.getOrDefault(id, 0L));
+            }
+            if (sum >= config.collapseThreshold() || notBefore > tick) {
+                continue;
+            }
+            var result = executor.execute(new CollapseProposal(UUID.randomUUID(), group.get(0),
+                                                               DigestAlgorithm.DEFAULT.getOrigin(),
+                                                               simClock.currentTimeMillis()));
+            if (result.success()) {
+                collapsesOk.incrementAndGet();
+                changed = true;
+                log.info("COLLAPSE ok tick={} entities={} -> {} bubbles", tick, sum, grid.getBubbleCount());
+            } else {
+                collapsesFailed.incrementAndGet();
+                for (var id : group) {
+                    noCollapseUntil.put(id, tick + FAILED_SPLIT_RETRY_TICKS);
+                }
+                log.warn("COLLAPSE failed tick={}: {}", tick, result.message());
+            }
+        }
+
+        densityMonitor.update(accountant.getDistribution());
+        if (changed) {
+            topologyChangeHook.run();
+        }
+    }
+
+    /**
+     * Complete sets of 8 registered sibling leaves, as bubble ids. Leaves are grouped by parent key; a
+     * parent with 8 registered children has all of them, because two leaves share a parent key only at
+     * the same level.
+     */
+    private List<List<UUID>> siblingGroups() {
+        var byParent = new HashMap<TetreeKey<?>, List<UUID>>();
+        for (var entry : grid.getBubblesWithKeys().entrySet()) {
+            var tet = Tet.tetrahedron(entry.getKey());
+            if (tet.l() <= grid.getBaseLevel()) {
+                continue;
+            }
+            byParent.computeIfAbsent(tet.parent().tmIndex(), k -> new ArrayList<>()).add(entry.getValue().id());
+        }
+        var groups = new ArrayList<List<UUID>>();
+        for (var group : byParent.values()) {
+            if (group.size() == 8) {
+                groups.add(group);
+            }
+        }
+        return groups;
+    }
+}
