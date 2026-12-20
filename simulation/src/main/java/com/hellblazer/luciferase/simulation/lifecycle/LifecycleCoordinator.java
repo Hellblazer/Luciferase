@@ -496,18 +496,23 @@ public class LifecycleCoordinator {
 
                 // Start all components in this layer in parallel
                 // FIX Luciferase-g4ww: Skip components already starting/running to avoid double-start race
+                // Each name is resolved ONCE: a component unregistered after computeLayers() is skipped, not
+                // dereferenced as null (Luciferase-8znoq.72 review: the filter and the map each read the map)
                 var futures = layer.stream()
-                                   .filter(name -> {
-                                       var component = components.get(name);
-                                       var state = component.getState();
+                                   .map(name -> Map.entry(name, Optional.ofNullable(components.get(name))))
+                                   .filter(entry -> entry.getValue().isPresent())
+                                   .map(entry -> Map.entry(entry.getKey(), entry.getValue().get()))
+                                   .filter(entry -> {
+                                       var state = entry.getValue().getState();
                                        // Only start components in CREATED, STOPPED, or FAILED state
                                        // FAILED allows retry, STARTING/RUNNING skipped to prevent double-start
                                        return state == LifecycleState.CREATED ||
                                               state == LifecycleState.STOPPED ||
                                               state == LifecycleState.FAILED;
                                    })
-                                   .map(name -> {
-                                       var component = components.get(name);
+                                   .map(entry -> {
+                                       var name = entry.getKey();
+                                       var component = entry.getValue();
                                        try {
                                            return component.start()
                                                            .whenComplete((v, ex) -> {
@@ -664,6 +669,10 @@ public class LifecycleCoordinator {
                         continue;
                     }
                     var component = components.get(name);
+                    if (component == null) {
+                        // unregistered while the stop was running
+                        continue;
+                    }
                     try {
                         inFlight.put(name, component.stop()
                                                     .whenComplete((v, ex) -> {

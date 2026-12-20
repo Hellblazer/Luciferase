@@ -98,8 +98,7 @@ public class FakeNetworkChannel implements BubbleNetworkChannel {
 
         // If no latency, deliver immediately
         if (networkLatencyMs == 0) {
-            message.action.run();
-            outboundMessages.remove(message);
+            deliverOnce(message);
         } else {
             scheduleDelivery(message);
         }
@@ -133,8 +132,7 @@ public class FakeNetworkChannel implements BubbleNetworkChannel {
 
         // If no latency, deliver immediately
         if (networkLatencyMs == 0) {
-            message.action.run();
-            outboundMessages.remove(message);
+            deliverOnce(message);
         } else {
             scheduleDelivery(message);
         }
@@ -168,8 +166,7 @@ public class FakeNetworkChannel implements BubbleNetworkChannel {
 
         // If no latency, deliver immediately
         if (networkLatencyMs == 0) {
-            message.action.run();
-            outboundMessages.remove(message);
+            deliverOnce(message);
         } else {
             scheduleDelivery(message);
         }
@@ -247,13 +244,20 @@ public class FakeNetworkChannel implements BubbleNetworkChannel {
      * Deliver all pending messages immediately (for testing).
      */
     public void flushPendingMessages() {
-        var iterator = outboundMessages.iterator();
-        while (iterator.hasNext()) {
-            var message = iterator.next();
+        for (var message : outboundMessages) {
             if (clock.currentTimeMillis() >= message.deliveryTimeMs) {
-                message.action.run();
-                iterator.remove();
+                deliverOnce(message);
             }
+        }
+    }
+
+    /**
+     * Run the message's action exactly once, whichever of the scheduler, a flush or the sender reaches it first:
+     * taking the message off the queue is the claim, and only the caller that took it runs the action.
+     */
+    private void deliverOnce(PendingMessage message) {
+        if (outboundMessages.remove(message)) {
+            message.action.run();
         }
     }
 
@@ -270,8 +274,7 @@ public class FakeNetworkChannel implements BubbleNetworkChannel {
         long delayMs = Math.max(0, message.deliveryTimeMs - clock.currentTimeMillis());
         scheduler.schedule(() -> {
             try {
-                message.action.run();
-                outboundMessages.remove(message);
+                deliverOnce(message);
             } catch (Exception e) {
                 log.error("Error delivering message", e);
             }

@@ -20,6 +20,7 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -1084,7 +1085,7 @@ class LifecycleCoordinatorTest {
      * (Luciferase-uxsji: the earlier assertion, "RUNNING implies registered", asked for more than that).
      */
     @Test
-    void testUnregisterRaceWithStart_synchronized() throws Exception {
+    void testUnregisterRaceWithStart_answerMatchesBooks() throws Exception {
         for (int round = 0; round < 50; round++) {
             var startOrder = Collections.synchronizedList(new ArrayList<String>());
             var stopOrder = Collections.synchronizedList(new ArrayList<String>());
@@ -1137,6 +1138,45 @@ class LifecycleCoordinatorTest {
                 assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
             }
         }
+    }
+
+    /**
+     * A component unregistered after {@code computeLayers()} and before its layer starts is skipped; it does not
+     * fail {@code start()} with a NullPointerException, and the components beside it still start.
+     * <p>
+     * Component {@code a} unregisters {@code b} from another thread while layer 0 starts; {@code b} and {@code c}
+     * are layer 1.
+     */
+    @Test
+    void testStartSkipsAComponentUnregisteredAfterTheLayersWereComputed() throws Exception {
+        var startOrder = Collections.synchronizedList(new ArrayList<String>());
+        var stopOrder = Collections.synchronizedList(new ArrayList<String>());
+        var roundCoordinator = new LifecycleCoordinator();
+        var a = new MockComponent("a", startOrder, stopOrder) {
+            @Override
+            public CompletableFuture<Void> start() {
+                var started = super.start();
+                var remover = new Thread(() -> roundCoordinator.unregister("b"), "unregister-b");
+                remover.start();
+                try {
+                    remover.join(10_000);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                assertFalse(remover.isAlive(), "unregister(b) must not wait on the running start");
+                return started;
+            }
+        };
+        roundCoordinator.register(a);
+        roundCoordinator.register(new MockComponent("b", List.of("a"), startOrder, stopOrder));
+        roundCoordinator.register(new MockComponent("c", List.of("a"), startOrder, stopOrder));
+
+        roundCoordinator.start();
+
+        assertNull(roundCoordinator.getState("b"), "b was unregistered while the layers were running");
+        assertEquals(LifecycleState.RUNNING, roundCoordinator.getState("c"), "c still started");
+        assertFalse(startOrder.contains("b"), "b never started");
+        roundCoordinator.stop(5000);
     }
 
     /**
