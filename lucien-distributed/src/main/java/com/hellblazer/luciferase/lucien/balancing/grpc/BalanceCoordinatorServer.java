@@ -51,8 +51,12 @@ import java.util.Map;
  * {@code GrpcCredentialFactory.ServerAuth} (mTLS credentials plus the {@code PeerAuthInterceptor} that verifies the
  * peer) and applies the explicit inbound size bound, exactly as {@code GhostCommunicationManager} does. There is no
  * default: plaintext needs {@code ServerAuth.insecure()}, which logs a warning. Tests may still bind the service
- * to an {@code InProcessServerBuilder} directly. Every request's claimed rank is range-checked and rejected with
- * {@code INVALID_ARGUMENT} when out of range.
+ * to an {@code InProcessServerBuilder} directly. Every rank a request carries is range-checked and rejected with
+ * {@code INVALID_ARGUMENT} when out of range, before any state is touched: the {@code requester_rank} or
+ * {@code initiator_rank} of each unary request, the {@code responder_rank} of a violation batch, the
+ * {@code source_rank} of each violation in it, and the {@code refinements_per_rank} keys of a balance update on the
+ * stream (which ends the stream). A rank is not bound to the authenticated member; see {@link RankBounds}.
+ * A refinement response is capped at {@code MAX_RESPONSE_ELEMENTS} ghost elements.
  *
  * @author Hal Hildebrand
  */
@@ -68,8 +72,15 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
     // thousands of tiny violations, each of which processViolations walks. Same cap as the boundary keys.
     static final int MAX_VIOLATIONS = 65_536;
 
+    // Luciferase-06ujn: the most ghost elements one refinement response may carry. The inbound bound caps the
+    // request; the response is built from the provider's list, so it is capped here (same bound as the ghost service).
+    static final int MAX_RESPONSE_ELEMENTS = 1_000_000;
+
     // Luciferase-06ujn: largest rank a request may claim; see RankBounds.
     private final int maxRank;
+
+    // Largest number of ghost elements one refinement response may carry (MAX_RESPONSE_ELEMENTS unless lowered for a test)
+    private final int maxResponseElements;
 
     // Balance provider for accessing balance state
     private final BalanceProvider balanceProvider;
@@ -112,7 +123,12 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
      *        {@code INVALID_ARGUMENT} (Luciferase-06ujn)
      */
     public BalanceCoordinatorServer(BalanceProvider balanceProvider, int maxRank) {
+        this(balanceProvider, maxRank, MAX_RESPONSE_ELEMENTS);
+    }
+
+    BalanceCoordinatorServer(BalanceProvider balanceProvider, int maxRank, int maxResponseElements) {
         this.maxRank = RankBounds.requireValidMaxRank(maxRank);
+        this.maxResponseElements = maxResponseElements;
         this.balanceProvider = balanceProvider;
         this.virtualExecutor = Executors.newVirtualThreadPerTaskExecutor();
         this.requestCount = new AtomicLong(0);
@@ -197,6 +213,15 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
 
                 // Get ghost elements for refinement
                 var ghostElements = balanceProvider.getGhostElementsForRefinement(request);
+                if (ghostElements.size() > maxResponseElements) {
+                    log.warn("Rejecting refinement request from rank {}: {} ghost elements exceeds cap {}",
+                             request.getRequesterRank(), ghostElements.size(), maxResponseElements);
+                    responseObserver.onError(Status.RESOURCE_EXHAUSTED
+                                                 .withDescription("refinement response would exceed element cap: "
+                                                                  + ghostElements.size() + " > " + maxResponseElements)
+                                                 .asRuntimeException());
+                    return;
+                }
 
                 // Build response
                 var responseBuilder = RefinementResponse.newBuilder()
@@ -375,6 +400,17 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
                                          .asRuntimeException());
             return;
         }
+        // Luciferase-06ujn: the batch names the responder, and each violation names the rank it came from. The count
+        // is capped above, so this loop is bounded.
+        if (rejectRank("responder_rank", request.getResponderRank(), responseObserver)) {
+            return;
+        }
+        for (int i = 0; i < request.getViolationsCount(); i++) {
+            if (rejectRank("violations[" + i + "].source_rank", request.getViolations(i).getSourceRank(),
+                           responseObserver)) {
+                return;
+            }
+        }
         virtualExecutor.submit(() -> {
             try {
                 log.debug("Processing violation exchange from rank {} in round {}: {} violations",
@@ -430,6 +466,21 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
      */
     private void processStreamUpdate(StreamSession session, BalanceStatistics stats) {
         try {
+            // Luciferase-06ujn: the keys of refinements_per_rank are ranks. Range-check them before any provider
+            // call; an out-of-range key ends the stream with INVALID_ARGUMENT.
+            for (var rank : stats.getRefinementsPerRankMap().keySet()) {
+                if (!RankBounds.inRange(rank, maxRank)) {
+                    log.warn("Rejecting balance stream {}: refinements_per_rank key {} not in [0, {}]",
+                             session.sessionId, rank, maxRank);
+                    // remove BEFORE onError (shutdown() must not complete an errored observer); only one of several
+                    // concurrent tasks terminates the stream
+                    if (activeStreams.remove(session.sessionId) != null) {
+                        activeStreamCount.decrementAndGet();
+                        session.responseObserver.onError(RankBounds.invalid("refinements_per_rank key", rank, maxRank));
+                    }
+                    return;
+                }
+            }
             log.debug("Received balance update in session {}: {} rounds completed",
                      session.sessionId, stats.getTotalRoundsCompleted());
 

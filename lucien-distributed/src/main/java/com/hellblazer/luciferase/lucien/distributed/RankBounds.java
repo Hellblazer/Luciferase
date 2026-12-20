@@ -24,13 +24,21 @@ import io.grpc.StatusRuntimeException;
  * Server-side range check for the process rank a remote caller claims in a request (Luciferase-06ujn).
  *
  * <p>A rank is a process index in {@code [0, maxRank]}. A negative or oversized value is never a real peer, so the
- * servers reject it with {@code INVALID_ARGUMENT} before doing any work.
+ * servers reject it with {@code INVALID_ARGUMENT} before doing any work. Every rank a request carries is checked:
+ * <ul>
+ *   <li>the {@code requester_rank} or {@code initiator_rank} of each unary request;</li>
+ *   <li>{@code ViolationBatch.responder_rank} and each {@code BalanceViolation.source_rank} of an
+ *       {@code ExchangeViolations} request;</li>
+ *   <li>{@code GhostElement.owner_rank} of each insert and update on {@code StreamGhostUpdates};</li>
+ *   <li>the {@code refinements_per_rank} keys of each message on {@code StreamBalanceUpdates}.</li>
+ * </ul>
+ * On a unary call the rejection is the call's status; on a stream it ends the stream with {@code INVALID_ARGUMENT}.
+ * Fields of messages a server sends are not checked here.
  *
  * <p>What this does and does not establish: a sender that is not an active member cannot inject a rank (the peer
  * verifier of the mTLS layer refuses it before any handler runs); a claimed rank must be in range; a rank is not bound
  * to the authenticated member, so any active member may claim any rank in range. Binding a rank to an identity is part
- * of the identity and certificate work in Luciferase-ah3. {@code streamGhostUpdates} and {@code streamBalanceUpdates}
- * carry no rank, so they are not rank-checked.
+ * of the identity and certificate work in Luciferase-ah3.
  *
  * @author hal.hildebrand
  */

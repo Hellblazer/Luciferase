@@ -39,6 +39,7 @@ import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
+import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -53,9 +54,12 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -208,6 +212,39 @@ class BalanceServerSecurityTest {
     }
 
     @Test
+    void violationExchangeRejectsEmbeddedRanksOutsideTheBoundBeforeTouchingState() throws Exception {
+        var provider = new CountingProvider();
+        var stub = inProcessStub(10, provider);
+        assertInvalidArgument(() -> stub.exchangeViolations(violations(1).toBuilder().setResponderRank(-1).build()),
+                              "responder_rank, negative");
+        assertInvalidArgument(() -> stub.exchangeViolations(violations(1).toBuilder().setResponderRank(11).build()),
+                              "responder_rank, above the bound");
+        assertInvalidArgument(() -> stub.exchangeViolations(withSourceRank(2, 11)), "source_rank, above the bound");
+        assertInvalidArgument(() -> stub.exchangeViolations(withSourceRank(2, -1)), "source_rank, negative");
+        assertEquals(0, provider.violationCalls.get(), "no violation reaches the provider when a rank is out of range");
+
+        assertNotNull(stub.exchangeViolations(withSourceRank(2, 10)), "the bound itself is accepted");
+        assertEquals(1, provider.violationCalls.get());
+    }
+
+    @Test
+    void aBalanceUpdateWithARankKeyOutsideTheBoundEndsTheStreamBeforeTouchingState() throws Exception {
+        var provider = new CountingProvider();
+        var stub = BalanceCoordinatorGrpc.newStub(inProcessChannel(10, provider));
+
+        var accepted = streamOnce(stub, BalanceStatistics.newBuilder().putRefinementsPerRank(10, 1).build());
+        assertTrue(accepted instanceof BalanceStatistics, "a rank key in the bound is echoed the local statistics");
+        int before = provider.statisticsCalls.get();
+
+        for (int rank : new int[] { 11, -1 }) {
+            var rejected = streamOnce(stub, BalanceStatistics.newBuilder().putRefinementsPerRank(rank, 1).build());
+            var error = assertInstanceOf(StatusRuntimeException.class, rejected, "rank key " + rank);
+            assertEquals(Status.Code.INVALID_ARGUMENT, error.getStatus().getCode());
+        }
+        assertEquals(before, provider.statisticsCalls.get(), "no statistics are read for an out-of-range rank key");
+    }
+
+    @Test
     void negativeMaxRankIsRefused() {
         assertThrows(IllegalArgumentException.class, () -> new BalanceCoordinatorServer(new StubProvider(), -1));
     }
@@ -243,11 +280,50 @@ class BalanceServerSecurityTest {
     }
 
     private BalanceCoordinatorGrpc.BalanceCoordinatorBlockingStub inProcessStub(int maxRank) throws Exception {
+        return inProcessStub(maxRank, new StubProvider());
+    }
+
+    private BalanceCoordinatorGrpc.BalanceCoordinatorBlockingStub inProcessStub(int maxRank,
+                                                                                BalanceCoordinatorServer.BalanceProvider provider)
+    throws Exception {
+        return BalanceCoordinatorGrpc.newBlockingStub(inProcessChannel(maxRank, provider));
+    }
+
+    private ManagedChannel inProcessChannel(int maxRank, BalanceCoordinatorServer.BalanceProvider provider)
+    throws Exception {
+        var service = new BalanceCoordinatorServer(provider, maxRank);
+        services.add(service);
         var name = "balance-security-" + System.nanoTime();
-        servers.add(InProcessServerBuilder.forName(name).directExecutor().addService(service(maxRank)).build().start());
+        servers.add(InProcessServerBuilder.forName(name).directExecutor().addService(service).build().start());
         var channel = InProcessChannelBuilder.forName(name).directExecutor().build();
         channels.add(channel);
-        return BalanceCoordinatorGrpc.newBlockingStub(channel);
+        return channel;
+    }
+
+    /** Opens a stream, sends one message, and returns the first echo or the error that ended the stream. */
+    private static Object streamOnce(BalanceCoordinatorGrpc.BalanceCoordinatorStub stub, BalanceStatistics message)
+    throws Exception {
+        var outcome = new CompletableFuture<Object>();
+        var requests = stub.streamBalanceUpdates(new StreamObserver<BalanceStatistics>() {
+            @Override public void onNext(BalanceStatistics echo) { outcome.complete(echo); }
+            @Override public void onError(Throwable t) { outcome.complete(t); }
+            @Override public void onCompleted() { outcome.complete("completed"); }
+        });
+        requests.onNext(message);
+        var result = outcome.get(20, TimeUnit.SECONDS);
+        if (!(result instanceof Throwable)) {
+            requests.onCompleted();
+        }
+        return result;
+    }
+
+    /** A batch from rank 1 whose violation number {@code at} (of three) names {@code sourceRank}. */
+    private static ViolationBatch withSourceRank(int at, int sourceRank) {
+        var builder = ViolationBatch.newBuilder().setRequesterRank(1).setResponderRank(1).setRoundNumber(1);
+        for (int i = 0; i < 3; i++) {
+            builder.addViolations(BalanceViolation.newBuilder().setSourceRank(i == at ? sourceRank : 1));
+        }
+        return builder.build();
     }
 
     private List<String> insecureWarnings() {
@@ -299,6 +375,27 @@ class BalanceServerSecurityTest {
         Field f = BalanceCoordinatorServer.class.getDeclaredField("MAX_BOUNDARY_KEYS");
         f.setAccessible(true);
         return (int) f.get(null);
+    }
+
+    /** As {@link StubProvider}, counting the calls that reach it. */
+    static final class CountingProvider implements BalanceCoordinatorServer.BalanceProvider {
+        final AtomicInteger violationCalls  = new AtomicInteger();
+        final AtomicInteger statisticsCalls = new AtomicInteger();
+
+        @Override public int getCurrentRank() { return 0; }
+        @Override public List<GhostElement> getGhostElementsForRefinement(RefinementRequest request) { return List.of(); }
+        @Override public boolean acceptCoordination(BalanceCoordinationRequest request) { return true; }
+        @Override public int assignRound(BalanceCoordinationRequest request) { return 1; }
+        @Override public BalanceStatistics getStatistics() {
+            statisticsCalls.incrementAndGet();
+            return BalanceStatistics.getDefaultInstance();
+        }
+        @Override public void recordRefinementRequest(RefinementRequest request) { }
+        @Override public void recordRefinementApplied(int rank, int count) { }
+        @Override public ViolationBatch processViolations(ViolationBatch batch) {
+            violationCalls.incrementAndGet();
+            return ViolationBatch.getDefaultInstance();
+        }
     }
 
     /** Accepts every coordination, serves no ghost elements, echoes empty violation batches. */

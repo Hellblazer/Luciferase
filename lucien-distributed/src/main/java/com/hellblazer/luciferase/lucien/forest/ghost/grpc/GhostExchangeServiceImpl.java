@@ -227,8 +227,8 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
                 
                 // Luciferase-onzvy: the no-boundary-keys path of createGhostBatch dumps the ENTIRE ghost layer into one
                 // GhostBatch — the same server-side amplification as syncGhosts. Bound it before building (O(1) count
-                // check). The boundary-keys path is client-bounded (the client enumerates exactly which keys it wants,
-                // capped by the inbound request size), so only the all-ghosts path needs this guard.
+                // check). The boundary-keys path cannot be counted up front, so createGhostBatch counts the elements
+                // as it builds the batch and throws RESOURCE_EXHAUSTED past the same cap (Luciferase-06ujn).
                 if (request.getBoundaryKeysCount() == 0
                     && ghostLayer.getNumGhostElements() > maxResponseElements) {
                     log.warn("Rejecting ghost request from rank {} for tree {}: {} ghost elements exceeds cap {}",
@@ -497,6 +497,25 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
      */
     private void processStreamUpdate(StreamSession session, GhostUpdate update) {
         try {
+            // Luciferase-06ujn: an inserted or updated element carries the rank that owns it. Range-check it before
+            // anything is converted or stored; an out-of-range rank ends the stream with INVALID_ARGUMENT.
+            var carried = switch (update.getUpdateTypeCase()) {
+                case INSERT -> update.getInsert();
+                case UPDATE -> update.getUpdate();
+                default -> null;
+            };
+            if (carried != null && !RankBounds.inRange(carried.getOwnerRank(), maxRank)) {
+                log.warn("Rejecting ghost stream {}: owner_rank {} not in [0, {}]", session.sessionId,
+                         carried.getOwnerRank(), maxRank);
+                // remove BEFORE onError so shutdown() does not call onCompleted() on an errored observer; the
+                // remove also lets only one of several concurrent tasks terminate the stream
+                if (activeStreams.remove(session.sessionId) != null) {
+                    activeStreamCount.decrementAndGet();
+                    session.responseObserver.onError(RankBounds.invalid("owner_rank", carried.getOwnerRank(), maxRank));
+                }
+                return;
+            }
+
             boolean success = false;
             String errorMessage = null;
             String entityId = null;
