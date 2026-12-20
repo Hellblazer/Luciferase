@@ -486,10 +486,10 @@ class MultiBubbleGhostSyncTest {
         simulation.start();
         assertTrue(inTick.await(10, java.util.concurrent.TimeUnit.SECONDS), "a tick is in flight");
 
-        var tickCountWhenStopReturned = new java.util.concurrent.atomic.AtomicLong(-1);
+        var inFlightWhenStopReturned = new java.util.concurrent.atomic.AtomicInteger(-1);
         var stopper = new Thread(() -> {
             simulation.stop();
-            tickCountWhenStopReturned.set(simulation.getTickCount());
+            inFlightWhenStopReturned.set(simulation.tickInFlight() ? 1 : 0);
         }, "stopper");
         stopper.start();
         var deadline = System.nanoTime() + 10_000_000_000L;
@@ -497,14 +497,106 @@ class MultiBubbleGhostSyncTest {
             Thread.onSpinWait();
         }
         assertTrue(stopper.isAlive(), "stop() must not return while a tick is running");
-        assertEquals(-1, tickCountWhenStopReturned.get());
+        assertEquals(-1, inFlightWhenStopReturned.get());
 
         release.countDown();
         stopper.join(10_000);
 
         assertFalse(stopper.isAlive());
-        assertEquals(1, tickCountWhenStopReturned.get(), "the tick in flight had finished when stop() returned");
+        assertEquals(0, inFlightWhenStopReturned.get(), "the tick in flight had exited when stop() returned");
         assertDoesNotThrow(() -> simulation.tick(), "and a driven tick is then free to run");
+    }
+
+    /** A behaviour that counts its calls and runs {@code onCall} on each, for tests that hold or stop a tick. */
+    private static final class ProbeBehavior implements com.hellblazer.luciferase.simulation.behavior.EntityBehavior {
+        final java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicBoolean interrupted = new java.util.concurrent.atomic.AtomicBoolean();
+        volatile Runnable onCall = () -> { };
+
+        @Override
+        public javax.vecmath.Vector3f computeVelocity(String entityId, Point3f position, javax.vecmath.Vector3f velocity,
+                                                      com.hellblazer.luciferase.simulation.bubble.EnhancedBubble b,
+                                                      float deltaTime) {
+            calls.incrementAndGet();
+            onCall.run();
+            return new javax.vecmath.Vector3f();
+        }
+
+        @Override
+        public float getAoiRadius() {
+            return 10f;
+        }
+
+        @Override
+        public float getMaxSpeed() {
+            return 1f;
+        }
+    }
+
+    /**
+     * stop() gives up on a tick held past its wait. The tick then finishes the bubble it is in and exits without
+     * starting the next bubble or counting itself, and close() does not interrupt it.
+     */
+    @Test
+    void testATickHeldPastStopExitsAtItsNextCheck() throws Exception {
+        var behavior = new ProbeBehavior();
+        var inTick = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        behavior.onCall = () -> {
+            inTick.countDown();
+            try {
+                release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                behavior.interrupted.set(true);
+                Thread.currentThread().interrupt();
+            }
+        };
+        simulation = new GridMultiBubbleSimulation(GridConfiguration.DEFAULT_2X2, 0, new WorldBounds(0f, 400f), behavior);
+        simulation.getBubble(new BubbleCoordinate(0, 0)).addEntity("first", new Point3f(50f, 50f, 50f), null);
+        simulation.getBubble(new BubbleCoordinate(1, 1)).addEntity("second", new Point3f(150f, 150f, 50f), null);
+        simulation.setStopWait(java.time.Duration.ofMillis(50));
+        simulation.start();
+        assertTrue(inTick.await(10, java.util.concurrent.TimeUnit.SECONDS), "a tick is in flight in the first bubble");
+
+        simulation.stop();            // gives up after 50 ms: the tick is held
+        assertFalse(simulation.isRunning());
+        assertTrue(simulation.tickInFlight(), "stop() returned with the tick still running");
+        simulation.close();           // must not interrupt the held tick
+        release.countDown();
+
+        var deadline = System.nanoTime() + 10_000_000_000L;
+        while (simulation.tickInFlight() && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+        }
+        assertFalse(simulation.tickInFlight(), "the tick exited");
+        assertFalse(behavior.interrupted.get(), "close() did not interrupt the tick");
+        assertEquals(1, behavior.calls.get(), "the tick did not start the second bubble once stopped");
+        assertEquals(0, simulation.getTickCount(), "the abandoned tick did not count itself");
+    }
+
+    /** stop() called on the tick's own thread does not wait for itself; the tick then exits at its next check. */
+    @Test
+    void testStopCalledFromTheTickThreadReturns() throws Exception {
+        var behavior = new ProbeBehavior();
+        var stopReturned = new java.util.concurrent.CountDownLatch(1);
+        behavior.onCall = () -> {
+            simulation.stop();
+            stopReturned.countDown();
+        };
+        simulation = new GridMultiBubbleSimulation(GridConfiguration.DEFAULT_2X2, 0, new WorldBounds(0f, 400f), behavior);
+        simulation.getBubble(new BubbleCoordinate(0, 0)).addEntity("first", new Point3f(50f, 50f, 50f), null);
+        simulation.getBubble(new BubbleCoordinate(1, 1)).addEntity("second", new Point3f(150f, 150f, 50f), null);
+        simulation.start();
+
+        assertTrue(stopReturned.await(10, java.util.concurrent.TimeUnit.SECONDS), "stop() returned on the tick thread");
+        var deadline = System.nanoTime() + 10_000_000_000L;
+        while (simulation.tickInFlight() && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+        }
+        assertFalse(simulation.isRunning());
+        assertFalse(simulation.tickInFlight());
+        assertEquals(1, behavior.calls.get(), "the tick exited before the second bubble");
+        assertEquals(0, simulation.getTickCount());
     }
 
     /** Drive {@code ticks} ticks on this thread: no timer, no sleeping (a tick is one ghost bucket). */
