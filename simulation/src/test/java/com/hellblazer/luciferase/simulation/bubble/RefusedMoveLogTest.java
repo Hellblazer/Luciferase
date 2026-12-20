@@ -20,8 +20,9 @@ class RefusedMoveLogTest {
         var logged = new java.util.ArrayList<Long>();
         for (int i = 0; i < 250; i++) {
             var n = log.record("e");
-            if (n > 0) {
-                logged.add(n);
+            if (n != null) {
+                logged.add(n.count());
+                assertTrue(n.ofEntity());
             }
         }
         assertEquals(java.util.List.of(1L, 100L, 200L), logged);
@@ -34,25 +35,66 @@ class RefusedMoveLogTest {
         for (int i = 0; i < 50; i++) {
             log.record("a");
         }
-        assertEquals(1, log.record("b"), "b's first refusal is logged though a has been refused 50 times");
-        assertEquals(0, log.record("b"));
+        assertEquals(1, log.record("b").count(), "b's first refusal is logged though a has been refused 50 times");
+        assertNull(log.record("b"));
     }
 
     @Test
     void theTrackedEntitiesAreBoundedAndTheRestShareATally() {
         var log = new RefusedMoveLog();
         for (int i = 0; i < RefusedMoveLog.MAX_TRACKED; i++) {
-            assertEquals(1, log.record("tracked-" + i), "within the cap each entity's first refusal is logged");
+            assertEquals(1, log.record("tracked-" + i).count(), "within the cap each entity's first refusal is logged");
         }
         // Past the cap an untracked id counts toward one shared tally: logged every 100th
         long loggedPastCap = 0;
         for (int i = 0; i < 250; i++) {
-            if (log.record("late-" + i) > 0) {
+            var logged = log.record("late-" + i);
+            if (logged != null) {
                 loggedPastCap++;
+                // The report says it is a shared tally, not the entity's own count
+                assertFalse(logged.ofEntity());
+                assertFalse(logged.describe().contains("of this entity"), logged.describe());
+                assertTrue(logged.describe().contains("counted together"), logged.describe());
             }
         }
         assertEquals(2, loggedPastCap, "the shared tally logs refusals 100 and 200 of 250");
         assertEquals(RefusedMoveLog.MAX_TRACKED + 250, log.total());
+    }
+
+    /** The cap is exact when many entities are first refused at once: exactly 1000 get their own count. */
+    @Test
+    void theCapHoldsWhenFirstRefusalsArriveTogether() throws Exception {
+        var log = new RefusedMoveLog();
+        int threads = 8;
+        int perThread = 500;                       // 4000 distinct entities against a cap of 1000
+        var start = new java.util.concurrent.CountDownLatch(1);
+        var firstRefusalsLogged = new java.util.concurrent.atomic.AtomicInteger();
+        var workers = new Thread[threads];
+        for (int t = 0; t < threads; t++) {
+            final int base = t * perThread;
+            workers[t] = new Thread(() -> {
+                try {
+                    start.await();
+                } catch (InterruptedException e) {
+                    return;
+                }
+                for (int i = 0; i < perThread; i++) {
+                    var logged = log.record("entity-" + (base + i));
+                    if (logged != null && logged.ofEntity() && logged.count() == 1) {
+                        firstRefusalsLogged.incrementAndGet();   // only a tracked entity's first refusal returns 1
+                    }
+                }
+            });
+            workers[t].start();
+        }
+        start.countDown();
+        for (var worker : workers) {
+            worker.join(10_000);
+        }
+
+        assertEquals(threads * perThread, log.total());
+        assertEquals(RefusedMoveLog.MAX_TRACKED, log.trackedCount());
+        assertEquals(RefusedMoveLog.MAX_TRACKED, firstRefusalsLogged.get());
     }
 
     /** EntityPhysicsManager applies the same rule: it logged every refusal before. */
@@ -104,6 +146,46 @@ class RefusedMoveLogTest {
         } finally {
             logger.detachAppender(appender);
             appender.stop();
+            bubble.close();
+        }
+    }
+
+    /**
+     * A behaviour that removes the entity it is asked about leaves the bubble without it: the manager puts no
+     * velocity back for that id.
+     */
+    @Test
+    void noVelocityIsPutForAnIdTheBubbleNoLongerHolds() {
+        var bubble = new EnhancedBubble(java.util.UUID.randomUUID(), (byte) 10, 16L);
+        try {
+            EntityBehavior removing = new EntityBehavior() {
+                @Override
+                public Vector3f computeVelocity(String entityId, Point3f position, Vector3f velocity,
+                                                EnhancedBubble b, float deltaTime) {
+                    b.removeEntity(entityId);
+                    return new Vector3f(1f, 0f, 0f);
+                }
+
+                @Override
+                public float getAoiRadius() {
+                    return 10f;
+                }
+
+                @Override
+                public float getMaxSpeed() {
+                    return 50f;
+                }
+            };
+            var physics = new EntityPhysicsManager(removing, new WorldBounds(-100f, 300f));
+            bubble.addEntity("gone", new Point3f(50f, 100f, 100f), null);
+            physics.getVelocities().put("gone", new Vector3f());
+
+            physics.updateBubbleEntities(bubble, 0.5f);
+
+            assertFalse(bubble.hasEntity("gone"));
+            assertEquals(new Vector3f(), physics.getVelocities().get("gone"),
+                         "the velocity the entity had stays; the new one is not put for an id that is gone");
+        } finally {
             bubble.close();
         }
     }

@@ -134,15 +134,19 @@ public class EntityPhysicsManager {
                 try {
                     bubble.updateEntityPosition(entityId, newPos, newVel);
                 } catch (IllegalArgumentException refusal) {
-                    var count = refused.record(entityId);
-                    if (count > 0) {
-                        log.warn("Entity {} stays at {}: bubble {} refused the position {}: {} ({} refusals of this entity so far; logged first and every {}th)",
-                                 entityId, currentPos, bubble.id(), newPos, refusal.getMessage(), count,
+                    var logged = refused.record(entityId);
+                    if (logged != null) {
+                        log.warn("Entity {} stays at {}: bubble {} refused the position {}: {} ({}; logged first and every {}th)",
+                                 entityId, currentPos, bubble.id(), newPos, refusal.getMessage(), logged.describe(),
                                  RefusedMoveLog.EVERY);
                     }
                     continue;
                 }
-                velocities.put(entityId, newVel);
+                // The behaviour may have removed this entity (updateEntityPosition does nothing for an id the bubble
+                // no longer holds): no velocity for an id that is gone
+                if (bubble.hasEntity(entityId)) {
+                    velocities.put(entityId, newVel);
+                }
             }
         }
     }

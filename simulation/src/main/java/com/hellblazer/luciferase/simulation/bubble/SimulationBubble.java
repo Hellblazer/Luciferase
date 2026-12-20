@@ -396,10 +396,10 @@ public class SimulationBubble {
             try {
                 bubble.updateEntityPosition(entity.id(), newPosition);
             } catch (IllegalArgumentException refused) {
-                var refusals = refusedPositions.record(entity.id());
-                if (refusals > 0) {
-                    log.warn("Entity {} stays at {}: its new position {} was refused: {} ({} refusals of this entity so far; logged first and every {}th)",
-                             entity.id(), entity.position(), newPosition, refused.getMessage(), refusals,
+                var logged = refusedPositions.record(entity.id());
+                if (logged != null) {
+                    log.warn("Entity {} stays at {}: its new position {} was refused: {} ({}; logged first and every {}th)",
+                             entity.id(), entity.position(), newPosition, refused.getMessage(), logged.describe(),
                              RefusedMoveLog.EVERY);
                 }
                 continue;
