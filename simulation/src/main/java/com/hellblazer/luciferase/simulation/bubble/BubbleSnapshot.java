@@ -10,6 +10,7 @@ package com.hellblazer.luciferase.simulation.bubble;
 
 import com.hellblazer.luciferase.simulation.behavior.Perception;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble.EntityRecord;
+import com.hellblazer.luciferase.simulation.ghost.EntityBox;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
@@ -18,6 +19,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * A bubble's records frozen at the start of a tick, with a uniform grid index over their positions (RDR-024 step
@@ -32,9 +34,16 @@ import java.util.Map;
  * records, and each record sits in the cube that holds its position. A range query visits the cubes its sphere
  * can touch and tests each record in them against the sphere. With a cell side no smaller than the query radius that
  * is 3 cubes along an axis, 27 in all, and 4 along an axis (64 in all) when the sphere's slack (below) reaches
- * over a face; it is the same however many records the bubble holds. The cubes only bound the work: a query whose
- * sphere covers a large part of the snapshot still tests those records. The store it replaces tests every record of
- * the leaf for every query, which makes a tick quadratic in the leaf's population.
+ * over a face. The index bounds the work to the records near the query point, and nothing more: a query whose sphere
+ * covers a large part of the snapshot still tests those records, and a query that does so costs what the scan it
+ * replaces costs. Whether the demo's queries are that kind was measured only in part
+ * ({@code PredatorPreyGridTickMeasurementTest} and the ablation of its review). With one cube for the whole leaf in
+ * place of the grid, the sense time was the same at 5,000 and 10,000 uniform entities in the world of edge 256
+ * (27.0 against 27.2 ms, and 123.2 against 123.5 ms), and a prey query there returns about half of its leaf. At edge
+ * 512 the whole tick was 13.9 against 17.4 ms, 41.9 against 42.9 ms and 142 against 136 ms at 5,000, 10,000 and
+ * 19,000 entities (grid against one cube, one run each). 1,120 entities was never ablated. So the grid was not shown to
+ * be the reason the tick got faster; it is here for a leaf whose queries cover a small part of it, which these runs
+ * did not isolate, and it costs one pass over the records when the snapshot is built.
  * <p>
  * <b>Cell side.</b> The side asked for is the run's largest sensing radius, R_max. It is raised to
  * {@link #MIN_CELL_SIDE} when it is smaller (R_max is zero when every behaviour senses its own bubble only, and a
@@ -47,9 +56,15 @@ import java.util.Map;
  * are tested; its range is widened by a few units in the last place, so no record that passes the test falls
  * outside the cubes visited, a radius that ends exactly on a cube face included.
  * <p>
- * <b>Positions</b> must be finite: a record whose position has a NaN or infinite coordinate is refused when the
- * snapshot is built, with an {@link IllegalArgumentException} that names the entity id. (The bubble's store does
- * not check positions on entry, so a bad position would otherwise reach the cube numbers.)
+ * <b>Positions and velocities</b> must be finite: a record with a NaN or infinite coordinate in its position or its
+ * velocity is refused when the snapshot is built, with an {@link IllegalArgumentException} that names the entity
+ * id. (The bubble's store does not check them on entry, so a bad position would otherwise reach the cube numbers.)
+ * This stays fail-loud on purpose, behind the demo's guard on what its apply phase writes: the guard keeps one
+ * bad value from stopping the run, and a bad value that gets past it, written by another path, is stopped here, at
+ * the start of the next tick and before any entity senses it, instead of spreading through the neighbours' sums.
+ * <p>
+ * <b>Entity box.</b> The snapshot holds the tight axis-aligned box around its records' positions
+ * ({@link #entityBox()}), found in the same pass that checks the positions, so it costs nothing extra to ask for.
  * <p>
  * Immutable, and safe to read from any number of threads.
  *
@@ -70,7 +85,9 @@ public final class BubbleSnapshot implements Perception.Source {
     private static final long AXIS_LIMIT = 1L << AXIS_BITS;
     private static final long AXIS_MASK = AXIS_LIMIT - 1L;
 
+    private final UUID ownerId;
     private final List<EntityRecord> records;
+    private final EntityBox entityBox;
     private final float cellSide;
     private final double originX;
     private final double originY;
@@ -80,7 +97,8 @@ public final class BubbleSnapshot implements Perception.Source {
     private final int cellsZ;
     private final Map<Long, List<EntityRecord>> cells;
 
-    private BubbleSnapshot(List<EntityRecord> records, float requestedCellSide) {
+    private BubbleSnapshot(UUID ownerId, List<EntityRecord> records, float requestedCellSide) {
+        this.ownerId = ownerId;
         this.records = Collections.unmodifiableList(records);
         double lowX = Double.POSITIVE_INFINITY, lowY = Double.POSITIVE_INFINITY, lowZ = Double.POSITIVE_INFINITY;
         double highX = Double.NEGATIVE_INFINITY, highY = Double.NEGATIVE_INFINITY, highZ = Double.NEGATIVE_INFINITY;
@@ -89,6 +107,10 @@ public final class BubbleSnapshot implements Perception.Source {
             if (!Float.isFinite(p.x) || !Float.isFinite(p.y) || !Float.isFinite(p.z)) {
                 throw new IllegalArgumentException("Entity " + r.id() + " has a position that is not finite: " + p);
             }
+            var v = r.velocity();
+            if (!Float.isFinite(v.x) || !Float.isFinite(v.y) || !Float.isFinite(v.z)) {
+                throw new IllegalArgumentException("Entity " + r.id() + " has a velocity that is not finite: " + v);
+            }
             lowX = Math.min(lowX, p.x);
             lowY = Math.min(lowY, p.y);
             lowZ = Math.min(lowZ, p.z);
@@ -96,6 +118,9 @@ public final class BubbleSnapshot implements Perception.Source {
             highY = Math.max(highY, p.y);
             highZ = Math.max(highZ, p.z);
         }
+        this.entityBox = records.isEmpty() ? EntityBox.EMPTY
+                                           : EntityBox.of(new Point3f((float) lowX, (float) lowY, (float) lowZ),
+                                                          new Point3f((float) highX, (float) highY, (float) highZ));
         double side = Math.max(requestedCellSide, MIN_CELL_SIDE);
         if (records.isEmpty()) {
             this.cellSide = (float) side;
@@ -139,7 +164,7 @@ public final class BubbleSnapshot implements Perception.Source {
             copies.add(new EntityRecord(r.id(), new Point3f(r.position()), r.content(), r.addedBucket(),
                                         new Vector3f(r.velocity()), r.type(), r.sensingRadius()));
         }
-        return new BubbleSnapshot(copies, requestedCellSide);
+        return new BubbleSnapshot(null, copies, requestedCellSide);
     }
 
     /**
@@ -149,7 +174,20 @@ public final class BubbleSnapshot implements Perception.Source {
      */
     public static BubbleSnapshot ofOwned(List<EntityRecord> records, float requestedCellSide) {
         checkSide(requestedCellSide);
-        return new BubbleSnapshot(records, requestedCellSide);
+        return new BubbleSnapshot(null, records, requestedCellSide);
+    }
+
+    /**
+     * As {@link #ofOwned}, for the records of the bubble {@code bubbleId}: the snapshot remembers the id
+     * ({@link #ownerId()}), and {@link EnhancedBubble#recordSnapshot} accepts only a snapshot taken from that bubble.
+     * The demo's tick takes its snapshots this way.
+     */
+    public static BubbleSnapshot forBubble(UUID bubbleId, List<EntityRecord> records, float requestedCellSide) {
+        if (bubbleId == null) {
+            throw new IllegalArgumentException("bubbleId cannot be null");
+        }
+        checkSide(requestedCellSide);
+        return new BubbleSnapshot(bubbleId, records, requestedCellSide);
     }
 
     private static void checkSide(float side) {
@@ -158,9 +196,25 @@ public final class BubbleSnapshot implements Perception.Source {
         }
     }
 
+    /**
+     * The id of the bubble this snapshot was taken from, or {@code null} for one made with {@link #of} or
+     * {@link #ofOwned} from a bare list of records, which {@link EnhancedBubble#recordSnapshot} refuses.
+     */
+    public UUID ownerId() {
+        return ownerId;
+    }
+
     /** The frozen records, in the order given when the snapshot was made. Unmodifiable. */
     public List<EntityRecord> records() {
         return records;
+    }
+
+    /**
+     * The tight axis-aligned box around the frozen positions, in Cartesian coordinates: each face touches some
+     * position, and no position is outside. {@link EntityBox#EMPTY} when there are no records. Never null.
+     */
+    public EntityBox entityBox() {
+        return entityBox;
     }
 
     /** The number of frozen records. */

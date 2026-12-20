@@ -38,6 +38,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
+import javax.vecmath.Tuple3f;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -50,6 +51,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Predator/prey simulation on a partition grid with live bubble splits and sibling collapses.
@@ -76,12 +78,17 @@ import java.util.concurrent.atomic.AtomicInteger;
  * bubble before the next begins:
  * <ol>
  *   <li><b>Snapshot</b>: every bubble freezes its records into a {@link BubbleSnapshot} with a grid index whose cell
- *       side is R_max, the largest sensing radius over the run's behaviours.</li>
+ *       side is R_max, the largest sensing radius over the run's behaviours. Once every snapshot is built the tick
+ *       counter advances and each bubble takes the entity box of its snapshot ({@link EnhancedBubble#entityBox()},
+ *       RDR-024 step 2, Luciferase-rfxk9.5); a snapshot that refuses a record (a non-finite position or velocity)
+ *       throws before either, so that tick changes nothing.</li>
  *   <li><b>Sense</b>: every entity computes its next velocity through a {@link Perception} over its bubble's
  *       snapshot, with a random stream that depends on the run seed, its id and the tick. Nothing is written: not a
  *       position, not a velocity, not an owner.</li>
  *   <li><b>Apply</b>: positions and velocities are written, and an entity whose new position is in another leaf
- *       moves, with its record, to that leaf (the accountant is asked first).</li>
+ *       moves, with its record, to that leaf (the accountant is asked first). A non-finite new position or velocity is
+ *       refused: the entity keeps its old state, the refusal is counted ({@link #movesRefusedNonFinite()}) and its id is
+ *       logged once at error, so one bad value costs one entity's move.</li>
  *   <li><b>Topology</b>: split and collapse checks.</li>
  * </ol>
  * Every entity therefore senses the state at the start of the tick, whichever entity or leaf is visited first, and
@@ -94,6 +101,11 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     /** Keys of the refusals whose stack trace has been logged already (once per entity id). */
     private final java.util.Set<String> refusalsLogged = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** Ids of the entities whose non-finite move has been logged already (once per entity). */
+    private final java.util.Set<String> nonFiniteLogged = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private final AtomicLong movesRefusedNonFinite = new AtomicLong();
 
     /** The world edge the herd waypoints, herd spread and spawn margin below were tuned for. */
     private static final float      REFERENCE_WORLD  = 100f;
@@ -330,6 +342,12 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     public long currentTick() { return tick; }
 
+    /**
+     * The moves the apply phase has refused because the behaviour returned a non-finite velocity (or the move gave
+     * a non-finite position), counted over the whole run, once per entity per tick. Each is a bug in a behaviour.
+     */
+    public long movesRefusedNonFinite() { return movesRefusedNonFinite.get(); }
+
     public int splitsSucceeded() { return splitsOk.get(); }
 
     public int splitsFailed() { return splitsFailed.get(); }
@@ -432,7 +450,6 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     /** Advances the simulation by one 50 ms step: snapshot, sense, apply, topology (see the class comment). */
     public void tick() {
-        tick++;
         var listener = phaseListener;
 
         // Snapshot: every bubble freezes its records. Nothing has moved yet, so all snapshots are of the same instant.
@@ -449,7 +466,14 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
             if (entities != null) {
                 records.sort(entities);
             }
-            snapshots.add(new Snapshot(bubble, BubbleSnapshot.ofOwned(records, cellSide)));
+            snapshots.add(new Snapshot(bubble, BubbleSnapshot.forBubble(bubble.id(), records, cellSide)));
+        }
+        // Every snapshot was built, so none refused a position or a velocity. Only now does the tick count and every
+        // bubble take its entity box, so a tick whose snapshot phase throws changes neither the counter nor any box
+        // (nothing before this point reads the counter, so the trajectories are those of a counter incremented first).
+        tick++;
+        for (var snapshot : snapshots) {
+            snapshot.bubble().recordSnapshot(snapshot.frozen());
         }
         var order = visitOrder;
         if (order != null) {
@@ -541,6 +565,19 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
                                       position.z + newVelocity.z * DELTA_TIME);
         reflect(newPosition, newVelocity);
 
+        if (!isFinite(newPosition) || !isFinite(newVelocity)) {
+            // A behaviour returned a NaN or infinite velocity (or the move overflowed): the entity keeps its old
+            // position and velocity, so the bad value costs this entity its move and not the run. The snapshot of
+            // the next tick would otherwise refuse the record and every later tick would throw.
+            movesRefusedNonFinite.incrementAndGet();
+            if (nonFiniteLogged.add(id)) {
+                log.error("Entity {} refused a non-finite move at tick {}: position {} -> {}, velocity {} -> {}; it keeps "
+                         + "its old state (logged once for this entity)", id, tick, position, newPosition, record.velocity(),
+                         newVelocity);
+            }
+            return;
+        }
+
         var owner = ownerOf(newPosition);
         if (owner == null) {
             // reflect() keeps every position below the world's edge, where a leaf always owns it; stay
@@ -555,6 +592,10 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         } else {
             changeOwner(bubble, owner, record, newPosition, newVelocity);
         }
+    }
+
+    private static boolean isFinite(Tuple3f t) {
+        return Float.isFinite(t.x) && Float.isFinite(t.y) && Float.isFinite(t.z);
     }
 
     /** Moves an entity's record into the leaf that owns its new position, asking the accountant first. */

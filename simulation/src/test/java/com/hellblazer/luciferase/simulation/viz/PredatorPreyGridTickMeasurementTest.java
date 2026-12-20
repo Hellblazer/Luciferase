@@ -10,6 +10,7 @@ package com.hellblazer.luciferase.simulation.viz;
 
 import com.hellblazer.luciferase.simulation.bubble.BubbleSnapshot;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
+import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.simulation.viz.PredatorPreyGridSimulation.Phase;
 import com.hellblazer.luciferase.simulation.viz.PredatorPreyGridSimulation.PhaseListener;
 import org.junit.jupiter.api.Tag;
@@ -45,7 +46,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * <b>What the gain is not.</b> The tick is faster than step 1c's, but this test does not show that the grid index is why.
  * The substantive critic's ablation, one cube for the whole leaf (cell side 1e6), gave the same sense time as the grid
  * (27.0 against 27.2 ms at N=5,000; 123.2 against 123.5 at 10,000), because a prey query covers about half of its leaf's
- * entities (mean neighbours about 19, 55 and 111 at N=1,120, 5,000 and 10,000). The report prints the records the index tests per query beside
+ * entities (mean neighbours about 19, 55 and 111 at N=1,120, 5,000 and 10,000, as first measured, over every entity after tick 60; the report now counts prey queries at
+ * ticks 21, 40 and 60, as the spike did, so its column is like for like with the spike's). The report prints the records the index tests per query beside
  * the neighbours found, so the reader can see it. The whole-tick procedure on earlier commits is
  * {@link PredatorPreyGridWholeTickMeasurementTest}.
  * <p>
@@ -124,8 +126,27 @@ class PredatorPreyGridTickMeasurementTest {
             try (var sim = new PredatorPreyGridSimulation(uniform(entities))) {
                 var timer = new Timer();
                 sim.setPhaseListener(timer);
+                // Neighbours found and records tested per query, as the spike counted them: prey queries only, at the
+                // radius the prey record declares, over the state after ticks 21, 40 and 60 (the spike's ticks 21 to 60),
+                // through the index the tick uses. A query counts the entity itself and the predators in range, as
+                // the spike's did.
+                long queries = 0, found = 0, tested = 0;
                 for (int t = 1; t <= TICKS; t++) {
                     sim.tick();
+                    if (t == FIRST_AFTER_SPLIT || t == 40 || t == TICKS) {
+                        for (var bubble : sim.grid().getAllBubbles()) {
+                            var snap = BubbleSnapshot.of(bubble.getAllEntityRecords(), sim.snapshotCellSide());
+                            for (var r : snap.records()) {
+                                if (r.type() != EntityType.PREY) {
+                                    continue;
+                                }
+                                List<EnhancedBubble.EntityRecord> into = new ArrayList<>();
+                                tested += snap.within(r.position(), r.sensingRadius(), into);
+                                found += into.size();
+                                queries++;
+                            }
+                        }
+                    }
                 }
                 // The condition measured: every cell split at tick 20, 48 leaves.
                 assertEquals(6, sim.splitsSucceeded(), "entities " + entities + ": all six cells split");
@@ -139,23 +160,11 @@ class PredatorPreyGridTickMeasurementTest {
                 double before = timer.meanMs(timer.whole, 1, 19);
                 double beforeSense = timer.meanMs(timer.phase.get(Phase.SENSE), 1, 19);
 
-                // Neighbours found and records tested per query, over the state after tick 60: every entity queries its own leaf
-                // at the radius its record declares, through the index the tick uses.
-                long queries = 0, found = 0, tested = 0;
-                for (var bubble : sim.grid().getAllBubbles()) {
-                    var snap = BubbleSnapshot.of(bubble.getAllEntityRecords(), sim.snapshotCellSide());
-                    for (var r : snap.records()) {
-                        List<EnhancedBubble.EntityRecord> into = new ArrayList<>();
-                        tested += snap.within(r.position(), r.sensingRadius(), into);
-                        found += into.size();
-                        queries++;
-                    }
-                }
                 var spike = SPIKE.get(entities);
                 report.append(String.format("N=%5d  ticks 21-60: tick %8.2f ms (spike on 953f8372: %s ms) = snapshot %6.2f (%4.1f%%) + sense %8.2f (%4.1f%%) "
                                             + "+ apply %7.2f (%4.1f%%) + topology %5.2f%n"
                                             + "         before the split, ticks 1-19 (6 cells): tick %8.2f ms, sense %8.2f ms%n"
-                                            + "         per query after tick 60 (every entity, own leaf, declared radius, self and predators included): %.1f neighbours found (spike, prey queries: %s), %.1f records tested, %d queries%n",
+                                            + "         per prey query, mean over the state after ticks 21, 40 and 60 (own leaf, declared radius, self and predators included): %.1f neighbours found (spike, prey queries, ticks 21-60: %s), %.1f records tested, %d queries%n",
                                             entities, all, spike == null ? "n/a" : String.valueOf(spike[0]), snapshot, 100 * snapshot / all,
                                             sense, 100 * sense / all, apply, 100 * apply / all, topology, before, beforeSense,
                                             (double) found / queries, spike == null ? "n/a" : String.valueOf(spike[1]),
