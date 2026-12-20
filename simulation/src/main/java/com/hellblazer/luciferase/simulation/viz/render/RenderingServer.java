@@ -274,6 +274,8 @@ public class RenderingServer implements AutoCloseable {
     }
 
     private final AtomicBoolean tickerFellBack = new AtomicBoolean();
+    /** The real time source the region cache falls back to when the injected clock cannot report elapsed time. */
+    private final Clock systemTicker = Clock.system();
 
     /**
      * The cache's expiry time source: the server's clock, read on every call. {@link #setClock} is refused after
@@ -290,7 +292,7 @@ public class RenderingServer implements AutoCloseable {
                     log.debug("Clock {} cannot report elapsed time; region cache expiry uses the system ticker",
                               clock.getClass().getSimpleName());
                 }
-                return System.nanoTime();
+                return systemTicker.nanoTime();
             }
         };
     }
