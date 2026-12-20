@@ -317,11 +317,18 @@ makes a tick quadratic in leaf population.
 **Ghost rule.** Bubble `A` sends entity `e` to bubble `B` when `B` is not empty
 and both hold:
 
-- the distance from `e` to `B`'s leaf (the tetrahedron) is at most `R(B)`;
+- the distance from `e` to `B`'s leaf (the tetrahedron) is at most `R(B)` plus
+  `B`'s leaf slack;
 - the distance from `e` to `B`'s entity box is at most `R(B)`.
 
-Every entity of `B` lies inside both the leaf and the entity box, so anything
-it can sense passes both tests. The rule is sufficient, and it may send some
+The *leaf slack* of `B` is the largest distance from an entity `B` owns to
+`B`'s leaf, and 0 when every one lies inside it. Every entity of `B` lies
+inside the entity box and within the leaf slack of the leaf, so anything it can
+sense passes both tests. (Amended 2026-12-20, step 3b, PR 372: the first
+version assumed every owned entity lies inside its leaf. `BubbleSplitter` gives
+an entity that no child contains to the child with the nearest centroid, so an
+owned entity can lie outside its owner's leaf until the next apply phase
+re-homes it. The slack was 0 in every run measured.) The rule is sufficient, and it may send some
 entities that nothing in `B` senses. The leaf test matters because a
 tetrahedron's box is its whole cube; the entity box alone would send nearly
 everything. Both tests use a small tolerance so that rounding cannot drop an
@@ -336,14 +343,18 @@ PR 361). This is enough while
 where the clearance of a leaf is its cube edge divided by the square root of 3.
 The inequality is strict: at exactly that distance a point can lie on a leaf
 that does not touch. The check runs when a simulation is configured and before
-a split is approved; a split that would break it is refused. The candidate set
+a split is approved; a split that would break it is refused. With leaf slack the
+condition for two bubbles `A` and `B` is `R_max` plus both slacks below the
+clearance of the smaller of their two leaves. That is not enforced: the
+simulation counts and logs a bubble whose own slack plus `R_max` reaches its own
+leaf's clearance, a narrower test (bead `Luciferase-dfwrc`). The candidate set
 is read from the grid at each exchange, so a split or collapse needs no
 separate notice to the ghost layer.
 
 **Exchange.** A new interface, `BubbleExchange`, carries two message types
 between bubbles:
 
-- `Advert`: the sender's leaf key, entity box, `R`, and the tick;
+- `Advert`: the sender's leaf key, entity box, `R`, leaf slack, and the tick;
 - `GhostBatch`: the sender's leaf key, the tick, and a list of ghost records
   (entity id, position, velocity, type).
 
@@ -737,3 +748,4 @@ VON uses, and deleting unused ghost code.
 - 2026-12-19: Gate round 2 — PASSED (0 Critical, 6 Significant, 0 ship-blocker(s)); blob `fec6175f0451`; critique `Luciferase_rdr/024-gate-critique-2026-12-19-r2`.
 - 2026-12-19: Gate round 3 — PASSED (0 Critical, 3 Significant, 0 ship-blocker(s)); blob `180511bc90ec`; critique `Luciferase_rdr/024-gate-critique-2026-12-19-r3`.
 - 2026-12-19: Accepted by the owner. Round 3 residuals dispositioned by bead: S-A, S-B and the zero-default, record-field, move-site and tracker residuals on `Luciferase-086w7` (step 1); S-C and the world-size-reader and test-step residuals on `Luciferase-ah9fi` (step 0); the Scope Verification residual on `Luciferase-gkvo7`.
+- 2026-12-20: Amended after acceptance, on the owner's decision ("keep leafSlack, merge and amend the RDR"), to match step 3b as reviewed (PR 372, `Luciferase-rfxk9.7`): the ghost rule's leaf test adds the receiver's leaf slack, `Advert` carries the leaf slack, and the candidate-neighbour condition states the slack term and that it is not enforced (`Luciferase-dfwrc`).
