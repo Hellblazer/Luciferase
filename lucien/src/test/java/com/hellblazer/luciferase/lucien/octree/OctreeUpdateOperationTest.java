@@ -75,6 +75,20 @@ public class OctreeUpdateOperationTest {
             ids[i] = octree.insert(positions[i], level, "Entity" + i);
         }
 
+        // Warm the update path on a second tree first: 100 updates are too few to measure from a cold JVM
+        // (the first calls load and interpret the code), and the measured tree must still start from the
+        // positions above.
+        Octree<LongEntityID, String> warm = new Octree<>(new SequentialLongIDGenerator());
+        LongEntityID[] warmIds = new LongEntityID[entityCount];
+        for (int round = 0; round < 20; round++) {
+            for (int i = 0; i < entityCount; i++) {
+                if (round == 0) {
+                    warmIds[i] = warm.insert(positions[i], level, "Warm" + i);
+                }
+                warm.updateEntity(warmIds[i], new Point3f(positions[i].x + round, positions[i].y, positions[i].z), level);
+            }
+        }
+
         // Measure update time
         long startTime = System.nanoTime();
 

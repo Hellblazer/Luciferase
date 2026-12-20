@@ -30,7 +30,13 @@ import org.junit.jupiter.api.Tag;
 public abstract class SpatialIndexCreationPerformanceTest<Key extends com.hellblazer.luciferase.lucien.SpatialKey<Key>, ID extends com.hellblazer.luciferase.lucien.entity.EntityID, Content>
 extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
 
-    private static final byte DEFAULT_LEVEL = 10;
+    /**
+     * Insertion level. DEFAULT_BOUNDS is 1000 wide, and a level-10 cell is 2048 wide, so at level 10 every entity
+     * lands in one node: the index degenerates to a single copy-on-write list and an insert costs O(n) (217 us
+     * at n=16000, against 0.7 us at level 14, where a cell is 128 wide and 16000 entities fill about 4500
+     * nodes). The scalability bound below is for a tree, not for that list (Luciferase-uudjf).
+     */
+    private static final byte DEFAULT_LEVEL = 14;
 
     // createTestContent is now abstract in parent class
 
@@ -52,13 +58,20 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
         for (int size : memorySizes) {
             List<TestEntity> entities = generateTestEntities(size, SpatialDistribution.UNIFORM_RANDOM);
 
-            PerformanceMetrics metrics = measure("memory_usage", size, () -> {
-                SpatialIndex<Key, ID, Content> index = createSpatialIndex(DEFAULT_BOUNDS, DEFAULT_MAX_DEPTH);
-                for (TestEntity entity : entities) {
-                    index.insert((ID) entity.id, entity.position, DEFAULT_LEVEL, (Content) entity.content);
-                }
-            });
+            // Keep the index reachable and collect before reading the heap on both sides. The earlier version
+            // read the heap with the index already out of scope, so it counted uncollected garbage, not the index.
+            collectGarbage();
+            long before = usedHeap();
+            SpatialIndex<Key, ID, Content> index = createSpatialIndex(DEFAULT_BOUNDS, DEFAULT_MAX_DEPTH);
+            for (TestEntity entity : entities) {
+                index.insert((ID) entity.id, entity.position, DEFAULT_LEVEL, (Content) entity.content);
+            }
+            collectGarbage();
+            long after = usedHeap();
+            java.lang.ref.Reference.reachabilityFence(index);
 
+            long memoryUsed = Math.max(0, after - before);
+            var metrics = new PerformanceMetrics("memory_usage", size, 0, memoryUsed, null);
             performanceResults.add(metrics);
 
             double memoryPerEntity = metrics.getMemoryPerEntity();
@@ -68,6 +81,16 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
             // Sanity check - each entity shouldn't use excessive memory
             assertTrue(memoryPerEntity < 10000, "Memory per entity should be reasonable (< 10KB)");
         }
+    }
+
+    private static void collectGarbage() {
+        System.gc();
+        System.gc();
+    }
+
+    private static long usedHeap() {
+        var runtime = Runtime.getRuntime();
+        return runtime.totalMemory() - runtime.freeMemory();
     }
 
     @ParameterizedTest(name = "Distribution={0}, Size={1}")
@@ -141,6 +164,17 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
                 contents.add((Content) entity.content);
             }
 
+            // Run each path once unmeasured: the baseline runs first and would otherwise carry the JIT warm-up
+            // of the insert code that the later paths share, which inflates every speedup computed against it.
+            warmup(() -> {
+                SpatialIndex<Key, ID, Content> index = createSpatialIndex(DEFAULT_BOUNDS, DEFAULT_MAX_DEPTH);
+                for (TestEntity entity : entities) {
+                    index.insert((ID) entity.id, entity.position, DEFAULT_LEVEL, (Content) entity.content);
+                }
+                index = createSpatialIndex(DEFAULT_BOUNDS, DEFAULT_MAX_DEPTH);
+                index.insertBatch(positions, contents, DEFAULT_LEVEL);
+            });
+
             // Test 1: Incremental insertion (baseline)
             PerformanceMetrics incrementalMetrics = measure("incremental_insertion_baseline", size, () -> {
                 SpatialIndex<Key, ID, Content> index = createSpatialIndex(DEFAULT_BOUNDS, DEFAULT_MAX_DEPTH);
@@ -194,9 +228,9 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
             }
 
             // Calculate and display optimization effectiveness
-            double bulkSpeedup = incrementalMetrics.getOperationsPerSecond() / bulkMetrics.getOperationsPerSecond();
-            double optimizedSpeedup = incrementalMetrics.getOperationsPerSecond()
-            / optimizedBulkMetrics.getOperationsPerSecond();
+            double bulkSpeedup = bulkMetrics.getOperationsPerSecond() / incrementalMetrics.getOperationsPerSecond();
+            double optimizedSpeedup = optimizedBulkMetrics.getOperationsPerSecond()
+            / incrementalMetrics.getOperationsPerSecond();
 
             System.out.printf("%s Performance Results (%d entities):%n", getImplementationName(), size);
             System.out.printf("  Incremental: %.2f ops/sec (baseline)%n", incrementalMetrics.getOperationsPerSecond());
@@ -206,8 +240,8 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
                               optimizedBulkMetrics.getOperationsPerSecond(), optimizedSpeedup);
 
             if (parallelMetrics != null) {
-                double parallelSpeedup = incrementalMetrics.getOperationsPerSecond()
-                / parallelMetrics.getOperationsPerSecond();
+                double parallelSpeedup = parallelMetrics.getOperationsPerSecond()
+                / incrementalMetrics.getOperationsPerSecond();
                 System.out.printf("  Parallel:    %.2f ops/sec (%.2fx improvement)%n",
                                   parallelMetrics.getOperationsPerSecond(), parallelSpeedup);
 
