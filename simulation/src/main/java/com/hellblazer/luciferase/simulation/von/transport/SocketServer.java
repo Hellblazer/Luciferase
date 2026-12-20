@@ -137,6 +137,9 @@ public class SocketServer {
      * @param maxConnections  Maximum concurrent accepted connections (&gt; 0); excess are closed on accept
      * @param clock           Clock the frame deadline is measured on
      * @param frameDeadlineMs Time allowed to read one frame once its first byte has arrived (&gt; 0)
+     * @throws IllegalArgumentException if a limit is not positive, or if {@code clock.nanoTime()} throws
+     *                                  {@code UnsupportedOperationException} (as {@code Clock.fixed()} does). Any other
+     *                                  exception from {@code nanoTime()} is not caught
      */
     public SocketServer(ProcessAddress bindAddress, Consumer<TransportVonMessage> messageHandler, int maxConnections,
                         Clock clock, long frameDeadlineMs) {

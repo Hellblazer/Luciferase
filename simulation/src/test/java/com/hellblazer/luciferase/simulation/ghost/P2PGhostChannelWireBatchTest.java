@@ -323,14 +323,17 @@ class P2PGhostChannelWireBatchTest {
     }
 
     @Test
-    void aGhostQueuedWhileAFlushRunsIsNeverLost() throws Exception {
+    void aGhostQueuedWhileAFlushRunsIsSentExactlyOnce() throws Exception {
         int total = 20_000;
-        var received = new java.util.concurrent.atomic.AtomicInteger();
-        receiver.onReceive((from, ghosts) -> received.addAndGet(ghosts.size()));
+        var received = new CopyOnWriteArrayList<String>();
+        receiver.onReceive((from, ghosts) -> ghosts.forEach(g -> received.add(g.entityId().toDebugString())));
         var producerDone = new java.util.concurrent.atomic.AtomicBoolean();
+        var queued = new ArrayList<String>();
         var producer = new Thread(() -> {
             for (int i = 0; i < total; i++) {
-                sender.queueGhost(bubble2.id(), ghost("q-" + i, null));
+                var g = ghost("q-" + i, null);
+                queued.add("Entity[" + g.entityId().toDebugString() + "]");   // the receiver wraps the sent debug string
+                sender.queueGhost(bubble2.id(), g);
             }
             producerDone.set(true);
         });
@@ -339,11 +342,54 @@ class P2PGhostChannelWireBatchTest {
         while (!producerDone.get()) {
             sender.flush(bucket++);   // flushes race with the producer's adds
         }
-        producer.join();
+        producer.join(10_000);
+        assertThat(producer.isAlive()).as("the producer finished within 10 s").isFalse();
         sender.flush(bucket);        // whatever the producer added after the last racing flush
 
-        assertThat(received.get()).as("every queued ghost is sent exactly once").isEqualTo(total);
+        assertThat(received).as("no ghost is received twice").doesNotHaveDuplicates();
+        assertThat(received).as("every queued ghost is received").containsExactlyInAnyOrderElementsOf(queued);
         assertThat(sender.getPendingCount(bubble2.id())).isZero();
+    }
+
+    @Test
+    void aGhostThatCannotBeConvertedIsDroppedAloneAndTheFlushOfTheOtherNeighborsContinues() throws Exception {
+        var failing = new P2PGhostChannel<StringEntityID, Object>(bubble1, StringEntityID::new,
+                                                                  new P2PGhostChannel.ContentCodec<Object>() {
+            @Override
+            public String serialize(Object content) {
+                if ("boom".equals(content)) {
+                    throw new IllegalStateException("no codec for\n" + "x".repeat(50_000));
+                }
+                return (String) content;
+            }
+
+            @Override
+            public Object deserialize(String contentClass, String contentValue) {
+                return contentValue;
+            }
+        });
+        try {
+            var other = UUID.randomUUID();
+            bubble1.addNeighbor(other);
+            var received = new CopyOnWriteArrayList<String>();
+            receiver.onReceive((from, ghosts) -> ghosts.forEach(g -> received.add(g.entityId().toDebugString())));
+            for (var target : List.of(bubble2.id(), other)) {
+                failing.queueGhost(target, ghost("bad-" + target, "boom"));
+                failing.queueGhost(target, ghost("ok-" + target, "fine"));
+            }
+
+            failing.flush(1L);   // must not throw
+
+            assertThat(received).as("each neighbor's good ghost arrives; the two bad ones are lost alone")
+                                .containsExactlyInAnyOrder("Entity[Entity[ok-" + bubble2.id() + "]]", "Entity[Entity[ok-" + other + "]]");
+            var warns = warnings.events.stream().filter(e -> e.getLevel() == Level.WARN).toList();
+            assertThat(warns).as("the first such ghost is logged; the second is rate-limited").hasSize(1);
+            assertThat(warns.get(0).getFormattedMessage()).contains("cannot be converted").contains("IllegalStateException")
+                                                          .doesNotContain("\n");
+            assertThat(warns.get(0).getFormattedMessage().length()).isLessThan(600);
+        } finally {
+            failing.close();
+        }
     }
 
     @Test

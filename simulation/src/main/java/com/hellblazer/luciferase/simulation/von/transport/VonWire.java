@@ -72,8 +72,9 @@ import java.net.SocketTimeoutException;
  *       on the allocation and asserts nothing on time.</li>
  * </ul>
  * A frame that carries both a ghost list and a neighbor list is not forbidden by the converter, and no
- * sender produces one. It was not measured: a test builds the largest such frame that fits the bound (1000
- * typical ghosts and 1024 neighbors with valid bounds) and pins the same 32 MiB ceiling.
+ * sender produces one. A test builds a frame of 1024 typical ghosts and 1024 neighbors with valid bounds,
+ * asserts that it is under the frame bound, and pins the same 32 MiB ceiling on its decode. Frames with fatter
+ * ghosts are possible and were not measured.
  * <p>
  * The hostile frames described above, built at the 256 KiB bound, take 0.9 to 1.8 KB each before they are
  * rejected (the repeated-string, empty-ghost and empty-neighbor frames) or decoded (the unknown-field frame,
@@ -103,8 +104,11 @@ public final class VonWire {
      * content value on top of that shape. Content is a free String chosen by a pluggable codec, so this is a
      * ceiling. {@code P2PGhostChannel.sendBatch} sends at most 1000 ghosts per frame, so a large flush is
      * several frames; when a frame would exceed this bound the channel halves it and retries, and a single
-     * ghost that cannot fit is dropped with a WARN that names it and the cause ({@link #writeFrame} refuses
-     * the frame before any byte is written). Every other message kind is far below the bound.
+     * ghost that cannot fit is dropped ({@link #writeFrame} refuses the frame before any byte is written); a
+     * WARN naming it (bounded) and the cause is logged for the first such ghost and every 100th. The free
+     * strings are capped in {@link VonWireConverter}; a message whose capped strings together exceed this bound
+     * (for example a message-level entityId of 65,536 characters, up to 192 KB as UTF-8, beside a full
+     * neighbor list) is refused the same way.
      */
     public static final int MAX_FRAME_BYTES = 262_144;
 
@@ -187,10 +191,10 @@ public final class VonWire {
         if (first < 0) {
             return null;
         }
-        long startNanos = clock == null ? 0L : clock.nanoTime();
+        var frameTime = clock == null ? null : new FrameTime(clock.nanoTime());
         var header = new byte[4];
         header[0] = (byte) first;
-        readFully(in, header, 1, 3, "length prefix", clock, startNanos, deadlineMillis, readTimeout);
+        readFully(in, header, 1, 3, "length prefix", clock, frameTime, deadlineMillis, readTimeout);
         int length = ((header[0] & 0xFF) << 24) | ((header[1] & 0xFF) << 16)
                      | ((header[2] & 0xFF) << 8) | (header[3] & 0xFF);
         if (length <= 0 || length > MAX_FRAME_BYTES) {
@@ -199,7 +203,7 @@ public final class VonWire {
                                        + ") outside 1.." + MAX_FRAME_BYTES);
         }
         var body = new byte[length];
-        readFully(in, body, 0, length, "frame body of " + length + " bytes", clock, startNanos, deadlineMillis,
+        readFully(in, body, 0, length, "frame body of " + length + " bytes", clock, frameTime, deadlineMillis,
                   readTimeout);
         return decode(body);
     }
@@ -314,19 +318,20 @@ public final class VonWire {
     }
 
     private static void readFully(InputStream in, byte[] buf, int off, int len, String what, Clock clock,
-                                  long startNanos, long deadlineMillis, ReadTimeout readTimeout) throws IOException {
+                                  FrameTime frameTime, long deadlineMillis, ReadTimeout readTimeout) throws IOException {
         int done = 0;
         while (done < len) {
             if (clock != null) {
                 // Elapsed time comes from the monotonic counter, so a wall clock that is stepped backwards
-                // cannot give the peer more time. The max() guards a counter that is not monotonic.
-                long elapsedMillis = Math.max(0L, clock.nanoTime() - startNanos) / 1_000_000L;
+                // cannot give the peer more time. FrameTime adds up only forward movement, so a
+                // counter that is not monotonic cannot give it more time either (a step back adds nothing).
+                long elapsedMillis = frameTime.elapsedMillis(clock.nanoTime());
                 long remaining = deadlineMillis - elapsedMillis;
                 if (remaining <= 0) {
                     throw tooSlow(what);
                 }
                 if (readTimeout != null) {
-                    // remaining is at most deadlineMillis, because elapsed time is never negative (the max above).
+                    // remaining is at most deadlineMillis, because elapsed time is never negative.
                     readTimeout.set((int) Math.min(remaining, Integer.MAX_VALUE));
                 }
             }
@@ -344,6 +349,30 @@ public final class VonWire {
                                            "stream ended after " + done + " of " + len + " bytes of " + what);
             }
             done += n;
+        }
+    }
+
+    /**
+     * The time a frame has taken, measured from its first byte on the counter the caller's clock reports. It adds
+     * up the forward movement between readings and ignores a backward step, so elapsed time never decreases: a
+     * counter that steps back after 9 s of a 10 s deadline leaves 1 s, not a fresh 10 s, and it does not stall
+     * the deadline either (a plain running maximum would, until the counter climbed past its old peak). Used by
+     * one thread for one frame.
+     */
+    private static final class FrameTime {
+        private long lastNanos;
+        private long elapsedNanos;
+
+        FrameTime(long startNanos) {
+            this.lastNanos = startNanos;
+        }
+
+        long elapsedMillis(long nowNanos) {
+            if (nowNanos > lastNanos) {
+                elapsedNanos += nowNanos - lastNanos;
+            }
+            lastNanos = nowNanos;   // after a step back, later forward movement counts again from the new reading
+            return elapsedNanos / 1_000_000L;
         }
     }
 

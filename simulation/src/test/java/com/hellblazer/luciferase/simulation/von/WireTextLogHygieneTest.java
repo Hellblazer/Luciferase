@@ -27,6 +27,7 @@ import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.simulation.entity.StringEntityID;
 import com.hellblazer.luciferase.simulation.ghost.P2PGhostChannel;
+import com.hellblazer.luciferase.simulation.von.transport.VonWireConverter;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -211,6 +212,24 @@ class WireTextLogHygieneTest {
 
         assertEquals(1, eventsContaining("Error handling query"));
         assertEquals(1, eventsContaining("Failed to send error response"));
+        assertBounded();
+    }
+
+    @Test
+    void aNeighborsReplyIsCutAtTheWireLimitWithABoundedWarnAndStillFitsTheWire() throws Exception {
+        for (int i = 0; i < VonWireConverter.MAX_NEIGHBORS + 100; i++) {
+            bubble.addNeighbor(UUID.randomUUID());
+        }
+
+        transport.deliver(new Message.Query(UUID.randomUUID(), peer, transport.id, "neighbors", 1L));
+
+        var reply = transport.sent.stream().filter(Message.QueryResponse.class::isInstance)
+                                .map(Message.QueryResponse.class::cast).findFirst().orElseThrow();
+        assertEquals(VonWireConverter.MAX_NEIGHBORS, reply.responseData().split(",").length);
+        assertTrue(reply.responseData().length() <= VonWireConverter.MAX_MESSAGE_TEXT_CHARS);
+        assertEquals(1, eventsContaining("replying with " + VonWireConverter.MAX_NEIGHBORS + " of "
+                                         + (VonWireConverter.MAX_NEIGHBORS + 100) + " neighbors"));
+        VonWireConverter.toProto(MessageConverter.toTransport(reply));   // the wire accepts it
         assertBounded();
     }
 

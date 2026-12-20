@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -69,7 +70,8 @@ class LogTextTest {
         var cut = LogText.bounded("x".repeat(10_000));
         assertEquals(LogText.MAX_LOGGED_CHARS + 3, cut.length());
         assertTrue(cut.endsWith("..."));
-        assertEquals("exactly", LogText.bounded("exactly"));
+        var exactly = "exactly";
+        assertSame(exactly, LogText.bounded(exactly), "text that needs no change is returned as it is, not copied");
     }
 
     @Test

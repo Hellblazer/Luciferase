@@ -571,6 +571,55 @@ class VonWireConverterValidationTest {
                  VonWireException.Kind.INVALID_FIELD);
     }
 
+    private static TransportVonMessage migrationWith(String snapContent, String reason) {
+        var m = new TransportMigrationMessage("PrepareRequest", A, 1L, null, null, null, null, null, null, null, null,
+                                              null, snapContent, null, null, null, null, null, null, null, reason,
+                                              null, null);
+        return new TransportVonMessage("Migration", A, A, 0, 0, 0, "", 1L, null, null, null, null, null, m);
+    }
+
+    /** One test per cap on the send side: a value at the cap is accepted, one character more is refused. */
+    @Test
+    void theGhostContentCapIsEnforcedOnSend() {
+        for (int len : new int[] {VonWireConverter.MAX_CONTENT_CHARS, VonWireConverter.MAX_CONTENT_CHARS + 1}) {
+            var g = new TransportGhostData("e", 0, 0, 0, "java.lang.String", "c".repeat(len), "t", 1, 2, 3, 0, 0, 0);
+            var msg = new TransportVonMessage("GhostSync", A, A, 0, 0, 0, "", 1L, List.of(g), 1L, null, null);
+            if (len <= VonWireConverter.MAX_CONTENT_CHARS) {
+                assertDoesNotThrow(() -> VonWireConverter.toProto(msg));
+            } else {
+                assertEquals(VonWireException.Kind.INVALID_FIELD, rejectedOnSend(msg).kind());
+            }
+        }
+    }
+
+    @Test
+    void theSnapshotContentCapIsEnforcedOnSend() {
+        assertDoesNotThrow(() -> VonWireConverter.toProto(migrationWith("c".repeat(VonWireConverter.MAX_CONTENT_CHARS), null)));
+        assertEquals(VonWireException.Kind.INVALID_FIELD,
+                     rejectedOnSend(migrationWith("c".repeat(VonWireConverter.MAX_CONTENT_CHARS + 1), null)).kind());
+    }
+
+    @Test
+    void theReasonCapIsEnforcedOnSend() {
+        assertDoesNotThrow(() -> VonWireConverter.toProto(migrationWith(null, "r".repeat(VonWireConverter.MAX_REASON_CHARS))));
+        assertEquals(VonWireException.Kind.INVALID_FIELD,
+                     rejectedOnSend(migrationWith(null, "r".repeat(VonWireConverter.MAX_REASON_CHARS + 1))).kind());
+    }
+
+    @Test
+    void theMessageTextCapIsEnforcedOnSendAndAFullNeighborsReplyFitsIt() {
+        var reply = String.join(",", java.util.Collections.nCopies(VonWireConverter.MAX_NEIGHBORS, A));
+        assertTrue(reply.length() <= VonWireConverter.MAX_MESSAGE_TEXT_CHARS, "a reply of MAX_NEIGHBORS UUIDs: " + reply.length());
+        for (int len : new int[] {VonWireConverter.MAX_MESSAGE_TEXT_CHARS, VonWireConverter.MAX_MESSAGE_TEXT_CHARS + 1}) {
+            var msg = new TransportVonMessage("QueryResponse", A, A, 0, 0, 0, "q".repeat(len), 1L, null, null, null, B);
+            if (len <= VonWireConverter.MAX_MESSAGE_TEXT_CHARS) {
+                assertDoesNotThrow(() -> VonWireConverter.toProto(msg));
+            } else {
+                assertEquals(VonWireException.Kind.INVALID_FIELD, rejectedOnSend(msg).kind());
+            }
+        }
+    }
+
     @Test
     void nullOrEmptyInputIsRefusedWithoutARuntimeException() {
         assertThrows(VonWireException.class, () -> VonWireConverter.toProto(null));

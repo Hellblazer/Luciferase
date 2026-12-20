@@ -18,6 +18,7 @@
 package com.hellblazer.luciferase.simulation.von;
 
 import com.hellblazer.luciferase.simulation.von.transport.LogText;
+import com.hellblazer.luciferase.simulation.von.transport.VonWireConverter;
 import com.hellblazer.luciferase.simulation.bubble.BubbleBounds;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.common.time.Clock;
@@ -621,7 +622,16 @@ public class Bubble extends EnhancedBubble implements Node {
                     if (neighbors().isEmpty()) {
                         yield "";
                     }
-                    yield String.join(",", neighbors().stream()
+                    // The wire carries at most MAX_NEIGHBORS neighbors and caps the reply text
+                    // (VonWireConverter.MAX_MESSAGE_TEXT_CHARS is above MAX_NEIGHBORS UUIDs joined by commas), so
+                    // a longer list is cut here instead of failing on send.
+                    var all = neighbors();
+                    if (all.size() > VonWireConverter.MAX_NEIGHBORS) {
+                        log.warn("Neighbors query from {}: replying with {} of {} neighbors, the most the wire carries",
+                                 query.senderId(), VonWireConverter.MAX_NEIGHBORS, all.size());
+                    }
+                    yield String.join(",", all.stream()
+                        .limit(VonWireConverter.MAX_NEIGHBORS)
                         .map(UUID::toString)
                         .toList());
                 }

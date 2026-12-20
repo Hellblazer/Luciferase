@@ -514,12 +514,12 @@ class VonWireDecoderTest {
 
     /**
      * The converter does not forbid a message that carries both lists (no sender produces one, but the wire format
-     * allows it, and the test data's fully populated record has both). The largest such frame that fits the frame
-     * bound is 1000 typical ghosts plus 1024 neighbors with valid bounds; its decode allocation is pinned under
-     * the same generous ceiling.
+     * allows it). This is a frame of 1024 typical ghosts and 1024 neighbors with valid bounds; the test asserts it
+     * is under the frame bound and pins the same generous ceiling on its decode allocation. Frames with fatter
+     * ghosts are possible and are not measured.
      */
     @Test
-    void aFrameCarryingBothAFullGhostListAndAFullNeighborListDecodesWithinTheSameCeiling() throws Exception {
+    void aFrameCarryingBothListsDecodesWithinTheSameCeiling() throws Exception {
         var bounds = com.hellblazer.luciferase.simulation.von.TransportBubbleBounds.from(VonWireTestData.bounds1());
         var neighbors = new ArrayList<com.hellblazer.luciferase.simulation.von.TransportNeighborInfo>();
         for (int i = 0; i < VonWireConverter.MAX_NEIGHBORS; i++) {
@@ -527,7 +527,7 @@ class VonWireDecoderTest {
                 java.util.UUID.randomUUID().toString(), i, i + 0.5, i + 0.25, bounds));
         }
         var ghosts = new ArrayList<com.hellblazer.luciferase.simulation.von.TransportGhostData>();
-        for (int i = 0; i < 1000; i++) {
+        for (int i = 0; i < VonWireConverter.MAX_GHOSTS; i++) {
             ghosts.add(new com.hellblazer.luciferase.simulation.von.TransportGhostData(
                 java.util.UUID.randomUUID().toString(), i, i, i, "java.lang.String", "value-" + i,
                 java.util.UUID.randomUUID().toString(), 1L, 2L, 3L, 0f, 0f, 0f));
@@ -535,10 +535,11 @@ class VonWireDecoderTest {
         var message = new TransportVonMessage("GhostSync", VonWireTestData.A.toString(), VonWireTestData.B.toString(),
                                               1, 2, 3, null, 4L, ghosts, 5L, neighbors, null, null, null);
         var body = VonWireConverter.toProto(message).toByteArray();
-        assertTrue(body.length <= VonWire.MAX_FRAME_BYTES, "the frame is legal: " + body.length);
+        assertTrue(body.length <= VonWire.MAX_FRAME_BYTES, "the frame is under the frame bound: " + body.length);
+        assertTrue(body.length > 150_000, "the frame is a large one, not an empty shell: " + body.length);
 
         var decoded = VonWire.decode(body);
-        assertEquals(1000, decoded.ghosts().size());
+        assertEquals(VonWireConverter.MAX_GHOSTS, decoded.ghosts().size());
         assertEquals(VonWireConverter.MAX_NEIGHBORS, decoded.neighbors().size());
         long allocated = allocatedByDecode(body);
         assertTrue(allocated < 32 * ONE_MIB,
@@ -574,9 +575,9 @@ class VonWireDecoderTest {
     }
 
     /**
-     * The counter jumps back an hour on the first read. Without the {@code max(0, elapsed)} in {@code readFully} the
-     * remaining time would be an hour over the deadline and so would the timeout; with it, no timeout exceeds the
-     * deadline and the first one equals it.
+     * The counter jumps back an hour on the first read. If elapsed time could go negative, the remaining time
+     * would be an hour over the deadline and so would the timeout; no timeout exceeds the deadline, and the first
+     * one equals it.
      */
     @Test
     void aClockThatStepsBackwardNeverRaisesTheReadTimeoutAboveTheDeadline() throws IOException {
@@ -588,6 +589,62 @@ class VonWireDecoderTest {
         assertEquals(10_000, timeouts.get(0), "before the step nothing has elapsed");
         for (int t : timeouts) {
             assertTrue(t <= 10_000, "read timeout " + t + " exceeds the 10 s deadline");
+        }
+    }
+
+    /**
+     * One byte per read. The first read after the header's first byte lets 9 s pass; the next steps the counter
+     * back an hour; every later read lets 0.5 s pass.
+     */
+    private static final class StepBackAfterNineSeconds extends InputStream {
+        private final InputStream inner;
+        private final TestClock clock;
+        private final long startNanos;
+        int reads;
+
+        StepBackAfterNineSeconds(byte[] bytes, TestClock clock) {
+            this.inner = new ByteArrayInputStream(bytes);
+            this.clock = clock;
+            this.startNanos = clock.nanoTime();
+        }
+
+        @Override
+        public int read() throws IOException {
+            return inner.read();
+        }
+
+        @Override
+        public int read(byte[] buffer, int off, int len) throws IOException {
+            reads++;
+            if (reads == 1) {
+                clock.advanceNanos(9_000_000_000L);
+            } else if (reads == 2) {
+                clock.setNanos(startNanos - 3_600_000_000_000L);
+            } else {
+                clock.advanceNanos(500_000_000L);
+            }
+            return inner.read(buffer, off, Math.min(1, len));
+        }
+    }
+
+    /**
+     * 9 s of a 10 s deadline pass, then the counter steps back an hour. The peer must not get a fresh 10 s, and the
+     * deadline must not stall until the counter climbs back past its old value: 1 s of forward movement after the
+     * step ends the frame as TOO_SLOW, and no read timeout goes over what is left.
+     */
+    @Test
+    void aCounterThatStepsBackAfterNineSecondsDoesNotRestartOrStallTheDeadline() throws IOException {
+        var clock = new TestClock(10_000_000L);
+        var timeouts = new ArrayList<Integer>();
+        var stream = new StepBackAfterNineSeconds(validFrame(), clock);
+
+        var ex = assertThrows(VonWireException.class, () -> VonWire.readFrame(stream, clock, 10_000, timeouts::add));
+
+        assertEquals(VonWireException.Kind.TOO_SLOW, ex.kind());
+        assertTrue(stream.reads <= 6, "ended within 1 s of forward movement after the step; reads " + stream.reads);
+        assertEquals(10_000, timeouts.get(0));
+        for (int t : timeouts.subList(1, timeouts.size())) {
+            assertTrue(t <= 1_000, "after 9 s only 1 s is left; the timeout was " + t);
         }
     }
 

@@ -102,17 +102,20 @@ public final class VonWireConverter {
      */
     public static final int MAX_ID_CHARS = 256;
     /**
-     * Longest ghost content value or migration snapshot content, in characters. A ghost's content is an
-     * {@code EntityType} name or the string a {@code ContentCodec} produces for a small domain object; this is
-     * far above what the senders in this repository produce and well under the frame size.
+     * Longest ghost content value or migration snapshot content, in characters. A chosen ceiling. The only
+     * content the repository's own code writes is an {@code EntityType} name; any other string comes from a
+     * {@code ContentCodec} the embedding application supplies.
      */
     public static final int MAX_CONTENT_CHARS = 32_768;
-    /** Longest migration failure reason, in characters. The senders produce one sentence. */
+    /** Longest migration failure reason, in characters. A chosen ceiling; nothing in simulation/src/main sets a reason. */
     public static final int MAX_REASON_CHARS = 4_096;
     /**
      * Longest message-level {@code entityId}, in characters. It carries a Query's type (a short word) and a
-     * QueryResponse's data: the neighbor list as comma-separated UUIDs, 37 characters each, which is 38 KB at
-     * {@link #MAX_NEIGHBORS} neighbors.
+     * QueryResponse's data. The rule: the cap is above the longest reply a bubble builds. A neighbors reply is
+     * comma-separated UUIDs, 37 characters each, which is 37,887 characters at {@link #MAX_NEIGHBORS} neighbors
+     * (a test pins this), and {@code Bubble.handleQuery} cuts the reply at {@link #MAX_NEIGHBORS} with a WARN, so
+     * a bubble with more neighbors still answers. 65,536 characters are at most 192 KB as UTF-8, under
+     * {@code VonWire.MAX_FRAME_BYTES}.
      */
     public static final int MAX_MESSAGE_TEXT_CHARS = 65_536;
     /** One WARN for the first message that drops a ghost, then one for every this-many such messages. */

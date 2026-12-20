@@ -502,8 +502,9 @@ class VonWireHostileInputTest {
         server = new SocketServer(ProcessAddress.localhost("server", 0), received::add, 64, steppingClock(6_000), 5_000);
         server.start();
 
-        // Only the first byte of a frame. The clock reads 0 when the frame starts (deadline 5000) and 6000 at the
-        // next read, so the server gives up there without waiting on the socket.
+        // Only the first byte of a frame. The constructor's nanoTime probe takes the clock's reading of 0 ms, the
+        // frame starts at 6000 ms (deadline 5000) and the next read is 12000 ms, so 6 s have elapsed against 5 s
+        // and the server gives up there without waiting on the socket.
         sendAndAwaitClose(new byte[] {0}, false);
 
         var rejections = logs.await(REJECTED, 1, 10_000);
