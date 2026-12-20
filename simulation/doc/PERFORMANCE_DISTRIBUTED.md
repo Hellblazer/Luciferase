@@ -86,13 +86,25 @@ On 2026-12-17 the extended driver printed READY at 12800 entities and then no `M
 
 A node reports `MIGRATION_COUNT` only every 100 ticks. At 12800 entities every entity starts 5 units from the boundary moving at 25 units/s, so all of them cross within the first ticks, and each crossing is one `sendEntityDeparture` call inside the tick (it dispatches an asynchronous gRPC call with retry bookkeeping, so the tick does not wait for the reply, but it does the dispatch work for each entity). The first report ends up behind a burst of 12800 such calls, 24.6 s here at a load of 13 times the CPU count; where the time goes inside the burst was not profiled. The stall of 2026-12-17 did not reproduce: the first report arrived after 24.6 s on a host loaded more heavily than a laptop normally is, well inside a 60 s window. The load on 2026-12-17 was not recorded, so the cause of that stall is not established. Candidates the 2026-12-17 driver could not tell apart: a busier host than this one, and the driver's fixed timing (it started the 60 s window 15 s after launching `mvn process-classes exec:java`, so Maven's own start-up and the 12800-entity spawn came out of the window). `SimpleMigrationNode` has not changed since 0320554c except the channel constructor (`new GrpcBubbleNetworkChannel(true)`), and that commit is not a plausible cause. A per-send cost increase in `GrpcBubbleNetworkChannel` since February is not excluded: that needs the driver run on a quiet 4-CPU lab host, which was not available to this check.
 
-The driver now records the load average and CPU count of each step, waits for READY on both nodes instead of sleeping a fixed 15 or 30 s, and reports `STALLED` (both nodes alive, none reported 100 ticks) separately from `CRASHED`, so a loaded host is no longer read as the code failing. The documented range (up to 51200 entities) was not re-run.
+The driver now records the load average and CPU count of each step, waits for READY on both nodes instead of sleeping a fixed 15 or 30 s, and reports `STALLED` (both nodes alive, none reported 100 ticks) separately from `CRASHED`, so a loaded host is no longer read as the code failing.
 
 Limits of this result:
 
 - It is localhost only. No network latency was added.
 - It does not include the ghost layer, batching or the consensus step. The 2PC migration in `CrossProcessMigration` was not part of this run.
 - The entity counts are not per-bubble capacity figures.
+
+### The extended driver end to end on hellmini, 2026-12-20 (Luciferase-8znoq.64)
+
+`lab-remote --host hellmini -c lab-mac-m --fetch simulation/target/migration-scaling -- sh -c './mvnw -B -q install -DskipTests && bash simulation/scripts/test-migration-scaling-extended.sh'`, head 7e75ccea, a shared macOS host (the driver reported 15 CPUs; the class grants 6 cores and 10 GB, and macOS does not enforce them). The load average at the start of each step was 5.2 to 6.1, so the host was busy with other jobs. The driver ran through its steps, wrote `extended-results.txt` and the node logs to `simulation/target/migration-scaling/`, and stopped by its own rule.
+
+| Entities | Node1 | Node2 | Total in 60 s | Per second | Efficiency (driver's measure) | Status | READY after |
+|----------|-------|-------|---------------|------------|-------------------------------|--------|-------------|
+| 12800 | 30445 | 17680 | 48125 | 802 | 30% | OK | 2 s |
+| 25600 | 44766 | 19231 | 63997 | 1067 | 32% | OK | 2 s |
+| 51200 | 51200 | 0 | 51200 | 853 | -20% | OK | 2 s |
+
+What this shows: both nodes reported `MIGRATION_COUNT` in every step, including 12800 entities, so the stall seen on 2026-12-17 did not reproduce on this host at a load of 5 to 6. Its cause is still not established. At 51200 entities Node1 reports 51200 migrations and Node2 none: one departure per entity and nothing back, so the count equals the entity count and is not a throughput figure; the driver's efficiency measure compares against a hard-coded 36799 total from the 6400-entity run and says nothing about saturation of a node. The driver's stop rule ("below 20 percent") fired on that step. Whether 12800 stalls on a quiet 4-CPU host remains unmeasured.
 
 ---
 
