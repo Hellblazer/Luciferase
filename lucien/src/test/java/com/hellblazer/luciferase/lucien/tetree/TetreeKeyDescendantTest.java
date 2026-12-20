@@ -49,17 +49,22 @@ class TetreeKeyDescendantTest {
     void rangeAtALevelHoldsExactlyTheDescendants() {
         var tetree = new Tetree<LongEntityID, String>(new SequentialLongIDGenerator(), 10, (byte) 21);
         var random = new Random(20261220L);
-        // Levels on both sides of the compact/extended key boundary at level 10
+        // Chains of three levels above one point, so that keys have strict descendants; levels on both sides of the
+        // compact/extended key boundary at level 10
         for (var i = 0; i < 400; i++) {
-            var level = (byte) (1 + random.nextInt(21));
+            var level = (byte) (1 + random.nextInt(17));
             var p = new Point3f(random.nextInt(2_000_000), random.nextInt(2_000_000), random.nextInt(2_000_000));
             tetree.insert(p, level, "e" + i);
+            level += 1 + random.nextInt(2);
+            tetree.insert(p, level, "f" + i);
+            level += 1 + random.nextInt(2);
+            tetree.insert(p, level, "g" + i);
         }
         var keys = new ArrayList<TetreeKey<? extends TetreeKey<?>>>(tetree.getSpatialKeys());
         var sorted = new TreeSet<TetreeKey<? extends TetreeKey<?>>>(keys);
 
         var checked = 0;
-        var nonEmpty = 0;
+        var strictlyBelow = 0;
         for (var key : keys) {
             for (var level = key.getLevel(); level <= 21; level++) {
                 var first = key.firstDescendantAtLevel((byte) level);
@@ -77,13 +82,14 @@ class TetreeKeyDescendantTest {
                                  "key " + other + " at level " + level + (below ? " is below " : " is not below ") + key
                                  + " and must " + (below ? "" : "not ") + "be in its range");
                     checked++;
-                    if (below) {
-                        nonEmpty++;
+                    if (below && level > key.getLevel()) {
+                        strictlyBelow++;
                     }
                 }
             }
         }
-        assertTrue(nonEmpty >= keys.size(), "every key is below itself at its own level; saw " + nonEmpty);
+        // Self-membership at a key's own level does not count: each chain gives three strict key/descendant pairs
+        assertTrue(strictlyBelow >= 1000, "the fixture must have many strict descendants, saw " + strictlyBelow);
         assertTrue(checked > 10_000, "the check must examine many key/level pairs, saw " + checked);
     }
 

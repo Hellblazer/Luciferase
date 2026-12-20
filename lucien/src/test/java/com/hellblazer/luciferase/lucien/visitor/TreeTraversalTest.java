@@ -379,6 +379,37 @@ public class TreeTraversalTest {
     }
 
     /**
+     * Two disjoint subtrees: a chain at levels 5 to 8 and a chain at levels 6 and 7 in another level-5 cell. A region
+     * that holds both starts a traversal at every node in it. Draining the queue once per start node would visit the
+     * first chain down to level 8 before the second chain's level-6 node, and the reported levels would go back from
+     * 8 to 6. With one queue for the whole region they never decrease.
+     */
+    @ParameterizedTest
+    @EnumSource(value = TraversalStrategy.class, names = { "BREADTH_FIRST", "LEVEL_ORDER" })
+    public void testBreadthFirstRegionLevelsNeverDecreaseAcrossDisjointSubtrees(TraversalStrategy strategy) {
+        var a = new Point3f(100f, 100f, 100f);
+        var b = new Point3f(70_000f, 100f, 100f);
+        for (var level = (byte) 5; level <= 8; level++) {
+            octree.insert(a, level, "a" + level);
+        }
+        for (var level = (byte) 6; level <= 7; level++) {
+            octree.insert(b, level, "b" + level);
+        }
+        assertEquals(6, octree.nodeCount(), "fixture: two disjoint chains");
+
+        var recorder = new Recorder();
+        octree.traverseRegion(recorder, new Spatial.Cube(0, 0, 0, 80_000), strategy);
+
+        assertEquals(6, recorder.order.size(), "every node of both chains is in the region");
+        assertEquals(6, new HashSet<>(recorder.order).size(), "a node must not be visited twice");
+        for (var i = 1; i < recorder.levels.size(); i++) {
+            assertTrue(recorder.levels.get(i) >= recorder.levels.get(i - 1),
+                       "reported levels went back: " + recorder.levels);
+        }
+        assertEquals(5, recorder.levels.get(0), "the shallowest start node comes first");
+    }
+
+    /**
      * Luciferase-lsy13: IN_ORDER is documented as carrying no distinct spatial-traversal behavior — for the
      * (non-binary) Octree/Tetree it is treated identically to PRE_ORDER. Lock that contract so the documented
      * alias can't silently drift: the node visit order under IN_ORDER must equal the order under PRE_ORDER.

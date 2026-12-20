@@ -235,4 +235,74 @@ class SparseTreeTraversalTest {
             }
         }
     }
+
+    /** Check that every strategy visits each node once, with the nearest present ancestor as parent and depth below it. */
+    @SuppressWarnings({ "unchecked", "rawtypes" })
+    private static void checkStructure(String label, AbstractSpatialIndex index, int expectedNodes, int expectedRoots,
+                                       int expectedMaxDepth) {
+        assertEquals(expectedNodes, index.getSpatialKeys().size(), label + ": fixture size");
+        Set keys = new HashSet<>(index.getSpatialKeys());
+        for (var strategy : TraversalStrategy.values()) {
+            var recorder = record(index, strategy);
+            assertEquals(expectedNodes, recorder.order.size(), label + " " + strategy + " visits every node");
+            assertEquals(keys, new HashSet<>(recorder.order), label + " " + strategy + " visits each node once");
+            var depth = new HashMap<Object, Integer>();
+            for (var i = 0; i < recorder.order.size(); i++) {
+                depth.put(recorder.order.get(i), (Integer) recorder.levels.get(i));
+            }
+            var roots = 0;
+            for (var key : (List<SpatialKey>) recorder.order) {
+                var expected = nearestPresentAncestor(key, keys);
+                assertEquals(expected, recorder.parents.get(key), label + " " + strategy + ": parent of " + key);
+                assertEquals(expected == null ? 0 : depth.get(expected) + 1, depth.get(key),
+                             label + " " + strategy + ": depth of " + key);
+                if (expected == null) {
+                    roots++;
+                }
+            }
+            assertEquals(expectedRoots, roots, label + " " + strategy + ": roots");
+            assertEquals(expectedMaxDepth, depth.values().stream().mapToInt(Integer::intValue).max().orElseThrow(),
+                         label + " " + strategy + ": deepest node");
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    @SuppressWarnings({ "unchecked", "rawtypes" })
+    void aNodeWithoutEntitiesAboveOthersIsVisited(Kind kind) {
+        // The 11th entity in one level-10 cell (limit 10) splits it, which empties the cell and leaves it above its
+        // children. No entity is inserted after that: an insert into an empty split node goes into the node again.
+        var index = newIndex(kind);
+        // Points with y < z < x, which is inside one Tetree cell at level 10, and spread over both halves of x
+        for (var i = 0; i < 11; i++) {
+            index.insert(new Point3f(1000f + 80f * i, 100f + 10f * i, 500f + 30f * i), (byte) 10, "e" + i);
+        }
+        var emptyNodes = new int[1];
+        index.traverse(new AbstractTreeVisitor() {
+            @Override
+            public boolean visitNode(SpatialIndex.SpatialNode node, int level, SpatialKey parentIndex) {
+                if (node.entityIds().isEmpty()) {
+                    emptyNodes[0]++;
+                }
+                return true;
+            }
+        }, TraversalStrategy.DEPTH_FIRST);
+        assertTrue(emptyNodes[0] >= 1, kind + ": fixture has an empty node with nodes below it");
+        var nodes = index.getSpatialKeys().size();
+        assertTrue(nodes > 2, kind + ": the split made children, saw " + nodes + " nodes");
+        checkStructure(kind + " empty parent", index, nodes, 1, 1);
+    }
+
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void aChainCrossingLevelTenToEleven(Kind kind) {
+        // Tetree keys above level 10 are a different key class; the chain 9, 10, 11, 13 crosses it. The two other
+        // nodes are separate roots.
+        var index = newIndex(kind);
+        var point = new Point3f(300_000f, 5_000f, 7_000f);
+        for (var level : new byte[] { 9, 10, 11, 13 }) {
+            index.insert(point, level, "chain" + level);
+        }
+        checkStructure(kind + " chain", index, 4, 1, 3);
+    }
 }

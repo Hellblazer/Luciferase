@@ -82,6 +82,16 @@ public interface EntityLifecycleGeometry<Key extends SpatialKey<Key>, ID extends
     /** Hook for subclasses to handle node subdivision (overridden by Tetree). */
     void handleNodeSubdivision(Key spatialIndex, byte level, SpatialNodeImpl<ID> node);
 
+    /** Whether the index subdivides nodes into children; false when {@link #handleNodeSubdivision} does nothing. */
+    boolean hasNodeHierarchy();
+
+    /**
+     * The child cell of the node at {@code level} that {@link #handleNodeSubdivision} would put an entity at
+     * {@code position} in. The subdivision records this cell when it declines a split, and the insert path compares it
+     * with the next entity's.
+     */
+    Key subdivisionChildOf(Key spatialIndex, byte level, Point3f position);
+
     /** Hook for subclasses to react when a node is removed (overridden by Tetree). */
     void onNodeRemoved(Key spatialIndex);
 

@@ -181,7 +181,7 @@ implements SpatialIndex<Key, ID, Content>,
         this.maxEntitiesPerNode = maxEntitiesPerNode;
         this.maxDepth = maxDepth;
         this.spanningPolicy = Objects.requireNonNull(spanningPolicy);
-        this.spatialIndex = new ConcurrentSkipListMap<>();
+        this.spatialIndex = createSpatialIndexMap();
         this.lock = new ReentrantReadWriteLock();
         this.balancingStrategy = new DefaultBalancingStrategy<>(0.25, 0.9, 0.3, 60000, maxEntitiesPerNode);
         this.treeBalancer = createTreeBalancer();
@@ -1769,6 +1769,16 @@ implements SpatialIndex<Key, ID, Content>,
         }
 
         @Override
+        public boolean hasNodeHierarchy() {
+            return AbstractSpatialIndex.this.hasNodeHierarchy();
+        }
+
+        @Override
+        public Key subdivisionChildOf(Key spatialIndex, byte level, Point3f position) {
+            return AbstractSpatialIndex.this.subdivisionChildOf(spatialIndex, level, position);
+        }
+
+        @Override
         public void onNodeRemoved(Key spatialIndex) {
             AbstractSpatialIndex.this.onNodeRemoved(spatialIndex);
         }
@@ -2145,6 +2155,14 @@ implements SpatialIndex<Key, ID, Content>,
     }
 
     /**
+     * The map that holds the nodes, in key order. It is created while the constructor runs, so an override must not
+     * use the state of its own class. A test overrides it to count lookups.
+     */
+    protected ConcurrentNavigableMap<Key, SpatialNodeImpl<ID>> createSpatialIndexMap() {
+        return new ConcurrentSkipListMap<>();
+    }
+
+    /**
      * Get child nodes of a given node: the nearest nodes below it that are present in the index. Default
      * implementation returns an empty list, for indices that keep no hierarchy between their nodes; those also leave
      * {@link #hasNodeHierarchy()} false, so every node is a root. Hierarchical subclasses return
@@ -2163,13 +2181,29 @@ implements SpatialIndex<Key, ID, Content>,
         return false;
     }
 
+    /** A range of keys at one level, ends included. */
+    private record Span<K>(K lo, K hi) {}
+
     /**
-     * The nearest nodes below {@code node} that are present in the index, in key order: a present node whose nearest
-     * present ancestor is {@code node}. A child at {@code level + 1} is one; so is a node several levels down when the
-     * levels between it and {@code node} hold no node, which is what an index holds when entities are inserted at
-     * different levels. The key type must support {@link SpatialKey#firstDescendantAtLevel} and order its keys level
-     * first, which MortonKey and TetreeKey do: the descendants of a key at one level are then one subrange of the
-     * index, and the deepest level present is the level of its last key.
+     * The nearest nodes below {@code node} that are present in the index: a present node whose nearest present
+     * ancestor is {@code node}. A child at {@code level + 1} is one; so is a node several levels down when the levels
+     * between it and {@code node} hold no node, which is what an index holds when entities are inserted at
+     * different levels. The result is in level order, and in key order within a level.
+     *
+     * <p>The key type must support {@link SpatialKey#firstDescendantAtLevel} and order its keys level first, which
+     * MortonKey and TetreeKey do: the descendants of a key at one level are then one subrange of the index, and the
+     * deepest level present is the level of its last key.
+     *
+     * <p><b>Cost.</b> One pass per level below {@code node}, down to the deepest level present, and no walk up a
+     * key's {@code parent()} chain. A pass finds its first key with {@code ceilingKey}; when it meets a key under a
+     * nearest descendant found at a shallower level it jumps past that descendant's whole range with one
+     * {@code higherKey}, so a key below a nearer one is never visited. For a node with {@code c} nearest descendants
+     * and {@code D} levels below it, the lookups are at most about {@code c * D} (each pass jumps over each found
+     * descendant once, and finds each new one with one lookup), plus {@code D} to start the passes, and sorting the
+     * jump ranges costs {@code c log c} per pass. Every node is the nearest descendant of at most one node, so over
+     * a full traversal the {@code c} sum to the node count {@code N}: the cost is {@code O(N * D)} lookups with
+     * {@code D} at most 21, linear in {@code N}. The earlier version scanned every present key at every deeper level
+     * and walked {@code parent()} for each, which is {@code O(N * D^2)} or worse.
      */
     protected List<Key> nearestPresentDescendants(Key node) {
         var result = new ArrayList<Key>();
@@ -2183,26 +2217,33 @@ implements SpatialIndex<Key, ID, Content>,
         } catch (NoSuchElementException e) {
             return result; // emptied concurrently
         }
+        var foundAbove = 0; // the entries of result found at shallower levels than the one being scanned
         for (var l = (byte) (level + 1); l <= deepest; l++) {
-            var lo = node.firstDescendantAtLevel(l);
             var hi = node.lastDescendantAtLevel(l);
-            for (var key : spatialIndex.subMap(lo, true, hi, true).keySet()) {
-                if (l == level + 1 || !hasPresentAncestorBelow(key, level)) {
+            // The level-l ranges of the nearest descendants found so far, in key order: the keys in them are not
+            // nearest descendants of node.
+            var covered = new ArrayList<Span<Key>>(foundAbove);
+            for (var i = 0; i < foundAbove; i++) {
+                var found = result.get(i);
+                covered.add(new Span<>(found.firstDescendantAtLevel(l), found.lastDescendantAtLevel(l)));
+            }
+            covered.sort((a, b) -> a.lo().compareTo(b.lo()));
+            var next = 0;
+            var key = spatialIndex.ceilingKey(node.firstDescendantAtLevel(l));
+            while (key != null && key.compareTo(hi) <= 0) {
+                while (next < covered.size() && covered.get(next).hi().compareTo(key) < 0) {
+                    next++;
+                }
+                if (next < covered.size() && covered.get(next).lo().compareTo(key) <= 0) {
+                    key = spatialIndex.higherKey(covered.get(next).hi()); // under a nearer descendant: jump past it
+                } else {
                     result.add(key);
+                    key = spatialIndex.higherKey(key);
                 }
             }
+            foundAbove = result.size();
         }
         return result;
-    }
-
-    /** Whether some present node lies strictly between {@code key} and the ancestor at {@code level}. */
-    private boolean hasPresentAncestorBelow(Key key, byte level) {
-        for (var p = key.parent(); p != null && p.getLevel() > level; p = p.parent()) {
-            if (spatialIndex.containsKey(p)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /**
@@ -2249,6 +2290,13 @@ implements SpatialIndex<Key, ID, Content>,
      * key order. Entities inserted at different levels, or in places far apart, give several roots at different
      * levels, and a node whose parent level holds no node is a root when no higher ancestor is present either. An
      * index without a node hierarchy ({@link #hasNodeHierarchy()} false) has every node as a root.
+     *
+     * <p><b>Effect on the default {@code rebalanceTree()}.</b> The default balancer rebalances from each root. For
+     * Prism and SFCArrayIndex that changes nothing (Prism has its own balancer and SFCArrayIndex a no-op one). Of the
+     * indices that keep no hierarchy only PyramidIndex uses the default balancer. Before, its roots were the nodes at
+     * the shallowest level present, and now every node is a root, so a rebalance visits every node once instead of
+     * those few. The visit is a constant amount of work and changes nothing, because the default {@code splitNode}
+     * and {@code findSiblings} do nothing: the cost is linear in the node count, the result is the same.
      */
     protected Set<Key> getRootNodes() {
         var roots = new LinkedHashSet<Key>();
@@ -2364,6 +2412,15 @@ implements SpatialIndex<Key, ID, Content>,
      */
     protected void handleNodeSubdivision(Key spatialIndex, byte level, SpatialNodeImpl<ID> node) {
         // Default: no subdivision. Subclasses can override
+    }
+
+    /**
+     * The child cell of the node {@code spatialIndex} at {@code level} that {@link #handleNodeSubdivision} assigns an
+     * entity at {@code position} to. The default is the cell at the next level that holds the position; an index whose
+     * subdivision assigns by another rule (Tetree's containment test) overrides it to use the same rule.
+     */
+    protected Key subdivisionChildOf(Key spatialIndex, byte level, Point3f position) {
+        return calculateSpatialIndex(position, (byte) (level + 1));
     }
 
     /**

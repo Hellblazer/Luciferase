@@ -40,7 +40,7 @@ those totals are not known in advance.
 - `PRE_ORDER`: the same visiting order as `DEPTH_FIRST`.
 - `POST_ORDER`: visits a node's children first, then `visitNode` for the node, then its entities, then `leaveNode`. Because the children are already visited, a `false` from `visitNode` cannot skip them. It skips only that node's entity visits and `leaveNode`.
 - `IN_ORDER`: treated as `PRE_ORDER`, because spatial trees have no left and right child.
-- `BREADTH_FIRST` and `LEVEL_ORDER`: a FIFO queue of pending nodes. `traverse` queues every root before it drains the queue once, so the reported levels never decrease across roots. `traverseRegion` queues all the region's nodes, shallowest first, and drains once; each region node reports its own key level, and its descendants follow in queue order. `traverseFrom` queues its one start node. A node's children are queued when the node is visited, so `leaveNode` runs before they are visited, and `childCount` counts the children queued. `visitNode` receives the same `parentIndex` as under the other strategies.
+- `BREADTH_FIRST` and `LEVEL_ORDER`: a FIFO queue of pending nodes. `traverse` queues every root before it drains the queue once, so the reported levels never decrease across roots. `traverseRegion` queues all the region's nodes, shallowest first, and drains once; every region node reports its own key level, because all of them are queued before any child is, so none is reached as a descendant of another; children follow in queue order. `traverseFrom` queues its one start node. A node's children are queued when the node is visited, so `leaveNode` runs before they are visited, and `childCount` counts the children queued. `visitNode` receives the same `parentIndex` as under the other strategies.
 
 Under every strategy except `POST_ORDER`, `visitNode` runs before the node's children are processed, so it sees a parent
 before its children. Under `POST_ORDER` the order is reversed.
@@ -50,7 +50,7 @@ before its children. Under `POST_ORDER` the order is reversed.
 `TraversalContext<Key, ID>` (in `visitor/`) is created once per traversal. It holds:
 
 - the set of visited node keys, which prevents a node from being visited twice;
-- the FIFO queue used by the breadth-first strategies;
+- the FIFO queue used by the breadth-first strategies, with the reported level, parent and start level of each queued node;
 - counters for nodes and entities visited.
 
 Callers do not create a context. The index does, and the context is not part of the public traversal API.
@@ -66,12 +66,12 @@ void traverseFrom(TreeVisitor<Key, ID, Content> visitor, TraversalStrategy strat
 void traverseRegion(TreeVisitor<Key, ID, Content> visitor, Spatial region, TraversalStrategy strategy);
 ```
 
-- `traverse` visits every node in the index once, in every strategy. It starts from the root nodes (`getRootNodes()`) and
+- `traverse` visits every non-empty node, and every empty node that has a present node below it, once, in every strategy. It starts from the root nodes (`getRootNodes()`) and
   follows `getChildNodes`. A root is a node with no ancestor in the index, found by walking `parent()`; entities
   inserted at different levels or far apart leave several roots, at different levels. The children of a node are the
   nearest nodes below it that are present, so a child can be several levels below its parent when the levels between hold
   no node. Octree and Tetree work this way. Prism, Pyramid and the flat SFC array keep no node hierarchy, so every node
-  in them is a root with no children. An empty node that has no node below it is skipped, as before.
+  in them is a root with no children. An empty node with no present node below it is skipped, as before.
 - `traverseFrom` starts at one node. If the node does not exist, the visitor gets `beginTraversal(0, 0)` and
   `endTraversal(0, 0)`, and nothing else.
 - `traverseRegion` runs `spatialRangeQuery` for the region and starts a traversal at each node the query returns,
@@ -80,7 +80,7 @@ void traverseRegion(TreeVisitor<Key, ID, Content> visitor, Spatial region, Trave
 `traverse` reports depth from the root: level 0 for every root node, whatever the root's key level, and each descendant one
 more than its parent's reported level. `traverseFrom` reports the start node's key level, and each descendant one more than
 its parent's reported level (the depth from the start, not the descendant's key level, when levels are missing).
-`traverseRegion` reports each region node's key level. So one node can be reported at different levels by different entry
+`traverseRegion` reports a region node at its own key level, unless a depth-first strategy reaches it as a descendant of an earlier region node: it is then visited from that node, one level below the level reported for its parent, with that node as parent. The breadth-first strategies queue every region node first, so each reports its own key level. So one node can be reported at different levels by different entry
 points. That is the contract (owner decision 2026-12-20, bead `y9noe`); `NodeCountVisitor` and depth-limited visitors read
 the level from `traverse` as a relative depth. In all three methods, `getMaxDepth()` counts generations below the start
 node, not the reported level.
