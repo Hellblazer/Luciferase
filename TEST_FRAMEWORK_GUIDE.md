@@ -352,7 +352,7 @@ If a test suspected of flakiness:
 
 ### Clock Interface
 
-Status (scan on 2026-12-20): 57 raw clock reads remain in `src/main` outside `Clock.java`, all in lucien: 49 of `System.currentTimeMillis()` or `System.nanoTime()` and 8 of a no-argument `Instant.now()` or `LocalDateTime.now()`. The breakdown is in the H3 Epic Phase Breakdown below. `NoRawSystemTimeGuardTest` (`common`) fails on a new raw read in any module and on a lucien file whose count is not exactly its allowance.
+Status (scan on 2026-12-20): 57 raw clock reads remain in `src/main` outside `Clock.java`, all in lucien: 49 of `System.currentTimeMillis()` or `System.nanoTime()` and 8 of a no-argument `Instant.now()` or `LocalDateTime.now()`. The breakdown is in the H3 Epic Phase Breakdown below. `NoRawSystemTimeGuardTest` (`common`) fails on a read that matches its patterns (listed under H3 Epic Phase Breakdown) in any module, and on a lucien file whose count is not exactly its allowance. Code it does not match, such as `System.currentTimeMillis` reached through reflection, is not caught.
 
 **Core Abstraction** (`common/src/main/java/com/hellblazer/luciferase/common/time/Clock.java`):
 ```java
@@ -364,13 +364,17 @@ public interface Clock {
 }
 ```
 
-**Standard Pattern (Regular Classes)**:
+**Standard Pattern (new code)**: a constructor overload that delegates with `Clock.system()`, and a `final` field.
 ```java
 public class MyService {
-    private volatile Clock clock = Clock.system();
+    private final Clock clock;
 
-    public void setClock(Clock clock) {
-        this.clock = clock;
+    public MyService() {
+        this(Clock.system());
+    }
+
+    public MyService(Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     public void doWork() {
@@ -382,13 +386,14 @@ public class MyService {
 @Test
 void testTimeBasedBehavior() {
     var testClock = new TestClock(1000L);
-    var service = new MyService();
-    service.setClock(testClock);
+    var service = new MyService(testClock);
     service.doWork();
     testClock.advance(500);  // Time travel!
     service.doWork();
 }
 ```
+
+**Setter form (where the constructor cannot take the clock)**: a `volatile Clock` field with a `setClock` method, for a class hierarchy where constructor chaining is impractical (`AbstractOptimizationPipeline`) or an object a framework constructs (`OctreeRenderer`, built by JavaFX application code). `DAGBuilder.withClock` is the builder form. Read the volatile field once into a local for each timed interval so both ends of the interval use one clock. A class that already has a setter keeps it.
 
 **TestClock**: one class, `com.hellblazer.luciferase.common.time.TestClock`, in the `common` test-jar. A module uses it by adding `common` with `<type>test-jar</type>` and `<scope>test</scope>` to its test dependencies. It has `TestClock()` (system time), `TestClock(long)`, `advance(long)`, `setTime(long)`, `advanceNanos(long)` and `setNanos(long)`. `advance` and `setTime` move `currentTimeMillis()` and `nanoTime()` together (`nanoTime() == millis * 1_000_000`); `advanceNanos` and `setNanos` move `nanoTime()` only. A module built alone with `-pl` resolves the test-jar from the local Maven repository, so run `./mvnw install -DskipTests` once first (the compile job in `maven.yml` does).
 
@@ -396,17 +401,17 @@ void testTimeBasedBehavior() {
 
 ### H3 Epic Phase Breakdown
 
-The H3 epic plan (`simulation/doc/H3_DETERMINISM_EPIC.md`) has its own phase counts from an earlier date. They are not re-checked here. The current recount, from `src/main` outside `Clock.java`, comments and string literals excluded, on 2026-12-20 (the guard's patterns: `System.currentTimeMillis` and `nanoTime`, a `System.*` static import, no-argument `now()` of the `java.time` types, `new Date()`, `Calendar.getInstance`, `java.time.Clock.system*`):
+The H3 epic plan (`simulation/doc/H3_DETERMINISM_EPIC.md`) has its own phase counts from an earlier date. They are not re-checked here. The current recount, from `src/main` outside `Clock.java`, comments and string literals excluded, on 2026-12-20 (the guard's patterns: `System.currentTimeMillis` and `nanoTime`, as a call or a method reference, and a `System.*` static import; `now(...)` of `Instant`, `LocalDateTime`, `LocalDate`, `LocalTime`, `ZonedDateTime`, `OffsetDateTime`, `OffsetTime`, `Year`, `YearMonth` and `MonthDay` with no argument or a zone argument, as `Type::now`, or as a static import, where `now(clock)` with a clock the class was given is not counted; `new Date()`; `Calendar.getInstance`; `Clock.systemUTC`, `Clock.systemDefaultZone` and `java.time.Clock.system`, called or referenced):
 
 - lucien: 57 (49 `System` reads, 8 `now()` reads), in 18 files; bead `Luciferase-mt7hi`
 - render, portal, simulation, common, sentry, lucien-distributed, grpc: 0
 - Total: 57
 
-On 2026-12-16 the count was 175: lucien 48, render 104, portal 19, simulation 4. Bead `Luciferase-c79fg` converted render, portal and simulation.
+On 2026-12-16 the count was 175: lucien 48, render 104, portal 19, simulation 4. Bead `Luciferase-c79fg` converted render and portal to an injected `Clock`. In simulation, the example nodes `TwoNodeExample`, `SimpleCapacityNode` and `SimpleMigrationNode` read a fixed `Clock.system()` constant (nothing can inject there), and `GrpcBubbleNetworkChannel` stamps its responses from its clock.
 
 ### Best Practices
 
-1. **Constructor overload that delegates with `Clock.system()`**: the class takes its clock in a `final` field, so there is no visibility question and no window where the clock is unset. Use a `volatile Clock` field with a setter only where a subclass hierarchy makes constructor chaining impractical (`AbstractOptimizationPipeline`), and read the field once into a local for each timed interval so both ends of the interval use one clock
+1. **Constructor overload that delegates with `Clock.system()`**: the form for new code. The class takes its clock in a `final` field, so there is no visibility question and no window where the clock is unset. Use a `volatile Clock` field with a setter where a class hierarchy or a framework-constructed object needs it (`AbstractOptimizationPipeline`, `OctreeRenderer`), `DAGBuilder.withClock` as the builder form, and leave existing setter-style classes as they are. Read a volatile clock once into a local for each timed interval so both ends of the interval use one clock
 2. **Keep the old constructor**: the overload that adds a `Clock` sits beside the existing one, which passes `Clock.system()`, so existing callers do not change
 3. **Default to Clock.system()**: Production defaults to system clock
 4. **For records**: Take the timestamp from a `Clock` passed to the constructor (see CONTRIBUTING.md)
@@ -625,8 +630,8 @@ VERBOSE_TESTS=true mvn test
 **Cause**: Code not yet migrated (H3 Epic Phases 2-4)
 
 **Solution**:
-1. Inject Clock field: `private volatile Clock clock = Clock.system();`
-2. Add setter: `public void setClock(Clock clock) { this.clock = clock; }`
+1. Add a `final Clock clock` field and a constructor overload that takes it; the existing constructor delegates with `Clock.system()`
+2. Where a class hierarchy or a framework-constructed object cannot take it in the constructor, use `private volatile Clock clock = Clock.system();` and `public void setClock(Clock clock) { this.clock = clock; }`
 3. Use in code: `clock.currentTimeMillis()` instead of `System.currentTimeMillis()`
 4. Update tests with TestClock injection (`com.hellblazer.luciferase.common.time.TestClock`)
 

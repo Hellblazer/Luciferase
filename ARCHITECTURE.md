@@ -220,16 +220,20 @@ Application code that wants them must construct them itself. `simulation/doc/ARC
 
 The `Clock` interface is described under Key Design Principles, section 4. The H3 determinism epic, `simulation/doc/H3_DETERMINISM_EPIC.md`, records the design. Its own phase counts predate the recount below.
 
-Raw time reads: on 2026-12-20, after bead `Luciferase-c79fg`, `src/main` outside `Clock.java` holds 57 raw reads of the wall or monotonic clock, all in 18 lucien files: 49 of `System.currentTimeMillis()` or `System.nanoTime()` and 8 of a no-argument `Instant.now()`, `LocalDateTime.now()` or similar. Render, portal, simulation, common, sentry, lucien-distributed and grpc have none. `NoRawSystemTimeGuardTest` in `common` scans every module in the root pom, comments and string literals excluded, and fails on any raw read that is not in its allowance, a map from file to the exact count it may keep (`Clock.java` 3, and the lucien files for `Luciferase-mt7hi`). The allowance can only shrink: a file whose count drops below its entry fails the test until the entry is lowered.
+Raw time reads: on 2026-12-20, after bead `Luciferase-c79fg`, `src/main` outside `Clock.java` holds 57 raw reads of the wall or monotonic clock, all in 18 lucien files: 49 of `System.currentTimeMillis()` or `System.nanoTime()` and 8 of a no-argument `Instant.now()`, `LocalDateTime.now()` or similar. Render, portal, simulation, common, sentry, lucien-distributed and grpc have none. `NoRawSystemTimeGuardTest` in `common` scans every module in the root pom, comments and string literals excluded, and fails on a read that matches its patterns and is not in its allowance. The patterns are `System.currentTimeMillis` and `nanoTime` (call or method reference), a `System.*` static import, `now(...)` of the `java.time` date and time types with no argument or a zone argument (also `Type::now` and a static import; `now(clock)` with a clock the class was given is not counted), `new Date()`, `Calendar.getInstance`, and `Clock.systemUTC`, `systemDefaultZone` and `java.time.Clock.system`. The allowance is a map from file to the exact count it may keep (`Clock.java` 3, and the lucien files for `Luciferase-mt7hi`). The allowance can only shrink: a file whose count drops below its entry fails the test until the entry is lowered.
 
-Pattern (standard Clock injection):
+Pattern (standard Clock injection for new code): a constructor overload that delegates with `Clock.system()`, and a `final` field.
 
 ```java
 public class MyService {
-    private volatile Clock clock = Clock.system();
+    private final Clock clock;
 
-    public void setClock(Clock clock) {
-        this.clock = clock;
+    public MyService() {
+        this(Clock.system());
+    }
+
+    public MyService(Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     public void doWork() {
@@ -237,6 +241,8 @@ public class MyService {
     }
 }
 ```
+
+A `volatile Clock` field with a `setClock` method is the form where a class hierarchy or a framework-constructed object cannot take the clock in a constructor (`AbstractOptimizationPipeline`, `OctreeRenderer`); `DAGBuilder.withClock` is the builder form. Existing setter-style classes keep their setter.
 
 #### Network Simulation
 

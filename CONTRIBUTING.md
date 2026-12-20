@@ -134,10 +134,14 @@ For regular classes (non-record, non-static):
 import com.hellblazer.luciferase.common.time.Clock;
 
 public class MyService {
-    private volatile Clock clock = Clock.system();
+    private final Clock clock;
 
-    public void setClock(Clock clock) {
-        this.clock = clock;
+    public MyService() {
+        this(Clock.system());
+    }
+
+    public MyService(Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     public void doWork() {
@@ -148,9 +152,9 @@ public class MyService {
 }
 ```
 
-**Why `volatile`?** Ensures visibility across threads without synchronization overhead.
+**Why a constructor overload?** The `final` field needs no `volatile`, the clock is never unset, and the existing constructor keeps its signature, so existing callers do not change.
 
-**Why setter injection?** Avoids constructor changes that break existing callers.
+**When a setter instead?** Where a class hierarchy or a framework-constructed object cannot take the clock in a constructor (`AbstractOptimizationPipeline`, `OctreeRenderer`), use `private volatile Clock clock = Clock.system();` with `setClock(Clock)`, and read the field once into a local for each timed interval. `DAGBuilder.withClock` is the builder form. Existing setter-style classes keep their setter.
 
 ### Record Classes
 
@@ -177,8 +181,7 @@ void testTimeBasedBehavior() {
     // Setup deterministic clock
     var testClock = new TestClock(1000L);
 
-    var service = new MyService();
-    service.setClock(testClock);
+    var service = new MyService(testClock);
 
     // Execute behavior at T=1000ms
     service.doWork();
