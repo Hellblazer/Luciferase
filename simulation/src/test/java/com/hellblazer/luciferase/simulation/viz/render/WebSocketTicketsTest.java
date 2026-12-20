@@ -71,6 +71,82 @@ class WebSocketTicketsTest {
     }
 
     @Test
+    void atTheCap_theEldestIsDropped_andTheNewestRedeems() {
+        var first = tickets.issue();
+        var second = tickets.issue();
+        for (int i = 2; i < WebSocketTickets.MAX_OUTSTANDING; i++) {
+            tickets.issue();
+        }
+        assertEquals(WebSocketTickets.MAX_OUTSTANDING, tickets.outstanding());
+
+        var newest = tickets.issue();   // one past the cap
+
+        assertEquals(WebSocketTickets.MAX_OUTSTANDING, tickets.outstanding());
+        assertTrue(tickets.redeem(newest), "a flood of unspent tickets never turns the newest away");
+        assertFalse(tickets.redeem(first), "the eldest was dropped to make room");
+        assertTrue(tickets.redeem(second), "only one entry was dropped");
+    }
+
+    @Test
+    void aFloodPastTheCap_keepsExactlyTheNewestMaxOutstanding() {
+        var issued = new java.util.ArrayList<String>();
+        int total = WebSocketTickets.MAX_OUTSTANDING + 2_000;
+        for (int i = 0; i < total; i++) {
+            issued.add(tickets.issue());
+        }
+
+        for (int i = 0; i < 2_000; i++) {
+            assertFalse(tickets.redeem(issued.get(i)), "ticket " + i + " is among the 2000 eldest");
+        }
+        for (int i = 2_000; i < total; i++) {
+            assertTrue(tickets.redeem(issued.get(i)), "ticket " + i + " is among the newest " + WebSocketTickets.MAX_OUTSTANDING);
+        }
+    }
+
+    @Test
+    void issuingDropsTheExpiredEntries() {
+        for (int i = 0; i < 10; i++) {
+            tickets.issue();
+        }
+        clock.advance(WebSocketTickets.TTL_MS + 1);
+
+        tickets.issue();
+
+        assertEquals(1, tickets.outstanding(), "the ten expired tickets were swept");
+    }
+
+    @Test
+    void sixtyFourThreadsRedeemingOneTicket_exactlyOneWins() throws Exception {
+        int threads = 64;
+        for (int round = 0; round < 50; round++) {
+            var ticket = tickets.issue();
+            var start = new java.util.concurrent.CountDownLatch(1);
+            var wins = new java.util.concurrent.atomic.AtomicInteger();
+            var pool = new java.util.ArrayList<Thread>();
+            for (int t = 0; t < threads; t++) {
+                var thread = new Thread(() -> {
+                    try {
+                        start.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                    if (tickets.redeem(ticket)) {
+                        wins.incrementAndGet();
+                    }
+                });
+                thread.start();
+                pool.add(thread);
+            }
+            start.countDown();
+            for (var thread : pool) {
+                thread.join(60_000);
+            }
+            assertEquals(1, wins.get(), "round " + round + ": a ticket redeems once however many threads try");
+        }
+    }
+
+    @Test
     void holdsAtMostMaxOutstanding() {
         for (int i = 0; i < WebSocketTickets.MAX_OUTSTANDING + 500; i++) {
             tickets.issue();

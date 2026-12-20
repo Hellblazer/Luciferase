@@ -32,7 +32,12 @@ import java.util.List;
  *                             ({@value #DEFAULT_BIND_HOST}), so the server is reachable from this machine only.
  *                             Set it to a host or interface address to expose the server, or to
  *                             {@value #WILDCARD_BIND_HOST} to listen on every interface. Behind a non-loopback
- *                             bind, enable TLS and an API key ({@link #validate()}).
+ *                             bind, enable TLS and an API key: {@link #validate()} refuses a configuration without them, and
+ *                             {@code RenderingServer.start()} logs a warning for each one missing.
+ * @param allowedOrigins       Browser origins (scheme, host, port: {@code http://localhost:8080}) whose pages may call
+ *                             {@code POST /api/ws-ticket} from another origin. Empty by default: only a page the
+ *                             rendering server's own origin serves, or a non-browser client, can get a ticket.
+ *                             Exact origins only; {@code *} is refused. Only that one endpoint answers CORS.
  * @author hal.hildebrand
  */
 public record RenderingServerConfig(
@@ -47,7 +52,8 @@ public record RenderingServerConfig(
     PerformanceConfig performance,
     float worldMin,
     float worldMax,
-    String bindHost
+    String bindHost,
+    List<String> allowedOrigins
 ) {
     /** Bind address used when {@code bindHost} is not set: loopback, as for the VON socket transport. */
     public static final String DEFAULT_BIND_HOST = "127.0.0.1";
@@ -63,12 +69,33 @@ public record RenderingServerConfig(
                                  StreamingConfig streaming, PerformanceConfig performance,
                                  float worldMin, float worldMax) {
         this(port, upstreams, regionLevel, security, cache, build, maxEntitiesPerRegion, streaming,
-             performance, worldMin, worldMax, null);
+             performance, worldMin, worldMax, null, List.of());
+    }
+
+    /**
+     * Same as the canonical constructor with no allowed origins, so no other origin may call the ticket endpoint.
+     */
+    public RenderingServerConfig(int port, List<UpstreamConfig> upstreams, int regionLevel, SecurityConfig security,
+                                 CacheConfig cache, BuildConfig build, int maxEntitiesPerRegion,
+                                 StreamingConfig streaming, PerformanceConfig performance,
+                                 float worldMin, float worldMax, String bindHost) {
+        this(port, upstreams, regionLevel, security, cache, build, maxEntitiesPerRegion, streaming,
+             performance, worldMin, worldMax, bindHost, List.of());
     }
 
     public RenderingServerConfig {
         if (bindHost != null && bindHost.isBlank()) {
             bindHost = null;
+        }
+        allowedOrigins = allowedOrigins == null ? List.of() : List.copyOf(allowedOrigins);
+        for (var origin : allowedOrigins) {
+            if (origin == null || origin.isBlank() || origin.equals("*")
+                || !(origin.startsWith("http://") || origin.startsWith("https://"))
+                || origin.indexOf('/', origin.indexOf("//") + 2) >= 0
+                || origin.length() <= origin.indexOf("//") + 2) {
+                throw new IllegalArgumentException(
+                    "allowedOrigins takes exact origins such as http://localhost:8080 (no *, no path): " + origin);
+            }
         }
     }
 
@@ -96,13 +123,34 @@ public record RenderingServerConfig(
      */
     public RenderingServerConfig withBindHost(String host) {
         return new RenderingServerConfig(port, upstreams, regionLevel, security, cache, build,
-                                         maxEntitiesPerRegion, streaming, performance, worldMin, worldMax, host);
+                                         maxEntitiesPerRegion, streaming, performance, worldMin, worldMax, host,
+                                         allowedOrigins);
+    }
+
+    /**
+     * Copy of this configuration with the given security settings.
+     */
+    public RenderingServerConfig withSecurity(SecurityConfig newSecurity) {
+        return new RenderingServerConfig(port, upstreams, regionLevel, newSecurity, cache, build,
+                                         maxEntitiesPerRegion, streaming, performance, worldMin, worldMax, bindHost,
+                                         allowedOrigins);
+    }
+
+    /**
+     * Copy of this configuration that lets pages from {@code origins} call the ticket endpoint cross-origin.
+     */
+    public RenderingServerConfig withAllowedOrigins(List<String> origins) {
+        return new RenderingServerConfig(port, upstreams, regionLevel, security, cache, build,
+                                         maxEntitiesPerRegion, streaming, performance, worldMin, worldMax, bindHost,
+                                         origins);
     }
 
     /**
      * Validate configuration for cross-field consistency.
      * <p>
-     * Throws IllegalArgumentException if API key authentication is enabled without TLS.
+     * Throws IllegalArgumentException if API key authentication is enabled without TLS, or if the server binds
+     * beyond loopback without an API key or without TLS. {@code RenderingServer.start()} does not call it; it
+     * logs a warning for the exposed cases instead, so call this where a configuration is built.
      *
      * @throws IllegalArgumentException if configuration is invalid
      */
@@ -111,6 +159,18 @@ public record RenderingServerConfig(
             throw new IllegalArgumentException(
                 "TLS must be enabled when using API key authentication"
             );
+        }
+        if (exposedBeyondLoopback()) {
+            if (security.apiKey() == null) {
+                throw new IllegalArgumentException(
+                    "bindHost " + effectiveBindHost() + " is reachable beyond this machine: an API key is required"
+                );
+            }
+            if (!security.tlsEnabled()) {
+                throw new IllegalArgumentException(
+                    "bindHost " + effectiveBindHost() + " is reachable beyond this machine: TLS must be enabled"
+                );
+            }
         }
     }
 

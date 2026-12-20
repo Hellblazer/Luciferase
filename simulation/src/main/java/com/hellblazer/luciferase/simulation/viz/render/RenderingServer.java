@@ -195,23 +195,24 @@ public class RenderingServer implements AutoCloseable {
     }
 
     /**
-     * Sub-protocol marker for browser WebSocket authentication. A browser cannot set an Authorization
-     * header on a WebSocket, so it offers {@code [WS_AUTH_SUBPROTOCOL, base64url(apiKey)]} in
-     * Sec-WebSocket-Protocol. Javalin echoes the first offered protocol before auth runs, so the marker
-     * MUST be offered first: the key is then never echoed back, and it never appears in the URL or the
-     * access log. A handshake whose first protocol is not the marker is refused with 400 (Luciferase-fd59k).
-     */
-    static final String WS_AUTH_SUBPROTOCOL = "luciferase.bearer";
-
-    /**
-     * Sub-protocol marker for ticket authentication: the client offers
-     * {@code [WS_TICKET_SUBPROTOCOL, ticket]} where the ticket came from {@code POST /api/ws-ticket}. Same
-     * rule as {@link #WS_AUTH_SUBPROTOCOL}: the marker is offered first so only it is echoed. Unlike the key,
-     * a ticket is single-use and expires in {@link WebSocketTickets#TTL_MS} ms (Luciferase-x1was).
+     * Sub-protocol marker for ticket authentication, the only browser credential: the client offers
+     * {@code [WS_TICKET_SUBPROTOCOL, ticket]} where the ticket came from {@code POST /api/ws-ticket}. A browser
+     * cannot set an Authorization header on a WebSocket, and the long-lived key must not ride in a header a proxy
+     * or a log records, so the key is never accepted there: a ticket is single-use and expires in
+     * {@link WebSocketTickets#TTL_MS} ms. Javalin echoes the first offered protocol before auth runs, so the
+     * marker MUST be offered first: only it is echoed, never the ticket. A handshake whose first protocol is not
+     * the marker is refused with 400 (Luciferase-fd59k, Luciferase-x1was). The earlier
+     * {@code luciferase.bearer} form, which carried the key itself, is refused the same way.
      */
     static final String WS_TICKET_SUBPROTOCOL = "luciferase.ticket";
 
     private volatile WebSocketTickets wsTickets;
+
+    /** Tickets issued and not yet spent or swept (test seam: an unauthorized request must leave this at zero). */
+    long outstandingTickets() {
+        var tickets = wsTickets;
+        return tickets == null ? 0 : tickets.outstanding();
+    }
 
     /** The ticket a WebSocket upgrade offered in {@code [WS_TICKET_SUBPROTOCOL, ticket]} form, or null. */
     private static String webSocketTicket(WsContext ctx) {
@@ -226,36 +227,12 @@ public class RenderingServer implements AutoCloseable {
         return parts[1].trim();
     }
 
-    private static boolean firstProtocolIsAuthMarker(String offered) {
-        var first = offered.split(",")[0].trim();
-        return WS_AUTH_SUBPROTOCOL.equals(first) || WS_TICKET_SUBPROTOCOL.equals(first);
-    }
-
     /**
-     * The credential a WebSocket upgrade presented, in {@code "Bearer <key>"} form, or null if it
-     * presented none. The Authorization header (non-browser clients) wins; otherwise the sub-protocol
-     * pair. An undecodable sub-protocol token yields {@code "Bearer "}, which matches no key, so it is
-     * rejected and counted as a failed attempt rather than treated as missing.
+     * The credential a WebSocket upgrade presented in its Authorization header (non-browser clients), in
+     * {@code "Bearer <key>"} form, or null if it presented none.
      */
     private static String webSocketAuthorization(WsContext ctx) {
-        var authHeader = ctx.header("Authorization");
-        if (authHeader != null) {
-            return authHeader;
-        }
-        var offered = ctx.header("Sec-WebSocket-Protocol");
-        if (offered == null) {
-            return null;
-        }
-        var parts = offered.split(",");
-        if (parts.length < 2 || !WS_AUTH_SUBPROTOCOL.equals(parts[0].trim())) {
-            return null;
-        }
-        try {
-            var key = java.util.Base64.getUrlDecoder().decode(parts[1].trim());
-            return "Bearer " + new String(key, StandardCharsets.UTF_8);
-        } catch (IllegalArgumentException e) {
-            return "Bearer ";
-        }
+        return ctx.header("Authorization");
     }
 
     /**
@@ -288,7 +265,9 @@ public class RenderingServer implements AutoCloseable {
 
         regionCache = new RegionCache(
             config.cache().maxCacheMemoryBytes(),
-            ttl
+            ttl,
+            com.github.benmanes.caffeine.cache.Ticker.systemTicker(),
+            config.cache().effectiveMaxPinnedBytes()
         );
 
         // Wire Phase 2 components to region manager
@@ -395,6 +374,24 @@ public class RenderingServer implements AutoCloseable {
         // jgpu: Add authentication filter (API key)
         if (config.security().apiKey() != null) {
             wsTickets = new WebSocketTickets(() -> clock.currentTimeMillis());
+            // CORS for the ticket endpoint only, registered before the key check: a browser's preflight carries
+            // no Authorization header, so it must be answered ahead of the filter that would refuse it.
+            var allowedOrigins = java.util.Set.copyOf(config.allowedOrigins());
+            app.before("/api/ws-ticket", ctx -> {
+                var origin = ctx.header("Origin");
+                if (origin == null || !allowedOrigins.contains(origin)) {
+                    return;   // same-origin and non-browser requests send no Origin, or one that is not listed
+                }
+                ctx.header("Access-Control-Allow-Origin", origin);
+                ctx.header("Vary", "Origin");
+                if (ctx.method() == io.javalin.http.HandlerType.OPTIONS) {
+                    ctx.header("Access-Control-Allow-Methods", "POST");
+                    ctx.header("Access-Control-Allow-Headers", "Authorization");
+                    ctx.header("Access-Control-Max-Age", "600");
+                    ctx.status(204);
+                    ctx.skipRemainingHandlers();
+                }
+            });
             app.before("/api/*", ctx -> {
                 var clientHost = ctx.ip();
 
@@ -405,6 +402,7 @@ public class RenderingServer implements AutoCloseable {
                 if (authLimiter.isBlocked()) {
                     log.warn("REST auth failed - rate limit exceeded: ip={}", clientHost);
                     ctx.status(429).json(Map.of("error", "Too many failed authentication attempts"));
+                    ctx.skipRemainingHandlers();
                     return;
                 }
 
@@ -415,6 +413,7 @@ public class RenderingServer implements AutoCloseable {
                     authLimiter.recordFailedAttempt();
                     log.warn("REST auth failed - missing/malformed header: ip={}", clientHost);
                     ctx.status(401).json(Map.of("error", "Unauthorized"));
+                    ctx.skipRemainingHandlers();
                     return;
                 }
 
@@ -431,6 +430,7 @@ public class RenderingServer implements AutoCloseable {
                         log.warn("REST auth failed - invalid credentials: ip={}", clientHost);
                         ctx.status(401).json(Map.of("error", "Unauthorized"));
                     }
+                    ctx.skipRemainingHandlers();   // the endpoint must not run, or answer, for a refused request
                     return;
                 }
 
@@ -472,11 +472,10 @@ public class RenderingServer implements AutoCloseable {
         if (config.security().apiKey() != null) {
             app.wsBeforeUpgrade("/ws/render", ctx -> {
                 var offered = ctx.header("Sec-WebSocket-Protocol");
-                if (offered != null && !firstProtocolIsAuthMarker(offered)) {
+                if (offered != null && !WS_TICKET_SUBPROTOCOL.equals(offered.split(",")[0].trim())) {
                     ctx.res().setHeader("Sec-WebSocket-Protocol", null);
                     throw new io.javalin.http.BadRequestResponse(
-                        "The first offered Sec-WebSocket-Protocol must be " + WS_TICKET_SUBPROTOCOL
-                        + " or " + WS_AUTH_SUBPROTOCOL);
+                        "The first offered Sec-WebSocket-Protocol must be " + WS_TICKET_SUBPROTOCOL);
                 }
             });
         }
@@ -556,11 +555,31 @@ public class RenderingServer implements AutoCloseable {
         // Start Phase 3 streaming
         regionStreamer.start();
 
-        if (config.exposedBeyondLoopback() && (config.security().apiKey() != null && !config.security().tlsEnabled())) {
-            log.warn("RenderingServer listens on {} without TLS and carries an API key: the key travels in clear text",
-                     config.effectiveBindHost());
-        }
+        warnIfExposed();
         app.start(config.effectiveBindHost(), config.port());
+    }
+
+    /**
+     * Log, at start, what a listener reachable beyond this machine lacks: an API key (anyone who can connect reads
+     * entity positions, metrics and the stream) or TLS (an API key and every frame cross the network in clear text).
+     * The two cases have their own messages. Starting is not refused, so a deliberate bind keeps working;
+     * {@link RenderingServerConfig#validate()} is the check that refuses.
+     */
+    private void warnIfExposed() {
+        if (!config.exposedBeyondLoopback()) {
+            return;
+        }
+        var host = config.effectiveBindHost();
+        if (config.security().apiKey() == null) {
+            log.warn("RenderingServer listens on {} with no API key: anyone who can reach the port can read the entity "
+                     + "stream and /api/metrics. Configure an API key, or bind {} (loopback).",
+                     host, RenderingServerConfig.DEFAULT_BIND_HOST);
+        }
+        if (!config.security().tlsEnabled()) {
+            log.warn("RenderingServer listens on {} without TLS: {}traffic crosses the network in clear text. "
+                     + "Enable TLS or terminate it in front of this port.",
+                     host, config.security().apiKey() != null ? "the API key and all " : "all ");
+        }
     }
 
     /**

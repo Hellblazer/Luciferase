@@ -16,6 +16,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { FORMAT_ESVO, FORMAT_ESVT } from './frame-parser.js';
+import { observeCamera } from './viewer-camera.js';
 
 // ============================================================================
 // Constants
@@ -253,12 +254,7 @@ export class VoxelRenderer extends EventTarget {
      *          up: {x:number,y:number,z:number}) => void} listener
      */
     onCameraChange(listener) {
-        this._controls.addEventListener('change', () => {
-            const p = this._camera.position;
-            const t = this._controls.target;
-            const u = this._camera.up;
-            listener({ x: p.x, y: p.y, z: p.z }, { x: t.x, y: t.y, z: t.z }, { x: u.x, y: u.y, z: u.z });
-        });
+        observeCamera(this._controls, this._camera, listener);
     }
 
     /**

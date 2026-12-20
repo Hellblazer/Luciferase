@@ -8,12 +8,9 @@
  */
 package com.hellblazer.luciferase.simulation.viz.render;
 
-import com.github.benmanes.caffeine.cache.Cache;
-import com.github.benmanes.caffeine.cache.Caffeine;
-
 import java.security.SecureRandom;
-import java.time.Duration;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.function.LongSupplier;
 
 /**
@@ -21,12 +18,15 @@ import java.util.function.LongSupplier;
  * <p>
  * A browser cannot set an Authorization header on a WebSocket. Offering the long-lived API key in
  * {@code Sec-WebSocket-Protocol} puts it in a header that proxies and request logs record. Instead the client calls
- * {@code POST /api/ws-ticket} with the key (an ordinary authenticated HTTPS request), receives a random ticket, and
+ * {@code POST /api/ws-ticket} with the key (an ordinary authenticated request), receives a random ticket, and
  * offers {@code [luciferase.ticket, <ticket>]} on the upgrade. A ticket is valid for {@link #TTL_MS}, works for one
  * upgrade, and is useless afterwards, so what a log records on the WebSocket path expires within seconds.
  * <p>
- * At most {@link #MAX_OUTSTANDING} tickets are held; past that the oldest are dropped (an unused ticket then fails
- * at the upgrade and the client fetches another). Expiry is judged by the injected time source (the server's {@code Clock}).
+ * The store is an insertion-ordered map under one lock. Tickets are issued in time order, so the eldest entry is
+ * also the one closest to expiry: {@link #issue} first drops every expired entry, then, if the store is still at
+ * {@link #MAX_OUTSTANDING}, drops the eldest, so a flood of unspent tickets can never turn a newer ticket away.
+ * {@link #redeem} removes the entry under the same lock, so a ticket redeems at most once however many threads try.
+ * Expiry is judged by the injected time source (the server's {@code Clock}) and nothing else.
  */
 final class WebSocketTickets {
 
@@ -40,11 +40,8 @@ final class WebSocketTickets {
 
     private final LongSupplier clockMillis;
     private final SecureRandom random = new SecureRandom();
-    /** ticket -> issue time (ms on the time source); the cache's own expiry only reclaims memory. */
-    private final Cache<String, Long> tickets = Caffeine.newBuilder()
-                                                        .expireAfterWrite(Duration.ofMillis(TTL_MS * 4))
-                                                        .maximumSize(MAX_OUTSTANDING)
-                                                        .build();
+    /** ticket -> issue time (ms on the time source), in issue order; guarded by {@code this}. */
+    private final LinkedHashMap<String, Long> tickets = new LinkedHashMap<>();
 
     WebSocketTickets(LongSupplier clockMillis) {
         this.clockMillis = clockMillis;
@@ -55,24 +52,46 @@ final class WebSocketTickets {
         var bytes = new byte[TICKET_BYTES];
         random.nextBytes(bytes);
         var ticket = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-        tickets.put(ticket, clockMillis.getAsLong());
+        synchronized (this) {
+            long now = clockMillis.getAsLong();
+            dropExpired(now);
+            while (tickets.size() >= MAX_OUTSTANDING) {
+                var eldest = tickets.entrySet().iterator();
+                eldest.next();
+                eldest.remove();
+            }
+            tickets.put(ticket, now);
+        }
         return ticket;
     }
 
     /**
-     * Spend a ticket. True exactly once per issued ticket, and only within {@link #TTL_MS} of issue.
+     * Spend a ticket. True exactly once per issued ticket, and only within {@link #TTL_MS} of issue. An expired
+     * ticket is spent by the attempt too.
      */
     boolean redeem(String ticket) {
         if (ticket == null || ticket.isEmpty()) {
             return false;
         }
-        var issuedAt = tickets.asMap().remove(ticket);
-        return issuedAt != null && clockMillis.getAsLong() - issuedAt <= TTL_MS;
+        Long issuedAt;
+        long now;
+        synchronized (this) {
+            issuedAt = tickets.remove(ticket);
+            now = clockMillis.getAsLong();
+        }
+        return issuedAt != null && now - issuedAt <= TTL_MS;
     }
 
     /** Tickets held, expired or not (for tests and metrics). */
-    long outstanding() {
-        tickets.cleanUp();
-        return tickets.estimatedSize();
+    synchronized long outstanding() {
+        return tickets.size();
+    }
+
+    /** Entries are in issue order, so the expired ones are a prefix. Caller holds the lock. */
+    private void dropExpired(long now) {
+        var it = tickets.entrySet().iterator();
+        while (it.hasNext() && now - it.next().getValue() > TTL_MS) {
+            it.remove();
+        }
     }
 }

@@ -523,13 +523,13 @@ class RenderingServerAuthTest {
         assertEquals(10, unauthorizedCount.get(), "After successful auth, rate limiter should be reset");
     }
 
-    // ─────────── Browser-compatible credential path (Luciferase-fd59k) ───────────
+    // ─────────── Browser credential path (Luciferase-fd59k, Luciferase-x1was) ───────────
     //
-    // A browser WebSocket cannot set an Authorization header. The browser path carries the key in the
-    // Sec-WebSocket-Protocol offer: ["luciferase.bearer", base64url(apiKey)]. The server echoes the first
-    // protocol (the marker), never the key, and never reads the URL query.
+    // A browser WebSocket cannot set an Authorization header. The browser path is the ticket (below): the key
+    // itself is never accepted in the Sec-WebSocket-Protocol offer, where a proxy or a log would record it.
+    // The earlier ["luciferase.bearer", base64url(key)] form is refused at the handshake.
 
-    private static final String AUTH_MARKER = "luciferase.bearer";
+    private static final String LEGACY_MARKER = "luciferase.bearer";
 
     private static String b64url(String key) {
         return java.util.Base64.getUrlEncoder().withoutPadding()
@@ -599,14 +599,17 @@ class RenderingServerAuthTest {
         return a;
     }
 
+    /**
+     * The legacy form carried the key itself in a header a proxy or log records. It is refused whatever it carries
+     * (the right key, a wrong key, garbage), at the handshake: Javalin echoes the first offered protocol before auth
+     * runs, so the refusal must come first, and the client never gets a session.
+     */
     @Test
-    void testSubprotocolAuth_CorrectKeyAccepted() throws Exception {
-        var a = attempt("/ws/render", null, AUTH_MARKER, b64url(API_KEY));
-
-        assertEquals(-1, a.closeStatus.get(), "Browser-path credential must not be closed with 4003");
-        assertNotNull(a.reply, "Accepted session must answer the probe");
-        assertTrue(a.reply.contains("ERROR"), "Probe of unknown type yields an ERROR frame: " + a.reply);
-        assertEquals(AUTH_MARKER, a.negotiatedSubprotocol, "Server must echo the marker, never the key");
+    void testLegacyBearerSubprotocol_refusedAtTheHandshake_whateverItCarries() {
+        for (var token : List.of(b64url(API_KEY), b64url(WRONG_API_KEY), "not$base64")) {
+            assertThrows(java.util.concurrent.ExecutionException.class,
+                         () -> attempt("/ws/render", null, LEGACY_MARKER, token), "legacy offer with " + token);
+        }
     }
 
     @Test
@@ -615,23 +618,6 @@ class RenderingServerAuthTest {
 
         assertEquals(-1, a.closeStatus.get());
         assertNotNull(a.reply, "Header path must still authenticate non-browser clients");
-    }
-
-    @Test
-    void testSubprotocolAuth_WrongKeyRejected() throws Exception {
-        var a = attempt("/ws/render", null, AUTH_MARKER, b64url(WRONG_API_KEY));
-
-        assertEquals(4003, a.closeStatus.get());
-        assertEquals("Unauthorized", a.closeReason);
-        assertNull(a.reply);
-    }
-
-    @Test
-    void testSubprotocolAuth_MalformedTokenRejected() throws Exception {
-        var a = attempt("/ws/render", null, AUTH_MARKER, "not$base64");
-
-        assertEquals(4003, a.closeStatus.get());
-        assertEquals("Unauthorized", a.closeReason);
     }
 
     @Test
@@ -644,11 +630,13 @@ class RenderingServerAuthTest {
     }
 
     @Test
-    void testKeyOfferedBeforeMarker_HandshakeRejected() {
-        // Javalin echoes the FIRST offered protocol before auth runs, so [key, marker] would echo the key.
-        // The handshake must be refused instead.
+    void testBareKeyOffer_handshakeRejected() {
+        // Javalin echoes the FIRST offered protocol before auth runs, so a key offered first would be echoed.
+        // Any first protocol but the ticket marker is refused, and the key is never echoed.
         assertThrows(java.util.concurrent.ExecutionException.class,
-                     () -> attempt("/ws/render", null, b64url(API_KEY), AUTH_MARKER));
+                     () -> attempt("/ws/render", null, b64url(API_KEY)));
+        assertThrows(java.util.concurrent.ExecutionException.class,
+                     () -> attempt("/ws/render", null, API_KEY, "luciferase.ticket"));
     }
 
     // ─────────── Ticket path (Luciferase-x1was) ───────────
@@ -799,21 +787,163 @@ class RenderingServerAuthTest {
         assertEquals(429, requestTicket(port, "Bearer " + API_KEY).statusCode());
     }
 
+    /** A refused legacy handshake never reaches onConnect, so it must not count toward the lockout. */
     @Test
-    void testWrongKeyOnEitherPath_CountedOnceEach() throws Exception {
-        // 5 wrong via subprotocol + 5 wrong via header = 10 failures, each reported "Unauthorized";
-        // the 11th is the first to be blocked. A double count on either path would block earlier.
-        for (int i = 0; i < 5; i++) {
-            var a = attempt("/ws/render", null, AUTH_MARKER, b64url("wrong-" + i));
-            assertEquals("Unauthorized", a.closeReason, "subprotocol attempt " + i);
+    void testRefusedLegacyHandshakes_doNotCountTowardTheLockout() throws Exception {
+        for (int i = 0; i < 15; i++) {
+            assertThrows(java.util.concurrent.ExecutionException.class,
+                         () -> attempt("/ws/render", null, LEGACY_MARKER, b64url(API_KEY)));
         }
-        for (int i = 0; i < 5; i++) {
-            var a = attempt("/ws/render", "Bearer wrong-" + i);
-            assertEquals("Unauthorized", a.closeReason, "header attempt " + i);
+
+        assertNotNull(attempt("/ws/render", null, TICKET_MARKER, obtainTicket()).reply,
+                      "the address is not locked out by refused handshakes");
+    }
+
+    /** When both a ticket and a header are offered, the ticket decides: a bad ticket is not rescued by a good key. */
+    @Test
+    void testTicketTakesPrecedenceOverTheAuthorizationHeader() throws Exception {
+        var badTicketGoodKey = attempt("/ws/render", "Bearer " + API_KEY, TICKET_MARKER, "no-such-ticket");
+        assertEquals(4003, badTicketGoodKey.closeStatus.get());
+        assertNull(badTicketGoodKey.reply);
+
+        var goodTicketBadKey = attempt("/ws/render", "Bearer " + WRONG_API_KEY, TICKET_MARKER, obtainTicket());
+        assertNotNull(goodTicketBadKey.reply, "a valid ticket is accepted whatever the header says");
+    }
+
+    // ─────────── Ticket endpoint: refusal and CORS (Luciferase-x1was) ───────────
+
+    /**
+     * A refused request must not reach the endpoint. A Javalin before-handler that sets 401 and returns does not
+     * stop the endpoint from running, so without skipRemainingHandlers an unauthorized caller would still be
+     * handed a ticket in the body of a 401 response.
+     */
+    @Test
+    void testTicketEndpoint_unauthorizedCallerGetsNoTicket_andNoneIsIssued() throws Exception {
+        var none = requestTicket(port, null);
+        var wrong = requestTicket(port, "Bearer " + WRONG_API_KEY);
+
+        for (var response : List.of(none, wrong)) {
+            assertEquals(401, response.statusCode());
+            assertFalse(response.body().contains("ticket"), "no ticket in a refusal: " + response.body());
         }
-        var eleventh = attempt("/ws/render", null, AUTH_MARKER, b64url("wrong-11"));
-        assertEquals(4003, eleventh.closeStatus.get());
-        assertEquals("Too many failed authentication attempts", eleventh.closeReason);
+        assertEquals(0, server.outstandingTickets(), "and none was issued behind the refusal");
+        assertEquals(1, requestCount(), "control: an authorized call issues exactly one");
+    }
+
+    private long requestCount() throws Exception {
+        obtainTicket();
+        return server.outstandingTickets();
+    }
+
+    private static final String VIEWER_ORIGIN = "http://localhost:18080";
+
+    private RenderingServer serverAllowing(List<String> origins) {
+        var config = new RenderingServerConfig(0, List.of(), 2, SecurityConfig.secure(API_KEY, false),
+                                               CacheConfig.testing(), BuildConfig.testing(), 1_000,
+                                               StreamingConfig.testing(), PerformanceConfig.testing(), 0.0f, 1024.0f)
+            .withAllowedOrigins(origins);
+        return startServer(config, s -> { });
+    }
+
+    private HttpResponse<String> ticketCall(int onPort, String method, String origin, String authHeader) throws Exception {
+        var builder = HttpRequest.newBuilder().uri(URI.create("http://localhost:" + onPort + "/api/ws-ticket"))
+                                 .method(method, HttpRequest.BodyPublishers.noBody());
+        if (origin != null) {
+            builder.header("Origin", origin);
+        }
+        if (authHeader != null) {
+            builder.header("Authorization", authHeader);
+        }
+        if ("OPTIONS".equals(method)) {
+            builder.header("Access-Control-Request-Method", "POST");
+            builder.header("Access-Control-Request-Headers", "authorization");
+        }
+        return HttpClient.newHttpClient().send(builder.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    /**
+     * The page's real arrangement: voxel-viewer.html is served by another server (a visualization server on its
+     * own port), so the fetch of the ticket is cross-origin. The browser sends a preflight with no credentials; it
+     * must be answered ahead of the key check, and only for an origin the operator listed.
+     */
+    @Test
+    void testTicketEndpoint_preflightFromAListedOrigin_isAnsweredWithoutAKey() throws Exception {
+        var cors = serverAllowing(List.of(VIEWER_ORIGIN));
+        try {
+            var response = ticketCall(cors.port(), "OPTIONS", VIEWER_ORIGIN, null);
+
+            assertEquals(204, response.statusCode());
+            assertEquals(VIEWER_ORIGIN, response.headers().firstValue("Access-Control-Allow-Origin").orElse(null));
+            assertEquals("POST", response.headers().firstValue("Access-Control-Allow-Methods").orElse(null));
+            assertTrue(response.headers().firstValue("Access-Control-Allow-Headers").orElse("")
+                               .toLowerCase().contains("authorization"));
+            assertTrue(response.headers().firstValue("Vary").orElse("").contains("Origin"));
+            assertEquals(0, cors.outstandingTickets(), "a preflight issues nothing");
+        } finally {
+            cors.stop();
+        }
+    }
+
+    @Test
+    void testTicketEndpoint_crossOriginPostWithTheKey_getsATicketAndTheOriginHeader() throws Exception {
+        var cors = serverAllowing(List.of(VIEWER_ORIGIN));
+        try {
+            var response = ticketCall(cors.port(), "POST", VIEWER_ORIGIN, "Bearer " + API_KEY);
+
+            assertEquals(200, response.statusCode());
+            assertEquals(VIEWER_ORIGIN, response.headers().firstValue("Access-Control-Allow-Origin").orElse(null),
+                         "without it the browser withholds the response from the page");
+            assertTrue(TICKET_JSON.matcher(response.body()).find());
+            // The ticket then opens a session, as the page would use it.
+            var ticket = ticketFrom(response);
+            assertNotNull(attemptOn(cors.port(), TICKET_MARKER, ticket).reply);
+        } finally {
+            cors.stop();
+        }
+    }
+
+    @Test
+    void testTicketEndpoint_originNotListed_getsNoCorsHeaders_andNoPreflightAnswer() throws Exception {
+        var cors = serverAllowing(List.of(VIEWER_ORIGIN));
+        try {
+            var preflight = ticketCall(cors.port(), "OPTIONS", "http://evil.example", null);
+            assertTrue(preflight.headers().firstValue("Access-Control-Allow-Origin").isEmpty());
+            assertEquals(401, preflight.statusCode(), "an unlisted origin's preflight meets the key check");
+
+            var post = ticketCall(cors.port(), "POST", "http://evil.example", "Bearer " + API_KEY);
+            assertTrue(post.headers().firstValue("Access-Control-Allow-Origin").isEmpty(),
+                       "the response is not readable by an unlisted page");
+            assertEquals(1, cors.outstandingTickets(), "a non-browser caller with the key still gets its ticket");
+        } finally {
+            cors.stop();
+        }
+    }
+
+    @Test
+    void testTicketEndpoint_noOriginsListed_isNeverCors() throws Exception {
+        var preflight = ticketCall(port, "OPTIONS", VIEWER_ORIGIN, null);
+        var post = ticketCall(port, "POST", VIEWER_ORIGIN, "Bearer " + API_KEY);
+
+        assertTrue(preflight.headers().firstValue("Access-Control-Allow-Origin").isEmpty());
+        assertTrue(post.headers().firstValue("Access-Control-Allow-Origin").isEmpty(),
+                   "by default only the server's own pages and non-browser clients can fetch a ticket");
+    }
+
+    @Test
+    void testOtherEndpoints_neverAnswerCors() throws Exception {
+        var cors = serverAllowing(List.of(VIEWER_ORIGIN));
+        try {
+            var request = HttpRequest.newBuilder().uri(URI.create("http://localhost:" + cors.port() + "/api/health"))
+                                     .header("Origin", VIEWER_ORIGIN).header("Authorization", "Bearer " + API_KEY)
+                                     .GET().build();
+            var response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
+
+            assertEquals(200, response.statusCode());
+            assertTrue(response.headers().firstValue("Access-Control-Allow-Origin").isEmpty(),
+                       "only the ticket endpoint is open to other origins");
+        } finally {
+            cors.stop();
+        }
     }
 
     // ─────────── WS ip-keyed limiter tests (Luciferase-7wzml.42 H1) ───────────

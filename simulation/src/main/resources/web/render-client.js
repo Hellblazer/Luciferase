@@ -150,6 +150,10 @@ export class RenderClient {
      * in the URL or in Sec-WebSocket-Protocol would sit in logs and proxies for as long as the key lives; a
      * ticket is spent by the upgrade and expires in seconds. Without a key no sub-protocol is offered.
      *
+     * The ticket request is a cross-origin fetch when the page and the rendering server differ in origin; the
+     * server answers it only for origins listed in {@code RenderingServerConfig.allowedOrigins}. A 404 means the
+     * server has no key and no ticket endpoint: the client then offers nothing.
+     *
      * Rejects with an Error whose {@code authFailed} is true when the server refuses the key (401) or the
      * address is locked out (429): no WebSocket is opened, so nothing reports "connected" first.
      *
@@ -164,6 +168,13 @@ export class RenderClient {
             headers: { 'Authorization': `Bearer ${this._apiKey}` },
             cache: 'no-store'
         });
+        if (response.status === 404) {
+            // A server with no API key has no ticket endpoint and needs no credential: connect without one.
+            // If it does need one after all (a proxy in front hides the endpoint), the upgrade is refused with
+            // 4003, which ends the retries; there is no loop.
+            console.warn('RenderClient: no ticket endpoint (404); the server is not expected to need a key');
+            return [];
+        }
         if (!response.ok) {
             const err = new Error(`RenderClient: ticket request refused (HTTP ${response.status})`);
             err.authFailed = response.status === 401 || response.status === 429;

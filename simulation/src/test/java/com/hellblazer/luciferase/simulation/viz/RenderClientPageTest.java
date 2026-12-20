@@ -56,8 +56,8 @@ class RenderClientPageTest {
                 world.requests[i].resolve({ ok: true, status: 200, json: () => Promise.resolve({ ticket }) });
             world.answerStatus = (i, status) =>
                 world.requests[i].resolve({ ok: false, status, json: () => Promise.reject(new Error('no body')) });
-            world.start = (RenderClient, options) => {
-                world.client = new RenderClient('%s', options);
+            world.start = (RenderClient, options, url) => {
+                world.client = new RenderClient(url || '%s', options);
                 world.client.on('statusChange', (s) => world.statuses.push(s));
                 world.client.connect().then(() => { world.outcome = 'open'; },
                                             (e) => { world.outcome = 'rejected: ' + e.message; });
@@ -97,6 +97,10 @@ class RenderClientPageTest {
         world.getMember("start").execute(renderClient, page.eval("(" + options + ")"));
     }
 
+    private void startAt(String url, String options) {
+        world.getMember("start").execute(renderClient, page.eval("(" + options + ")"), url);
+    }
+
     private String protocols(int socket) {
         return page.eval("(w, i) => JSON.stringify(w.sockets[i].protocols)").execute(world, socket).asString();
     }
@@ -122,6 +126,36 @@ class RenderClientPageTest {
         assertEquals(URL, item("sockets", 0).getMember("url").asString(), "no key or ticket in the URL");
         assertEquals("[\"luciferase.ticket\",\"T1\"]", protocols(0));
         assertFalse(protocols(0).contains("sekrit"), "the key never reaches the WebSocket");
+    }
+
+    @Test
+    void aWssUrlWithAPathAndAQuery_getsAnHttpsTicketUrlOnTheSameAuthority() {
+        startAt("wss://render.example.org:7443/ws/render?debug=1", "{ apiKey: 'k' }");
+
+        assertEquals(1, count("requests"));
+        assertEquals("https://render.example.org:7443/api/ws-ticket", item("requests", 0).getMember("url").asString(),
+                     "wss becomes https, the path and query are replaced by the endpoint");
+    }
+
+    @Test
+    void aPlainWsUrl_getsAnHttpTicketUrl() {
+        startAt("ws://localhost:7090/ws/render", "{ apiKey: 'k' }");
+
+        assertEquals("http://localhost:7090/api/ws-ticket", item("requests", 0).getMember("url").asString());
+    }
+
+    @Test
+    void aKeylessServer_404OnTheTicketEndpoint_connectsWithoutAProtocolAndDoesNotLoop() {
+        start("{ apiKey: 'k' }");
+
+        world.getMember("answerStatus").execute(0, 404);
+
+        assertEquals(1, count("requests"), "one ticket request, not a loop of them");
+        assertEquals(0, count("timers"), "no retry is scheduled");
+        assertEquals(1, count("sockets"), "the client goes on to connect");
+        assertEquals("[]", protocols(0), "with no credential");
+        item("sockets", 0).getMember("open").execute();
+        assertEquals("open", world.getMember("outcome").asString());
     }
 
     @Test
