@@ -242,6 +242,7 @@ request runs at 4 forks (`ParityTest` is `PyramidNeighborParityTest`) (lucien mo
 | 12:32 | 15 | 4:42 | 1042 s | ParityTest 269 s |
 | 12:51 (PR 384) | 4 | 5:11 | 697 s | ParityTest 298 s |
 | 13:42 (PR 384, five-class split, run 50632698058) | 4 | 5:02 | 708 s | VertexReciprocityTest 275.6 s |
+| 14:30 (PR 384, vertex split by root, run 50637920421) | 4 | 2:40 | not read | VertexReciprocityType6Test 142.7 s |
 
 What the numbers show. At 4 forks the summed class time is about 700 s. Spread over four forks that is a lower
 bound of 700 / 4 = 175 s for the module, against 311 s observed (the Reactor Summary's 5:11), and the longest class alone is 298 s. So the wall time of lucien is set by one class, not by the fork
@@ -269,7 +270,15 @@ reciprocity and non-vacuity assertions as the unsplit sweep. A pair is determine
 the neighbor may lie under either root, so the two halves partition the pairs of the whole sweep;
 `PyramidNeighborRootSplitTest` asserts, without running the detector, that the two source lists are the whole
 list, in order, so no source pyramid and so no pair is lost. That adds two tests to lucien: the vertex sweep
-becomes two tests (+1) and the split test is new (+1), lucien 3212 to 3214. One local run (laptop, 2026-12-20): the two vertex halves took 73.6 s and 74.4 s, edge 13.4 s, face, cross-shape and ghost seam under 0.3 s each, the root-split test 0.002 s, all 9 `PyramidNeighbor*` classes green. The runner figures are in the next paragraph.
+becomes two tests (+1) and the split test is new (+1), lucien 3212 to 3214. One local run (laptop, 2026-12-20): the two vertex halves took 73.6 s and 74.4 s, edge 13.4 s, face, cross-shape and ghost seam under 0.3 s each, the root-split test 0.002 s, all 9 `PyramidNeighbor*` classes green. 
+Pull request run 50637920421 (4 forks, 2026-12-20 14:30 UTC, head 76a856d0) measured it on a runner: lucien
+2:40 against 5:02 and 5:11 in the two earlier 4-fork runs, `PyramidNeighborVertexReciprocityType6Test`
+142.7 s, `PyramidNeighborVertexReciprocityType7Test` 138.2 s, `PyramidNeighborEdgeReciprocityTest` 28.3 s,
+`DecompositionCoverageTest` 100.3 s, face, cross-shape, ghost seam and the root-split test under 0.5 s each;
+`test-other-modules` took 243 s. The two halves together take 281 s, about the 275.6 s of the unsplit class, in two forks at once; the
+longest class fell from 275.6 to 142.7 s and lucien's time by more than that (5:02 to 2:40), with a runner's usual spread on top. One run is not a
+median: the 15-fork runs ranged 4:12 to 7:14, and the next main runs show whether 2:40 holds. The longest
+class is now 143 s; splitting the next slowest classes would be the remaining lever and is not done.
 The "Report lucien timing" step prints lucien's Reactor Summary time, the summed class time and the slowest
 class in each run's job summary; no pass or fail threshold is attached to it.
 
