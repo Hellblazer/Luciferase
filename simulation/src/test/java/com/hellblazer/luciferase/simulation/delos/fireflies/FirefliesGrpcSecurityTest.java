@@ -232,17 +232,30 @@ class FirefliesGrpcSecurityTest {
                      "a failed handshake, not an application answer (which would be UNIMPLEMENTED)");
     }
 
+    /**
+     * The verifier judges a certificate's window by the injected clock, not by the wall clock. Delos refuses to mint a
+     * certificate that is not valid at the wall-clock time of minting (it calls {@code checkValidity()} when it signs),
+     * so a test cannot move a clock a year ahead and mint there. The reverse is possible and discriminates: a peer's
+     * certificate is minted at the wall-clock time, and the server's injected clock is then set behind it. Within the
+     * skew allowance the certificate is accepted; further behind it is not yet valid and is refused, which a
+     * wall-clock verifier would not do.
+     */
     @Test
-    void certificatesMintedAtATestClockTimeAreServedInsideTheirWindow() throws Exception {
-        var clock = new TestClock(System.currentTimeMillis());
-        var server = FirefliesGrpcSecurity.forMember(serverMember, kerl, view, clock, VALID_FOR);
-        var peer = FirefliesGrpcSecurity.forMember(peerMember, kerl, view, clock, VALID_FOR);
+    void aServerWhoseClockIsBehindACertificateRejectsItBeyondTheSkewAllowance() throws Exception {
+        var wall = System.currentTimeMillis();
+        var serverClock = new TestClock(wall - Duration.ofSeconds(30).toMillis());   // inside the allowance
+        var server = FirefliesGrpcSecurity.forMember(serverMember, kerl, view, serverClock, VALID_FOR);
+        var peer = FirefliesGrpcSecurity.forMember(peerMember, kerl, view, Clock.system(), VALID_FOR);
         var manager = startGhostServer(server);
-
-        clock.advance(VALID_FOR.minusMinutes(1).toMillis());   // still inside the window
         var stub = ghostStub(manager.getPort(), peer.channelCredentials());
         assertNotNull(stub.getGhostStats(statsRequest()),
-                      "the verifier judges validity by the injected clock, so a test clock's certificates are accepted");
+                      "30 seconds behind is inside the one-minute back-dating of the certificate's start");
+
+        serverClock.setTime(wall - Duration.ofMinutes(5).toMillis());   // before the certificate's start
+
+        var ex = assertThrows(StatusRuntimeException.class, () -> stub.getGhostStats(statsRequest()),
+                              "the server's verifier reads its injected clock on every call");
+        assertEquals(Status.Code.UNAUTHENTICATED, ex.getStatus().getCode());
     }
 
     @Test

@@ -53,9 +53,16 @@ import java.util.function.Predicate;
  *   <li>VON protocol events (JOIN/MOVE/LEAVE)</li>
  * </ul>
  * <p>
+ * <strong>Membership predicate.</strong> A sender is admitted as a neighbour only when {@code isMember} accepts its
+ * bubble id. {@code MembershipView} has no such method and nothing in the tree maps a bubble id to a member: the
+ * caller supplies that mapping from an active member to the bubble ids it may speak for. A member can still claim
+ * another member's bubble id, the same non-binding as a claimed rank; binding an id to an identity is part of the
+ * identity and certificate work in Luciferase-ah3. No code in {@code src/main} constructs this class.
+ * <p>
  * <strong>Usage Example:</strong>
  * <pre>
- * var integration = new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, membershipView::isMember);
+ * Predicate&lt;UUID&gt; isActiveBubble = bubbleId -&gt; ...;   // supplied by the caller, see above
+ * var integration = new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, isActiveBubble);
  *
  * // Bubble joins VON network
  * integration.onVONJoin();

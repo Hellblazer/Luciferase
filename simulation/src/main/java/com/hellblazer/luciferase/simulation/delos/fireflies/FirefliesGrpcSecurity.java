@@ -45,8 +45,16 @@ import java.util.Objects;
  *       {@code PeerAuthInterceptor} backed by {@link FirefliesPeerVerifier}, so a call is served only when the peer
  *       cryptographically proves it holds the key the KERL commits to for a member of the <em>active</em> view;</li>
  *   <li>channel credentials presenting the same certificate and verifying the <em>server</em> with the same
- *       verifier, so a client only talks to endpoints that are current members.</li>
+ *       verifier at each handshake, and again before each call when the channel is built by {@code TlsTransport}.</li>
  * </ul>
+ *
+ * <p><b>Revocation and its window.</b> There is no revocation except leaving the active view, and a certificate stays
+ * valid until its {@code validFor} ends for as long as its member is active. A server rejects the next call of a
+ * departed member at once. A client built on {@code TlsTransport.channelBuilder} refuses a server that left the view on
+ * its next call, whether or not that server closes the connection, then refuses every call for two seconds so that it dials again with a full handshake. A server running
+ * {@code TlsTransport} also closes each connection after five minutes (about 10% jitter) plus 30 seconds for calls in
+ * flight, so a stream ends after about 5.5 minutes and the caller must restart it. The client keeps TLS sessions for one
+ * second only, so each reconnect after that pays a full handshake.
  *
  * <p><b>Rotation.</b> The certificate is minted once, valid for {@code validFor}. Delos has no re-provisioning hook,
  * so a long-lived process must call {@link #forMember} again before the window ends and rebuild its servers and
