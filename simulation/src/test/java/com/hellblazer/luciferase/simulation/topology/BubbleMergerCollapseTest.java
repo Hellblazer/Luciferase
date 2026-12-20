@@ -20,14 +20,19 @@ import com.hellblazer.luciferase.simulation.topology.events.CollapseEvent;
 import com.hellblazer.luciferase.simulation.topology.events.TopologyEvent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.spy;
 
 /**
  * TDD test for the coverage-preserving inverse-Bey sibling-collapse merge (RDR-018 AC-3
@@ -406,6 +411,96 @@ class BubbleMergerCollapseTest {
                          "child " + i + " entity count must be restored after rollback");
         }
         assertTrue(failingAcc.validate().success(), "accountant must be valid after move-failure rollback");
+        // No accountant entry is left under the parent id (Luciferase-fy4fu): the keys are exactly the 8 children.
+        assertEquals(childIds, failingAcc.getDistribution().keySet(),
+                     "the accountant holds the 8 children and no entry for the unregistered parent");
+    }
+
+    // -----------------------------------------------------------------------
+    // F1. A child's takeRecord throws mid-collapse: the merger restores, then rethrows
+    // -----------------------------------------------------------------------
+
+    /** The 8 children of a level-2 parent, 4 entities each; the child at {@code spyIndex} is a spy whose takeRecord throws. */
+    private List<EnhancedBubble> refineWithThrowingChild(TetreeBubbleGrid grid, EntityAccountant acct, int spyIndex) {
+        var children = parentTetAtLevel((byte) 2).geometricSubdivide();
+        var result = new ArrayList<EnhancedBubble>(8);
+        for (int i = 0; i < 8; i++) {
+            var bubble = new EnhancedBubble(UUID.randomUUID(), (byte) 3, 10L);
+            var here = centroid(children[i]);
+            for (int e = 0; e < 4; e++) {
+                var id = UUID.randomUUID();
+                bubble.addEntity(id.toString(), here, null);
+                acct.register(bubble.id(), id);
+            }
+            var registered = i == spyIndex ? spy(bubble) : bubble;
+            if (i == spyIndex) {
+                doThrow(new IllegalStateException("injected take")).when(registered).takeRecord(anyString());
+            }
+            grid.addBubble(registered, children[i].tmIndex());
+            result.add(registered);
+        }
+        return result;
+    }
+
+    private void assertCollapseUndone(TetreeBubbleGrid grid, EntityAccountant acct, List<EnhancedBubble> children,
+                                      TetreeKey<?> parentKey) {
+        assertFalse(grid.containsBubble(parentKey), "the parent is not registered");
+        var held = new java.util.HashSet<String>();
+        int records = 0;
+        for (var child : children) {
+            assertSame(child, grid.getBubbleById(child.id()), "the child is still in the grid");
+            assertEquals(4, child.entityCount(), "the child holds its four records");
+            assertEquals(4, acct.entitiesInBubble(child.id()).size(), "and the accountant names it for four");
+            for (var record : child.getAllEntityRecords()) {
+                held.add(record.id());
+                records++;
+            }
+        }
+        assertEquals(32, records);
+        assertEquals(32, held.size(), "no record is held twice");
+        assertEquals(children.stream().map(EnhancedBubble::id).collect(java.util.stream.Collectors.toSet()),
+                     acct.getDistribution().keySet(), "the accountant has no entry for the parent");
+        assertTrue(acct.validate().success());
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void collapse_whenAChildsTakeRecordThrows_restoresEverythingAndRethrows() {
+        var grid = new TetreeBubbleGrid((byte) 5);
+        var acct = new EntityAccountant();
+        var mrg = new BubbleMerger(grid, acct, OperationTracker.NOOP, new TopologyMetrics());
+        var children = refineWithThrowingChild(grid, acct, 3);   // 3 children and part of a 4th have moved
+
+        var thrown = assertThrows(IllegalStateException.class, () -> mrg.executeCollapse(
+            new CollapseProposal(UUID.randomUUID(), children.get(0).id(), DigestAlgorithm.DEFAULT.getOrigin(),
+                                 CLOCK.currentTimeMillis())));
+
+        assertEquals("injected take", thrown.getMessage());
+        assertCollapseUndone(grid, acct, children, parentTetAtLevel((byte) 2).tmIndex());
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void collapse_viaExecutor_whenAChildsTakeRecordThrows_isAFailedResultAndAFailedEvent() {
+        var grid = new TetreeBubbleGrid((byte) 5);
+        var acct = new EntityAccountant();
+        var executor = new TopologyExecutor(grid, acct, new TopologyMetrics());
+        executor.setClock(CLOCK);
+        var children = refineWithThrowingChild(grid, acct, 3);
+        var events = new CopyOnWriteArrayList<TopologyEvent>();
+        executor.addListener(events::add);
+
+        var result = executor.execute(new CollapseProposal(UUID.randomUUID(), children.get(0).id(),
+                                                           DigestAlgorithm.DEFAULT.getOrigin(), CLOCK.currentTimeMillis()));
+
+        assertFalse(result.success(), result.message());
+        assertTrue(result.message().contains("Collapse threw"), result.message());
+        assertEquals(32, result.entitiesBefore());
+        assertEquals(32, result.entitiesAfter());
+        assertTrue(result.unrestoredEntities().isEmpty());
+        assertEquals(1, events.size());
+        assertTrue(events.get(0) instanceof CollapseEvent collapse && !collapse.success(), "one failed CollapseEvent");
+        assertCollapseUndone(grid, acct, children, parentTetAtLevel((byte) 2).tmIndex());
     }
 
     // -----------------------------------------------------------------------

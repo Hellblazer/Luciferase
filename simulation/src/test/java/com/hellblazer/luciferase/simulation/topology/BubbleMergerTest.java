@@ -116,8 +116,12 @@ class BubbleMergerTest {
         assertTrue(validation.success(), "Entity validation should pass: " + validation.details());
     }
 
+    /**
+     * The same id is registered under both bubbles (the accountant's register accepts that). Contract: the merged bubble
+     * keeps the id once, bubble2's copy is dropped, the accountant ends with every id under exactly one bubble, the
+     * duplicates are counted, and the merge succeeds (Luciferase-fy4fu).
+     */
     @Test
-    @org.junit.jupiter.api.Disabled("EntityAccountant prevents registering same entity in multiple bubbles - duplicate scenario not realistic")
     void testMergeDetectsDuplicates() {
         // Create 2 bubbles
         bubbleGrid.createBubbles(2, (byte) 1, 10);
@@ -125,27 +129,37 @@ class BubbleMergerTest {
         var bubble1 = bubbles.get(0);
         var bubble2 = bubbles.get(1);
 
-        // Add 200 unique entities to bubble1
+        // Add 200 unique entities to bubble1 and 100 to bubble2
         addEntities(bubble1, 200);
-
-        // Add 100 unique entities to bubble2
         addEntities(bubble2, 100);
 
-        // Add 50 duplicate entities (same UUID in both bubbles)
+        // 50 duplicates: the same UUID in both bubbles, registered under both. Half are registered bubble1 last, so the
+        // accountant's single location names bubble1 for them, and bubble2 last for the others.
         var duplicateIds = new java.util.ArrayList<UUID>();
         for (int i = 0; i < 50; i++) {
             var entityId = UUID.randomUUID();
             duplicateIds.add(entityId);
 
             bubble1.addEntity(entityId.toString(), new Point3f(i * 0.01f, 0.0f, 0.0f), null);
-            accountant.register(bubble1.id(), entityId);
-
             bubble2.addEntity(entityId.toString(), new Point3f(i * 0.01f, 0.0f, 0.0f), null);
-            // Don't register duplicate in accountant (accountant prevents duplicates)
+            if (i % 2 == 0) {
+                accountant.register(bubble1.id(), entityId);
+                accountant.register(bubble2.id(), entityId);
+            } else {
+                accountant.register(bubble2.id(), entityId);
+                accountant.register(bubble1.id(), entityId);
+            }
         }
-
+        var allIds = new java.util.HashSet<String>();
+        for (var b : java.util.List.of(bubble1, bubble2)) {
+            allIds.addAll(b.getEntities());
+        }
+        assertEquals(350, allIds.size(), "200 + 100 + 50 distinct ids");
+        // Before: each duplicate is listed under both bubbles, so the accountant is invalid.
+        assertFalse(accountant.validate().success());
         int totalBefore = accountant.entitiesInBubble(bubble1.id()).size() +
                          accountant.entitiesInBubble(bubble2.id()).size();
+        assertEquals(400, totalBefore);
 
         var proposal = new MergeProposal(
             UUID.randomUUID(),
@@ -157,13 +171,90 @@ class BubbleMergerTest {
 
         var result = merger.executeMerge(proposal);
 
-        // Should succeed and skip duplicates
-        assertTrue(result.success(), "Merge should succeed even with duplicates");
+        assertTrue(result.success(), "Merge should succeed even with duplicates: " + result.message());
         assertEquals(50, result.duplicatesFound(), "Should detect 50 duplicates");
+        assertEquals(100, result.entitiesMoved(), "only the unique entities of bubble2 are moved");
+        assertEquals(400, result.entitiesBefore());
+        assertEquals(350, result.entitiesAfter(), "each duplicate is held once");
 
-        // Only unique entities from bubble2 should be moved
-        int bubble1Entities = accountant.entitiesInBubble(bubble1.id()).size();
-        assertEquals(totalBefore, bubble1Entities, "Bubble1 should have all unique entities");
+        // Conservation: every distinct id is in the merged bubble's store and in the accountant under bubble1 only.
+        assertNull(bubbleGrid.getBubbleById(bubble2.id()), "bubble2 is gone");
+        assertEquals(350, bubble1.entityCount());
+        assertEquals(allIds, new java.util.HashSet<>(bubble1.getEntities()), "no id is lost or added");
+        assertEquals(350, accountant.entitiesInBubble(bubble1.id()).size());
+        assertTrue(accountant.entitiesInBubble(bubble2.id()).isEmpty(), "nothing is left under bubble2");
+        for (var id : allIds) {
+            assertEquals(bubble1.id(), accountant.getLocationOfEntity(UUID.fromString(id)), "id " + id);
+        }
+        for (var id : duplicateIds) {
+            assertEquals(bubble1.id(), accountant.getLocationOfEntity(id));
+        }
+        assertTrue(accountant.validate().success(), "every id is under exactly one bubble: " + accountant.validate().details());
+    }
+
+    /**
+     * A move fails after the duplicates were resolved. The merge reports failure and puts everything back: bubble2 holds
+     * its records again (the duplicates' too), both bubbles list each duplicate as before, and each id has the location it
+     * had (Luciferase-fy4fu).
+     */
+    @Test
+    void testMergeWithDuplicates_whenAMoveFails_restoresTheDuplicatesToo() {
+        var failing = new EntityAccountant() {
+            private int moves;
+
+            @Override
+            public boolean moveBetweenBubbles(UUID entityId, UUID fromBubble, UUID toBubble) {
+                return ++moves != 3 && super.moveBetweenBubbles(entityId, fromBubble, toBubble);
+            }
+        };
+        var failingMerger = new BubbleMerger(bubbleGrid, failing, OperationTracker.NOOP, metrics);
+        bubbleGrid.createBubbles(2, (byte) 1, 10);
+        var bubbles = bubbleGrid.getAllBubbles().stream().toList();
+        var bubble1 = bubbles.get(0);
+        var bubble2 = bubbles.get(1);
+        for (int i = 0; i < 20; i++) {
+            var id = UUID.randomUUID();
+            bubble1.addEntity(id.toString(), new Point3f(i * 0.01f, 0.0f, 0.0f), null);
+            failing.register(bubble1.id(), id);
+        }
+        for (int i = 0; i < 10; i++) {
+            var id = UUID.randomUUID();
+            bubble2.addEntity(id.toString(), new Point3f(i * 0.01f, 0.1f, 0.0f), null);
+            failing.register(bubble2.id(), id);
+        }
+        for (int i = 0; i < 5; i++) {
+            var id = UUID.randomUUID();
+            bubble1.addEntity(id.toString(), new Point3f(i * 0.01f, 0.2f, 0.0f), null);
+            bubble2.addEntity(id.toString(), new Point3f(i * 0.01f, 0.2f, 0.0f), null);
+            if (i % 2 == 0) {
+                failing.register(bubble1.id(), id);
+                failing.register(bubble2.id(), id);
+            } else {
+                failing.register(bubble2.id(), id);
+                failing.register(bubble1.id(), id);
+            }
+        }
+        var in1 = new java.util.HashSet<>(failing.entitiesInBubble(bubble1.id()));
+        var in2 = new java.util.HashSet<>(failing.entitiesInBubble(bubble2.id()));
+        var store1 = new java.util.HashSet<>(bubble1.getEntities());
+        var store2 = new java.util.HashSet<>(bubble2.getEntities());
+        var location = new java.util.HashMap<UUID, UUID>();
+        for (var id : in1) location.put(id, failing.getLocationOfEntity(id));
+        for (var id : in2) location.put(id, failing.getLocationOfEntity(id));
+
+        var result = failingMerger.executeMerge(new MergeProposal(UUID.randomUUID(), bubble1.id(), bubble2.id(),
+                                                                  DigestAlgorithm.DEFAULT.getOrigin(),
+                                                                  JC1KH_CLOCK.currentTimeMillis()));
+
+        assertFalse(result.success(), result.message());
+        assertSame(bubble2, bubbleGrid.getBubbleById(bubble2.id()), "bubble2 stays in the grid");
+        assertEquals(in1, failing.entitiesInBubble(bubble1.id()));
+        assertEquals(in2, failing.entitiesInBubble(bubble2.id()));
+        assertEquals(store1, bubble1.getEntities());
+        assertEquals(store2, bubble2.getEntities());
+        for (var entry : location.entrySet()) {
+            assertEquals(entry.getValue(), failing.getLocationOfEntity(entry.getKey()), "location of " + entry.getKey());
+        }
     }
 
     @Test
