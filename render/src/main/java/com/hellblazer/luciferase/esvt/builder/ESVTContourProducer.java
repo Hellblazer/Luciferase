@@ -69,6 +69,8 @@ final class ESVTContourProducer {
     private final Set<Point3i> occupied;
     private final Vector3f[] normals;
     private final boolean[] normalKnown;
+    private int skippedByTrim;
+    private int skippedOutOfRange;
 
     /**
      * @param voxels        the input voxels
@@ -144,6 +146,16 @@ final class ESVTContourProducer {
         return !occupied.contains(new Point3i(v.x + 1, v.y, v.z)) || !occupied.contains(new Point3i(v.x - 1, v.y, v.z))
                || !occupied.contains(new Point3i(v.x, v.y + 1, v.z)) || !occupied.contains(new Point3i(v.x, v.y - 1, v.z))
                || !occupied.contains(new Point3i(v.x, v.y, v.z + 1)) || !occupied.contains(new Point3i(v.x, v.y, v.z - 1));
+    }
+
+    /** Leaves with a surface that got no contour because the slab trims less than {@code contourError}. */
+    int skippedByTrim() {
+        return skippedByTrim;
+    }
+
+    /** Leaves with a surface that got no contour because the slab is outside the encodable range (+-48). */
+    int skippedOutOfRange() {
+        return skippedOutOfRange;
     }
 
     /**
@@ -231,6 +243,7 @@ final class ESVTContourProducer {
         float clippedWidth = Math.min(hi, d + e) - Math.max(lo, d - e);
         float trim = 1.0f - clippedWidth / (hi - lo);
         if (trim < contourError) {
+            skippedByTrim++;
             return 0;
         }
 
@@ -239,6 +252,7 @@ final class ESVTContourProducer {
         float slabLo = magnitude * (d - e);
         float slabHi = magnitude * (d + e);
         if (slabLo < -ESVTContour.BOUND_RANGE || slabHi > ESVTContour.BOUND_RANGE) {
+            skippedOutOfRange++;
             return 0;
         }
         return ESVTContour.encodeBounds(encodedNormal, slabLo, slabHi);

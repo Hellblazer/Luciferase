@@ -182,42 +182,202 @@ public final class ContourFixtures {
 
     // ---- hand-built structure: a type-0 root with one leaf child ----
 
-    /** Height of the plane in {@link #leafWithHorizontalPlane}, in leaf-size units above the leaf's anchor. */
-    public static final float LEAF_PLANE = 0.5f;
-    /** Half the slab thickness of that plane, in leaf-size units. */
-    public static final float LEAF_HALF_SLAB = 0.05f;
-
-    /**
-     * A type-0 root holding one leaf child at Morton index {@code morton}. Its geometry is exactly what the readers
-     * rebuild by Bey subdivision, so a contour placed against it tests the readers and not the builder. With
-     * {@code withContour} the leaf carries a horizontal plane at {@link #LEAF_PLANE} of the leaf's size above its
-     * anchor, in all four face slots.
-     */
-    public static ESVTData leafWithHorizontalPlane(int morton, boolean withContour) {
+    /** A type-0 root holding one leaf child at Morton index {@code morton}; {@code contour} 0 means no contour. */
+    public static ESVTData leafWithContour(int morton, int contour) {
         var root = new ESVTNodeUnified((byte) 0);
         root.setChildMask(1 << morton);
         root.setLeafMask(1 << morton);
         root.setChildPtr(1);
         var leaf = new ESVTNodeUnified(root.getChildType(morton));
         int[] contours = new int[0];
-        if (withContour) {
-            int normal = ESVTContour.encodeNormal(new Vector3f(0, 1, 0));
-            float magnitude = ESVTContour.decodeNormal(normal).length();
-            int value = ESVTContour.encodeBounds(normal, magnitude * (LEAF_PLANE - LEAF_HALF_SLAB),
-                                                 magnitude * (LEAF_PLANE + LEAF_HALF_SLAB));
-            contours = new int[] { value, value, value, value };
+        if (contour != 0) {
+            contours = new int[] { contour, contour, contour, contour };
             leaf.setContourMask(0xF);
             leaf.setContourPtr(0);
         }
         return new ESVTData(new ESVTNodeUnified[] { root, leaf }, contours, 0, 2, 1, 1);
     }
 
-    /** The leaf of {@link #leafWithHorizontalPlane}: four vertices as float[12] (v0.xyz ... v3.xyz). */
+    /** The leaf of {@link #leafWithContour}: four vertices as float[12] (v0.xyz ... v3.xyz). */
     public static float[] leafVertices(int morton) {
         var rootVerts = new float[12];
         ESVTChildGeometry.rootVertices(0, rootVerts);
         var verts = new float[12];
         ESVTChildGeometry.childVertices(rootVerts, morton, 0, verts);
         return verts;
+    }
+
+    /** The componentwise minimum of the four vertices: the leaf's anchor. */
+    public static float[] anchor(float[] verts) {
+        var a = new float[] { Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE };
+        for (int v = 0; v < 4; v++) {
+            for (int k = 0; k < 3; k++) {
+                a[k] = Math.min(a[k], verts[3 * v + k]);
+            }
+        }
+        return a;
+    }
+
+    /** The leaf's size: the extent of its first axis, which is the cube edge. */
+    public static float size(float[] verts) {
+        float lo = Float.MAX_VALUE, hi = -Float.MAX_VALUE;
+        for (int v = 0; v < 4; v++) {
+            lo = Math.min(lo, verts[3 * v]);
+            hi = Math.max(hi, verts[3 * v]);
+        }
+        return hi - lo;
+    }
+
+    public static float[] centroid(float[] verts) {
+        var c = new float[3];
+        for (int v = 0; v < 4; v++) {
+            for (int k = 0; k < 3; k++) {
+                c[k] += verts[3 * v + k] / 4;
+            }
+        }
+        return c;
+    }
+
+    /** Smallest barycentric coordinate of {@code p} in the tetrahedron: positive inside, negative outside. */
+    public static double minBarycentric(float[] verts, float[] p) {
+        double total = signedVolume(verts, -1, p);
+        double min = Double.MAX_VALUE;
+        for (int i = 0; i < 4; i++) {
+            min = Math.min(min, signedVolume(verts, i, p) / total);
+        }
+        return min;
+    }
+
+    private static double signedVolume(float[] verts, int replaced, float[] p) {
+        var v = new double[4][3];
+        for (int i = 0; i < 4; i++) {
+            for (int k = 0; k < 3; k++) {
+                v[i][k] = i == replaced ? p[k] : verts[3 * i + k];
+            }
+        }
+        double ax = v[1][0] - v[0][0], ay = v[1][1] - v[0][1], az = v[1][2] - v[0][2];
+        double bx = v[2][0] - v[0][0], by = v[2][1] - v[0][1], bz = v[2][2] - v[0][2];
+        double cx = v[3][0] - v[0][0], cy = v[3][1] - v[0][1], cz = v[3][2] - v[0][2];
+        return ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
+    }
+
+    /** A plane through a leaf, with the data built around it. */
+    public record PlaneLeaf(int morton, float[] verts, float[] anchor, float size, Vector3f unitNormal,
+                            float offset, int contour, ESVTData contoured, ESVTData plain) {
+        /** The plane in world terms: {@code unitNormal . (p - anchor) = offset}. */
+        public float distanceToPlane(float[] p) {
+            return unitNormal.x * (p[0] - anchor[0]) + unitNormal.y * (p[1] - anchor[1])
+                   + unitNormal.z * (p[2] - anchor[2]) - offset;
+        }
+    }
+
+    /**
+     * A slab through the centroid of the leaf at {@code morton}, with the given normal. The plane is written down in
+     * world terms from the leaf's own vertices (the decoded unit normal and the world offset
+     * {@code n . (centroid - anchor)}), not read back from the encoded position, so a test that checks hits against
+     * it does not repeat the reader's arithmetic.
+     */
+    public static PlaneLeaf planeThroughCentroid(int morton, Vector3f normal) {
+        var verts = leafVertices(morton);
+        var anchor = anchor(verts);
+        float size = size(verts);
+        var c = centroid(verts);
+        int encoded = ESVTContour.encodeNormal(normal);
+        var decoded = ESVTContour.decodeNormal(encoded);
+        float magnitude = decoded.length();
+        var unit = new Vector3f(decoded);
+        unit.scale(1 / magnitude);
+        float offset = unit.x * (c[0] - anchor[0]) + unit.y * (c[1] - anchor[1]) + unit.z * (c[2] - anchor[2]);
+        float d = offset / size;
+        float lo = magnitude * (d - 0.05f), hi = magnitude * (d + 0.05f);
+        if (lo < -ESVTContour.BOUND_RANGE || hi > ESVTContour.BOUND_RANGE) {
+            throw new IllegalArgumentException("plane outside the encodable range: " + lo + " .. " + hi);
+        }
+        int contour = ESVTContour.encodeBounds(encoded, lo, hi);
+        return new PlaneLeaf(morton, verts, anchor, size, unit, offset, contour, leafWithContour(morton, contour),
+                             leafWithContour(morton, 0));
+    }
+
+    /** What {@link #assertRaysMeetPlane} saw. */
+    public record RayStats(int refined, int kept, int facingUp, int facingDown) {
+    }
+
+    /**
+     * Cast {@code rays} seeded random rays through random points of the leaf, from outside the unit cube, at
+     * {@code contoured} and at {@code plain}, and check each against the plane
+     * {@code unitNormal . (p - anchor) = offset}:
+     * <ul>
+     *   <li>where the plane crosses the ray inside the leaf (with margin), the contoured hit lies on the plane
+     *       within {@code tolerance}, its normal faces the ray and is the plane's, and the hit is closer to the
+     *       plane than the plain hit, whenever the plain hit is more than twice the tolerance away;</li>
+     *   <li>where the crossing is outside the leaf (with margin) and {@code checkKept}, the hit is the plain
+     *       hit.</li>
+     * </ul>
+     * Rays nearly parallel to the plane are not drawn.
+     */
+    public static RayStats assertRaysMeetPlane(ESVTData contoured, ESVTData plain, float[] verts, float[] anchor,
+                                               Vector3f unitNormal, float offset, float tolerance, boolean checkKept,
+                                               long seed, int rays) {
+        var random = new java.util.Random(seed);
+        var traversal = new com.hellblazer.luciferase.esvt.traversal.ESVTTraversal();
+        int refined = 0, kept = 0, up = 0, down = 0;
+        for (int i = 0; i < rays; i++) {
+            // A point inside the leaf and a direction not parallel to the plane
+            float a = random.nextFloat(), b = random.nextFloat(), c = random.nextFloat(), d = random.nextFloat();
+            float sum = a + b + c + d;
+            var p = new float[3];
+            for (int k = 0; k < 3; k++) {
+                p[k] = (a * verts[k] + b * verts[3 + k] + c * verts[6 + k] + d * verts[9 + k]) / sum;
+            }
+            var dir = new Vector3f(random.nextFloat() - 0.5f, random.nextFloat() - 0.5f, random.nextFloat() - 0.5f);
+            dir.normalize();
+            float along = unitNormal.dot(dir);
+            if (Math.abs(along) < 0.4f) {
+                continue;
+            }
+            // Start outside the unit cube: p is inside it and the cube's diagonal is under 1.8
+            var o = new float[] { p[0] - 2 * dir.x, p[1] - 2 * dir.y, p[2] - 2 * dir.z };
+            var plainHit = traversal.castRay(new com.hellblazer.luciferase.esvt.traversal.ESVTRay(o[0], o[1], o[2], dir.x, dir.y, dir.z),
+                                             plain.nodes(), null, null, 0);
+            var hit = traversal.castRay(new com.hellblazer.luciferase.esvt.traversal.ESVTRay(o[0], o[1], o[2], dir.x, dir.y, dir.z),
+                                        contoured.nodes(), contoured.contours(), null, 0);
+            org.junit.jupiter.api.Assertions.assertTrue(plainHit.hit && hit.hit,
+                                                        "a ray through a point of the leaf hits it, with or without a contour");
+
+            float originSide = unitNormal.x * (o[0] - anchor[0]) + unitNormal.y * (o[1] - anchor[1])
+                               + unitNormal.z * (o[2] - anchor[2]) - offset;
+            float tPlane = -originSide / along;
+            var q = new float[] { o[0] + tPlane * dir.x, o[1] + tPlane * dir.y, o[2] + tPlane * dir.z };
+            double bary = minBarycentric(verts, q);
+            var hitPoint = new float[] { hit.x, hit.y, hit.z };
+            var plainPoint = new float[] { plainHit.x, plainHit.y, plainHit.z };
+            float onPlane = Math.abs(unitNormal.x * (hitPoint[0] - anchor[0]) + unitNormal.y * (hitPoint[1] - anchor[1])
+                                     + unitNormal.z * (hitPoint[2] - anchor[2]) - offset);
+            float plainOff = Math.abs(unitNormal.x * (plainPoint[0] - anchor[0]) + unitNormal.y * (plainPoint[1] - anchor[1])
+                                      + unitNormal.z * (plainPoint[2] - anchor[2]) - offset);
+            String where = "ray " + i + " origin " + java.util.Arrays.toString(o) + " dir " + dir;
+            if (bary > 0.03) {
+                org.junit.jupiter.api.Assertions.assertEquals(0f, onPlane, tolerance, "hit must sit on the plane: " + where);
+                if (plainOff > 2 * tolerance) {
+                    org.junit.jupiter.api.Assertions.assertTrue(onPlane < plainOff,
+                                                                "contoured hit must be closer to the plane than the plain hit: " + where);
+                }
+                org.junit.jupiter.api.Assertions.assertNotNull(hit.normal, "a refined hit carries the plane's normal: " + where);
+                org.junit.jupiter.api.Assertions.assertTrue(hit.normal.dot(dir) < 0, "normal faces the ray: " + where);
+                org.junit.jupiter.api.Assertions.assertEquals(1f, Math.abs(hit.normal.dot(unitNormal)), 0.01f,
+                                                              "normal is the plane's: " + where);
+                refined++;
+                if (along < 0) {
+                    up++;
+                } else {
+                    down++;
+                }
+            } else if (bary < -0.03 && checkKept) {
+                org.junit.jupiter.api.Assertions.assertEquals(plainHit.t, hit.t, 1e-5f,
+                                                              "a plane crossing outside the leaf leaves the hit alone: " + where);
+                kept++;
+            }
+        }
+        return new RayStats(refined, kept, up, down);
     }
 }

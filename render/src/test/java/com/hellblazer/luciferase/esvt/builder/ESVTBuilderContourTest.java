@@ -90,7 +90,51 @@ class ESVTBuilderContourTest {
             }
         }
         assertTrue(contoured > 0);
-        assertEquals(4 * contoured, data.contourCount(), "four contour values per contoured leaf, none orphaned");
+        assertEquals(4 * distinctBlocks(data), data.contourCount(), "four contour values per distinct block, none orphaned");
+    }
+
+    private static int contouredLeaves(ESVTData data) {
+        int leaves = 0;
+        for (var node : data.nodes()) {
+            if (node.getContourMask() != 0) {
+                leaves++;
+            }
+        }
+        return leaves;
+    }
+
+    private static int distinctBlocks(ESVTData data) {
+        var pointers = new java.util.HashSet<Integer>();
+        for (var node : data.nodes()) {
+            if (node.getContourMask() != 0) {
+                pointers.add(node.getContourPtr());
+            }
+        }
+        return pointers.size();
+    }
+
+    @Test
+    void leavesWithTheSameContourShareOneBlock() {
+        var data = blockData;
+        int contoured = 0;
+        var firstLeafOfBlock = new java.util.HashMap<Integer, Integer>();
+        for (int i = 0; i < data.nodes().length; i++) {
+            var node = data.nodes()[i];
+            if (node.getContourMask() == 0) {
+                continue;
+            }
+            contoured++;
+            int value = data.contours()[node.getContourPtr()];
+            // A block holds one value four times, and no two blocks hold the same value
+            firstLeafOfBlock.merge(node.getContourPtr(), value, (a, b) -> a);
+            for (int face = 1; face < 4; face++) {
+                assertEquals(value, data.contours()[node.getContourPtr() + face]);
+            }
+        }
+        assertEquals(firstLeafOfBlock.size(), new java.util.HashSet<>(firstLeafOfBlock.values()).size(),
+                     "two blocks with the same value: the builder should have shared one");
+        assertTrue(firstLeafOfBlock.size() * 3 < contoured,
+                   "a flat block face repeats its slab: " + contoured + " leaves, " + firstLeafOfBlock.size() + " blocks");
     }
 
     @Test
@@ -176,10 +220,10 @@ class ESVTBuilderContourTest {
 
     @Test
     void contourErrorGatesSlabsThatTrimLittle() {
-        int none = new ESVTBuilder(ESVTBuilder.NO_CONTOURS).buildFromVoxels(block, DEPTH, GRID).contourCount();
-        int all = new ESVTBuilder(0.0f).buildFromVoxels(block, DEPTH, GRID).contourCount();
-        int dflt = blockData.contourCount();
-        int strict = new ESVTBuilder(0.95f).buildFromVoxels(block, DEPTH, GRID).contourCount();
+        int none = contouredLeaves(new ESVTBuilder(ESVTBuilder.NO_CONTOURS).buildFromVoxels(block, DEPTH, GRID));
+        int all = contouredLeaves(new ESVTBuilder(0.0f).buildFromVoxels(block, DEPTH, GRID));
+        int dflt = contouredLeaves(blockData);
+        int strict = contouredLeaves(new ESVTBuilder(0.95f).buildFromVoxels(block, DEPTH, GRID));
         assertEquals(0, none, "contourError 1.0 disables contours");
         assertTrue(all >= dflt, "a lower threshold keeps at least as many contours");
         assertTrue(dflt > strict, "a slab thinner than 5% of the tetrahedron trims 95% or more: " + dflt + " vs " + strict);
@@ -207,8 +251,9 @@ class ESVTBuilderContourTest {
         }
         // Caller normals also make interior voxels surface voxels: +z everywhere gives more contoured leaves
         var everywhere = new ESVTBuilder().buildFromVoxels(block, DEPTH, GRID, up);
-        assertTrue(everywhere.contourCount() > blockData.contourCount(),
-                   "caller normals on interior voxels add contours: " + everywhere.contourCount() + " vs " + blockData.contourCount());
+        assertTrue(contouredLeaves(everywhere) > contouredLeaves(blockData),
+                   "caller normals on interior voxels add contoured leaves: " + contouredLeaves(everywhere) + " vs "
+                   + contouredLeaves(blockData));
     }
 
     @Test

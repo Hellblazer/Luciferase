@@ -444,18 +444,20 @@ public class ESVTBuilder {
     }
 
     /**
-     * Give each surface leaf its contour: the same slab in all four face slots, mask 0xF, pointer at the first
-     * slot. Internal nodes, interior leaves and leaves whose contour is skipped keep an empty mask.
+     * Give each surface leaf its contour: the same slab in all four face slots, mask 0xF. Leaves whose contour has
+     * the same value share one block of four slots. Internal nodes, interior leaves and leaves whose contour is
+     * skipped keep an empty mask.
      *
      * <p>The contour is computed against the tetrahedron the readers will draw for the leaf: they rebuild each
      * node's geometry from the root by Bey subdivision ({@link ESVTChildGeometry}), and the contour frame is that
-     * tetrahedron's anchor and size. For most leaves of a tree built from voxels that tetrahedron is not in the
-     * cell the leaf's voxels are in (a pre-existing property of the builder: it re-locates each leaf at its cell
-     * anchor, so the types it propagates from the root differ from the types of the cells' own tetrahedra). The
-     * contour is then the surface relative to the leaf's cell, drawn where the readers draw the cell. The number
-     * of such leaves is logged.
+     * tetrahedron's anchor and size. Every tetrahedron drawn this way lies inside the root simplex, one sixth of
+     * the unit cube, while the voxels fill the cube; and the builder re-locates each leaf at its cell anchor, which
+     * types it differently from the cell's own tetrahedron. So for most leaves of a tree built from voxels the
+     * drawn tetrahedron is not in the cell the leaf's voxels are in. The contour is then the surface relative to
+     * the leaf's cell, drawn where the readers draw the cell. The number of such leaves is logged, with the
+     * counts of leaves skipped for the encodable range and for the trim rule.
      *
-     * @return the contour array, four values per contoured leaf, in node order
+     * @return the contour array: four values per distinct contour, in the order the blocks were first used
      */
     private int[] attachContours(List<NodeEntry> nodeList, ESVTNodeUnified[] nodes,
                                  Map<TetreeKey<? extends TetreeKey<?>>, Integer> indexMap,
@@ -478,9 +480,12 @@ public class ESVTBuilder {
 
         float range = (float) (1 << 21);
         var values = new ArrayList<Integer>();
+        // A contour fills four identical slots, so leaves with the same value share one block
+        var blockOf = new HashMap<Integer, Integer>();
         boolean exhausted = false;
-        int surfaceLeaves = 0;
-        int movedCells = 0;
+        int voxelLeaves = 0;
+        int movedLeaves = 0;
+        int contoured = 0;
         for (int i = 0; i < nodeList.size(); i++) {
             var entry = nodeList.get(i);
             if (!entry.isLeaf) {
@@ -491,33 +496,40 @@ public class ESVTBuilder {
             if (indices == null) {
                 continue;
             }
+            voxelLeaves++;
             float cellX = entry.tet.x / range, cellY = entry.tet.y / range, cellZ = entry.tet.z / range;
+            float tolerance = 1e-3f * entry.tet.length() / range;
+            if (Math.abs(minCorner(rendered[i], 0) - cellX) > tolerance
+                || Math.abs(minCorner(rendered[i], 1) - cellY) > tolerance
+                || Math.abs(minCorner(rendered[i], 2) - cellZ) > tolerance) {
+                movedLeaves++;
+            }
             int contour = producer.contourFor(rendered[i], cellX, cellY, cellZ,
                                               indices.stream().mapToInt(Integer::intValue).toArray());
             if (contour == 0) {
                 continue;
             }
-            surfaceLeaves++;
-            float tolerance = 1e-3f * entry.tet.length() / range;
-            if (Math.abs(minCorner(rendered[i], 0) - cellX) > tolerance
-                || Math.abs(minCorner(rendered[i], 1) - cellY) > tolerance
-                || Math.abs(minCorner(rendered[i], 2) - cellZ) > tolerance) {
-                movedCells++;
+            var block = blockOf.get(contour);
+            if (block == null) {
+                if (values.size() > MAX_CONTOUR_PTR) {
+                    exhausted = true;
+                    continue;
+                }
+                block = values.size();
+                blockOf.put(contour, block);
+                for (int face = 0; face < 4; face++) {
+                    values.add(contour);
+                }
             }
-            if (values.size() > MAX_CONTOUR_PTR) {
-                exhausted = true;
-                continue;
-            }
-            nodes[i].setContourPtr(values.size());
+            nodes[i].setContourPtr(block);
             nodes[i].setContourMask(0xF);
-            for (int face = 0; face < 4; face++) {
-                values.add(contour);
-            }
+            contoured++;
         }
-        if (movedCells > 0) {
-            log.info("{} of {} contoured leaves are drawn in a different cell than their voxels are in; their "
-                     + "contours are relative to the cell", movedCells, surfaceLeaves);
-        }
+        log.info("Contours: {} leaves hold voxels; {} of them are drawn in a different cell than their voxels are in "
+                 + "(their contours are relative to the cell); {} leaves got a contour, sharing {} blocks; "
+                 + "{} surface leaves skipped for a plane outside +-48 normal units, {} for trimming less than "
+                 + "contourError", voxelLeaves, movedLeaves, contoured, values.size() / 4,
+                 producer.skippedOutOfRange(), producer.skippedByTrim());
         if (exhausted) {
             log.warn("Contour pointer space (20 bits) exhausted at {} values; later surface leaves have no contour",
                      values.size());

@@ -150,89 +150,111 @@ class ESVTGPUCPUParityTest {
     }
 
     /**
-     * Contoured structure built from voxels (Luciferase-r8jrw): the OpenCL kernel, which measures contour planes
-     * from the tetrahedron anchor, must agree with the CPU reader on hit/miss and distance. Not run in CI (no GPU).
+     * A structure built from voxels with contours still agrees between the OpenCL kernel and the CPU reader as well
+     * as the same structure without contours does (Luciferase-r8jrw). This does not test the contour frame: on this
+     * scene the contours change few hits (the printed count), so agreement is not evidence about them; the
+     * hand-built leaf tests below are. Not run in CI (no GPU).
      */
     @Test
-    @DisplayName("GPU/CPU parity - contoured structure (anchor frame)")
-    void testContouredParity() {
+    @DisplayName("GPU/CPU parity - voxel-built structure with contours agrees as well as without")
+    void testVoxelBuiltContoursKeepAgreement() {
         Assumptions.assumeTrue(openclAvailable, "OpenCL not available");
 
         var voxels = ContourFixtures.sphere(32, 32, 32, 14f);
         var contoured = new ESVTBuilder().buildFromVoxels(voxels, 5, 64);
         assertTrue(contoured.hasContours(), "the scene must carry contours or this test checks nothing");
-
-        // The contours must change what the CPU sees, or agreement proves nothing about them
         var plain = new ESVTBuilder(ESVTBuilder.NO_CONTOURS).buildFromVoxels(voxels, 5, 64);
+
         var cameraPos = new Vector3f(2.0f, 2.0f, 2.0f);
         var lookAt = new Vector3f(0.5f, 0.5f, 0.5f);
         float fov = 60.0f;
         var rays = generateRays(cameraPos, lookAt, fov, FRAME_SIZE, FRAME_SIZE);
         var cpu = new ESVTTraversal();
-        int differing = 0;
+        int bothHit = 0, differing = 0;
         for (var ray : rays) {
             var withContours = cpu.castRay(ray, contoured.nodes(), contoured.contours(), contoured.farPointers(), 0);
             var without = cpu.castRay(ray, plain.nodes(), null, plain.farPointers(), 0);
-            if (withContours.hit && without.hit && Math.abs(withContours.t - without.t) > TOLERANCE) {
-                differing++;
+            if (withContours.hit && without.hit) {
+                bothHit++;
+                if (Math.abs(withContours.t - without.t) > TOLERANCE) {
+                    differing++;
+                }
             }
         }
-        System.out.println("Contours change " + differing + " of " + rays.size() + " CPU hits");
-        assertTrue(differing > 0, "contours must move at least one CPU hit");
+        System.out.printf("Contours change %d of %d rays that hit with and without them (%d rays in the frame)%n",
+                          differing, bothHit, rays.size());
 
-        var result = runParityTest(contoured, cameraPos, lookAt, fov);
-        result.printReport();
-        assertTrue(result.accuracy >= ACCURACY_THRESHOLD,
-                String.format("Accuracy %.2f%% below threshold %.2f%%",
-                        result.accuracy * 100, ACCURACY_THRESHOLD * 100));
+        var withResult = runParityTest(contoured, cameraPos, lookAt, fov);
+        var withoutResult = runParityTest(plain, cameraPos, lookAt, fov);
+        System.out.printf("Agreement with contours %.2f%%, without %.2f%%%n", withResult.accuracy * 100,
+                          withoutResult.accuracy * 100);
+        assertTrue(withResult.accuracy >= ACCURACY_THRESHOLD,
+                String.format("Accuracy %.2f%% below threshold %.2f%%", withResult.accuracy * 100,
+                              ACCURACY_THRESHOLD * 100));
+        assertTrue(withResult.accuracy >= withoutResult.accuracy - 0.005,
+                String.format("Contours cost agreement: %.2f%% with, %.2f%% without", withResult.accuracy * 100,
+                              withoutResult.accuracy * 100));
     }
 
     /**
-     * One contoured leaf at several Morton indices, whose anchors differ (Luciferase-r8jrw). The leaf's geometry is
-     * exact, so every ray from above that crosses the plane is refined by it; a kernel that measures from the world
-     * origin instead of the anchor would put the plane elsewhere and miss or mis-measure those rays. Not run in CI.
-     *
-     * <p>Morton 6 is left out on purpose: its plain (uncontoured) leaf already disagrees between the kernel and
-     * the CPU reader (72.8% of rays match with no contour), so it says nothing about contours.
+     * Every Morton child of a type-0 root as a one-leaf structure (Luciferase-r8jrw), plain and with an oblique
+     * contour plane (normal (1,2,3)) through the leaf's centroid, from a camera on each side of the plane. The
+     * leaf's geometry is exact, so the contour moves many rays, and the eight leaves have anchors that differ on
+     * every axis: a kernel that measures from the world origin, or leaves out one axis of the anchor, puts the plane
+     * elsewhere and disagrees with the CPU reader. A leaf agrees when at most 2% of the rays the CPU hits differ.
+     * Not run in CI (no GPU).
      */
     @Test
-    @DisplayName("GPU/CPU parity - hand-built contoured leaf at several anchors")
-    void testContouredLeafParity() {
+    @DisplayName("GPU/CPU parity - hand-built leaf at all eight Morton indices, plain and contoured")
+    void testHandBuiltLeafParityAtAllMortonIndices() {
         Assumptions.assumeTrue(openclAvailable, "OpenCL not available");
 
         float fov = 40.0f;
         var cpu = new ESVTTraversal();
-
-        for (int morton : new int[] { 1, 3 }) {
-            // Look down at the leaf's centroid from slightly off the vertical (lookAt's up vector is +y)
-            var verts = ContourFixtures.leafVertices(morton);
-            var lookAt = new Vector3f((verts[0] + verts[3] + verts[6] + verts[9]) / 4,
-                                      (verts[1] + verts[4] + verts[7] + verts[10]) / 4,
-                                      (verts[2] + verts[5] + verts[8] + verts[11]) / 4);
-            var cameraPos = new Vector3f(lookAt.x + 0.05f, lookAt.y + 1.0f, lookAt.z + 0.3f);
-            var rays = generateRays(cameraPos, lookAt, fov, FRAME_SIZE, FRAME_SIZE);
-            var contoured = ContourFixtures.leafWithHorizontalPlane(morton, true);
-            var plain = ContourFixtures.leafWithHorizontalPlane(morton, false);
-            int differing = 0, hits = 0;
-            for (var ray : rays) {
-                var with = cpu.castRay(ray, contoured.nodes(), contoured.contours(), null, 0);
-                var without = cpu.castRay(ray, plain.nodes(), null, null, 0);
-                if (with.hit) {
-                    hits++;
+        var failures = new ArrayList<String>();
+        for (int morton = 0; morton < 8; morton++) {
+            var leaf = ContourFixtures.planeThroughCentroid(morton, new Vector3f(1, 2, 3));
+            var c = ContourFixtures.centroid(leaf.verts());
+            var lookAt = new Vector3f(c[0], c[1], c[2]);
+            var n = leaf.unitNormal();
+            // One camera on the normal's side, one on the other side, each a little off the normal's line
+            var cameras = new Vector3f[] { new Vector3f(c[0] + 1.2f * n.x + 0.1f, c[1] + 1.2f * n.y, c[2] + 1.2f * n.z - 0.1f),
+                                           new Vector3f(c[0] - 1.2f * n.x - 0.1f, c[1] - 1.2f * n.y, c[2] - 1.2f * n.z + 0.1f) };
+            for (int cam = 0; cam < cameras.length; cam++) {
+                var rays = generateRays(cameras[cam], lookAt, fov, FRAME_SIZE, FRAME_SIZE);
+                int hits = 0, moved = 0;
+                for (var ray : rays) {
+                    var with = cpu.castRay(ray, leaf.contoured().nodes(), leaf.contoured().contours(), null, 0);
+                    var without = cpu.castRay(ray, leaf.plain().nodes(), null, null, 0);
+                    if (with.hit) {
+                        hits++;
+                    }
+                    if (with.hit && without.hit && Math.abs(with.t - without.t) > 1e-3f) {
+                        moved++;
+                    }
                 }
-                if (with.hit && without.hit && Math.abs(with.t - without.t) > 1e-3f) {
-                    differing++;
+                var plainResult = runParityTest(leaf.plain(), cameras[cam], lookAt, fov);
+                var contouredResult = runParityTest(leaf.contoured(), cameras[cam], lookAt, fov);
+                int plainBad = plainResult.hitMismatches + plainResult.positionMismatches + plainResult.distanceMismatches;
+                int contouredBad = contouredResult.hitMismatches + contouredResult.positionMismatches
+                                   + contouredResult.distanceMismatches;
+                System.out.printf("PARITY Morton %d camera %d: %d CPU hits, contour moves %d; mismatched rays plain %d, "
+                                  + "contoured %d (hit/miss %d, position %d, distance %d)%n", morton, cam, hits, moved,
+                                  plainBad, contouredBad, contouredResult.hitMismatches,
+                                  contouredResult.positionMismatches, contouredResult.distanceMismatches);
+                int allowed = Math.max(1, hits / 50);
+                if (moved < 30) {
+                    failures.add("Morton " + morton + " camera " + cam + ": contour moves only " + moved + " rays");
+                }
+                if (plainBad > allowed) {
+                    failures.add("Morton " + morton + " camera " + cam + ": plain leaf mismatches " + plainBad + " of " + hits);
+                }
+                if (contouredBad > allowed) {
+                    failures.add("Morton " + morton + " camera " + cam + ": contoured leaf mismatches " + contouredBad + " of " + hits);
                 }
             }
-            System.out.printf("Morton %d: %d CPU hits, contour moves %d%n", morton, hits, differing);
-            assertTrue(differing >= 50, "contour must move many CPU hits at Morton " + morton + ", got " + differing);
-
-            var result = runParityTest(contoured, cameraPos, lookAt, fov);
-            result.printReport();
-            assertTrue(result.accuracy >= ACCURACY_THRESHOLD,
-                    String.format("Morton %d: accuracy %.2f%% below threshold %.2f%%", morton,
-                            result.accuracy * 100, ACCURACY_THRESHOLD * 100));
         }
+        assertTrue(failures.isEmpty(), String.join("; ", failures));
     }
 
     @Test

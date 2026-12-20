@@ -18,10 +18,8 @@ package com.hellblazer.luciferase.esvt.traversal;
 
 import com.hellblazer.luciferase.esvt.core.ESVTContour;
 import com.hellblazer.luciferase.esvt.core.ESVTNodeUnified;
-import com.hellblazer.luciferase.lucien.Constants;
 
 import javax.vecmath.Point3f;
-import javax.vecmath.Point3i;
 import javax.vecmath.Vector3f;
 
 /**
@@ -76,7 +74,6 @@ public final class ESVTTraversal {
 
     // Scratch space for contour refinement
     private final Vector3f contourRayOrigin = new Vector3f();
-    private final Vector3f contourRayDir = new Vector3f();
 
     // Outputs of refineWithContour: the refined hit distance and, when the contour plane refined it, the
     // plane normal facing the ray (null when the hit stays at the tetrahedron entry)
@@ -153,21 +150,16 @@ public final class ESVTTraversal {
 
         // Get root tetrahedron vertices (unit [0,1] space)
         // NOTE: These are used for CHILD vertex computation (Bey subdivision),
-        // NOT for root bounds testing. The root covers the full [0,1]³ cube.
-        getRootVertices(rootType, scratchVerts);
-
-        // Initialize current vertices from root
-        currentVerts[0] = scratchVerts[0].x; currentVerts[1] = scratchVerts[0].y; currentVerts[2] = scratchVerts[0].z;
-        currentVerts[3] = scratchVerts[1].x; currentVerts[4] = scratchVerts[1].y; currentVerts[5] = scratchVerts[1].z;
-        currentVerts[6] = scratchVerts[2].x; currentVerts[7] = scratchVerts[2].y; currentVerts[8] = scratchVerts[2].z;
-        currentVerts[9] = scratchVerts[3].x; currentVerts[10] = scratchVerts[3].y; currentVerts[11] = scratchVerts[3].z;
+        // NOT for root bounds testing: the root test below uses the unit cube.
+        ESVTChildGeometry.rootVertices(rootType, currentVerts);
 
         // =========================================================================
         // ROOT INTERSECTION: Use UNIT CUBE [0,1]³, not tetrahedron!
         // =========================================================================
-        // The Tetree uses CUBIC octant subdivision internally (not Bey tetrahedron
-        // subdivision at root). The root "type" describes orientation for child
-        // subdivision, but spatial coverage is the FULL cube, not just 1/6 of it.
+        // This test admits any ray that crosses the unit cube. The descent below, though,
+        // starts from the root simplex (SIMPLEX_STANDARD[rootType], 1/6 of the cube) and
+        // takes Bey children of it, so only the part of the cube inside that simplex is
+        // ever drawn.
         if (!intersector.intersectUnitCube(rayOrigin, rayDir, aabbResult)) {
             return result;
         }
@@ -303,11 +295,8 @@ public final class ESVTTraversal {
                         Vector3f refinedNormal = null;
 
                         if (contours != null && childNode != null && childNode.hasContour()) {
-                            if (!refineWithContour(childNode, contours, childEntryFace, childTEntry,
-                                                   tetResult.tExit, rayOrigin, rayDir)) {
-                                // Contour rules this tetrahedron out: continue to next child (do NOT abort subtree)
-                                continue;
-                            }
+                            refineWithContour(childNode, contours, childEntryFace, childTEntry,
+                                              tetResult.tExit, rayOrigin, rayDir);
                             refinedT = contourT;
                             refinedNormal = contourNormalHit;
                         }
@@ -403,11 +392,8 @@ public final class ESVTTraversal {
                         Vector3f refinedNormal = null;
 
                         if (contours != null && childNode != null && childNode.hasContour()) {
-                            if (!refineWithContour(childNode, contours, childEntryFace, childTEntry,
-                                                   tetResult.tExit, rayOrigin, rayDir)) {
-                                // Contour rules this tetrahedron out: continue to next child (do NOT abort subtree)
-                                continue;
-                            }
+                            refineWithContour(childNode, contours, childEntryFace, childTEntry,
+                                              tetResult.tExit, rayOrigin, rayDir);
                             refinedT = contourT;
                             refinedNormal = contourNormalHit;
                         }
@@ -504,29 +490,29 @@ public final class ESVTTraversal {
      *
      * <p><b>Contour frame (Luciferase-r8jrw):</b> a contour plane is {@code n . u = pos}, where {@code u} is the
      * point measured from the tetrahedron's anchor vertex (vertex 0, the minimum corner of its cube) in units of
-     * the tetrahedron's size. The ray origin is therefore passed to {@link ESVTContour#intersectRay} as
-     * {@code origin - anchor} with the tetrahedron's size as the scale. The raycast_esvt.comp shader and the
+     * the tetrahedron's size. The ray origin is therefore taken as
+     * {@code origin - anchor} and the plane position scales with the tetrahedron's size. The raycast_esvt.comp shader and the
      * esvt_ray_traversal.cl kernel do the same.
      *
      * <p>The contour is chosen by the face the ray enters through. The refined distance is the crossing of the
      * slab's centre plane, taken only when it lies within the tetrahedron's span; otherwise the hit stays at the
-     * tetrahedron entry. A ray parallel to the slab and outside it rules the tetrahedron out.
+     * tetrahedron entry. A contour never removes a hit: a ray parallel to the plane keeps the entry hit too (the
+     * slab's thickness only decides which leaves get a contour, in the producer).
      *
-     * @return false when the contour rules the tetrahedron out; true otherwise, with {@link #contourT} and
-     *         {@link #contourNormalHit} set
+     * <p>Sets {@link #contourT} and {@link #contourNormalHit}.
      */
-    private boolean refineWithContour(ESVTNodeUnified childNode, int[] contours, int entryFace,
+    private void refineWithContour(ESVTNodeUnified childNode, int[] contours, int entryFace,
                                       float tEntry, float tExit, Point3f rayOrigin, Vector3f rayDir) {
         contourT = tEntry;
         contourNormalHit = null;
 
         int contourMask = childNode.getContourMask();
         if (entryFace < 0 || (contourMask & (1 << entryFace)) == 0) {
-            return true;
+            return;
         }
         int contourIdx = childNode.getContourPtr() + Integer.bitCount(contourMask & ((1 << entryFace) - 1));
         if (contourIdx < 0 || contourIdx >= contours.length) {
-            return true;
+            return;
         }
         int contour = contours[contourIdx];
 
@@ -538,10 +524,6 @@ public final class ESVTTraversal {
         float tetScale = bx - ax;
 
         contourRayOrigin.set(rayOrigin.x - ax, rayOrigin.y - ay, rayOrigin.z - az);
-        contourRayDir.set(rayDir.x, rayDir.y, rayDir.z);
-        if (ESVTContour.intersectRay(contour, contourRayOrigin, contourRayDir, tetScale) == null) {
-            return false;
-        }
 
         var decoded = ESVTContour.decodeNormal(contour);
         float contourPos = ESVTContour.decodePosThick(contour)[0] * tetScale;
@@ -558,17 +540,6 @@ public final class ESVTTraversal {
                 }
                 contourNormalHit = decoded;
             }
-        }
-        return true;
-    }
-
-    /**
-     * Get root tetrahedron vertices in [0,1] space.
-     */
-    private void getRootVertices(int tetType, Point3f[] verts) {
-        Point3i[] standard = Constants.SIMPLEX_STANDARD[tetType];
-        for (int i = 0; i < 4; i++) {
-            verts[i].set(standard[i].x, standard[i].y, standard[i].z);
         }
     }
 

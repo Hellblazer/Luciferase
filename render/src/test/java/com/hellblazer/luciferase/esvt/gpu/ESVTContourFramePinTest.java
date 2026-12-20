@@ -28,8 +28,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * <p>A contour plane is measured from the tetrahedron's anchor vertex in units of its size. The CPU reader's
  * behaviour is tested by running it ({@code ESVTContourTraversalTest}); the shader and the kernel can only be run
  * on a GPU, so these tests pin the text that makes them agree with it: every call into the contour intersection
- * subtracts the anchor, the anchor is the componentwise minimum, a ray parallel to and outside the slab gets a
- * sentinel no real slab can equal, and a hit with no entry face selects no slot. They fail if one reader is edited
+ * subtracts the anchor, the anchor is the componentwise minimum, no contour can discard a hit, and a hit with no
+ * entry face selects no slot. They fail if one reader is edited
  * back to the world-origin frame. They do not show that the GPU computes the right numbers; the parity tests do
  * that where a GPU is available.
  */
@@ -82,9 +82,7 @@ class ESVTContourFramePinTest {
 
     @Test
     void cl_everyContourCallMeasuresFromTheAnchor() {
-        var sites = new java.util.ArrayList<>(callSites(clSource, "refineHitWithContoursInplace"));
-        // The unused wrapper refineHitWithContours forwards its own parameters; it is not a traversal site
-        sites.removeIf(site -> site.startsWith("refineHitWithContoursInplace(node, entryFace"));
+        var sites = callSites(clSource, "refineHitWithContoursInplace");
         assertEquals(2, sites.size(), "esvt_ray_traversal.cl has two leaf-hit sites (fresh and resume)");
         for (var site : sites) {
             assertTrue(site.contains("rayOrigin - tetAnchor(cv0, cv1, cv2, cv3), rayDir, childScale"),
@@ -105,13 +103,43 @@ class ESVTContourFramePinTest {
     }
 
     @Test
-    void parallelOutsideSlabIsASentinelNoRealSlabCanEqual() {
-        assertTrue(compSource.contains("return vec2(1e30, -1e30);"));
-        assertTrue(compSource.contains("contourHit.x > contourHit.y"), "shader must test the sentinel by entry > exit");
-        assertTrue(clSource.contains("return (float2)(1e30f, -1e30f);"));
-        assertTrue(clSource.contains("contourHit.x > contourHit.y"), "kernel must test the sentinel by entry > exit");
-        assertFalse(compSource.contains("return vec2(-1.0, -1.0)") || compSource.contains("return vec2(-1, -1)"),
-                    "the old (-1,-1) sentinel is a legal slab and must not return");
+    void aContourNeverRemovesAHit() {
+        // The CPU reader keeps the entry hit for a ray parallel to the plane (ESVTContourTraversalTest runs that);
+        // the shader and the kernel cannot be run here, so pin that they have no way left to discard a leaf hit:
+        // no slab test, no validity flag, and no "continue" after the refinement call
+        for (var source : new String[] { compSource, clSource }) {
+            assertFalse(source.contains("intersectContour"), "the slab test is gone");
+            assertFalse(source.contains("contourHit"), "the slab test is gone");
+            assertFalse(source.contains("contourValid") || source.contains("contourRef.valid"),
+                        "no validity flag from the refinement");
+            assertFalse(source.contains("1e30, -1e30)") || source.contains("1e30f, -1e30f)"),
+                        "no parallel-outside sentinel");
+        }
+        for (var site : callSites(compSource, "refineHitWithContours")) {
+            assertFalse(site.contains("valid"), site);
+        }
+        // between each refinement call and the update of bestT there is no early exit
+        for (int i = compSource.indexOf("= refineHitWithContours("); i >= 0;
+             i = compSource.indexOf("= refineHitWithContours(", i + 1)) {
+            var between = compSource.substring(i, compSource.indexOf("contourRef.t < bestT", i));
+            assertFalse(between.contains("continue;"), "refinement must not skip the leaf: " + between);
+        }
+        for (int i = clSource.indexOf("refineHitWithContoursInplace(\n"); i >= 0;
+             i = clSource.indexOf("refineHitWithContoursInplace(\n", i + 1)) {
+            var between = clSource.substring(i, clSource.indexOf("contourT < bestT", i));
+            assertFalse(between.contains("continue;"), "refinement must not skip the leaf: " + between);
+        }
+    }
+
+    @Test
+    void theOctahedralBeyChildrenMatchTheCpuReader() {
+        // Bey 4, 6 and 7 once used vertex sets that did not tile the octahedron (CPU: a0d25eb3 fixed only the CPU)
+        assertTrue(clSource.contains("case 4: *cv0 = m01; *cv1 = m02; *cv2 = m03; *cv3 = m13; break;"));
+        assertTrue(clSource.contains("case 6: *cv0 = m02; *cv1 = m03; *cv2 = m13; *cv3 = m23; break;"));
+        assertTrue(clSource.contains("case 7: *cv0 = m02; *cv1 = m12; *cv2 = m13; *cv3 = m23; break;"));
+        assertTrue(compSource.contains("cv0 = m01 * scale; cv1 = m02 * scale; cv2 = m03 * scale; cv3 = m13 * scale;"));
+        assertTrue(compSource.contains("cv0 = m02 * scale; cv1 = m03 * scale; cv2 = m13 * scale; cv3 = m23 * scale;"));
+        assertTrue(compSource.contains("cv0 = m02 * scale; cv1 = m12 * scale; cv2 = m13 * scale; cv3 = m23 * scale;"));
     }
 
     @Test

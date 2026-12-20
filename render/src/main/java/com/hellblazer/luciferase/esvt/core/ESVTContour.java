@@ -182,7 +182,10 @@ public final class ESVTContour {
 
     /**
      * Transform a parent contour to a child tetrahedron.
-     * Matches ESVO reference: xformContourToChild
+     * Matches ESVO reference: xformContourToChild.
+     *
+     * <p>This is the ESVO voxel-centre frame (position from the centre, half-size steps), not the ESVT anchor
+     * frame the readers use; nothing in the ESVT readers or the builder calls it.
      *
      * @param value       Parent contour value
      * @param childOffset Offset of child center from parent center (normalized [-0.5, 0.5])
@@ -208,7 +211,8 @@ public final class ESVTContour {
      * Compute ray-contour intersection.
      *
      * <p>The contour defines a slab (infinite plane with thickness).
-     * This returns the t-parameter range where the ray is inside the slab.
+     * This returns the t-parameter range where the ray is inside the slab. The ESVT readers do not call it:
+     * they refine a hit to the slab's centre plane and never discard one for a parallel ray.
      *
      * @param contour   Encoded contour value
      * @param rayOrigin Ray origin relative to the tet's anchor vertex, in world units

@@ -23,7 +23,9 @@ import com.hellblazer.luciferase.lucien.tetree.TetreeConnectivity;
  * The tetrahedron geometry the ESVT readers reconstruct while they descend the tree: the root tetrahedron is the
  * standard simplex of the root type, and each child is a Bey child of its parent, picked by the child's Morton
  * index. {@link ESVTTraversal} uses this to place each node, and the contour producer uses it to see each leaf where
- * the readers will see it (Luciferase-r8jrw). The GLSL shader and the OpenCL kernel carry the same arithmetic.
+ * the readers will see it (Luciferase-r8jrw). The OpenCL kernel carries the same arithmetic (its Bey children 4, 6 and 7 matched this class only from Luciferase-r8jrw). The GLSL shader
+ * takes its vertices from the standard simplex times a scale at every depth; it keeps no vertex stack, so for a node below the root it does
+ * not reproduce this geometry.
  *
  * <p>A vertex array holds four vertices as {@code float[12]}: v0.xyz, v1.xyz, v2.xyz, v3.xyz.
  */

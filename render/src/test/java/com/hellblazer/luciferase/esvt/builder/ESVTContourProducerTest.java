@@ -221,4 +221,32 @@ class ESVTContourProducerTest {
         assertNotNull(n);
         assertTrue(n.z > 0.99f, "gradient of the top face is +z, got " + n);
     }
+
+    @Test
+    void countsLeavesSkippedByTheTrimRuleAndByTheRange() {
+        var topLeaves = topFaceLeaves();
+        // Trim: with contourError 1.0 nothing can be trimmed enough
+        var strict = producer(block, null, 1.0f);
+        for (var indices : fx.groupByLeaf(block, LEVEL).entrySet()) {
+            // groupByLeaf is keyed by the leaf; any leaf with a surface voxel counts
+            var tet = fx.tetOf(block.get(indices.getValue().get(0)), LEVEL);
+            contour(strict, tet, indices.getValue().stream().mapToInt(Integer::intValue).toArray());
+        }
+        assertTrue(strict.skippedByTrim() >= topLeaves.size(), "trim skips: " + strict.skippedByTrim());
+        assertEquals(0, strict.skippedOutOfRange());
+
+        // Range: a diagonal normal puts planes beyond +-48 normal units for leaves far from the anchor
+        var diagonal = new Vector3f(1, 1, 1);
+        diagonal.normalize();
+        var normals = new ArrayList<Vector3f>();
+        for (int i = 0; i < block.size(); i++) {
+            normals.add(diagonal);
+        }
+        var oblique = producer(block, normals, 0.0f);
+        for (var indices : fx.groupByLeaf(block, LEVEL).entrySet()) {
+            var tet = fx.tetOf(block.get(indices.getValue().get(0)), LEVEL);
+            contour(oblique, tet, indices.getValue().stream().mapToInt(Integer::intValue).toArray());
+        }
+        assertTrue(oblique.skippedOutOfRange() > 0, "a diagonal normal must put some planes out of range");
+    }
 }
