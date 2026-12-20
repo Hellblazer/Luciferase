@@ -83,47 +83,6 @@ final class CrossLevelNeighborOracle {
     }
 
     /**
-     * Contract-(A) finer (level+1) EDGE ring, scoped to the ±1 live reach (RDR-014 F1): the children of
-     * {@code t}'s two same-level bounding-face neighbors that lie along the shared edge. These are
-     * adjacency neighbors of {@code t} at level L+1 — never {@code t}'s own nested children. Computed via
-     * the validated same-level {@code findFaceNeighbor} plus a pure geometric edge-incidence test on the
-     * neighbor's children.
-     *
-     * <p><b>Scope invariant (intentional, not a gap):</b> the edge-neighbor relation in this codebase is
-     * defined as the (at most) two face-neighbors across the edge's bounding faces — see the same-level
-     * {@code TetreeNeighborFinder.findEdgeNeighbors}, which collects exactly {@code EDGE_FACES[edge]}'s two
-     * face neighbors. This is the non-conforming Bey-SFC neighbor relation (a face neighbor shares 0–3
-     * vertices), NOT the full conforming geometric edge ring (which in a conforming Kuhn mesh would have
-     * valence 4–6). The finer ring therefore extends exactly those two neighbors per RDR D1' (±1 via
-     * {@code findDescendantsAtLevel} on the bounding-face neighbors). Pinning more (a full conforming-ring
-     * walk) would contradict the locked scope and reject the intended Phase 2 implementation.
-     */
-    static Set<TetreeKey<?>> finerEdgeRingPlusMinus1(TetreeNeighborFinder finder, Tet t, int edge) {
-        var verts = t.coordinates();
-        var pa = verts[TetreeConnectivity.EDGE_VERTICES[edge][0]];
-        var pb = verts[TetreeConnectivity.EDGE_VERTICES[edge][1]];
-        var ring = new HashSet<TetreeKey<?>>();
-        for (int f : TetreeConnectivity.EDGE_FACES[edge]) {
-            var n = finder.findFaceNeighbor(t, f);
-            if (n == null) {
-                continue;
-            }
-            for (int c = 0; c < TetreeConnectivity.CHILDREN_PER_TET; c++) {
-                Tet child;
-                try {
-                    child = n.child(c);
-                } catch (RuntimeException e) {
-                    continue;
-                }
-                if (sharesEdgeSegment(child, pa, pb)) {
-                    ring.add(child.tmIndex());
-                }
-            }
-        }
-        return ring;
-    }
-
-    /**
      * Contract-(A) finer (level+1) VERTEX star: every level-(L+1) tet that carries the shared vertex,
      * EXCLUDING {@code t}'s own children (a parent is not an adjacency neighbor of its child). Enumerated
      * by a geometric box sweep around the vertex and filtered by exact vertex coincidence — independent of
@@ -167,41 +126,92 @@ final class CrossLevelNeighborOracle {
     }
 
     /**
-     * Contract-(A) coarser (level-1) EDGE ring, scoped to the ±1 live reach (RDR-014 F1): the level-(L-1)
-     * face-neighbors {@code m} of {@code t}'s parent for which {@code t} lies on the finer ring of {@code m}
-     * across the m-edge that geometrically coincides with {@code t}'s edge. This is the exact inverse of
-     * {@link #finerEdgeRingPlusMinus1}: {@code m} is a coarser neighbor of {@code t} iff {@code t} is a finer
-     * neighbor of {@code m}. Built from the same geometric primitives ({@code findFaceNeighbor}, child
-     * incidence, segment collinearity), independent of the production helper's traversal.
+     * The endpoints of edge {@code edge} of {@code t}, derived here and NOT read from
+     * {@link TetreeConnectivity#EDGE_VERTICES}: the six vertex pairs {@code (i, j), i < j} of
+     * {@link Tet#coordinates()} in lexicographic order, which is the documented numbering (e0=(0,1) e1=(0,2)
+     * e2=(0,3) e3=(1,2) e4=(1,3) e5=(2,3)). {@code TetreeFinderLatticeStarTest} pins the production table to it.
      */
-    static Set<TetreeKey<?>> coarserEdgeRingMinus1(TetreeNeighborFinder finder, Tet t, int edge) {
-        var ring = new HashSet<TetreeKey<?>>();
-        if (t.l() == 0) {
-            return ring;
+    static Point3i[] edgeEndpoints(Tet t, int edge) {
+        int n = 0;
+        var v = t.coordinates();
+        for (int i = 0; i < 4; i++) {
+            for (int j = i + 1; j < 4; j++) {
+                if (n++ == edge) {
+                    return new Point3i[] { v[i], v[j] };
+                }
+            }
         }
-        var verts = t.coordinates();
-        var pa = verts[TetreeConnectivity.EDGE_VERTICES[edge][0]];
-        var pb = verts[TetreeConnectivity.EDGE_VERTICES[edge][1]];
+        throw new IllegalArgumentException("edge " + edge);
+    }
+
+    /**
+     * Contract-(A) finer (level+1) EDGE ring: every level-(L+1) tet with at least two vertices on the edge
+     * segment, other than {@code t}'s own children (a parent is not an adjacency neighbor of its child). Brute
+     * force over an anchor box around the segment, all six types; no connectivity table and no neighbour finder.
+     */
+    static Set<TetreeKey<?>> finerEdgeOracle(Tet t, int edge) {
+        var e = edgeEndpoints(t, edge);
+        var pa = e[0];
+        var pb = e[1];
+        return sweep((byte) (t.l() + 1), min(pa, pb), max(pa, pb),
+                     c -> sharesEdgeSegment(c, pa, pb) && !c.parent().equals(t));
+    }
+
+    /**
+     * Contract-(A) coarser (level-1) EDGE ring: every level-(L-1) tet, other than {@code t}'s parent, with an
+     * edge that contains the whole queried edge. The exact inverse of {@link #finerEdgeOracle}. Brute force.
+     */
+    static Set<TetreeKey<?>> coarserEdgeOracle(Tet t, int edge) {
+        var e = edgeEndpoints(t, edge);
+        var pa = e[0];
+        var pb = e[1];
         var parent = t.parent();
-        var tKey = t.tmIndex();
-        for (var f = 0; f < TetreeConnectivity.FACES_PER_TET; f++) {
-            var m = finder.findFaceNeighbor(parent, f);
-            if (m == null || m.l() != t.l() - 1) {
-                continue;
-            }
-            var mv = m.coordinates();
-            for (var em = 0; em < TetreeConnectivity.EDGES_PER_TET; em++) {
-                var ma = mv[TetreeConnectivity.EDGE_VERTICES[em][0]];
-                var mb = mv[TetreeConnectivity.EDGE_VERTICES[em][1]];
-                if (!onSegment(pa, ma, mb) || !onSegment(pb, ma, mb)) {
-                    continue; // t's edge does not lie on this m-edge
-                }
-                if (finerEdgeRingPlusMinus1(finder, m, em).contains(tKey)) {
-                    ring.add(m.tmIndex());
+        return sweep((byte) (t.l() - 1), min(pa, pb), max(pa, pb), c -> onEdgeOf(c, pa, pb) && !c.equals(parent));
+    }
+
+    /** All in-domain level-{@code level} tets, all six types, anchored in the box {@code lo}..{@code hi} padded by one cube. */
+    static Set<TetreeKey<?>> sweep(byte level, Point3i lo, Point3i hi, java.util.function.Predicate<Tet> keep) {
+        int h = Constants.lengthAtLevel(level);
+        int rootLen = Constants.lengthAtLevel((byte) 0);
+        var out = new HashSet<TetreeKey<?>>();
+        for (long ax = Math.floorDiv(lo.x - h, h) * (long) h; ax <= hi.x; ax += h) {
+            for (long ay = Math.floorDiv(lo.y - h, h) * (long) h; ay <= hi.y; ay += h) {
+                for (long az = Math.floorDiv(lo.z - h, h) * (long) h; az <= hi.z; az += h) {
+                    if (ax < 0 || ay < 0 || az < 0 || ax >= rootLen || ay >= rootLen || az >= rootLen) {
+                        continue;
+                    }
+                    for (byte type = 0; type < TetreeConnectivity.TET_TYPES; type++) {
+                        var c = new Tet((int) ax, (int) ay, (int) az, level, type);
+                        if (keep.test(c)) {
+                            out.add(c.tmIndex());
+                        }
+                    }
                 }
             }
         }
-        return ring;
+        return out;
+    }
+
+    /** True iff some edge of {@code m} contains both {@code pa} and {@code pb}. */
+    static boolean onEdgeOf(Tet m, Point3i pa, Point3i pb) {
+        for (int i = 0; i < 4; i++) {
+            for (int j = i + 1; j < 4; j++) {
+                var ma = m.coordinates()[i];
+                var mb = m.coordinates()[j];
+                if (onSegment(pa, ma, mb) && onSegment(pb, ma, mb)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    static Point3i min(Point3i a, Point3i b) {
+        return new Point3i(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.min(a.z, b.z));
+    }
+
+    static Point3i max(Point3i a, Point3i b) {
+        return new Point3i(Math.max(a.x, b.x), Math.max(a.y, b.y), Math.max(a.z, b.z));
     }
 
     /** The level-(L-1) members of {@code result} (the coarser slice of a merged neighbor set). */
