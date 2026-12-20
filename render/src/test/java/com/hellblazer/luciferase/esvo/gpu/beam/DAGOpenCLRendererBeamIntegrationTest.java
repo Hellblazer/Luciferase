@@ -1,6 +1,5 @@
 package com.hellblazer.luciferase.esvo.gpu.beam;
 
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -15,8 +14,6 @@ import static org.junit.jupiter.api.Assertions.*;
  * Validates that BeamTree integrates correctly with the renderer and produces
  * coherent ray batches for batch kernel processing.
  */
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Requires OpenCL/GPU hardware not available in CI (native OpenCL renderer context) — Luciferase-41a")
 class DAGOpenCLRendererBeamIntegrationTest {
 
     private BeamKernelSelector selector;
@@ -195,15 +192,16 @@ class DAGOpenCLRendererBeamIntegrationTest {
 
     private Ray[] createRandomRays(int count) {
         var randomRays = new Ray[count];
+        var random = new java.util.Random(7L);
         for (int i = 0; i < count; i++) {
-            var x = (float) Math.random();
-            var y = (float) Math.random();
-            var z = (float) Math.random();
+            var x = random.nextFloat();
+            var y = random.nextFloat();
+            var z = random.nextFloat();
             var origin = new Point3f(x, y, z);
 
-            var dx = (float) (Math.random() - 0.5);
-            var dy = (float) (Math.random() - 0.5);
-            var dz = (float) (Math.random() - 0.5);
+            var dx = random.nextFloat() - 0.5f;
+            var dy = random.nextFloat() - 0.5f;
+            var dz = random.nextFloat() - 0.5f;
             var direction = new Vector3f(dx, dy, dz);
             direction.normalize();
 

@@ -46,26 +46,44 @@ public class TetreeSFCRayTraversalTest {
         rayTraversal = new TetreeSFCRayTraversal<>(tetree);
     }
 
-    @Test
-    @org.junit.jupiter.api.Disabled("Performance tests disabled in CI - enable manually for benchmarking")
-    public void testPerformanceComparison() {
-        // Build a larger tree
-        for (int i = 0; i < 100; i++) {
-            float x = (float) (Math.random() * 100);
-            float y = (float) (Math.random() * 100);
-            float z = (float) (Math.random() * 100);
+    private void insertSeededEntities(int count, long seed) {
+        var random = new java.util.Random(seed);
+        for (int i = 0; i < count; i++) {
+            float x = random.nextFloat() * 100;
+            float y = random.nextFloat() * 100;
+            float z = random.nextFloat() * 100;
 
             tetree.insert(new Point3f(x, y, z), (byte) 12, "entity" + i);
         }
+    }
 
-        // Time SFC-based traversal
+    /** The SFC traversal finds the same tetrahedra as the brute-force traversal order, on a seeded tree. */
+    @Test
+    public void testSFCTraversalMatchesBruteForce() {
+        insertSeededEntities(100, 20261220L);
+        Ray3D ray = new Ray3D(new Point3f(0, 50, 50), new Vector3f(1, 0, 0));
+
+        List<TetreeKey<? extends TetreeKey<?>>> sfcResult = rayTraversal.traverseRay(ray).collect(Collectors.toList());
+        List<TetreeKey<? extends TetreeKey<?>>> bruteResult = tetree.getRayTraversalOrder(ray).collect(
+        Collectors.toList());
+
+        assertTrue(sfcResult.size() > 0, "Should find some intersections");
+        assertEquals(new java.util.HashSet<>(bruteResult), new java.util.HashSet<>(sfcResult),
+                     "the SFC traversal visits the same keys as the brute-force traversal");
+        assertEquals(bruteResult.size(), sfcResult.size(), "neither traversal repeats a key the other does not");
+    }
+
+    /** The timing half: how long each traversal takes on the same tree. It asserts no bound. */
+    @Test
+    @org.junit.jupiter.api.Tag("performance")
+    public void testPerformanceComparison() {
+        insertSeededEntities(100, 20261220L);
         Ray3D ray = new Ray3D(new Point3f(0, 50, 50), new Vector3f(1, 0, 0));
 
         long startTime = System.nanoTime();
         List<TetreeKey<? extends TetreeKey<?>>> sfcResult = rayTraversal.traverseRay(ray).collect(Collectors.toList());
         long sfcTime = System.nanoTime() - startTime;
 
-        // Compare with brute force (using getRayTraversalOrder)
         startTime = System.nanoTime();
         List<TetreeKey<? extends TetreeKey<?>>> bruteResult = tetree.getRayTraversalOrder(ray).collect(
         Collectors.toList());
@@ -73,9 +91,6 @@ public class TetreeSFCRayTraversalTest {
 
         System.out.println("SFC traversal time: " + sfcTime + " ns, found " + sfcResult.size() + " intersections");
         System.out.println("Brute force time: " + bruteTime + " ns, found " + bruteResult.size() + " intersections");
-
-        // SFC should be faster for larger trees
-        // Note: This might not always be true for small trees due to overhead
         assertTrue(sfcResult.size() > 0, "Should find some intersections");
     }
 
