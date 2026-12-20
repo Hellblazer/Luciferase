@@ -70,7 +70,8 @@ public class BubbleEntityStore {
      * @param position Entity position
      * @param content  Entity content
      * @throws IllegalArgumentException if the position has a NaN, infinite or negative coordinate, or the spatial index
-     *                                  refuses it; the store is unchanged (Luciferase-bh09s)
+     *                                  refuses it; the store is unchanged, and an entity the store already holds under
+     *                                  this id stays as it was (Luciferase-bh09s)
      */
     public void addEntity(String entityId, Point3f position, Object content) {
         // Use simulation time instead of wall-clock time for determinism
@@ -114,10 +115,19 @@ public class BubbleEntityStore {
                                                   record.velocity(), record.type(), record.sensingRadius());
             // The index goes first: if it refuses the position, the id maps were never written, so the store never
             // holds an id the index lacks. Luciferase-bh09s.
+            // addEntity does not check for a held id, so the entity this id already names must survive a refusal.
+            var prior = spatialIndex.getEntity(internalId);
             try {
                 spatialIndex.insert(internalId, record.position(), spatialLevel, entityData);
             } catch (RuntimeException refused) {
                 discardFromIndex(internalId, refused);
+                if (prior != null) {
+                    try {
+                        spatialIndex.insert(internalId, prior.position, spatialLevel, prior);
+                    } catch (RuntimeException restoreFailed) {
+                        refused.addSuppressed(restoreFailed);
+                    }
+                }
                 throw refused;
             }
             // Luciferase-gn3p: Maintain both forward and reverse mappings atomically

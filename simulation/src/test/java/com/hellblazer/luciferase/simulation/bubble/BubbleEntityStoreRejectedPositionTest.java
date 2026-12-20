@@ -110,23 +110,50 @@ class BubbleEntityStoreRejectedPositionTest {
     }
 
     @Test
-    void moveBeyondTheIndexRangeIsRolledBackWhateverTheIndexSays() {
+    void moveBeyondTheIndexRangeIsRolledBack() {
         // A position past the Tetree's coordinate range is not caught by the up-front check (it is finite and
-        // non-negative); if the index refuses it, the entity must be put back where it was.
+        // non-negative); the index refuses it, and the entity must be put back where it was.
         var store = newStore();
         store.addEntity("e1", HOME, "content");
 
-        try {
-            store.updateEntityPosition("e1", new Point3f(3e9f, 5f, 5f));
-        } catch (RuntimeException refused) {
-            // The index refused it: the entity must be unchanged. If it accepted the position, the entity moved,
-            // which the assertions below tell apart.
-            assertStillAtHome(store, "e1");
-            return;
-        }
+        assertThrows(IllegalArgumentException.class, () -> store.updateEntityPosition("e1", new Point3f(2.5e6f, 5f, 5f)));
+
+        assertStillAtHome(store, "e1");
+    }
+
+    @Test
+    void addBeyondTheIndexRangeRegistersNothing() {
+        // The up-front check lets this through and the index refuses it: neither the index nor the id maps may keep it.
+        var store = newStore();
+
+        assertThrows(IllegalArgumentException.class, () -> store.addEntity("e1", new Point3f(2.5e6f, 5f, 5f), "content"));
+
+        assertFalse(store.hasEntity("e1"), "a refused add leaves no id behind");
+        assertEquals(0, store.entityCount(), "and nothing in the index");
+        assertTrue(store.getAllEntityRecords().isEmpty());
+    }
+
+    @Test
+    void refusedAddOfAHeldIdLeavesTheHeldEntityAsItWas() {
+        // addEntity does not refuse a held id; when the index refuses the new position it must not take the held
+        // entity out with it (the index keys an entity by id, so discarding "the refused one" discards that one).
+        var store = newStore();
+        var velocity = new Vector3f(1f, 2f, 3f);
+        store.putRecord(new BubbleEntityStore.BubbleEntityRecord("e1", HOME, "content", 7L, velocity,
+                                                                 com.hellblazer.luciferase.simulation.entity.EntityType.PREY,
+                                                                 4.5f));
+
+        assertThrows(IllegalArgumentException.class, () -> store.addEntity("e1", new Point3f(2.5e6f, 5f, 5f), "other"));
+        assertStillAtHome(store, "e1");
+        assertThrows(IllegalArgumentException.class, () -> store.addEntity("e1", new Point3f(-1f, 5f, 5f), "other"));
+        assertStillAtHome(store, "e1");
+
         var record = store.getAllEntityRecords().get(0);
-        assertEquals(3e9f, record.position().x, "an accepted move must be visible in the records");
-        assertEquals(1, store.entityCount());
+        assertEquals("content", record.content());
+        assertEquals(7L, record.addedBucket());
+        assertEquals(velocity, record.velocity());
+        assertEquals(com.hellblazer.luciferase.simulation.entity.EntityType.PREY, record.type());
+        assertEquals(4.5f, record.sensingRadius());
     }
 
     @Test
