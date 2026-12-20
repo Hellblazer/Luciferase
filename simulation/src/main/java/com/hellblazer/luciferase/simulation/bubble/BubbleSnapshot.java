@@ -15,7 +15,9 @@ import com.hellblazer.luciferase.simulation.ghost.EntityBox;
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -63,6 +65,13 @@ import java.util.UUID;
  * bad value from stopping the run, and a bad value that gets past it, written by another path, is stopped here, at
  * the start of the next tick and before any entity senses it, instead of spreading through the neighbours' sums.
  * <p>
+ * <b>Rank.</b> When the snapshot is built it orders its records by id once, with the comparison {@link String#compareTo}
+ * on {@link EntityRecord#id()} that {@link Perception} used to apply to every query result, and gives each record an
+ * int rank, its place in that order (records with equal ids keep the order they were given in). The cubes hold ranks,
+ * not records, so a query gathers ranks, sorts those ints, and reads the records out in rank order: a result is in id
+ * order without one string compare. {@link #within(Point3f, float)} and {@link #withinRanks} return in rank order, and
+ * {@link #atRank(int)} reads a record by rank.
+ * <p>
  * <b>Entity box.</b> The snapshot holds the tight axis-aligned box around its records' positions
  * ({@link #entityBox()}), found in the same pass that checks the positions, so it costs nothing extra to ask for.
  * <p>
@@ -96,7 +105,36 @@ public final class BubbleSnapshot implements Perception.Source {
     private final int cellsX;
     private final int cellsY;
     private final int cellsZ;
-    private final Map<Long, List<EntityRecord>> cells;
+    private final Map<Long, Cell> cells;
+    /** The records in id order: {@code byRank[r]} is the record of rank {@code r}. */
+    private final EntityRecord[] byRank;
+
+    /** The ranks of the records in one cube, ascending. */
+    private static final class Cell {
+        int[] ranks = new int[4];
+        int count;
+
+        void add(int rank) {
+            if (count == ranks.length) {
+                ranks = Arrays.copyOf(ranks, count * 2);
+            }
+            ranks[count++] = rank;
+        }
+    }
+
+    /** Ranks gathered by one query, and the number of records the query tested. */
+    private static final class Gathered {
+        int[] ranks = new int[32];
+        int count;
+        int tested;
+
+        void add(int rank) {
+            if (count == ranks.length) {
+                ranks = Arrays.copyOf(ranks, count * 2);
+            }
+            ranks[count++] = rank;
+        }
+    }
 
     private BubbleSnapshot(UUID ownerId, List<EntityRecord> records, float requestedCellSide) {
         this.ownerId = ownerId;
@@ -122,6 +160,7 @@ public final class BubbleSnapshot implements Perception.Source {
             reach = Math.max(reach, r.sensingRadius());
         }
         this.sensingReach = reach;
+        this.byRank = recordsInIdOrder(records);
         this.entityBox = records.isEmpty() ? EntityBox.EMPTY
                                            : EntityBox.of(new Point3f((float) lowX, (float) lowY, (float) lowZ),
                                                           new Point3f((float) highX, (float) highY, (float) highZ));
@@ -148,11 +187,19 @@ public final class BubbleSnapshot implements Perception.Source {
         cellsY = (int) Math.floor((highY - lowY) / s) + 1;
         cellsZ = (int) Math.floor((highZ - lowZ) / s) + 1;
         cells = new HashMap<>(Math.max(16, records.size() * 2));
-        for (var r : records) {
-            var p = r.position();
-            cells.computeIfAbsent(key(cell(p.x, originX), cell(p.y, originY), cell(p.z, originZ)), k -> new ArrayList<>(4))
-                 .add(r);
+        // Records are visited in rank order, so each cube's ranks come out ascending.
+        for (int rank = 0; rank < byRank.length; rank++) {
+            var p = byRank[rank].position();
+            cells.computeIfAbsent(key(cell(p.x, originX), cell(p.y, originY), cell(p.z, originZ)), k -> new Cell())
+                 .add(rank);
         }
+    }
+
+    /** The records sorted by id: a stable sort, so records with equal ids keep the order they were given in. */
+    private static EntityRecord[] recordsInIdOrder(List<EntityRecord> records) {
+        var sorted = records.toArray(new EntityRecord[0]);
+        Arrays.sort(sorted, Comparator.comparing(EntityRecord::id));
+        return sorted;
     }
 
     /**
@@ -208,7 +255,7 @@ public final class BubbleSnapshot implements Perception.Source {
         return ownerId;
     }
 
-    /** The frozen records, in the order given when the snapshot was made. Unmodifiable. */
+    /** The frozen records, in the order given when the snapshot was made (not rank order). Unmodifiable. */
     public List<EntityRecord> records() {
         return records;
     }
@@ -239,7 +286,16 @@ public final class BubbleSnapshot implements Perception.Source {
         return cellSide;
     }
 
-    /** The records within {@code radius} of {@code center}, in no particular order. */
+    /**
+     * The record of rank {@code rank}: the {@code rank}th record in id order.
+     *
+     * @throws IndexOutOfBoundsException if {@code rank} is negative or at least {@link #size()}
+     */
+    public EntityRecord atRank(int rank) {
+        return byRank[rank];
+    }
+
+    /** The records within {@code radius} of {@code center}, in id order (ascending rank). */
     @Override
     public List<EntityRecord> within(Point3f center, float radius) {
         var found = new ArrayList<EntityRecord>();
@@ -247,31 +303,57 @@ public final class BubbleSnapshot implements Perception.Source {
         return found;
     }
 
+    /** The result of {@link #within(Point3f, float)} is already in id order, so no sort is needed. */
+    @Override
+    public List<EntityRecord> withinInIdOrder(Point3f center, float radius) {
+        return within(center, radius);
+    }
+
     /**
-     * Adds to {@code into} the records within {@code radius} of {@code center}, and returns how many records were
-     * tested against the sphere: the number the index visited, which is the whole snapshot when the cubes the
-     * sphere touches outnumber the records.
+     * Adds to {@code into}, in id order, the records within {@code radius} of {@code center}, and returns how many
+     * records were tested against the sphere: the number the index visited, which is the whole snapshot when the
+     * cubes the sphere touches outnumber the records.
      */
     public int within(Point3f center, float radius, List<EntityRecord> into) {
+        var g = gather(center, radius);
+        for (int i = 0; i < g.count; i++) {
+            into.add(byRank[g.ranks[i]]);
+        }
+        return g.tested;
+    }
+
+    /**
+     * The ranks of the records within {@code radius} of {@code center}, ascending: in id order. A new array of exactly
+     * the length of the answer.
+     */
+    public int[] withinRanks(Point3f center, float radius) {
+        var g = gather(center, radius);
+        return Arrays.copyOf(g.ranks, g.count);
+    }
+
+    private Gathered gather(Point3f center, float radius) {
+        var g = new Gathered();
         if (records.isEmpty() || !(radius >= 0f)) {
-            return 0;
+            return g;
         }
         float limit = radius * radius;
         long loX = lo(center.x, radius, originX, cellsX), hiX = hi(center.x, radius, originX, cellsX);
         long loY = lo(center.y, radius, originY, cellsY), hiY = hi(center.y, radius, originY, cellsY);
         long loZ = lo(center.z, radius, originZ, cellsZ), hiZ = hi(center.z, radius, originZ, cellsZ);
         if (loX > hiX || loY > hiY || loZ > hiZ) {
-            return 0;
+            return g;
         }
         long touched = (hiX - loX + 1) * (hiY - loY + 1) * (hiZ - loZ + 1);
         if (touched > cells.size()) {
-            // More cubes than occupied ones: asking each is dearer than testing every record.
-            for (var r : records) {
-                if (distanceSquared(r, center) <= limit) {
-                    into.add(r);
+            // More cubes than occupied ones: asking each is dearer than testing every record. Rank order is
+            // the order the records are tested in, so the ranks come out ascending.
+            for (int rank = 0; rank < byRank.length; rank++) {
+                if (distanceSquared(byRank[rank], center) <= limit) {
+                    g.add(rank);
                 }
             }
-            return records.size();
+            g.tested = byRank.length;
+            return g;
         }
         int tested = 0;
         for (long x = loX; x <= hiX; x++) {
@@ -281,16 +363,20 @@ public final class BubbleSnapshot implements Perception.Source {
                     if (inCell == null) {
                         continue;
                     }
-                    for (var r : inCell) {
+                    for (int i = 0; i < inCell.count; i++) {
+                        int rank = inCell.ranks[i];
                         tested++;
-                        if (distanceSquared(r, center) <= limit) {
-                            into.add(r);
+                        if (distanceSquared(byRank[rank], center) <= limit) {
+                            g.add(rank);
                         }
                     }
                 }
             }
         }
-        return tested;
+        // The cubes were visited in cube order, not rank order: sort the ints, not the records.
+        Arrays.sort(g.ranks, 0, g.count);
+        g.tested = tested;
+        return g;
     }
 
     /** The cube number of coordinate {@code v} along one axis; non-negative for any record, which is not below the origin. */
