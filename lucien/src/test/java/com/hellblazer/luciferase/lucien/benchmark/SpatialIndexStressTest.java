@@ -3,7 +3,6 @@
  */
 package com.hellblazer.luciferase.lucien.benchmark;
 
-import com.hellblazer.luciferase.common.testing.CIEnvironmentCheck;
 import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
@@ -23,7 +22,6 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
-import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import org.junit.jupiter.api.Tag;
 
 /**
@@ -108,8 +106,6 @@ public class SpatialIndexStressTest {
     @BeforeEach
     void setUp() {
         idGenerator = new SequentialLongIDGenerator();
-        // Skip if running in CI
-        assumeFalse(CIEnvironmentCheck.isRunningInCI(), CIEnvironmentCheck.getSkipMessage());
     }
 
     private double benchmarkKNN(SpatialIndex<?, LongEntityID, String> index, List<TestEntity> entities, int k) {

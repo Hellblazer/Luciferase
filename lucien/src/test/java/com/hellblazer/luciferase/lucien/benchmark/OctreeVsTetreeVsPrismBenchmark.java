@@ -16,7 +16,6 @@
  */
 package com.hellblazer.luciferase.lucien.benchmark;
 
-import com.hellblazer.luciferase.common.testing.CIEnvironmentCheck;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.Octree;
@@ -35,7 +34,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 
-import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import org.junit.jupiter.api.Tag;
 
 /**
@@ -101,8 +99,6 @@ public class OctreeVsTetreeVsPrismBenchmark {
 
     @BeforeEach
     void checkEnvironment() {
-        // Skip if running in any CI environment
-        assumeFalse(CIEnvironmentCheck.isRunningInCI(), CIEnvironmentCheck.getSkipMessage());
     }
 
     private List<String> runThreeWayComparison(int entityCount) {

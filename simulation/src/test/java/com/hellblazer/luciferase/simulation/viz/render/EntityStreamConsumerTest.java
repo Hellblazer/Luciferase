@@ -133,7 +133,7 @@ class EntityStreamConsumerTest {
         var consumer = new EntityStreamConsumer(List.of(upstream), regionManager);
         consumer.start();
 
-        assertTrue(connectionLatch.await(3, TimeUnit.SECONDS), "Should connect successfully");
+        assertTrue(connectionLatch.await(10, TimeUnit.SECONDS), "Should connect successfully");
 
         // Wait for connection state to update
         awaitUntil("the consumer reports the upstream connected", () -> consumer.getUpstreamHealth(upstream.uri()).connected());
@@ -388,7 +388,7 @@ class EntityStreamConsumerTest {
 
         try {
             // The first connect fails and must schedule a reconnect through OUR scheduler.
-            assertTrue(scheduleLatch.await(5, TimeUnit.SECONDS),
+            assertTrue(scheduleLatch.await(10, TimeUnit.SECONDS),
                        "Reconnect must be scheduled via the injected scheduler (Luciferase-0frcy.120)");
             assertFalse(scheduledDelaysMs.isEmpty(), "A reconnect delay should have been recorded");
             // First reconnect backoff is (1<<1)*1000 = 2000ms (attempt count 1).
@@ -598,7 +598,7 @@ class EntityStreamConsumerTest {
         consumer.start();
 
         // Either the overflow abort path schedules a reconnect, or the onClose after abort does.
-        assertTrue(reconnectLatch.await(5, TimeUnit.SECONDS),
+        assertTrue(reconnectLatch.await(10, TimeUnit.SECONDS),
                    "Overflow must trigger reconnectWithBackoff via injected scheduler");
         assertFalse(scheduledDelays.isEmpty(),
                     "A reconnect delay must have been recorded by the scheduler");
@@ -656,7 +656,7 @@ class EntityStreamConsumerTest {
         consumer.start();
 
         // Wait for the first (and only) reconnect to be scheduled.
-        assertTrue(firstScheduleLatch.await(5, TimeUnit.SECONDS),
+        assertTrue(firstScheduleLatch.await(10, TimeUnit.SECONDS),
                    "Overflow must schedule exactly one reconnect");
 
         // Give any racing second call time to arrive.

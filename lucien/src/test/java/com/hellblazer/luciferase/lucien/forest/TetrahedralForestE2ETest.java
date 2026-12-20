@@ -364,6 +364,22 @@ class TetrahedralForestE2ETest {
         forest.shutdown();
     }
 
+    /** The six coordinate orderings, one per Kuhn tetrahedron type, as indexes into the three values below. */
+    private static final int[][] ORDERINGS = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
+
+    /**
+     * Entity i of a region whose cube starts at {@code origin}. Entities cycle through the six strict coordinate
+     * orderings, so each of the six child tetrahedra of a split receives one or two of ten entities. A child
+     * therefore never holds more than the 7.5 entities (1.5 x maxEntitiesPerTree) that make the forest split it
+     * again; a line of entities (equal y and z) put eight in one child, and the cascading split gave 13 leaves
+     * instead of 6.
+     */
+    private static Point3f spreadPosition(float origin, int i) {
+        var values = new float[] {origin + 150.0f + i * 5.0f, origin + 400.0f + i * 5.0f, origin + 650.0f + i * 5.0f};
+        var order = ORDERINGS[i % ORDERINGS.length];
+        return new Point3f(values[order[0]], values[order[1]], values[order[2]]);
+    }
+
     /**
      * Test mixed forest: Multiple regions with TETRAHEDRAL subdivisions.
      *
@@ -407,7 +423,7 @@ class TetrahedralForestE2ETest {
         // Add entities to region A (need >7.5)
         for (int i = 0; i < 10; i++) {
             var entityId = idGenerator.generateID();
-            var position = new Point3f(100.0f + i * 50.0f, 200.0f, 200.0f);
+            var position = spreadPosition(0.0f, i);
             regionASpatialIndex.insert(entityId, position, (byte) 0, "RegionA " + i);
             forest.trackEntityInsertion(regionAId, entityId, position);
         }
@@ -429,7 +445,7 @@ class TetrahedralForestE2ETest {
         // Add entities to region B (need >7.5)
         for (int i = 0; i < 10; i++) {
             var entityId = idGenerator.generateID();
-            var position = new Point3f(2100.0f + i * 50.0f, 2200.0f, 2200.0f);
+            var position = spreadPosition(2000.0f, i);
             regionBSpatialIndex.insert(entityId, position, (byte) 0, "RegionB " + i);
             forest.trackEntityInsertion(regionBId, entityId, position);
         }

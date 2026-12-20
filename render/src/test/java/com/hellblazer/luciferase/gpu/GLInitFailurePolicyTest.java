@@ -126,6 +126,7 @@ class GLInitFailurePolicyTest {
     @Test
     @DisplayName("the wiring from CI and the platform reaches the outcome: fails on non-macOS CI, skips elsewhere")
     void currentOutcomeFollowsEnvironment() {
+        // ci-policy-read: computes the outcome the policy must give; the test runs in CI and asserts either branch
         var expectFail = "true".equals(System.getenv("CI")) && Platform.get() != Platform.MACOSX;
         assertEquals(expectFail ? Outcome.FAIL : Outcome.SKIP, GLInitFailurePolicy.currentOutcome());
         if (expectFail) {
