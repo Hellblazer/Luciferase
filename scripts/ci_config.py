@@ -235,7 +235,8 @@ def workflow_properties(workflow_path):
 
 
 def effective_surefire(src_root, mod, workflow_props=None):
-    """-> {"excludes": [globs], "groups": {tags}, "excludes_source": "module"|"root"} for the
+    """-> {"excludes": [globs], "groups": {tags}, "excludes_source": "module"|"root",
+    "excludes_configured": bool} for the
     default test run of module `mod` (no profile). ${property} values come from the
     workflow's -D arguments, then the module's properties, then the root's."""
     workflow_props = workflow_props or {}
@@ -274,4 +275,5 @@ def effective_surefire(src_root, mod, workflow_props=None):
         groups = set(ROOT_DEFAULT_GROUPS) if root_el is None else set()
     else:
         groups = group_tags(_resolve(text(grp), workflow_props, mod_props, root_props))
-    return {"excludes": excludes, "groups": groups, "excludes_source": source}
+    return {"excludes": excludes, "groups": groups, "excludes_source": source,
+            "excludes_configured": exc is not None}

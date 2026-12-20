@@ -306,6 +306,15 @@ OUT="$(cd "$SP" && bash "$TOOL" Kept 2>"$TMP/err")"; RC=$?; ERR="$(cat "$TMP/err
 if [ "$RC" = 4 ] && [ -z "$OUT" ] && printf '%s\n' "$ERR" | grep -q 'sparse checkout'; then ok "a sparse work tree exits 4 instead of printing a low count"; else fail "sparse checkout" "exit $RC" "$OUT" "$ERR"; fi
 OUT="$(cd "$SP" && bash "$TOOL" --at HEAD Kept 2>&1)"; RC=$?
 if [ "$RC" = 0 ] && printf '%s\n' "$OUT" | grep -q '^| Kept | Kept.java | 1 | 0 | 0 | - | 0 | text-refs |$'; then ok "--at HEAD searches the whole commit in a sparse checkout"; else fail "sparse --at" "exit $RC" "$OUT"; fi
+# ONE skip-worktree entry is enough, even with the file still on disk: git grep skips every
+# skip-worktree entry whether or not the file is present, so the count would be low (Luciferase-8znoq.61)
+ONE="$TMP/sparseone"; mkdir -p "$ONE"; git -C "$ONE" init -q . 2>/dev/null
+printf 'public class Kept { }\n' > "$ONE/Kept.java"; printf 'class Away { Kept k; }\n' > "$ONE/Away.java"
+git -C "$ONE" add Kept.java Away.java; git -C "$ONE" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m s
+git -C "$ONE" update-index --skip-worktree Away.java
+if [ -e "$ONE/Away.java" ] && ! git -C "$ONE" grep -q Kept -- Away.java; then ok "git grep does not read a skip-worktree file that is on disk"; else fail "premise" "git grep read Away.java"; fi
+OUT="$(cd "$ONE" && bash "$TOOL" Kept 2>"$TMP/err")"; RC=$?; ERR="$(cat "$TMP/err")"
+if [ "$RC" = 4 ] && [ -z "$OUT" ] && printf '%s\n' "$ERR" | grep -q 'sparse checkout'; then ok "one skip-worktree file, present on disk, still exits 4"; else fail "one skip-worktree" "exit $RC" "$OUT" "$ERR"; fi
 # a listing larger than the pipe buffer: grep -q would exit at the first S entry and git would
 # die of SIGPIPE, so under pipefail the sparse tree went unnoticed
 BIG="$TMP/sparsebig"; mkdir -p "$BIG"; git -C "$BIG" init -q . 2>/dev/null
