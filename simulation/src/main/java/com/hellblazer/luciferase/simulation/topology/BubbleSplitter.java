@@ -71,7 +71,8 @@ import java.util.function.Supplier;
  * <b>Not covered</b> (open, so splits are not yet safe on a live tick path):
  * <ul>
  *   <li>An unlocked add to the source after the drained check and before {@code removeBubble} is not caught
- *       and strands the entity. Every multi-step writer in this package and in {@code bubble} takes
+ *       and strands the entity. Every multi-step writer in this package, in {@code bubble} and in
+ *       {@code tumbler} ({@code BubbleMigrator}) takes
  *       {@link MutationLocks} ({@code EntityPhysicsManager.updateBubbleEntities} too, since Luciferase-pwhyp), so
  *       only a writer that does not follow the protocol can do this.</li>
  *   <li>No catch surrounds the lock body: an exception in mid-drain leaves the children and the source in the
@@ -340,8 +341,9 @@ public class BubbleSplitter {
         // for the removal. A writer that resolved the source before the split and queued on its lock must
         // re-check the grid once it has the lock (TetrahedralMigration does). A writer that adds without the
         // lock is redistributed by the drain loop, or fails the split in the drained check; an unlocked add
-        // after the drained check and before removeBubble is still not caught; every multi-step writer takes
-        // MutationLocks (EntityPhysicsManager.updateBubbleEntities since Luciferase-pwhyp), so only a writer that
+        // after the drained check and before removeBubble is still not caught; every multi-step writer in topology,
+        // bubble and tumbler takes MutationLocks (EntityPhysicsManager.updateBubbleEntities and BubbleMigrator since
+        // Luciferase-pwhyp), so only a writer that
         // does not follow the protocol can do that.
         var allBubbles = new EnhancedBubble[9];
         allBubbles[0] = sourceBubble;
