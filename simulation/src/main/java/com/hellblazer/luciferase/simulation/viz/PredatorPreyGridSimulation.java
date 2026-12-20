@@ -497,10 +497,13 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     public int collapsesFailed() { return collapsesFailed.get(); }
 
     /**
-     * Entities whose record a topology rollback could not move back to the bubble it restored the entity to, counted
-     * over the run, once per entity per failed execution ({@link TopologyExecutionResult#unrestoredEntities()}). Each
-     * sits in a bubble the grid no longer holds, and the accountant names that bubble, so the probe's accountant total
-     * exceeds its bubble-side total by the entities in such bubbles. Zero in a healthy run.
+     * Entities a failed topology execution's rollback listed in {@link TopologyExecutionResult#unrestoredEntities()},
+     * counted over the run, once per entity per failed execution. An entity is listed when its record did not end in
+     * the bubble the rollback restored it to: the destination refused it, held a copy of the id already (its copy
+     * stays and the other is dropped), the move failed, or no bubble would take it (lost); or
+     * when a child bubble that the failed operation added still holds it and so stays in the grid. For the first two
+     * the accountant and the bubbles can disagree, so the probe's accountant total can differ from its bubble-side
+     * total. Zero in a healthy run.
      */
     public int entitiesUnrestored() { return unrestored.get(); }
 
@@ -1277,7 +1280,8 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     private void noteUnrestored(TopologyExecutionResult result, String what, UUID bubbleId) {
         if (!result.unrestoredEntities().isEmpty()) {
             unrestored.addAndGet(result.unrestoredEntities().size());
-            log.error("{} rollback left {} entit{} outside the grid tick={} bubble={}: {}", what,
+            log.error("{} rollback could not restore {} entit{} (refused, duplicate, failed, lost, or held by a child that "
+                      + "stays in the grid) tick={} bubble={}: {}", what,
                       result.unrestoredEntities().size(), result.unrestoredEntities().size() == 1 ? "y" : "ies", tick,
                       bubbleId, result.unrestoredEntities());
         }

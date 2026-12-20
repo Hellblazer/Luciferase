@@ -135,6 +135,8 @@ public class TetreeBubbleGrid {
      * @param maxLevel   Maximum tree level for distribution
      * @param targetFrameMs Target frame time budget for each bubble
      * @throws IllegalArgumentException if count <= 0 or maxLevel invalid
+     * @implNote Replacing the bubbles also clears the spatial index, so no entry of a replaced bubble is left in it
+     *           (Luciferase-y1llg).
      */
     public void createBubbles(int count, byte maxLevel, long targetFrameMs) {
         if (count <= 0) {
@@ -449,8 +451,8 @@ public class TetreeBubbleGrid {
         // under the tolerated race. resolveLeafKey does NOT run under TopologyExecutor.executionLock: its
         // callers (TetrahedralContainmentChecker, TetrahedralMigrationRouter, PredatorPreyGridSimulation) take
         // no such lock, so a split can add its children while a router reads. That is safe because the
-        // watermark only rises and locating one level too shallow/deep for an in-bounds point still up-walks to
-        // the correct leaf. Floor at the base partition level so a partition grid never locates above L.
+        // watermark only rises (except across createBubbles, createOneCubeBubbles and clear(), which reset it) and
+        // locating one level too shallow/deep for an in-bounds point still up-walks to the correct leaf. Floor at the base partition level so a partition grid never locates above L.
         int watermark = maxLeafLevel.get();
         byte base = partitionLevel;
         return (byte) Math.max(watermark, base);
@@ -473,8 +475,8 @@ public class TetreeBubbleGrid {
      * {@link com.hellblazer.luciferase.lucien.tetree.Tet#tmIndex()} key derivation. A split adds the 8 Bey
      * children to the grid before it removes the parent (AC-2.5), so for the duration of a split a parent and its
      * children are both registered; the up-walk returns the deepest registered key, so a position in the parent
-     * resolves to a child while the split runs and to the parent only before it. Once the split is done only
-     * the children remain.
+     * resolves to a child while the split runs and to the parent only before it. Once a split has succeeded only
+     * the children remain; after a failed split the parent resolves again.
      *
      * @param tetree   the spatial index to locate against
      * @param position the position to resolve
@@ -1068,7 +1070,7 @@ public class TetreeBubbleGrid {
     }
 
     /**
-     * Clear all bubbles from the grid.
+     * Clear all bubbles from the grid, and the spatial index with them (Luciferase-y1llg).
      */
     public void clear() {
         indexLock.writeLock().lock();

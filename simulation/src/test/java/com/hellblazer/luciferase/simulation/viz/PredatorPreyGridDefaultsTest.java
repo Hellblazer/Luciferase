@@ -33,21 +33,29 @@ import static org.junit.jupiter.api.Assertions.*;
  * thresholds still collapse (a collapse threshold under the load the siblings carry never fires), or that two runs of the
  * shipped scale agree.
  * <p>
- * The ticks are measured, on the trajectory {@link PredatorPreyGridTrajectoryDigestTest} pins: the first split is at tick
- * 20 (the first topology check), the first collapse at tick 780, and 3,000 ticks hold 10 splits and 4 collapses. The
- * minimum-age hold-off (300 ticks by default) does not move the first collapse: with 20 ticks it is at 780 too, so the
- * shipped hold-off is run as shipped. A change that moves the trajectory on purpose moves these numbers with the digests.
+ * The two tick numbers below were measured by running the shipped configuration (2026-12-20); nothing else pins them.
+ * {@link PredatorPreyGridTrajectoryDigestTest} pins only {@code SMALL}, not the shipped configuration, so a change to
+ * the trajectory can move these ticks without moving any digest. The first split is at tick 20 (the first topology
+ * check) and the first collapse at tick 780. The minimum-age hold-off (300 ticks by default) does not move the first
+ * collapse: with 20 ticks it is at 780 too, so the shipped hold-off is run as shipped.
  * <p>
- * The first-collapse test takes 8 to 25 seconds on a loaded machine (780 ticks of 2,000 entities), so its timeout is a
- * hang guard of 3 minutes and not a bound on the speed.
+ * After a deliberate trajectory change: run the first-collapse test, read the tick it reports in its failure message
+ * ("the first collapse is at tick N"), and set {@code FIRST_SPLIT_TICK} and {@code FIRST_COLLAPSE_TICK} to the ticks in
+ * the messages. If no collapse is found inside the search window the message says so and gives the counts; widen
+ * {@code SEARCH_TICKS} to look further.
+ * <p>
+ * The first-collapse test runs 780 ticks of 2,000 entities, which takes 8 to 25 seconds on a loaded machine. Its 180-second
+ * hang guard is the one exception to the 60-second standard (see {@code TEST_FRAMEWORK_GUIDE.md}); it is not a bound
+ * on the speed. The determinism test needs about 60 ticks past the first split and has the standard guard.
  */
 class PredatorPreyGridDefaultsTest {
 
     private static final int FIRST_SPLIT_TICK    = 20;
     private static final int FIRST_COLLAPSE_TICK = 780;
+    private static final int SEARCH_TICKS        = FIRST_COLLAPSE_TICK + 100;
 
     @Test
-    @Timeout(value = 180, unit = TimeUnit.SECONDS)
+    @Timeout(value = 180, unit = TimeUnit.SECONDS)  // 60 s is too tight for 780 ticks of 2,000 entities on a loaded runner
     void theShippedThresholdsSplitAtTheFirstCheckAndCollapseAtTheMeasuredTick() {
         var config = PredatorPreyGridSimulation.Config.defaults();
         try (var sim = new PredatorPreyGridSimulation(config)) {
@@ -55,7 +63,7 @@ class PredatorPreyGridDefaultsTest {
             long firstSplit = -1;
             long firstCollapse = -1;
             int splitsAtCollapse = -1;
-            for (int i = 0; i < FIRST_COLLAPSE_TICK + 100 && firstCollapse < 0; i++) {
+            for (int i = 0; i < SEARCH_TICKS && firstCollapse < 0; i++) {
                 sim.tick();
                 if (firstSplit < 0 && sim.splitsSucceeded() > 0) {
                     firstSplit = sim.currentTick();
@@ -66,8 +74,15 @@ class PredatorPreyGridDefaultsTest {
                 }
             }
 
-            assertEquals(FIRST_SPLIT_TICK, firstSplit, "the first split is at the first topology check");
-            assertEquals(FIRST_COLLAPSE_TICK, firstCollapse, "the shipped collapse threshold fires at the measured tick");
+            assertTrue(firstCollapse > 0, "no collapse in " + SEARCH_TICKS + " ticks: the first split was at tick "
+                                          + firstSplit + ", splits=" + sim.splitsSucceeded() + ", collapses="
+                                          + sim.collapsesSucceeded() + ", failed collapses=" + sim.collapsesFailed()
+                                          + "; the trajectory has changed, see the class doc to re-measure");
+            assertEquals(FIRST_SPLIT_TICK, firstSplit,
+                         "the first split is at tick " + firstSplit + " (set FIRST_SPLIT_TICK if the change is deliberate)");
+            assertEquals(FIRST_COLLAPSE_TICK, firstCollapse,
+                         "the first collapse is at tick " + firstCollapse
+                         + " (set FIRST_COLLAPSE_TICK if the change is deliberate)");
             assertTrue(splitsAtCollapse > 0, "a collapse needs a split before it");
             assertEquals(0, sim.splitsFailed());
             assertEquals(0, sim.collapsesFailed());
@@ -80,20 +95,20 @@ class PredatorPreyGridDefaultsTest {
     }
 
     /**
-     * Two runs of the shipped scale agree, through the first splits (tick 20) and a hundred ticks past: the same entities with the
+     * Two runs of the shipped scale agree, through the first splits (tick 20) and 60 ticks past: the same entities with the
      * same positions, velocities and types, in the same leaves. (The step-1d rewrite checked this on the 1,120-entity
      * configuration, then on SMALL; this is the shipped scale.)
      */
     @Test
-    @Timeout(value = 180, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void twoRunsOfTheShippedScaleAgreeThroughTheFirstSplit() {
         var config = PredatorPreyGridSimulation.Config.defaults();
         try (var a = new PredatorPreyGridSimulation(config); var b = new PredatorPreyGridSimulation(config)) {
-            for (int i = 0; i < 120; i++) {
+            for (int i = 0; i < FIRST_SPLIT_TICK + 60; i++) {
                 a.tick();
                 b.tick();
             }
-            assertTrue(a.splitsSucceeded() > 0, "splits have happened by tick 120");
+            assertTrue(a.splitsSucceeded() > 0, "splits have happened by tick " + (FIRST_SPLIT_TICK + 60));
             assertEquals(a.splitsSucceeded(), b.splitsSucceeded());
             assertEquals(a.grid().getBubbleCount(), b.grid().getBubbleCount());
             assertEquals(state(a), state(b), "the same entities in the same leaves with the same state");

@@ -43,7 +43,7 @@ The port is the first argument, else the `predatorprey.port` system property, el
 
 From an IDE or Maven test runner, `PredatorPreyGridWebDemo` (a JUnit class in the test tree) starts the same demo: `mvn test -pl simulation -Dtest=PredatorPreyGridWebDemo`.
 
-The log prints a `PPDEMO` line every 100 ticks with the entity total seen by the accountant, by the bubbles and as distinct ids, the validation result, and the split and collapse counts. The three totals stay equal.
+The log prints a `PPDEMO` line every 100 ticks with the entity total seen by the accountant, by the bubbles and as distinct ids, the validation result, and the split and collapse counts. The three totals stay equal unless a topology rollback failed to restore a record; the probe's `unrestored=` count is then above zero and the accountant total can differ from the bubble total.
 
 ---
 
