@@ -86,6 +86,9 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
 
     private final ScheduledExecutorService scheduler;
     private final AtomicBoolean running = new AtomicBoolean(false);
+    /** Held for the length of a tick, so stop() can wait for the tick in flight. */
+    private final java.util.concurrent.locks.ReentrantLock tickLock = new java.util.concurrent.locks.ReentrantLock();
+    private static final long STOP_WAIT_SECONDS = 5;
     private final AtomicLong tickCount = new AtomicLong(0);
     private final AtomicLong currentBucket = new AtomicLong(0);
     // Tick-failure observability + circuit-break state (Luciferase-a57pj). tickFailureCount is a lifetime
@@ -185,7 +188,7 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
             initializeVelocities();
 
             tickTask = scheduler.scheduleAtFixedRate(
-                this::runTick,
+                this::scheduledTick,
                 0,
                 DEFAULT_TICK_INTERVAL_MS,
                 TimeUnit.MILLISECONDS
@@ -196,7 +199,9 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
     }
 
     /**
-     * Stop the simulation.
+     * Stop the simulation. A tick already running is allowed to finish: this returns once it has (waiting up to
+     * 5 seconds), so a caller that then drives {@link #tick()} does not overlap it. Called
+     * from the tick itself (a circuit-break), it does not wait.
      */
     public void stop() {
         if (running.compareAndSet(true, false)) {
@@ -204,7 +209,24 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
                 tickTask.cancel(false);
                 tickTask = null;
             }
+            awaitInFlightTick();
             log.info("GridMultiBubbleSimulation stopped after {} ticks. {}", tickCount.get(), metrics);
+        }
+    }
+
+    private void awaitInFlightTick() {
+        if (tickLock.isHeldByCurrentThread()) {
+            return;
+        }
+        try {
+            if (tickLock.tryLock(STOP_WAIT_SECONDS, TimeUnit.SECONDS)) {
+                tickLock.unlock();
+            } else {
+                log.warn("A tick was still running {} seconds after stop()", STOP_WAIT_SECONDS);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.warn("Interrupted while waiting for the running tick to finish");
         }
     }
 
@@ -472,7 +494,24 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
         if (running.get()) {
             throw new IllegalStateException("tick() is for a simulation that is not started; the scheduler is ticking it");
         }
-        runTick();
+        tickLock.lock();
+        try {
+            runTick();
+        } finally {
+            tickLock.unlock();
+        }
+    }
+
+    /** The scheduler's tick: not run once stop() has been called, and visible to stop() while it runs. */
+    private void scheduledTick() {
+        tickLock.lock();
+        try {
+            if (running.get()) {
+                runTick();
+            }
+        } finally {
+            tickLock.unlock();
+        }
     }
 
     /** One tick; {@link #start()} schedules this at a fixed rate and {@link #tick()} runs it once. */

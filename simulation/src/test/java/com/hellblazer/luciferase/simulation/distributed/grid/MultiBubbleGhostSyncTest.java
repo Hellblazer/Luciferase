@@ -448,6 +448,65 @@ class MultiBubbleGhostSyncTest {
         assertDoesNotThrow(() -> simulation.tick(), "once stopped it can be driven again");
     }
 
+    /**
+     * stop() waits for the tick in flight, so a caller that drives tick() right after it cannot overlap the
+     * scheduler's tick. The behavior holds the first tick open until the test releases it.
+     */
+    @Test
+    void testStopWaitsForTheTickInFlight() throws Exception {
+        var inTick = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var behavior = new com.hellblazer.luciferase.simulation.behavior.EntityBehavior() {
+            @Override
+            public javax.vecmath.Vector3f computeVelocity(String entityId, Point3f position,
+                                                          javax.vecmath.Vector3f velocity,
+                                                          com.hellblazer.luciferase.simulation.bubble.EnhancedBubble b,
+                                                          float deltaTime) {
+                inTick.countDown();
+                try {
+                    release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return new javax.vecmath.Vector3f();
+            }
+
+            @Override
+            public float getAoiRadius() {
+                return 10f;
+            }
+
+            @Override
+            public float getMaxSpeed() {
+                return 1f;
+            }
+        };
+        simulation = new GridMultiBubbleSimulation(GridConfiguration.DEFAULT_2X2, 0, new WorldBounds(0f, 400f), behavior);
+        simulation.getBubble(new BubbleCoordinate(0, 0)).addEntity("held", new Point3f(50f, 50f, 50f), null);
+        simulation.start();
+        assertTrue(inTick.await(10, java.util.concurrent.TimeUnit.SECONDS), "a tick is in flight");
+
+        var tickCountWhenStopReturned = new java.util.concurrent.atomic.AtomicLong(-1);
+        var stopper = new Thread(() -> {
+            simulation.stop();
+            tickCountWhenStopReturned.set(simulation.getTickCount());
+        }, "stopper");
+        stopper.start();
+        var deadline = System.nanoTime() + 10_000_000_000L;
+        while (stopper.getState() != Thread.State.TIMED_WAITING && stopper.isAlive() && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+        }
+        assertTrue(stopper.isAlive(), "stop() must not return while a tick is running");
+        assertEquals(-1, tickCountWhenStopReturned.get());
+
+        release.countDown();
+        stopper.join(10_000);
+
+        assertFalse(stopper.isAlive());
+        assertEquals(1, tickCountWhenStopReturned.get(), "the tick in flight had finished when stop() returned");
+        assertDoesNotThrow(() -> simulation.tick(), "and a driven tick is then free to run");
+    }
+
     /** Drive {@code ticks} ticks on this thread: no timer, no sleeping (a tick is one ghost bucket). */
     private void driveTicks(int ticks) {
         for (int i = 0; i < ticks; i++) {

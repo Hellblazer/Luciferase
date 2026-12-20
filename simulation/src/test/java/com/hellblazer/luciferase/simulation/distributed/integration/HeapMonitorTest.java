@@ -75,16 +75,22 @@ class HeapMonitorTest {
 
     @Test
     void testSnapshotCollection() throws InterruptedException {
+        // The monitor reads its injected clock for each snapshot's time stamp, so a fixed clock shows it
+        var clock = new com.hellblazer.luciferase.common.time.TestClock(5_000L);
+        monitor.setClock(clock);
         monitor.start(50);
         awaitSnapshots(3);
 
         var snapshots = monitor.getSnapshots();
-        assertTrue(snapshots.size() >= 3, "Should have collected at least 3 snapshots");
+        long previous = Long.MIN_VALUE;
         for (var snapshot : snapshots) {
-            assertTrue(snapshot.heapUsage() > 0, "Each snapshot records the heap in use");
+            assertEquals(5_000L, snapshot.timestamp(), "each time stamp comes from the injected clock");
+            assertTrue(snapshot.timestamp() >= previous, "time stamps do not decrease");
+            previous = snapshot.timestamp();
+            assertTrue(snapshot.heapUsage() > 0, "each snapshot records the heap in use");
         }
         assertTrue(monitor.getPeakMemory() >= snapshots.stream().mapToLong(m -> m.heapUsage()).max().getAsLong(),
-                   "The peak covers every snapshot taken");
+                   "the peak covers every snapshot taken");
     }
 
     @Test
