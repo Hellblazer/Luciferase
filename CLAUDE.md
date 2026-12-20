@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-**Last Updated**: 2026-12-18
+**Last Updated**: 2026-12-20
 **Status**: Current
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
@@ -23,7 +23,7 @@ Spawn multiple parallel subtasks of claude whenever applicable. Leverage the cap
 ## Quick Commands
 
 - **Run specific module tests**: `mvn test -pl <module-name>`
-- **Before any `-pl` run**: `./mvnw install -DskipTests` once, and again after changing a class in the `common` test-jar (`TestClock`, `CIEnvironmentCheck`). A `-pl` run without `-am` resolves `common` and its test-jar from the local repository, so a stale install gives stale test support.
+- **Before any `-pl` run**: `./mvnw install -DskipTests` once, and again after changing a class in the `common` test-jar (`TestClock`, `CIEnvironmentCheck`, `TestCredentials`). A `-pl` run without `-am` resolves `common` and its test-jar from the local repository, so a stale install gives stale test support.
 - **Performance benchmarks**: `mvn test -Pperformance` (excludes `performance-long`; `mvn test -Pperformance-long` runs those)
 - **Specific benchmark**: `mvn test -pl lucien -Dtest=OctreeVsTetreeVsPrismBenchmark`
 - **Single test without retries**: `mvn test -pl <module> -Dtest=TestName -Dsurefire.rerunFailingTestsCount=0`
@@ -34,21 +34,23 @@ Spawn multiple parallel subtasks of claude whenever applicable. Leverage the cap
 
 The project uses **parallel GitHub Actions workflow** for fast feedback:
 
-- **Total Runtime**: 9-12 minutes (vs 20-30+ min sequential)
-- **Compile**: 54 seconds (Maven Central first optimization)
-- **Architecture**: 1 compile job + 5 simulation test batches + test-other-modules (6 parallel test jobs) + 1 aggregator (`build-status`)
-- **Guards** (added 2026-12-16 and 2026-12-17):
+- **Total Runtime**: about 10 minutes (612 s on main run 50657098856, commit `d952f96e`, 2026-12-20)
+- **Compile**: 157 seconds on that run (103 s on the pull-request run before it)
+- **Architecture**: 1 `changes` job + 1 compile job + 4 simulation test batches + test-other-modules (5 parallel test jobs) + 1 aggregator (`build-status`). A documentation-only change skips compile and the test jobs. The test jobs restore the compile job's exact cache key and fail on a miss.
+- **Guards** (added 2026-12-16 to 2026-12-20):
   - `scripts/check_ci_coverage.py` runs first in the compile job. It fails when a module with tests is in no CI test command, when a simulation test matches no `ci-batch` profile, or when the module, batch or test counts fall below its floors.
   - `build-status` runs `scripts/check_test_floors.py` against `.github/test-floors.json`: the tests executed per module must equal the floor. A count below the floor always fails. A count above it fails on a PR that touches test sources, a `pom.xml` or `maven.yml`, and warns elsewhere, so a PR that adds tests raises the floor in the same PR. A PR that lowers a floor names a bead and needs the owner's approval.
   - The compile job runs one small test before it saves the Maven cache, so the surefire provider is cached and the test jobs download nothing from Maven Central.
   - `.github/workflows/weekly-integration.yml` runs the failsafe multiprocess tests in simulation once a week and fails on any test failure.
-- **Test Distribution** (batch contents in `TEST_FRAMEWORK_GUIDE.md`; durations from the 2026-01-13 runs in `.github/CI_PERFORMANCE_METRICS.md`):
-  - test-batch-1 (`-Pci-batch-1`): bubble, behavior, metrics, validation, tumbler, viz, spatial, lifecycle, config, events - 1 min
-  - test-batch-2 (`-Pci-batch-2`): von, transport, integration, topology, animation, entity, persistence, scheduling, tick - 8-9 min
-  - test-batch-3 (`-Pci-batch-3`): causality, distributed/migration, distributed/grid - 4-5 min
-  - test-batch-4 (`-Pci-batch-4`): distributed, distributed/integration, distributed/network, delos - 8-9 min
-  - test-batch-5 (`-Pci-batch-5`): consensus, ghost - 45-60 sec
-  - test-other-modules: grpc, common, lucien, lucien-distributed, sentry, render, portal - 3-4 min
+  - `.github/ci-gated-tests.json` lists every test that an annotation or assumption keeps out of CI, each with a proposed decision. `scripts/check_ci_coverage.py` fails when the file and the sources disagree; `scripts/check-ci-coverage.sh --write-ci-gates` regenerates it.
+  - `scripts/check_selfhosted_workflows.py` runs in the compile job: a job on a self-hosted runner may run only on a schedule or a manual dispatch, in this repository, with read-only contents permission.
+  - `.github/workflows/weekly-performance.yml` runs `-Pperformance` on the hellmini pool (`runs-on: lab-mac-m`), Sundays at 12:00 UTC and on manual dispatch only, against `.github/perf-baseline-hellmini.json`.
+- **Test Distribution** (batch contents in `TEST_FRAMEWORK_GUIDE.md`; job times from main run 50657098856, 2026-12-20):
+  - test-batch-1 (`-Pci-batch-1`): bubble, behavior, metrics, validation, tumbler, viz, spatial, lifecycle, config, events - 123 s
+  - test-batch-2 (`-Pci-batch-2`): von, transport, integration, topology, animation, entity, persistence, scheduling, tick - 86 s
+  - test-batch-3 (`-Pci-batch-3`): causality, distributed/migration, distributed/grid - 190 s
+  - test-batch-4 (`-Pci-batch-4`): distributed, distributed/integration, distributed/network, delos, consensus, ghost - 66 s
+  - test-other-modules: grpc, common, lucien, lucien-distributed, sentry, render, portal - 412 s
 
 **Performance Metrics**: See `.github/CI_PERFORMANCE_METRICS.md`
 **Implementation Details**: See `simulation/doc/TECHNICAL_DECISION_PARALLEL_CI.md`
@@ -82,28 +84,28 @@ Luciferase is a 3D spatial data structure and visualization library with these c
 | Module | Description |
 | -------- | ------------- |
 | **common** | `Clock` interface, `MortonCurve`, optimized collections (`FloatArrayList`, `OaHashSet`), geometry utilities, RD coordinates (`geometry/rd/RDGCoordinates`, moved from the former `geometry` module). An enforcer rule bans JavaFX and LWJGL from this module's dependency graph. |
-| **grpc** | Protocol buffer definitions (`src/main/proto/lucien`: balance, committee, ghost, migration); no Java sources |
-| **lucien** | Core spatial indexing (Octree, Tetree, SFCArrayIndex, Prism, Pyramid) - 288 Java files, 28 directories |
-| **lucien-distributed** | gRPC balancing and ghost-exchange clients and servers (12 Java files) |
+| **grpc** | Protocol buffer definitions (`src/main/proto/lucien`: balance, committee, ghost, migration, von); no handwritten Java sources |
+| **lucien** | Core spatial indexing (Octree, Tetree, SFCArrayIndex, Prism, Pyramid) - 289 Java files, 28 directories |
+| **lucien-distributed** | gRPC balancing and ghost-exchange clients and servers, plus the TLS transport (16 Java files, recounted 2026-12-20) |
 | **render** | ESVO and ESVT rendering with LWJGL and OpenCL paths - 214 Java files |
 | **sentry** | Delaunay tetrahedralization for kinetic point tracking |
-| **portal** | JavaFX 3D visualization and mesh handling - 116 Java files |
-| **simulation** | Distributed simulation with deterministic testing support (Clock interface) - 315 Java files |
+| **portal** | JavaFX 3D visualization and mesh handling - 117 Java files |
+| **simulation** | Distributed simulation with deterministic testing support (Clock interface) - 340 Java files |
 
-Counts are main-source `.java` files, recounted 2026-12-18, after 84 classes were deleted (76 with no reference, 8 used only by their own tests) across lucien, render, portal, simulation and sentry. The module list is the eight entries of the root `pom.xml` `<modules>` section. The `geometry` module was merged into `common` on 2026-12-17, and `dyada-java` moved to its own repository, https://github.com/Hellblazer/dyada-java.
+Counts are main-source `.java` files, recounted 2026-12-20. On 2026-12-18, 84 classes were deleted (76 with no reference, 8 used only by their own tests) across lucien, render, portal, simulation and sentry. The module list is the eight entries of the root `pom.xml` `<modules>` section. The `geometry` module was merged into `common` on 2026-12-17, and `dyada-java` moved to its own repository, https://github.com/Hellblazer/dyada-java.
 
 > **Note**: `von` is a package inside the simulation module (not a separate module). `gpu-test-framework` and `resource` are external dependencies from `com.hellblazer.gpu-support`. `e2e-test` does not exist in this repository.
 
 ### Lucien Module - Spatial Indexing
 
-**Total**: 288 Java files in 28 directories under `lucien/src/main/java` (recounted 2026-12-18, after eleven unreferenced classes were deleted).
+**Total**: 289 Java files in 28 directories under `lucien/src/main/java` (recounted 2026-12-20).
 
-Counts below are files per package tree, recounted 2026-12-18. The number after "+" is the files in the subpackage.
+Counts below are files per package tree, recounted 2026-12-20. The number after "+" is the files in the subpackage.
 
 - **Root Package** (38 classes): Core abstractions, spatial types, geometry utilities, performance optimization
 - **Entity Management** (`entity`, 16 classes): Complete entity lifecycle management
 - **Octree** (`octree`, 5 + internal/1 = 6 classes): Morton curve-based cubic subdivision
-- **Tetree** (`tetree`, 28 + internal/1 = 29 classes): Tetrahedral subdivision with six Kuhn types (0-5), 21-level support
+- **Tetree** (`tetree`, 29 + internal/1 = 30 classes): Tetrahedral subdivision with six Kuhn types (0-5), 21-level support
 - **Prism** (`prism`, 9 classes): Anisotropic spatial subdivision with triangular/linear elements
 - **Pyramid** (`pyramid`, 10 classes): Hybrid pyramid cells that connect hexahedral and tetrahedral partitions (RDR-010)
 - **SFC** (`sfc`, 5 classes): SFCArrayIndex flat Morton-sorted array, LITMAX/BIGMIN optimization
@@ -153,7 +155,7 @@ For accurate architecture documentation, see:
 
 Active remediation backlog:
 
-- `lucien/doc/SUBSTANTIVE_CRITIQUE_2026-06-02.md` - Full reference for the 2026-06-02 8-agent substantive critique of lucien (20 Critical / 38 Significant). Tracking epic `Luciferase-yzrg0`, bead label `critique-2026-06-02` (`bd list --label=critique-2026-06-02 --limit 0`). Cross-cutting themes: Clock-injection violations (175 direct system-time call sites across src/main outside common on 2026-12-16, 48 in lucien; bead `mt7hi`), hollow balancing/fault recovery stubs (`yogvu`), vacuous tests, RDR-004-class ghost silent-data-loss (`c1ka5`/`7pias`). The T3 indexing and catalog tumbler are not verified here.
+- `lucien/doc/SUBSTANTIVE_CRITIQUE_2026-06-02.md` - Full reference for the 2026-06-02 8-agent substantive critique of lucien (20 Critical / 38 Significant). Tracking epic `Luciferase-yzrg0`, bead label `critique-2026-06-02` (`bd list --label=critique-2026-06-02 --limit 0`). Cross-cutting themes: Clock-injection violations (57 raw clock reads in src/main outside `Clock.java` on 2026-12-20, all in lucien: 49 `System.currentTimeMillis`/`nanoTime` reads and 8 no-argument `Instant.now()`-style reads; render, portal, simulation, common, sentry and lucien-distributed have none, and `NoRawSystemTimeGuardTest` in common fails on a new one; bead `mt7hi`), hollow balancing/fault recovery stubs (`yogvu`), vacuous tests, RDR-004-class ghost silent-data-loss (`c1ka5`/`7pias`). The T3 indexing and catalog tumbler are not verified here.
 
 Historical reference:
 
@@ -198,7 +200,7 @@ Historical reference:
 - **Run benchmarks**: `mvn clean test -Pperformance` (tests tagged `performance` except `performance-long`; some currently fail). The tree holds about 155 `@Tag("performance")` annotations as of 2026-12-17, and no workflow runs this profile (bead `Luciferase-8znoq.71`).
 - **Long classes**: `mvn test -Pperformance-long` (tagged `performance-long`, 4 hour timeout)
 - **One class**: `mvn test -pl lucien -Dtest=ClassName` runs a tagged class with no profile
-- **Full workflow**: `mvn clean verify -Pperformance-full` is known not to produce metrics (bead `ro3k6`)
+- **Full workflow**: `mvn clean verify -pl lucien -Pperformance-full` runs the performance group without `performance-long` (a failing test does not stop the build), then `OctreeVsTetreeVsPrismBenchmark` alone, then the extraction to `lucien/target/performance-output/performance-data.csv`. The benchmark at `-Dperformance.max.entities=100` has produced records; the whole profile has not run end to end (bead `ro3k6`).
 - **Key benchmark**: Run `OctreeVsTetreeBenchmark` for comparative metrics
 - **Important**: Disable Java assertions when running performance tests to reduce overhead
 - **Last recorded comparison** (2025-08-03 table in PERFORMANCE_METRICS_MASTER.md, not re-measured since): Tetree 1.8x-5.7x faster for insertion, Octree 3.2x-8.3x faster for range queries
@@ -355,7 +357,7 @@ var ack = ackFuture.get(500, TimeUnit.MILLISECONDS);  // Waits for view stabilit
 **Recent Performance Test Adjustments** (PrimeMover 1.0.6):
 - ForestConcurrencyTest: Reduced to 5 threads, 30 ops/thread (high lock contention)
 - VolumeAnimatorGhostTest: `testNoPerformanceRegression` is tagged `performance` and also skipped in CI (the class is not; 189% overhead recorded under test load)
-- MultiBubbleLoadTest: P99 threshold relaxed to 50ms from 25ms (system contention)
+- MultiBubbleLoadTest: its timing bounds (frame time, P99 latency, heap, ghost sync, scaling) are `@Tag("performance")` tests that the default build and CI exclude; the CI environment skips are gone (Luciferase-8znoq.73).
 
 See TEST_FRAMEWORK_GUIDE.md for full threshold values and justifications.
 
@@ -369,10 +371,14 @@ See TEST_FRAMEWORK_GUIDE.md for full threshold values and justifications.
 import com.hellblazer.luciferase.common.time.Clock;
 
 public class MyService {
-    private volatile Clock clock = Clock.system();
+    private final Clock clock;
 
-    public void setClock(Clock clock) {
-        this.clock = clock;
+    public MyService() {
+        this(Clock.system());
+    }
+
+    public MyService(Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     public void doWork() {
@@ -382,9 +388,11 @@ public class MyService {
 }
 ```
 
+New classes take the clock in a constructor. Existing classes that already have a volatile field and `setClock` keep them; the setter rejects null.
+
 **Record Classes**:
 
-`VonMessageFactory` does not exist in the tree (checked 2026-12-16). Records take a `timestamp` component, and an overloaded constructor takes a `Clock`, as in `simulation/.../von/MigrationProtocolMessages.java` (`PrepareRequest`). Tests pass a `TestClock`, for example `new TestClock(1000L)`. There is one `TestClock`, `com.hellblazer.luciferase.common.time.TestClock`, in the `common` test-jar; modules that use it declare `common` with `<type>test-jar</type>` at test scope. A module built alone with `-pl` needs a prior `./mvnw install -DskipTests` so the test-jar is in the local repository.
+`VonMessageFactory` does not exist in the tree (checked 2026-12-16). Records take a `timestamp` component, and an overloaded constructor takes a `Clock`, as in `simulation/.../von/MigrationProtocolMessages.java` (`PrepareRequest`). Tests pass a `TestClock`, for example `new TestClock(1000L)`. `TestClock` has one constructor, `TestClock(long)`; there is no no-argument form. There is one `TestClock`, `com.hellblazer.luciferase.common.time.TestClock`, in the `common` test-jar; modules that use it declare `common` with `<type>test-jar</type>` at test scope. A module built alone with `-pl` needs a prior `./mvnw install -DskipTests` so the test-jar is in the local repository.
 
 **Benefits**:
 
@@ -428,7 +436,7 @@ Examples in the tree:
 - `HilbertCurveComparatorTest`: `testLargeDatasetSortOrder` (untagged) and `testLargeDatasetPerformance` (tagged).
 - `SimulationBubbleTest.testDeterminismWithSameSeed` drives two same-seed simulations with `step` and asserts exact equality; `testTimerDrivenTicksMatchStep` shows the timer-driven path matches `step`.
 - `VolumeAnimatorGhostTest.testNoPerformanceRegression` is tagged and, for now, also skipped in CI; the skip is redundant.
-- `MultiBubbleLoadTest.testHeavyLoad500Entities` is still skipped in CI and untagged (bead `Luciferase-8znoq.73`).
+- `MultiBubbleLoadTest.testHeavyLoad500Entities` runs untagged in CI as a zero-loss check; its latency and heap bounds are a separate `@Tag("performance")` test (bead `Luciferase-8znoq.73`).
 
 ## Common Development Patterns
 
