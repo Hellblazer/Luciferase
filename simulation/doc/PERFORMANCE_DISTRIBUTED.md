@@ -1,6 +1,6 @@
 # Distributed Performance Benchmarks
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
 **Status**: One measured result set (migration throughput, 2026-02-10). Other benchmarks are described but not run.
 **Owner**: Simulation module maintainers
 **Bead**: Luciferase-dugk
@@ -73,6 +73,20 @@ What the run shows:
 - Throughput rose with entity count up to 25600 entities. At 51200 the run did not complete.
 - Scaling efficiency fell as the count rose. Per-node throughput at 25600 is about 39% of the ideal doubling.
 - The run was not steady-state at the top counts. Its numbers say nothing about a deployed cluster.
+
+### Re-check of the 12800-entity step, 2026-12-20 (Luciferase-8znoq.64)
+
+On 2026-12-17 the extended driver printed READY at 12800 entities and then no `MIGRATION_COUNT` line for the 60 s window, which the 2026-02-10 run did not do. The 2026-12-20 check ran the same two-node pair by hand (nodes started from the worktree's own `target/classes`, one 50 s window per count), not through the driver, on a 16-CPU laptop whose load average was 65 at the start and 207 at 12800 entities. That host is not quiet, so these are not throughput figures. What they show:
+
+| Entities | READY to first `MIGRATION_COUNT` (Node1) | First count reported |
+|----------|------------------------------------------|----------------------|
+| 800 | 1 s | 800 (reaches 1561 four seconds later) |
+| 3200 | 2.5 s | 3200 |
+| 12800 | 24.6 s | 12800, with `ENTITY_COUNT: 0` |
+
+A node reports `MIGRATION_COUNT` only every 100 ticks. At 12800 entities every entity starts 5 units from the boundary moving at 25 units/s, so all of them cross within the first ticks, and each crossing is one `sendEntityDeparture` call inside the tick (it dispatches an asynchronous gRPC call with retry bookkeeping, so the tick does not wait for the reply, but it does the dispatch work for each entity). The first report ends up behind a burst of 12800 such calls, 24.6 s here at a load of 13 times the CPU count; where the time goes inside the burst was not profiled. The stall of 2026-12-17 did not reproduce: the first report arrived after 24.6 s on a host loaded more heavily than a laptop normally is, well inside a 60 s window. The load on 2026-12-17 was not recorded, so the cause of that stall is not established. Candidates the 2026-12-17 driver could not tell apart: a busier host than this one, and the driver's fixed timing (it started the 60 s window 15 s after launching `mvn process-classes exec:java`, so Maven's own start-up and the 12800-entity spawn came out of the window). `SimpleMigrationNode` has not changed since 0320554c except the channel constructor (`new GrpcBubbleNetworkChannel(true)`), and that commit is not a plausible cause. A per-send cost increase in `GrpcBubbleNetworkChannel` since February is not excluded: that needs the driver run on a quiet 4-CPU lab host, which was not available to this check.
+
+The driver now records the load average and CPU count of each step, waits for READY on both nodes instead of sleeping a fixed 15 or 30 s, and reports `STALLED` (both nodes alive, none reported 100 ticks) separately from `CRASHED`, so a loaded host is no longer read as the code failing. The documented range (up to 51200 entities) was not re-run.
 
 Limits of this result:
 
