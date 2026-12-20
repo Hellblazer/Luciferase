@@ -78,8 +78,9 @@ public class AdaptiveRegionManager {
     private final AtomicLong backfillRegionsSkipped = new AtomicLong();
     private volatile int lastBackfillScheduled;
 
-    // Test seam (fires once): between a finished build's staleness check and its dirty clear
-    volatile Runnable beforeDirtyClearHook;
+    // Test seams (each fires once, on the thread that completes a build)
+    volatile Runnable beforeStaleCheckHook;   // before the finished build's staleness check
+    volatile Runnable beforeDirtyClearHook;   // between the staleness check and the dirty clear
 
     // Phase 2 components (setter injection)
     private volatile RegionBuilder builder;
@@ -225,6 +226,11 @@ public class AdaptiveRegionManager {
                     // cache it as current, and build again from the entities as they are now. After
                     // MAX_STALE_DISCARDS discards the next result is kept, so a region that keeps changing
                     // still reaches its clients; it stays dirty and the backfill rebuilds it.
+                    var staleHook = beforeStaleCheckHook;
+                    if (staleHook != null) {
+                        beforeStaleCheckHook = null;
+                        staleHook.run();
+                    }
                     long currentModCount = state.modificationCount().get();
                     boolean stale = currentModCount != modCountAtBuildStart;
                     if (stale) {

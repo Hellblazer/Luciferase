@@ -224,6 +224,17 @@ class RenderingServerTest {
         assertTrue(builder.has("avgBuildTimeMs"), "Builder should have 'avgBuildTimeMs' field");
         assertTrue(builder.get("avgBuildTimeMs").isDouble(), "avgBuildTimeMs should be double");
 
+        // Backfill and build-retry metrics (Luciferase-n4pik)
+        var backfill = json.get("backfill");
+        assertNotNull(backfill, "Response should have 'backfill' field");
+        for (var field : new String[]{"runs", "buildsScheduled", "lastRunBuildsScheduled", "regionsSkipped"}) {
+            assertTrue(backfill.has(field) && backfill.get(field).isNumber(), "backfill should have numeric '" + field + "'");
+        }
+        var streaming = json.get("streaming");
+        assertNotNull(streaming, "Response should have 'streaming' field");
+        assertEquals(0, streaming.get("buildRetriesExhausted").asLong());
+        assertTrue(streaming.has("backpressureSkips"));
+
         // Verify cache metrics
         assertTrue(json.has("cache"), "Response should have 'cache' field");
         var cache = json.get("cache");

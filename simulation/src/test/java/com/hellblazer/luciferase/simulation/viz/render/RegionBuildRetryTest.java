@@ -547,4 +547,21 @@ class RegionBuildRetryTest {
         rig.step();
         assertTrue(rig.ctx.sentBinaryFrames.size() > framesBefore, "the viewing client receives the new build");
     }
+
+    /** Luciferase-n4pik: the backfill reports how many builds each run asked for. */
+    @Test
+    void backfill_countsTheBuildsItSchedules() {
+        rig = new Rig(held -> new RegionBuilder(1, 5, 10, 64, 60_000L, 3, held));
+        assertEquals(0, rig.manager.backfillRuns());
+
+        rig.manager.backfillDirtyRegions();   // entity-1's region is dirty
+
+        assertEquals(1, rig.manager.backfillRuns());
+        assertEquals(1, rig.manager.lastBackfillScheduled());
+        assertEquals(1, rig.manager.backfillBuildsScheduled());
+        assertEquals(0, rig.manager.backfillRegionsSkipped());
+        rig.held.runAll();
+        rig.manager.backfillDirtyRegions();   // clean now: nothing found, nothing counted
+        assertEquals(1, rig.manager.backfillRuns());
+    }
 }
