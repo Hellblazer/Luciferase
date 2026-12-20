@@ -32,6 +32,14 @@ public class LevelSelector {
     private static final int MIN_ENTITIES_PER_NODE    = 10;
     private static final int MAX_ENTITIES_PER_NODE    = 1000;
 
+    // The deepest level selectOptimalLevel returns
+    private static final int MAX_LEVEL = 15;
+
+    // A batch whose largest extent is under this fraction of a deepest-level cell is treated as one location. The
+    // fraction is a chosen cut-off, not a float resolution, and no measurement ties it to the batches this method
+    // sees. At the default Octree domain it is about 3.8e-6 units.
+    private static final double SAME_LOCATION_FRACTION = 0x1p-24;
+
     /**
      * Calculate adaptive subdivision threshold based on level
      */
@@ -48,9 +56,31 @@ public class LevelSelector {
     }
 
     /**
-     * Select optimal level for bulk insertion based on data characteristics
+     * Select optimal level for bulk insertion based on data characteristics, for an index whose root cell is the
+     * Octree and Tetree root cell ({@code Constants.lengthAtLevel(0)}). Use the three-argument form for any other
+     * domain size.
+     *
+     * @deprecated assumes the Octree and Tetree root cell, which is wrong for any other index (a Prism's world size
+     *             differs). Use {@link #selectOptimalLevel(List, int, double)}.
      */
+    @Deprecated
     public static byte selectOptimalLevel(List<Point3f> positions, int maxEntitiesPerNode) {
+        return selectOptimalLevel(positions, maxEntitiesPerNode, Constants.lengthAtLevel((byte) 0));
+    }
+
+    /**
+     * Select optimal level for bulk insertion based on data characteristics.
+     *
+     * <p>{@code rootDomainSize} is the edge of the level-0 cell. It sets the size of a cell at the deepest level this
+     * method returns, {@code rootDomainSize / 2^15}. A batch whose largest extent is below 2^-24 of that cell is
+     * treated as one location, however its coordinates differ in the last bits, and gets the deepest level, as an
+     * exactly coincident batch does. The 2^-24 is a chosen cut-off, not a measured float resolution; it is far below
+     * the size of any cell the index can split into. Without the domain size such a cluster was sized from its count
+     * alone and landed at the coarsest level, where all of it sits in one cell that cannot be split.
+     *
+     * @param rootDomainSize the edge length of the level-0 cell of the index the batch goes into
+     */
+    public static byte selectOptimalLevel(List<Point3f> positions, int maxEntitiesPerNode, double rootDomainSize) {
         if (positions.isEmpty()) {
             return 10; // Default middle level
         }
@@ -68,28 +98,52 @@ public class LevelSelector {
             maxZ = Math.max(maxZ, p.z);
         }
 
-        // Count the dimensions that actually extend. A zero extent does not mean "same location":
-        // it means a flat batch (sheet or line), which is sized over the remaining dimensions.
-        float dx = maxX - minX;
-        float dy = maxY - minY;
-        float dz = maxZ - minZ;
-        int dimensions = (dx > 0 ? 1 : 0) + (dy > 0 ? 1 : 0) + (dz > 0 ? 1 : 0);
-
-        if (dimensions == 0) {
-            return 15; // All points at same location
+        // A zero extent does not mean "same location": it means a flat batch (sheet or line), which is
+        // sized over the remaining dimensions.
+        double[] extents = { (double) maxX - minX, (double) maxY - minY, (double) maxZ - minZ };
+        java.util.Arrays.sort(extents); // ascending
+        int first = 0; // extents[first..2] are the dimensions that count
+        while (first < 3 && !(extents[first] > 0)) {
+            first++;
+        }
+        if (first == 3) {
+            return (byte) MAX_LEVEL; // All points at same location
+        }
+        var deepestCell = rootDomainSize / (double) (1L << MAX_LEVEL);
+        if (extents[2] < deepestCell * SAME_LOCATION_FRACTION) {
+            return (byte) MAX_LEVEL; // Not the same floats, but the same location at a deepest cell's scale
         }
 
         // Estimate number of cells needed
         int targetCells = positions.size() / TARGET_ENTITIES_PER_NODE;
         targetCells = Math.max(1, Math.min(targetCells, positions.size() / MIN_ENTITIES_PER_NODE));
 
-        // Calculate level based on cell count
-        // At each level, we have 2^(dimensions*level) cells over the extended dimensions
-        // (8^level for a volume). No extent product is formed, so tiny extents cannot underflow.
-        int level = (int) Math.ceil(Math.log(targetCells) / Math.log(1 << dimensions));
+        // Calculate level based on cell count. At each level there are 2^(dimensions*level) cells over
+        // the counted dimensions (8^level for a volume). No extent product is formed, so tiny extents
+        // cannot underflow.
+        //
+        // A dimension thinner than one cell at the level it would be sized to is a sheet or a line at
+        // that resolution, so it is dropped and the level recomputed. That makes a 1e-6 slab size like
+        // the exact sheet instead of jumping when the thickness reaches zero.
+        double largest = extents[2];
+        int level;
+        while (true) {
+            int dimensions = 3 - first;
+            level = (int) Math.ceil(Math.log(targetCells) / Math.log(1 << dimensions));
+            int effective = Math.max(5, Math.min(15, level));
+            if (dimensions > 1 && extents[first] < Math.scalb(largest, -effective)) {
+                first++;
+            } else {
+                break;
+            }
+        }
 
-        // Adjust based on spatial distribution
-        float avgDimension = (dx + dy + dz) / 3.0f;
+        // Adjust based on spatial distribution, over the dimensions that count
+        double sum = 0;
+        for (int i = first; i < 3; i++) {
+            sum += extents[i];
+        }
+        double avgDimension = sum / (3 - first);
         if (avgDimension > 10000) {
             level = Math.max(5, level - 2); // Coarser for very spread data
         } else if (avgDimension > 1000) {

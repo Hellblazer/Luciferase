@@ -122,8 +122,8 @@ public class TetreeRegionCache {
     }
 
     /**
-     * Pre-compute all tetrahedra in a spatial region at the specified level. This dramatically improves bulk insertion
-     * performance by ensuring all tmIndex() calls hit the cache.
+     * Pre-compute all tetrahedra in a spatial region at the specified level. This is meant to make the tmIndex() calls of a
+     * bulk insertion hit the cache; the gain has not been measured.
      *
      * @param bounds the spatial region to pre-compute
      * @param level  the tetrahedral subdivision level

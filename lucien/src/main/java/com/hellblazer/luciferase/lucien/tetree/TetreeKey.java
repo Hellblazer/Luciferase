@@ -308,6 +308,54 @@ public abstract class TetreeKey<K extends TetreeKey<K>> implements SpatialKey<Te
         return this.compareTo(other) >= 0 ? this : other;
     }
 
+    /**
+     * The first (SFC-smallest) descendant at {@code targetLevel}. A key holds one 6-bit step per level, the shallowest
+     * step in the most significant bits and the key at level L right-aligned (see {@code parent()}), so the
+     * descendants of a key at a deeper level are exactly the keys with this key's bits as a prefix: the bits shifted
+     * left by six per level, with any value in the freed low bits. The first has those bits zero.
+     */
+    @Override
+    public TetreeKey<? extends TetreeKey<?>> firstDescendantAtLevel(byte targetLevel) {
+        return descendantAtLevel(targetLevel, false);
+    }
+
+    /** The last (SFC-largest) descendant at {@code targetLevel}: the freed low bits are all ones. */
+    @Override
+    public TetreeKey<? extends TetreeKey<?>> lastDescendantAtLevel(byte targetLevel) {
+        return descendantAtLevel(targetLevel, true);
+    }
+
+    private TetreeKey<? extends TetreeKey<?>> descendantAtLevel(byte targetLevel, boolean last) {
+        if (targetLevel < level || targetLevel > 21) {
+            throw new IllegalArgumentException("targetLevel " + targetLevel + " out of range [" + level + ", 21]");
+        }
+        var shift = BITS_PER_LEVEL * (targetLevel - level);
+        if (shift == 0) {
+            return this;
+        }
+        var lo = getLowBits();
+        var hi = getHighBits();
+        long newLo;
+        long newHi;
+        if (shift >= 64) {
+            newHi = lo << (shift - 64);
+            newLo = 0L;
+        } else {
+            newHi = (hi << shift) | (lo >>> (64 - shift));
+            newLo = lo << shift;
+        }
+        if (last) {
+            if (shift >= 64) {
+                newLo = -1L;
+                var hiFill = shift - 64;
+                newHi |= hiFill == 0 ? 0L : (1L << hiFill) - 1L;
+            } else {
+                newLo |= (1L << shift) - 1L;
+            }
+        }
+        return create(targetLevel, newLo, newHi);
+    }
+
     @Override
     @SuppressWarnings("unchecked")
     public final K root() {

@@ -130,7 +130,7 @@ class TwoBubbleMigrationTest {
                 "Migration initiated with empty queue");
 
         // Source processes migrations
-        sourceIntegration.processMigrations(System.currentTimeMillis());
+        sourceIntegration.processMigrations();
 
         // Verify source has migration initiated
         var metrics = sourceIntegration.getMetrics();
@@ -173,7 +173,7 @@ class TwoBubbleMigrationTest {
         }
 
         // Target processes migrations before view is stable
-        targetIntegration.processMigrations(System.currentTimeMillis());
+        targetIntegration.processMigrations();
 
         // Entity should still be MIGRATING_IN (not yet transitioned to OWNED)
         // because view is not stable
@@ -323,10 +323,10 @@ class TwoBubbleMigrationTest {
         optimisticMigrator.initiateOptimisticMigration(entityId, targetBubbleId);
 
         // Source processes migrations
-        sourceIntegration.processMigrations(System.currentTimeMillis());
+        sourceIntegration.processMigrations();
 
         // Target processes migrations
-        targetIntegration.processMigrations(System.currentTimeMillis());
+        targetIntegration.processMigrations();
 
         // Both bubbles have integration components operational
         assertNotNull(sourceIntegration);

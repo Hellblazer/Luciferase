@@ -26,8 +26,8 @@ import com.hellblazer.luciferase.lucien.entity.EntityID;
  * <p>Two quantities are easy to confuse:
  * <ul>
  *   <li><b>level</b> is the number passed to {@link #visitNode}, {@link #visitEntity} and {@link #leaveNode}. For
- *   {@code traverse}, it is the depth from the root: each root node (the minimum-level nodes) reports 0, its children
- *   1, and so on, whatever their key level. For {@code traverseFrom} and {@code traverseRegion}, the start node
+ *   {@code traverse}, it is the depth from the root: each root node (a node with no ancestor in the index) reports 0,
+ *   its children (the nearest nodes below it) 1, and so on, whatever their key level. For {@code traverseFrom} and {@code traverseRegion}, the start node
  *   reports its own key level ({@code SpatialKey#getLevel()}) and its descendants report one more per generation.</li>
  *   <li><b>depth</b> is the number of generations below the start node of the traversal (0 for the start node). It is
  *   what {@link #getMaxDepth()} limits, in every traversal method; it is independent of the reported level.</li>
@@ -72,11 +72,14 @@ public interface TreeVisitor<Key extends SpatialKey<Key>, ID extends EntityID, C
     }
 
     /**
-     * Called when leaving a node after all children have been visited. Only called if visitNode returned true.
+     * Called when leaving a node. Under {@link TraversalStrategy#DEPTH_FIRST}, {@link TraversalStrategy#PRE_ORDER},
+     * {@link TraversalStrategy#IN_ORDER} and {@link TraversalStrategy#POST_ORDER} all children have been visited by
+     * then; under {@link TraversalStrategy#BREADTH_FIRST} and {@link TraversalStrategy#LEVEL_ORDER} they are only
+     * queued, and are visited later. Only called if visitNode returned true.
      *
      * @param node       The spatial node being left
      * @param level      The reported level of this node (see the class comment)
-     * @param childCount Number of child nodes that were visited
+     * @param childCount Number of child nodes that were visited (queued, under the breadth-first strategies)
      */
     default void leaveNode(SpatialIndex.SpatialNode<Key, ID> node, int level, int childCount) {
         // Default: do nothing

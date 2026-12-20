@@ -40,12 +40,12 @@ class MigrationTimeoutAndLoggingRemediationWave2Test {
         OptimisticMigrator migrator = new OptimisticMigratorImpl();
 
         // One entity reported as timed-out by checkTimeouts.
-        doReturn(List.<Object>of(entityId)).when(fsm).checkTimeouts(anyLong());
+        doReturn(List.<Object>of(entityId)).when(fsm).checkTimeouts();
 
         var integration = new EnhancedBubbleMigrationIntegration(
                 bubble, fsm, oracle, migrator, viewMonitor, 3);
 
-        integration.processMigrations(1_000L);
+        integration.processMigrations();
 
         // The integration must NOT call the batch processTimeouts() (which itself re-runs
         // checkTimeouts and would reprocess every timed-out entity N+1 times). It must instead

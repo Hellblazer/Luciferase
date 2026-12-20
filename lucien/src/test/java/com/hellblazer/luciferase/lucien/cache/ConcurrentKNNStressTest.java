@@ -20,10 +20,12 @@ import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -36,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * Tests three concurrent scenarios:
  * 1. Pure read workload: 12 threads, 1000 queries each
  * 2. Mixed workload: 12 query threads + 2 modification threads
- * 3. Sustained load: 5-second continuous concurrent load
+ * 3. Sustained load: every thread runs a fixed number of queries back to back
  * 
  * Validates:
  * - Thread safety of cache operations
@@ -54,18 +56,22 @@ public class ConcurrentKNNStressTest {
     private static final int MODIFICATIONS = 500;
     private static final int K = 20;
     private static final float MAX_DISTANCE = 100.0f;
-    private static final long TEST_DURATION_MS = 5000;
+    private static final int SUSTAINED_QUERIES_PER_THREAD = 1000;
+    private static final long SEED = 20261220L;
+    /** Hang guard, not a performance bound: far above the runtime, so a stalled runner does not fail the test. */
+    private static final long DEADLINE_SECONDS = 60;
 
     @Test
+    @Timeout(60)
     public void testConcurrentQueriesOnly() throws Exception {
         System.out.println("\n=== Concurrent Queries Only (Read-Only Workload) ===\n");
 
         // Create spatial index with entities
         var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator(), 8, (byte) 10);
-        populateOctree(octree, INITIAL_ENTITIES);
+        populateOctree(octree, INITIAL_ENTITIES, new Random(SEED));
 
         // Generate shared query points
-        var queryPoints = generateQueryPoints(100);
+        var queryPoints = generateQueryPoints(100, new Random(SEED + 1));
 
         var executor = Executors.newFixedThreadPool(THREAD_COUNT);
         var startLatch = new CountDownLatch(1);
@@ -110,7 +116,7 @@ public class ConcurrentKNNStressTest {
         startLatch.countDown();
 
         // Wait for completion
-        var completed = completeLatch.await(30, TimeUnit.SECONDS);
+        var completed = completeLatch.await(DEADLINE_SECONDS, TimeUnit.SECONDS);
         var endTime = System.nanoTime();
 
         executor.shutdown();
@@ -138,6 +144,7 @@ public class ConcurrentKNNStressTest {
     }
 
     @Test
+    @Timeout(60)
     public void testConcurrentQueriesWithModifications() throws Exception {
         System.out.println("\n=== Concurrent Queries with Modifications (Mixed Workload) ===\n");
 
@@ -146,17 +153,18 @@ public class ConcurrentKNNStressTest {
         var entityIds = new ArrayList<LongEntityID>();
 
         System.out.println("Populating octree with " + INITIAL_ENTITIES + " entities...");
+        var populate = new Random(SEED);
         for (int i = 0; i < INITIAL_ENTITIES; i++) {
-            var x = (float) (Math.random() * 100);
-            var y = (float) (Math.random() * 100);
-            var z = (float) (Math.random() * 100);
+            var x = populate.nextFloat() * 100;
+            var y = populate.nextFloat() * 100;
+            var z = populate.nextFloat() * 100;
             var id = octree.insert(new Point3f(x, y, z), (byte) 0, "entity-" + i);
             entityIds.add(id);
         }
         System.out.println("Octree populated.\n");
 
         // Generate shared query points
-        var queryPoints = generateQueryPoints(100);
+        var queryPoints = generateQueryPoints(100, new Random(SEED + 1));
 
         var executor = Executors.newFixedThreadPool(THREAD_COUNT + 2);
         var startLatch = new CountDownLatch(1);
@@ -201,14 +209,15 @@ public class ConcurrentKNNStressTest {
             executor.submit(() -> {
                 try {
                     startLatch.await();
+                    var modRandom = new Random(SEED + 100 + threadId);
 
                     for (int i = 0; i < MODIFICATIONS; i++) {
                         // Update random entity
-                        var entityIndex = (int) (Math.random() * entityIds.size());
+                        var entityIndex = modRandom.nextInt(entityIds.size());
                         var entityId = entityIds.get(entityIndex);
-                        var newX = (float) (Math.random() * 100);
-                        var newY = (float) (Math.random() * 100);
-                        var newZ = (float) (Math.random() * 100);
+                        var newX = modRandom.nextFloat() * 100;
+                        var newY = modRandom.nextFloat() * 100;
+                        var newZ = modRandom.nextFloat() * 100;
 
                         try {
                             octree.updateEntity(entityId, new Point3f(newX, newY, newZ), (byte) 0);
@@ -217,9 +226,6 @@ public class ConcurrentKNNStressTest {
                             // Entity might have been deleted by other thread
                             totalErrors.incrementAndGet();
                         }
-
-                        // Small delay to avoid overwhelming the system
-                        Thread.sleep(5);
                     }
                 } catch (Exception e) {
                     System.err.println("Modification thread " + threadId + " error: " + e.getMessage());
@@ -234,7 +240,7 @@ public class ConcurrentKNNStressTest {
         startLatch.countDown();
 
         // Wait for completion
-        var completed = completeLatch.await(60, TimeUnit.SECONDS);
+        var completed = completeLatch.await(DEADLINE_SECONDS, TimeUnit.SECONDS);
         var endTime = System.nanoTime();
 
         executor.shutdown();
@@ -267,35 +273,35 @@ public class ConcurrentKNNStressTest {
     }
 
     @Test
+    @Timeout(60)
     public void testSustainedConcurrentLoad() throws Exception {
-        System.out.println("\n=== Sustained Concurrent Load (5-second duration) ===\n");
+        System.out.println("\n=== Sustained Concurrent Load (fixed query count) ===\n");
 
         // Create spatial index with entities
         var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator(), 8, (byte) 10);
-        populateOctree(octree, INITIAL_ENTITIES);
+        populateOctree(octree, INITIAL_ENTITIES, new Random(SEED));
 
         // Generate shared query points
-        var queryPoints = generateQueryPoints(100);
+        var queryPoints = generateQueryPoints(100, new Random(SEED + 1));
 
         var executor = Executors.newFixedThreadPool(THREAD_COUNT);
-        var running = new AtomicInteger(THREAD_COUNT);
+        var startLatch = new CountDownLatch(1);
+        var completeLatch = new CountDownLatch(THREAD_COUNT);
         var totalQueries = new AtomicLong(0);
         var totalErrors = new AtomicInteger(0);
 
-        System.out.println("Running sustained load for " + TEST_DURATION_MS + " ms...");
-        System.out.println("Threads: " + THREAD_COUNT);
+        System.out.println("Running " + SUSTAINED_QUERIES_PER_THREAD + " back-to-back queries on each of "
+                           + THREAD_COUNT + " threads...");
 
         var startTime = System.nanoTime();
-        var endTime = startTime + (TEST_DURATION_MS * 1_000_000);
 
-        // Launch threads that run until time expires
         for (int t = 0; t < THREAD_COUNT; t++) {
             final var threadId = t;
             executor.submit(() -> {
                 try {
-                    var queryCount = 0;
-                    while (System.nanoTime() < endTime) {
-                        var queryPoint = queryPoints.get(queryCount % queryPoints.size());
+                    startLatch.await();
+                    for (int queryCount = 0; queryCount < SUSTAINED_QUERIES_PER_THREAD; queryCount++) {
+                        var queryPoint = queryPoints.get((threadId + queryCount) % queryPoints.size());
                         var result = octree.kNearestNeighbors(queryPoint, K, MAX_DISTANCE);
 
                         if (result == null) {
@@ -303,20 +309,18 @@ public class ConcurrentKNNStressTest {
                         } else {
                             totalQueries.incrementAndGet();
                         }
-
-                        queryCount++;
                     }
                 } catch (Exception e) {
                     System.err.println("Thread " + threadId + " error: " + e.getMessage());
                     totalErrors.incrementAndGet();
                 } finally {
-                    running.decrementAndGet();
+                    completeLatch.countDown();
                 }
             });
         }
 
-        // Wait for test duration + grace period
-        Thread.sleep(TEST_DURATION_MS + 1000);
+        startLatch.countDown();
+        var completed = completeLatch.await(DEADLINE_SECONDS, TimeUnit.SECONDS);
 
         executor.shutdown();
         executor.awaitTermination(5, TimeUnit.SECONDS);
@@ -336,8 +340,9 @@ public class ConcurrentKNNStressTest {
         System.out.println("  Queries per thread: " + String.format("%.0f", (double) queriesCompleted / THREAD_COUNT));
 
         // Validate correctness
-        assertEquals(0, running.get(), "All threads should complete");
-        assertTrue(queriesCompleted > 1000, "Should complete substantial number of queries");
+        assertTrue(completed, "All threads should complete within the deadline");
+        assertEquals((long) THREAD_COUNT * SUSTAINED_QUERIES_PER_THREAD, queriesCompleted,
+                     "Every query should succeed");
         assertEquals(0, totalErrors.get(), "No errors should occur");
 
         System.out.println("  ✓ PASS: Sustained load completed successfully");
@@ -346,12 +351,12 @@ public class ConcurrentKNNStressTest {
     /**
      * Generate random query points for testing.
      */
-    private List<Point3f> generateQueryPoints(int count) {
+    private List<Point3f> generateQueryPoints(int count, Random random) {
         var points = new ArrayList<Point3f>(count);
         for (int i = 0; i < count; i++) {
-            var x = (float) (Math.random() * 100);
-            var y = (float) (Math.random() * 100);
-            var z = (float) (Math.random() * 100);
+            var x = random.nextFloat() * 100;
+            var y = random.nextFloat() * 100;
+            var z = random.nextFloat() * 100;
             points.add(new Point3f(x, y, z));
         }
         return points;
@@ -360,12 +365,12 @@ public class ConcurrentKNNStressTest {
     /**
      * Populate octree with random entities for testing.
      */
-    private void populateOctree(Octree<LongEntityID, String> octree, int count) {
+    private void populateOctree(Octree<LongEntityID, String> octree, int count, Random random) {
         System.out.println("Populating octree with " + count + " entities...");
         for (int i = 0; i < count; i++) {
-            var x = (float) (Math.random() * 100);
-            var y = (float) (Math.random() * 100);
-            var z = (float) (Math.random() * 100);
+            var x = random.nextFloat() * 100;
+            var y = random.nextFloat() * 100;
+            var z = random.nextFloat() * 100;
             octree.insert(new Point3f(x, y, z), (byte) 0, "entity-" + i);
         }
         System.out.println("Octree populated.\n");

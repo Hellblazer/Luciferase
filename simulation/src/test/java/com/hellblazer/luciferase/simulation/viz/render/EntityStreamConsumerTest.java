@@ -15,7 +15,6 @@ import io.javalin.Javalin;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import java.net.URI;
 import java.util.List;
@@ -30,10 +29,6 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * @author hal.hildebrand
  */
-@DisabledIfEnvironmentVariable(
-    named = "CI",
-    matches = "true",
-    disabledReason = "Class-level gate: every test orchestrates Javalin WebSocket servers with short-window connection/forwarding assertions. 3 methods have failed across CI rounds (testMultipleUpstreams, testCircuitBreakerOpensAfterMaxAttempts_C2, testEntityForwardingToRegionManager) — the timing windows aren't reliable on GitHub Actions runners. Local dev coverage retained.")
 class EntityStreamConsumerTest {
 
     private AdaptiveRegionManager regionManager;
@@ -45,6 +40,24 @@ class EntityStreamConsumerTest {
     void setUp() {
         config = RenderingServerConfig.testing();
         regionManager = new AdaptiveRegionManager(config);
+    }
+
+    /** Poll until the condition holds; the 10 s limit is a hang guard, not a bound on the consumer's speed. */
+    private static void awaitUntil(String what, java.util.function.BooleanSupplier condition) throws InterruptedException {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!condition.getAsBoolean()) {
+            if (System.nanoTime() > deadline) {
+                fail("Timed out waiting for: " + what);
+            }
+            Thread.sleep(10);
+        }
+    }
+
+    private boolean regionManagerHasEntity(String idPart) {
+        return regionManager.getAllRegions().stream().anyMatch(region -> {
+            var state = regionManager.getRegionState(region);
+            return state != null && state.entities().stream().anyMatch(e -> e.id().contains(idPart));
+        });
     }
 
     @AfterEach
@@ -88,7 +101,7 @@ class EntityStreamConsumerTest {
         consumer.start();
 
         // Wait for entities to be processed
-        assertTrue(latch.await(2, TimeUnit.SECONDS) || regionManager.getAllRegions().size() > 0,
+        assertTrue(latch.await(10, TimeUnit.SECONDS) || regionManager.getAllRegions().size() > 0,
                    "Entities should be added to region manager");
 
         consumer.close();
@@ -120,10 +133,10 @@ class EntityStreamConsumerTest {
         var consumer = new EntityStreamConsumer(List.of(upstream), regionManager);
         consumer.start();
 
-        assertTrue(connectionLatch.await(3, TimeUnit.SECONDS), "Should connect successfully");
+        assertTrue(connectionLatch.await(10, TimeUnit.SECONDS), "Should connect successfully");
 
         // Wait for connection state to update
-        Thread.sleep(500);
+        awaitUntil("the consumer reports the upstream connected", () -> consumer.getUpstreamHealth(upstream.uri()).connected());
 
         var health = consumer.getUpstreamHealth(upstream.uri());
         assertTrue(health.connected(), "Should report connected");
@@ -150,13 +163,13 @@ class EntityStreamConsumerTest {
         // Total: ~300 seconds for 10 attempts
         // We'll wait for the first few attempts to verify exponential backoff works
 
-        Thread.sleep(1000);  // Initial connection attempt
+        awaitUntil("the initial connection attempt", () -> consumer.getUpstreamHealth(upstream.uri()).reconnectAttempts() >= 1);
         var health1 = consumer.getUpstreamHealth(upstream.uri());
         assertTrue(health1.reconnectAttempts() >= 1, "Should have at least 1 attempt");
 
-        Thread.sleep(2000);  // Wait for 2nd attempt (1s backoff + processing)
+        awaitUntil("the 2nd attempt (after the 1s backoff)", () -> consumer.getUpstreamHealth(upstream.uri()).reconnectAttempts() >= 2);
         var health2 = consumer.getUpstreamHealth(upstream.uri());
-        assertTrue(health2.reconnectAttempts() >= 2, "Should have at least 2 attempts after 3s total");
+        assertTrue(health2.reconnectAttempts() >= 2, "Should have at least 2 attempts");
 
         // Verify circuit breaker is still closed (not at max yet)
         assertFalse(health2.circuitBreakerOpen(), "Circuit breaker should still be closed");
@@ -215,13 +228,13 @@ class EntityStreamConsumerTest {
         consumer.start();
 
         // Wait for initial connection attempt to fail
-        Thread.sleep(1000);
+        awaitUntil("the first failed attempt", () -> consumer.getUpstreamHealth(upstream.uri()).reconnectAttempts() >= 1);
         var health1 = consumer.getUpstreamHealth(upstream.uri());
         int initialAttempts = health1.reconnectAttempts();
         assertTrue(initialAttempts >= 1, "Should have at least 1 failed attempt");
 
-        // Wait for next reconnection (1 second backoff + processing time)
-        Thread.sleep(2000);
+        // Wait for the next reconnection (1 second backoff)
+        awaitUntil("a further attempt", () -> consumer.getUpstreamHealth(upstream.uri()).reconnectAttempts() > initialAttempts);
         var health2 = consumer.getUpstreamHealth(upstream.uri());
         assertTrue(health2.reconnectAttempts() > initialAttempts,
                    "Reconnection attempts should increase from " + initialAttempts);
@@ -291,10 +304,10 @@ class EntityStreamConsumerTest {
         var consumer = new EntityStreamConsumer(List.of(upstream), regionManager);
         consumer.start();
 
-        assertTrue(entitySent.await(2, TimeUnit.SECONDS), "Entity JSON should be sent");
+        assertTrue(entitySent.await(10, TimeUnit.SECONDS), "Entity JSON should be sent");
 
         // Wait for entity to be processed
-        Thread.sleep(200);
+        awaitUntil("the entity reaches the region manager", () -> regionManagerHasEntity("test-entity"));
 
         // Verify entity was added to region manager with upstream prefix
         var allRegions = regionManager.getAllRegions();
@@ -314,10 +327,6 @@ class EntityStreamConsumerTest {
     }
 
     @Test
-    @DisabledIfEnvironmentVariable(
-        named = "CI",
-        matches = "true",
-        disabledReason = "Flaky: 2-second WebSocket connect timeout races GitHub Actions Ubuntu runner scheduling under contention. Local dev coverage retained.")
     void testMultipleUpstreams() throws Exception {
         // Test handling multiple upstream servers concurrently
         var upstream1 = Javalin.create().start("127.0.0.1", 0);
@@ -342,8 +351,8 @@ class EntityStreamConsumerTest {
         var consumer = new EntityStreamConsumer(upstreams, regionManager);
         consumer.start();
 
-        assertTrue(connection1.await(2, TimeUnit.SECONDS), "Upstream 1 should connect");
-        assertTrue(connection2.await(2, TimeUnit.SECONDS), "Upstream 2 should connect");
+        assertTrue(connection1.await(10, TimeUnit.SECONDS), "Upstream 1 should connect");
+        assertTrue(connection2.await(10, TimeUnit.SECONDS), "Upstream 2 should connect");
 
         consumer.close();
         upstream1.stop();
@@ -379,7 +388,7 @@ class EntityStreamConsumerTest {
 
         try {
             // The first connect fails and must schedule a reconnect through OUR scheduler.
-            assertTrue(scheduleLatch.await(5, TimeUnit.SECONDS),
+            assertTrue(scheduleLatch.await(10, TimeUnit.SECONDS),
                        "Reconnect must be scheduled via the injected scheduler (Luciferase-0frcy.120)");
             assertFalse(scheduledDelaysMs.isEmpty(), "A reconnect delay should have been recorded");
             // First reconnect backoff is (1<<1)*1000 = 2000ms (attempt count 1).
@@ -528,7 +537,7 @@ class EntityStreamConsumerTest {
         consumer.start();
 
         // Wait for entity to propagate
-        var deadline = System.currentTimeMillis() + 3000;
+        var deadline = System.currentTimeMillis() + 10_000;
         while (System.currentTimeMillis() < deadline) {
             var regions = regionManager.getAllRegions();
             boolean found = regions.stream().anyMatch(r -> {
@@ -589,7 +598,7 @@ class EntityStreamConsumerTest {
         consumer.start();
 
         // Either the overflow abort path schedules a reconnect, or the onClose after abort does.
-        assertTrue(reconnectLatch.await(5, TimeUnit.SECONDS),
+        assertTrue(reconnectLatch.await(10, TimeUnit.SECONDS),
                    "Overflow must trigger reconnectWithBackoff via injected scheduler");
         assertFalse(scheduledDelays.isEmpty(),
                     "A reconnect delay must have been recorded by the scheduler");
@@ -647,7 +656,7 @@ class EntityStreamConsumerTest {
         consumer.start();
 
         // Wait for the first (and only) reconnect to be scheduled.
-        assertTrue(firstScheduleLatch.await(5, TimeUnit.SECONDS),
+        assertTrue(firstScheduleLatch.await(10, TimeUnit.SECONDS),
                    "Overflow must schedule exactly one reconnect");
 
         // Give any racing second call time to arrive.

@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.esvt.optimization;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvt.core.ESVTData;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -49,6 +50,19 @@ public class ESVTOptimizationProfiler {
     private final List<OptimizationRun> optimizationHistory = Collections.synchronizedList(new ArrayList<>());
 
     private static final int MAX_HISTORY_SIZE = 100;
+
+    private final Clock clock;
+
+    public ESVTOptimizationProfiler() {
+        this(Clock.system());
+    }
+
+    /**
+     * Create a profiler whose durations and run timestamps come from the given clock.
+     */
+    public ESVTOptimizationProfiler(Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
+    }
 
     /**
      * Profile for a single optimization phase.
@@ -149,7 +163,7 @@ public class ESVTOptimizationProfiler {
      * Profile a complete optimization pipeline run.
      */
     public ProfilingResult profileOptimization(ESVTData inputData, ESVTOptimizationPipeline pipeline) {
-        var startTime = System.nanoTime();
+        var startTime = clock.nanoTime();
         var phaseDurations = new HashMap<String, Long>();
         var metrics = new HashMap<String, Float>();
 
@@ -184,12 +198,12 @@ public class ESVTOptimizationProfiler {
         metrics.put("overallImprovement", result.report().overallImprovement());
         metrics.putAll(result.performanceMetrics());
 
-        var totalDuration = (System.nanoTime() - startTime) / 1_000_000;
+        var totalDuration = (clock.nanoTime() - startTime) / 1_000_000;
         totalProfilingTime.addAndGet(totalDuration);
 
         // Record to history
         var run = new OptimizationRun(
-            System.currentTimeMillis(),
+            clock.currentTimeMillis(),
             inputData.nodeCount(),
             totalDuration,
             phaseDurations,
@@ -210,7 +224,7 @@ public class ESVTOptimizationProfiler {
                                                  ESVTData inputData,
                                                  java.util.function.Function<ESVTData, ESVTData> optimizer) {
         var results = new HashMap<String, Object>();
-        var startTime = System.nanoTime();
+        var startTime = clock.nanoTime();
 
         // Record input state
         var inputProfile = analyzeDataProfile(inputData);
@@ -219,7 +233,7 @@ public class ESVTOptimizationProfiler {
         // Run optimizer
         var optimizedData = optimizer.apply(inputData);
 
-        var duration = System.nanoTime() - startTime;
+        var duration = clock.nanoTime() - startTime;
         results.put("durationNanos", duration);
         results.put("durationMs", duration / 1_000_000.0f);
 

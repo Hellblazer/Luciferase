@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.esvt.app;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvt.core.ESVTData;
 import com.hellblazer.luciferase.esvt.core.ESVTNodeUnified;
 import com.hellblazer.luciferase.esvt.io.ESVTSerializer;
@@ -23,6 +24,7 @@ import com.hellblazer.luciferase.esvt.io.ESVTCompressedSerializer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Objects;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Files;
@@ -56,14 +58,20 @@ public class ESVTBuildMode {
 
     private final ESVTCommandLine.Config config;
     private final PrintStream out;
+    private final Clock clock;
 
     public ESVTBuildMode(ESVTCommandLine.Config config) {
         this(config, System.out);
     }
 
     public ESVTBuildMode(ESVTCommandLine.Config config, PrintStream out) {
+        this(config, out, Clock.system());
+    }
+
+    public ESVTBuildMode(ESVTCommandLine.Config config, PrintStream out, Clock clock) {
         this.config = config;
         this.out = out;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     /**
@@ -98,9 +106,9 @@ public class ESVTBuildMode {
 
             // Phase 4: Build ESVT
             phase("Building ESVT structure");
-            var startTime = System.nanoTime();
+            var startTime = clock.nanoTime();
             var esvtData = buildFromInput(inputPath, inputType);
-            var buildTimeMs = (System.nanoTime() - startTime) / 1_000_000.0;
+            var buildTimeMs = (clock.nanoTime() - startTime) / 1_000_000.0;
 
             if (esvtData == null) {
                 error("Failed to build ESVT structure");
@@ -123,9 +131,9 @@ public class ESVTBuildMode {
             // Phase 6: Save output
             phase("Saving ESVT file");
             var outputPath = Path.of(config.outputFile);
-            var saveStartTime = System.nanoTime();
+            var saveStartTime = clock.nanoTime();
             saveESVT(esvtData, outputPath);
-            var saveTimeMs = (System.nanoTime() - saveStartTime) / 1_000_000.0;
+            var saveTimeMs = (clock.nanoTime() - saveStartTime) / 1_000_000.0;
 
             var fileSize = Files.size(outputPath);
             progress("Saved to: " + outputPath);
@@ -288,7 +296,7 @@ public class ESVTBuildMode {
         }
 
         if (config.useCompression) {
-            var serializer = new ESVTCompressedSerializer();
+            var serializer = new ESVTCompressedSerializer(clock);
             serializer.serialize(data, outputPath);
         } else {
             var serializer = new ESVTSerializer();

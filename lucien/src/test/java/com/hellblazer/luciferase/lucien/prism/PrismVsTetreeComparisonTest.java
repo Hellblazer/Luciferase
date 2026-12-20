@@ -110,11 +110,7 @@ public class PrismVsTetreeComparisonTest {
     }
 
     @Test
-    @org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable(
-        named = "CI",
-        matches = "true",
-        disabledReason = "Performance test: 5ms threshold fails under CI load. Range query performance varies with system contention."
-    )
+    @Tag("performance")
     void testRangeQueryPerformanceComparison() {
         // Insert test entities
         var positions = generateValidPrismPositions(300);

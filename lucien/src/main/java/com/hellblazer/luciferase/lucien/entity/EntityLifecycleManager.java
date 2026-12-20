@@ -680,8 +680,8 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * auto-balance check after insertion.
      *
      * <p>Package-public on purpose: the facade's default {@code insertWithSpanning} fallback (the body for the
-     * case where a subclass does not override spanning) needs to delegate here. The four concrete spatial
-     * indices (Octree/Tetree/Prism/SFCArrayIndex) all override {@code insertWithSpanning} so the fallback is
+     * case where a subclass does not override spanning) needs to delegate here. The five concrete spatial
+     * indices (Octree/Tetree/Prism/PyramidIndex/SFCArrayIndex) all override {@code insertWithSpanning} so the fallback is
      * dead-code under normal use; the call remains so a future subclass that omits the override behaves like the
      * pre-extraction facade.
      */
@@ -707,7 +707,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         }
 
         // Add entity to node
-        var shouldSplit = node.addEntity(entityId);
+        var shouldSplit = node.addEntityKeepingSplitRecord(entityId);
 
         // Track entity location
         core.entityManager().addEntityLocation(entityId, spatialIndex);
@@ -718,13 +718,44 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 // Defer subdivision during bulk loading
                 host.deferSubdivision(spatialIndex, node, node.getEntityCount(), level);
             } else {
-                // Immediate subdivision
-                callback.handleNodeSubdivision(spatialIndex, level, node);
+                // Immediate subdivision, unless a split already declined here makes another try pointless for now
+                trySplit(spatialIndex, level, node, position);
             }
         }
 
         // Check for auto-balancing after insertion
         host.checkAutoBalance();
+    }
+
+    /**
+     * Try to split an over-full node, but not on every insert once a split has been declined. A split is declined when
+     * every entity maps to the same child cell (the index's load-balancing rule: it would only move them all down a
+     * level). Each try rebuilds the redistribution map from all the node's entities, so retrying on every insert into
+     * such a node made n inserts cost O(n^2). The subdivision records the one child it found when it declines; the
+     * next try is when the entity count has doubled, or once when an entity for another child arrives (the entity just
+     * inserted is the one that can make a second child), so n inserts cost O(log n) tries. Removal rules are in
+     * {@link SpatialNodeImpl#removeEntity}; an entity added by any path but this insert clears the record
+     * ({@link SpatialNodeImpl#addEntity}).
+     *
+     * <p>An index with no node hierarchy has no subdivision to decline, so it keeps no record and pays nothing here.
+     */
+    private void trySplit(Key spatialIndex, byte level, SpatialNodeImpl<ID> node, Point3f position) {
+        if (!callback.hasNodeHierarchy()) {
+            callback.handleNodeSubdivision(spatialIndex, level, node);
+            return;
+        }
+        if (node.hasDeclinedSplit() && level < host.maxDepth()) {
+            // The entity's child cell as the subdivision would assign it, not as locate would: they can differ on a
+            // shared face
+            var child = callback.subdivisionChildOf(spatialIndex, level, position);
+            if (!node.shouldRetrySplit(child)) {
+                return;
+            }
+        }
+        callback.handleNodeSubdivision(spatialIndex, level, node);
+        if (callback.hasChildren(spatialIndex)) {
+            node.clearDeclinedSplit();
+        }
     }
 
     /** Adaptive spanning dispatch — picks among memory/performance/balanced strategies based on system load. */
@@ -812,7 +843,8 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             return level;
         }
 
-        var optimalLevel = LevelSelector.selectOptimalLevel(positions, host.maxEntitiesPerNode());
+        var optimalLevel = LevelSelector.selectOptimalLevel(positions, host.maxEntitiesPerNode(),
+                                                      callback.getCellSizeAtLevel((byte) 0));
         if (optimalLevel != level) {
             log.debug("Dynamic level selection: changing from level {} to {} for {} entities", level, optimalLevel,
                       positions.size());

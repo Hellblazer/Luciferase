@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.portal.collision;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.collision.CollisionShape;
 import com.hellblazer.luciferase.lucien.collision.physics.RigidBody;
 import javafx.beans.property.*;
@@ -29,7 +30,9 @@ import java.io.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
@@ -67,7 +70,17 @@ public class CollisionEventRecorder {
     private int replayFrameIndex = 0;
     private final List<ReplayListener> replayListeners = new ArrayList<>();
     
+    private final Clock clock;
+
     public CollisionEventRecorder() {
+        this(Clock.system());
+    }
+
+    /**
+     * Creates a recorder that stamps events and frame snapshots with the given clock's nanosecond time.
+     */
+    public CollisionEventRecorder(Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
         setupPropertyBindings();
     }
     
@@ -103,7 +116,7 @@ public class CollisionEventRecorder {
         lastKnownStates.clear();
         frameCounter.set(0);
         
-        recordingStartTime.set(LocalDateTime.now());
+        recordingStartTime.set(LocalDateTime.ofInstant(Instant.ofEpochMilli(clock.currentTimeMillis()), ZoneId.systemDefault()));
         sessionName.set("Session_" + recordingStartTime.get().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")));
         
         log.info("Started recording collision events: {}", sessionName.get());
@@ -128,7 +141,7 @@ public class CollisionEventRecorder {
         
         var event = new CollisionEvent(
             frameCounter.get(),
-            System.nanoTime(),
+            clock.nanoTime(),
             createShapeSnapshot(shapeA),
             createShapeSnapshot(shapeB),
             new Point3f(contactPoint),
@@ -169,7 +182,7 @@ public class CollisionEventRecorder {
         currentFrame.set(frame);
         
         // Take a snapshot of current state
-        var snapshot = new FrameSnapshot(frame, System.nanoTime(), new HashMap<>(lastKnownStates));
+        var snapshot = new FrameSnapshot(frame, clock.nanoTime(), new HashMap<>(lastKnownStates));
         frameSnapshots.add(snapshot);
     }
     

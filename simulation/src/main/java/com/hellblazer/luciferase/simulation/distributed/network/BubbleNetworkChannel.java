@@ -138,6 +138,15 @@ public interface BubbleNetworkChannel extends AutoCloseable {
     int getPendingMessageCount();
 
     /**
+     * Deliver queued messages whose delivery time has been reached. Called once per tick by
+     * {@link DistributedBubbleNode#processTick()}. A channel that delivers on its own threads (a
+     * transport) has nothing to do here, so the default does nothing; an in-memory channel that queues
+     * messages for a simulated latency overrides it.
+     */
+    default void deliverPending() {
+    }
+
+    /**
      * Listener interface for incoming entity departure events.
      */
     interface EntityDepartureListener {

@@ -28,6 +28,7 @@ import java.nio.file.Path;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
+import static com.hellblazer.luciferase.simulation.distributed.migration.MigrationAwait.await;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -77,12 +78,19 @@ class CrossProcessMigrationOutcomeSafetyTest {
 
     /** After a committed migration the destination alone holds the entity and the lock and key are free. */
     private void assertCommittedAtDestinationOnly(MigrationResult result) throws Exception {
+        assertCommittedAtDestinationOnly(result, true);
+    }
+
+    private void assertCommittedAtDestinationOnly(MigrationResult result, boolean migrateBack) throws Exception {
         assertTrue(result.success(), "a positive destination ack must report success, got " + result.reason());
         assertTrue(dest.holds(ENTITY), "the destination holds the entity");
         assertFalse(source.holds(ENTITY), "no failure after the ack may re-add the entity to the source");
         assertEquals(0, source.addCalls.get(), "abort() must not have run");
+        if (!migrateBack) {
+            return;
+        }
         // Lock released: the entity can be migrated back (a held lock would answer ALREADY_MIGRATING).
-        var back = migration.migrate(ENTITY, dest, source).get(5, TimeUnit.SECONDS);
+        var back = await(migration.migrate(ENTITY, dest, source));
         assertTrue(back.success(), "lock must be released after the migration, got " + back.reason());
     }
 
@@ -118,9 +126,15 @@ class CrossProcessMigrationOutcomeSafetyTest {
         var wal = new ThrowingCommitWal(UUID.randomUUID(), tempDir);
         migration = newMigration(new IdempotencyStore(), metrics, wal);
 
-        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, source, dest));
 
-        assertCommittedAtDestinationOnly(result);
+        assertCommittedAtDestinationOnly(result, false);
+        assertEquals(java.util.Set.of(ENTITY), migration.getUnresolvedWalEntities(), "the COMMIT record is owed");
+        // The WAL still refuses COMMIT, so the entity may not migrate again yet (Luciferase-jv5rh). The refusal is
+        // WAL_UNRESOLVED, not ALREADY_MIGRATING: the lock was released.
+        var back = await(migration.migrate(ENTITY, dest, source));
+        assertEquals("WAL_UNRESOLVED", back.reason());
+        assertTrue(dest.holds(ENTITY) && !source.holds(ENTITY), "nothing moved");
         wal.close();
     }
 
@@ -128,7 +142,7 @@ class CrossProcessMigrationOutcomeSafetyTest {
     void metricsFailureAfterAckDoesNotAbort() throws Exception {
         migration = newMigration(new IdempotencyStore(), new ThrowingSuccessMetrics(), null);
 
-        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, source, dest));
 
         assertCommittedAtDestinationOnly(result);
     }
@@ -137,7 +151,7 @@ class CrossProcessMigrationOutcomeSafetyTest {
     void idempotencyReleaseFailureAfterAckDoesNotAbort() throws Exception {
         migration = newMigration(new ThrowingReleaseStore(), metrics, null);
 
-        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, source, dest));
 
         assertCommittedAtDestinationOnly(result);
     }
@@ -150,7 +164,7 @@ class CrossProcessMigrationOutcomeSafetyTest {
         migration = newMigration(new IdempotencyStore(), metrics, null);
         source.throwOnRemove = true;
 
-        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, source, dest));
 
         assertFalse(result.success());
         assertEquals("PREPARE_FAILED", result.reason());
@@ -167,7 +181,7 @@ class CrossProcessMigrationOutcomeSafetyTest {
         source.throwOnRemove = true;
         source.removeBeforeThrow = true;
 
-        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, source, dest));
 
         assertFalse(result.success());
         assertEquals("PREPARE_FAILED", result.reason());
@@ -185,7 +199,7 @@ class CrossProcessMigrationOutcomeSafetyTest {
         source.removeBeforeThrow = true;
         source.snapshotThrowsAfterRemoveAttempt = true;
 
-        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, source, dest));
 
         assertFalse(result.success());
         assertEquals("PREPARE_FAILED", result.reason());
@@ -201,7 +215,7 @@ class CrossProcessMigrationOutcomeSafetyTest {
         source.untracked = true;
         source.throwOnRemove = true;
 
-        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, source, dest));
 
         assertFalse(result.success());
         assertEquals(0, source.addCalls.get());

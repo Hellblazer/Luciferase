@@ -2,7 +2,6 @@ package com.hellblazer.luciferase.lucien.tetree;
 
 import com.hellblazer.luciferase.geometry.MortonCurve;
 import com.hellblazer.luciferase.lucien.PerfMeasure;
-import com.hellblazer.luciferase.common.testing.CIEnvironmentCheck;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import org.junit.jupiter.api.Tag;
@@ -11,7 +10,6 @@ import javax.vecmath.Point3f;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /**
  * Comprehensive test suite for the new Tetree.locate() method with distance-based S0-S5 classification.
@@ -238,8 +236,6 @@ public class TetreeLocateMethodTest {
                          // even with warmup+best-of-N (Luciferase-tlb). Excluded from default `mvn test`; runs under
                          // -Pperformance. The five functional tests in this class stay in the default suite.
     void testPerformanceImprovement() {
-        // Skip if running in any CI environment
-        assumeFalse(CIEnvironmentCheck.isRunningInCI(), CIEnvironmentCheck.getSkipMessage());
         System.out.println("\n=== Testing Performance Improvement ===");
         
         Tetree<LongEntityID, String> tetree = 

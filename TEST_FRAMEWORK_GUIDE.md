@@ -1,6 +1,6 @@
 # Test Framework & Configuration Guide
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
 **Status**: Reference. Consolidates test patterns and recent fixes; thresholds checked against test sources on 2026-12-16.
 **Scope**: Luciferase test framework, performance test thresholds, CI/CD integration
 **Version**: 1.2
@@ -57,8 +57,9 @@ mvn test -Pperformance-long
 # Run one tagged performance class by name, with no profile
 mvn test -pl lucien -Dtest=OctreeVsTetreeBenchmark
 
-# Full verify with metrics extraction (profile defined in lucien/pom.xml); known not to produce metrics (bead ro3k6)
-mvn clean verify -Pperformance-full
+# Full verify with metrics extraction (profile defined in lucien/pom.xml); writes lucien/target/performance-output/performance-data.csv
+# -Dperformance.max.entities=100 makes a smoke run; the doc rewrite is opt-in with -Dperformance.docs.skip=false
+mvn clean verify -pl lucien -Pperformance-full
 ```
 
 ### Test Output
@@ -327,7 +328,7 @@ If a test suspected of flakiness:
 
 ### Clock Interface
 
-Status (grep on 2026-12-16): 175 direct `System.currentTimeMillis()` or `System.nanoTime()` calls remain in `src/main` outside `Clock.java`, excluding comment lines. The breakdown is in the H3 Epic Phase Breakdown below.
+Status (scan on 2026-12-20): 57 raw clock reads remain in `src/main` outside `Clock.java`, all in lucien: 49 of `System.currentTimeMillis()` or `System.nanoTime()` and 8 of a no-argument `Instant.now()` or `LocalDateTime.now()`. The breakdown is in the H3 Epic Phase Breakdown below. `NoRawSystemTimeGuardTest` (`common`) fails on a read that matches its patterns (listed in the test class's Javadoc, the one list) in any module, and on a lucien file whose count is not exactly its allowance. Code it does not match, such as `System.currentTimeMillis` reached through reflection or a runtime bean held in a variable, is not caught.
 
 **Core Abstraction** (`common/src/main/java/com/hellblazer/luciferase/common/time/Clock.java`):
 ```java
@@ -339,13 +340,17 @@ public interface Clock {
 }
 ```
 
-**Standard Pattern (Regular Classes)**:
+**Standard Pattern (new code)**: a constructor overload that delegates with `Clock.system()`, and a `final` field.
 ```java
 public class MyService {
-    private volatile Clock clock = Clock.system();
+    private final Clock clock;
 
-    public void setClock(Clock clock) {
-        this.clock = clock;
+    public MyService() {
+        this(Clock.system());
+    }
+
+    public MyService(Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     public void doWork() {
@@ -357,13 +362,14 @@ public class MyService {
 @Test
 void testTimeBasedBehavior() {
     var testClock = new TestClock(1000L);
-    var service = new MyService();
-    service.setClock(testClock);
+    var service = new MyService(testClock);
     service.doWork();
     testClock.advance(500);  // Time travel!
     service.doWork();
 }
 ```
+
+**Setter form (only where the constructor cannot take the clock)**: a `volatile Clock` field with a `setClock` method, for a class hierarchy where constructor chaining is impractical (`AbstractOptimizationPipeline`). `DAGBuilder.withClock` is the builder form. Read the volatile field once into a local for each timed interval so both ends of the interval use one clock. A class that already has a setter keeps it.
 
 **TestClock**: one class, `com.hellblazer.luciferase.common.time.TestClock`, in the `common` test-jar. A module uses it by adding `common` with `<type>test-jar</type>` and `<scope>test</scope>` to its test dependencies. It has one constructor, `TestClock(long)` (start time in milliseconds; there is no wall-clock constructor), and `advance(long)`, `setTime(long)`, `advanceNanos(long)` and `setNanos(long)`. `advance` and `setTime` move `currentTimeMillis()` and `nanoTime()` together (`nanoTime() == millis * 1_000_000`); `advanceNanos` and `setNanos` move `nanoTime()` only. A module built alone with `-pl` resolves the test-jar from the local Maven repository, so run `./mvnw install -DskipTests` once first (the compile job in `maven.yml` does).
 
@@ -371,19 +377,18 @@ void testTimeBasedBehavior() {
 
 ### H3 Epic Phase Breakdown
 
-The H3 epic plan (`simulation/doc/H3_DETERMINISM_EPIC.md`) has its own phase counts from an earlier date. They are not re-checked here. The current recount, from `src/main` outside `Clock.java`, excluding comment lines, on 2026-12-16:
+The H3 epic plan (`simulation/doc/H3_DETERMINISM_EPIC.md`) has its own phase counts from an earlier date. They are not re-checked here. The current recount, from `src/main` outside `Clock.java`, comments and string literals excluded, on 2026-12-20 (the guard's patterns, as listed in the Javadoc of `NoRawSystemTimeGuardTest`):
 
-- lucien: 48
-- render: 104
-- portal: 19
-- simulation: 4, all under `simulation/src/main/.../examples/`
-- common, sentry, lucien-distributed, grpc: 0
-- Total: 175
+- lucien: 57 (49 `System` reads, 8 `now()` reads), in 18 files; bead `Luciferase-mt7hi`
+- render, portal, simulation, common, sentry, lucien-distributed, grpc: 0
+- Total: 57
+
+On 2026-12-16 the count was 175: lucien 48, render 104, portal 19, simulation 4. Bead `Luciferase-c79fg` converted render and portal to an injected `Clock`. In simulation, the example nodes `TwoNodeExample`, `SimpleCapacityNode` and `SimpleMigrationNode` read a fixed `Clock.system()` constant (nothing can inject there), and `GrpcBubbleNetworkChannel` stamps its responses from its clock.
 
 ### Best Practices
 
-1. **Use volatile Clock field**: Ensures thread visibility without synchronization
-2. **Setter injection**: Avoids breaking existing callers
+1. **Constructor overload that delegates with `Clock.system()`**: the form for new code. The class takes its clock in a `final` field, so there is no visibility question and no window where the clock is unset. Use a `volatile Clock` field with a setter only where a class hierarchy needs it (`AbstractOptimizationPipeline`), `DAGBuilder.withClock` as the builder form, and leave existing setter-style classes as they are. Read a volatile clock once into a local for each timed interval so both ends of the interval use one clock
+2. **Keep the old constructor**: the overload that adds a `Clock` sits beside the existing one, which passes `Clock.system()`, so existing callers do not change
 3. **Default to Clock.system()**: Production defaults to system clock
 4. **For records**: Take the timestamp from a `Clock` passed to the constructor (see CONTRIBUTING.md)
 
@@ -454,11 +459,11 @@ void testFailureRecovery() { ... }
 The workflow is `.github/workflows/maven.yml`. Its jobs are `changes`, `compile`, five `test-batch-N` jobs, `test-other-modules` and `build-status`. The `changes` job (`scripts/classify-changes.sh`) skips `compile` and every test job when each changed file is documentation (`*.md`, under `.beads/`, `LICENSE` or a markdown lint config); on a push it classifies the diff since the last commit whose run had both `compile` and `build-status` succeed. `build-status` still runs and asserts that every test job was skipped.
 
 **Architecture**:
-1. **Compile job**: `./mvnw clean test-compile install -DskipTests`, with Maven Central first in the repository order (54 seconds in the 2026-01-13 run recorded in `.github/CI_PERFORMANCE_METRICS.md`)
+1. **Compile job**: `./mvnw clean test-compile install -DskipTests`, then one warm-up test of `common` (so the surefire provider is cached; its report is deleted before the cache is saved), with Maven Central first in the repository order (54 seconds in the 2026-01-13 run recorded in `.github/CI_PERFORMANCE_METRICS.md`)
 2. **Test jobs**: five simulation batches, each selecting a `ci-batch-N` profile in `simulation/pom.xml`, plus `test-other-modules`. The jobs run in parallel and restore the compile job's cache by its exact key (`fail-on-cache-miss`); they do not compile.
 3. **Aggregator job** (`build-status`): fails if any test job failed, and on a documentation-only change asserts that every test job was skipped (`scripts/check-build-status.sh`)
 
-**Test batches** (composition from the current workflow and `simulation/pom.xml`, checked 2026-12-18). Each simulation test class is in exactly one batch: `scripts/check-ci-coverage.sh` fails when two `ci-batch-N` profiles include the same class. It also fails when a test source's `package` statement differs from its directory: the `ci-batch` includes match the compiled class path, so a class in the wrong package is selected by no batch and never runs (`SimRemediationWave4Test`, Luciferase-8znoq.84).
+**Test batches** (composition from the current workflow and `simulation/pom.xml`, checked 2026-12-18). Each simulation test class is in exactly one batch: `scripts/check-ci-coverage.sh` fails when two `ci-batch-N` profiles include the same class. It also fails when a test source's `package` statement differs from its directory: the `ci-batch` includes match the compiled class path, so a class in the wrong package is selected by no batch and never runs (`SimRemediationWave4Test`, Luciferase-8znoq.84). Further checks of the same script: a test file's top-level class must carry the file's name (surefire selects by class name, the includes match the file name; Luciferase-vhgu7); every module's effective surefire `<excludes>` must keep `**/*$*` (a module's own `<excludes>` replaces the root list; Luciferase-8znoq.70); failsafe must keep its `<skipTests>${skipTests}</skipTests>` binding and the weekly workflow must run it; every job that runs tests is in the `needs` of `build-status`; a `-Dtest` run in a job whose reports are not summarized must be followed by an `rm -rf <module>/target/surefire-reports`; and every test source with a test that does not execute in CI (`@DisabledIfEnvironmentVariable(named = "CI")`, a read of `CI` or `GITHUB_ACTIONS`, `@Disabled`, `@EnabledIfEnvironmentVariable`, `@RequiresJavaFX`, a platform or version condition such as `@DisabledOnOs`, an `assumeTrue`, `assumeFalse` or `assumingThat` on a hardware probe, or `Assumptions.abort`) is in `.github/ci-gated-tests.json` with its reasons and a hand-written `decision` that starts with `proposed:` (regenerate with `scripts/check-ci-coverage.sh --write-ci-gates`, which keeps the decisions; Luciferase-8znoq.61, Luciferase-8znoq.85); and `MAVEN_ARGS` or a `-DexcludedGroups` argument outside a `run:` line of `maven.yml` or `weekly-integration.yml` fails, because the guards read `-D` arguments only from `run:` commands.
 
 | Job | Selection | Packages |
 |-----|-----------|----------|
@@ -469,11 +474,11 @@ The workflow is `.github/workflows/maven.yml`. Its jobs are `changes`, `compile`
 | test-batch-5 | `-pl simulation -Pci-batch-5` | consensus (including consensus/committee/integration), ghost |
 | test-other-modules | `-pl grpc,common,lucien,lucien-distributed,sentry,render,portal` | All tests in those modules, with `render.excludedGroups` and `portal.excludedGroups` overridden to exclude memory-intensive and JavaFX tests |
 
-The longest batches were 2 and 4, at 8-9 minutes each in the 2026-01-13 runs (`.github/CI_PERFORMANCE_METRICS.md`). Those figures predate the current batch composition.
+Job times in main run 50617075626 (2026-12-20, commit 8892c807): test-other-modules 546 s, test-batch-3 189 s, test-batch-1 113 s, test-batch-2 72 s, test-batch-4 49 s, test-batch-5 39 s (compile 105 s). test-other-modules is the long pole, so rebalancing the simulation batches does not shorten the run; the 2026-01-13 figures in `.github/CI_PERFORMANCE_METRICS.md` (batches 2 and 4 at 8-9 minutes) predate the current batch composition.
 
 ### Executed-Test Floors
 
-`.github/test-floors.json` holds, per module, the number of tests one CI run must execute (tests minus skipped, read from the surefire XML). Each test job publishes its counts; `build-status` sums them per module and compares them with the file. It fails when a job's reports are missing or empty, when a module with reports has no floor, and when a module is below its floor. This catches tests lost by selection (a tag, an excluded group, a module `<excludes>`, a rename, `@Disabled`), which the reachability check `scripts/check-ci-coverage.sh` cannot see. The figures are executions summed over the jobs, not distinct tests.
+`.github/test-floors.json` holds, per module, the number of tests one CI run must execute (tests minus skipped, read from the surefire XML). Each test job publishes its counts; `build-status` sums them per module and compares them with the file. It fails when a job's reports are missing or empty, when a module with reports has no floor, and when a module is below its floor. It also fails on every run when a test class in the source tree has no surefire report in any job and is not expected to be absent (abstract, an interface, `@Disabled`, a class-level or all-methods `@Tag` the module excludes, or matching the module's surefire `<excludes>`; the excludes and groups are read per module from the poms and the `-D` arguments of `maven.yml`): a total cannot show a class that stopped running while another count rose (Luciferase-8y5eb). This catches tests lost by selection (a tag, an excluded group, a module `<excludes>`, a rename, `@Disabled`), which the reachability check `scripts/check-ci-coverage.sh` cannot see. The figures are executions summed over the jobs, not distinct tests.
 
 The floors are exact. Below its floor a module lost tests, and that always fails. Above its floor, tests were added without recording them, and the unrecorded headroom would hide a later loss of the same size. That fails only on a pull request that changes test sources (`*/src/test/*`), any `pom.xml` or `.github/workflows/maven.yml`, because such a PR is the usual way the count moves (a main-source change can also move it, for example a new enum constant under `@EnumSource`; that shows as a warning on main and is recorded by the next PR). On a push to `main`, and on a PR that touches none of those, a count above the floor is a `::warning::` annotation with the module, the count, the floor and the line to write. The result table prints `executed`, `floor` and `headroom` (executed minus floor) for every module.
 
@@ -488,7 +493,7 @@ When a module is below its floor, the failure names the usual causes (a deleted 
 - the test sources the PR deleted or renamed;
 - for a module with no report at all, that all N of its test classes have no report.
 
-The filter is a hand-kept mirror of the root `pom.xml` surefire configuration and the `test-other-modules` command (`EXPECTED_ABSENT` in `scripts/check_test_floors.py`): change it when those change. Every run also prints the executed count of each test class in a collapsed log group. A class that lost some but not all of its tests shows up as a difference between that group in the failing run's log and in the last green `main` run's log; there is no stored per-class baseline.
+The filter is a hand-kept mirror of the root `pom.xml` surefire configuration and the `test-other-modules` command (`EXPECTED_ABSENT` in `scripts/check_test_floors.py`): change it when those change. The script takes the verdict from the type named after the file and reads `@Tag("x")`, `@Tag(value = "x")`, a fully qualified `@Tag` or `@Test`, an annotation that carries the tag as a meta-annotation, a tag on an enclosing class and on a `@Nested` class, a tag after `@CsvSource({...})`, and a class whose only tests are `@ParameterizedTest`, `@RepeatedTest`, `@TestFactory` or `@TestTemplate`; an enum named `*Test` is expected absent. Where it cannot tell (a class annotation it does not know, a `@Tag` whose argument is not a string literal, a base class outside the module's test sources), the FAIL line for the class says `cannot tell` and names the reason, so the author knows what to check by hand. Every run also prints the executed count of each test class in a collapsed log group. A class that lost some but not all of its tests shows up as a difference between that group in the failing run's log and in the last green `main` run's log; there is no stored per-class baseline.
 
 What to do:
 
@@ -501,6 +506,8 @@ What to do:
 | You lowered a floor and the check asks for a bead | Put `Luciferase-<id>` in the PR description and push a commit. |
 
 Two files hold floors, and they measure different things. `.github/test-floors.json` is the count of tests executed in CI. `FLOORS` in `scripts/check_ci_coverage.py` is a non-vacuity minimum on what that script examines (modules, `ci-batch` profiles, simulation test files, test sources checked for package against directory). Merging or removing a module, or deleting many tests, can need a change to both; each file's header points at the other. Tool: `scripts/check_test_floors.py`; fixtures: `scripts/test-check-test-floors.sh`.
+
+The coverage step of the `compile` job runs the fixture suites (`scripts/test-check-ci-coverage.sh`, `test-check-test-floors.sh`, `test-refcheck.sh`, `test-weekly-report-summary.sh`) before `scripts/check_ci_coverage.py`. It cost 25 s on run 50617075626 (main) and 49 s on run 50641892019 (the green run of this PR's previous head). `scripts/check_ci_coverage.py` also compares `.github/ci-gated-tests.json` with the test sources (check 13): each file with a gate, a CI read, a `@Disabled`, an `@EnabledIfEnvironmentVariable`, a `@RequiresJavaFX`, a platform or version condition (`@DisabledOnOs` and the like) or an assumption on a hardware probe (`assumeTrue`, `assumeFalse`, `assumingThat`, `Assumptions.abort`) is listed with its reason and a decision. The assumption scan reads the first argument of the call for a probe word (OpenCL, GPU, GLFW, display, vendor, the CI variable); it misses a condition held in a variable or a field, an `assumeTrue(false, <variable message>)`, and a skip reached through a helper whose name carries no probe word. A CI read that chooses between failing and skipping carries a `// ci-policy-read: <reason>` comment that names the method holding the read; it is refused when that method, or a method in the same file that calls it, can also skip, and a skip reached through two calls or another file is not seen. After adding or changing such a form, run `scripts/check-ci-coverage.sh --write-ci-gates` and commit the file. Policy: `simulation/doc/DISABLED_TESTS_POLICY.md`.
 
 ### Reference Check Before Deleting a Class or File
 
@@ -603,8 +610,8 @@ VERBOSE_TESTS=true mvn test
 **Cause**: Code not yet migrated (H3 Epic Phases 2-4)
 
 **Solution**:
-1. Inject Clock field: `private volatile Clock clock = Clock.system();`
-2. Add setter: `public void setClock(Clock clock) { this.clock = clock; }`
+1. Add a `final Clock clock` field and a constructor overload that takes it; the existing constructor delegates with `Clock.system()`
+2. Only where a class hierarchy cannot take it in the constructor, use `private volatile Clock clock = Clock.system();` and `public void setClock(Clock clock) { this.clock = clock; }`
 3. Use in code: `clock.currentTimeMillis()` instead of `System.currentTimeMillis()`
 4. Update tests with TestClock injection (`com.hellblazer.luciferase.common.time.TestClock`)
 
@@ -629,10 +636,10 @@ VERBOSE_TESTS=true mvn test
 
 - **lucien**: ForestConcurrencyTest, spatial indexing tests
 - **simulation**: VolumeAnimatorGhostTest, MultiBubbleLoadTest, topology tests, and the `von` package (network integration and distributed tests)
-- **Clock interface conversion**: 175 call sites remain in `src/main`, outside `Clock.java` (2026-12-16)
+- **Clock interface conversion**: 57 raw reads remain in `src/main`, outside `Clock.java`, all in lucien (2026-12-20)
 
 ---
 
 **Document Version**: 1.2
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
 **Status**: Reference. Next review when Phase 7B.5 (ghost animation optimization) completes.

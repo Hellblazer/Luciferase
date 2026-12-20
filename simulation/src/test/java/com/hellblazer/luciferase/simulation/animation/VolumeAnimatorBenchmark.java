@@ -2,7 +2,7 @@ package com.hellblazer.luciferase.simulation.animation;
 
 import com.hellblazer.luciferase.simulation.animation.*;
 
-import org.junit.jupiter.api.Disabled;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * @author hal.hildebrand
  */
-@Disabled("Performance benchmarks - run manually")
+@Tag("performance")   // asserts a wall-clock bound; not named *Test, so no default run selects it either
 class VolumeAnimatorBenchmark {
 
     private static final int WARMUP_ITERATIONS = 3;

@@ -8,7 +8,7 @@ CHECK="$HERE/check-ci-coverage.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 pass=0; bad=0
-SMALL=(--min-modules 1 --min-modules-with-tests 1 --min-batches 1 --min-sim-tests 1 --min-pkg-files 1)
+SMALL=(--min-modules 1 --min-modules-with-tests 1 --min-batches 1 --min-sim-tests 1 --min-pkg-files 1 --min-ci-gate-files 0)
 
 # edit FILE OLD NEW : literal replace, fails the run if OLD is absent.
 edit() {
@@ -32,7 +32,12 @@ make_fixture() {
   <module>alpha</module>
   <module>beta</module>
   <module>simulation</module>
-</modules></project>
+</modules>
+<properties><skipTests>false</skipTests></properties>
+<build><pluginManagement><plugins><plugin>
+  <artifactId>maven-surefire-plugin</artifactId>
+  <configuration><excludes><exclude>**/*$*</exclude></excludes></configuration>
+</plugin></plugins></pluginManagement></build></project>
 X
   echo 'class ATest {}' > "$d/alpha/src/test/java/ATest.java"
   echo 'class B {}' > "$d/beta/src/main/java/B.java"
@@ -51,7 +56,18 @@ jobs:
   test-other:
     steps:
       - run: xvfb-run -a ./mvnw -batch-mode surefire:test -pl alpha --file pom.xml
+  build-status:
+    needs: [test-sim, test-other, test-sim2]
+    steps:
+      - run: echo done
 X
+  cat > "$d/.github/workflows/weekly-integration.yml" <<'X'
+jobs:
+  failsafe-integration:
+    steps:
+      - run: ./mvnw -batch-mode failsafe:integration-test failsafe:verify -pl simulation --file pom.xml
+X
+  echo '{"files": {}}' > "$d/.github/ci-gated-tests.json"
   cat > "$d/simulation/pom.xml" <<'X'
 <?xml version="1.0"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0">
@@ -59,11 +75,12 @@ X
     <artifactId>maven-surefire-plugin</artifactId>
     <configuration><excludes>
       <exclude>**/integration/multiprocess/**/*Test.java</exclude>
+      <exclude>**/*$*</exclude>
     </excludes></configuration>
   </plugin>
   <plugin>
     <artifactId>maven-failsafe-plugin</artifactId>
-    <configuration><includes>
+    <configuration><skipTests>${skipTests}</skipTests><includes>
       <include>**/integration/multiprocess/**/*Test.java</include>
     </includes></configuration>
   </plugin></plugins></build>
@@ -115,6 +132,19 @@ expect() {
     echo "not ok - $name: output lacks /$re/"; echo "$out" | sed 's/^/    /'; bad=$((bad + 1)); return
   fi
   echo "ok - $name"; pass=$((pass + 1))
+}
+# write_gates DIR : record the CI gates of the fixture tree in its inventory.
+write_gates() { bash "$CHECK" --root "$1" --exclusions-json "$1/lists.json" "${SMALL[@]}" --write-ci-gates >/dev/null 2>&1; decide_gates "$1"; }
+# decide_gates DIR : give every inventory entry a decision, as the owner does by hand.
+decide_gates() {
+  python3 -I - "$1/.github/ci-gated-tests.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+for v in d["files"].values():
+    v["decision"] = v.get("decision") or "proposed: the fixture gate stays out of CI on purpose"
+json.dump(d, open(p, "w"), indent=1)
+PY
 }
 new() { D="$TMP/$1"; make_fixture "$D"; S="$D/simulation/src/test/java/p"; W="$D/.github/workflows/maven.yml"; SP="$D/simulation/pom.xml"; RP="$D/pom.xml"; }
 
@@ -228,7 +258,7 @@ X
 expect "stale allowlist entry fails" 1 "$D" "Missing.java' is stale"
 new uncmt;     printf 'class Doc {\n  // @Test is described here\n  /* @Test */\n}\n' > "$S/Doc.java"
 expect "@Test only in a comment is ignored" 0 "$D"
-new unbub;     printf 'class Ok {\n  @Test void t() {}\n}\n' > "$S/bubble/OkTest.java"
+new unbub;     printf 'class OkTest {\n  @Test void t() {}\n}\n' > "$S/bubble/OkTest.java"
 expect "@Test file matched by an include is not reported" 0 "$D"
 
 # --- workflow: only run: values are commands -----------------------------------
@@ -293,10 +323,10 @@ skip_lists() {  # skip_lists DIR ENTRY_JSON
  "skipped_in_ci": [$2]}
 X
 }
-new ski;       printf '%s\n' "$GATED" > "$S/bubble/GatedTest.java"; skip_lists "$D" '["p/bubble/GatedTest.java", "skips under CI", "Luciferase-1.3"]'
+new ski;       printf '%s\n' "$GATED" > "$S/bubble/GatedTest.java"; skip_lists "$D" '["p/bubble/GatedTest.java", "skips under CI", "Luciferase-1.3"]'; add_packages "$D"; write_gates "$D"
 expect "batch-covered class with the CI gate, listed as skipped in CI, passes" 0 "$D" "skipped-in-CI entries checked=1"
 new skirev;    printf 'import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;\nclass GatedTest {\n  @DisabledIfEnvironmentVariable(disabledReason = "flaky (see x(y))", named = "CI", matches = "true")\n  @Test void t() {}\n}\n' > "$S/bubble/GatedTest.java"
-skip_lists "$D" '["p/bubble/GatedTest.java", "skips under CI", "Luciferase-1.3"]'
+skip_lists "$D" '["p/bubble/GatedTest.java", "skips under CI", "Luciferase-1.3"]'; add_packages "$D"; write_gates "$D"
 expect "gate with disabledReason before named is recognised" 0 "$D" "skipped-in-CI entries checked=1"
 new skino;     printf 'class GatedTest {\n  @Test void t() {}\n}\n' > "$S/bubble/GatedTest.java"; skip_lists "$D" '["p/bubble/GatedTest.java", "skips under CI", "Luciferase-1.3"]'
 expect "listed class that lost the CI gate fails" 1 "$D" "GatedTest.java' no longer carries"
@@ -361,6 +391,226 @@ new pkgcmt;    printf '// package nope;\n/* package nope2; */\npackage p.bubble;
 expect "package statements inside comments are ignored" 0 "$D"
 new pkgmain;   printf '/*nopkg*/\nclass C {}\n' > "$D/beta/src/main/java/B.java"; mkdir -p "$D/beta/src/main/java/m"; printf 'package other;\nclass M {}\n' > "$D/beta/src/main/java/m/M.java"
 expect "main sources are not checked" 0 "$D"
+
+
+# --- a test file's top-level class carries the file's name (Luciferase-vhgu7) ---------
+new nmok;      printf 'class HelperA {}\nclass NmTest {\n  @Test void t() { Object o = Foo.class; String s = "class Q {"; }\n}\n' > "$S/bubble/NmTest.java"
+expect "a file that declares a class of its own name (and a helper) passes" 0 "$D" "name-mismatches=0"
+new nmbad;     printf 'class OtherTest {\n  @Test void t() {}\n}\n' > "$S/bubble/NmTest.java"
+expect "a test file whose class has another name fails and names both" 1 "$D" "bubble/NmTest.java' has test methods but declares no top-level type named like the file \\(declares OtherTest\\)"
+new nmnest;    printf 'class Outer {\n  static class NmTest {\n    @Test void t() {}\n  }\n}\n' > "$S/bubble/NmTest.java"
+expect "a class of the file's name nested in another does not count" 1 "$D" "declares Outer"
+new nmhelp;    printf 'class Whatever {\n  void helper() {}\n}\n' > "$S/bubble/NmHelper.java"
+expect "a helper file with no test methods is not name-checked" 0 "$D"
+new nmcmt;     printf '// @Test class NmTest\n/* @Test */\nclass Plain {}\n' > "$S/bubble/NmTest.java"
+expect "@Test only in a comment does not make the file a test file" 0 "$D"
+new nmrec;     printf 'record NmTest(int x) {\n  @Test void t() {}\n}\n' > "$S/bubble/NmTest.java"
+expect "a record named like the file passes" 0 "$D"
+
+# --- the effective surefire excludes keep the nested-class exclusion (Luciferase-8znoq.70) ---
+new exsim;     edit "$SP" "      <exclude>**/*\$*</exclude>
+" ""
+expect "a module whose own <excludes> replace the root list and lack **/*\$* fails" 1 "$D" "module 'simulation': the effective surefire <excludes> \\(\\*\\*/integration/multiprocess/\\*\\*/\\*Test.java; module list\\) lack"
+new exroot;    edit "$RP" "<exclude>**/*\$*</exclude>" "<exclude>**/*Benchmark*.java</exclude>"
+expect "the inherited root list without **/*\$* fails the modules that use it" 1 "$D" "module 'alpha': the effective surefire <excludes> .*root list\\) lack"
+new exalpha;   printf '<project><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><configuration><excludes><exclude>${slow}</exclude><exclude>**/*$*</exclude></excludes></configuration></plugin></plugins></build></project>' > "$D/alpha/pom.xml"
+expect "a module that restates **/*\$* in its own <excludes> passes" 0 "$D" "surefire configurations checked=2"
+new exalpha2;  printf '<project><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><configuration><excludes><exclude>**/*Slow*.java</exclude></excludes></configuration></plugin></plugins></build></project>' > "$D/alpha/pom.xml"
+expect "a module <excludes> without **/*\$* fails even when the root list has it" 1 "$D" "module 'alpha': .*module list\\) lack"
+
+new exnone;    edit "$RP" "<configuration><excludes><exclude>**/*\$*</exclude></excludes></configuration>" ""
+edit "$SP" "    <configuration><excludes>
+      <exclude>**/integration/multiprocess/**/*Test.java</exclude>
+      <exclude>**/*\$*</exclude>
+    </excludes></configuration>
+" ""
+expect "a module with no <excludes> anywhere keeps surefire's default, which excludes nested classes: no failure" 0 "$D" "surefire configurations checked=2"
+
+# --- failsafe (Luciferase-8znoq.70, Luciferase-8znoq.61) -------------------------------
+new fsskip;    edit "$SP" '<skipTests>${skipTests}</skipTests>' ''
+expect "failsafe without the skipTests binding fails" 1 "$D" "module 'simulation' configures maven-failsafe-plugin without <skipTests>"
+new fsprop;    edit "$RP" "<properties><skipTests>false</skipTests></properties>" ""
+expect "the binding without a root skipTests property fails" 1 "$D" "root pom defines no skipTests property"
+new fsweek;    rm "$D/.github/workflows/weekly-integration.yml"
+expect "no weekly failsafe workflow while a test only failsafe runs fails" 1 "$D" "weekly-integration.yml does not exist"
+new fsweek2;   edit "$D/.github/workflows/weekly-integration.yml" "failsafe:verify -pl simulation" "failsafe:verify -pl simulation -DskipTests"
+expect "a weekly failsafe command with -DskipTests does not count" 1 "$D" "weekly-integration.yml has no command that runs a failsafe goal"
+new fsweek3;   edit "$D/.github/workflows/weekly-integration.yml" "failsafe:integration-test failsafe:verify -pl simulation" "surefire:test -pl simulation"
+expect "a weekly surefire command is not a failsafe run" 1 "$D" "has no command that runs a failsafe goal"
+new fsother;   mkdir -p "$D/alpha/src/integration-test/java/x"; printf 'package x;\nclass ItTest {\n  @Test void t() {}\n}\n' > "$D/alpha/src/integration-test/java/x/ItTest.java"
+expect "integration-test sources in a module the weekly run does not run fail" 1 "$D" "module 'alpha' has sources under src/integration-test/java"
+
+# --- every test job gates build-status; a targeted run leaves no report -----------------
+new nbs;       edit "$W" "needs: [test-sim, test-other, test-sim2]" "needs: [test-sim, test-sim2]"
+expect "a test job missing from the needs of build-status fails" 1 "$D" "job 'test-other' runs tests but is not in the needs of build-status"
+new nbs2;      edit "$W" "needs: [test-sim, test-other, test-sim2]" "needs:
+      - test-sim
+      - test-other
+      - test-sim2"
+expect "a block-list needs is read" 0 "$D" "test jobs=2"
+new nbs3;      edit "$W" "  build-status:" "  gate:"
+expect "no build-status job fails" 1 "$D" "no build-status job"
+new warm;      edit "$W" "      - run: ./mvnw -batch-mode clean test-compile install -DskipTests --file pom.xml" "      - run: |
+          ./mvnw -batch-mode surefire:test -pl alpha -Dtest=ATest --file pom.xml"
+expect "a targeted test run in a job that is not summarized, with no rm of its report, fails" 1 "$D" "job 'compile' runs a targeted test of module 'alpha' \\(-Dtest\\) without a later .rm -rf alpha/target/surefire-reports"
+new warm2;     edit "$W" "      - run: ./mvnw -batch-mode clean test-compile install -DskipTests --file pom.xml" "      - run: |
+          ./mvnw -batch-mode surefire:test -pl alpha -Dtest=ATest --file pom.xml
+          rm -rf alpha/target/surefire-reports"
+expect "the same run followed by the rm of that module's reports passes" 0 "$D" "targeted runs checked=1"
+new warm3;     edit "$W" "      - run: ./mvnw -batch-mode clean test-compile install -DskipTests --file pom.xml" "      - run: |
+          ./mvnw -batch-mode surefire:test -pl alpha -Dtest=ATest --file pom.xml
+          rm -rf beta/target/surefire-reports"
+expect "the rm of another module's reports does not count" 1 "$D" "targeted test of module 'alpha'"
+new warm4;     edit "$W" "      - run: ./mvnw -batch-mode clean test-compile install -DskipTests --file pom.xml" "      - run: |
+          rm -rf alpha/target/surefire-reports
+          ./mvnw -batch-mode surefire:test -pl alpha -Dtest=ATest --file pom.xml"
+expect "an rm before the run does not count" 1 "$D" "targeted test of module 'alpha'"
+
+# --- the CI gates are recorded with their reasons (Luciferase-8znoq.61, Luciferase-8znoq.85) ---
+GATE_A='import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
+class GateTest {
+  @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
+      disabledReason = "flaky: " + "packet loss")
+  @Test void t() {}
+}'
+new gnone;     printf '%s\n' "$GATE_A" > "$S/bubble/GateTest.java"
+expect "a gated test file missing from the inventory fails" 1 "$D" "bubble/GateTest.java' has a test that does not execute in CI \\(1 CI gate annotation\\(s\\), 0 CI read\\(s\\), 0 @Disabled, 0 @EnabledIfEnvironmentVariable, 0 @RequiresJavaFX, 0 hardware assumption\\(s\\), 0 platform or version condition\\(s\\)\\) but is not in .github/ci-gated-tests.json: run .scripts/check-ci-coverage.sh --write-ci-gates."
+new grec;      printf '%s\n' "$GATE_A" > "$S/bubble/GateTest.java"; add_packages "$D"; write_gates "$D"
+expect "after the inventory is written the gate passes" 0 "$D" "CI gates: files=1 annotations=1 CI reads=0"
+if grep -q '"flaky: packet loss"' "$D/.github/ci-gated-tests.json"; then echo "ok - the inventory holds the joined disabledReason"; pass=$((pass + 1)); else echo "not ok - inventory reason"; cat "$D/.github/ci-gated-tests.json"; bad=$((bad + 1)); fi
+new gchg;      printf '%s\n' "$GATE_A" > "$S/bubble/GateTest.java"; add_packages "$D"; write_gates "$D"
+edit "$S/bubble/GateTest.java" "packet loss" "heap growth"
+expect "a changed reason fails until the inventory is regenerated" 1 "$D" "GateTest.java': the gate changed"
+new gstale;    printf '%s\n' "$GATE_A" > "$S/bubble/GateTest.java"; add_packages "$D"; write_gates "$D"
+printf 'class GateTest {\n  @Test void t() {}\n}\n' > "$S/bubble/GateTest.java"
+expect "a recorded file that lost its gate is stale" 1 "$D" "GateTest.java' is in .github/ci-gated-tests.json but no test in it skips itself any more \\(stale\\): run .scripts/check-ci-coverage.sh --write-ci-gates."
+new gnoreason; printf 'class GateTest {\n  @DisabledIfEnvironmentVariable(named = "CI", matches = "true")\n  @Test void t() {}\n}\n' > "$S/bubble/GateTest.java"; add_packages "$D"; write_gates "$D"
+expect "a CI gate without a disabledReason fails even when recorded" 1 "$D" "1 @DisabledIfEnvironmentVariable\\(named = \"CI\"\\) without a disabledReason"
+new gread;     printf 'class ReadTest {\n  @Test void t() { org.junit.jupiter.api.Assumptions.assumeFalse("true".equals(System.getenv("CI"))); }\n}\n' > "$S/bubble/ReadTest.java"
+expect "a read of the CI environment variable is a gate that has to be recorded" 1 "$D" "ReadTest.java' has a test that does not execute in CI \\(0 CI gate annotation\\(s\\), 1 CI read"
+new gcmt;      printf 'class CmtTest {\n  // System.getenv("CI")\n  @Test void t() {}\n}\n' > "$S/bubble/CmtTest.java"
+expect "a CI read inside a comment is not a gate" 0 "$D" "CI reads=0"
+new gmiss;     rm "$D/.github/ci-gated-tests.json"
+expect "a missing inventory file is exit 2" 2 "$D" "cannot read the CI gate inventory"
+new gother;    printf 'class GateTest {\n  @DisabledIfEnvironmentVariable(named = "HOME", matches = "x", disabledReason = "r")\n  @Test void t() {}\n}\n' > "$S/bubble/GateTest.java"
+expect "a gate on another variable than CI is not an inventory entry" 0 "$D" "CI gates: files=0"
+new gfloor;    out="$(bash "$CHECK" --root "$D" --exclusions-json "$D/lists.json" --min-modules 1 --min-modules-with-tests 1 --min-batches 1 --min-sim-tests 1 --min-pkg-files 1 --min-ci-gate-files 5 2>&1)"; got=$?
+if [ "$got" = 2 ] && printf '%s' "$out" | grep -q 'ci gate files, floor is 5'; then echo "ok - the CI gate floor is a non-vacuity floor"; pass=$((pass + 1)); else echo "not ok - ci gate floor: exit $got"; echo "$out"; bad=$((bad + 1)); fi
+
+new gdec;      printf '%s\n' "$GATE_A" > "$S/bubble/GateTest.java"; add_packages "$D"; write_gates "$D"
+python3 -I - "$D/.github/ci-gated-tests.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+for v in d["files"].values():
+    v["decision"] = ""
+json.dump(d, open(sys.argv[1], "w"), indent=1)
+PY
+expect "an inventory entry without a decision fails" 1 "$D" "GateTest.java' has no decision in .github/ci-gated-tests.json"
+new gdec2;     printf '%s\n' "$GATE_A" > "$S/bubble/GateTest.java"; add_packages "$D"; write_gates "$D"
+edit "$S/bubble/GateTest.java" "packet loss" "heap growth"
+bash "$CHECK" --root "$D" --exclusions-json "$D/lists.json" "${SMALL[@]}" --write-ci-gates >/dev/null 2>&1
+if grep -q 'the fixture gate stays out of CI on purpose' "$D/.github/ci-gated-tests.json" && grep -q 'heap growth' "$D/.github/ci-gated-tests.json"; then echo "ok - regenerating keeps the decision and takes the new reason"; pass=$((pass + 1)); else echo "not ok - decision lost on regenerate"; cat "$D/.github/ci-gated-tests.json"; bad=$((bad + 1)); fi
+new gdec3;     printf 'class GateTest {\n  @Test void t() {}\n}\n' > "$S/bubble/GateTest.java"; add_packages "$D"
+python3 -I - "$D/.github/ci-gated-tests.json" <<'PY'
+import json, sys
+json.dump({"files": {"simulation/src/test/java/p/bubble/Gone.java": {"decision": "proposed: it was there once"}}}, open(sys.argv[1], "w"))
+PY
+bash "$CHECK" --root "$D" --exclusions-json "$D/lists.json" "${SMALL[@]}" --write-ci-gates >/dev/null 2>&1
+if grep -q 'Gone.java' "$D/.github/ci-gated-tests.json"; then echo "not ok - a stale entry survived regeneration"; bad=$((bad + 1)); else echo "ok - regenerating drops an entry whose test no longer skips"; pass=$((pass + 1)); fi
+new gchg2;     printf '%s\n' "$GATE_A" > "$S/bubble/GateTest.java"; add_packages "$D"; write_gates "$D"
+edit "$S/bubble/GateTest.java" "packet loss" "heap growth"
+expect "the changed-gate message names the regenerate command and what changed" 1 "$D" "reasons: \\['flaky: packet loss'\\] recorded, \\['flaky: heap growth'\\] in the source\\): run .scripts/check-ci-coverage.sh --write-ci-gates. and commit the file"
+new gdis;      printf 'import org.junit.jupiter.api.Disabled;\nclass GateTest {\n  @org.junit.jupiter.api.Disabled("not built yet")\n  @Test void t() {}\n  @Disabled\n  @Test void u() {}\n}\n' > "$S/bubble/GateTest.java"
+expect "a @Disabled test (qualified or not) is an inventory entry" 1 "$D" "GateTest.java' has a test that does not execute in CI \\(0 CI gate annotation\\(s\\), 0 CI read\\(s\\), 2 @Disabled"
+add_packages "$D"; write_gates "$D"
+expect "the recorded @Disabled passes, with the reason text" 0 "$D" "@Disabled=2"
+if grep -q '"not built yet"' "$D/.github/ci-gated-tests.json"; then echo "ok - the @Disabled reason is recorded"; pass=$((pass + 1)); else echo "not ok - @Disabled reason"; bad=$((bad + 1)); fi
+new gdisc;     printf 'class GateTest {\n  // @Disabled("x")\n  String s = "@Disabled";\n  @Test void t() {}\n}\n' > "$S/bubble/GateTest.java"
+expect "@Disabled in a comment or a string is not a gate" 0 "$D" "@Disabled=0"
+new gen;       printf 'class GateTest {\n  @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true", disabledReason = "needs a GPU")\n  @Test void t() {}\n}\n' > "$S/bubble/GateTest.java"
+expect "an @EnabledIfEnvironmentVariable test is an inventory entry" 1 "$D" "1 @EnabledIfEnvironmentVariable, 0 @RequiresJavaFX, 0 hardware"
+new gfx;       printf 'class GateTest {\n  @RequiresJavaFX\n  @Test void t() {}\n}\n' > "$S/bubble/GateTest.java"
+expect "a @RequiresJavaFX test is an inventory entry" 1 "$D" "0 @EnabledIfEnvironmentVariable, 1 @RequiresJavaFX, 0 hardware"
+new gqual;     printf 'class GateTest {\n  @org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable(named = "CI", matches = "true", disabledReason = "r")\n  @Test void t() {}\n}\n' > "$S/bubble/GateTest.java"
+expect "a fully qualified CI gate is recognised" 1 "$D" "GateTest.java' has a test that does not execute in CI \\(1 CI gate annotation"
+
+# --- assumptions on a hardware probe, CIEnvironmentCheck reads, and the policy-read marker (Luciferase-8znoq.61) ---
+new gasm;      printf 'class GateTest {\n  @Test void t() { Assumptions.assumeTrue(AbstractOpenCLRenderer.isOpenCLAvailable(), "no OpenCL device"); }\n}\n' > "$S/bubble/GateTest.java"
+expect "an assumption on an OpenCL probe is an inventory entry" 1 "$D" "GateTest.java' has a test that does not execute in CI \\(0 CI gate annotation\\(s\\), 0 CI read\\(s\\), 0 @Disabled, 0 @EnabledIfEnvironmentVariable, 0 @RequiresJavaFX, 1 hardware assumption"
+add_packages "$D"; write_gates "$D"
+expect "the recorded hardware assumption passes" 0 "$D" "hardware assumptions=1"
+if grep -q '"no OpenCL device"' "$D/.github/ci-gated-tests.json"; then echo "ok - the assumption message is recorded"; pass=$((pass + 1)); else echo "not ok - assumption message"; bad=$((bad + 1)); fi
+new gasm2;     printf 'class GateTest {\n  @Test void t() { Assumptions.assumeFalse(false, "x"); assumeTrue(Files.exists(DATASET), "dataset missing"); assumeTrue(underSurefire || path != null, "property"); }\n}\n' > "$S/bubble/GateTest.java"
+expect "assumptions on a file or a property are not gates" 0 "$D" "hardware assumptions=0"
+new gasm3;     printf 'class GateTest {\n  @Test void t() { Assumptions.assumeTrue(false, "GPU not available"); }\n}\n' > "$S/bubble/GateTest.java"
+expect "assumeTrue(false, a GPU message) is an inventory entry" 1 "$D" "1 hardware assumption"
+new gasm4;     printf 'class GateTest {\n  // assumeTrue(isOpenCLAvailable())\n  String s = "assumeTrue(openclAvailable)";\n  @Test void t() {}\n}\n' > "$S/bubble/GateTest.java"
+expect "an assumption in a comment or a string is not a gate" 0 "$D" "hardware assumptions=0"
+new gcie;      printf 'class GateTest {\n  @Test void t() { if (CIEnvironmentCheck.isRunningInCI()) { return; } }\n}\n' > "$S/bubble/GateTest.java"
+expect "a call of CIEnvironmentCheck.isRunningInCI() is a CI read" 1 "$D" "0 CI gate annotation\\(s\\), 1 CI read\\(s\\)"
+new gcie2;     printf 'class CIEnvironmentCheck {\n  public static boolean isRunningInCI() { return true; }\n}\n' > "$S/bubble/CIEnvironmentCheck.java"
+expect "the declaration of isRunningInCI is not a read" 0 "$D" "CI reads=0"
+POLICY_A='class PolicyTest {
+  static Outcome outcome() {
+    // ci-policy-read: outcome picks fail or skip for a GLFW failure; on a Linux runner it fails the test
+    return decide(System.getenv("CI"));
+  }
+  @Test void t() {}
+}'
+new gpol;      printf '%s\n' "$POLICY_A" > "$S/bubble/PolicyTest.java"
+expect "a marked CI read in a method that names it decides a policy and is not a gate" 0 "$D" "CI gates: files=0 .* CI policy reads=1"
+new gpol2;     printf '%s\n' "$POLICY_A" | grep -v "ci-policy-read" > "$S/bubble/PolicyTest.java"
+expect "the same read without the marker is a gate" 1 "$D" "PolicyTest.java' has a test that does not execute in CI \\(0 CI gate annotation\\(s\\), 1 CI read"
+new gpol3;     printf 'class PolicyTest {\n  // ci-policy-read: nothing to see here at all\n  int x = 1;\n  @Test void t() {}\n}\n' > "$S/bubble/PolicyTest.java"
+expect "a marker with no CI read next to it fails" 1 "$D" "ci-policy-read marker with no read of CI on its line or the next"
+new gpol4;     printf 'class PolicyTest {\n  @Test void t() {\n    // ci-policy-read: t looks like a policy but skips\n    Assumptions.assumeFalse("true".equals(System.getenv("CI")));\n  }\n}\n' > "$S/bubble/PolicyTest.java"
+expect "a marker on a read in a method that assumes fails" 1 "$D" "method 't' assumes, aborts or returns early"
+new gpol5;     printf 'class PolicyTest {\n  // ci-policy-read:\n  boolean ci = System.getenv("CI") != null;\n  @Test void t() {}\n}\n' > "$S/bubble/PolicyTest.java"
+expect "a marker without a reason fails" 1 "$D" "ci-policy-read marker without a reason"
+new gpol6;     printf 'class PolicyTest {\n  boolean ci = System.getenv("CI") != null; // ci-policy-read: a field keeps the value for later\n  @Test void t() {}\n}\n' > "$S/bubble/PolicyTest.java"
+expect "a marker on a read in a field fails" 1 "$D" "the read is outside a method"
+new gpol7;     printf 'class PolicyTest {\n  boolean m() {\n    // ci-policy-read: m marks the first read only, not the second\n    boolean a = System.getenv("CI") != null;\n    boolean b = System.getenv("CI") == null;\n    return a;\n  }\n  @Test void t() {}\n}\n' > "$S/bubble/PolicyTest.java"
+expect "a marker covers the read next to it only: the other read is a gate" 1 "$D" "1 CI read"
+new gpol8;     printf 'class PolicyTest {\n  boolean m() {\n    // ci-policy-read: picks fail or skip\n    return System.getenv("CI") != null;\n  }\n  @Test void t() {}\n}\n' > "$S/bubble/PolicyTest.java"
+expect "a marker whose reason does not name the method fails" 1 "$D" "the reason does not name the method 'm'"
+# the three ways the marker hid a skip (code review of 1efa4bfc): a stored value, a string, a block comment
+new gzza;      printf 'class PolicyTest {\n  @Test void t() {\n    // ci-policy-read: t keeps the value\n    boolean ci = System.getenv("CI") != null;\n    int x = 1;\n    Assumptions.assumeFalse(ci);\n  }\n}\n' > "$S/bubble/PolicyTest.java"
+expect "a read whose value is assumed two lines later fails (ZzA)" 1 "$D" "method 't' assumes, aborts or returns early"
+new gzzb;      printf 'class PolicyTest {\n  @Test void t() {\n    String s = "// ci-policy-read: t is a policy";\n    if (System.getenv("CI") != null) return;\n  }\n}\n' > "$S/bubble/PolicyTest.java"
+expect "a marker inside a string literal is not a marker: the read is a gate (ZzB)" 1 "$D" "PolicyTest.java' has a test that does not execute in CI \\(0 CI gate annotation\\(s\\), 1 CI read"
+new gzzc;      printf 'class PolicyTest {\n  @Test void t() {\n    /* // ci-policy-read: t is a policy */\n    boolean ci = System.getenv("CI") != null;\n    if (ci) { Assumptions.assumeTrue(false, "x"); }\n  }\n}\n' > "$S/bubble/PolicyTest.java"
+expect "a marker inside a block comment is not a marker: the read is a gate (ZzC)" 1 "$D" "PolicyTest.java' has a test that does not execute in CI \\(0 CI gate annotation\\(s\\), 1 CI read"
+new gzzd;      printf 'class PolicyTest {\n  static boolean skipHere() {\n    // ci-policy-read: skipHere answers whether this is CI\n    return System.getenv("CI") != null;\n  }\n  @Test void t() { Assumptions.assumeFalse(skipHere()); }\n}\n' > "$S/bubble/PolicyTest.java"
+expect "a read returned from a method whose caller assumes fails" 1 "$D" "method 't' calls 'skipHere' and assumes, aborts or returns early"
+new gzze;      printf 'class PolicyTest {\n  static boolean skipHere() {\n    // ci-policy-read: skipHere answers whether this is CI\n    return System.getenv("CI") != null;\n  }\n  @Test void t() { if (skipHere()) { return; } }\n}\n' > "$S/bubble/PolicyTest.java"
+expect "a read returned from a method whose caller returns early fails" 1 "$D" "method 't' calls 'skipHere' and assumes, aborts or returns early"
+new gzzf;      printf 'class PolicyTest {\n  static Outcome outcome() {\n    // ci-policy-read: outcome picks fail or skip\n    return decide(System.getenv("CI"));\n  }\n  @Test void t() { assertEquals(Outcome.FAIL, outcome()); }\n}\n' > "$S/bubble/PolicyTest.java"
+expect "a read whose caller only asserts is a policy" 0 "$D" "CI policy reads=1"
+# platform and version conditions, assumingThat and abort
+new gcond;     printf 'class GateTest {\n  @Test @DisabledOnOs(value = OS.MAC, disabledReason = "needs the first thread") void t() {}\n}\n' > "$S/bubble/GateTest.java"
+expect "a @DisabledOnOs test is an inventory entry" 1 "$D" "0 hardware assumption\\(s\\), 1 platform or version condition\\(s\\)\\) but is not in"
+new gcond2;    printf 'class GateTest {\n  @Test @EnabledOnJre(JRE.JAVA_25) void a() {}\n  @Test @EnabledIf("probe") void b() {}\n}\n' > "$S/bubble/GateTest.java"
+expect "@EnabledOnJre and @EnabledIf count as conditions" 1 "$D" "2 platform or version condition\\(s\\)"
+new gcond3;    printf 'class GateTest {\n  @Test @EnabledIfEnvironmentVariable(named = "X", matches = "y", disabledReason = "r") void a() {}\n}\n' > "$S/bubble/GateTest.java"
+expect "@EnabledIfEnvironmentVariable is not also a condition" 1 "$D" "1 @EnabledIfEnvironmentVariable, 0 @RequiresJavaFX, 0 hardware assumption\\(s\\), 0 platform or version condition"
+new gabort;    printf 'class GateTest {\n  @Test void t() { Assumptions.abort("no device"); }\n}\n' > "$S/bubble/GateTest.java"
+expect "Assumptions.abort is an inventory entry" 1 "$D" "1 hardware assumption"
+new gthat;     printf 'class GateTest {\n  @Test void t() { Assumptions.assumingThat(isOpenCLAvailable(), () -> run()); }\n}\n' > "$S/bubble/GateTest.java"
+expect "assumingThat on a hardware probe is an inventory entry" 1 "$D" "1 hardware assumption"
+new gthat2;    printf 'class GateTest {\n  @Test void t() { Assumptions.assumingThat(Files.exists(P), () -> run()); }\n}\n' > "$S/bubble/GateTest.java"
+expect "assumingThat on a file is not scanned (documented limit)" 0 "$D" "hardware assumptions=0"
+
+# --- surefire settings set outside a run: line are refused (Luciferase-8znoq.61) ---
+new envargs;   edit "$W" "      - run: ./mvnw -batch-mode clean test-compile install -DskipTests --file pom.xml" "      - env:
+          MAVEN_ARGS: -DexcludedGroups=performance,flaky
+        run: ./mvnw -batch-mode clean test-compile install -DskipTests --file pom.xml"
+expect "MAVEN_ARGS in an env: entry fails" 1 "$D" "sets MAVEN_ARGS or an excludedGroups argument outside a .run:. command line"
+new envargs2;  edit "$W" "      - run: ./mvnw -batch-mode clean test-compile install -DskipTests --file pom.xml" "      - with:
+          args: -DexcludedGroups=x
+        run: ./mvnw -batch-mode clean test-compile install -DskipTests --file pom.xml"
+expect "-DexcludedGroups in a with: input fails" 1 "$D" "outside a .run:. command line"
+new runargs;   edit "$W" "      - run: ./mvnw -batch-mode clean test-compile install -DskipTests --file pom.xml" "      - run: MAVEN_ARGS=-Dx=y ./mvnw -batch-mode clean test-compile install -DskipTests --file pom.xml"
+expect "MAVEN_ARGS on a run: line is read by the guards and passes" 0 "$D" "MAVEN_ARGS outside run:=0"
 
 # --- non-vacuity ----------------------------------------------------------------
 new nobatch;   edit "$SP" "ci-batch-1" "other-profile"

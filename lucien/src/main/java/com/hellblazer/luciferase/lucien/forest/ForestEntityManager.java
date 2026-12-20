@@ -331,6 +331,32 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 return null;
             }
             
+            return insertInto(treeId, entityId, content, position, bounds);
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * Insert an entity into a named tree, whatever the assignment strategy would choose. A split or a merge uses this
+     * to move entities to the tree it has decided on: {@link #insert} would hand them to the strategy, which spreads
+     * them over every tree in the forest, including the ones the operation is about to remove.
+     *
+     * @param treeId   the tree to insert into
+     * @param entityId the entity ID
+     * @param content  the entity content
+     * @param position the entity position
+     * @param bounds   optional entity bounds
+     * @return the tree ID, or null if the entity already exists or the tree is not in the forest
+     */
+    public String insertInto(String treeId, ID entityId, Content content, Point3f position, EntityBounds bounds) {
+        lock.writeLock().lock();
+        try {
+            if (entityLocations.containsKey(entityId)) {
+                log.warn("Entity {} already exists in tree {}", entityId, entityLocations.get(entityId).getTreeId());
+                return null;
+            }
+
             var treeNode = forest.getTree(treeId);
             if (treeNode == null) {
                 log.error("Tree {} not found in forest", treeId);

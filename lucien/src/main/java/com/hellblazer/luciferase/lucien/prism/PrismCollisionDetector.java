@@ -86,17 +86,17 @@ public class PrismCollisionDetector {
             addPrismFaceNormals(vertices2, axes);
             
             // Add edge cross products
-            addEdgeCrossProducts(vertices1, vertices2, axes);
+            axes.addAll(edgeCrossAxes(vertices1, vertices2));
             
             // Test all separating axes
             float minPenetration = Float.MAX_VALUE;
             Vector3f bestAxis = null;
             
             for (Vector3f axis : axes) {
-                if (axis.lengthSquared() < 1e-6f) continue; // Skip degenerate axes
-                
-                axis.normalize();
-                
+                // Every axis is already unit length. A zero or NaN axis (a degenerate face) fails this
+                // test; the test is on the normalised length so it does not depend on the prism's level.
+                if (!(axis.lengthSquared() > 0.5f)) continue;
+
                 // Project both prisms onto this axis
                 float[] proj1 = projectPrismOntoAxis(vertices1, axis);
                 float[] proj2 = projectPrismOntoAxis(vertices2, axis);
@@ -271,24 +271,42 @@ public class PrismCollisionDetector {
     }
     
     /**
-     * Add edge cross products for SAT.
+     * Cross products of every edge pair, as unit axes for the SAT. The edges are normalised before they
+     * are crossed, so the parallel-edge test is on the sine of the angle between them and does not depend
+     * on the prism's size. Culling on the cross product's absolute length would drop every edge-edge axis
+     * once the edges are shorter than about 1e-3 (level 6 and deeper).
      */
-    private static void addEdgeCrossProducts(float[][] vertices1, float[][] vertices2, 
-                                           List<Vector3f> axes) {
-        // Get unique edges from both prisms
-        Vector3f[] edges1 = getPrismEdges(vertices1);
-        Vector3f[] edges2 = getPrismEdges(vertices2);
-        
-        // Compute cross products
+    static List<Vector3f> edgeCrossAxes(float[][] vertices1, float[][] vertices2) {
+        var edges1 = unitEdges(getPrismEdges(vertices1));
+        var edges2 = unitEdges(getPrismEdges(vertices2));
+        var axes = new ArrayList<Vector3f>();
         for (Vector3f e1 : edges1) {
             for (Vector3f e2 : edges2) {
-                Vector3f cross = new Vector3f();
+                var cross = new Vector3f();
                 cross.cross(e1, e2);
-                if (cross.lengthSquared() > 1e-6f) { // Skip parallel edges
+                if (cross.lengthSquared() > PARALLEL_SIN_SQUARED) { // Skip parallel edges
+                    cross.normalize();
                     axes.add(cross);
                 }
             }
         }
+        return axes;
+    }
+
+    /** sin^2 of the angle under which two edges count as parallel. */
+    private static final float PARALLEL_SIN_SQUARED = 1e-8f;
+
+    /** Normalised copies of the edges; a zero-length edge is dropped. */
+    private static List<Vector3f> unitEdges(Vector3f[] edges) {
+        var result = new ArrayList<Vector3f>(edges.length);
+        for (Vector3f edge : edges) {
+            if (edge.lengthSquared() > 0f) {
+                var unit = new Vector3f(edge);
+                unit.normalize();
+                result.add(unit);
+            }
+        }
+        return result;
     }
     
     /**

@@ -80,7 +80,7 @@ class AABTvAABBBenchmark {
         System.out.println("Timing includes stream count() materialisation.");
         System.out.println();
         System.out.println("Gate decision context:");
-        System.out.println("  Tet queries achieve 50-80% candidate reduction across all span sizes.");
+        System.out.println("  Candidate reduction for tet queries depends on span; read the Reduction % column.");
         System.out.println("  Box queries show near-zero reduction (SAT = AABB for axis-aligned shapes).");
         System.out.println("  Wall-clock: AABT per-tet SAT cost dominates — AABB path is faster for traversal.");
         System.out.println("  Phase 4 implication: AABT benefit is post-traversal (fewer false positives");

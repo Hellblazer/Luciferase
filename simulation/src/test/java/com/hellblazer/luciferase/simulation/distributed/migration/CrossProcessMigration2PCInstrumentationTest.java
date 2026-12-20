@@ -223,9 +223,10 @@ class CrossProcessMigration2PCInstrumentationTest {
     }
 
     @Test
-    void prepareTimeoutWithFailedRestoreLeavesPrepareIncompleteAndOrphan(@TempDir Path tempDir) throws Exception {
-        // Failed restore: the entity is in neither bubble, so the PREPARE must stay incomplete for
-        // recovery and the entity is recorded as orphaned. WAL tombstones for this case are jv5rh.
+    void prepareTimeoutWithFailedRestoreIsRecordedOrphanedNotLeftDangling(@TempDir Path tempDir) throws Exception {
+        // Failed restore: the entity is in neither bubble. The transaction is resolved with an ORPHANED
+        // tombstone (Luciferase-jv5rh), so it is not a PREPARE that recovery would roll back blindly, and
+        // it is listed for the operator with its reason.
         var processId = UUID.randomUUID();
         var wal = new TestWal(processId, tempDir);
         var entityId = UUID.randomUUID().toString();
@@ -245,18 +246,20 @@ class CrossProcessMigration2PCInstrumentationTest {
 
         var recovered = new TestWal(processId, tempDir);
         var incomplete = recovered.loadIncomplete();
+        var orphaned = recovered.loadOrphaned();
         recovered.close();
-        assertFalse(incomplete.isEmpty(), "a failed restore must leave the PREPARE incomplete for recovery");
-        assertTrue(incomplete.stream().allMatch(t -> t.phase() == TransactionState.MigrationPhase.PREPARE),
-                   "the dangling transaction(s) must be in PREPARE phase, got: " + incomplete);
-        assertTrue(incomplete.stream().anyMatch(t -> entityId.equals(t.entityId())),
-                   "the incomplete transaction must be for our entity, got: " + incomplete);
+        assertTrue(incomplete.isEmpty(), "an orphaned transaction is resolved, not incomplete, got: " + incomplete);
+        assertEquals(1, orphaned.size(), "exactly one orphaned transaction, got: " + orphaned);
+        assertEquals(entityId, orphaned.getFirst().state().entityId());
+        assertEquals(TransactionState.MigrationPhase.PREPARE, orphaned.getFirst().state().phase(),
+                     "the PREPARE record, with the entity's snapshot, is what the tombstone points at");
+        assertEquals("PREPARE_TIMEOUT_RESTORE_FAILED", orphaned.getFirst().reason());
     }
 
     @Test
-    void abortWithFailedRestoreLeavesPrepareIncompleteAndOrphan(@TempDir Path tempDir) throws Exception {
+    void abortWithFailedRestoreIsRecordedOrphanedNotAborted(@TempDir Path tempDir) throws Exception {
         // An ABORT record means "the entity is back at the source". When the rollback's re-add fails the
-        // entity is in neither bubble, so the PREPARE must stay incomplete for recovery.
+        // entity is in neither bubble, so the transaction is recorded ORPHANED, never ABORT.
         var processId = UUID.randomUUID();
         var wal = new TestWal(processId, tempDir);
         var entityId = UUID.randomUUID().toString();
@@ -276,9 +279,12 @@ class CrossProcessMigration2PCInstrumentationTest {
 
         var recovered = new TestWal(processId, tempDir);
         var incomplete = recovered.loadIncomplete();
+        var orphaned = recovered.loadOrphaned();
         recovered.close();
-        assertTrue(incomplete.stream().anyMatch(t -> entityId.equals(t.entityId())),
-                   "a failed rollback must not be recorded as ABORT, got: " + incomplete);
+        assertTrue(incomplete.isEmpty(), "got: " + incomplete);
+        assertEquals(1, orphaned.size(), "a failed rollback must be recorded ORPHANED, got: " + orphaned);
+        assertEquals(entityId, orphaned.getFirst().state().entityId());
+        assertTrue(orphaned.getFirst().reason().startsWith("ROLLBACK_REFUSED"), orphaned.getFirst().reason());
     }
 
     @Test

@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.esvt.app;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvt.core.ESVTData;
 import com.hellblazer.luciferase.esvt.io.ESVTDeserializer;
 import com.hellblazer.luciferase.esvt.io.ESVTSerializer;
@@ -48,14 +49,20 @@ public class ESVTOptimizeMode {
 
     private final ESVTCommandLine.Config config;
     private final PrintStream out;
+    private final Clock clock;
 
     public ESVTOptimizeMode(ESVTCommandLine.Config config) {
         this(config, System.out);
     }
 
     public ESVTOptimizeMode(ESVTCommandLine.Config config, PrintStream out) {
+        this(config, out, Clock.system());
+    }
+
+    public ESVTOptimizeMode(ESVTCommandLine.Config config, PrintStream out, Clock clock) {
         this.config = config;
         this.out = out;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     /**
@@ -97,9 +104,9 @@ public class ESVTOptimizeMode {
 
             // Run optimization
             phase("Running Optimization");
-            var startTime = System.nanoTime();
+            var startTime = clock.nanoTime();
             var optimizationResult = pipeline.optimize(loadResult.data);
-            var optimizationTimeMs = (System.nanoTime() - startTime) / 1_000_000.0;
+            var optimizationTimeMs = (clock.nanoTime() - startTime) / 1_000_000.0;
 
             var optimizedData = optimizationResult.optimizedData();
             reportOptimizationResult(optimizationResult, optimizationTimeMs);
@@ -136,10 +143,10 @@ public class ESVTOptimizeMode {
         try {
             result.fileSize = Files.size(path);
 
-            var startTime = System.nanoTime();
+            var startTime = clock.nanoTime();
             var deserializer = new ESVTDeserializer();
             result.data = deserializer.deserialize(path);
-            result.loadTimeMs = (System.nanoTime() - startTime) / 1_000_000.0;
+            result.loadTimeMs = (clock.nanoTime() - startTime) / 1_000_000.0;
 
         } catch (IOException e) {
             result.errorMessage = e.getMessage();
@@ -158,6 +165,7 @@ public class ESVTOptimizeMode {
 
     private ESVTOptimizationPipeline configurePipeline() {
         var pipeline = new ESVTOptimizationPipeline();
+        pipeline.setClock(clock);
 
         // Add optimizers based on configuration
         if (config.optimizeMemory) {
@@ -303,7 +311,7 @@ public class ESVTOptimizeMode {
     }
 
     private void saveOutput(ESVTData data, Path outputPath) throws IOException {
-        var startTime = System.nanoTime();
+        var startTime = clock.nanoTime();
 
         // Create parent directories if needed
         var parent = outputPath.getParent();
@@ -312,14 +320,14 @@ public class ESVTOptimizeMode {
         }
 
         if (config.useCompression) {
-            var serializer = new ESVTCompressedSerializer();
+            var serializer = new ESVTCompressedSerializer(clock);
             serializer.serialize(data, outputPath);
         } else {
             var serializer = new ESVTSerializer();
             serializer.serialize(data, outputPath);
         }
 
-        var saveTimeMs = (System.nanoTime() - startTime) / 1_000_000.0;
+        var saveTimeMs = (clock.nanoTime() - startTime) / 1_000_000.0;
         var fileSize = Files.size(outputPath);
 
         progress("Output file:   " + outputPath);

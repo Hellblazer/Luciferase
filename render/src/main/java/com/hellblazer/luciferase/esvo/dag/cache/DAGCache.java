@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.esvo.dag.cache;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvo.dag.DAGOctreeData;
 
 import java.util.LinkedHashMap;
@@ -58,6 +59,7 @@ public class DAGCache {
     private final CacheEvictionPolicy policy;
     private final Map<String, DAGOctreeData> cache;
     private final ReadWriteLock lock;
+    private final Clock clock;
 
     private final AtomicLong hitCount;
     private final AtomicLong missCount;
@@ -74,14 +76,29 @@ public class DAGCache {
      * @throws NullPointerException if policy is null
      */
     public DAGCache(int maxSize, CacheEvictionPolicy policy) {
+        this(maxSize, policy, Clock.system());
+    }
+
+    /**
+     * Create a DAG cache whose access-time statistics are measured with the given clock.
+     *
+     * @param maxSize maximum number of entries (must be > 0)
+     * @param policy eviction policy (must not be null, currently only LRU is implemented)
+     * @param clock clock that times each access (must not be null)
+     * @throws IllegalArgumentException if maxSize <= 0
+     * @throws NullPointerException if policy or clock is null
+     */
+    public DAGCache(int maxSize, CacheEvictionPolicy policy, Clock clock) {
         if (maxSize <= 0) {
             throw new IllegalArgumentException("maxSize must be positive: " + maxSize);
         }
         Objects.requireNonNull(policy, "policy cannot be null");
+        Objects.requireNonNull(clock, "clock cannot be null");
 
         this.maxSize = maxSize;
         this.policy = policy;
         this.lock = new ReentrantReadWriteLock();
+        this.clock = clock;
 
         // LinkedHashMap with access-order for LRU
         this.cache = new LinkedHashMap<>(maxSize, 0.75f, true) {
@@ -115,7 +132,7 @@ public class DAGCache {
         Objects.requireNonNull(key, "key cannot be null");
         Objects.requireNonNull(value, "value cannot be null");
 
-        var startTime = System.nanoTime();
+        var startTime = clock.nanoTime();
         lock.writeLock().lock();
         try {
             cache.put(key, value);
@@ -137,7 +154,7 @@ public class DAGCache {
     public DAGOctreeData get(String key) {
         Objects.requireNonNull(key, "key cannot be null");
 
-        var startTime = System.nanoTime();
+        var startTime = clock.nanoTime();
         lock.writeLock().lock(); // Write lock because access order changes
         try {
             var value = cache.get(key);
@@ -246,7 +263,7 @@ public class DAGCache {
      * Record access time for statistics.
      */
     private void recordAccessTime(long startTimeNs) {
-        var elapsedNs = System.nanoTime() - startTimeNs;
+        var elapsedNs = clock.nanoTime() - startTimeNs;
         totalAccessTimeNs.addAndGet(elapsedNs);
         accessCount.incrementAndGet();
     }

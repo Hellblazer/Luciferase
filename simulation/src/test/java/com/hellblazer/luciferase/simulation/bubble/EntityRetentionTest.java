@@ -11,7 +11,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -26,8 +25,7 @@ import static org.mockito.Mockito.*;
  * with 1000+ entity migrations.
  */
 @DisplayName("Entity Retention - 10 Bubbles, 1000+ Entities")
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-    disabledReason = "Test hangs in CI with deferred queue overflow warnings, timing-sensitive behavior")
+@org.junit.jupiter.api.Timeout(60)
 class EntityRetentionTest {
 
     private static final Logger log = LoggerFactory.getLogger(EntityRetentionTest.class);
@@ -130,7 +128,7 @@ class EntityRetentionTest {
 
         // All bubbles process migrations
         for (var integration : integrations) {
-            integration.processMigrations(System.currentTimeMillis());
+            integration.processMigrations();
         }
 
         // Flush all

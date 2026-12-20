@@ -18,7 +18,6 @@
 package com.hellblazer.luciferase.lucien.ghost;
 
 import com.hellblazer.luciferase.common.grpc.GrpcCredentialFactory;
-import com.hellblazer.luciferase.common.testing.CIEnvironmentCheck;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.forest.ghost.*;
@@ -36,7 +35,6 @@ import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
-import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /**
  * Comprehensive performance benchmark for ghost operations.
@@ -73,8 +71,6 @@ public class GhostPerformanceBenchmark {
     
     @BeforeEach
     void setUp() throws Exception {
-        // Skip if running in CI environment
-        assumeFalse(CIEnvironmentCheck.isRunningInCI(), CIEnvironmentCheck.getSkipMessage());
         
         idGenerator = new SequentialLongIDGenerator();
         runtime = Runtime.getRuntime();

@@ -67,10 +67,10 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
     private final EntityPhysicsManager physicsManager;
 
     // Serializes the cross-bubble migration commit phase against cross-bubble entity snapshots
-    // (getAllEntities). A migration moves an entity between two bubbles (add to target, then remove
-    // from source); getAllEntities iterates the bubbles row-major and non-atomically, so without
-    // this lock a snapshot could read the target before the add and the source after the remove
-    // (transient under-count) — or both before either step (over-count). Holding this lock around
+    // (getAllEntities). A migration moves an entity between two bubbles (take from source, then put
+    // into target); getAllEntities iterates the bubbles row-major and non-atomically, so without
+    // this lock a snapshot could read the source after the take and the target before the put
+    // (transient under-count) — or the source before the take and the target after the put (over-count). Holding this lock around
     // the whole commit phase and around the snapshot makes the count a consistent, conserved
     // observation (Luciferase-jar).
     private final Object snapshotLock = new Object();

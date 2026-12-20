@@ -3,6 +3,7 @@ package com.hellblazer.luciferase.portal.web;
 import com.hellblazer.luciferase.common.time.Clock;
 
 import java.time.Instant;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -32,6 +33,7 @@ public record SpatialSession(
      * timestamps share a single consistent time source.
      */
     public static SpatialSession create(Clock clock) {
+        Objects.requireNonNull(clock, "clock cannot be null");
         var now = Instant.ofEpochMilli(clock.currentTimeMillis());
         return new SpatialSession(
             UUID.randomUUID().toString(),
@@ -52,6 +54,7 @@ public record SpatialSession(
      * Preferred in server code — pass the server's injected {@link Clock}.
      */
     public SpatialSession touch(Clock clock) {
+        Objects.requireNonNull(clock, "clock cannot be null");
         return new SpatialSession(id, created, Instant.ofEpochMilli(clock.currentTimeMillis()));
     }
 
@@ -59,7 +62,15 @@ public record SpatialSession(
      * Check if session has expired based on timeout duration, using the system clock.
      */
     public boolean isExpired(long timeoutMillis) {
-        return isExpired(timeoutMillis, Instant.now().toEpochMilli());
+        return isExpired(timeoutMillis, Clock.system().currentTimeMillis());
+    }
+
+    /**
+     * Check if session has expired based on timeout duration, reading the supplied clock.
+     */
+    public boolean isExpired(long timeoutMillis, Clock clock) {
+        Objects.requireNonNull(clock, "clock cannot be null");
+        return isExpired(timeoutMillis, clock.currentTimeMillis());
     }
 
     /**

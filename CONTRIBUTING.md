@@ -55,7 +55,7 @@ public class MyClass {
 - **Prefer concurrent collections over `synchronized`**. `synchronized` appears in about 150 main-source lines (grep on 2026-12-16), so existing code is not a model to copy for new shared state.
 - **ConcurrentSkipListMap**: For ordered concurrent access (used by `AbstractSpatialIndex`)
 - **CopyOnWriteArrayList**: For thread-safe iteration
-- **volatile**: For visibility of injected collaborators such as `Clock`
+- **volatile**: For a field other threads read after another thread sets it. An injected `Clock` is a `final` field (see Standard Clock Injection Pattern); `volatile` with a setter is the exception described there
 - **ObjectPools** (`lucien/internal`): Reuse of lists and sets on hot paths
 
 ---
@@ -134,10 +134,14 @@ For regular classes (non-record, non-static):
 import com.hellblazer.luciferase.common.time.Clock;
 
 public class MyService {
-    private volatile Clock clock = Clock.system();
+    private final Clock clock;
 
-    public void setClock(Clock clock) {
-        this.clock = clock;
+    public MyService() {
+        this(Clock.system());
+    }
+
+    public MyService(Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     public void doWork() {
@@ -148,9 +152,9 @@ public class MyService {
 }
 ```
 
-**Why `volatile`?** Ensures visibility across threads without synchronization overhead.
+**Why a constructor overload?** The `final` field needs no `volatile`, the clock is never unset, and the existing constructor keeps its signature, so existing callers do not change.
 
-**Why setter injection?** Avoids constructor changes that break existing callers.
+**When a setter instead?** Only where a class hierarchy cannot take the clock in a constructor (`AbstractOptimizationPipeline`): use `private volatile Clock clock = Clock.system();` with `setClock(Clock)`, and read the field once into a local for each timed interval. `DAGBuilder.withClock` is the builder form. Existing setter-style classes keep their setter.
 
 ### Record Classes
 
@@ -177,8 +181,7 @@ void testTimeBasedBehavior() {
     // Setup deterministic clock
     var testClock = new TestClock(1000L);
 
-    var service = new MyService();
-    service.setClock(testClock);
+    var service = new MyService(testClock);
 
     // Execute behavior at T=1000ms
     service.doWork();
@@ -216,8 +219,10 @@ mvn test -Pperformance-long
 # Run specific benchmark (a tagged class runs by name, with no profile)
 mvn test -pl lucien -Dtest=OctreeVsTetreeVsPrismBenchmark
 
-# Full workflow (tests + metrics extraction + doc update); known not to produce metrics (bead ro3k6)
-mvn clean verify -Pperformance-full
+# Full workflow for lucien: the performance group (failures do not stop the build), then the
+# OctreeVsTetreeVsPrismBenchmark alone, then lucien/target/performance-output/performance-data.csv.
+# It rewrites lucien/doc/PERFORMANCE_METRICS_MASTER.md only with -Dperformance.docs.skip=false.
+mvn clean verify -pl lucien -Pperformance-full
 ```
 
 ### Important Performance Notes

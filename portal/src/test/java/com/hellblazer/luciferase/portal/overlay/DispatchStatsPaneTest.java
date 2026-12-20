@@ -37,11 +37,6 @@ class DispatchStatsPaneTest extends JavaFXTestBase {
      */
     @Test
     void testBatchRatioDisplay() throws Exception {
-        if ("true".equals(System.getenv("CI"))) {
-            System.out.println("Skipping JavaFX test in CI environment");
-            return;
-        }
-
         runOnFxThreadAndWait(() -> {
             var pane = new DispatchStatsPane();
 
@@ -83,11 +78,6 @@ class DispatchStatsPaneTest extends JavaFXTestBase {
      */
     @Test
     void testPieChartRendering() throws Exception {
-        if ("true".equals(System.getenv("CI"))) {
-            System.out.println("Skipping JavaFX test in CI environment");
-            return;
-        }
-
         runOnFxThreadAndWait(() -> {
             var pane = new DispatchStatsPane();
 
@@ -117,11 +107,6 @@ class DispatchStatsPaneTest extends JavaFXTestBase {
      */
     @Test
     void testPaneInitialization() throws Exception {
-        if ("true".equals(System.getenv("CI"))) {
-            System.out.println("Skipping JavaFX test in CI environment");
-            return;
-        }
-
         runOnFxThreadAndWait(() -> {
             var pane = new DispatchStatsPane();
             assertNotNull(pane, "Pane should be created");
@@ -135,11 +120,6 @@ class DispatchStatsPaneTest extends JavaFXTestBase {
      */
     @Test
     void testZeroDispatches() throws Exception {
-        if ("true".equals(System.getenv("CI"))) {
-            System.out.println("Skipping JavaFX test in CI environment");
-            return;
-        }
-
         runOnFxThreadAndWait(() -> {
             var pane = new DispatchStatsPane();
 

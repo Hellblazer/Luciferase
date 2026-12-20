@@ -16,9 +16,12 @@
  */
 package com.hellblazer.luciferase.esvo.gpu.report;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvo.gpu.GPUVendor;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 
@@ -39,7 +42,20 @@ import java.util.*;
 public class MultiVendorConsistencyReport {
 
     private final Map<String, VendorResult> results = new LinkedHashMap<>();
-    private final LocalDateTime timestamp = LocalDateTime.now();
+    private final LocalDateTime timestamp;
+
+    public MultiVendorConsistencyReport() {
+        this(Clock.system());
+    }
+
+    /**
+     * Creates a report stamped with the given clock's wall-clock time.
+     */
+    public MultiVendorConsistencyReport(Clock clock) {
+        Objects.requireNonNull(clock, "clock cannot be null");
+        this.timestamp = LocalDateTime.ofInstant(Instant.ofEpochMilli(clock.currentTimeMillis()),
+                                                 ZoneId.systemDefault());
+    }
 
     /**
      * Vendor test result record

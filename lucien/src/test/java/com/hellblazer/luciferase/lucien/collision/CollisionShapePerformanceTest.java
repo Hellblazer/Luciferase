@@ -19,7 +19,6 @@ import java.util.Random;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import org.junit.jupiter.api.Tag;
 
 /**
@@ -41,7 +40,6 @@ public class CollisionShapePerformanceTest {
     @Test
     @Timeout(value = 30, unit = TimeUnit.SECONDS)
     void benchmarkShapeVsShapeCollisions() {
-        assumeFalse(isRunningInCI(), "Skipping performance test in CI environment");
 
         System.out.println("=== Collision Shape Performance Comparison ===\n");
 
@@ -56,7 +54,6 @@ public class CollisionShapePerformanceTest {
     @Test
     @Timeout(value = 20, unit = TimeUnit.SECONDS)
     void benchmarkSpatialIndexWithCustomShapes() {
-        assumeFalse(isRunningInCI(), "Skipping performance test in CI environment");
 
         System.out.println("\n=== Spatial Index Custom Shape Performance ===\n");
 
@@ -267,7 +264,6 @@ public class CollisionShapePerformanceTest {
     @Test
     @Timeout(value = 10, unit = TimeUnit.SECONDS)
     void benchmarkRayIntersections() {
-        assumeFalse(isRunningInCI(), "Skipping performance test in CI environment");
 
         System.out.println("\n=== Ray Intersection Performance ===\n");
 
@@ -306,9 +302,4 @@ public class CollisionShapePerformanceTest {
         System.out.println("Ray-Capsule: " + (capsuleTime / iterations) + " ns/intersection");
     }
 
-    private boolean isRunningInCI() {
-        return "true".equals(System.getenv("CI")) || 
-               "true".equals(System.getProperty("CI")) || 
-               "true".equals(System.getenv("GITHUB_ACTIONS"));
-    }
 }

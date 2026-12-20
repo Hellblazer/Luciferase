@@ -50,23 +50,57 @@ The migration/consensus architecture has evolved through multiple phases:
 
 **Protocol Flow**:
 ```yaml
+Request (caller-supplied migration id, Luciferase-x42ck):
+1. migrate(migrationId, entityId, source, dest) claims the id in the IdempotencyStore
+2. A repeat of a running id gets the first request's future; a repeat of an id that succeeded less than
+   5 minutes ago gets the stored success and moves nothing; a failed id is forgotten and runs again
+3. migrate(entityId, source, dest) is a new request with a fresh id
+
 PREPARE Phase (100ms timeout):
 1. Generate idempotency token (UUID)
-2. Check IdempotencyStore (reject if duplicate)
-3. Snapshot entity state for rollback
-4. REMOVE entity from source bubble
-5. Entity is now "in flight"
+2. Check IdempotencyStore (reject if duplicate in flight)
+3. Both bubbles must be EntityStoreOperations (LocalBubbleReference is); otherwise fail NO_ENTITY_STORE
+   before anything is touched (Luciferase-jv5rh)
+4. Snapshot the whole entity record for rollback: position, content, velocity, type, sensing radius, added time
+5. Write PREPARE (with the snapshot) to the WAL
+6. REMOVE entity from source bubble
+7. Entity is now "in flight"
 
 COMMIT Phase (100ms timeout):
-1. ADD entity to destination bubble
-2. Persist idempotency token with 5-minute TTL
+1. ADD entity to destination bubble. If the add throws, ask the destination whether it holds the entity:
+   held means forward (success), not held means ABORT, unanswerable means ORPHANED with nothing restored
+2. Write COMMIT to the WAL (one retry; if it still fails the PREPARE stays open and is counted)
 3. Success: Entity now at destination
 
 ABORT Phase (on failure, 100ms timeout):
-1. RE-ADD entity to source from snapshot
-2. Remove idempotency token (allow retry)
-3. Entity restored to original location
+1. RE-ADD entity to source from snapshot. The total timeout (300ms) is an alert, not a limit: an ABORT past
+   it logs the overrun and still restores
+2. Write ABORT to the WAL, or ORPHANED when the re-add failed
+3. Remove idempotency token (allow retry)
+4. Entity restored to original location
 ```
+
+**WAL resolution** (Luciferase-jv5rh): every migration that wrote a PREPARE record ends in one resolution record.
+COMMIT: the entity is at the destination. ABORT: it is at the source, including when it never left. ORPHANED: it
+may be in no bubble (the rollback failed, or the outcome of the removal or the add is unknown); the PREPARE
+record's snapshot is kept for `MigrationRecovery`, and `loadIncomplete()` does not return the transaction while
+`loadOrphaned()` does. SUPERSEDED: written by recovery when the entity has moved to a third bubble. Endings before
+PREPARE (`NO_ENTITY_STORE`, `UNREACHABLE`, `ALREADY_APPLIED`, `WAL_PREPARE_FAILED`, `WAL_UNRESOLVED`,
+`ALREADY_MIGRATING`) write nothing, and without a WAL nothing is written at all. A WAL write that fails leaves
+the PREPARE open and is counted in `CrossProcessMigration.getUnresolvedWalEntities()`.
+`MigrationRecovery` takes the coordinator's hold on the entity first (a migration in flight is left alone), then
+takes the mutation locks of every local bubble in the stores map and asks every local store where the entity is. A store that cannot
+answer, or answers UNKNOWN, leaves the transaction open and nothing is written. One holder gives COMMIT (the
+destination), ABORT (the source) or SUPERSEDED (another bubble); two holders give ORPHANED (an operator decides);
+none rebuilds the entity from the PREPARE snapshot into the source and records ABORT, or ORPHANED when that
+fails. A transaction with a bubble in another process is not guessed: it stays open and is reported on each
+pass that reaches it. The WAL has no compaction, and a pass reads it once; "bounded per pass" bounds the
+transactions processed, not the I/O. Details: `ARCHITECTURE_DISTRIBUTED.md`, "WAL resolution and recovery".
+
+**Not yet built**: a remote 2PC participant. The wire messages exist (`MigrationProtocolMessages`) but nothing
+answers them, `RemoteBubbleProxy` has no add or remove, and the transport message cannot carry velocity, type,
+sensing radius or the added time (`MessageConverter` refuses such a snapshot). A cross-process migration to a
+remote bubble therefore fails with NO_ENTITY_STORE until Luciferase-ut59r supplies them.
 
 **Key Insight**: Remove-then-commit prevents duplicates. If COMMIT fails, entity can be restored from snapshot. Traditional add-first approach risks duplicates if remove fails after add succeeds.
 
@@ -170,7 +204,7 @@ ABORT: Remove from destination
 **Migration Protocol**:
 1. ✅ Zero duplicates in normal operation
 2. ✅ Exactly-once semantics via idempotency tokens
-3. ✅ <300ms total migration latency (3 phases × 100ms)
+3. ✅ Each phase is timed against 100ms; the 300ms total is an alert for an ABORT, not a limit on a migration
 4. ✅ Deterministic testing via Clock interface (H3.7)
 5. ✅ Graceful failure handling with rollback
 6. ✅ MigrationLog provides audit trail
@@ -191,7 +225,7 @@ ABORT: Remove from destination
 1. ⚠️ Entity unavailable for ~100ms during migration
 2. ⚠️ Rollback failure is critical condition (see Recovery Architecture below)
 3. ⚠️ Additional memory for entity snapshots during migration
-4. ⚠️ Idempotency store cleanup required (5-min TTL)
+4. ⚠️ Idempotency store cleanup required (5-min TTL); request ids are remembered for the TTL, so a caller that reuses an id inside it after a success gets the old result
 
 **Consensus Protocol**:
 1. ⚠️ Requires Delos Fireflies dependency
@@ -469,7 +503,7 @@ See `simulation/doc/GHOST_LAYER_CONSOLIDATION_ANALYSIS.md` for full consolidatio
 ### Migration Timeouts
 ```java
 private static final long PHASE_TIMEOUT_MS = 100;   // Per-phase (PREPARE/COMMIT/ABORT)
-private static final long TOTAL_TIMEOUT_MS = 300;   // Total migration
+private static final long TOTAL_TIMEOUT_MS = 300;   // Alert only: ABORT logs past it and still restores
 private static final long LOCK_TIMEOUT_MS = 50;     // Lock acquisition
 ```
 

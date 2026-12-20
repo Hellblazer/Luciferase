@@ -41,6 +41,12 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
     protected final List<ID> entityIds;
     protected       byte     childrenMask = 0;
 
+    // A split the index declined because every entity mapped to one child (see recordDeclinedSplit). Read and written
+    // only under the index's write lock, like the rest of the node's structure.
+    private int     splitDeclinedAtCount = 0;
+    private SpatialKey<?> splitDeclinedChild = null;
+    private boolean splitChildRetryUsed  = false;
+
     /**
      * Create a node with default max entities (10)
      */
@@ -63,6 +69,23 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
 
     @Override
     public boolean addEntity(ID entityId) {
+        if (entityId == null) {
+            throw new IllegalArgumentException("Entity ID cannot be null");
+        }
+        // An entity added by any path other than an insert at this node's position (spanning, redistribution, a
+        // balancer) may map to another child than the one the declined split saw, so the record no longer holds.
+        clearDeclinedSplit();
+        return addEntityKeepingSplitRecord(entityId);
+    }
+
+    /**
+     * Add an entity the way {@link #addEntity} does, but keep the record of a declined split. Only the insert at this
+     * node's own position uses it: that caller compares the new entity's child cell with the record afterwards
+     * ({@link #shouldRetrySplit}), so the record stays valid.
+     *
+     * @return whether the node is now over its split threshold
+     */
+    public boolean addEntityKeepingSplitRecord(ID entityId) {
         if (entityId == null) {
             throw new IllegalArgumentException("Entity ID cannot be null");
         }
@@ -91,6 +114,7 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
     @Override
     public void clearEntities() {
         entityIds.clear();
+        clearDeclinedSplit();
     }
 
     @Override
@@ -168,7 +192,62 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
         if (entityId == null) {
             return false;
         }
-        return entityIds.remove(entityId);
+        var removed = entityIds.remove(entityId);
+        // Removing an entity cannot make a declined split possible: the rest still share one child. But a node that
+        // has shrunk to under half the declined count is a different node for the doubling rule, so start over.
+        if (removed && splitDeclinedAtCount != 0 && entityIds.size() * 2 < splitDeclinedAtCount) {
+            clearDeclinedSplit();
+        }
+        return removed;
+    }
+
+    /**
+     * Whether the index should try to split this over-full node now. A split the index declined (every entity mapped to
+     * one child, so splitting would only move them all down a level) is not tried again on every insert, because each
+     * try rebuilds the redistribution map from all the entities. It is tried again when the entity count has doubled
+     * since it was declined, and once when an entity arrives that maps to a different child than the one the declined
+     * split found. Either way the number of tries for n inserts into one cell is O(log n).
+     *
+     * @param newEntityChild the child cell the entity just inserted maps to, found the way the index's subdivision
+     *                       finds it; compared by {@code equals} with the cell recorded when the split was declined.
+     *                       May be null when {@link #hasDeclinedSplit()} is false.
+     */
+    public boolean shouldRetrySplit(SpatialKey<?> newEntityChild) {
+        if (splitDeclinedAtCount == 0) {
+            return true;
+        }
+        if (getEntityCount() >= 2 * splitDeclinedAtCount) {
+            return true;
+        }
+        return !splitChildRetryUsed && newEntityChild != null && !newEntityChild.equals(splitDeclinedChild);
+    }
+
+    /** Whether a declined split is on record, which is when the caller needs the new entity's child cell. */
+    public boolean hasDeclinedSplit() {
+        return splitDeclinedAtCount != 0;
+    }
+
+    /**
+     * Record that the split was tried with the current entity count and declined.
+     *
+     * @param child the one child cell the subdivision found for every entity, which is why it declined
+     */
+    public void recordDeclinedSplit(SpatialKey<?> child) {
+        // A second decline at the same or a later count after a different-child retry has used up that retry: until
+        // the count doubles, only the doubling rule applies, so alternating cells cannot cause a try per insert.
+        var wasRetry = splitDeclinedAtCount != 0 && getEntityCount() < 2 * splitDeclinedAtCount;
+        splitChildRetryUsed = wasRetry;
+        if (!wasRetry) {
+            splitDeclinedAtCount = getEntityCount();
+        }
+        splitDeclinedChild = child;
+    }
+
+    /** Forget a declined split: the node was split, emptied, shrank, or is being reused. */
+    public void clearDeclinedSplit() {
+        splitDeclinedAtCount = 0;
+        splitDeclinedChild = null;
+        splitChildRetryUsed = false;
     }
 
     /**

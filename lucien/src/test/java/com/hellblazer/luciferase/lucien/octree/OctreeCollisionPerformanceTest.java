@@ -19,7 +19,6 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import org.junit.jupiter.api.Tag;
 
 /**
@@ -45,7 +44,6 @@ public class OctreeCollisionPerformanceTest {
     @Test
     @Timeout(value = 10, unit = TimeUnit.SECONDS)
     void testBoundedEntityCollisionPerformance() {
-        assumeFalse(isRunningInCI(), "Skipping performance test in CI environment");
 
         // Test performance with bounded entities
         int entityCount = 300;
@@ -84,7 +82,6 @@ public class OctreeCollisionPerformanceTest {
     @Test
     @Timeout(value = 15, unit = TimeUnit.SECONDS)
     void testHighDensityCollisionPerformance() {
-        assumeFalse(isRunningInCI(), "Skipping performance test in CI environment");
 
         // Test performance with high entity density (many collisions expected)
         int entityCount = 500;
@@ -122,7 +119,6 @@ public class OctreeCollisionPerformanceTest {
     @Test
     @Timeout(value = 10, unit = TimeUnit.SECONDS)
     void testLowDensityCollisionPerformance() {
-        assumeFalse(isRunningInCI(), "Skipping performance test in CI environment");
 
         // Test performance with low entity density (few collisions expected)
         int entityCount = 1000;
@@ -164,7 +160,6 @@ public class OctreeCollisionPerformanceTest {
     @Test
     @Timeout(value = 15, unit = TimeUnit.SECONDS)
     void testMixedEntityTypePerformance() {
-        assumeFalse(isRunningInCI(), "Skipping performance test in CI environment");
 
         // Test performance with mixed point and bounded entities
         int pointEntities = 400;
@@ -211,7 +206,6 @@ public class OctreeCollisionPerformanceTest {
     @Test
     @Timeout(value = 20, unit = TimeUnit.SECONDS)
     void testScalabilityBenchmark() {
-        assumeFalse(isRunningInCI(), "Skipping performance test in CI environment");
 
         // Test how performance scales with entity count
         int[] entityCounts = { 100, 250, 500, 1000, 2000 };
@@ -240,7 +234,6 @@ public class OctreeCollisionPerformanceTest {
     @Test
     @Timeout(value = 10, unit = TimeUnit.SECONDS)
     void testSpatialLocalityPerformance() {
-        assumeFalse(isRunningInCI(), "Skipping performance test in CI environment");
 
         // Test performance when entities are spatially clustered
         int clusterCount = 5;
@@ -280,7 +273,6 @@ public class OctreeCollisionPerformanceTest {
     @Test
     @Timeout(value = 15, unit = TimeUnit.SECONDS)
     void testUpdatePerformance() {
-        assumeFalse(isRunningInCI(), "Skipping performance test in CI environment");
 
         // Test performance when entities are frequently updated (moving entities)
         int entityCount = 500;
@@ -314,7 +306,6 @@ public class OctreeCollisionPerformanceTest {
     @Test
     @Timeout(value = 10, unit = TimeUnit.SECONDS)
     void testWorstCaseScenario() {
-        assumeFalse(isRunningInCI(), "Skipping performance test in CI environment");
 
         // Worst case: all entities at the same position (maximum collisions)
         int entityCount = 200; // Reduced for worst case
@@ -399,8 +390,4 @@ public class OctreeCollisionPerformanceTest {
         return entities;
     }
 
-    private boolean isRunningInCI() {
-        return "true".equals(System.getenv("CI")) || "true".equals(System.getProperty("CI")) || "true".equals(
-        System.getenv("GITHUB_ACTIONS"));
-    }
 }

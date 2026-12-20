@@ -62,11 +62,13 @@ class PerformanceTagGuardTest {
     /** Simple class name to the reason it may stay untagged. Add an entry only with a written reason. */
     private static final Map<String, String> ALLOWLIST = Map.of(
         "ConcurrentKNNStressTest",
-        "Runs in the default cycle today with no gate: a thread-safety check with bounded runtime, not a timing "
-        + "assertion. Tagging it would remove it from the default run (Luciferase-vsgz8).",
+        "Since Luciferase-wc18u: seeded Random, a fixed query count per thread, no sleeps, and a 60-second hang "
+        + "guard. Thread interleaving still varies between runs; the assertions hold for every interleaving. It "
+        + "asserts thread safety and result completeness, never a time or a rate.",
         "PrismStressTest",
-        "Runs in the default cycle today with no gate and a @Timeout per test. Tagging it would remove it from the "
-        + "default run (Luciferase-vsgz8).");
+        "Split by Luciferase-wc18u: the wall-clock and heap-delta bounds are separate @Tag(\"performance\") "
+        + "methods, and the other methods are correctness checks that stay in the default run, so the class "
+        + "cannot carry the tag.");
 
     /** Fewer performance-named classes with test methods than this means the scan is not seeing the test classes. */
     private static final int MIN_CLASSES_WITH_TESTS = 30;

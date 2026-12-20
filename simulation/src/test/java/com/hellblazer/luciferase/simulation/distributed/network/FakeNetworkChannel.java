@@ -14,7 +14,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Testable in-memory network channel implementation.
+ * Testable in-memory network channel implementation (test code since Luciferase-8znoq.75).
  * Simulates network latency and packet loss for testing distributed scenarios.
  */
 public class FakeNetworkChannel implements BubbleNetworkChannel {
@@ -98,8 +98,7 @@ public class FakeNetworkChannel implements BubbleNetworkChannel {
 
         // If no latency, deliver immediately
         if (networkLatencyMs == 0) {
-            message.action.run();
-            outboundMessages.remove(message);
+            deliverOnce(message);
         } else {
             scheduleDelivery(message);
         }
@@ -133,8 +132,7 @@ public class FakeNetworkChannel implements BubbleNetworkChannel {
 
         // If no latency, deliver immediately
         if (networkLatencyMs == 0) {
-            message.action.run();
-            outboundMessages.remove(message);
+            deliverOnce(message);
         } else {
             scheduleDelivery(message);
         }
@@ -168,8 +166,7 @@ public class FakeNetworkChannel implements BubbleNetworkChannel {
 
         // If no latency, deliver immediately
         if (networkLatencyMs == 0) {
-            message.action.run();
-            outboundMessages.remove(message);
+            deliverOnce(message);
         } else {
             scheduleDelivery(message);
         }
@@ -225,18 +222,11 @@ public class FakeNetworkChannel implements BubbleNetworkChannel {
     }
 
     /**
-     * Shutdown this network channel and clean up resources.
+     * Shutdown this network channel and clean up resources. Delayed deliveries still queued are cancelled:
+     * a graceful shutdown would wait for each of them to come due in wall time (Luciferase-uxsji).
      */
     public void shutdown() {
-        scheduler.shutdown();
-        try {
-            if (!scheduler.awaitTermination(5, TimeUnit.SECONDS)) {
-                scheduler.shutdownNow();
-            }
-        } catch (InterruptedException e) {
-            scheduler.shutdownNow();
-            Thread.currentThread().interrupt();
-        }
+        scheduler.shutdownNow();
         NETWORK.remove(nodeId);
         log.debug("Network channel shut down: {}", nodeId);
     }
@@ -254,22 +244,37 @@ public class FakeNetworkChannel implements BubbleNetworkChannel {
      * Deliver all pending messages immediately (for testing).
      */
     public void flushPendingMessages() {
-        var iterator = outboundMessages.iterator();
-        while (iterator.hasNext()) {
-            var message = iterator.next();
+        for (var message : outboundMessages) {
             if (clock.currentTimeMillis() >= message.deliveryTimeMs) {
-                message.action.run();
-                iterator.remove();
+                deliverOnce(message);
             }
         }
+    }
+
+    /**
+     * Run the message's action exactly once, whichever of the scheduler, a flush or the sender reaches it first:
+     * taking the message off the queue is the claim, and only the caller that took it runs the action.
+     */
+    private void deliverOnce(PendingMessage message) {
+        if (outboundMessages.remove(message)) {
+            message.action.run();
+        }
+    }
+
+    /**
+     * Deliver the messages whose delivery time the clock has reached; called by
+     * {@code DistributedBubbleNode.processTick()} through {@link BubbleNetworkChannel#deliverPending()}.
+     */
+    @Override
+    public void deliverPending() {
+        flushPendingMessages();
     }
 
     private void scheduleDelivery(PendingMessage message) {
         long delayMs = Math.max(0, message.deliveryTimeMs - clock.currentTimeMillis());
         scheduler.schedule(() -> {
             try {
-                message.action.run();
-                outboundMessages.remove(message);
+                deliverOnce(message);
             } catch (Exception e) {
                 log.error("Error delivering message", e);
             }

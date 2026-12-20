@@ -38,11 +38,6 @@ class FrameTimePaneTest extends JavaFXTestBase {
      */
     @Test
     void testRollingAverage() throws Exception {
-        if ("true".equals(System.getenv("CI"))) {
-            System.out.println("Skipping JavaFX test in CI environment");
-            return;
-        }
-
         runOnFxThreadAndWait(() -> {
             var pane = new FrameTimePane();
 
@@ -73,11 +68,6 @@ class FrameTimePaneTest extends JavaFXTestBase {
      */
     @Test
     void testFPSCalculation() throws Exception {
-        if ("true".equals(System.getenv("CI"))) {
-            System.out.println("Skipping JavaFX test in CI environment");
-            return;
-        }
-
         runOnFxThreadAndWait(() -> {
             var pane = new FrameTimePane();
 
@@ -116,11 +106,6 @@ class FrameTimePaneTest extends JavaFXTestBase {
      */
     @Test
     void testPaneInitialization() throws Exception {
-        if ("true".equals(System.getenv("CI"))) {
-            System.out.println("Skipping JavaFX test in CI environment");
-            return;
-        }
-
         runOnFxThreadAndWait(() -> {
             var pane = new FrameTimePane();
             assertNotNull(pane, "Pane should be created");
@@ -136,11 +121,6 @@ class FrameTimePaneTest extends JavaFXTestBase {
      */
     @Test
     void testPartialFill() throws Exception {
-        if ("true".equals(System.getenv("CI"))) {
-            System.out.println("Skipping JavaFX test in CI environment");
-            return;
-        }
-
         runOnFxThreadAndWait(() -> {
             var pane = new FrameTimePane();
 
@@ -160,11 +140,6 @@ class FrameTimePaneTest extends JavaFXTestBase {
      */
     @Test
     void testZeroFrameTime() throws Exception {
-        if ("true".equals(System.getenv("CI"))) {
-            System.out.println("Skipping JavaFX test in CI environment");
-            return;
-        }
-
         runOnFxThreadAndWait(() -> {
             var pane = new FrameTimePane();
 

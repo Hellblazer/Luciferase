@@ -25,7 +25,6 @@ import com.hellblazer.luciferase.simulation.config.WorldBounds;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -309,7 +308,6 @@ class MultiBubbleSimulationTest {
 
     @Test
     @Tag("performance")
-    @DisabledIfEnvironmentVariable(named = "CI", matches = "true", disabledReason = "Flaky memory test: GC behavior and memory growth vary in CI environments")
     void testMemoryStability_1000Ticks_Under100mbGrowth() throws InterruptedException {
         simulation = new MultiBubbleSimulation(9, (byte) 2, 200, WorldBounds.DEFAULT, new FlockingBehavior());
 

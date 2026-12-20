@@ -20,7 +20,6 @@ package com.hellblazer.luciferase.simulation.causality;
 import com.hellblazer.luciferase.simulation.delos.mock.MockFirefliesView;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import java.util.*;
 import java.util.concurrent.*;
@@ -76,7 +75,7 @@ class EntityMigrationStateMachineConcurrencyTest {
             });
         }
 
-        assertTrue(latch.await(5, TimeUnit.SECONDS), "Should complete within timeout");
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Should complete within timeout");
         executor.shutdown();
 
         // EXACTLY one thread must succeed (the single-owner invariant). assertTrue(>0) was vacuous: it passed
@@ -90,11 +89,25 @@ class EntityMigrationStateMachineConcurrencyTest {
         assertNotNull(finalState, "Entity should have a state");
     }
 
-    @DisabledIfEnvironmentVariable(
-        named = "CI",
-        matches = "true",
-        disabledReason = "Race condition test: 50ms FSM stabilization delay insufficient under CI load (expected 2 migrating, saw 0)"
-    )
+    /**
+     * Transition to MIGRATING_OUT, retrying while the entity is not yet tracked: the initializing thread runs
+     * concurrently, so a transition that arrives first finds nothing (fromState is null for "not found"). The
+     * 10 s limit is a hang guard.
+     */
+    private void transitionOnceInitialized(UUID id) {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        try {
+            while (System.nanoTime() < deadline) {
+                if (fsm.transition(id, EntityMigrationState.MIGRATING_OUT).fromState != null) {
+                    return;
+                }
+                Thread.sleep(1);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     @Test
     void testConcurrentInitializeAndTransition() throws InterruptedException {
         // One thread initializing, others transitioning
@@ -119,7 +132,7 @@ class EntityMigrationStateMachineConcurrencyTest {
         for (int i = 0; i < 3; i++) {
             executor.submit(() -> {
                 try {
-                    fsm.transition(entity2, EntityMigrationState.MIGRATING_OUT);
+                    transitionOnceInitialized(entity2);
                 } finally {
                     latch.countDown();
                 }
@@ -130,18 +143,18 @@ class EntityMigrationStateMachineConcurrencyTest {
         for (int i = 0; i < 2; i++) {
             executor.submit(() -> {
                 try {
-                    fsm.transition(entity3, EntityMigrationState.MIGRATING_OUT);
+                    transitionOnceInitialized(entity3);
                 } finally {
                     latch.countDown();
                 }
             });
         }
 
-        assertTrue(latch.await(5, TimeUnit.SECONDS), "Should complete within timeout");
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Should complete within timeout");
         executor.shutdown();
 
-        // Wait for FSM internal state to stabilize after thread completion
-        Thread.sleep(50);
+        // No stabilization delay: every task counts the latch down after its last FSM call, so the FSM state is
+        // complete and visible here (CountDownLatch gives the happens-before edge).
 
         // Verify state consistency
         assertEquals(3, fsm.getEntityCount(), "Should have 3 entities");
@@ -199,7 +212,7 @@ class EntityMigrationStateMachineConcurrencyTest {
             });
         }
 
-        assertTrue(latch.await(10, TimeUnit.SECONDS), "Should complete within timeout");
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Should complete within timeout");
         executor.shutdown();
 
         // Verify state consistency despite concurrent modifications
@@ -245,7 +258,7 @@ class EntityMigrationStateMachineConcurrencyTest {
             });
         }
 
-        assertTrue(latch.await(10, TimeUnit.SECONDS), "Should complete within timeout");
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Should complete within timeout");
         executor.shutdown();
 
         // Verify metrics
@@ -307,11 +320,11 @@ class EntityMigrationStateMachineConcurrencyTest {
             });
         }
 
-        assertTrue(latch.await(10, TimeUnit.SECONDS), "Should complete within timeout");
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Should complete within timeout");
         executor.shutdown();
 
-        // Wait for FSM internal state to stabilize after thread completion
-        Thread.sleep(50);
+        // No stabilization delay: every task counts the latch down after its last FSM call, so the FSM state is
+        // complete and visible here (CountDownLatch gives the happens-before edge).
 
         // Verify queries completed without errors
         assertTrue(queryResults.size() > 0, "Should have query results");
@@ -359,10 +372,10 @@ class EntityMigrationStateMachineConcurrencyTest {
             });
         }
 
-        // With 5 second timeout - if no deadlock, this passes
-        boolean completed = latch.await(5, TimeUnit.SECONDS);
+        // With a 60 second hang guard - if no deadlock, this passes
+        boolean completed = latch.await(60, TimeUnit.SECONDS);
         executor.shutdownNow();
 
-        assertTrue(completed, "Should complete without deadlock within 5 seconds");
+        assertTrue(completed, "Should complete without deadlock within 60 seconds");
     }
 }

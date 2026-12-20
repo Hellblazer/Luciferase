@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.esvt.app;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvt.core.ESVTData;
 import com.hellblazer.luciferase.esvt.core.ESVTNodeUnified;
 import com.hellblazer.luciferase.esvt.io.ESVTDeserializer;
@@ -48,14 +49,20 @@ public class ESVTInspectMode {
 
     private final ESVTCommandLine.Config config;
     private final PrintStream out;
+    private final Clock clock;
 
     public ESVTInspectMode(ESVTCommandLine.Config config) {
         this(config, System.out);
     }
 
     public ESVTInspectMode(ESVTCommandLine.Config config, PrintStream out) {
+        this(config, out, Clock.system());
+    }
+
+    public ESVTInspectMode(ESVTCommandLine.Config config, PrintStream out, Clock clock) {
         this.config = config;
         this.out = out;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     /**
@@ -142,10 +149,10 @@ public class ESVTInspectMode {
             result.fileSize = Files.size(path);
             result.lastModified = Files.getLastModifiedTime(path).toMillis();
 
-            var startTime = System.nanoTime();
+            var startTime = clock.nanoTime();
             var deserializer = new ESVTDeserializer();
             result.data = deserializer.deserialize(path);
-            result.loadTimeMs = (System.nanoTime() - startTime) / 1_000_000.0;
+            result.loadTimeMs = (clock.nanoTime() - startTime) / 1_000_000.0;
 
         } catch (IOException e) {
             result.errorMessage = e.getMessage();

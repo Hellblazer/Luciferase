@@ -38,6 +38,13 @@ public class DSOCPerformanceTest {
     
     private EntityIDGenerator<LongEntityID> idGenerator;
     
+    /**
+     * Insertion level. The scenes are 1000 wide and a level-10 cell is 2048 wide, so at level 10 every entity
+     * lands in one node, each insert re-runs the subdivision check on it, and the 50000-entity scenes did not
+     * finish in 20 minutes (loaded laptop, 2026-12-20). A level-14 cell is 128 wide (Luciferase-uudjf).
+     */
+    private static final byte SCENE_LEVEL = 14;
+
     @BeforeEach
     public void setup() {
         idGenerator = new SequentialLongIDGenerator();
@@ -106,9 +113,9 @@ public class DSOCPerformanceTest {
         System.out.printf("  Without DSOC: %.2f ms/frame\n", withoutDSOC / 100.0);
         System.out.printf("  With DSOC:    %.2f ms/frame\n", withDSOC / 100.0);
         System.out.printf("  Speedup:      %.2fx\n", (double)withoutDSOC / withDSOC);
-        System.out.printf("  Occlusion Rate: %.1f%%\n", 100.0 * (double)stats.get("entityOcclusionRate"));
+        System.out.printf("  Occlusion Rate: %.1f%%\n", 100.0 * rate(stats, "entityOcclusionRate"));
         System.out.printf("  Active TBVs: %d\n", stats.get("activeTBVs"));
-        System.out.printf("  TBV Hit Rate: %.1f%%\n", 100.0 * (double)stats.get("tbvHitRate"));
+        System.out.printf("  TBV Hit Rate: %.1f%%\n", 100.0 * rate(stats, "tbvHitRate"));
     }
     
     private void populateScene(com.hellblazer.luciferase.lucien.AbstractSpatialIndex<?, LongEntityID, String> index,
@@ -123,7 +130,7 @@ public class DSOCPerformanceTest {
                 50 + random.nextFloat() * 900,
                 50 + random.nextFloat() * 900
             );
-            index.insert(id, position, (byte)10, "Entity" + i);
+            index.insert(id, position, SCENE_LEVEL, "Entity" + i);
         }
         
         // Add occluders
@@ -140,7 +147,7 @@ public class DSOCPerformanceTest {
                 new Point3f(x + 50, y + 50, z + 10)
             );
             
-            index.insert(id, position, (byte)10, "Occluder" + i, bounds);
+            index.insert(id, position, SCENE_LEVEL, "Occluder" + i, bounds);
         }
     }
     
@@ -264,7 +271,7 @@ public class DSOCPerformanceTest {
                 50 + random.nextFloat() * 900,
                 50 + random.nextFloat() * 900
             );
-            octree.insert(id, position, (byte)10, "Static" + i);
+            octree.insert(id, position, SCENE_LEVEL, "Static" + i);
         }
         
         // Add dynamic entities
@@ -275,7 +282,7 @@ public class DSOCPerformanceTest {
                 50 + random.nextFloat() * 900,
                 50 + random.nextFloat() * 900
             );
-            octree.insert(id, position, (byte)10, "Dynamic" + i);
+            octree.insert(id, position, SCENE_LEVEL, "Dynamic" + i);
             
             dynamicEntities.add(id);
             velocities.put(id, new Vector3f(
@@ -320,7 +327,7 @@ public class DSOCPerformanceTest {
                         newPos.z = Math.max(1, Math.min(999, newPos.z));
                     }
                     
-                    octree.updateEntity(id, newPos, (byte)10);
+                    octree.updateEntity(id, newPos, SCENE_LEVEL);
                 }
             }
             
@@ -338,7 +345,16 @@ public class DSOCPerformanceTest {
         System.out.printf("  Average frame time: %.2f ms\n", totalTime / 100_000_000.0);
         System.out.printf("  Average visible entities: %d\n", visibleCount / 100);
         System.out.printf("  Active TBVs: %d\n", stats.get("activeTBVs"));
-        System.out.printf("  TBV Hit Rate: %.1f%%\n", 100.0 * (double)stats.get("tbvHitRate"));
-        System.out.printf("  Entity Occlusion Rate: %.1f%%\n", 100.0 * (double)stats.get("entityOcclusionRate"));
+        System.out.printf("  TBV Hit Rate: %.1f%%\n", 100.0 * rate(stats, "tbvHitRate"));
+        System.out.printf("  Entity Occlusion Rate: %.1f%%\n", 100.0 * rate(stats, "entityOcclusionRate"));
+    }
+
+    /**
+     * The statistics snapshot carries the rate keys only once a frame has run. A scene whose Z-buffer never
+     * activates runs no frame, so the rate is absent and reads as 0.
+     */
+    private static double rate(Map<String, Object> stats, String key) {
+        var value = stats.get(key);
+        return value instanceof Number n ? n.doubleValue() : 0.0;
     }
 }

@@ -47,9 +47,10 @@ package com.hellblazer.luciferase.simulation.distributed.migration;
  * </pre>
  *
  * @param phaseTimeoutMs      Timeout for each migration phase (prepare/commit/abort) in milliseconds
- * @param totalTimeoutMs      Total timeout for entire migration in milliseconds. Checked in ABORT only: it
- *                            decides whether a rollback may still run. It does not fail a migration that has
- *                            reached the destination (see {@link CrossProcessMigration}).
+ * @param totalTimeoutMs      Total timeout for entire migration in milliseconds. Checked in ABORT only, as an
+ *                            alert: an ABORT that starts past it logs the overrun and still restores the
+ *                            entity. It does not fail a migration that has reached the destination (see
+ *                            {@link CrossProcessMigration}).
  * @param lockRetryIntervalNs Retry interval for lock acquisition attempts in nanoseconds
  * @param maxLockRetries      Maximum number of lock acquisition retry attempts; together with
  *                            {@code lockRetryIntervalNs} this bounds the lock wait (retries x interval)

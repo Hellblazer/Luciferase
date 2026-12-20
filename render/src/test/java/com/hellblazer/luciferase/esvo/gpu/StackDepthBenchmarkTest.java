@@ -16,7 +16,6 @@
  */
 package com.hellblazer.luciferase.esvo.gpu;
 
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.DisplayName;
 
@@ -32,8 +31,6 @@ import org.junit.jupiter.api.Tag;
  * - Consistency of rendering across depth configurations
  * - Build options correctness for different scenarios
  */
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Requires OpenCL/GPU hardware not available in CI (native OpenCL renderer context) — Luciferase-41a")
 @Tag("performance")
 class StackDepthBenchmarkTest {
 
