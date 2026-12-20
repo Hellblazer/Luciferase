@@ -41,8 +41,8 @@ animation/VolumeAnimatorGhostTest.java
 bubble/EntityRetentionTest.java
 bubble/FourBubbleGridMigrationTest.java
 bubble/MultiBubbleSimulationTest.java
-bubble/SimulationBubbleTest.java
 bubble/SimulationBubblePerformanceTest.java
+bubble/SimulationBubbleTest.java
 causality/EntityMigrationStateMachineConcurrencyTest.java
 causality/EntityMigrationTimeoutIntegrationTest.java
 distributed/grid/GridMultiBubbleSimulationTest.java

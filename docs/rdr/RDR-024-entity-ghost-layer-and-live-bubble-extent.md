@@ -417,7 +417,7 @@ ownership of an entity drops any ghost it holds of that id, so no bubble holds
 an entity as both owned and ghost at any point in the tick.
 
 **Live entity box.** `EnhancedBubble` gains `entityBox()`, computed at the
-snapshot. `bounds()` has the same values, except that a bubble with no entity has no bounds (Luciferase-59ui2); it has readers in topology and VON code
+snapshot. `bounds()` is the box of the entities. It no longer starts at the level's root cell, so a bubble with no entity has none, and a bubble that was never moved no longer includes the root cell (Luciferase-59ui2); it has readers in topology and VON code
 (VON: the Voronoi overlay network that finds neighbouring bubbles). Its
 root-cell starting value was removed by bead `Luciferase-59ui2`: a bubble with
 no entity has no bounds.
@@ -469,7 +469,7 @@ exchange between hosts, mobile bubbles, and lucien's element ghost layer.
 | Behaviour contract | `EntityBehavior` | Add `sensingRadius()` and the perception overload |
 | Bubble | `EnhancedBubble` | Add per-entity record fields, take-record and put-record, snapshot, `entityBox()` |
 | Moving an entity between bubbles | `BubbleSplitter`, `BubbleMerger`, `TetrahedralMigration`, the demo's `moveEntity` | Change: move the whole record, rollback paths included |
-| Box for topology and VON code | `bounds()`, `BubbleBoundsTracker` | Same values, except that a bubble with no entity has no bounds (Luciferase-59ui2); rebuilt on read, not on every move |
+| Box for topology and VON code | `bounds()`, `BubbleBoundsTracker` | The box of the entities. It no longer starts at the level's root cell, so a bubble with no entity has none, and a bubble that was never moved no longer includes the root cell (Luciferase-59ui2); rebuilt on read, not on every move |
 | Earlier ghost code | `GhostChannel`, `InMemoryGhostChannel`, `P2PGhostChannel`, `GhostStateManager`, `GhostLifecycleStateMachine`, `BubbleGhostCoordinator`, `SimulationGhostEntity`, `GhostBoundarySync`, `BubbleGhostManager`, `GhostSyncVONIntegration`, `SameServerOptimizer`, `ServerRegistry`, `GridGhostSyncAdapter`, `GridBoundaryDetector`, `GridMultiBubbleSimulation`, `MultiBubbleSimulation`, `BubbleDynamicsManager` | Not used by this RDR's ghost layer, not changed by this RDR |
 | Adapter of the non-demo grid | `TetreeGhostSyncAdapter` | A separate older layer, used only by `MultiBubbleSimulation`. Bead `Luciferase-pq144` changed it: it registers its bubbles (a split's children too) and sends an entity within the constant margin 10 of a neighbour's box, so the non-demo grid now forms ghosts. It writes them to a private store that no behaviour reads, and its margin is not tied to any sensing radius. This RDR's ghost rule does not use it |
 

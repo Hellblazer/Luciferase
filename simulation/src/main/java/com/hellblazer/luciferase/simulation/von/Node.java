@@ -35,9 +35,9 @@ public interface Node {
      * Get the current position of this node.
      * <p>
      * For bubbles, this is the tetrahedral centroid of bounds
-     * computed from entity positions.
+     * computed from entity positions. A bubble that holds no entity has no bounds and reports the origin.
      *
-     * @return Current position (bubble centroid)
+     * @return Current position (bubble centroid), the origin for an empty bubble
      */
     Point3d position();
 
@@ -46,7 +46,7 @@ public interface Node {
      * <p>
      * Uses TetreeKey + RDGCS coordinates (NOT AABB).
      *
-     * @return Tetrahedral bounds
+     * @return Tetrahedral bounds, or {@code null} when the node holds no entity (Luciferase-59ui2)
      */
     BubbleBounds bounds();
 

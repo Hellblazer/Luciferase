@@ -1,6 +1,6 @@
 # VoN AoI Baseline Benchmarks
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
 **Status**: Current
 
 This directory archives JMH baseline results for RDR-003 Phase 0. Each file is the
@@ -316,8 +316,8 @@ At cold cache, linear scan beats Tetree by 3-32× across all measured N.
 
 `SpatialNeighborIndex.findKNearest` and `findClosestTo` are rewritten as
 flat-map linear scans. ALL read paths in `SpatialNeighborIndex` now route
-through the `ConcurrentHashMap` flat store. The `Tetree` mirror is retained
-as architectural option but no read path consumes it.
+through the `ConcurrentHashMap` flat store. The `Tetree` mirror was later
+removed (Luciferase-ilong): no read path consumed it.
 
 Rationale: the cold-cache cliff (688 ms at N=100K) is catastrophic for any
 realistic tick budget. Production cache-miss rate is unmeasured but the

@@ -78,7 +78,7 @@ public class JoinProtocol {
         Objects.requireNonNull(position, "position cannot be null");
 
         // Serialise concurrent joins so steps 1-5 below see a consistent index.
-        // Without this, two concurrent joiners each call findOverlapping before
+        // Without this, two concurrent joiners each look for neighbours in the index before
         // either inserts, miss each other, and form a permanent neighbor-link
         // gap (see class JavaDoc / Luciferase-x0t).
         synchronized (joinLock) {
