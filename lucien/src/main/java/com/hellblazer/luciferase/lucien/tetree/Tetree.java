@@ -895,15 +895,18 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
      *       {@link Tet} queries; exact 12-DOP box-vs-tet test for {@link Spatial.aabt.Box} queries).</li>
      * </ol>
      *
-     * <p>For {@link Tet} queries the 12-DOP tet-vs-tet test removes most AABB false positives —
-     * benchmarks showed 50-80% candidate reduction for tet-shaped queries — but it is conservative, not
-     * exact: it never drops a truly intersecting node, and it may keep some disjoint ones because the
-     * edge-edge separating axes are not tested (see {@link Tet#mayIntersectTet12DOP(Tet)}). The returned
+     * <p>For {@link Tet} queries the 12-DOP tet-vs-tet test removes AABB false positives, but how many it removes has
+     * not been measured for this method: {@code AABTvAABBBenchmark} measures {@link Tet#intersectingBound}, a box-vs-tet
+     * test against the query's AABB, not this tet-vs-tet filter over tree nodes, so its figures do not apply here. The
+     * test is conservative, not exact: it never drops a truly intersecting node, and it may keep some disjoint ones
+     * because the edge-edge separating axes are not tested (see {@link Tet#mayIntersectTet12DOP(Tet)}). The returned
      * node set is therefore a superset of the nodes that truly intersect a {@link Tet} query, and the nodes
      * are not refined further here; {@link #findCollisionsInRegion(Spatial)} refines each entity exactly.</p>
      *
      * <p>This method does NOT replace the existing AABB traversal — it is an opt-in path for
-     * callers that hold a {@code Spatial.aabt} query bound and want tighter filtering.</p>
+     * callers that hold a {@code Spatial.aabt} query bound and want tighter filtering. Its only main-source
+     * caller is {@link #findCollisionsInRegion(Spatial)}, which refines per entity; a caller that needs an
+     * exact node set has to refine the nodes itself.</p>
      *
      * @param queryBound the query volume; may be a {@link Spatial.aabt.Box} or a {@link Tet}
      * @return stream of nodes that pass the AABB candidate scan and the AABT intersection test
@@ -934,8 +937,10 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
      * Find collisions between entities within the given region.
      *
      * <p>When {@code region} is a {@link Spatial.aabt} (e.g., a {@link Tet}), this override uses
-     * {@link #boundingFiltered(Spatial.aabt)} instead of plain AABB traversal to reduce false-positive
-     * candidate nodes by 50-80% for tet-shaped queries.  For all other {@link Spatial} types, it
+     * {@link #boundingFiltered(Spatial.aabt)} instead of plain AABB traversal to drop false-positive
+     * candidate nodes for tet-shaped queries (the size of the reduction has not been measured for this method, see
+     * {@link #boundingFiltered(Spatial.aabt)}); entities are then refined exactly.  For all other
+     * {@link Spatial} types, it
      * delegates to the base-class AABB path.</p>
      *
      * @param region the spatial volume to search within
@@ -1689,27 +1694,12 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
 
     @Override
     protected List<TetreeKey<? extends TetreeKey<?>>> getChildNodes(TetreeKey<? extends TetreeKey<?>> tetIndex) {
-        List<TetreeKey<? extends TetreeKey<?>>> children = new ArrayList<>();
-        Tet parentTet = Tet.tetrahedron(tetIndex);
-        byte level = parentTet.l();
+        return nearestPresentDescendants(tetIndex);
+    }
 
-        if (level >= maxDepth) {
-            return children; // No children possible at max depth
-        }
-
-        // Use the t8code-compliant Tet.child() method to generate the 8 children
-        // This ensures proper Bey refinement scheme and correct connectivity
-        for (int childIndex = 0; childIndex < TetreeConnectivity.CHILDREN_PER_TET; childIndex++) {
-            Tet childTet = parentTet.child(childIndex);
-            TetreeKey<? extends TetreeKey<?>> childSFCIndex = childTet.tmIndex();
-
-            // Only add if child exists in spatial index
-            if (spatialIndex.containsKey(childSFCIndex)) {
-                children.add(childSFCIndex);
-            }
-        }
-
-        return children;
+    @Override
+    protected boolean hasNodeHierarchy() {
+        return true;
     }
 
     // These methods are now handled by AbstractSpatialIndex
@@ -1915,29 +1905,16 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         for (ID entityId : parentEntities) {
             Point3f entityPos = entityManager.getEntityPosition(entityId);
             if (entityPos != null) {
-                // Find which of the 8 children contains this entity
-                boolean assigned = false;
-                for (int childIndex = 0; childIndex < children.length; childIndex++) {
-                    Tet child = children[childIndex];
-                    if (child.contains(entityPos)) {
-                        TetreeKey<? extends TetreeKey<?>> childTetIndex = childIndices[childIndex];
-                        childEntityMap.computeIfAbsent(childTetIndex, k -> new ArrayList<>()).add(entityId);
-                        assigned = true;
-                        break;
-                    }
-                }
-
-                if (!assigned) {
-                    // Fallback: use locate method if direct containment fails
-                    Tet childTet = locate(entityPos, childLevel);
-                    childEntityMap.computeIfAbsent(childTet.tmIndex(), k -> new ArrayList<>()).add(entityId);
-                }
+                childEntityMap.computeIfAbsent(childContaining(children, childIndices, entityPos, childLevel),
+                                               k -> new ArrayList<>()).add(entityId);
             }
         }
 
         // Load-balancing declines a split that wouldn't redistribute; the 2:1-balance geometric path proceeds so
         // the finer child cell exists to satisfy the constraint against a finer neighbour (Luciferase-7gnh2).
         if (childEntityMap.size() == 1 && !forceGeometric) {
+            // The insert path uses this record to avoid asking again until the count doubles or another child appears
+            parentNode.recordDeclinedSplit(childEntityMap.keySet().iterator().next());
             return;
         }
 
@@ -1983,6 +1960,34 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
                 parentNode.setChildBit(i);
             }
         }
+    }
+
+    /**
+     * The key of the child of {@code children} that holds {@code position}: the first child that contains it, else the
+     * tetrahedron {@link #locate} finds. A point on a shared face is in more than one child, and the first wins.
+     */
+    private TetreeKey<? extends TetreeKey<?>> childContaining(Tet[] children, TetreeKey<?>[] childIndices,
+                                                              Point3f position, byte childLevel) {
+        for (int childIndex = 0; childIndex < children.length; childIndex++) {
+            if (children[childIndex].contains(position)) {
+                return childIndices[childIndex];
+            }
+        }
+        // Fallback: use locate method if direct containment fails
+        return locate(position, childLevel).tmIndex();
+    }
+
+    @Override
+    protected TetreeKey<? extends TetreeKey<?>> subdivisionChildOf(TetreeKey<? extends TetreeKey<?>> tetIndex,
+                                                                    byte level, Point3f position) {
+        var parentTet = Tet.tetrahedron(tetIndex);
+        var children = new Tet[8];
+        var childIndices = new TetreeKey[8];
+        for (int i = 0; i < 8; i++) {
+            children[i] = parentTet.child(i);
+            childIndices[i] = children[i].tmIndex();
+        }
+        return childContaining(children, childIndices, position, (byte) (level + 1));
     }
 
     @Override

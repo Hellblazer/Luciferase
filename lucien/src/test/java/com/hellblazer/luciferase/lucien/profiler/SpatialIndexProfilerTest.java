@@ -276,6 +276,28 @@ public class SpatialIndexProfilerTest {
     }
 
     @Test
+    public void testSubMillisecondSamplesAreReportedFractionally() {
+        var profiler = new SpatialIndexProfiler<>(new Octree<LongEntityID, String>(new SequentialLongIDGenerator()));
+
+        // 100 operations of 9 us, 18 us, ... 900 us: all under a millisecond, with exact known statistics. A report in
+        // whole milliseconds shows every one of these figures as 0.
+        for (var i = 1; i <= 100; i++) {
+            profiler.recordDuration(SpatialIndexProfiler.OperationType.QUERY_POINT, i * 9_000L);
+        }
+
+        var report = profiler.generateReport().operationReports.get(SpatialIndexProfiler.OperationType.QUERY_POINT);
+        assertEquals(100, report.count);
+        assertEquals(45.45, report.totalTimeMillis, 1e-9);
+        assertEquals(0.4545, report.avgTimeMillis, 1e-9);
+        assertEquals(0.009, report.minTimeMillis, 1e-9);
+        assertEquals(0.9, report.maxTimeMillis, 1e-9);
+        assertTrue(report.maxTimeMillis > 0 && report.maxTimeMillis < 1, "max " + report.maxTimeMillis);
+        assertEquals(0.459, report.p50TimeMillis, 1e-9);
+        assertEquals(0.864, report.p95TimeMillis, 1e-9);
+        assertEquals(0.9, report.p99TimeMillis, 1e-9);
+    }
+
+    @Test
     public void testErrorTracking() {
         var idGenerator = new SequentialLongIDGenerator();
         var octree = new Octree<LongEntityID, String>(idGenerator);

@@ -57,6 +57,16 @@ import org.junit.jupiter.api.Tag;
 @Tag("performance")
 public class DSOCPerformanceRegressionTest {
     
+    /**
+     * Edge of the cube the Octree and Tetree scenes fill. {@link #getValidPosition} draws positions in
+     * [0, 0.9]^3, sized for the Prism's unit domain; inserted at level 10 into an Octree or Tetree (a cell 2048 wide) all
+     * of them shared one node, so DSOC had nothing spatial to cull and the timing ratios were noise
+     * (Luciferase-uudjf). Those two indices get the scene scaled by this factor and inserted at level 14 (a cell 128
+     * wide); the Prism keeps the unit scene.
+     */
+    private static final float SCENE_SCALE = 1000f;
+    private static final byte  SCENE_LEVEL = 14;
+
     private DSOCConfiguration config;
     private static final int WARMUP_ITERATIONS = 100;
     private static final int MEASURE_ITERATIONS = 1000;
@@ -65,6 +75,14 @@ public class DSOCPerformanceRegressionTest {
                                                             // workload paths where DSOC's fixed cost dominates
                                                             // (Luciferase-4zf)
     
+    private static float scaleOf(AbstractSpatialIndex<?, LongEntityID, String> index) {
+        return index instanceof Prism ? 1f : SCENE_SCALE;
+    }
+
+    private static byte levelOf(AbstractSpatialIndex<?, LongEntityID, String> index) {
+        return index instanceof Prism ? (byte) 10 : SCENE_LEVEL;
+    }
+
     @BeforeEach
     void setUp() {
         config = DSOCConfiguration.defaultConfig()
@@ -237,10 +255,11 @@ public class DSOCPerformanceRegressionTest {
         populatePathologicalCase(octree);
         
         // Perform many queries
-        var frustum = createTestFrustum();
+        var s = scaleOf(octree);
+        var frustum = createTestFrustum(s);
         for (int frame = 0; frame < 50; frame++) {
             octree.nextFrame();
-            octree.frustumCullVisible(frustum, new Point3f(0.5f, 0.5f, -1));
+            octree.frustumCullVisible(frustum, new Point3f(0.5f * s, 0.5f * s, -1 * s));
         }
         
         // Check if DSOC auto-disabled due to poor performance
@@ -283,8 +302,9 @@ public class DSOCPerformanceRegressionTest {
         populateIndex(index, entityCount, false);
         
         // Create frustum that sees visibilityRatio of entities
-        var frustum = createSelectiveFrustum(visibilityRatio);
-        var cameraPos = new Point3f(0.5f, 0.5f, -1);
+        var s = scaleOf(index);
+        var frustum = createSelectiveFrustum(visibilityRatio, s);
+        var cameraPos = new Point3f(0.5f * s, 0.5f * s, -1 * s);
         
         // Measure without DSOC
         long withoutDSOC = measureFrustumCullingTime(index, frustum, cameraPos, false);
@@ -306,8 +326,9 @@ public class DSOCPerformanceRegressionTest {
         // Create scene with occluders
         populateOccludedScene(index, entityCount);
         
-        var frustum = createTestFrustum();
-        var cameraPos = new Point3f(0.5f, 0.5f, -2);
+        var s = scaleOf(index);
+        var frustum = createTestFrustum(s);
+        var cameraPos = new Point3f(0.5f * s, 0.5f * s, -2 * s);
         
         // Measure without DSOC
         long withoutDSOC = measureFrustumCullingTime(index, frustum, cameraPos, false);
@@ -331,13 +352,14 @@ public class DSOCPerformanceRegressionTest {
         for (int i = 0; i < entityCount; i++) {
             var id = new LongEntityID(i);
             ids.add(id);
-            index.insert(id, getValidPosition(i, index), (byte) 10, "Entity" + i);
+            index.insert(id, getValidPosition(i, index), levelOf(index), "Entity" + i);
         }
         
         // Setup visibility
         if (!visible) {
-            var frustum = createExcludingFrustum();
-            index.frustumCullVisible(frustum, new Point3f(0.5f, 0.5f, -1));
+            var s = scaleOf(index);
+            var frustum = createExcludingFrustum(s);
+            index.frustumCullVisible(frustum, new Point3f(0.5f * s, 0.5f * s, -1 * s));
         }
         
         // Measure update time without DSOC
@@ -355,8 +377,10 @@ public class DSOCPerformanceRegressionTest {
             index.enableDSOC(config, 512, 512);
             
             // Setup camera
-            var viewMatrix = createViewMatrix(cameraPos, new Point3f(0.5f, 0.5f, 0.5f), new Vector3f(0, 1, 0));
-            var projMatrix = createPerspectiveMatrix(60.0f, 1.0f, 0.1f, 100.0f);
+            var s = scaleOf(index);
+            var viewMatrix = createViewMatrix(cameraPos, new Point3f(0.5f * s, 0.5f * s, 0.5f * s),
+                                              new Vector3f(0, 1, 0));
+            var projMatrix = createPerspectiveMatrix(60.0f, 1.0f, 0.1f * s, 100.0f * s);
             index.updateCamera(viewMatrix, projMatrix, cameraPos);
         }
         
@@ -389,7 +413,7 @@ public class DSOCPerformanceRegressionTest {
         for (int i = 0; i < WARMUP_ITERATIONS; i++) {
             var id = ids.get(i % ids.size());
             var newPos = getValidPosition(i + 1000, index);
-            index.updateEntity(id, newPos, (byte) 10);
+            index.updateEntity(id, newPos, levelOf(index));
         }
         
         // Measure
@@ -397,7 +421,7 @@ public class DSOCPerformanceRegressionTest {
         for (int i = 0; i < MEASURE_ITERATIONS; i++) {
             var id = ids.get(i % ids.size());
             var newPos = getValidPosition(i + 2000, index);
-            index.updateEntity(id, newPos, (byte) 10);
+            index.updateEntity(id, newPos, levelOf(index));
             
             if (enableDSOC && i % 10 == 0) {
                 index.nextFrame();
@@ -426,21 +450,22 @@ public class DSOCPerformanceRegressionTest {
             var pos = clustered ? 
                 getClusteredPosition(i, index) : 
                 getValidPosition(i, index);
-            index.insert(new LongEntityID(i), pos, (byte) 10, "Entity" + i);
+            index.insert(new LongEntityID(i), pos, levelOf(index), "Entity" + i);
         }
     }
     
     private void populateOccludedScene(AbstractSpatialIndex<?, LongEntityID, String> index, int count) {
         // Create large occluders in front
+        var s = scaleOf(index);
         for (int i = 0; i < 10; i++) {
-            var pos = new Point3f(0.1f + i * 0.08f, 0.1f + i * 0.08f, 0.1f);
+            var pos = new Point3f((0.1f + i * 0.08f) * s, (0.1f + i * 0.08f) * s, 0.1f * s);
             index.insert(new LongEntityID(i), pos, (byte) 5, "Occluder" + i);
         }
         
         // Create many small entities behind
         for (int i = 10; i < count; i++) {
             var pos = getValidPosition(i, index);
-            pos.z = 0.7f + (i % 100) * 0.002f; // Place behind occluders
+            pos.z = (0.7f + (i % 100) * 0.002f) * s; // Place behind occluders
             index.insert(new LongEntityID(i), pos, (byte) 15, "Occluded" + i);
         }
     }
@@ -469,9 +494,10 @@ public class DSOCPerformanceRegressionTest {
     }
     
     private void performQueries(AbstractSpatialIndex<?, LongEntityID, String> index, int count) {
-        var frustum = createTestFrustum();
+        var s = scaleOf(index);
+        var frustum = createTestFrustum(s);
         for (int i = 0; i < count; i++) {
-            index.frustumCullVisible(frustum, new Point3f(0.5f, 0.5f, -1));
+            index.frustumCullVisible(frustum, new Point3f(0.5f * s, 0.5f * s, -1 * s));
         }
     }
     
@@ -485,9 +511,9 @@ public class DSOCPerformanceRegressionTest {
             return new Point3f(x, y, z);
         } else {
             return new Point3f(
-                rand.nextFloat() * 0.9f,
-                rand.nextFloat() * 0.9f,
-                rand.nextFloat() * 0.9f
+                rand.nextFloat() * 0.9f * SCENE_SCALE,
+                rand.nextFloat() * 0.9f * SCENE_SCALE,
+                rand.nextFloat() * 0.9f * SCENE_SCALE
             );
         }
     }
@@ -513,36 +539,37 @@ public class DSOCPerformanceRegressionTest {
             y *= scale;
         }
         
-        return new Point3f(x, y, z);
+        var scale = scaleOf(spatialIndex);
+        return new Point3f(x * scale, y * scale, z * scale);
     }
     
-    private Frustum3D createTestFrustum() {
+    private Frustum3D createTestFrustum(float s) {
         return Frustum3D.createPerspective(
-            new Point3f(0.5f, 0.5f, -1),
-            new Point3f(0.5f, 0.5f, 0.5f),
+            new Point3f(0.5f * s, 0.5f * s, -1 * s),
+            new Point3f(0.5f * s, 0.5f * s, 0.5f * s),
             new Vector3f(0, 1, 0),
-            (float)Math.toRadians(60.0f), 1.0f, 0.1f, 10.0f
+            (float)Math.toRadians(60.0f), 1.0f, 0.1f * s, 10.0f * s
         );
     }
     
-    private Frustum3D createSelectiveFrustum(float visibilityRatio) {
+    private Frustum3D createSelectiveFrustum(float visibilityRatio, float s) {
         float size = visibilityRatio;
         return Frustum3D.createOrthographic(
-            new Point3f(0.5f, 0.5f, -1),
-            new Point3f(0.5f, 0.5f, 0.5f),
+            new Point3f(0.5f * s, 0.5f * s, -1 * s),
+            new Point3f(0.5f * s, 0.5f * s, 0.5f * s),
             new Vector3f(0, 1, 0),
-            0.5f - size/2, 0.5f + size/2,
-            0.5f - size/2, 0.5f + size/2,
-            0.1f, 10.0f
+            (0.5f - size/2) * s, (0.5f + size/2) * s,
+            (0.5f - size/2) * s, (0.5f + size/2) * s,
+            0.1f * s, 10.0f * s
         );
     }
     
-    private Frustum3D createExcludingFrustum() {
+    private Frustum3D createExcludingFrustum(float s) {
         return Frustum3D.createOrthographic(
-            new Point3f(10, 10, -1),
-            new Point3f(10, 10, 0),
+            new Point3f(10 * s, 10 * s, -1 * s),
+            new Point3f(10 * s, 10 * s, 0),
             new Vector3f(0, 1, 0),
-            9, 11, 9, 11, 0.1f, 10.0f
+            9 * s, 11 * s, 9 * s, 11 * s, 0.1f * s, 10.0f * s
         );
     }
     

@@ -60,9 +60,15 @@ public class OctreeVsTetreeVsPrismBenchmark {
         .filter(size -> size <= MAX_ENTITY_COUNT)
         .toArray();
     private static final int   K_NEIGHBORS          = 10;
-    private static final float SEARCH_RADIUS        = 50.0f;
+    // The scene. A level-10 cell of an Octree or a Tetree is 2^21 / 2^10 = 2048 wide, so the entities must be spread
+    // over many such cells for the index to be a tree at all: a world of 100 (the earlier scene) is one cell of both,
+    // and the run measured a list in one node. WORLD_SIZE 16384 is 8 cells along each axis, 512 cells in all. The
+    // Prism takes WORLD_SIZE as its own world size, where a level-10 line cell is 16 wide. SEARCH_RADIUS is one
+    // Octree/Tetree cell edge: about 82 neighbours at 10000 entities for a uniform fill of the cube; the actual fill is
+    // denser; not measured.
+    private static final float SEARCH_RADIUS        = 2048.0f;
     private static final byte  TEST_LEVEL           = 10;
-    private static final float WORLD_SIZE           = 100.0f;
+    private static final float WORLD_SIZE           = 16384.0f;
 
     private static class TestEntity {
         final Point3f position;
@@ -223,32 +229,27 @@ public class OctreeVsTetreeVsPrismBenchmark {
     private List<String> testMemoryUsage(List<TestEntity> entities, int entityCount) {
         System.out.println("\n--- MEMORY Usage ---");
         
-        Runtime.getRuntime().gc();
-        long baseMemOctree = getUsedMemory();
-
-        // Measure Octree memory
+        // Each index stays reachable until the end (the fence below), and the heap is read after collecting on both
+        // sides. Read with the index already out of scope, the figure counted uncollected garbage and came out
+        // negative.
+        long baseMemOctree = settledHeap();
         var octree = createOctree();
         entities.forEach(e -> octree.insert(e.id, e.position, TEST_LEVEL, e.content));
-        Runtime.getRuntime().gc();
-        long octreeMem = getUsedMemory() - baseMemOctree;
+        long octreeMem = settledHeap() - baseMemOctree;
 
-        // Measure Tetree memory
-        System.gc();
-        long baseMemTetree = getUsedMemory();
-        
+        long baseMemTetree = settledHeap();
         var tetree = createTetree();
         entities.forEach(e -> tetree.insert(e.id, e.position, TEST_LEVEL, e.content));
-        Runtime.getRuntime().gc();
-        long tetreeMem = getUsedMemory() - baseMemTetree;
+        long tetreeMem = settledHeap() - baseMemTetree;
 
-        // Measure Prism memory
-        System.gc();
-        long baseMemPrism = getUsedMemory();
-        
+        long baseMemPrism = settledHeap();
         var prism = createPrism();
         entities.forEach(e -> prism.insert(e.position, (byte) TEST_LEVEL, e.content));
-        Runtime.getRuntime().gc();
-        long prismMem = getUsedMemory() - baseMemPrism;
+        long prismMem = settledHeap() - baseMemPrism;
+
+        java.lang.ref.Reference.reachabilityFence(octree);
+        java.lang.ref.Reference.reachabilityFence(tetree);
+        java.lang.ref.Reference.reachabilityFence(prism);
 
         System.out.printf("Octree Memory: %.3f MB%n", octreeMem / (1024.0 * 1024.0));
         System.out.printf("Tetree Memory: %.3f MB%n", tetreeMem / (1024.0 * 1024.0));
@@ -446,6 +447,12 @@ public class OctreeVsTetreeVsPrismBenchmark {
         return new Point3f(x, y, z);
     }
 
+
+    private long settledHeap() {
+        System.gc();
+        System.gc();
+        return getUsedMemory();
+    }
 
     private long getUsedMemory() {
         Runtime runtime = Runtime.getRuntime();

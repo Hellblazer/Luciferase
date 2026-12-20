@@ -25,6 +25,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -103,6 +104,62 @@ public class ForestEntityManagerTest {
         }
     }
     
+    @Test
+    void insertIntoLandsInTheNamedTreeNotTheStrategysChoice() {
+        // Round robin would send the first entity to the first tree
+        entityManager.setAssignmentStrategy(new ForestEntityManager.RoundRobinStrategy<>());
+        var trees = forest.getAllTrees();
+        var named = trees.get(2);
+        var id = new LongEntityID(1);
+        var pos = new Point3f(350, 50, 50);
+        var bounds = new EntityBounds(new Point3f(340, 40, 40), new Point3f(360, 60, 60));
+
+        var landed = entityManager.insertInto(named.getTreeId(), id, "named", pos, bounds);
+
+        assertEquals(named.getTreeId(), landed);
+        assertEquals(named.getTreeId(), entityManager.getEntityLocation(id).getTreeId(), "the location map");
+        assertEquals(pos, entityManager.getEntityPosition(id));
+        assertEquals("named", entityManager.getEntityContent(id));
+        assertTrue(named.getSpatialIndex().containsEntity(id), "the named tree's index holds it");
+        assertFalse(trees.get(0).getSpatialIndex().containsEntity(id), "the strategy's first tree does not");
+        assertEquals(List.of(id), entityManager.getEntitiesInTree(named.getTreeId()));
+        var global = named.getGlobalBounds();
+        assertTrue(global.getMax().x >= 360 && global.getMin().x <= 200, "the tree's bounds grew to hold the entity: " + global);
+    }
+
+    @Test
+    void insertIntoWithoutBoundsExpandsTheTreeBoundsToThePoint() {
+        var named = forest.getAllTrees().get(0);
+        var pos = new Point3f(500, 50, 50);
+
+        assertEquals(named.getTreeId(), entityManager.insertInto(named.getTreeId(), new LongEntityID(2), "p", pos, null));
+
+        assertTrue(named.getGlobalBounds().getMax().x >= 500);
+    }
+
+    @Test
+    void insertIntoAnUnknownTreeReturnsNullAndLeavesNoTrace() {
+        var id = new LongEntityID(3);
+
+        assertNull(entityManager.insertInto("no-such-tree", id, "x", new Point3f(50, 50, 50), null));
+
+        assertFalse(entityManager.containsEntity(id));
+        assertNull(entityManager.getEntityLocation(id));
+    }
+
+    @Test
+    void insertIntoAnExistingEntityReturnsNullAndKeepsTheFirst() {
+        var trees = forest.getAllTrees();
+        var id = new LongEntityID(4);
+        assertNotNull(entityManager.insertInto(trees.get(0).getTreeId(), id, "first", new Point3f(50, 50, 50), null));
+
+        assertNull(entityManager.insertInto(trees.get(1).getTreeId(), id, "second", new Point3f(150, 50, 50), null));
+
+        assertEquals(trees.get(0).getTreeId(), entityManager.getEntityLocation(id).getTreeId());
+        assertEquals("first", entityManager.getEntityContent(id));
+        assertFalse(trees.get(1).getSpatialIndex().containsEntity(id));
+    }
+
     @Test
     void testRemoveEntity() {
         var id1 = new LongEntityID(1);

@@ -178,4 +178,44 @@
             </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <!-- -Pperformance-long and -Dtest empty test.excluded.groups (root pom). The inherited
+             ${test.excluded.groups}${portal.excludedGroups} would then be just the CI value, which begins
+             with an OR operator and is not a valid JUnit tag expression. Both name what to run, so
+             they drop the portal-specific exclusion too, as render does (Luciferase-ro3k6). -->
+        <profile>
+            <id>performance-long</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <configuration>
+                            <excludedGroups>${test.excluded.groups}</excludedGroups>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+        <profile>
+            <id>explicit-test-selection</id>
+            <activation>
+                <property>
+                    <name>test</name>
+                </property>
+            </activation>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <configuration>
+                            <excludedGroups>${test.excluded.groups}</excludedGroups>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>

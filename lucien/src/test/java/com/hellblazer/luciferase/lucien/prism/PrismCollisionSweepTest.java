@@ -161,4 +161,32 @@ public class PrismCollisionSweepTest {
         assertEquals(0, mixed.falseCollisions, "separated pairs reported as colliding: " + mixed);
         assertEquals(0, mixed.falseNegatives, "overlapping pairs reported as separated: " + mixed);
     }
+
+    /**
+     * The edge-edge SAT axes must not depend on the prism's size. Culling them by the absolute length
+     * of the cross product removed every one of them once the edges fell below about 1e-3 (level 6).
+     */
+    @Test
+    public void edgeCrossAxesDoNotDisappearAtDeepLevels() {
+        int shallow = edgeAxisCount(1);
+        assertTrue(shallow > 0, "Level 1 prisms must have edge-edge axes");
+        for (int level = 2; level <= 15; level++) {
+            assertEquals(shallow, edgeAxisCount(level), "edge-edge axis count changed at level " + level);
+        }
+    }
+
+    @Test
+    public void edgeCrossAxesAreUnitLength() {
+        var a = PrismGeometry.getVerticesAsFloatArray(PrismKey.fromWorldCoordinates(0.3f, 0.3f, 0.3f, 12));
+        var b = PrismGeometry.getVerticesAsFloatArray(PrismKey.fromWorldCoordinates(0.31f, 0.3f, 0.3f, 12));
+        for (var axis : PrismCollisionDetector.edgeCrossAxes(a, b)) {
+            assertEquals(1.0, axis.length(), 1e-5, "axis " + axis);
+        }
+    }
+
+    private static int edgeAxisCount(int level) {
+        var a = PrismGeometry.getVerticesAsFloatArray(PrismKey.fromWorldCoordinates(0.3f, 0.3f, 0.3f, level));
+        var b = PrismGeometry.getVerticesAsFloatArray(PrismKey.fromWorldCoordinates(0.3f, 0.3f, 0.3f, level));
+        return PrismCollisionDetector.edgeCrossAxes(a, b).size();
+    }
 }

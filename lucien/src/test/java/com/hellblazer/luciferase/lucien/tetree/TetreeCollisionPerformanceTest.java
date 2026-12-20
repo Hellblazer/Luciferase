@@ -249,7 +249,10 @@ public class TetreeCollisionPerformanceTest {
             tetree = new Tetree<>(new SequentialLongIDGenerator()); // Fresh tetree
 
             long insertStartTime = System.nanoTime();
-            insertRandomEntities(entityCount, 1000f);
+            // Level 13 (cell 256) for a 1000-wide world. At level 10 (cell 2048) every entity shares one node and
+            // findAllCollisions tests all n^2/2 pairs there (4.4 s for 1000 entities, loaded laptop, 2026-12-20):
+            // that measures the pair test, not how the tetree scales (Luciferase-uudjf).
+            insertRandomEntities(entityCount, 1000f, (byte) 13);
             long insertTime = System.nanoTime() - insertStartTime;
 
             long findAllStartTime = System.nanoTime();
@@ -400,12 +403,16 @@ public class TetreeCollisionPerformanceTest {
     }
 
     private List<LongEntityID> insertRandomEntities(int count, float worldSize) {
+        return insertRandomEntities(count, worldSize, (byte) 10);
+    }
+
+    private List<LongEntityID> insertRandomEntities(int count, float worldSize, byte level) {
         List<LongEntityID> entities = new ArrayList<>();
         for (int i = 0; i < count; i++) {
             Point3f position = new Point3f(1f + random.nextFloat() * (worldSize - 1f), // Ensure positive coordinates
                                            1f + random.nextFloat() * (worldSize - 1f),
                                            1f + random.nextFloat() * (worldSize - 1f));
-            LongEntityID id = tetree.insert(position, (byte) 10, "Entity" + i);
+            LongEntityID id = tetree.insert(position, level, "Entity" + i);
             entities.add(id);
         }
         return entities;

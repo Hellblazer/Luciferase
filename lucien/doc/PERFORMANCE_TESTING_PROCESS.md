@@ -73,7 +73,11 @@ This runs only the `performance-long` classes, with a 4 hour timeout.
 mvn clean verify -pl lucien -Pperformance-full
 ```
 
-This profile is known not to produce metrics (bead `ro3k6`).
+The profile runs three steps: the `performance` group without `performance-long` (a failing test does not stop the build), then `OctreeVsTetreeVsPrismBenchmark` alone, whose printed tables `TestResultExtractor` parses, then the extraction to `lucien/target/performance-output/performance-data.csv`. The benchmark's entity count is capped by `performance.max.entities` (default 10000); its run time at the default has not been recorded, and the first run of the whole profile on a quiet host should record it here. `-Dperformance.max.entities=100` makes a smoke run, and that is the only size verified so far. Test output goes to `*-output.txt` files in `target/surefire-reports`, which is where the extractor reads it.
+
+What the benchmark measures: Octree, Tetree and Prism, each loaded with the same 100, 1,000 and 10,000 entities at level 10, in a cube of edge 16384 (about 512 level-10 cells in an Octree or a Tetree, so a real tree), for insertion, k-nearest-neighbour queries with a radius of one such cell (2048), heap use, update and removal. An earlier scene used an edge of 100, which is one cell of an Octree or a Tetree: that run measured a list in one node, and its figures say nothing about a tree. Nothing has been measured with the current scene. The whole `performance-full` profile, its `performance` group step with `testFailureIgnore` and its output files, has never run end to end; only the benchmark at `-Dperformance.max.entities=100` has. A first full run on a quiet host should record its time and results here.
+
+The profile does not rewrite `doc/PERFORMANCE_METRICS_MASTER.md`: that file holds dated figures from a known host, and a shared lab host or a loaded laptop would overwrite them. Add `-Dperformance.docs.skip=false` to let `RobustPerformanceUpdater` rewrite it, and review the diff. The benchmark reads the heap with each index still reachable and after collecting on both sides. The extractor keeps a negative memory figure in the CSV, so a bad measurement shows, and it exits with status 2 when it finds no records at all, so a failed benchmark cannot pass as an empty CSV.
 
 **Option D: separate steps**
 

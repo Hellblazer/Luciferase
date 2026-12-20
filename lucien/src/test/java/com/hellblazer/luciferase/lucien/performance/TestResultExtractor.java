@@ -31,7 +31,7 @@ public class TestResultExtractor {
     );
     
     private static final Pattern MEMORY_PATTERN = Pattern.compile(
-        "Memory per entity\\s+\\|\\s+([\\d.]+)\\s+bytes\\s+\\|\\s+([\\d.]+)\\s+bytes\\s+\\|\\s+([\\d.]+)\\s+bytes"
+        "Memory per entity\\s+\\|\\s+(-?[\\d.]+)\\s+bytes\\s+\\|\\s+(-?[\\d.]+)\\s+bytes\\s+\\|\\s+(-?[\\d.]+)\\s+bytes"
     );
     
     public static void main(String[] args) throws IOException {
@@ -47,6 +47,11 @@ public class TestResultExtractor {
         writeCsv(records, outputCsv);
         
         System.out.println("Extracted " + records.size() + " performance records to " + outputCsv);
+        if (records.isEmpty()) {
+            // A benchmark that failed or printed nothing must not read as a successful run with an empty file
+            System.err.println("No performance records found under " + reportsDir);
+            System.exit(2);
+        }
     }
     
     private static List<PerformanceRecord> extractResults(Path reportsDir) throws IOException {
