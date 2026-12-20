@@ -95,7 +95,8 @@ public class TetreeNeighborFinder {
      *       edge containing the whole queried edge.</li>
      *   <li>Levels beyond +/-1 are not reported.</li>
      * </ul>
-     * The list has no duplicates and never contains {@code tetIndex}.
+     * The list has no duplicates and never contains {@code tetIndex}. The coarser slice is empty at level 1 (the
+     * only level-0 tet is the parent) and the finer slice is empty at the maximum refinement level.
      *
      * @param tetIndex  The SFC index of the tetrahedron
      * @param edgeIndex The edge index (0-5)
@@ -121,11 +122,13 @@ public class TetreeNeighborFinder {
         var level = tet.l();
 
         // Coarser level (L-1): every tet m other than the parent with an edge that contains the whole queried
-        // segment [pa,pb]. The parent contains the segment too, and two tets of one conforming level share a
-        // whole face, so a face that holds an interior point of m's edge holds the edge: the parent has that
-        // edge as well. So m is a member of the fan of a parent edge that contains [pa,pb] (the fan excludes the
-        // parent itself), and those parent edges are the only ones to look at. Reciprocal with the finer ring by
-        // construction: tet is a child of the parent, which is in m's fan, and lies along m's edge.
+        // segment [pa,pb]. The parent contains the segment too. Two tets of one conforming level intersect in a
+        // common face (which may be a vertex, an edge or empty), so m and the parent meet in a face that holds
+        // the segment, hence a sub-segment of positive length of m's edge, and tets that share a sub-segment of
+        // positive length share the whole edge: the parent has that edge as well. So m is a member of the fan of
+        // a parent edge that contains [pa,pb] (the fan excludes the parent itself), and those parent edges are
+        // the only ones to look at. Reciprocal with the finer ring by construction: tet is a child of the
+        // parent, which is in m's fan, and lies along m's edge.
         if (level > 0) {
             var parent = tet.parent();
             var verts = tet.coordinates();
@@ -383,11 +386,12 @@ public class TetreeNeighborFinder {
 
     /**
      * Finer (level L+1) EDGE ring: the children of every member of {@code tet}'s same-level edge fan
-     * ({@code fan}, from {@link TetLatticeStar#edgeStar}) that lie along the edge, meaning at least two of their vertices are on the
-     * edge segment. {@code tet}'s own children are not in it: {@code tet} is not a member of its own fan, and a
-     * parent is not an adjacency neighbor of its child (RDR-014 contract A). Every level-(L+1) tet along the edge
-     * that is not a child of {@code tet} is a child of a fan member, because two tets of one conforming level that
-     * touch the segment share the whole edge.
+     * ({@code fan}, from {@link TetLatticeStar#edgeStar}) that lie along the edge, meaning at least two of their
+     * vertices are on the edge segment. {@code tet}'s own children are not in it: {@code tet} is not a member of
+     * its own fan, and a parent is not an adjacency neighbor of its child (RDR-014 contract A). Every level-(L+1)
+     * tet along the edge that is not a child of {@code tet} is a child of a fan member: two tets of one conforming
+     * level intersect in a common face (a vertex, an edge or empty), and tets that share a sub-segment of positive
+     * length share the whole edge.
      */
     private List<TetreeKey<?>> findEdgeNeighborsAtLevel(Tet tet, int edgeIndex, Set<Tet> fan, byte finerLevel) {
         var neighbors = new ArrayList<TetreeKey<?>>();
@@ -402,7 +406,7 @@ public class TetreeNeighborFinder {
                 Tet child;
                 try {
                     child = member.child(c);
-                } catch (RuntimeException e) {
+                } catch (IllegalArgumentException | IllegalStateException e) {
                     continue; // invalid / max-level child
                 }
                 if (child.l() == finerLevel && sharesEdgeSegment(child, pa, pb)) {

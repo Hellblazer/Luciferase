@@ -146,7 +146,7 @@ primitives.
 - `findEdgeNeighbors` queries cross-level at **±1 only**: parent `level-1`
   (`TetreeNeighborFinder.java:127`, guard `level > 0` L125) and child `level+1` (L133, guard
   `level < getMaxRefinementLevel()` L132). **Not arbitrary depth.**
-- `findVertexNeighbors` (`TetreeNeighborFinder.java:293`) is **test-only in production** —
+- `TetreeNeighborFinder.findVertexNeighbors` is **test-only in production** —
   `addNeighboringNodes` calls only `findEdgeNeighbors`. Its cross-level traversal spans full depth
   (coarser loop `level-1..0` L324-329; finer `level+1` L334), but no live caller exercises it.
 - Max refinement level = 21 (`MortonCurve.java:14`); pure-Tetree entities (`minTetLevel = -1`) can sit
@@ -325,5 +325,4 @@ Status and decisions above are unchanged. Two corrections to the implementation,
   other than the parent with an edge containing the queried edge). Measured on the same sample against a brute-force
   geometric oracle: finer ring 3642 of 7676 before, 7676 of 7676 after; coarser ring 446 of 914 before, 914 of 914
   after; 0 extra either way. Vertex stars at levels L+1 and L-1 were already exact (12720 and 1405 of the same).
-  The earlier remark that the ring is intentionally limited to two bounding-face neighbours no longer holds.
-
+  The earlier remark that the ring is intentionally limited to two bounding-face neighbours no longer holds. No production code reads `TetreeConnectivity.EDGE_FACES` any more; the finder and the detector enumerate an edge's fan from the lattice, and the table remains as the F4 record guarded by `EdgeFaceTableParityTest`.

@@ -513,12 +513,12 @@ class TetreeFinderLatticeStarTest {
     }
 
     /**
-     * Level 0 has no same-level neighbours (the root is the one type-0 tet) and the queries do not throw; level 21
-     * (the finest, cell edge 1) and level 1 are compared against the oracle at corners, walls and interior, every
-     * index, same level and the coarser ring.
+     * Level 0 has no same-level neighbours (the root is the one type-0 tet) and the queries do not throw. Level 21
+     * (the finest, cell edge 1) is compared against the oracle at corners, walls and interior, every index, same
+     * level and the coarser ring. Level 1 same-level is covered by the exhaustive test above.
      */
     @Test
-    void finder_levelBoundaries_level0IsEmptyAndLevels1And21EqualTheOracle() {
+    void finder_level0IsEmpty_andLevel21EqualsTheOracle() {
         var root = new Tet(0, 0, 0, (byte) 0, (byte) 0);
         for (int v = 0; v < TetreeConnectivity.VERTICES_PER_TET; v++) {
             assertEquals(0, sameLevel(finder.findVertexNeighbors(root.tmIndex(), v), (byte) 0).size(), "root vertex " + v);

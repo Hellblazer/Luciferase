@@ -13,7 +13,7 @@ Lucien provides five spatial index types behind one generic base class, `Abstrac
 Each index uses its own key type (`MortonKey`, `TetreeKey`, `PrismKey`, `PyramidKey`). The key type is part of the
 generic signature, so indexes with incompatible keys cannot be mixed by accident.
 
-Counts are from `lucien/src/main/java` on 2026-12-16: 299 `.java` files in 28 packages (288 after 11 unreferenced classes were removed, Luciferase-8znoq.27). See
+Counts are from `lucien/src/main/java` on 2026-12-16: 299 `.java` files in 28 packages (288 after 11 unreferenced classes were removed, Luciferase-8znoq.27; 289 after Luciferase-bhofo added TetLatticeStar). See
 [doc/LUCIEN_ARCHITECTURE.md](doc/LUCIEN_ARCHITECTURE.md) for the full layout.
 
 ## Index types
@@ -52,7 +52,7 @@ com.hellblazer.luciferase.lucien/
 ├── pyramid/        10 classes   PyramidIndex, PyramidKey, Pyramid
 ├── sfc/             5 classes   SFCArrayIndex and LITMAX/BIGMIN helpers
 ├── simd/            1 class     SIMD Morton encoding
-├── tetree/         28 classes   Tetree, Tet, TetreeKey; internal/ has 1 more
+├── tetree/         29 classes   Tetree, Tet, TetreeKey; internal/ has 1 more
 └── visitor/         6 classes   tree traversal visitors
 ```
 

@@ -21,6 +21,7 @@ import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
@@ -145,7 +146,7 @@ public class TetreeEdgeNeighborTest {
         var tet = tetree.locateTetrahedron(p1, (byte) 2);
         var tetKey = tet.tmIndex();
 
-        // Canonical edge-to-face mapping (TetreeConnectivity.EDGE_FACES, RDR-014 F4):
+        // Edge-to-face mapping the test derives its expectations from (the faces that contain both edge endpoints):
         // Edge 0 (v0-v1): faces 2, 3
         // Edge 1 (v0-v2): faces 1, 3
         // Edge 2 (v0-v3): faces 1, 2
@@ -179,7 +180,7 @@ public class TetreeEdgeNeighborTest {
             face3Neighbors.add(face3);
         }
 
-        // Get edge neighbors (canonical EDGE_FACES: edge 0 -> faces {2,3}, edge 3 -> faces {0,3})
+        // Get edge neighbors (edge 0 is bounded by faces {2,3}, edge 3 by faces {0,3})
         var edge0Neighbors = tetree.findEdgeNeighbors(tetKey, 0); // shares faces 2,3
         var edge3Neighbors = tetree.findEdgeNeighbors(tetKey, 3); // shares faces 0,3
 
@@ -192,8 +193,8 @@ public class TetreeEdgeNeighborTest {
         edge3Expected.addAll(face0Neighbors);
         edge3Expected.addAll(face3Neighbors);
 
-        // Edge neighbors must include the bounding-face neighbors (no isEmpty() escape: the canonical
-        // table is now authoritative, so a present face neighbor MUST appear as an edge neighbor).
+        // Edge neighbors must include the bounding-face neighbors (no isEmpty() escape: the same-level fan is
+        // complete, so a present face neighbor across a bounding face MUST appear as an edge neighbor).
         for (var neighbor : edge0Expected) {
             assertTrue(edge0Neighbors.contains(neighbor),
                        "Edge 0 neighbors must include face neighbors from faces 2 and 3");
@@ -265,6 +266,7 @@ public class TetreeEdgeNeighborTest {
      * dropped or spurious cross-level neighbor.
      */
     @Test
+    @Timeout(60)
     void crossLevelEdgeNeighborReciprocitySweep() {
         var finder = new TetreeNeighborFinder();
         int checked = 0;
@@ -343,6 +345,7 @@ public class TetreeEdgeNeighborTest {
      * the children of the same-level fan along the edge and the coarser ring is its inverse.
      */
     @Test
+    @Timeout(60)
     void crossLevelEdgeNeighborPerEdgeReciprocity() {
         var finder = new TetreeNeighborFinder();
         int finerPairs = 0, coarserPairs = 0;

@@ -35,12 +35,8 @@ import java.util.Set;
  * each cube any of the six types may carry it: at most 48 candidates, independent of the level. A tet that is not
  * an element of the tree is still enumerated; callers that need only stored nodes filter afterwards.
  *
- * <p>Cost (Luciferase-bhofo, measured): a star is at most 8 cubes x 6 types candidates, tested against a vertex
- * offset table without building a {@link Tet} per candidate. Direct {@code Tetree.addNeighboringNodes} calls on a
- * dense level-16 cluster (1554 calls, uniform level): 35 ms on main (before the fix, incomplete results); 249 ms
- * and 312 ms with the first versions of the fix, which built a Tet per candidate (a reviewer's figures); 47 ms with
- * this version. It enqueues about 9% more nodes than main (189072 to 206822) because the same-level edge fan is
- * complete.
+ * <p>Cost: at most 8 cubes x 6 types candidates per point, tested against a vertex offset table; a {@link Tet} is
+ * built only for a candidate that carries the point.
  *
  * <p>The enumeration is exact. It is deliberately not a {@link Tet#faceNeighbor(int)} flood: the Bey-SFC face
  * neighbour is non-conforming (it returns geometrically adjacent tets whose type is not the tiling's type at that
@@ -94,15 +90,6 @@ public final class TetLatticeStar {
         var sharers = carriers(coords[endpoints[0]], coords[endpoints[1]], tet.l());
         sharers.remove(tet);
         return sharers;
-    }
-
-    /**
-     * All in-domain tets at {@code level} that carry {@code p} as one of their four vertices.
-     *
-     * @return a new mutable set
-     */
-    public static Set<Tet> sharersOfPoint(Point3i p, byte level) {
-        return carriers(p, null, level);
     }
 
     /**
