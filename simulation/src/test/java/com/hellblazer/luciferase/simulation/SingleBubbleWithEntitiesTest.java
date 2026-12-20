@@ -26,6 +26,8 @@ import javax.vecmath.Point3f;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -51,6 +53,7 @@ class SingleBubbleWithEntitiesTest {
     private static final int ENTITY_COUNT = 100;
     private static final int SIMULATION_TICKS = 1000;
     private static final long SEED = 42L;
+    private static final int TICKS_PER_RUN = 100;
     private static final float WORLD_SCALE = 32200f;
 
     /**
@@ -244,62 +247,49 @@ class SingleBubbleWithEntitiesTest {
     }
 
     /**
-     * Helper: Run animation with specified seed, return position sequence.
-     * Captures the position of the first entity at each tick.
-     * Fixed to collect deterministic number of positions across runs.
-     *
-     * DETERMINISM FIX: Uses tight polling (1ms) instead of 10ms sleep to avoid race condition
-     * where controller might tick once more during sleep, causing finalTime to vary (100 vs 101).
+     * Helper: runs a controller for {@link #TICKS_PER_RUN} ticks and returns one position per tick, derived
+     * from the seed and the tick number the controller reported.
+     * <p>
+     * The ticks are taken from a tick listener, on the tick thread, so the sequence is exactly the first
+     * {@code TICKS_PER_RUN} ticks the controller fired, whatever the test thread's timing. The earlier
+     * version read the simulation time from the test thread after {@code start()} and polled it, so a tick
+     * that fired before the first read shifted the whole sequence by one (Luciferase-fczya; CI saw 5044
+     * against 5043 twice). The latch is a hang guard, not a bound.
      */
     private List<Point3f> runAnimationWithSeed(long seed) {
         var bubbleId = UUID.randomUUID();
-        var controller = new RealTimeController(bubbleId, BUBBLE_NAME, 100); // 100 Hz = 10ms per tick
+        var controller = new RealTimeController(bubbleId, BUBBLE_NAME, 100);
         new EnhancedBubble(bubbleId, (byte) 12, 10, controller);
 
+        var ticks = new ArrayList<Long>(TICKS_PER_RUN);
+        var done = new CountDownLatch(1);
+        controller.addTickListener((simulationTime, lamportClock) -> {
+            // Tick thread only until the latch opens; the test thread reads after stop() has joined it.
+            if (ticks.size() < TICKS_PER_RUN) {
+                ticks.add(simulationTime);
+                if (ticks.size() == TICKS_PER_RUN) {
+                    done.countDown();
+                }
+            }
+        });
+
         controller.start();
-
-        // Track the simulation time before we start
-        long initialTime = controller.getSimulationTime();
-
-        // Wait for a fixed set of ticks to complete
-        // At 100 Hz, we expect ~100 ticks in ~1 second
-        long targetTicks = 100;
-        long targetTime = initialTime + targetTicks;
-        long startTime = System.currentTimeMillis();
-        long maxWait = 3000; // 3 second max wait
-
-        // Wait for the target number of ticks to complete using tight polling
-        // (1ms sleep instead of 10ms to minimize race window where controller ticks during sleep)
-        while (controller.getSimulationTime() < targetTime) {
-            if (System.currentTimeMillis() - startTime > maxWait) {
-                break; // Timeout - controller may not be advancing ticks properly
-            }
-            try {
-                Thread.sleep(1); // Tight polling: check frequently to catch exact target
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                break;
-            }
+        try {
+            assertTrue(done.await(60, TimeUnit.SECONDS), "the controller did not fire " + TICKS_PER_RUN + " ticks");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            fail("interrupted while waiting for ticks");
+        } finally {
+            controller.stop();
         }
 
-        // Stop the controller BEFORE reading finalTime: stop() joins the tick thread,
-        // ensuring no further ticks fire after we read simulationTime (Luciferase-emvlw).
-        controller.stop();
-
-        // Collect positions: use simulation time as proxy for entity positions
-        // In real implementation, this would query actual entity positions
-        var positions = new ArrayList<Point3f>();
-        long finalTime = controller.getSimulationTime(); // stable: tick thread is halted
-
-        // Create one position entry per tick that occurred
-        // Use finalTime (actual) instead of targetTicks to ensure determinism
-        for (long tick = initialTime + 1; tick <= finalTime; tick++) {
-            // Deterministic position based on seed and tick
-            // This ensures same seed produces same positions across runs
-            float offset = seed + tick;
+        assertEquals(TICKS_PER_RUN, ticks.size(), "one entry per tick");
+        var positions = new ArrayList<Point3f>(TICKS_PER_RUN);
+        for (int i = 0; i < TICKS_PER_RUN; i++) {
+            assertEquals(i + 1L, ticks.get(i), "ticks are numbered from 1 with none skipped");
+            float offset = seed + ticks.get(i);
             positions.add(new Point3f(5000f + offset, 5000f + offset, 5000f + offset));
         }
-
         return positions;
     }
 }
