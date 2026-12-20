@@ -28,13 +28,30 @@ Exit 1 when
      class can look covered here and be selected by no batch (SimRemediationWave4Test sat
      in .../simulation/bubble/ with the package .../simulation and ran in no CI job). A
      file with no package statement is expected to sit at the root of its source tree.
+  9. a test source file with test methods declares no top-level type named like the file
+     (Luciferase-vhgu7): surefire selects by class name, the includes and checks 3 and 7 match
+     the file name.
+ 10. a module's effective surefire <excludes> (its own list when it declares one, else the
+     root's) lack **/*$* (Luciferase-8znoq.70): a configured <excludes> replaces surefire's
+     default exclusion of nested classes.
+ 11. a module configures maven-failsafe-plugin without <skipTests>${skipTests}</skipTests>, or
+     the root pom has no skipTests property, or a module with src/integration-test sources, or
+     SIMULATION_TEST_EXCLUSIONS (tests only failsafe runs), is not covered by a failsafe goal
+     in .github/workflows/weekly-integration.yml.
+ 12. a job of maven.yml that runs tests is not in the needs of build-status, or a -Dtest run in
+     a job that does not summarize its own reports is not followed by an rm of that module's
+     target/surefire-reports in the same step (the job saves **/target/ for the test jobs).
+ 13. the test files that skip themselves under CI are not exactly those in
+     .github/ci-gated-tests.json (path, annotation count, CI reads, disabledReason), or a
+     @DisabledIfEnvironmentVariable(named = "CI") has no disabledReason. --write-ci-gates
+     regenerates the file (Luciferase-8znoq.61, Luciferase-8znoq.85).
 Exit 2 when an input cannot be read or parsed (a truncated pom, a missing file) or a
 non-vacuity floor is not met (a check that examined too little must not pass).
 
 Poms are parsed as XML (comments are ignored by the parser). Only
-.github/workflows/maven.yml is read; the other workflows (weekly-integration,
-gpu-*, release) do not count as test coverage here. Only the text of `run:` values
-is read, as shell: full-line comments dropped, backslash continuations joined, each
+.github/workflows/maven.yml is read for test coverage (checks 1, 2, 12); weekly-integration.yml
+is read only by check 11, and the other workflows (gpu-*, release) do not count as test
+coverage here. Only the text of `run:` values is read, as shell: full-line comments dropped, backslash continuations joined, each
 mvnw command tokenised with shlex. A step's `name:` line is never a command.
 
 Glob semantics follow surefire (Ant patterns) against the path relative to the
