@@ -49,8 +49,9 @@ import java.util.concurrent.atomic.AtomicLong;
 public class RegionBuilder implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(RegionBuilder.class);
 
-    private final PriorityBlockingQueue<BuildRequest> buildQueue;
-    private final ConcurrentSkipListSet<BuildRequest> invisibleBuilds; // S2: O(log n) eviction
+    private final PriorityBlockingQueue<QueuedBuild> buildQueue;
+    private final ConcurrentSkipListSet<QueuedBuild> invisibleBuilds; // S2: O(log n) eviction
+    private final AtomicLong buildSequence = new AtomicLong();
     private final ConcurrentHashMap<RegionId, CircuitBreakerState> circuitBreakers; // C3
     private final ExecutorService buildPool;
     private final AtomicInteger queueSize;
@@ -219,7 +220,8 @@ public class RegionBuilder implements AutoCloseable {
      *
      * @param request Build request
      * @return CompletableFuture with built region
-     * @throws BuildQueueFullException if queue is full and cannot accept request
+     * @throws BuildQueueFullException if queue is full and cannot accept request; the returned future also
+     *         fails with it when an invisible build is evicted to make room for a visible one
      * @throws CircuitBreakerOpenException if circuit breaker is open for this region
      */
     public CompletableFuture<BuiltRegion> build(BuildRequest request)
@@ -243,6 +245,7 @@ public class RegionBuilder implements AutoCloseable {
         // N concurrent callers can all observe queueSize < maxQueueDepth and all enqueue,
         // overshooting maxQueueDepth (Luciferase-0frcy.39). The worker's decrement keeps
         // queueSize as a fast non-blocking stat; only admission is serialized here.
+        var ticket = new QueuedBuild(request, buildSequence.incrementAndGet());
         synchronized (admissionLock) {
             if (queueSize.get() >= maxQueueDepth) {
                 if (request.visible()) {
@@ -260,50 +263,70 @@ public class RegionBuilder implements AutoCloseable {
             }
 
             // Add to queue (still under the admission lock so the check-then-act is atomic)
-            buildQueue.offer(request);
+            buildQueue.offer(ticket);
             queueSize.incrementAndGet();
 
             // Track invisible builds for O(log n) eviction (S2)
             if (!request.visible()) {
-                invisibleBuilds.add(request);
+                invisibleBuilds.add(ticket);
             }
         }
 
-        // Return future that will be completed by worker thread
-        var future = new CompletableFuture<BuiltRegion>();
-
-        // Note: In full implementation, worker threads poll queue and complete futures
-        // For now, build synchronously for testing
-        buildPool.submit(() -> {
-            try {
-                var result = doBuild(request);
-                future.complete(result);
-            } catch (Exception e) {
-                future.completeExceptionally(e);
-            } finally {
-                queueSize.decrementAndGet();
-                if (!request.visible()) {
-                    invisibleBuilds.remove(request);
+        // The worker claims the ticket before it builds; an eviction claims it first and the worker then
+        // does nothing, so an evicted build leaves the queue count once (Luciferase-8znoq.94).
+        try {
+            buildPool.submit(() -> {
+                if (!ticket.state.compareAndSet(QueuedBuild.QUEUED, QueuedBuild.RUNNING)) {
+                    return; // evicted: the evictor already counted it out and failed its future
                 }
+                try {
+                    var result = doBuild(request);
+                    ticket.future.complete(result);
+                } catch (Exception e) {
+                    ticket.future.completeExceptionally(e);
+                } finally {
+                    queueSize.decrementAndGet();
+                    buildQueue.remove(ticket);
+                    if (!request.visible()) {
+                        invisibleBuilds.remove(ticket);
+                    }
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            // The pool shut down between the closed check and here: take the ticket back out.
+            if (ticket.state.compareAndSet(QueuedBuild.QUEUED, QueuedBuild.EVICTED)) {
+                queueSize.decrementAndGet();
+                buildQueue.remove(ticket);
+                invisibleBuilds.remove(ticket);
             }
-        });
+            throw new IllegalStateException("RegionBuilder is closed", e);
+        }
 
-        return future;
+        return ticket.future;
     }
 
     /**
      * Evict lowest-priority invisible build (S2: O(log n) via ConcurrentSkipListSet).
      *
+     * <p>An evicted build never runs: it leaves the queue count here, once, and its future fails with a
+     * {@link BuildQueueFullException} so the caller can ask again. A build a worker has already started is
+     * not evictable and is skipped (Luciferase-8znoq.94).
+     *
      * @return true if a build was evicted, false if no invisible builds exist
      */
     private boolean evictLowestPriority() {
+        QueuedBuild evicted;
         // S2: O(log n) eviction using ConcurrentSkipListSet.pollFirst()
-        var evicted = invisibleBuilds.pollFirst();
-        if (evicted != null) {
+        while ((evicted = invisibleBuilds.pollFirst()) != null) {
+            if (!evicted.state.compareAndSet(QueuedBuild.QUEUED, QueuedBuild.EVICTED)) {
+                continue; // a worker started it first
+            }
             buildQueue.remove(evicted);
             queueSize.decrementAndGet();
+            evicted.future.completeExceptionally(new BuildQueueFullException(
+                    "Build for region " + evicted.request.regionId() + " evicted for a visible build"));
             log.debug("Evicted invisible build for region {} (oldest invisible)",
-                    evicted.regionId());
+                    evicted.request.regionId());
             return true;
         }
         return false;
@@ -580,6 +603,33 @@ public class RegionBuilder implements AutoCloseable {
             return buildAndSerializeESVO(voxels);
         } else {
             return buildAndSerializeESVT(voxels);
+        }
+    }
+
+    /**
+     * One admitted build: the request, a submission sequence that breaks ties between requests with equal
+     * priority and timestamp (two invisible builds scheduled in the same millisecond must both stay
+     * evictable), the future its caller holds, and who claimed it, the worker or an eviction.
+     */
+    private static final class QueuedBuild implements Comparable<QueuedBuild> {
+        static final int QUEUED = 0;
+        static final int RUNNING = 1;
+        static final int EVICTED = 2;
+
+        final BuildRequest request;
+        final long sequence;
+        final CompletableFuture<BuiltRegion> future = new CompletableFuture<>();
+        final AtomicInteger state = new AtomicInteger(QUEUED);
+
+        QueuedBuild(BuildRequest request, long sequence) {
+            this.request = request;
+            this.sequence = sequence;
+        }
+
+        @Override
+        public int compareTo(QueuedBuild other) {
+            int c = request.compareTo(other.request);
+            return c != 0 ? c : Long.compare(sequence, other.sequence);
         }
     }
 
