@@ -40,8 +40,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
  * succeeds (i.e. {@code Grpc.newChannelBuilder(...)} / {@code Grpc.newServerBuilderForPort(...).build()}
  * run with the supplied credentials). The factory's actual mTLS correctness and forged-cert behavior are
  * covered by {@code common}'s GrpcAuthTest; the insecure default path is covered by the existing
- * integration tests. Real mTLS activation (FirefliesPeerVerifier + the load-bearing forged-cert spike)
- * is deferred RDR-005 work.
+ * integration tests. The verification itself is covered by {@code GhostServerSecurityTest} and
+ * {@code BalanceServerSecurityTest} here, and by {@code FirefliesGrpcSecurityTest} in {@code simulation} with the
+ * real {@code FirefliesPeerVerifier}.
  *
  * @author hal.hildebrand
  */
@@ -121,10 +122,10 @@ class CredentialPlumbingTest {
 
     @Test
     void ghostCommunicationManagerInsecureServerPathBuilds() {
-        // serverAuth == null -> insecure server (today's behavior) built via Grpc.newServerBuilderForPort.
+        // the explicit plaintext opt-out builds a server with no interceptor.
         var mgr = new GhostCommunicationManager<MortonKey, LongEntityID, String>(
             0, "localhost", 0, SERIALIZER, LongEntityID.class, GHOST_DISCOVERY,
-            null, GrpcCredentialFactory.insecureChannel());
+            GrpcCredentialFactory.ServerAuth.insecure(), GrpcCredentialFactory.insecureChannel());
         try {
             assertNotNull(mgr);
         } finally {
@@ -135,8 +136,8 @@ class CredentialPlumbingTest {
     @Test
     void ghostCommunicationManagerServerAuthWiresInterceptor() {
         // Verifies the serverAuth branch installs the PeerAuthInterceptor on the server builder. Uses
-        // insecure creds + an accept-all verifier purely to exercise the .intercept(...) wiring path;
-        // real mTLS + cryptographic verification (FirefliesPeerVerifier) is the deferred RDR-005 work.
+        // insecure creds + an accept-all verifier purely to exercise the .intercept(...) wiring path; the real
+        // mTLS handshake and verification are in GhostServerSecurityTest.
         var serverAuth = new GrpcCredentialFactory.ServerAuth(
             GrpcCredentialFactory.insecureServer(),
             new PeerAuthInterceptor(cert -> Optional.of("test-member")));

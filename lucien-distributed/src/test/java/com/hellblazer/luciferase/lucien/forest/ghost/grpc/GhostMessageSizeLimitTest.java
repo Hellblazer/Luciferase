@@ -125,8 +125,8 @@ class GhostMessageSizeLimitTest {
             @Override public java.util.Map<Integer, String> getAllEndpoints() { return java.util.Map.of(); }
         };
         var mgr = new GhostCommunicationManager<MortonKey, LongEntityID, String>(
-            0, "localhost", 0, SERIALIZER, LongEntityID.class, discovery, null,
-            GrpcCredentialFactory.insecureChannel(), 1);   // 1-byte bound THROUGH the production ctor
+            0, "localhost", 0, SERIALIZER, LongEntityID.class, discovery,
+            GrpcCredentialFactory.ServerAuth.insecure(), GrpcCredentialFactory.insecureChannel(), 1);   // 1-byte bound THROUGH the production ctor
         try {
             mgr.start();
             var sf = GhostCommunicationManager.class.getDeclaredField("server");

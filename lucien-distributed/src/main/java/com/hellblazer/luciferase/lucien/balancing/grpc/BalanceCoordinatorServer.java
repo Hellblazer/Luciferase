@@ -17,9 +17,15 @@
 
 package com.hellblazer.luciferase.lucien.balancing.grpc;
 
+import com.hellblazer.luciferase.common.grpc.GrpcCredentialFactory;
+import com.hellblazer.luciferase.common.grpc.GrpcServerHardening;
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.lucien.distributed.RankBounds;
+import com.hellblazer.luciferase.lucien.distributed.TlsTransport;
+import com.hellblazer.luciferase.lucien.distributed.TransportSecurity;
 import com.hellblazer.luciferase.lucien.balancing.proto.*;
 import com.hellblazer.luciferase.lucien.forest.ghost.proto.GhostElement;
+import io.grpc.Server;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
 import org.slf4j.Logger;
@@ -40,18 +46,26 @@ import java.util.Map;
  * in a spatial index system. It uses virtual threads for scalable concurrent
  * processing and synchronous call patterns for simplified logic.
  *
- * <p><b>Hardening contract</b> (RDR-013, Luciferase-06ujn): this is only the {@code BindableService} impl; it has
- * <b>no production server host today</b> — the only sites that stand up a gRPC server for it are tests, using
- * {@code InProcessServerBuilder}. Any future production host MUST (a) apply an explicit inbound size bound via
- * {@code GrpcServerHardening.applyInboundLimit(builder, ...)} (DoS surface) and (b) apply authentication via the
- * RDR-005 {@code GrpcCredentialFactory.ServerAuth} unit, exactly as {@code GhostCommunicationManager} does. Do not
- * ship a wire-facing Balance server without both.
+ * <p><b>Hardening contract</b> (RDR-013, RDR-005, Luciferase-06ujn, Luciferase-va5): this class is the
+ * {@code BindableService} impl. {@link #buildServer} is the wire-facing host: it takes a
+ * {@code GrpcCredentialFactory.ServerAuth} (mTLS credentials plus the {@code PeerAuthInterceptor} that verifies the
+ * peer) and applies the explicit inbound size bound, exactly as {@code GhostCommunicationManager} does. There is no
+ * default: plaintext needs {@code ServerAuth.insecure()}, which logs a warning. Tests may still bind the service
+ * to an {@code InProcessServerBuilder} directly. Every request's claimed rank is range-checked and rejected with
+ * {@code INVALID_ARGUMENT} when out of range.
  *
  * @author Hal Hildebrand
  */
 public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoordinatorImplBase {
 
     private static final Logger log = LoggerFactory.getLogger(BalanceCoordinatorServer.class);
+
+    // Luciferase-06ujn: a refinement request may name boundary keys; cap the count (the inbound message bound caps
+    // only the bytes). Rejected with INVALID_ARGUMENT before any work.
+    static final int MAX_BOUNDARY_KEYS = 65_536;
+
+    // Luciferase-06ujn: largest rank a request may claim; see RankBounds.
+    private final int maxRank;
 
     // Balance provider for accessing balance state
     private final BalanceProvider balanceProvider;
@@ -83,6 +97,18 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
      * @param balanceProvider provider for accessing balance state
      */
     public BalanceCoordinatorServer(BalanceProvider balanceProvider) {
+        this(balanceProvider, RankBounds.DEFAULT_MAX_RANK);
+    }
+
+    /**
+     * Creates a new balance coordinator service implementation with an explicit rank bound.
+     *
+     * @param balanceProvider provider for accessing balance state
+     * @param maxRank largest rank a request may claim; a request outside {@code [0, maxRank]} is rejected with
+     *        {@code INVALID_ARGUMENT} (Luciferase-06ujn)
+     */
+    public BalanceCoordinatorServer(BalanceProvider balanceProvider, int maxRank) {
+        this.maxRank = RankBounds.requireValidMaxRank(maxRank);
         this.balanceProvider = balanceProvider;
         this.virtualExecutor = Executors.newVirtualThreadPerTaskExecutor();
         this.requestCount = new AtomicLong(0);
@@ -91,6 +117,37 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
         this.activeStreams = new ConcurrentHashMap<>();
 
         log.info("BalanceCoordinatorServer initialized for rank {}", balanceProvider.getCurrentRank());
+    }
+
+    /**
+     * Builds the wire-facing gRPC server for this service: the {@code ServerAuth} credentials, its peer-verifying
+     * interceptor, and an explicit inbound message bound. The caller starts and stops the returned server.
+     *
+     * @param port the port to bind; 0 picks a free port
+     * @param serverAuth credentials and interceptor from {@code GrpcCredentialFactory.serverAuth(...)}, or
+     *        {@code ServerAuth.insecure()} for tests and loopback development, which logs a warning; null is refused
+     * @param maxInboundMessageBytes explicit inbound message bound, positive
+     */
+    public Server buildServer(int port, GrpcCredentialFactory.ServerAuth serverAuth, int maxInboundMessageBytes) {
+        TransportSecurity.requireServerAuth("BalanceCoordinatorServer", serverAuth);
+        var builder = TlsTransport.serverBuilder(port, serverAuth.credentials()).addService(this);
+        if (serverAuth.interceptor() != null) {
+            builder.intercept(serverAuth.interceptor());
+        }
+        GrpcServerHardening.applyInboundLimit(builder, maxInboundMessageBytes);
+        return builder.build();
+    }
+
+    /**
+     * Rejects the call and returns true when {@code rank} is outside {@code [0, maxRank]}.
+     */
+    private boolean rejectRank(String field, int rank, StreamObserver<?> responseObserver) {
+        if (RankBounds.inRange(rank, maxRank)) {
+            return false;
+        }
+        log.warn("Rejecting balance request: {} {} not in [0, {}]", field, rank, maxRank);
+        responseObserver.onError(RankBounds.invalid(field, rank, maxRank));
+        return true;
     }
 
     /**
@@ -111,6 +168,19 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
     @Override
     public void requestRefinement(RefinementRequest request, StreamObserver<RefinementResponse> responseObserver) {
         requestCount.incrementAndGet();
+
+        if (rejectRank("requester_rank", request.getRequesterRank(), responseObserver)) {
+            return;
+        }
+        if (request.getBoundaryKeysCount() > MAX_BOUNDARY_KEYS) {
+            log.warn("Rejecting refinement request from rank {}: {} boundary keys exceeds cap {}",
+                     request.getRequesterRank(), request.getBoundaryKeysCount(), MAX_BOUNDARY_KEYS);
+            responseObserver.onError(Status.INVALID_ARGUMENT
+                                         .withDescription("too many boundary_keys in refinement request: "
+                                                          + request.getBoundaryKeysCount() + " > " + MAX_BOUNDARY_KEYS)
+                                         .asRuntimeException());
+            return;
+        }
 
         // Use virtual thread for processing to avoid blocking the gRPC thread pool
         virtualExecutor.submit(() -> {
@@ -171,6 +241,10 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
     public void coordinateBalance(BalanceCoordinationRequest request,
                                   StreamObserver<BalanceCoordinationResponse> responseObserver) {
         coordinationCount.incrementAndGet();
+
+        if (rejectRank("initiator_rank", request.getInitiatorRank(), responseObserver)) {
+            return;
+        }
 
         virtualExecutor.submit(() -> {
             try {
@@ -285,6 +359,9 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
      */
     @Override
     public void exchangeViolations(ViolationBatch request, StreamObserver<ViolationBatch> responseObserver) {
+        if (rejectRank("requester_rank", request.getRequesterRank(), responseObserver)) {
+            return;
+        }
         virtualExecutor.submit(() -> {
             try {
                 log.debug("Processing violation exchange from rank {} in round {}: {} violations",
@@ -318,6 +395,9 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
     @Override
     public void getBalanceStatistics(BalanceCoordinationRequest request,
                                     StreamObserver<BalanceStatistics> responseObserver) {
+        if (rejectRank("initiator_rank", request.getInitiatorRank(), responseObserver)) {
+            return;
+        }
         virtualExecutor.submit(() -> {
             try {
                 var stats = balanceProvider.getStatistics();

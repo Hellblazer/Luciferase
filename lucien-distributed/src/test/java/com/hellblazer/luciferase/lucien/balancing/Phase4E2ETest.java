@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.balancing;
 
+import com.hellblazer.luciferase.common.grpc.GrpcCredentialFactory;
 import com.hellblazer.luciferase.lucien.balancing.grpc.BalanceCoordinatorClient;
 import com.hellblazer.luciferase.lucien.balancing.grpc.BalanceCoordinatorServer;
 import com.hellblazer.luciferase.lucien.balancing.grpc.GrpcBalanceExchange;
@@ -823,7 +824,7 @@ class Phase4E2ETest {
         private final Map<Integer, com.hellblazer.luciferase.lucien.balancing.proto.BalanceCoordinatorGrpc.BalanceCoordinatorBlockingStub> testStubs = new ConcurrentHashMap<>();
 
         InProcessBalanceCoordinatorClient(int currentRank, ServiceDiscovery serviceDiscovery) {
-            super(currentRank, serviceDiscovery);
+            super(currentRank, serviceDiscovery, 10, 100L, GrpcCredentialFactory.insecureChannel());
         }
 
         @Override

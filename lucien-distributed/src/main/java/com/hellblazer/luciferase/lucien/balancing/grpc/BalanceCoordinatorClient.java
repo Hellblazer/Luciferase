@@ -17,12 +17,12 @@
 
 package com.hellblazer.luciferase.lucien.balancing.grpc;
 
-import com.hellblazer.luciferase.common.grpc.GrpcCredentialFactory;
+import com.hellblazer.luciferase.lucien.distributed.TlsTransport;
+import com.hellblazer.luciferase.lucien.distributed.TransportSecurity;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.balancing.proto.*;
 import com.hellblazer.luciferase.lucien.forest.ghost.proto.SpatialKey;
 import io.grpc.ChannelCredentials;
-import io.grpc.Grpc;
 import io.grpc.ManagedChannel;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
@@ -48,8 +48,6 @@ import java.util.function.Consumer;
 public class BalanceCoordinatorClient {
 
     private static final Logger log = LoggerFactory.getLogger(BalanceCoordinatorClient.class);
-    private static final int DEFAULT_BATCH_SIZE = 10;
-    private static final long DEFAULT_BATCH_TIMEOUT_MILLIS = 100;
 
     // Connection management
     private final Map<Integer, ManagedChannel> channels;
@@ -86,30 +84,6 @@ public class BalanceCoordinatorClient {
     private final ScheduledExecutorService batchScheduler;
 
     /**
-     * Creates a new balance coordinator client.
-     *
-     * @param currentRank the rank of this process
-     * @param serviceDiscovery service discovery mechanism
-     */
-    public BalanceCoordinatorClient(int currentRank, ServiceDiscovery serviceDiscovery) {
-        this(currentRank, serviceDiscovery, DEFAULT_BATCH_SIZE, DEFAULT_BATCH_TIMEOUT_MILLIS);
-    }
-
-    /**
-     * Creates a new balance coordinator client with custom batching parameters.
-     *
-     * @param currentRank the rank of this process
-     * @param serviceDiscovery service discovery mechanism
-     * @param batchSize maximum batch size
-     * @param batchTimeoutMillis maximum time to wait before sending partial batch
-     */
-    public BalanceCoordinatorClient(int currentRank, ServiceDiscovery serviceDiscovery,
-                                   int batchSize, long batchTimeoutMillis) {
-        this(currentRank, serviceDiscovery, batchSize, batchTimeoutMillis,
-             GrpcCredentialFactory.insecureChannel());
-    }
-
-    /**
      * Creates a new balance coordinator client with explicit outbound channel credentials (RDR-005).
      *
      * @param currentRank the rank of this process
@@ -117,8 +91,9 @@ public class BalanceCoordinatorClient {
      * @param batchSize maximum batch size
      * @param batchTimeoutMillis maximum time to wait before sending partial batch
      * @param channelCredentials transport credentials for outbound channels —
-     *        {@code GrpcCredentialFactory.insecureChannel()} for plaintext (in-process/test) or
-     *        {@code GrpcCredentialFactory.mtlsChannel(...)} for mTLS
+     *        {@code GrpcCredentialFactory.mtlsChannel(...)} for mTLS, or
+     *        {@code GrpcCredentialFactory.insecureChannel()} to opt out for tests and loopback development
+     *        (logged at WARN); {@code null} is refused
      */
     public BalanceCoordinatorClient(int currentRank, ServiceDiscovery serviceDiscovery,
                                    int batchSize, long batchTimeoutMillis,
@@ -127,7 +102,8 @@ public class BalanceCoordinatorClient {
         this.serviceDiscovery = serviceDiscovery;
         this.batchSize = batchSize;
         this.batchTimeoutMillis = batchTimeoutMillis;
-        this.channelCredentials = channelCredentials;
+        this.channelCredentials = TransportSecurity.requireChannelCredentials(
+            "BalanceCoordinatorClient rank " + currentRank, channelCredentials);
         this.channels = new ConcurrentHashMap<>();
         this.blockingStubs = new ConcurrentHashMap<>();
         this.asyncStubs = new ConcurrentHashMap<>();
@@ -505,7 +481,7 @@ public class BalanceCoordinatorClient {
             // RDR-005: credentials default to insecure (plaintext); mTLS is injected by the caller.
             // endpoint is a host:port target — Grpc.newChannelBuilder resolves it as
             // ManagedChannelBuilder.forTarget did (default name resolver).
-            return Grpc.newChannelBuilder(endpoint, channelCredentials)
+            return TlsTransport.channelBuilder(endpoint, channelCredentials)
                 .keepAliveTime(30, TimeUnit.SECONDS)
                 .keepAliveTimeout(5, TimeUnit.SECONDS)
                 .keepAliveWithoutCalls(true)

@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.balancing.grpc;
 
+import com.hellblazer.luciferase.common.grpc.GrpcCredentialFactory;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.lucien.balancing.proto.*;
@@ -104,7 +105,7 @@ class BalanceCoordinatorClientTest {
 
     static class InProcessBalanceCoordinatorClient extends BalanceCoordinatorClient {
         InProcessBalanceCoordinatorClient(int rank, String serverName) {
-            super(rank, new FixedDiscovery(serverName));
+            super(rank, new FixedDiscovery(serverName), 10, 100L, GrpcCredentialFactory.insecureChannel());
         }
 
         // Provide an in-process channel for every rank.
@@ -338,7 +339,7 @@ class BalanceCoordinatorClientTest {
             };
 
         GrpcTestClient(int rank, String serverName) throws Exception {
-            super(rank, NOOP_DISCOVERY);
+            super(rank, NOOP_DISCOVERY, 10, 100L, GrpcCredentialFactory.insecureChannel());
 
             // Build an in-process channel and pre-populate both stub maps for rank 0..9
             // so the base class never tries to open a real TCP channel.

@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.lucien.ghost;
 
+import com.hellblazer.luciferase.common.grpc.GrpcCredentialFactory;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.forest.ghost.*;
 import com.hellblazer.luciferase.lucien.forest.ghost.grpc.*;
@@ -67,7 +68,9 @@ class GhostCommunicationIntegrationTest {
                 BASE_PORT + rank,
                 ContentSerializer.STRING_SERIALIZER,
                 LongEntityID.class,
-                serviceDiscovery
+                serviceDiscovery,
+                GrpcCredentialFactory.ServerAuth.insecure(),   // loopback test: explicit plaintext opt-out
+                GrpcCredentialFactory.insecureChannel()
             );
             managers.add(manager);
             manager.start();

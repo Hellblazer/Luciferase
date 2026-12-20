@@ -18,6 +18,7 @@
 package com.hellblazer.luciferase.lucien.forest.ghost.grpc;
 
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.lucien.distributed.RankBounds;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.lucien.forest.ghost.ContentSerializer;
@@ -83,6 +84,15 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
     // argument violation). 1M elements ≈ a generous ghost working set; tune if a real workload needs more.
     private static final long MAX_RESPONSE_GHOST_ELEMENTS = 1_000_000L;
 
+    // Luciferase-06ujn: a RequestGhosts call may name specific boundary keys. The inbound message bound caps the
+    // request bytes, but each key can select many ghost elements, so the key COUNT is capped as well and an
+    // oversized list is rejected with INVALID_ARGUMENT before any work. Generous: a boundary-key request names the
+    // keys on one partition face.
+    static final int MAX_BOUNDARY_KEYS = 65_536;
+
+    // Luciferase-06ujn: largest rank a request may claim; see RankBounds.
+    private final int maxRank;
+
     // Virtual thread executor for concurrent operations
     private final ExecutorService virtualExecutor;
     
@@ -111,6 +121,23 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
     public GhostExchangeServiceImpl(GhostLayerProvider<Key, ID, Content> ghostLayerProvider,
                                    ContentSerializer<Content> contentSerializer,
                                    Class<ID> entityIdClass) {
+        this(ghostLayerProvider, contentSerializer, entityIdClass, RankBounds.DEFAULT_MAX_RANK);
+    }
+
+    /**
+     * Creates a new ghost exchange service implementation with an explicit rank bound.
+     *
+     * @param ghostLayerProvider provider for accessing ghost layers
+     * @param contentSerializer serializer for content objects
+     * @param entityIdClass class for entity ID deserialization
+     * @param maxRank largest {@code requester_rank} a request may carry; a request outside {@code [0, maxRank]} is
+     *        rejected with {@code INVALID_ARGUMENT} (Luciferase-06ujn)
+     */
+    public GhostExchangeServiceImpl(GhostLayerProvider<Key, ID, Content> ghostLayerProvider,
+                                   ContentSerializer<Content> contentSerializer,
+                                   Class<ID> entityIdClass,
+                                   int maxRank) {
+        this.maxRank = RankBounds.requireValidMaxRank(maxRank);
         this.ghostLayerProvider = ghostLayerProvider;
         this.contentSerializer = contentSerializer;
         this.entityIdClass = entityIdClass;
@@ -143,7 +170,23 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
     @Override
     public void requestGhosts(GhostRequest request, StreamObserver<GhostBatch> responseObserver) {
         requestCount.incrementAndGet();
-        
+
+        // Luciferase-06ujn: validate the claimed rank and the key count synchronously, before any task or lookup.
+        if (!RankBounds.inRange(request.getRequesterRank(), maxRank)) {
+            log.warn("Rejecting ghost request: requester_rank {} not in [0, {}]", request.getRequesterRank(), maxRank);
+            responseObserver.onError(RankBounds.invalid("requester_rank", request.getRequesterRank(), maxRank));
+            return;
+        }
+        if (request.getBoundaryKeysCount() > MAX_BOUNDARY_KEYS) {
+            log.warn("Rejecting ghost request from rank {}: {} boundary keys exceeds cap {}",
+                     request.getRequesterRank(), request.getBoundaryKeysCount(), MAX_BOUNDARY_KEYS);
+            responseObserver.onError(Status.INVALID_ARGUMENT
+                                         .withDescription("too many boundary_keys in ghost request: "
+                                                          + request.getBoundaryKeysCount() + " > " + MAX_BOUNDARY_KEYS)
+                                         .asRuntimeException());
+            return;
+        }
+
         // Use virtual thread for processing to avoid blocking the gRPC thread pool
         virtualExecutor.submit(() -> {
             try {
@@ -266,6 +309,13 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
     public void syncGhosts(SyncRequest request, StreamObserver<SyncResponse> responseObserver) {
         syncRequestCount.incrementAndGet();
 
+        // Luciferase-06ujn: validate the claimed rank synchronously, before any task or lookup.
+        if (!RankBounds.inRange(request.getRequesterRank(), maxRank)) {
+            log.warn("Rejecting sync request: requester_rank {} not in [0, {}]", request.getRequesterRank(), maxRank);
+            responseObserver.onError(RankBounds.invalid("requester_rank", request.getRequesterRank(), maxRank));
+            return;
+        }
+
         // Luciferase-onzvy: reject an oversized tree_id list synchronously, BEFORE spawning a task or building any
         // response — bounding outbound response amplification (the inbound limit only caps the request).
         int treeIdCount = request.getTreeIdsCount();
@@ -349,6 +399,11 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
      */
     @Override
     public void getGhostStats(StatsRequest request, StreamObserver<StatsResponse> responseObserver) {
+        if (!RankBounds.inRange(request.getRequesterRank(), maxRank)) {
+            log.warn("Rejecting stats request: requester_rank {} not in [0, {}]", request.getRequesterRank(), maxRank);
+            responseObserver.onError(RankBounds.invalid("requester_rank", request.getRequesterRank(), maxRank));
+            return;
+        }
         virtualExecutor.submit(() -> {
             try {
                 var stats = ghostLayerProvider.getGlobalStats();
