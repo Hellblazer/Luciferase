@@ -21,22 +21,51 @@ import java.io.IOException;
 
 /**
  * A frame on the VoN socket violated the wire format (RDR-004 Direction B): an impossible or oversize
- * length, a truncated body, bytes that do not parse as a protobuf {@code VonEnvelope}, an unset or unknown
- * message kind, or a field that fails validation. The receiver closes that connection and nothing from the
- * frame reaches the message handler. On the send side it means the message cannot be encoded within the
- * wire limits.
+ * length, a truncated body, bytes that do not parse as a protobuf {@code VonEnvelope}, an unset message
+ * kind, a list over its limit, a frame that is too slow, or a field that fails validation. The receiver
+ * closes that connection and nothing from the frame reaches the message handler. On the send side it means
+ * the message cannot be encoded within the wire limits.
+ * <p>
+ * {@link #kind()} says which rule fired, so callers and tests do not have to match message text. The
+ * message itself never contains a value taken from the frame.
  *
  * @author hal.hildebrand
  */
 public class VonWireException extends IOException {
 
-    private static final long serialVersionUID = 1L;
+    private static final long serialVersionUID = 2L;
 
-    public VonWireException(String message) {
-        super(message);
+    /** Which rule rejected the frame. */
+    public enum Kind {
+        /** The declared or encoded length is outside {@code 1..MAX_FRAME_BYTES}. */
+        BAD_LENGTH,
+        /** The stream ended inside a frame. */
+        TRUNCATED,
+        /** The body does not parse, or nests deeper than the schema allows. */
+        MALFORMED,
+        /** The envelope holds no known message kind. */
+        UNKNOWN_KIND,
+        /** A repeated field has more entries than its limit. */
+        LIST_LIMIT,
+        /** A required field is missing, or a field value is invalid. */
+        INVALID_FIELD,
+        /** The frame was not completed within the per-frame deadline. */
+        TOO_SLOW
     }
 
-    public VonWireException(String message, Throwable cause) {
+    private final Kind kind;
+
+    public VonWireException(Kind kind, String message) {
+        super(message);
+        this.kind = kind;
+    }
+
+    public VonWireException(Kind kind, String message, Throwable cause) {
         super(message, cause);
+        this.kind = kind;
+    }
+
+    public Kind kind() {
+        return kind;
     }
 }

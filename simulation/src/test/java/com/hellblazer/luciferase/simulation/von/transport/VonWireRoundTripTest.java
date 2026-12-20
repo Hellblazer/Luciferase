@@ -60,7 +60,7 @@ class VonWireRoundTripTest {
     @Test
     void messageRoundTripsFieldByField() throws IOException {
         var original = new TransportVonMessage(
-            "GHOST_SYNC", VonWireTestData.A.toString(), VonWireTestData.B.toString(),
+            "Move", VonWireTestData.A.toString(), VonWireTestData.B.toString(),
             10.5, 20.25, 30.75, "entity-42", 1_700_000_000_123L);
 
         var recovered = read(frame(original));
@@ -80,9 +80,9 @@ class VonWireRoundTripTest {
     /** The empty string and null are different values on the wire. */
     @Test
     void emptyStringAndNullStayDistinct() throws IOException {
-        var empty = new TransportVonMessage("ACK", VonWireTestData.A.toString(), VonWireTestData.B.toString(),
+        var empty = new TransportVonMessage("Leave", VonWireTestData.A.toString(), VonWireTestData.B.toString(),
                                             0, 0, 0, "", 12345L);
-        var nullEntity = new TransportVonMessage("ACK", VonWireTestData.A.toString(), VonWireTestData.B.toString(),
+        var nullEntity = new TransportVonMessage("Leave", VonWireTestData.A.toString(), VonWireTestData.B.toString(),
                                                  0, 0, 0, null, 12345L);
 
         assertEquals("", read(frame(empty)).entityId(), "empty entity id must stay empty");
@@ -134,7 +134,7 @@ class VonWireRoundTripTest {
 
     @Test
     void positionReconstructionAccuracy() {
-        var msg = new TransportVonMessage("TEST", "src", "tgt", 123.456f, -789.012f, 0.00001f, "e1", 0L);
+        var msg = new TransportVonMessage("Move", "src", "tgt", 123.456f, -789.012f, 0.00001f, "e1", 0L);
 
         var pos = msg.position();
         assertEquals(123.456f, pos.x, 0.0001f);
@@ -142,7 +142,7 @@ class VonWireRoundTripTest {
         assertEquals(0.00001f, pos.z, 0.0001f);
     }
 
-    /** The largest legitimate GhostSync (one neighbor's worth, 1000 ghosts) fits the 512 KiB frame bound. */
+    /** The largest legitimate GhostSync (one neighbor's worth, 1000 ghosts) fits the 256 KiB frame bound. */
     @Test
     void largestGhostSyncFitsTheFrameBound() throws IOException {
         var ghosts = new ArrayList<TransportGhostData>();
@@ -155,8 +155,9 @@ class VonWireRoundTripTest {
 
         var bytes = frame(msg);
 
-        assertTrue(bytes.length - 4 < VonWire.MAX_FRAME_BYTES / 2,
-                   "1000 ghosts should use well under half the frame bound; used " + (bytes.length - 4));
+        // About 133 bytes per ghost: 1000 need about 130 KB and the 1024-ghost limit about 136 KB of the 256 KiB bound.
+        assertTrue(bytes.length - 4 < VonWire.MAX_FRAME_BYTES * 6 / 10,
+                   "1000 ghosts should leave at least 40% of the frame bound free; used " + (bytes.length - 4));
         assertEquals(msg, read(bytes));
     }
 
@@ -165,10 +166,12 @@ class VonWireRoundTripTest {
     void oversizeMessageIsRefusedOnSendAndNothingIsWritten() {
         var big = "x".repeat(VonWire.MAX_FRAME_BYTES);
         var msg = new TransportVonMessage("QueryResponse", VonWireTestData.A.toString(),
-                                          VonWireTestData.A.toString(), 0, 0, 0, big, 1L);
+                                          VonWireTestData.A.toString(), 0, 0, 0, big, 1L, null, null, null,
+                                          VonWireTestData.B.toString());
         var out = new ByteArrayOutputStream();
 
-        assertThrows(VonWireException.class, () -> VonWire.writeFrame(out, msg));
+        var ex = assertThrows(VonWireException.class, () -> VonWire.writeFrame(out, msg));
+        assertEquals(VonWireException.Kind.BAD_LENGTH, ex.kind(), "refused for its size, not for another reason");
         assertEquals(0, out.size(), "nothing may be written for a refused message");
     }
 

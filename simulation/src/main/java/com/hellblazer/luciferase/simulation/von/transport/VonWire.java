@@ -17,108 +17,280 @@
 
 package com.hellblazer.luciferase.simulation.von.transport;
 
+import com.google.protobuf.CodedInputStream;
+import com.google.protobuf.Descriptors;
+import com.google.protobuf.DiscardUnknownFieldsParser;
 import com.google.protobuf.InvalidProtocolBufferException;
+import com.google.protobuf.Parser;
+import com.google.protobuf.WireFormat;
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.von.proto.VonEnvelope;
+import com.hellblazer.luciferase.lucien.von.proto.VonGhostList;
 import com.hellblazer.luciferase.simulation.von.TransportVonMessage;
 
-import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.SocketTimeoutException;
 
 /**
  * Framing of the VoN socket transport (RDR-004 Direction B, Luciferase-irh).
  * <p>
  * A frame is a 4-byte big-endian length {@code N} followed by {@code N} bytes holding one serialized
  * {@code VonEnvelope} (see {@code grpc/src/main/proto/lucien/von.proto}). {@code N} must be in
- * {@code 1..MAX_FRAME_BYTES}. The reader checks the declared length before it allocates the body, so a
- * peer cannot make the receiver allocate more than {@link #MAX_FRAME_BYTES} per connection. The bound is
- * the 512 KiB the old {@code ObjectInputFilter} applied ({@code maxbytes}), which holds a GhostSync of
- * {@link VonWireConverter#MAX_GHOSTS} ghosts with room to spare.
+ * {@code 1..MAX_FRAME_BYTES}.
+ * <p>
+ * <b>What a hostile peer can make the receiver hold.</b> Per connection, one buffer of at most
+ * {@link #MAX_FRAME_BYTES} (256 KiB), allocated only after the declared length passed the check. The body
+ * is then decoded in three steps, so that the work is bounded by the frame and not by what its bytes expand to
+ * (a protobuf message object costs far more than the 2 bytes of an empty entry):
+ * <ol>
+ *   <li>{@link #scan(byte[])} walks the frame against the schema without building objects. It rejects more
+ *       than {@link VonWireConverter#MAX_GHOSTS} ghost or {@link VonWireConverter#MAX_NEIGHBORS} neighbor entries
+ *       (counted over the whole frame), more than {@link #MAX_UNKNOWN_FIELDS} unknown fields, and nesting past
+ *       {@link #MAX_NESTING}, so a frame that would make the parser build 100,000 objects never reaches it.
+ *       Measured on a 512 KiB frame before this step existed: empty ghost entries allocated 25 MB and retained
+ *       22 MB, empty neighbor entries 40 MB and 18 MB, and unknown fields 44 MB and 21 MB.</li>
+ *   <li>The parse stops at a nesting depth of {@link #MAX_NESTING}, which is more than the schema's longest
+ *       legitimate path (5 messages), and drops the few unknown fields that remain
+ *       ({@link DiscardUnknownFieldsParser}).</li>
+ *   <li>{@link VonWireConverter} validates the result.</li>
+ * </ol>
+ * What survives step 1 is a frame of 256 KiB at most holding at most 1024 ghosts and 1024 neighbors. Measured:
+ * a legitimate frame of 1024 ghosts (136 KB) allocates about 0.9 MB to decode, and each of the three hostile
+ * frames above, at the 256 KiB bound, is rejected after allocating about 1 KB. The worst case per connection
+ * is therefore the 256 KiB buffer plus about 1 MB of transient parse garbage; with the server's default of 64
+ * connections that is on the order of 80 MB in flight, so no process-wide cap on concurrent parses is used.
+ * <p>
+ * <b>Time.</b> The socket's read timeout bounds the idle time between frames. Once the first byte of a
+ * frame has arrived, {@link #readFrame(InputStream, Clock, long, ReadTimeout)} also bounds the whole frame:
+ * a peer that trickles bytes slowly enough to defeat the per-read timeout is cut off at the deadline.
  * <p>
  * A Java serialization stream starts with {@code 0xACED0005}; read as a length that is negative, so a peer
- * that still speaks the old wire is rejected at the first four bytes and nothing is deserialized.
- * <p>
- * This class never deserializes a Java object: the only decoder is the generated protobuf parser, which
- * builds closed message types.
+ * that still speaks the old wire is rejected at the first four bytes. This class never deserializes a Java
+ * object: the only decoder is the generated protobuf parser, which builds closed message types.
  *
  * @author hal.hildebrand
  */
 public final class VonWire {
 
-    /** Largest accepted frame body, in bytes (512 KiB). */
-    public static final int MAX_FRAME_BYTES = 524_288;
+    /**
+     * Largest accepted frame body, in bytes (256 KiB). {@link VonWireConverter#MAX_GHOSTS} ghosts of a typical
+     * shape (UUID entity and tree ids, a short content class and value) encode to about 150 bytes each, so
+     * 1024 ghosts need about 150 KiB; the bound leaves about 1.7x headroom for longer content values.
+     */
+    public static final int MAX_FRAME_BYTES = 262_144;
+
+    /** Deepest message nesting the decoder accepts. The schema's longest path is 5 messages. */
+    public static final int MAX_NESTING = 8;
+
+    /** Default time allowed to read one frame once its first byte has arrived. */
+    public static final long DEFAULT_FRAME_DEADLINE_MS = 10_000L;
+
+    /** Most fields a frame may hold that the schema does not know; the parse drops them, but not for free. */
+    public static final int MAX_UNKNOWN_FIELDS = 16;
+
+    private static final Parser<VonEnvelope> PARSER = DiscardUnknownFieldsParser.wrap(VonEnvelope.parser());
+
+    /** Sets the socket's read timeout; the deadline logic narrows it while a frame is being read. */
+    @FunctionalInterface
+    public interface ReadTimeout {
+        void set(int millis) throws IOException;
+    }
 
     private VonWire() {
     }
 
     /**
-     * Encode, frame and write one message, then flush.
+     * Encode, frame and write one message, then flush. The encoded size is checked before any byte array is
+     * built.
      *
      * @throws VonWireException if the message fails validation or encodes to more than {@link #MAX_FRAME_BYTES}
      * @throws IOException      if the write fails
      */
     public static void writeFrame(OutputStream out, TransportVonMessage message) throws IOException {
-        var body = VonWireConverter.toProto(message).toByteArray();
-        if (body.length == 0 || body.length > MAX_FRAME_BYTES) {
-            throw new VonWireException("encoded message is " + body.length + " bytes; limit is " + MAX_FRAME_BYTES);
+        var envelope = VonWireConverter.toProto(message);
+        int size = envelope.getSerializedSize();
+        if (size <= 0 || size > MAX_FRAME_BYTES) {
+            throw new VonWireException(VonWireException.Kind.BAD_LENGTH,
+                                       "encoded message is " + size + " bytes; limit is " + MAX_FRAME_BYTES);
         }
-        var frame = new byte[4 + body.length];
-        frame[0] = (byte) (body.length >>> 24);
-        frame[1] = (byte) (body.length >>> 16);
-        frame[2] = (byte) (body.length >>> 8);
-        frame[3] = (byte) body.length;
-        System.arraycopy(body, 0, frame, 4, body.length);
+        var frame = new byte[4 + size];
+        frame[0] = (byte) (size >>> 24);
+        frame[1] = (byte) (size >>> 16);
+        frame[2] = (byte) (size >>> 8);
+        frame[3] = (byte) size;
+        var body = envelope.toByteArray();
+        System.arraycopy(body, 0, frame, 4, size);
         out.write(frame);
         out.flush();
     }
 
     /**
-     * Read and decode one frame.
+     * Read and decode one frame with no per-frame deadline (the caller's read timeout still applies per read).
      *
-     * @return the message, or {@code null} if the stream ended cleanly before the first byte of a frame
-     * @throws VonWireException if the length is not in {@code 1..MAX_FRAME_BYTES}, the stream ends inside
-     *                          a frame, the body does not parse, or the message fails validation
-     * @throws IOException      if the read fails (including a read timeout)
+     * @see #readFrame(InputStream, Clock, long, ReadTimeout)
      */
     public static TransportVonMessage readFrame(InputStream in) throws IOException {
+        return readFrame(in, null, 0L, null);
+    }
+
+    /**
+     * Read and decode one frame.
+     *
+     * @param clock           the clock the per-frame deadline is measured on, or {@code null} for none
+     * @param deadlineMillis  time allowed from the first byte of the frame to its last
+     * @param readTimeout     called before each read of a frame with the time left, so that a blocked read
+     *                        cannot outlast the deadline; may be {@code null}
+     * @return the message, or {@code null} if the stream ended cleanly before the first byte of a frame
+     * @throws VonWireException if the length is not in {@code 1..MAX_FRAME_BYTES}, the stream ends inside a
+     *                          frame, the frame is too slow, the body does not parse, or the message fails
+     *                          validation
+     * @throws IOException      if the read fails, including the caller's idle timeout before the first byte
+     */
+    public static TransportVonMessage readFrame(InputStream in, Clock clock, long deadlineMillis,
+                                                ReadTimeout readTimeout) throws IOException {
         int first = in.read();
         if (first < 0) {
             return null;
         }
+        long deadline = clock == null ? Long.MAX_VALUE : clock.currentTimeMillis() + deadlineMillis;
         var header = new byte[4];
         header[0] = (byte) first;
-        readFully(in, header, 1, 3, "length prefix");
+        readFully(in, header, 1, 3, "length prefix", clock, deadline, readTimeout);
         int length = ((header[0] & 0xFF) << 24) | ((header[1] & 0xFF) << 16)
                      | ((header[2] & 0xFF) << 8) | (header[3] & 0xFF);
         if (length <= 0 || length > MAX_FRAME_BYTES) {
-            throw new VonWireException("declared frame length " + length + " (0x" + Integer.toHexString(length)
+            throw new VonWireException(VonWireException.Kind.BAD_LENGTH,
+                                       "declared frame length " + length + " (0x" + Integer.toHexString(length)
                                        + ") outside 1.." + MAX_FRAME_BYTES);
         }
         var body = new byte[length];
-        readFully(in, body, 0, length, "frame body of " + length + " bytes");
+        readFully(in, body, 0, length, "frame body of " + length + " bytes", clock, deadline, readTimeout);
+        return decode(body);
+    }
+
+    /** Scan, parse and convert one frame body. Package-private so tests can drive the decoder directly. */
+    static TransportVonMessage decode(byte[] body) throws VonWireException {
+        scan(body);
         VonEnvelope envelope;
         try {
-            envelope = VonEnvelope.parseFrom(body);
+            var input = CodedInputStream.newInstance(body);
+            input.setRecursionLimit(MAX_NESTING);
+            envelope = PARSER.parseFrom(input);
         } catch (InvalidProtocolBufferException e) {
-            throw new VonWireException("frame does not parse as a VonEnvelope: " + e.getMessage(), e);
+            throw new VonWireException(VonWireException.Kind.MALFORMED,
+                                       "frame does not parse as a VonEnvelope: " + e.getMessage(), e);
         }
         return VonWireConverter.fromProto(envelope);
     }
 
-    private static void readFully(InputStream in, byte[] buf, int off, int len, String what) throws IOException {
+    /**
+     * Walk the frame against the schema without building any object, and reject it when a repeated field has
+     * more entries than its limit (summed over the whole frame, because protobuf merges repeated occurrences),
+     * when there are more than {@link #MAX_UNKNOWN_FIELDS} fields the schema does not know, or when messages
+     * nest deeper than {@link #MAX_NESTING}. Only {@code VonGhostList.items} and {@code VonNeighborList.items}
+     * are repeated; their limits are {@link VonWireConverter#MAX_GHOSTS} and {@link VonWireConverter#MAX_NEIGHBORS}.
+     *
+     * @throws VonWireException {@code LIST_LIMIT} past a limit, {@code MALFORMED} if the structure is broken
+     *                          or nests too deep
+     */
+    static void scan(byte[] body) throws VonWireException {
+        try {
+            var in = CodedInputStream.newInstance(body);
+            in.setRecursionLimit(MAX_NESTING);
+            scanMessage(in, VonEnvelope.getDescriptor(), 1, new java.util.HashMap<>(), new int[1]);
+        } catch (VonWireException e) {
+            throw e;
+        } catch (IOException e) {
+            throw new VonWireException(VonWireException.Kind.MALFORMED,
+                                       "frame structure is broken: " + e.getMessage(), e);
+        } catch (StackOverflowError e) {
+            throw new VonWireException(VonWireException.Kind.MALFORMED, "frame nests too deeply");
+        }
+    }
+
+    private static void scanMessage(CodedInputStream in, Descriptors.Descriptor type, int depth,
+                                    java.util.Map<Descriptors.FieldDescriptor, int[]> counts, int[] unknown)
+    throws IOException {
+        int tag;
+        while ((tag = in.readTag()) != 0) {
+            var field = type.findFieldByNumber(WireFormat.getTagFieldNumber(tag));
+            if (field == null || WireFormat.getTagWireType(tag) != expectedWireType(field)) {
+                if (++unknown[0] > MAX_UNKNOWN_FIELDS) {
+                    throw new VonWireException(VonWireException.Kind.LIST_LIMIT,
+                                               "more than " + MAX_UNKNOWN_FIELDS + " fields the schema does not know");
+                }
+                if (!in.skipField(tag)) {
+                    throw new VonWireException(VonWireException.Kind.MALFORMED, "unbalanced group end");
+                }
+                continue;
+            }
+            if (field.getType() != Descriptors.FieldDescriptor.Type.MESSAGE) {
+                in.skipField(tag);
+                continue;
+            }
+            if (field.isRepeated()) {
+                int limit = field.getContainingType() == VonGhostList.getDescriptor() ? VonWireConverter.MAX_GHOSTS
+                                                                                      : VonWireConverter.MAX_NEIGHBORS;
+                var count = counts.computeIfAbsent(field, f -> new int[1]);
+                if (++count[0] > limit) {
+                    throw new VonWireException(VonWireException.Kind.LIST_LIMIT,
+                                               field.getFullName() + " has more than " + limit + " entries");
+                }
+            }
+            if (depth >= MAX_NESTING) {
+                throw new VonWireException(VonWireException.Kind.MALFORMED, "messages nest deeper than " + MAX_NESTING);
+            }
+            int length = in.readRawVarint32();
+            int saved = in.pushLimit(length);
+            scanMessage(in, field.getMessageType(), depth + 1, counts, unknown);
+            in.checkLastTagWas(0);
+            in.popLimit(saved);
+        }
+    }
+
+    private static int expectedWireType(Descriptors.FieldDescriptor field) {
+        return switch (field.getType()) {
+            case DOUBLE, FIXED64, SFIXED64 -> WireFormat.WIRETYPE_FIXED64;
+            case FLOAT, FIXED32, SFIXED32 -> WireFormat.WIRETYPE_FIXED32;
+            case STRING, BYTES, MESSAGE -> WireFormat.WIRETYPE_LENGTH_DELIMITED;
+            case GROUP -> WireFormat.WIRETYPE_START_GROUP;
+            default -> WireFormat.WIRETYPE_VARINT;
+        };
+    }
+
+    private static void readFully(InputStream in, byte[] buf, int off, int len, String what, Clock clock,
+                                  long deadline, ReadTimeout readTimeout) throws IOException {
         int done = 0;
         while (done < len) {
+            if (clock != null) {
+                long remaining = deadline - clock.currentTimeMillis();
+                if (remaining <= 0) {
+                    throw tooSlow(what);
+                }
+                if (readTimeout != null) {
+                    readTimeout.set((int) Math.min(remaining, Integer.MAX_VALUE));
+                }
+            }
             int n;
             try {
                 n = in.read(buf, off + done, len - done);
-            } catch (EOFException e) {
-                n = -1;
+            } catch (SocketTimeoutException e) {
+                if (clock != null) {
+                    throw tooSlow(what);
+                }
+                throw e;
             }
             if (n < 0) {
-                throw new VonWireException("stream ended after " + done + " of " + len + " bytes of " + what);
+                throw new VonWireException(VonWireException.Kind.TRUNCATED,
+                                           "stream ended after " + done + " of " + len + " bytes of " + what);
             }
             done += n;
         }
+    }
+
+    private static VonWireException tooSlow(String what) {
+        return new VonWireException(VonWireException.Kind.TOO_SLOW, "frame not completed in time while reading " + what);
     }
 }

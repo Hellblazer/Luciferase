@@ -72,12 +72,12 @@ final class VonWireTestData {
                                                            TransportBubbleBounds.from(bounds1()));
         var neighborWithoutBounds = new TransportNeighborInfo(D.toString(), -1.0000000000000002, 2.5, 3.5);
         return new TransportVonMessage(
-            "AllFields", A.toString(), B.toString(),
+            "Migration", A.toString(), B.toString(),
             1.0000000000000002, -2.5, 3.1415926535897932,
             "entity-\u03c0", 1234567890123L,
             new ArrayList<>(List.of(ghost(1), ghost(2))), 77L,
             new ArrayList<>(List.of(neighborWithBounds, neighborWithoutBounds)),
-            "query-id-9", TransportBubbleBounds.from(bounds2()), fullMigration());
+            E.toString(), TransportBubbleBounds.from(bounds2()), fullMigration());
     }
 
     static TransportMigrationMessage fullMigration() {

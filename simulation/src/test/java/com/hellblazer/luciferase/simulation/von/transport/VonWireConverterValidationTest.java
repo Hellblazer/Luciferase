@@ -33,11 +33,16 @@ import com.hellblazer.luciferase.simulation.von.TransportNeighborInfo;
 import com.hellblazer.luciferase.simulation.von.TransportVonMessage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BiConsumer;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -66,6 +71,16 @@ class VonWireConverterValidationTest {
         return assertThrows(VonWireException.class, () -> VonWireConverter.fromProto(env(m)));
     }
 
+    private static VonWireException rejected(VonMessage.Builder m, VonWireException.Kind kind) {
+        var ex = rejected(m);
+        assertEquals(kind, ex.kind(), ex.getMessage());
+        return ex;
+    }
+
+    private static VonWireException rejectedOnSend(TransportVonMessage m) {
+        return assertThrows(VonWireException.class, () -> VonWireConverter.toProto(m));
+    }
+
     private static TransportVonMessage simple(String source, String target, double x) {
         return new TransportVonMessage("Leave", source, target, x, 0, 0, "", 1L);
     }
@@ -80,7 +95,7 @@ class VonWireConverterValidationTest {
     @Test
     void anEnvelopeWithNoBodyIsAnUnknownKind() {
         var ex = assertThrows(VonWireException.class, () -> VonWireConverter.fromProto(VonEnvelope.getDefaultInstance()));
-        assertTrue(ex.getMessage().contains("message kind"), ex.getMessage());
+        assertEquals(VonWireException.Kind.UNKNOWN_KIND, ex.kind(), ex.getMessage());
     }
 
     @Test
@@ -88,7 +103,8 @@ class VonWireConverterValidationTest {
         var future = VonEnvelope.newBuilder().setUnknownFields(
             UnknownFieldSet.newBuilder().addField(99, UnknownFieldSet.Field.newBuilder().addVarint(1).build()).build())
                                 .build();
-        assertThrows(VonWireException.class, () -> VonWireConverter.fromProto(future));
+        assertEquals(VonWireException.Kind.UNKNOWN_KIND,
+                     assertThrows(VonWireException.class, () -> VonWireConverter.fromProto(future)).kind());
     }
 
     // ---- required fields ----
@@ -147,23 +163,64 @@ class VonWireConverterValidationTest {
 
     @Test
     void nonFiniteNumbersAreRejectedOnReceive() {
-        rejected(validWire().setPosX(Double.NaN));
-        rejected(validWire().setPosY(Double.POSITIVE_INFINITY));
+        rejected(validWire().setPosX(Double.NaN), VonWireException.Kind.INVALID_FIELD);
+        rejected(validWire().setPosY(Double.POSITIVE_INFINITY), VonWireException.Kind.INVALID_FIELD);
         rejected(validWire().setNeighbors(VonNeighborList.newBuilder().addItems(
-            VonNeighborInfo.newBuilder().setNodeId(A).setPosZ(Double.NEGATIVE_INFINITY))));
-        var nanVelocity = VonGhostData.newBuilder().setPosition(Point3f.newBuilder())
-                                      .setVelocity(Point3f.newBuilder().setY(Float.NaN));
-        rejected(validWire().setGhosts(VonGhostList.newBuilder().addItems(nanVelocity)));
+            VonNeighborInfo.newBuilder().setNodeId(A).setPosZ(Double.NEGATIVE_INFINITY))), VonWireException.Kind.INVALID_FIELD);
         rejected(validWire().setMigration(VonMigrationMessage.newBuilder().setSubtype("PrepareRequest")
-                                                             .setTransactionId(A).setSnapPosX(Double.NaN)));
+                                                             .setTransactionId(A).setSnapPosX(Double.NaN)
+                                                             .setSnapPosY(0).setSnapPosZ(0)),
+                 VonWireException.Kind.INVALID_FIELD);
     }
 
     @Test
     void nonFiniteNumbersAreRefusedOnSend() {
-        assertThrows(VonWireException.class, () -> VonWireConverter.toProto(simple(A, B, Double.NaN)));
-        var ghost = new TransportGhostData("g", Float.POSITIVE_INFINITY, 0, 0, "c", "v", "t", 1, 2, 3, 0, 0, 0);
-        var msg = new TransportVonMessage("GhostSync", A, A, 0, 0, 0, "", 1L, List.of(ghost), 1L, null, null);
-        assertThrows(VonWireException.class, () -> VonWireConverter.toProto(msg));
+        assertEquals(VonWireException.Kind.INVALID_FIELD, rejectedOnSend(simple(A, B, Double.NaN)).kind());
+    }
+
+    // ---- a ghost with a non-finite number is dropped, not the message (Luciferase-8kgil) ----
+
+    private static TransportGhostData ghost(float x, float velY) {
+        return new TransportGhostData("g", x, 0, 0, "java.lang.String", "v", "t", 1, 2, 3, 0, velY, 0);
+    }
+
+    @Test
+    void aGhostWithANonFiniteNumberIsDroppedOnSendWithOneWarning() throws Exception {
+        var good1 = ghost(1, 0);
+        var good2 = ghost(2, 0);
+        var msg = new TransportVonMessage("GhostSync", A, A, 0, 0, 0, "", 1L,
+                                          List.of(good1, ghost(Float.POSITIVE_INFINITY, 0), good2, ghost(3, Float.NaN)),
+                                          1L, null, null);
+        try (var logs = new LogCapture(VonWireConverter.class)) {
+            var back = VonWireConverter.fromProto(VonWireConverter.toProto(msg));
+            assertEquals(List.of(good1, good2), back.ghosts(), "only the two finite ghosts remain, in order");
+            var warnings = logs.containing("Dropped");
+            assertEquals(1, warnings.size(), "one warning for the message, not one per ghost");
+            assertTrue(warnings.get(0).getFormattedMessage().contains("2 of 4"), warnings.get(0).getFormattedMessage());
+        }
+    }
+
+    @Test
+    void aGhostWithANonFiniteNumberIsDroppedOnReceiveWithOneWarning() throws Exception {
+        var pos = Point3f.newBuilder().setX(1);
+        var ok = VonGhostData.newBuilder().setPosition(pos).setVelocity(pos);
+        var nanVelocity = VonGhostData.newBuilder().setPosition(Point3f.newBuilder())
+                                      .setVelocity(Point3f.newBuilder().setY(Float.NaN));
+        var wire = validWire().setType("GhostSync")
+                              .setGhosts(VonGhostList.newBuilder().addItems(ok).addItems(nanVelocity).addItems(ok));
+        try (var logs = new LogCapture(VonWireConverter.class)) {
+            var back = VonWireConverter.fromProto(env(wire));
+            assertEquals(2, back.ghosts().size());
+            assertEquals(1, logs.containing("Dropped").size());
+        }
+    }
+
+    @Test
+    void aMessageOfOnlyNonFiniteGhostsIsAnEmptyListNotAnError() throws Exception {
+        var msg = new TransportVonMessage("GhostSync", A, A, 0, 0, 0, "", 1L,
+                                          List.of(ghost(Float.NaN, 0)), 1L, null, null);
+        var back = VonWireConverter.fromProto(VonWireConverter.toProto(msg));
+        assertEquals(List.of(), back.ghosts());
     }
 
     // ---- limits ----
@@ -191,6 +248,26 @@ class VonWireConverterValidationTest {
         assertThrows(VonWireException.class, () -> VonWireConverter.toProto(msg));
     }
 
+    /**
+     * The count is checked before any entry is converted: the first entry here is invalid, so a converter that
+     * converted first would fail with INVALID_FIELD, not LIST_LIMIT.
+     */
+    @Test
+    void theListLimitIsCheckedBeforeTheEntriesAreConverted() {
+        var ghosts = VonGhostList.newBuilder().addItems(VonGhostData.newBuilder());   // no position or velocity
+        var okGhost = VonGhostData.newBuilder().setPosition(Point3f.newBuilder()).setVelocity(Point3f.newBuilder());
+        for (int i = 0; i < VonWireConverter.MAX_GHOSTS; i++) {
+            ghosts.addItems(okGhost);
+        }
+        rejected(validWire().setGhosts(ghosts), VonWireException.Kind.LIST_LIMIT);
+
+        var neighbors = VonNeighborList.newBuilder().addItems(VonNeighborInfo.newBuilder());   // no nodeId
+        for (int i = 0; i < VonWireConverter.MAX_NEIGHBORS; i++) {
+            neighbors.addItems(VonNeighborInfo.newBuilder().setNodeId(A));
+        }
+        rejected(validWire().setNeighbors(neighbors), VonWireException.Kind.LIST_LIMIT);
+    }
+
     @Test
     void exactlyTheLimitIsAccepted() {
         var ghosts = VonGhostList.newBuilder();
@@ -203,10 +280,154 @@ class VonWireConverterValidationTest {
 
     @Test
     void boundsLevelOutsideTheTreeRangeIsRejected() {
-        for (int level : new int[] {-1, 22, 127, 128, 1000, Integer.MIN_VALUE}) {
-            rejected(validWire().setBounds(VonBubbleBounds.newBuilder().setLevel(level)));
+        // 261 and 517 are 5 modulo 256: a byte cast before the range check would accept them as level 5.
+        for (int level : new int[] {-1, 22, 127, 128, 261, 517, 1000, Integer.MIN_VALUE}) {
+            rejected(validWire().setBounds(VonBubbleBounds.newBuilder().setLevel(level)), VonWireException.Kind.INVALID_FIELD);
         }
         assertDoesNotThrow(() -> VonWireConverter.fromProto(env(validWire().setBounds(VonBubbleBounds.newBuilder().setLevel(5)))));
+    }
+
+    @Test
+    void boundsWithMinAboveMaxOnAnAxisAreRejected() {
+        var real = com.hellblazer.luciferase.simulation.von.TransportBubbleBounds.from(VonWireTestData.bounds1());
+        var ok = VonBubbleBounds.newBuilder().setLevel(real.level()).setLowBits(real.lowBits()).setHighBits(real.highBits())
+                                .setRdgMinX(0).setRdgMinY(0).setRdgMinZ(0).setRdgMaxX(5).setRdgMaxY(5).setRdgMaxZ(5);
+        assertDoesNotThrow(() -> VonWireConverter.fromProto(env(validWire().setBounds(ok))));
+        rejected(validWire().setBounds(ok.clone().setRdgMinX(6)), VonWireException.Kind.INVALID_FIELD);
+        rejected(validWire().setBounds(ok.clone().setRdgMinY(6)), VonWireException.Kind.INVALID_FIELD);
+        rejected(validWire().setBounds(ok.clone().setRdgMinZ(6)), VonWireException.Kind.INVALID_FIELD);
+    }
+
+    @Test
+    void boundsWhoseKeyIsNotTheKeyOfATetrahedronAreRejected() {
+        var real = com.hellblazer.luciferase.simulation.von.TransportBubbleBounds.from(VonWireTestData.bounds1());
+        var ok = VonBubbleBounds.newBuilder().setLevel(real.level()).setLowBits(real.lowBits()).setHighBits(real.highBits());
+        assertDoesNotThrow(() -> VonWireConverter.fromProto(env(validWire().setBounds(ok))));
+        // A tetrahedron type of 7 (only 0..5 exist), and a bit set above the 6 * level bits the key uses.
+        rejected(validWire().setBounds(ok.clone().setLowBits(real.lowBits() | 0x7L)), VonWireException.Kind.INVALID_FIELD);
+        int used = 6 * real.level();
+        assertTrue(used < 128, "the sample key must leave a bit above the used range");
+        var stray = used < 64 ? ok.clone().setLowBits(real.lowBits() | (1L << used))
+                              : ok.clone().setHighBits(real.highBits() | (1L << (used - 64)));
+        rejected(validWire().setBounds(stray), VonWireException.Kind.INVALID_FIELD);
+        rejected(validWire().setBounds(ok.clone().setHighBits(real.highBits() ^ (1L << 63))), VonWireException.Kind.INVALID_FIELD);
+        rejected(validWire().setBounds(ok.clone().setLowBits(-1L)), VonWireException.Kind.INVALID_FIELD);
+        // Key bits at a level too shallow to hold them.
+        rejected(validWire().setBounds(VonBubbleBounds.newBuilder().setLevel(1).setLowBits(real.lowBits())),
+                 VonWireException.Kind.INVALID_FIELD);
+    }
+
+    // ---- the known sets, and what each kind needs ----
+
+    @Test
+    void unknownTypesAndSubtypesAreRejectedBothWays() {
+        rejected(validWire().setType("Bogus"), VonWireException.Kind.INVALID_FIELD);
+        rejected(validWire().setType("leave"), VonWireException.Kind.INVALID_FIELD);   // case matters
+        rejected(validWire().setType("Migration").setMigration(
+            VonMigrationMessage.newBuilder().setSubtype("Bogus").setTransactionId(A)), VonWireException.Kind.INVALID_FIELD);
+        assertEquals(VonWireException.Kind.INVALID_FIELD,
+                     rejectedOnSend(new TransportVonMessage("Bogus", A, A, 0, 0, 0, "", 1L)).kind());
+        var badSubtype = new TransportMigrationMessage("Bogus", A, 1L, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+        assertEquals(VonWireException.Kind.INVALID_FIELD,
+                     rejectedOnSend(new TransportVonMessage("Migration", A, A, 0, 0, 0, "", 1L, null, null, null, null,
+                                                            null, badSubtype)).kind());
+    }
+
+    @Test
+    void migrationWithoutItsPayloadIsRejectedBothWays() {
+        rejected(validWire().setType("Migration"), VonWireException.Kind.INVALID_FIELD);
+        assertEquals(VonWireException.Kind.INVALID_FIELD,
+                     rejectedOnSend(new TransportVonMessage("Migration", A, A, 0, 0, 0, "", 1L)).kind());
+    }
+
+    @Test
+    void queryAndResponseNeedAUuidQueryId() {
+        for (var type : List.of("Query", "QueryResponse")) {
+            rejected(validWire().setType(type).setEntityId("x"), VonWireException.Kind.INVALID_FIELD);                   // none
+            rejected(validWire().setType(type).setEntityId("x").setQueryId("q-1"), VonWireException.Kind.INVALID_FIELD); // not a UUID
+            assertDoesNotThrow(() -> VonWireConverter.fromProto(env(validWire().setType(type).setEntityId("x").setQueryId(A))));
+            assertEquals(VonWireException.Kind.INVALID_FIELD,
+                         rejectedOnSend(new TransportVonMessage(type, A, B, 0, 0, 0, "x", 1L)).kind());
+        }
+        // Another type may carry a queryId, but it must still be a UUID.
+        rejected(validWire().setQueryId("q-1"), VonWireException.Kind.INVALID_FIELD);
+    }
+
+    @Test
+    void theSnapshotPositionIsAllThreeCoordinatesOrNone() {
+        var base = VonMigrationMessage.newBuilder().setSubtype("PrepareRequest").setTransactionId(A);
+        for (var partial : List.<java.util.function.UnaryOperator<VonMigrationMessage.Builder>>of(
+            m -> m.setSnapPosX(1), m -> m.setSnapPosY(1), m -> m.setSnapPosZ(1),
+            m -> m.setSnapPosX(1).setSnapPosY(1), m -> m.setSnapPosX(1).setSnapPosZ(1), m -> m.setSnapPosY(1).setSnapPosZ(1))) {
+            rejected(validWire().setType("Migration").setMigration(partial.apply(base.clone())),
+                     VonWireException.Kind.INVALID_FIELD);
+        }
+        var all = base.clone().setSnapPosX(1).setSnapPosY(2).setSnapPosZ(3);
+        assertDoesNotThrow(() -> VonWireConverter.fromProto(env(validWire().setType("Migration").setMigration(all))));
+        assertDoesNotThrow(() -> VonWireConverter.fromProto(env(validWire().setType("Migration").setMigration(base.clone()))));
+    }
+
+    // ---- every optional UUID field, one at a time ----
+
+    private record UuidField(String label, BiConsumer<VonMigrationMessage.Builder, String> set) {
+        @Override
+        public String toString() {
+            return label;
+        }
+    }
+
+    static Stream<UuidField> migrationUuidFields() {
+        return Stream.of(
+            new UuidField("migration.transactionId", VonMigrationMessage.Builder::setTransactionId),
+            new UuidField("migration.tokSourceProcessId", VonMigrationMessage.Builder::setTokSourceProcessId),
+            new UuidField("migration.tokDestProcessId", VonMigrationMessage.Builder::setTokDestProcessId),
+            new UuidField("migration.tokNonce", VonMigrationMessage.Builder::setTokNonce),
+            new UuidField("migration.snapAuthorityBubbleId", VonMigrationMessage.Builder::setSnapAuthorityBubbleId),
+            new UuidField("migration.sourceId", VonMigrationMessage.Builder::setSourceId),
+            new UuidField("migration.destId", VonMigrationMessage.Builder::setDestId),
+            new UuidField("migration.destProcessId", VonMigrationMessage.Builder::setDestProcessId));
+    }
+
+    @ParameterizedTest
+    @MethodSource("migrationUuidFields")
+    void aMigrationUuidFieldThatIsNotAUuidIsRejectedNamingTheField(UuidField field) {
+        var migration = VonMigrationMessage.newBuilder().setSubtype("PrepareResponse").setTransactionId(A);
+        field.set().accept(migration, "not-a-uuid");
+        // The label in the message shows the field's own check fired, not a later catch-all.
+        var ex = rejected(validWire().setType("Migration").setMigration(migration), VonWireException.Kind.INVALID_FIELD);
+        assertTrue(ex.getMessage().contains(field.label()), ex.getMessage());
+
+        field.set().accept(migration, VonWireTestData.C.toString());
+        assertDoesNotThrow(() -> VonWireConverter.fromProto(env(validWire().setType("Migration").setMigration(migration))));
+    }
+
+    @ParameterizedTest
+    @MethodSource("migrationUuidFields")
+    void aMigrationUuidFieldThatIsNotAUuidIsRefusedOnSend(UuidField field) {
+        // Build the record through the converter's own mapping, from a wire message with a valid UUID.
+        var wire = VonMigrationMessage.newBuilder().setSubtype("PrepareResponse").setTransactionId(A);
+        field.set().accept(wire, VonWireTestData.C.toString());
+        var good = assertDoesNotThrowValue(() -> VonWireConverter.fromProto(env(validWire().setType("Migration").setMigration(wire))));
+        var bad = replaceMigrationField(good.migration(), field.label());
+        var ex = rejectedOnSend(new TransportVonMessage("Migration", A, B, 0, 0, 0, "", 1L, null, null, null, null, null, bad));
+        assertTrue(ex.getMessage().contains(field.label()), ex.getMessage());
+    }
+
+    private static <T> T assertDoesNotThrowValue(org.junit.jupiter.api.function.ThrowingSupplier<T> supplier) {
+        return assertDoesNotThrow(supplier);
+    }
+
+    private static TransportMigrationMessage replaceMigrationField(TransportMigrationMessage m, String label) {
+        var junk = "not-a-uuid";
+        return new TransportMigrationMessage(
+            m.subtype(), label.endsWith("transactionId") ? junk : m.transactionId(), m.timestamp(), m.tokEntityId(),
+            label.endsWith("tokSourceProcessId") ? junk : m.tokSourceProcessId(),
+            label.endsWith("tokDestProcessId") ? junk : m.tokDestProcessId(), m.tokTimestamp(),
+            label.endsWith("tokNonce") ? junk : m.tokNonce(), m.snapEntityId(), m.snapPosX(), m.snapPosY(), m.snapPosZ(),
+            m.snapContent(), label.endsWith("snapAuthorityBubbleId") ? junk : m.snapAuthorityBubbleId(), m.snapEpoch(),
+            m.snapVersion(), m.snapTimestamp(), label.endsWith("sourceId") ? junk : m.sourceId(),
+            label.endsWith("destId") ? junk : m.destId(), m.success(), m.reason(),
+            label.endsWith("destProcessId") && !label.endsWith("tokDestProcessId") ? junk : m.destProcessId(), m.confirmed());
     }
 
     @Test

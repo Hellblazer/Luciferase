@@ -118,7 +118,7 @@ class TransportVonMessageTest {
     @Test
     void testWireFrameRoundTrip() throws IOException {
         var original = new TransportVonMessage(
-            "GHOST_SYNC",
+            "Move",
             "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
             10.5f, 20.25f, 30.75f,

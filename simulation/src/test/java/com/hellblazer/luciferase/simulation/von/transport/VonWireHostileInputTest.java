@@ -18,18 +18,16 @@
 package com.hellblazer.luciferase.simulation.von.transport;
 
 import ch.qos.logback.classic.Level;
-import ch.qos.logback.classic.Logger;
-import ch.qos.logback.classic.spi.ILoggingEvent;
-import ch.qos.logback.core.read.ListAppender;
 import com.google.protobuf.UnknownFieldSet;
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.von.proto.VonEnvelope;
 import com.hellblazer.luciferase.lucien.von.proto.VonMessage;
+import com.hellblazer.luciferase.lucien.von.proto.VonMigrationMessage;
 import com.hellblazer.luciferase.simulation.von.TransportVonMessage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -37,7 +35,6 @@ import java.io.ObjectOutputStream;
 import java.io.Serializable;
 import java.net.Socket;
 import java.net.SocketException;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.PriorityQueue;
 import java.util.Random;
@@ -45,6 +42,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -54,10 +52,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Hostile input on the real {@link SocketServer} socket (RDR-004 Direction B, Luciferase-irh). For each
  * kind of bad input the server must close that connection, hand nothing to the message handler, log the
- * rejection once, deserialize no Java object, and still serve a valid client afterwards.
+ * rejection once with the rule that fired, deserialize no Java object, and still serve a valid client
+ * afterwards.
  * <p>
  * "Deserialize no Java object" is checked with {@link Probe}, a serializable class whose {@code readObject}
  * flips a flag: if any Java deserialization ran on the bytes, the flag would be set.
+ * <p>
+ * The server logs the rejection before it closes the connection, so a client that has seen the close can
+ * rely on the WARN already being captured. The tests still wait for it with a deadline ({@link LogCapture})
+ * so the check does not depend on that ordering alone.
  *
  * @author hal.hildebrand
  */
@@ -65,6 +68,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class VonWireHostileInputTest {
 
     private static final AtomicBoolean PROBE_DESERIALIZED = new AtomicBoolean(false);
+    private static final String REJECTED = "Rejected malformed frame";
+    private static final String A = VonWireTestData.A.toString();
+    private static final String B = VonWireTestData.B.toString();
 
     /** Stands in for a gadget: deserializing it has a side effect. */
     static final class Probe implements Serializable {
@@ -85,16 +91,13 @@ class VonWireHostileInputTest {
     }
 
     private final BlockingQueue<TransportVonMessage> received = new LinkedBlockingQueue<>();
-    private final ListAppender<ILoggingEvent> logs = new ListAppender<>();
-    private Logger serverLogger;
+    private LogCapture logs;
     private SocketServer server;
 
     @BeforeEach
     void start() throws IOException {
         PROBE_DESERIALIZED.set(false);
-        serverLogger = (Logger) LoggerFactory.getLogger(SocketServer.class);
-        logs.start();
-        serverLogger.addAppender(logs);
+        logs = new LogCapture(SocketServer.class);
         server = new SocketServer(ProcessAddress.localhost("server", 0), received::add);
         server.start();
     }
@@ -102,8 +105,7 @@ class VonWireHostileInputTest {
     @AfterEach
     void stop() throws IOException {
         server.shutdown();
-        serverLogger.detachAppender(logs);
-        logs.stop();
+        logs.close();
     }
 
     private static byte[] javaSerialized(Object o) throws IOException {
@@ -123,6 +125,24 @@ class VonWireHostileInputTest {
         out.writeBytes(header(body.length));
         out.writeBytes(body);
         return out.toByteArray();
+    }
+
+    private static TransportVonMessage leave(long timestamp) {
+        return new TransportVonMessage("Leave", A, A, 0, 0, 0, "", timestamp);
+    }
+
+    private static byte[] validFrame(long timestamp) throws IOException {
+        var out = new ByteArrayOutputStream();
+        VonWire.writeFrame(out, leave(timestamp));
+        return out.toByteArray();
+    }
+
+    private static VonMessage.Builder wire(String type) {
+        return VonMessage.newBuilder().setType(type).setSourceBubbleId(A).setTargetBubbleId(B).setTimestamp(1L);
+    }
+
+    private static byte[] framedMessage(VonMessage.Builder m) {
+        return framed(VonEnvelope.newBuilder().setVonMessage(m).build().toByteArray());
     }
 
     private Socket raw() throws IOException {
@@ -149,24 +169,23 @@ class VonWireHostileInputTest {
         }
     }
 
-    private List<ILoggingEvent> rejections() {
-        synchronized (logs.list) {
-            return new ArrayList<>(logs.list.stream().filter(e -> e.getFormattedMessage().contains("Rejected malformed frame")).toList());
-        }
-    }
-
-    /** The connection is gone, nothing was delivered or deserialized, and a fresh client still gets through. */
-    private void assertRejectedAndStillServing() throws Exception {
+    /**
+     * The connection is gone, nothing was delivered or deserialized, the rule that fired was logged once at
+     * WARN, and a fresh client still gets through.
+     */
+    private void assertRejectedAndStillServing(VonWireException.Kind kind) throws Exception {
+        var rejections = logs.await(REJECTED, 1, 10_000);
+        assertEquals(1, rejections.size(), "the rejection is logged once");
+        assertEquals(Level.WARN, rejections.get(0).getLevel());
+        assertTrue(rejections.get(0).getFormattedMessage().contains("(" + kind + ")"),
+                   "expected rule " + kind + " in: " + rejections.get(0).getFormattedMessage());
         assertTrue(received.isEmpty(), "nothing from a bad frame may reach the handler: " + received);
         assertFalse(PROBE_DESERIALIZED.get(), "no Java object may be deserialized");
-        assertEquals(1, rejections().size(), "the rejection is logged once");
-        assertEquals(Level.WARN, rejections().get(0).getLevel());
 
         var client = new SocketClient(ProcessAddress.localhost("server", server.getPort()), m -> {});
         client.connect();
         try {
-            var valid = new TransportVonMessage("Leave", VonWireTestData.A.toString(), VonWireTestData.A.toString(),
-                                                0, 0, 0, "", 4242L);
+            var valid = leave(4242L);
             client.send(valid);
             var got = received.poll(10, TimeUnit.SECONDS);
             assertNotNull(got, "the server must still serve a valid client");
@@ -174,27 +193,29 @@ class VonWireHostileInputTest {
         } finally {
             client.close();
         }
+        assertEquals(1, logs.containing(REJECTED).size(), "the good client added no rejection");
         assertTrue(server.isRunning());
     }
+
+    // ---- bytes that are not a frame ----
 
     @Test
     void aJavaSerializedPriorityQueueIsRejected() throws Exception {
         sendAndAwaitClose(javaSerialized(new PriorityQueue<>(List.of("a", "b", "c"))), false);
-        assertRejectedAndStillServing();
+        assertRejectedAndStillServing(VonWireException.Kind.BAD_LENGTH);
     }
 
     @Test
     void aJavaSerializedProbeIsNeverDeserialized() throws Exception {
         sendAndAwaitClose(javaSerialized(new Probe()), false);
-        assertRejectedAndStillServing();
+        assertRejectedAndStillServing(VonWireException.Kind.BAD_LENGTH);
     }
 
     @Test
     void aJavaSerializedOldTransportRecordIsRejected() throws Exception {
-        var legacy = new LegacyTransportVonMessage("Leave", VonWireTestData.A.toString(), VonWireTestData.A.toString(),
-                                                   1, 2, 3, "e", 99L, new Probe());
+        var legacy = new LegacyTransportVonMessage("Leave", A, A, 1, 2, 3, "e", 99L, new Probe());
         sendAndAwaitClose(javaSerialized(legacy), false);
-        assertRejectedAndStillServing();
+        assertRejectedAndStillServing(VonWireException.Kind.BAD_LENGTH);
     }
 
     @Test
@@ -203,49 +224,57 @@ class VonWireHostileInputTest {
         new Random(20261220L).nextBytes(bytes);
         bytes[0] |= (byte) 0x80;   // a negative length: the outcome does not depend on the seed
         sendAndAwaitClose(bytes, false);
-        assertRejectedAndStillServing();
+        assertRejectedAndStillServing(VonWireException.Kind.BAD_LENGTH);
     }
 
     @Test
     void randomBytesBehindAValidLengthAreRejected() throws Exception {
         var body = new byte[512];
         new Random(77L).nextBytes(body);
-        body[0] = (byte) 0xFF;   // a tag that continues into random bytes: it fails to parse or names no known kind
+        body[0] = (byte) 0xFF;   // a tag that continues into random bytes
         sendAndAwaitClose(framed(body), false);
-        assertRejectedAndStillServing();
+        assertRejectedAndStillServing(VonWireException.Kind.MALFORMED);
     }
 
     @Test
     void aFrameDeclaringMoreThanTheBoundIsRejectedWithoutReadingItsBody() throws Exception {
         sendAndAwaitClose(header(VonWire.MAX_FRAME_BYTES + 1), false);
-        assertRejectedAndStillServing();
+        assertRejectedAndStillServing(VonWireException.Kind.BAD_LENGTH);
     }
 
     @Test
     void aFrameDeclaringTwoGigabytesIsRejectedBeforeAnyAllocation() throws Exception {
         sendAndAwaitClose(header(Integer.MAX_VALUE), false);
-        assertRejectedAndStillServing();
+        assertRejectedAndStillServing(VonWireException.Kind.BAD_LENGTH);
     }
 
     @Test
     void aFrameWithZeroLengthIsRejected() throws Exception {
         sendAndAwaitClose(header(0), false);
-        assertRejectedAndStillServing();
+        assertRejectedAndStillServing(VonWireException.Kind.BAD_LENGTH);
     }
 
-    @Test
-    void aTruncatedFrameIsRejected() throws Exception {
-        var truncated = new byte[4 + 10];
-        System.arraycopy(header(100), 0, truncated, 0, 4);
-        sendAndAwaitClose(truncated, true);
-        assertRejectedAndStillServing();
-    }
+    // ---- truncation: prefixes of a real, valid frame ----
 
     @Test
-    void aTruncatedLengthPrefixIsRejected() throws Exception {
-        sendAndAwaitClose(new byte[] {0, 0}, true);
-        assertRejectedAndStillServing();
+    void everyProperPrefixOfAValidFrameIsRejectedAsTruncated() throws Exception {
+        var full = validFrame(1L);
+        assertTrue(full.length > 8, "the sample frame must have a body to cut");
+        int[] cuts = {1, 2, 3, 4, 5, 4 + (full.length - 4) / 2, full.length - 1};
+        int expected = 0;
+        for (int cut : cuts) {
+            var prefix = java.util.Arrays.copyOf(full, cut);
+            sendAndAwaitClose(prefix, true);
+            expected++;
+            var rejections = logs.await(REJECTED, expected, 10_000);
+            assertEquals(expected, rejections.size(), "cut at " + cut + " is rejected once");
+            assertTrue(rejections.get(expected - 1).getFormattedMessage().contains("(TRUNCATED)"),
+                       "cut at " + cut + ": " + rejections.get(expected - 1).getFormattedMessage());
+        }
+        assertTrue(received.isEmpty(), "no truncated frame may reach the handler");
     }
+
+    // ---- frames that parse but are not accepted ----
 
     @Test
     void aValidFrameWithAnUnknownMessageKindIsRejected() throws Exception {
@@ -253,33 +282,103 @@ class VonWireHostileInputTest {
             UnknownFieldSet.newBuilder().addField(42, UnknownFieldSet.Field.newBuilder().addVarint(7).build()).build())
                                      .build();
         sendAndAwaitClose(framed(unknownKind.toByteArray()), false);
-        assertRejectedAndStillServing();
+        assertRejectedAndStillServing(VonWireException.Kind.UNKNOWN_KIND);
     }
 
     @Test
     void aValidFrameWithAFieldThatFailsValidationIsRejected() throws Exception {
-        var badId = VonEnvelope.newBuilder().setVonMessage(
-            VonMessage.newBuilder().setType("Leave").setSourceBubbleId("not-a-uuid")
-                      .setTargetBubbleId(VonWireTestData.A.toString())).build();
-        sendAndAwaitClose(framed(badId.toByteArray()), false);
-        assertRejectedAndStillServing();
+        sendAndAwaitClose(framedMessage(wire("Leave").setSourceBubbleId("not-a-uuid")), false);
+        assertRejectedAndStillServing(VonWireException.Kind.INVALID_FIELD);
     }
+
+    @Test
+    void anUnknownMessageTypeIsRejectedOnTheWireNotInTheHandler() throws Exception {
+        sendAndAwaitClose(framedMessage(wire("Bogus")), false);
+        assertRejectedAndStillServing(VonWireException.Kind.INVALID_FIELD);
+    }
+
+    @Test
+    void anUnknownMigrationSubtypeIsRejected() throws Exception {
+        var migration = VonMigrationMessage.newBuilder().setSubtype("Bogus").setTransactionId(A);
+        sendAndAwaitClose(framedMessage(wire("Migration").setMigration(migration)), false);
+        assertRejectedAndStillServing(VonWireException.Kind.INVALID_FIELD);
+    }
+
+    @Test
+    void aMigrationMessageWithoutItsPayloadIsRejected() throws Exception {
+        sendAndAwaitClose(framedMessage(wire("Migration")), false);
+        assertRejectedAndStillServing(VonWireException.Kind.INVALID_FIELD);
+    }
+
+    @Test
+    void aQueryWithoutAUuidQueryIdIsRejected() throws Exception {
+        sendAndAwaitClose(framedMessage(wire("Query").setQueryId("not-a-uuid").setEntityId("position")), false);
+        assertRejectedAndStillServing(VonWireException.Kind.INVALID_FIELD);
+    }
+
+    @Test
+    void aQueryWithNoQueryIdIsRejected() throws Exception {
+        sendAndAwaitClose(framedMessage(wire("QueryResponse").setEntityId("{}")), false);
+        assertRejectedAndStillServing(VonWireException.Kind.INVALID_FIELD);
+    }
+
+    @Test
+    void aMigrationSnapshotPositionWithOnlyOneCoordinateIsRejected() throws Exception {
+        var migration = VonMigrationMessage.newBuilder().setSubtype("PrepareRequest").setTransactionId(A)
+                                           .setSnapPosX(1.0);
+        sendAndAwaitClose(framedMessage(wire("Migration").setMigration(migration)), false);
+        assertRejectedAndStillServing(VonWireException.Kind.INVALID_FIELD);
+    }
+
+    @Test
+    void aTreeLevelThatWrapsThroughAByteCastIsRejected() throws Exception {
+        // 261 = 256 + 5: cast to a byte it is a valid level 5.
+        var bounds = com.hellblazer.luciferase.lucien.von.proto.VonBubbleBounds.newBuilder().setLevel(261);
+        sendAndAwaitClose(framedMessage(wire("Move").setBounds(bounds)), false);
+        assertRejectedAndStillServing(VonWireException.Kind.INVALID_FIELD);
+    }
+
+    // ---- memory: the three frames that built the most objects per byte ----
+
+    @Test
+    void aFrameOfEmptyGhostEntriesIsRejectedOnTheSocket() throws Exception {
+        sendAndAwaitClose(framed(VonWireDecoderTest.emptyEntries(9)), false);
+        assertRejectedAndStillServing(VonWireException.Kind.LIST_LIMIT);
+    }
+
+    @Test
+    void aFrameOfEmptyNeighborEntriesIsRejectedOnTheSocket() throws Exception {
+        sendAndAwaitClose(framed(VonWireDecoderTest.emptyEntries(11)), false);
+        assertRejectedAndStillServing(VonWireException.Kind.LIST_LIMIT);
+    }
+
+    @Test
+    void aFrameOfManyUnknownFieldsIsRejectedOnTheSocket() throws Exception {
+        sendAndAwaitClose(framed(VonWireDecoderTest.manyUnknownFields()), false);
+        assertRejectedAndStillServing(VonWireException.Kind.LIST_LIMIT);
+    }
+
+    @Test
+    void aFrameNestedFarBeyondTheSchemaIsRejectedOnTheSocket() throws Exception {
+        sendAndAwaitClose(framed(VonWireDecoderTest.deeplyNestedGroups(50_000)), false);
+        assertRejectedAndStillServing(VonWireException.Kind.MALFORMED);
+    }
+
+    // ---- the connection and its neighbours ----
 
     /** A good frame is delivered; garbage after it ends the connection, and only the garbage is rejected. */
     @Test
     void garbageAfterAValidFrameKeepsTheValidFrame() throws Exception {
-        var valid = new TransportVonMessage("Leave", VonWireTestData.A.toString(), VonWireTestData.A.toString(),
-                                            0, 0, 0, "", 1L);
         var out = new ByteArrayOutputStream();
-        VonWire.writeFrame(out, valid);
+        out.writeBytes(validFrame(1L));
         out.writeBytes(javaSerialized(new Probe()));
 
         sendAndAwaitClose(out.toByteArray(), false);
 
-        assertEquals(valid, received.poll(10, TimeUnit.SECONDS), "the frame before the garbage is delivered");
+        assertEquals(leave(1L), received.poll(10, TimeUnit.SECONDS), "the frame before the garbage is delivered");
         assertTrue(received.isEmpty());
         assertFalse(PROBE_DESERIALIZED.get());
-        assertEquals(1, rejections().size());
+        assertEquals(1, logs.await(REJECTED, 1, 10_000).size());
     }
 
     /** A hostile connection does not disturb another connection that is already open. */
@@ -288,21 +387,94 @@ class VonWireHostileInputTest {
         var good = new SocketClient(ProcessAddress.localhost("server", server.getPort()), m -> {});
         good.connect();
         try {
-            var first = new TransportVonMessage("Leave", VonWireTestData.A.toString(), VonWireTestData.A.toString(),
-                                                0, 0, 0, "", 1L);
-            good.send(first);
-            assertEquals(first, received.poll(10, TimeUnit.SECONDS));
+            good.send(leave(1L));
+            assertEquals(leave(1L), received.poll(10, TimeUnit.SECONDS));
 
             sendAndAwaitClose(javaSerialized(new Probe()), false);
+            assertEquals(1, logs.await(REJECTED, 1, 10_000).size());
 
-            var second = new TransportVonMessage("Leave", VonWireTestData.A.toString(), VonWireTestData.A.toString(),
-                                                 0, 0, 0, "", 2L);
-            good.send(second);
-            assertEquals(second, received.poll(10, TimeUnit.SECONDS));
+            good.send(leave(2L));
+            assertEquals(leave(2L), received.poll(10, TimeUnit.SECONDS));
         } finally {
             good.close();
         }
         assertFalse(PROBE_DESERIALIZED.get());
-        assertEquals(1, rejections().size());
+    }
+
+    // ---- a handler that fails ----
+
+    @Test
+    void aHandlerThatThrowsEndsOnlyThatConnectionAndLogsABoundedWarning() throws Exception {
+        server.shutdown();
+        var failNext = new AtomicBoolean(true);
+        var delivered = new LinkedBlockingQueue<TransportVonMessage>();
+        server = new SocketServer(ProcessAddress.localhost("server", 0), m -> {
+            if (failNext.getAndSet(false)) {
+                throw new IllegalStateException("bad\nforged log line " + "x".repeat(50_000));
+            }
+            delivered.add(m);
+        });
+        server.start();
+
+        try (var s = raw()) {
+            s.getOutputStream().write(validFrame(1L));
+            s.getOutputStream().flush();
+            s.getInputStream().read();   // -1: the server closed this connection after the handler threw
+        } catch (SocketException reset) {
+            // a reset is a close too
+        }
+        var warnings = logs.await("Message handler failed", 1, 10_000);
+        assertEquals(1, warnings.size());
+        var text = warnings.get(0).getFormattedMessage();
+        assertTrue(text.length() < 400, "the logged text must be bounded; was " + text.length());
+        assertFalse(text.contains("\n"), "a control character in a handler message must not reach the log");
+        assertTrue(text.contains("IllegalStateException"));
+
+        var client = new SocketClient(ProcessAddress.localhost("server", server.getPort()), m -> {});
+        client.connect();
+        try {
+            client.send(leave(2L));
+            assertEquals(leave(2L), delivered.poll(10, TimeUnit.SECONDS), "the server serves the next client");
+        } finally {
+            client.close();
+        }
+    }
+
+    // ---- the frame deadline ----
+
+    /** A clock that moves {@code step} ms every time it is read, so the deadline needs no real waiting. */
+    private static Clock steppingClock(long step) {
+        var now = new AtomicLong();
+        return () -> now.getAndAdd(step);
+    }
+
+    @Test
+    void aFrameThatDoesNotFinishInTimeIsDroppedWithTooSlow() throws Exception {
+        server.shutdown();
+        server = new SocketServer(ProcessAddress.localhost("server", 0), received::add, 64, steppingClock(6_000), 5_000);
+        server.start();
+
+        // Only the first byte of a frame. The clock reads 0 when the frame starts (deadline 5000) and 6000 at the
+        // next read, so the server gives up there without waiting on the socket.
+        sendAndAwaitClose(new byte[] {0}, false);
+
+        var rejections = logs.await(REJECTED, 1, 10_000);
+        assertEquals(1, rejections.size());
+        assertTrue(rejections.get(0).getFormattedMessage().contains("(TOO_SLOW)"), rejections.get(0).getFormattedMessage());
+        assertTrue(received.isEmpty());
+    }
+
+    @Test
+    void theSameFrameIsDeliveredWhenTheClockDoesNotMove() throws Exception {
+        server.shutdown();
+        server = new SocketServer(ProcessAddress.localhost("server", 0), received::add, 64, steppingClock(0), 10_000);
+        server.start();
+
+        try (var s = raw()) {
+            s.getOutputStream().write(validFrame(7L));
+            s.getOutputStream().flush();
+            assertEquals(leave(7L), received.poll(10, TimeUnit.SECONDS));
+        }
+        assertTrue(logs.containing(REJECTED).isEmpty());
     }
 }

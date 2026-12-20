@@ -66,7 +66,7 @@ class MigrationProtocol2PCWireRoundTripTest {
     }
 
     private EntitySnapshot snapshot() {
-        // content is a String so the narrow-allow-list round-trip is exact.
+        // content is a String: the wire carries it as a String and the round trip is exact.
         return new EntitySnapshot("entity-7", new Point3d(1.0, 2.0, 3.0), "payload-content",
                                   sourceId, 5L, 9L, ts);
     }

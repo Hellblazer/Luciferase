@@ -259,7 +259,7 @@ class SocketConnectionManagerTest {
 
         // Send message
         var testMsg = new TransportVonMessage(
-            "JOIN_REQUEST",
+            "JoinRequest",
             // The wire requires UUID bubble ids (RDR-004 Direction B); the process ids are the map keys.
             "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", 0f, 0f, 0f, null, 0L, null, null, null, null
         );
@@ -268,7 +268,7 @@ class SocketConnectionManagerTest {
 
         assertTrue(latch.await(2, TimeUnit.SECONDS), "Should receive message within timeout");
         assertNotNull(received.get(), "Should receive message");
-        assertEquals("JOIN_REQUEST", received.get().type(), "Message type should match");
+        assertEquals("JoinRequest", received.get().type(), "Message type should match");
     }
 
     /**
@@ -425,7 +425,7 @@ class SocketConnectionManagerTest {
         managers.add(mgr);
 
         var testMsg = new TransportVonMessage(
-            "TEST",
+            "Leave",
             "p1", "nonexistent", 0f, 0f, 0f, null, 0L, null, null, null, null
         );
 

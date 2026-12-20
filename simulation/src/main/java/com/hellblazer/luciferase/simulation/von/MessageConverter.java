@@ -40,6 +40,17 @@ import java.util.UUID;
 public class MessageConverter {
 
     /**
+     * The values of {@code TransportVonMessage.type} that {@link #fromTransport} accepts. The VoN wire
+     * converter rejects any other value, so an unknown type never reaches a message handler.
+     */
+    public static final java.util.Set<String> TYPES = java.util.Set.of(
+        "GhostSync", "JoinRequest", "JoinResponse", "Move", "Leave", "Ack", "Query", "QueryResponse", "Migration");
+
+    /** The values of {@code TransportMigrationMessage.subtype} that {@link #fromTransport} accepts. */
+    public static final java.util.Set<String> MIGRATION_SUBTYPES = java.util.Set.of(
+        "PrepareRequest", "PrepareResponse", "CommitRequest", "CommitResponse", "AbortRequest", "AbortResponse");
+
+    /**
      * Convert domain Message to wire-format TransportVonMessage.
      * <p>
      * Pattern matches all Message subtypes and extracts their fields

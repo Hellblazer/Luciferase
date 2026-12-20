@@ -67,7 +67,7 @@ class VonWireConverterContractTest {
     /** String components the converter validates as UUIDs. */
     private static final Set<String> UUID_COMPONENTS = Set.of(
         "sourceBubbleId", "targetBubbleId", "nodeId", "transactionId", "tokSourceProcessId", "tokDestProcessId",
-        "tokNonce", "snapAuthorityBubbleId", "sourceId", "destId", "destProcessId");
+        "tokNonce", "snapAuthorityBubbleId", "sourceId", "destId", "destProcessId", "queryId");
 
     /** Components the decoder insists on (a missing one is a rejected frame, not a null). */
     private static final Set<String> REQUIRED_COMPONENTS = Set.of(
@@ -109,6 +109,10 @@ class VonWireConverterContractTest {
     private int counter;
 
     private Object fill(Class<? extends Record> type) throws ReflectiveOperationException {
+        if (type == TransportBubbleBounds.class) {
+            // Bounds are validated (level, rdg order, a key that decodes), so random numbers are not accepted.
+            return TransportBubbleBounds.from(++counter % 2 == 0 ? VonWireTestData.bounds2() : VonWireTestData.bounds1());
+        }
         var components = type.getRecordComponents();
         var args = new Object[components.length];
         var types = new Class<?>[components.length];
@@ -124,7 +128,12 @@ class VonWireConverterContractTest {
         int n = ++counter;
         var t = c.getType();
         if (t == String.class) {
-            return UUID_COMPONENTS.contains(c.getName()) ? new UUID(n, n).toString() : "s" + n;
+            // The converter accepts only known message types and subtypes, so those two take real values.
+            return switch (c.getName()) {
+                case "type" -> "Migration";
+                case "subtype" -> "PrepareRequest";
+                default -> UUID_COMPONENTS.contains(c.getName()) ? new UUID(n, n).toString() : "s" + n;
+            };
         }
         if (t == long.class || t == Long.class) return 1000L + n;
         if (t == int.class) return 100 + n;
@@ -197,14 +206,19 @@ class VonWireConverterContractTest {
             var components = type.getRecordComponents();
             for (int skip = 0; skip < components.length; skip++) {
                 var c = components[skip];
-                if (c.getType().isPrimitive() || REQUIRED_COMPONENTS.contains(c.getName())) {
-                    continue;
+                if (c.getType().isPrimitive() || REQUIRED_COMPONENTS.contains(c.getName())
+                || c.getName().equals("snapPosY") || c.getName().equals("snapPosZ")) {
+                    continue;   // snapPosY and Z are nulled with snapPosX: the snapshot position is all or none
                 }
                 var args = new Object[components.length];
                 var types = new Class<?>[components.length];
                 for (int i = 0; i < components.length; i++) {
                     types[i] = components[i].getType();
-                    args[i] = i == skip ? null : components[i].getAccessor().invoke(filled);
+                    boolean snapPos = c.getName().equals("snapPosX") && components[i].getName().startsWith("snapPos");
+                    args[i] = i == skip || snapPos ? null : components[i].getAccessor().invoke(filled);
+                    if (c.getName().equals("migration") && components[i].getName().equals("type")) {
+                        args[i] = "Leave";   // a Migration message must carry its payload; a Leave need not
+                    }
                 }
                 var variant = (Record) type.getDeclaredConstructor(types).newInstance(args);
                 var wrapped = wrap(type, variant);
@@ -222,8 +236,10 @@ class VonWireConverterContractTest {
         if (type == TransportVonMessage.class) {
             return (TransportVonMessage) r;
         }
+        var wrapperType = type == TransportGhostData.class ? "GhostSync"
+                          : type == TransportNeighborInfo.class ? "JoinResponse" : base.type();
         return new TransportVonMessage(
-            base.type(), base.sourceBubbleId(), base.targetBubbleId(), base.posX(), base.posY(), base.posZ(),
+            wrapperType, base.sourceBubbleId(), base.targetBubbleId(), base.posX(), base.posY(), base.posZ(),
             base.entityId(), base.timestamp(),
             type == TransportGhostData.class ? List.of((TransportGhostData) r) : null, base.bucket(),
             type == TransportNeighborInfo.class ? List.of((TransportNeighborInfo) r) : null, base.queryId(), null,

@@ -95,4 +95,10 @@ Implementation is sequenced per T2 `luciferase_rdr/tranche-d-research-synthesis-
 
 - **Positive:** closes the network-deserialization RCE surface immediately (A); establishes the Inc 7+ enforcement gate so the latent vuln cannot silently become reachable; sets up a single peer-identity model across the VoN data path and the gRPC control plane (B + RDR-005).
 - **Cost / risk:** the narrowed allow-list must track any future change to `TransportVonMessage`'s field types (a too-narrow filter breaks legit traffic — covered by tests); Direction B is a larger migration whose timing is bound to RDR-005 and the Inc 7+ milestone.
-- **Follow-on:** `Luciferase-ah3` blocks Inc 7+ loopback removal until A (retained) or B is in place.
+- **Follow-on:** `Luciferase-ah3` blocks Inc 7+ loopback removal. A wire format that is not Java serialization does not by itself make the socket safe to expose: the loopback restriction stays until the VoN socket has peer authentication and transport security (RDR-005 model). See the implementation note below.
+
+### Implementation note, 2026-12-20 (Luciferase-irh)
+
+The wire-format half of Direction B landed on the existing VoN socket, with custom framing: a 4-byte length (1 to 256 KiB, checked before allocation) and one protobuf `VonEnvelope` (`grpc/src/main/proto/lucien/von.proto`). `SocketServer` and `SocketClient` no longer use Java serialization, and `VonTransportFilter` (the Direction A allow-list) is deleted with it, since there is no longer an object stream to filter. `VonWireConverter` is the single place a frame is accepted: it validates every field the message handler later parses, and the decoder bounds list sizes and nesting while it parses. This note records what landed; it does not change the decision or the status above.
+
+Still open under `Luciferase-ah3`: peer authentication and transport security (TLS or mTLS, RDR-005 model) on the VoN socket. The loopback guards in `SocketServer.start()` and `SocketConnectionManager.isLoopback()` and their tripwire test are unchanged.

@@ -18,6 +18,7 @@
 package com.hellblazer.luciferase.simulation.von.transport;
 
 import com.hellblazer.luciferase.geometry.MortonCurve;
+import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import com.hellblazer.luciferase.lucien.forest.ghost.proto.Point3f;
 import com.hellblazer.luciferase.lucien.von.proto.VonBubbleBounds;
 import com.hellblazer.luciferase.lucien.von.proto.VonEnvelope;
@@ -27,40 +28,60 @@ import com.hellblazer.luciferase.lucien.von.proto.VonMessage;
 import com.hellblazer.luciferase.lucien.von.proto.VonMigrationMessage;
 import com.hellblazer.luciferase.lucien.von.proto.VonNeighborInfo;
 import com.hellblazer.luciferase.lucien.von.proto.VonNeighborList;
+import com.hellblazer.luciferase.simulation.von.MessageConverter;
 import com.hellblazer.luciferase.simulation.von.TransportBubbleBounds;
 import com.hellblazer.luciferase.simulation.von.TransportGhostData;
 import com.hellblazer.luciferase.simulation.von.TransportMigrationMessage;
 import com.hellblazer.luciferase.simulation.von.TransportNeighborInfo;
 import com.hellblazer.luciferase.simulation.von.TransportVonMessage;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.util.ArrayList;
 import java.util.UUID;
 
 /**
  * The one place that converts between the protobuf wire messages ({@code lucien/von.proto}) and the
- * {@code Transport*} records (RDR-004 Direction B, Luciferase-irh).
+ * {@code Transport*} records, and the one place a frame is accepted (RDR-004 Direction B, Luciferase-irh).
  * <p>
  * Both directions run the same validation, so a message that would be rejected on receipt is refused on
- * send:
+ * send. A message is accepted only if everything {@link MessageConverter#fromTransport} later parses or
+ * requires is present and valid:
  * <ul>
+ *   <li>{@code type} is one of {@link MessageConverter#TYPES}; a migration {@code subtype} is one of
+ *       {@link MessageConverter#MIGRATION_SUBTYPES}; a {@code Migration} message carries its payload;</li>
  *   <li>required fields are present: {@code type}, {@code sourceBubbleId}, {@code targetBubbleId} of a
  *       message; position and velocity of a ghost; {@code nodeId} of a neighbor; {@code subtype} and
- *       {@code transactionId} of a migration message;</li>
- *   <li>every field the code downstream parses with {@link UUID#fromString(String)} parses
- *       ({@code MessageConverter} does that for the message ids, the neighbor id and the migration ids);</li>
- *   <li>every double and float the code downstream uses as a coordinate or velocity is finite;</li>
+ *       {@code transactionId} of a migration message; {@code queryId} and {@code entityId} (the query type
+ *       or response data) of a Query and a QueryResponse;</li>
+ *   <li>every id that {@code MessageConverter} parses with {@link UUID#fromString(String)} is a UUID: the
+ *       message ids, {@code queryId}, the neighbor id, and each migration id (the {@code tok*} and
+ *       {@code snap*} group ids, {@code sourceId}, {@code destId}, {@code destProcessId});</li>
+ *   <li>every double the code downstream uses as a coordinate is finite, and the snapshot position is all
+ *       three coordinates or none;</li>
  *   <li>the ghost list and the neighbor list stay within {@link #MAX_GHOSTS} and {@link #MAX_NEIGHBORS}
- *       (the old {@code ObjectInputFilter} allowed about 1000 of either; {@code GhostBoundarySync}
- *       caps a neighbor at 1000 ghosts);</li>
- *   <li>bounds carry a tree level in {@code 0..MAX_REFINEMENT_LEVEL} and rebuild into a
- *       {@code BubbleBounds}.</li>
+ *       (checked before any entry is converted);</li>
+ *   <li>bounds have a tree level in {@code 0..MAX_REFINEMENT_LEVEL} (checked on the 32-bit wire value, before
+ *       any narrowing to a byte), {@code rdgMin <= rdgMax} on each axis, and a key that is the TM index of a
+ *       real tetrahedron: decoding it and encoding the tetrahedron again gives the same bits.</li>
  * </ul>
- * Anything that fails is a {@link VonWireException}. The converter is stateless and never throws a
- * runtime exception for bad input.
+ * As a last check the converter builds the domain message with {@code MessageConverter.fromTransport} and
+ * refuses the frame if that throws, so a frame the handler cannot convert never reaches it.
+ * <p>
+ * A ghost with a non-finite position or velocity is dropped, not the message: the sender drops it with one
+ * WARN per message, and the receiver does the same, matching how the receiving bubble isolates bad ghosts
+ * (Luciferase-8kgil).
+ * <p>
+ * Anything else that fails is a {@link VonWireException}; no input makes the converter throw a runtime
+ * exception (a final guard turns any that escapes into a {@code VonWireException}). Messages of the
+ * exception name the field and never repeat a value taken from the frame. The converter is stateless.
  *
  * @author hal.hildebrand
  */
 public final class VonWireConverter {
+
+    private static final Logger log = LoggerFactory.getLogger(VonWireConverter.class);
 
     /** Most ghosts one message may carry. */
     public static final int MAX_GHOSTS = 1024;
@@ -78,8 +99,19 @@ public final class VonWireConverter {
      * @throws VonWireException if the record fails validation
      */
     public static VonEnvelope toProto(TransportVonMessage msg) throws VonWireException {
+        try {
+            return encode(msg);
+        } catch (VonWireException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new VonWireException(VonWireException.Kind.INVALID_FIELD,
+                                       "message cannot be encoded: " + e.getClass().getSimpleName(), e);
+        }
+    }
+
+    private static VonEnvelope encode(TransportVonMessage msg) throws VonWireException {
         if (msg == null) {
-            throw new VonWireException("message is null");
+            throw invalid("message is null");
         }
         validate(msg);
 
@@ -96,8 +128,17 @@ public final class VonWireConverter {
         }
         if (msg.ghosts() != null) {
             var list = VonGhostList.newBuilder();
+            int dropped = 0;
             for (var g : msg.ghosts()) {
-                list.addItems(toProto(g));
+                if (finiteGhost(g)) {
+                    list.addItems(toProto(g));
+                } else {
+                    dropped++;
+                }
+            }
+            if (dropped > 0) {
+                log.warn("Dropped {} of {} ghosts with a non-finite position or velocity from an outgoing message",
+                         dropped, msg.ghosts().size());
             }
             b.setGhosts(list);
         }
@@ -248,11 +289,22 @@ public final class VonWireConverter {
      *                          fails validation
      */
     public static TransportVonMessage fromProto(VonEnvelope env) throws VonWireException {
+        try {
+            return decode(env);
+        } catch (VonWireException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new VonWireException(VonWireException.Kind.INVALID_FIELD,
+                                       "envelope cannot be decoded: " + e.getClass().getSimpleName(), e);
+        }
+    }
+
+    private static TransportVonMessage decode(VonEnvelope env) throws VonWireException {
         if (env == null) {
-            throw new VonWireException("envelope is null");
+            throw invalid("envelope is null");
         }
         if (env.getBodyCase() != VonEnvelope.BodyCase.VON_MESSAGE) {
-            throw new VonWireException("unset or unknown message kind (body case " + env.getBodyCase() + ")");
+            throw new VonWireException(VonWireException.Kind.UNKNOWN_KIND, "unset or unknown message kind");
         }
         var m = env.getVonMessage();
         require(m.hasType(), "type");
@@ -263,18 +315,28 @@ public final class VonWireConverter {
         if (m.hasGhosts()) {
             var items = m.getGhosts().getItemsList();
             if (items.size() > MAX_GHOSTS) {
-                throw new VonWireException("ghost list has " + items.size() + " entries, limit " + MAX_GHOSTS);
+                throw limit("ghost list", MAX_GHOSTS);
             }
             ghosts = new ArrayList<>(items.size());
+            int dropped = 0;
             for (var g : items) {
-                ghosts.add(fromProto(g));
+                var ghost = fromProto(g);
+                if (finiteGhost(ghost)) {
+                    ghosts.add(ghost);
+                } else {
+                    dropped++;
+                }
+            }
+            if (dropped > 0) {
+                log.warn("Dropped {} of {} ghosts with a non-finite position or velocity from an incoming message",
+                         dropped, items.size());
             }
         }
         java.util.List<TransportNeighborInfo> neighbors = null;
         if (m.hasNeighbors()) {
             var items = m.getNeighbors().getItemsList();
             if (items.size() > MAX_NEIGHBORS) {
-                throw new VonWireException("neighbor list has " + items.size() + " entries, limit " + MAX_NEIGHBORS);
+                throw limit("neighbor list", MAX_NEIGHBORS);
             }
             neighbors = new ArrayList<>(items.size());
             for (var n : items) {
@@ -320,9 +382,9 @@ public final class VonWireConverter {
     }
 
     private static TransportBubbleBounds fromProto(VonBubbleBounds bb) throws VonWireException {
+        // Checked on the int32 before the byte cast: 261 would otherwise wrap to a valid level 5.
         if (bb.getLevel() < 0 || bb.getLevel() > MortonCurve.MAX_REFINEMENT_LEVEL) {
-            throw new VonWireException("bounds.level " + bb.getLevel() + " outside 0.."
-                                       + MortonCurve.MAX_REFINEMENT_LEVEL);
+            throw invalid("bounds.level is outside 0.." + MortonCurve.MAX_REFINEMENT_LEVEL);
         }
         return new TransportBubbleBounds(
             (byte) bb.getLevel(), bb.getLowBits(), bb.getHighBits(),
@@ -360,36 +422,42 @@ public final class VonWireConverter {
     // ==================== validation (both directions) ====================
 
     private static void validate(TransportVonMessage msg) throws VonWireException {
+        if (!MessageConverter.TYPES.contains(msg.type())) {
+            throw invalid("type is not a known message type");
+        }
         uuid(msg.sourceBubbleId(), "sourceBubbleId");
         uuid(msg.targetBubbleId(), "targetBubbleId");
         finite(msg.posX(), "posX");
         finite(msg.posY(), "posY");
         finite(msg.posZ(), "posZ");
 
+        boolean query = msg.type().equals("Query") || msg.type().equals("QueryResponse");
+        if (query) {
+            uuid(msg.queryId(), "queryId");
+            if (msg.entityId() == null) {
+                throw invalid("missing required field entityId");
+            }
+        } else {
+            optUuid(msg.queryId(), "queryId");
+        }
+
         if (msg.ghosts() != null) {
             if (msg.ghosts().size() > MAX_GHOSTS) {
-                throw new VonWireException("ghost list has " + msg.ghosts().size() + " entries, limit " + MAX_GHOSTS);
+                throw limit("ghost list", MAX_GHOSTS);
             }
             for (var g : msg.ghosts()) {
                 if (g == null) {
-                    throw new VonWireException("ghost list holds a null entry");
+                    throw invalid("ghost list holds a null entry");
                 }
-                finite(g.posX(), "ghost.posX");
-                finite(g.posY(), "ghost.posY");
-                finite(g.posZ(), "ghost.posZ");
-                finite(g.velX(), "ghost.velX");
-                finite(g.velY(), "ghost.velY");
-                finite(g.velZ(), "ghost.velZ");
             }
         }
         if (msg.neighbors() != null) {
             if (msg.neighbors().size() > MAX_NEIGHBORS) {
-                throw new VonWireException(
-                    "neighbor list has " + msg.neighbors().size() + " entries, limit " + MAX_NEIGHBORS);
+                throw limit("neighbor list", MAX_NEIGHBORS);
             }
             for (var n : msg.neighbors()) {
                 if (n == null) {
-                    throw new VonWireException("neighbor list holds a null entry");
+                    throw invalid("neighbor list holds a null entry");
                 }
                 uuid(n.nodeId(), "neighbor.nodeId");
                 finite(n.posX(), "neighbor.posX");
@@ -399,9 +467,25 @@ public final class VonWireConverter {
             }
         }
         validate(msg.bounds());
+        if (msg.type().equals("Migration") && msg.migration() == null) {
+            throw invalid("a Migration message needs its migration payload");
+        }
         if (msg.migration() != null) {
             validate(msg.migration());
         }
+
+        // Last check: whatever MessageConverter would later parse or require must convert.
+        try {
+            MessageConverter.fromTransport(msg);
+        } catch (RuntimeException e) {
+            throw new VonWireException(VonWireException.Kind.INVALID_FIELD,
+                                       "message does not convert to a domain message: " + e.getClass().getSimpleName(), e);
+        }
+    }
+
+    private static boolean finiteGhost(TransportGhostData g) {
+        return Double.isFinite(g.posX()) && Double.isFinite(g.posY()) && Double.isFinite(g.posZ())
+               && Double.isFinite(g.velX()) && Double.isFinite(g.velY()) && Double.isFinite(g.velZ());
     }
 
     private static void validate(TransportBubbleBounds bb) throws VonWireException {
@@ -409,21 +493,34 @@ public final class VonWireConverter {
             return;
         }
         if (bb.level() < 0 || bb.level() > MortonCurve.MAX_REFINEMENT_LEVEL) {
-            throw new VonWireException("bounds.level " + bb.level() + " outside 0.." + MortonCurve.MAX_REFINEMENT_LEVEL);
+            throw invalid("bounds.level is outside 0.." + MortonCurve.MAX_REFINEMENT_LEVEL);
         }
+        if (bb.rdgMinX() > bb.rdgMaxX() || bb.rdgMinY() > bb.rdgMaxY() || bb.rdgMinZ() > bb.rdgMaxZ()) {
+            throw invalid("bounds.rdgMin is above rdgMax on an axis");
+        }
+        boolean canonical;
         try {
-            bb.toBubbleBounds();
-        } catch (RuntimeException e) {
-            throw new VonWireException("bounds do not form a BubbleBounds: " + e.getMessage(), e);
+            // A valid key is the TM index of a real tetrahedron, so decoding it and encoding the tetrahedron
+            // again gives the same key. Random bits, a wrong type step or stray high bits do not.
+            var key = TetreeKey.create(bb.level(), bb.lowBits(), bb.highBits());
+            var again = key.toTet().tmIndex();
+            canonical = again.getLevel() == bb.level() && again.getLowBits() == bb.lowBits()
+                        && again.getHighBits() == bb.highBits();
+        } catch (RuntimeException | AssertionError e) {
+            // Tet.tetrahedron asserts on a key it cannot decode when assertions are on.
+            canonical = false;
+        }
+        if (!canonical) {
+            throw invalid("bounds key is not the key of a tetrahedron at the stated level");
         }
     }
 
     private static void validate(TransportMigrationMessage m) throws VonWireException {
         if (m.subtype() == null) {
-            throw new VonWireException("missing required field migration.subtype");
+            throw invalid("missing required field migration.subtype");
         }
-        if (m.transactionId() == null) {
-            throw new VonWireException("missing required field migration.transactionId");
+        if (!MessageConverter.MIGRATION_SUBTYPES.contains(m.subtype())) {
+            throw invalid("migration.subtype is not a known subtype");
         }
         uuid(m.transactionId(), "migration.transactionId");
         optUuid(m.tokSourceProcessId(), "migration.tokSourceProcessId");
@@ -433,25 +530,37 @@ public final class VonWireConverter {
         optUuid(m.sourceId(), "migration.sourceId");
         optUuid(m.destId(), "migration.destId");
         optUuid(m.destProcessId(), "migration.destProcessId");
+        int pos = (m.snapPosX() != null ? 1 : 0) + (m.snapPosY() != null ? 1 : 0) + (m.snapPosZ() != null ? 1 : 0);
+        if (pos != 0 && pos != 3) {
+            throw invalid("migration.snapPos must be all three coordinates or none");
+        }
         optFinite(m.snapPosX(), "migration.snapPosX");
         optFinite(m.snapPosY(), "migration.snapPosY");
         optFinite(m.snapPosZ(), "migration.snapPosZ");
     }
 
+    private static VonWireException invalid(String message) {
+        return new VonWireException(VonWireException.Kind.INVALID_FIELD, message);
+    }
+
+    private static VonWireException limit(String what, int max) {
+        return new VonWireException(VonWireException.Kind.LIST_LIMIT, what + " has more than " + max + " entries");
+    }
+
     private static void require(boolean present, String field) throws VonWireException {
         if (!present) {
-            throw new VonWireException("missing required field " + field);
+            throw invalid("missing required field " + field);
         }
     }
 
     private static void uuid(String value, String field) throws VonWireException {
         if (value == null) {
-            throw new VonWireException("missing required field " + field);
+            throw invalid("missing required field " + field);
         }
         try {
             UUID.fromString(value);
         } catch (IllegalArgumentException e) {
-            throw new VonWireException(field + " is not a UUID", e);
+            throw new VonWireException(VonWireException.Kind.INVALID_FIELD, field + " is not a UUID", e);
         }
     }
 
@@ -463,7 +572,7 @@ public final class VonWireConverter {
 
     private static void finite(double value, String field) throws VonWireException {
         if (!Double.isFinite(value)) {
-            throw new VonWireException(field + " is not finite");
+            throw invalid(field + " is not finite");
         }
     }
 

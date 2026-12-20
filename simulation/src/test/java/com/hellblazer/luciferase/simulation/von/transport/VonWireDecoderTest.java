@@ -1,0 +1,390 @@
+/**
+ * Copyright (C) 2025 Hal Hildebrand. All rights reserved.
+ *
+ * This file is part of the Luciferase.
+ *
+ * This program is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General
+ * Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any
+ * later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied
+ * warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for more
+ * details.
+ *
+ * You should have received a copy of the GNU Affero General Public License along with this program. If not, see
+ * <http://www.gnu.org/licenses/>.
+ */
+
+package com.hellblazer.luciferase.simulation.von.transport;
+
+import com.google.protobuf.CodedOutputStream;
+import com.hellblazer.luciferase.common.time.TestClock;
+import com.hellblazer.luciferase.lucien.von.proto.VonEnvelope;
+import com.hellblazer.luciferase.simulation.von.TransportVonMessage;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.lang.management.ManagementFactory;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.concurrent.Callable;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * The decoder of {@link VonWire} driven directly (RDR-004 Direction B, Luciferase-irh): how much memory a
+ * hostile frame of the largest legal size can make it allocate, the schema scan, protobuf's nesting limit,
+ * short reads and truncation, and the per-frame deadline. Every assertion is on the rule that fired
+ * ({@link VonWireException#kind()}), not on message text.
+ *
+ * @author hal.hildebrand
+ */
+@Timeout(60)
+class VonWireDecoderTest {
+
+    private static final long ONE_MIB = 1 << 20;
+
+    // ---- hostile frame builders (also used by the socket test) ----
+
+    private static byte[] varint(int value) throws IOException {
+        var out = new ByteArrayOutputStream();
+        var coded = CodedOutputStream.newInstance(out);
+        coded.writeUInt32NoTag(value);
+        coded.flush();
+        return out.toByteArray();
+    }
+
+    private static byte[] lengthDelimited(int tag, byte[] inner) throws IOException {
+        var out = new ByteArrayOutputStream();
+        out.write(tag);
+        out.writeBytes(varint(inner.length));
+        out.writeBytes(inner);
+        return out.toByteArray();
+    }
+
+    /**
+     * An envelope whose message holds one list ({@code ghosts} is field 9, {@code neighbors} field 11) of as
+     * many empty entries as fit in the largest legal frame. Each entry is 2 bytes and, parsed, an object.
+     */
+    static byte[] emptyEntries(int listFieldOfMessage) {
+        try {
+            int entries = (VonWire.MAX_FRAME_BYTES - 16) / 2;
+            var items = new byte[entries * 2];
+            for (int i = 0; i < entries; i++) {
+                items[2 * i] = 0x0A;   // field 1, length-delimited
+                items[2 * i + 1] = 0;  // empty
+            }
+            var list = lengthDelimited((listFieldOfMessage << 3) | 2, items);
+            var body = lengthDelimited(0x0A, list);
+            assertTrue(body.length <= VonWire.MAX_FRAME_BYTES, "the hostile frame must be a legal size");
+            return body;
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** As many varint fields with distinct numbers the schema does not know as fit in the largest legal frame. */
+    static byte[] manyUnknownFields() {
+        try {
+            var out = new ByteArrayOutputStream();
+            var coded = CodedOutputStream.newInstance(out);
+            int number = 100;
+            while (out.size() + 16 < VonWire.MAX_FRAME_BYTES) {
+                coded.writeUInt32(number++, 1);
+                coded.flush();
+            }
+            return out.toByteArray();
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** {@code depth} unknown start-group tags, then as many end-group tags. */
+    static byte[] deeplyNestedGroups(int depth) {
+        try {
+            var out = new ByteArrayOutputStream();
+            var coded = CodedOutputStream.newInstance(out);
+            for (int i = 0; i < depth; i++) {
+                coded.writeTag(99, 3);
+            }
+            for (int i = 0; i < depth; i++) {
+                coded.writeTag(99, 4);
+            }
+            coded.flush();
+            assertTrue(out.size() <= VonWire.MAX_FRAME_BYTES, "the hostile frame must be a legal size");
+            return out.toByteArray();
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** A valid {@code Leave} envelope followed by an unknown group nested {@code depth} deep. */
+    private static byte[] validPlusGroups(int depth) throws IOException {
+        var out = new ByteArrayOutputStream();
+        out.writeBytes(VonEnvelope.newBuilder().setVonMessage(
+            com.hellblazer.luciferase.lucien.von.proto.VonMessage.newBuilder().setType("Leave")
+                .setSourceBubbleId(VonWireTestData.A.toString()).setTargetBubbleId(VonWireTestData.A.toString()))
+                           .build().toByteArray());
+        out.writeBytes(deeplyNestedGroups(depth));
+        return out.toByteArray();
+    }
+
+    // ---- allocation measurement ----
+
+    private static long allocatedBy(Callable<?> work) {
+        var bean = (com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean();
+        assertTrue(bean.isThreadAllocatedMemorySupported(), "this JVM cannot measure allocation; the bound is unproven");
+        long id = Thread.currentThread().threadId();
+        long before = bean.getThreadAllocatedBytes(id);
+        try {
+            work.call();
+        } catch (Exception expected) {
+            // the work may be rejected; only its allocation counts
+        }
+        return bean.getThreadAllocatedBytes(id) - before;
+    }
+
+    /** Warm up so class loading is not charged to the measured call, then measure. */
+    private static long allocatedByDecode(byte[] body) {
+        allocatedBy(() -> VonWire.decode(body));
+        return allocatedBy(() -> VonWire.decode(body));
+    }
+
+    private static long allocatedByPlainParse(byte[] body) {
+        allocatedBy(() -> VonEnvelope.parseFrom(body));
+        return allocatedBy(() -> VonEnvelope.parseFrom(body));
+    }
+
+    private static VonWireException rejected(byte[] body) {
+        return assertThrows(VonWireException.class, () -> VonWire.decode(body));
+    }
+
+    private void assertBounded(byte[] body, VonWireException.Kind kind) {
+        assertEquals(kind, rejected(body).kind());
+        long plain = allocatedByPlainParse(body);
+        long guarded = allocatedByDecode(body);
+        // The control: the unguarded parser really does build several MiB from this frame, so a low figure
+        // for the guarded decode shows the scan stopped the frame and not that the measure reads low.
+        assertTrue(plain > 4 * ONE_MIB, "control: a plain parse of this frame should allocate over 4 MiB; was " + plain);
+        assertTrue(guarded < ONE_MIB, "decode must reject this frame before building objects; allocated " + guarded);
+    }
+
+    @Test
+    void aFrameOfEmptyGhostEntriesIsStoppedBeforeTheParser() {
+        assertBounded(emptyEntries(9), VonWireException.Kind.LIST_LIMIT);
+    }
+
+    @Test
+    void aFrameOfEmptyNeighborEntriesIsStoppedBeforeTheParser() {
+        assertBounded(emptyEntries(11), VonWireException.Kind.LIST_LIMIT);
+    }
+
+    @Test
+    void aFrameOfManyUnknownFieldsIsStoppedBeforeTheParser() {
+        assertBounded(manyUnknownFields(), VonWireException.Kind.LIST_LIMIT);
+    }
+
+    // ---- the scan ----
+
+    private static byte[] ghostEntries(int... perOccurrence) throws IOException {
+        var out = new ByteArrayOutputStream();
+        for (int count : perOccurrence) {
+            var items = new byte[count * 2];
+            for (int i = 0; i < count; i++) {
+                items[2 * i] = 0x0A;
+            }
+            var list = lengthDelimited((9 << 3) | 2, items);
+            out.writeBytes(lengthDelimited(0x0A, list));
+        }
+        return out.toByteArray();
+    }
+
+    @Test
+    void theScanCountsEntriesOverRepeatedOccurrencesOfTheList() throws IOException {
+        VonWire.scan(ghostEntries(VonWireConverter.MAX_GHOSTS));
+        VonWire.scan(ghostEntries(600, 424));   // 1024 over two occurrences: protobuf merges them into one list
+        assertEquals(VonWireException.Kind.LIST_LIMIT,
+                     assertThrows(VonWireException.class, () -> VonWire.scan(ghostEntries(600, 425))).kind());
+        assertEquals(VonWireException.Kind.LIST_LIMIT,
+                     assertThrows(VonWireException.class,
+                                  () -> VonWire.scan(ghostEntries(VonWireConverter.MAX_GHOSTS + 1))).kind());
+    }
+
+    @Test
+    void theScanAllowsAFewUnknownFieldsButNotMany() throws IOException {
+        var out = new ByteArrayOutputStream();
+        var coded = CodedOutputStream.newInstance(out);
+        for (int i = 0; i < VonWire.MAX_UNKNOWN_FIELDS; i++) {
+            coded.writeUInt32(200 + i, 1);
+        }
+        coded.flush();
+        VonWire.scan(out.toByteArray());
+        coded.writeUInt32(300, 1);
+        coded.flush();
+        var tooMany = out.toByteArray();
+        assertEquals(VonWireException.Kind.LIST_LIMIT, assertThrows(VonWireException.class, () -> VonWire.scan(tooMany)).kind());
+    }
+
+    // ---- nesting ----
+
+    @Test
+    void anUnknownGroupNestedWithinTheLimitIsDroppedAndTheMessageSurvives() throws IOException {
+        int allowed = VonWire.MAX_NESTING - 2;
+        var decoded = VonWire.decode(validPlusGroups(allowed));
+        assertEquals("Leave", decoded.type());
+    }
+
+    @Test
+    void anUnknownGroupNestedJustPastTheLimitIsRejected() throws IOException {
+        // Well under protobuf's default limit of 100, so only MAX_NESTING stops it.
+        var ex = rejected(validPlusGroups(VonWire.MAX_NESTING + 4));
+        assertEquals(VonWireException.Kind.MALFORMED, ex.kind());
+    }
+
+    @Test
+    void aHundredThousandNestedGroupsAreRejectedWithoutOverflowingTheStack() {
+        assertEquals(VonWireException.Kind.MALFORMED, rejected(deeplyNestedGroups(50_000)).kind());
+    }
+
+    @Test
+    void theDeepestLegitimateMessageFitsTheNestingLimit() throws IOException {
+        // envelope > message > ghosts > item > position is 5 messages; a full round trip passes the decoder.
+        var ghost = VonWireTestData.ghost(1);
+        var msg = new TransportVonMessage("GhostSync", VonWireTestData.A.toString(), VonWireTestData.A.toString(),
+                                          0, 0, 0, "", 1L, new ArrayList<>(java.util.List.of(ghost)), 1L, null, null);
+        assertEquals(msg, VonWire.decode(VonWireConverter.toProto(msg).toByteArray()));
+    }
+
+    // ---- the unset body, observable by rule ----
+
+    @Test
+    void anEnvelopeWithNoMessageIsAnUnknownKind() {
+        assertEquals(VonWireException.Kind.UNKNOWN_KIND, rejected(new byte[0]).kind());
+    }
+
+    // ---- reading a frame ----
+
+    private static byte[] validFrame() throws IOException {
+        var out = new ByteArrayOutputStream();
+        VonWire.writeFrame(out, new TransportVonMessage("Leave", VonWireTestData.A.toString(),
+                                                        VonWireTestData.A.toString(), 0, 0, 0, "", 5L));
+        return out.toByteArray();
+    }
+
+    @Test
+    void readFrameReportsAStreamThatEndsInsideAFrame() throws IOException {
+        var full = validFrame();
+        for (int cut = 1; cut < full.length; cut++) {
+            var prefix = Arrays.copyOf(full, cut);
+            var ex = assertThrows(VonWireException.class, () -> VonWire.readFrame(new ByteArrayInputStream(prefix)));
+            assertEquals(VonWireException.Kind.TRUNCATED, ex.kind(), "cut at " + cut);
+        }
+        assertNull(VonWire.readFrame(new ByteArrayInputStream(new byte[0])), "no bytes at all is a clean end");
+        assertNotNull(VonWire.readFrame(new ByteArrayInputStream(full)));
+    }
+
+    /** Hands out the bytes {@code chunk} at a time, as a network stream may. */
+    private static final class ChunkedStream extends InputStream {
+        private final byte[] bytes;
+        private final int chunk;
+        private int position;
+
+        ChunkedStream(byte[] bytes, int chunk) {
+            this.bytes = bytes;
+            this.chunk = chunk;
+        }
+
+        @Override
+        public int read() {
+            return position < bytes.length ? bytes[position++] & 0xFF : -1;
+        }
+
+        @Override
+        public int read(byte[] buffer, int off, int len) {
+            if (len == 0) {
+                return 0;
+            }
+            if (position >= bytes.length) {
+                return -1;
+            }
+            int n = Math.min(Math.min(chunk, len), bytes.length - position);
+            System.arraycopy(bytes, position, buffer, off, n);
+            position += n;
+            return n;
+        }
+    }
+
+    @Test
+    void aFrameArrivingInTinyPiecesIsReadWhole() throws IOException {
+        var full = validFrame();
+        for (int chunk : new int[] {1, 2, 3, 5}) {
+            var decoded = VonWire.readFrame(new ChunkedStream(full, chunk));
+            assertEquals("Leave", decoded.type(), "chunk size " + chunk);
+            assertEquals(5L, decoded.timestamp());
+        }
+    }
+
+    // ---- the per-frame deadline ----
+
+    /** Each read of the stream moves the clock by {@code stepMs}, like a peer that is that slow. */
+    private static final class SlowStream extends InputStream {
+        private final InputStream inner;
+        private final TestClock clock;
+        private final long stepMs;
+
+        SlowStream(byte[] bytes, TestClock clock, long stepMs) {
+            this.inner = new ByteArrayInputStream(bytes);
+            this.clock = clock;
+            this.stepMs = stepMs;
+        }
+
+        @Override
+        public int read() throws IOException {
+            return inner.read();   // the first byte of a frame: the deadline starts after it
+        }
+
+        @Override
+        public int read(byte[] buffer, int off, int len) throws IOException {
+            clock.advance(stepMs);
+            return inner.read(buffer, off, Math.min(1, len));   // one byte per read
+        }
+    }
+
+    @Test
+    void aPeerSendingOneByteEvery29SecondsIsCutOffAtTheFrameDeadline() throws IOException {
+        var clock = new TestClock(0L);
+        var ex = assertThrows(VonWireException.class,
+                              () -> VonWire.readFrame(new SlowStream(validFrame(), clock, 29_000), clock, 10_000, null));
+        assertEquals(VonWireException.Kind.TOO_SLOW, ex.kind());
+        assertTrue(clock.currentTimeMillis() <= 3 * 29_000, "it must stop within a few reads, not after the whole frame");
+    }
+
+    @Test
+    void theSameBytesAtTheSamePaceWithNoSlownessAreAccepted() throws IOException {
+        var clock = new TestClock(0L);
+        var decoded = VonWire.readFrame(new SlowStream(validFrame(), clock, 0), clock, 10_000, null);
+        assertEquals("Leave", decoded.type());
+    }
+
+    @Test
+    void theReadTimeoutNeverExceedsWhatIsLeftOfTheDeadline() throws IOException {
+        var clock = new TestClock(0L);
+        var timeouts = new ArrayList<Integer>();
+        // 1 s per read against a 10 s deadline: the frame (a few dozen bytes, one per read) overruns it.
+        assertThrows(VonWireException.class,
+                     () -> VonWire.readFrame(new SlowStream(validFrame(), clock, 1_000), clock, 10_000, timeouts::add));
+        assertTrue(timeouts.size() >= 3, "the timeout is set before each read; was set " + timeouts.size() + " times");
+        assertEquals(10_000, timeouts.get(0), "nothing has elapsed at the first read");
+        for (int i = 1; i < timeouts.size(); i++) {
+            assertEquals(timeouts.get(i - 1) - 1_000, timeouts.get(i), "each read leaves one second less");
+        }
+    }
+}

@@ -51,8 +51,10 @@ class VonDeserializationHardeningTest {
      * <p>
      * <b>Inc 7+ enforcement artifact (Luciferase-ah3).</b> This test is the CI tripwire that keeps the
      * loopback restriction from being silently deleted: removing the guard in {@code SocketServer.start()}
-     * (or in {@code SocketConnectionManager.isLoopback()}) fails here. Do not relax or delete it without
-     * landing the deserialization hardening that {@code Luciferase-ah3} gates.
+     * (or in {@code SocketConnectionManager.isLoopback()}) fails here. The wire format is already protobuf
+     * (RDR-004 Direction B, wire half), which does not lift the restriction: do not relax or delete this test
+     * until the VoN socket has peer authentication and transport security (RDR-005 model), which is what
+     * {@code Luciferase-ah3} still gates.
      */
     @Test
     void socketServerRejectsNonLoopbackBind() {

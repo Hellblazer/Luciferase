@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.simulation.von.transport;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.von.TransportVonMessage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -90,6 +91,8 @@ public class SocketServer {
     private final Consumer<TransportVonMessage> messageHandler;
     private final ExecutorService executor;
     private final int maxConnections;
+    private final Clock clock;
+    private final long frameDeadlineMs;
     private final Set<Socket> clientSockets = Collections.synchronizedSet(new java.util.HashSet<>());
     private volatile ServerSocket serverSocket;
     private volatile boolean running = false;
@@ -117,9 +120,32 @@ public class SocketServer {
      * @param maxConnections Maximum concurrent accepted connections (&gt; 0); excess are closed on accept
      */
     public SocketServer(ProcessAddress bindAddress, Consumer<TransportVonMessage> messageHandler, int maxConnections) {
+        this(bindAddress, messageHandler, maxConnections, Clock.system(), VonWire.DEFAULT_FRAME_DEADLINE_MS);
+    }
+
+    /**
+     * Create a SocketServer with an explicit connection cap, clock and per-frame deadline.
+     * <p>
+     * The deadline bounds the time from the first byte of a frame to its last, on {@code clock}; the
+     * per-read {@link #READ_TIMEOUT_MS} alone would let a peer that sends one byte every 29 s hold a
+     * connection and a frame buffer for days.
+     *
+     * @param bindAddress     Address to bind (hostname and port)
+     * @param messageHandler  Callback for received messages
+     * @param maxConnections  Maximum concurrent accepted connections (&gt; 0); excess are closed on accept
+     * @param clock           Clock the frame deadline is measured on
+     * @param frameDeadlineMs Time allowed to read one frame once its first byte has arrived (&gt; 0)
+     */
+    public SocketServer(ProcessAddress bindAddress, Consumer<TransportVonMessage> messageHandler, int maxConnections,
+                        Clock clock, long frameDeadlineMs) {
         if (maxConnections <= 0) {
             throw new IllegalArgumentException("maxConnections must be positive; got " + maxConnections);
         }
+        if (frameDeadlineMs <= 0) {
+            throw new IllegalArgumentException("frameDeadlineMs must be positive; got " + frameDeadlineMs);
+        }
+        this.clock = java.util.Objects.requireNonNull(clock, "clock");
+        this.frameDeadlineMs = frameDeadlineMs;
         this.bindAddress = bindAddress;
         this.messageHandler = messageHandler;
         this.maxConnections = maxConnections;
@@ -154,9 +180,10 @@ public class SocketServer {
     public void start() throws IOException {
         var addr = InetAddress.getByName(bindAddress.hostname());
         // RDR-004: enforce loopback-only binding on the resolved address. SocketServer otherwise
-        // performs zero loopback check, so direct instantiation is ungated. Removing this restriction
-        // (Inc 7+ remote-host support) is gated on the VoN deserialization hardening landing first
-        // (bead Luciferase-ah3) — see ProcessAddress javadoc.
+        // performs zero loopback check, so direct instantiation is ungated. The wire format is no longer
+        // Java serialization (RDR-004 Direction B, wire half), but that does not lift this restriction:
+        // the VoN socket still has no peer authentication and no transport security (RDR-005 model), and
+        // remote hosts (Inc 7+) stay blocked until it has both (bead Luciferase-ah3) — see ProcessAddress javadoc.
         if (!addr.isLoopbackAddress()) {
             throw new IllegalArgumentException(
                 "SocketServer may bind only to a loopback address (Inc 6 scope; Inc 7+ gated on Luciferase-ah3). Got: "
@@ -229,28 +256,40 @@ public class SocketServer {
     /**
      * Handle a connected client socket.
      * <p>
-     * Reads length-prefixed protobuf frames until EOF or error, invoking
-     * messageHandler for each decoded message. A malformed frame ends this
-     * connection only.
+     * Reads length-prefixed protobuf frames until EOF or error, invoking messageHandler for each decoded
+     * message. A rejected frame, a frame that is too slow, or a handler that throws ends this connection
+     * only. The WARN for a rejection is written before the socket is closed, so a peer that sees the close
+     * knows the log line exists.
      *
      * @param clientSocket Connected client socket
      */
     private void handleClient(Socket clientSocket) {
-        try (var in = new BufferedInputStream(clientSocket.getInputStream())) {
+        try {
+            var in = new BufferedInputStream(clientSocket.getInputStream());
             while (running) {
-                var message = VonWire.readFrame(in);
+                var message = VonWire.readFrame(in, clock, frameDeadlineMs, clientSocket::setSoTimeout);
+                clientSocket.setSoTimeout(READ_TIMEOUT_MS);   // back to the idle timeout between frames
                 if (message == null) {
                     // Clean EOF between frames
                     log.info("Client disconnected: {}", clientSocket.getRemoteSocketAddress());
                     break;
                 }
-                log.debug("Received message type={} from {}", message.type(), clientSocket.getRemoteSocketAddress());
-                messageHandler.accept(message);
+                log.debug("Received message type={} from {}", bounded(message.type()),
+                          clientSocket.getRemoteSocketAddress());
+                try {
+                    messageHandler.accept(message);
+                } catch (RuntimeException e) {
+                    // The handler failed on a frame the wire accepted. Drop this connection; log the class and
+                    // a bounded message, never a string a peer could make arbitrarily long.
+                    log.warn("Message handler failed on a message from {}, closing connection: {}: {}",
+                             clientSocket.getRemoteSocketAddress(), e.getClass().getName(), bounded(e.getMessage()));
+                    break;
+                }
             }
         } catch (VonWireException e) {
-            // RDR-004: a frame that breaks the wire format. Logged once, connection closed in finally.
-            log.warn("Rejected malformed frame from {}, closing connection: {}",
-                     clientSocket.getRemoteSocketAddress(), e.getMessage());
+            // RDR-004: a frame that breaks the wire format. Logged once here, before the socket closes in finally.
+            log.warn("Rejected malformed frame from {} ({}), closing connection: {}",
+                     clientSocket.getRemoteSocketAddress(), e.kind(), bounded(e.getMessage()));
         } catch (EOFException | SocketException e) {
             // Normal client disconnect
             log.info("Client disconnected: {}", clientSocket.getRemoteSocketAddress());
@@ -271,6 +310,21 @@ public class SocketServer {
                 log.debug("Error closing client socket", e);
             }
         }
+    }
+
+    /** Longest piece of peer- or handler-supplied text that is written to a log line. */
+    static final int MAX_LOGGED_CHARS = 80;
+
+    /**
+     * Truncate a string for logging and replace control characters, so a log line cannot be made long or
+     * forged by what a peer sent.
+     */
+    static String bounded(String text) {
+        if (text == null) {
+            return "null";
+        }
+        var cut = text.length() > MAX_LOGGED_CHARS ? text.substring(0, MAX_LOGGED_CHARS) + "..." : text;
+        return cut.replaceAll("\\p{Cntrl}", "?");
     }
 
     /**
