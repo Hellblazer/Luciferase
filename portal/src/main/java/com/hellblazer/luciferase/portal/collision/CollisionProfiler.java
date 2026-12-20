@@ -16,6 +16,8 @@
  */
 package com.hellblazer.luciferase.portal.collision;
 
+import com.hellblazer.luciferase.common.time.Clock;
+
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
@@ -47,6 +49,19 @@ public class CollisionProfiler {
     private final ConcurrentHashMap<String, HotPathStats> hotPaths = new ConcurrentHashMap<>();
     
     private static final CollisionProfiler INSTANCE = new CollisionProfiler();
+
+    private final Clock clock;
+
+    public CollisionProfiler() {
+        this(Clock.system());
+    }
+
+    /**
+     * Creates a profiler whose timing contexts read the given clock.
+     */
+    public CollisionProfiler(Clock clock) {
+        this.clock = clock;
+    }
     
     public static CollisionProfiler getInstance() {
         return INSTANCE;
@@ -59,7 +74,7 @@ public class CollisionProfiler {
      * @return timing context for stopping the timer
      */
     public TimingContext startTiming(String operation) {
-        return new TimingContext(operation, System.nanoTime());
+        return new TimingContext(operation, clock.nanoTime());
     }
     
     /**
@@ -275,7 +290,7 @@ public class CollisionProfiler {
          * Stop timing and record the result.
          */
         public void stop() {
-            var duration = System.nanoTime() - startTime;
+            var duration = clock.nanoTime() - startTime;
             recordTiming(operation, duration);
         }
     }

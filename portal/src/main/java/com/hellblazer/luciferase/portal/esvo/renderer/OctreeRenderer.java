@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.portal.esvo.renderer;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
 import com.hellblazer.luciferase.portal.mesh.octree.OctreeNodeMeshRenderer;
 import javafx.scene.Group;
@@ -64,6 +65,7 @@ public class OctreeRenderer {
     private final int maxDepth;
     private final ColorScheme colorScheme;
     private final boolean wireframe;
+    private volatile Clock clock = Clock.system();
     
     /**
      * Create a new octree renderer with specified configuration.
@@ -122,7 +124,7 @@ public class OctreeRenderer {
         log.debug("Rendering octree: {} nodes, levels [{}, {}]", 
                  octreeData.getNodeCount(), minLevel, maxLevel);
         
-        var startTime = System.nanoTime();
+        var startTime = clock.nanoTime();
         
         // Collect visible nodes within level range
         var visibleNodes = collectVisibleNodes(octreeData, minLevel, maxLevel);
@@ -140,7 +142,7 @@ public class OctreeRenderer {
             case LEVEL_BANDS -> renderWithLevelBands(visibleNodes, minLevel, maxLevel);
         };
         
-        var renderTime = (System.nanoTime() - startTime) / 1_000_000.0;
+        var renderTime = (clock.nanoTime() - startTime) / 1_000_000.0;
         log.debug("Rendered {} nodes in {:.2f}ms", visibleNodes.size(), renderTime);
         
         return result;
@@ -265,6 +267,15 @@ public class OctreeRenderer {
      */
     public OctreeNodeMeshRenderer.Strategy getRenderStrategy() {
         return renderStrategy;
+    }
+
+    /**
+     * Inject the clock that times {@link #render}.
+     *
+     * @param clock the clock to use
+     */
+    public void setClock(Clock clock) {
+        this.clock = clock;
     }
     
     /**

@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.portal.esvt.bridge;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvt.builder.ESVTBuilder;
 import com.hellblazer.luciferase.esvt.core.ESVTData;
 import com.hellblazer.luciferase.esvt.traversal.ESVTRay;
@@ -48,6 +49,7 @@ public class ESVTBridge implements SpatialBridge<ESVTData> {
 
     private final ESVTBuilder builder;
     private final ThreadLocal<ESVTTraversal> traversalTL;
+    private final Clock clock;
 
     // Current ESVT data
     private ESVTData data;
@@ -62,6 +64,14 @@ public class ESVTBridge implements SpatialBridge<ESVTData> {
      * Create a new ESVTBridge instance.
      */
     public ESVTBridge() {
+        this(Clock.system());
+    }
+
+    /**
+     * Create a new ESVTBridge whose build times are measured by the given clock.
+     */
+    public ESVTBridge(Clock clock) {
+        this.clock = clock;
         this.builder = new ESVTBuilder();
         this.traversalTL = ThreadLocal.withInitial(ESVTTraversal::new);
     }
@@ -91,9 +101,9 @@ public class ESVTBridge implements SpatialBridge<ESVTData> {
      * @return This bridge instance for method chaining
      */
     public ESVTBridge buildAndChain(List<Point3i> voxels, int maxDepth, int gridResolution) {
-        long startNs = System.nanoTime();
+        long startNs = clock.nanoTime();
         this.data = builder.buildFromVoxels(voxels, maxDepth, gridResolution);
-        this.lastBuildTimeNs = System.nanoTime() - startNs;
+        this.lastBuildTimeNs = clock.nanoTime() - startNs;
         return this;
     }
 
@@ -324,7 +334,7 @@ public class ESVTBridge implements SpatialBridge<ESVTData> {
 
     @Override
     public BuildResult<ESVTData> buildFromVoxels(List<Point3i> voxels, int maxDepth, int gridResolution) {
-        long startMs = System.currentTimeMillis();
+        long startMs = clock.currentTimeMillis();
         int voxelCount = voxels != null ? voxels.size() : 0;
         try {
             if (voxels == null) {
@@ -335,14 +345,14 @@ public class ESVTBridge implements SpatialBridge<ESVTData> {
             if (maxDepth < 1 || maxDepth > 21) {
                 throw new IllegalArgumentException("Max depth must be between 1 and 21, got: " + maxDepth);
             }
-            long startNs = System.nanoTime();
+            long startNs = clock.nanoTime();
             this.data = builder.buildFromVoxels(voxels, maxDepth, gridResolution);
-            this.lastBuildTimeNs = System.nanoTime() - startNs;
-            long buildTimeMs = System.currentTimeMillis() - startMs;
+            this.lastBuildTimeNs = clock.nanoTime() - startNs;
+            long buildTimeMs = clock.currentTimeMillis() - startMs;
             return BuildResult.success(data, buildTimeMs, voxelCount,
                 String.format("Built ESVT with %d nodes in %d ms", data.nodeCount(), buildTimeMs));
         } catch (Exception e) {
-            long buildTimeMs = System.currentTimeMillis() - startMs;
+            long buildTimeMs = clock.currentTimeMillis() - startMs;
             return BuildResult.failure(buildTimeMs, voxelCount, "Build failed: " + e.getMessage());
         }
     }
