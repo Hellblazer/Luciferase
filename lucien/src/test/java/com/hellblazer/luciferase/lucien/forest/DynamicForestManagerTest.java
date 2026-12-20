@@ -368,25 +368,125 @@ public class DynamicForestManagerTest {
         // Refresh statistics so auto-management can see the entity count
         trees.get(0).refreshStatistics();
         
-        // Wait for auto-management to record a split. The final tree count is not the evidence: with the default
-        // strategies a split into eight trees of about 1700 entities is followed in the same pass by a merge of
-        // seven of them, so the count at any instant is 1 or 8 depending on where in that cycle the check falls.
+        // Wait for auto-management to split the tree. A deadline poll, not a fixed sleep: the pass runs on the
+        // scheduler thread every 100 ms.
         var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        var splits = 0;
-        while (splits == 0 && System.nanoTime() < deadline) {
-            splits = dynamicManager.getOperationStatistics().values().stream()
-                                   .mapToInt(stats -> (Integer) stats.get("splitCount")).sum();
-            if (splits == 0) {
-                Thread.sleep(20);
-            }
+        while (forest.getTreeCount() <= 1 && System.nanoTime() < deadline) {
+            Thread.sleep(20);
         }
 
         // Check that forest was managed
-        assertTrue(splits > 0, "Forest should have been auto-managed");
+        assertTrue(forest.getTreeCount() > 1, "Forest should have been auto-managed");
         
         dynamicManager.disableAutoManagement();
     }
     
+    private int totalOperations(String key) {
+        return dynamicManager.getOperationStatistics().values().stream()
+                             .mapToInt(stats -> (Integer) stats.get(key)).sum();
+    }
+
+    @Test
+    void testSplitIsNotMergedBackOnTheNextPass() {
+        var originalTree = forest.getAllTrees().get(0);
+        var index = originalTree.getSpatialIndex();
+        var random = new java.util.Random(20261220L);
+        for (int i = 0; i < 15000; i++) {
+            var id = new LongEntityID(i);
+            var pos = new Point3f(random.nextFloat() * 100, random.nextFloat() * 100, random.nextFloat() * 100);
+            index.insert(id, pos, (byte) 10, "Entity " + i);
+            entityManager.insert(id, "Entity " + i, pos, new EntityBounds(pos, pos));
+        }
+        originalTree.refreshStatistics();
+
+        // The pass that splits the tree reads the new trees' entity counts when it looks for merges; those counts
+        // are cached statistics that start at 0, and a tree under 100 entities is merged into a neighbour.
+        // Several passes in a row must leave one split and no merge.
+        for (int pass = 0; pass < 5; pass++) {
+            dynamicManager.checkAndSplitTrees();
+            dynamicManager.checkAndMergeTrees();
+            assertEquals(1, totalOperations("splitCount"), "pass " + pass + ": the tree is split once");
+            assertEquals(0, totalOperations("mergeCount"), "pass " + pass + ": the pieces are not merged back");
+            assertEquals(8, forest.getTreeCount(), "pass " + pass + ": the eight pieces stay");
+        }
+    }
+
+    @Test
+    void testDefaultMergeNeverBuildsATreeTheSplitStrategyWouldSplit() {
+        // 121 trees holding 98 or 99 entities each (the round-robin assignment spreads them), 11880 in all: over the
+        // split threshold of 10000. Every tree is underutilized and every pair is close, so the merge pass wants to
+        // join them all. Whatever it builds must be at or under the split threshold.
+        for (var t = 0; t < 120; t++) {
+            dynamicManager.addTree(TreeMetadata.TreeType.OCTREE, "small_" + t,
+                                   new EntityBounds(new Point3f(0, 0, 0), new Point3f(100, 100, 100)));
+        }
+        var random = new java.util.Random(20261220L);
+        for (var i = 0; i < 11880; i++) {
+            var pos = new Point3f(random.nextFloat() * 100, random.nextFloat() * 100, random.nextFloat() * 100);
+            assertNotNull(entityManager.insert(new LongEntityID(i), "e", pos, new EntityBounds(pos, pos)));
+        }
+        forest.refreshAllStatistics();
+        var before = forest.getAllTrees().stream().mapToInt(TreeNode::getEntityCount).summaryStatistics();
+        assertEquals(11880, before.getSum());
+        assertTrue(before.getMax() < DynamicForestManager.DEFAULT_MIN_ENTITIES, "fixture: every tree is underutilized");
+
+        var merges = dynamicManager.checkAndMergeTrees();
+        assertTrue(merges > 0, "the pass merged something");
+
+        forest.refreshAllStatistics();
+        var largest = forest.getAllTrees().stream().mapToInt(TreeNode::getEntityCount).max().orElse(0);
+        assertTrue(largest <= DynamicForestManager.DEFAULT_SPLIT_THRESHOLD,
+                   "a merged tree holds " + largest + ", over the split threshold");
+        assertTrue(largest >= 9000, "the merge built a large tree (" + largest + "), so the bound was reached");
+    }
+
+    @Test
+    void testEmptyTreeWithoutBoundsMergesAwayOnlyThroughANeighbourLink() {
+        // An empty tree created without bounds has no spatial extent, so UnderutilizedMergeStrategy's proximity test
+        // cannot match it. hasNeighbor can: an empty tree counts as underutilized.
+        var populated = forest.getAllTrees().get(0);
+        for (int i = 0; i < 5; i++) {
+            var id = new LongEntityID(i);
+            var pos = new Point3f(50, i * 10, 50);
+            populated.getSpatialIndex().insert(id, pos, (byte) 10, "Entity " + i);
+            entityManager.insert(id, "Entity " + i, pos, new EntityBounds(pos, pos));
+        }
+        var emptyId = dynamicManager.addTree(TreeMetadata.TreeType.OCTREE, "empty-no-bounds", null);
+
+        assertEquals(0, dynamicManager.checkAndMergeTrees(), "without a neighbour link the empty tree has no partner");
+        assertEquals(2, forest.getTreeCount());
+
+        forest.addNeighborRelationship(populated.getTreeId(), emptyId);
+        assertEquals(1, dynamicManager.checkAndMergeTrees(), "a neighbour link makes the pair a merge group");
+        assertEquals(1, forest.getTreeCount(), "the empty tree is gone");
+        assertNull(forest.getTree(emptyId));
+        assertNotNull(forest.getTree(populated.getTreeId()), "the tree that holds the entities is the merge target");
+    }
+
+    @Test
+    void testEmptyTreeWithBoundsNextToAnUnderutilizedTreeMergesAwayByProximity() {
+        // addTree gives the tree its initial bounds as global bounds, so a bounded empty tree is close to a tree whose
+        // bounds touch them, with no neighbour link at all
+        var populated = forest.getAllTrees().get(0);
+        for (int i = 0; i < 5; i++) {
+            var id = new LongEntityID(i);
+            var pos = new Point3f(50, i * 10, 50);
+            populated.getSpatialIndex().insert(id, pos, (byte) 10, "Entity " + i);
+            entityManager.insert(id, "Entity " + i, pos, new EntityBounds(pos, pos));
+        }
+        var emptyId = dynamicManager.addTree(TreeMetadata.TreeType.OCTREE, "empty-next-door",
+                                             new EntityBounds(new Point3f(100, 0, 0), new Point3f(200, 100, 100)));
+        var farId = dynamicManager.addTree(TreeMetadata.TreeType.OCTREE, "empty-far-away",
+                                           new EntityBounds(new Point3f(5000, 0, 0), new Point3f(5100, 100, 100)));
+
+        // The far tree is also underutilized and also empty, but is neither a neighbour nor close
+        dynamicManager.checkAndMergeTrees();
+
+        assertNull(forest.getTree(emptyId), "the empty tree next to the populated one was merged away");
+        assertNotNull(forest.getTree(populated.getTreeId()), "the tree that holds the entities is the merge target");
+        assertNotNull(forest.getTree(farId), "an empty tree far from every other stays");
+    }
+
     @Test
     void testCustomSplitStrategy() {
         // Create custom split strategy

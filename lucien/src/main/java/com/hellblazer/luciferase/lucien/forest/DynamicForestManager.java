@@ -52,7 +52,10 @@ import java.util.stream.Collectors;
  *   <li>Dynamic tree addition and removal at runtime</li>
  *   <li>Automatic tree splitting based on configurable strategies</li>
  *   <li>Tree merging for underutilized trees</li>
- *   <li>Empty trees are never removed automatically; {@link #removeEmptyTrees()} releases them on request</li>
+ *   <li>A tree without entities is not removed by itself, but it can be merged away: {@link UnderutilizedMergeStrategy}
+ *       merges an underutilized tree into an underutilized neighbour or nearby tree, and an empty tree counts as
+ *       underutilized;
+ *       {@link #removeEmptyTrees()} releases empty trees on request</li>
  *   <li>Entity migration during split/merge operations</li>
  *   <li>Thread-safe concurrent operations</li>
  *   <li>Pluggable split/merge strategies</li>
@@ -154,6 +157,12 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
         }
     }
     
+    /** The entity count above which the default split strategy splits a tree. */
+    public static final int DEFAULT_SPLIT_THRESHOLD = 10000;
+
+    /** The entity count under which the default merge strategy treats a tree as underutilized. */
+    public static final int DEFAULT_MIN_ENTITIES = 100;
+
     /**
      * Basic entity count-based split strategy.
      */
@@ -218,7 +227,9 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
     }
     
     /**
-     * Basic underutilization merge strategy.
+     * Basic underutilization merge strategy. A group is merged only while its total stays within
+     * {@code maxMergedTreeEntities}. Keep that cap no greater than the split strategy's threshold, or a merge can
+     * create a tree that the next pass splits again.
      */
     public static class UnderutilizedMergeStrategy<Key extends SpatialKey<Key>, ID extends EntityID, Content> 
             implements MergeStrategy<Key, ID, Content> {
@@ -384,8 +395,11 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
         this.treeFactory = Objects.requireNonNull(treeFactory);
         
         // Default strategies
-        this.splitStrategy = new EntityCountSplitStrategy<>(10000);
-        this.mergeStrategy = new UnderutilizedMergeStrategy<>(100, 15000);
+        this.splitStrategy = new EntityCountSplitStrategy<>(DEFAULT_SPLIT_THRESHOLD);
+        // The merge cap is the split threshold: a merged tree is never one the split strategy would split again. The
+        // default cap used to be 15000 against a split threshold of 10000, so a merge of many small trees could
+        // produce a tree that the next pass split.
+        this.mergeStrategy = new UnderutilizedMergeStrategy<>(DEFAULT_MIN_ENTITIES, DEFAULT_SPLIT_THRESHOLD);
         
         // Monitoring setup
         this.scheduler = new ScheduledThreadPoolExecutor(1);
@@ -489,11 +503,13 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
     /**
      * Remove every tree that holds no entities, keeping at least one tree.
      *
-     * <p>Empty trees are caller-managed. Auto-management never removes them: an empty tree is a valid state (a
-     * tree added ahead of its first insert, or the product of a split before entities arrive), and a tree
-     * created without bounds has no spatial extent, so {@link UnderutilizedMergeStrategy} cannot merge it by
-     * proximity either. A caller that creates many such trees calls this method to release them
-     * (Luciferase-61exm).
+     * <p>Auto-management does not remove an empty tree as such, but it can merge one away. An empty tree is
+     * underutilized, and {@link UnderutilizedMergeStrategy} merges an underutilized tree into another underutilized
+     * tree that is its neighbour ({@code hasNeighbor}) or whose global bounds are close to its own. A tree created by
+     * {@link #addTree} with bounds has those bounds as its global bounds, so it is close to an underutilized tree
+     * whose bounds touch them, and the next pass merges it away. A tree created without bounds has no extent, so
+     * only a neighbour link can pair it. An empty tree with no such partner among the other underutilized trees
+     * stays. A caller that creates many of those calls this method to release them (Luciferase-61exm).
      *
      * @return the number of trees removed
      */
@@ -541,6 +557,10 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
      * @return number of merge operations performed
      */
     public int checkAndMergeTrees() {
+        // A tree's entity count is a cached statistic. The trees a split just created still read 0 until it is
+        // refreshed, which makes every one of them underutilized, so the pass that split a tree merged its pieces
+        // straight back and the next pass split it again.
+        forest.refreshAllStatistics();
         var mergeGroups = mergeStrategy.findMergeCandidates(forest.getAllTrees());
         var mergeCount = 0;
         
@@ -608,7 +628,9 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                         var content = tree.getSpatialIndex().getEntity(entityId);
                         var bounds = tree.getSpatialIndex().getEntityBounds(entityId);
                         entityManager.remove(entityId);
-                        entityManager.insert(entityId, content, position, bounds);
+                        // Into the chosen tree: insert() would hand the entity to the assignment strategy, which
+                        // spreads it over the whole forest, the tree being split included
+                        entityManager.insertInto(bestTree, entityId, content, position, bounds);
                         migratedCount++;
                     }
                 }
@@ -795,8 +817,11 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                 
                 if (position != null) {
                     entityManager.remove(entityId);
-                    entityManager.insert(entityId, content, position, bounds);
-                    migratedCount++;
+                    // Into the target: insert() would hand the entity to the assignment strategy, which spreads it
+                    // over the whole forest, including the source trees this merge removes next
+                    if (entityManager.insertInto(targetTreeId, entityId, content, position, bounds) != null) {
+                        migratedCount++;
+                    }
                 }
             } catch (Exception e) {
                 log.error("Failed to migrate entity {}", entityId, e);
