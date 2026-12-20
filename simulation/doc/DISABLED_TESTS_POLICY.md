@@ -1,12 +1,12 @@
 # Disabled Tests Policy - Simulation Module
 
-**Last Updated**: 2026-12-18
-**Status**: Current. Inventory counted from `simulation/src/test` on 2026-12-18.
+**Last Updated**: 2026-12-20
+**Status**: Current. Inventory counted from `simulation/src/test` on 2026-12-20, at the head of the topology rollback PR (Luciferase-8znoq.73 MultiBubbleLoadTest split applied).
 **Scope**: Simulation module. The project-wide policy is in [TEST_FRAMEWORK_GUIDE.md](../../TEST_FRAMEWORK_GUIDE.md#flaky-test-handling).
 
 ## Summary
 
-On 2026-12-18 the simulation test tree had:
+On 2026-12-20 the simulation test tree had:
 
 - 29 `@DisabledIfEnvironmentVariable(named = "CI", ...)` annotations in 20 test files, counted with the pattern `scripts/check_ci_coverage.py` uses (`CI_GATE`, applied to the source with comments removed). `TwoNodeExampleTest` lost its gate under Luciferase-8znoq.59, and `MultiBubbleLoadTest` lost both of its gates under Luciferase-8znoq.73. These tests run locally and are skipped in CI.
 - 3 `@Disabled` annotations, all on manual benchmarks. They run through `main()` or with JUnit's condition override.
