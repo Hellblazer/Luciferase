@@ -48,6 +48,8 @@ public class ESVTTraversalOptimizer implements Optimizer<ESVTData> {
 
     private static final float COHERENCE_THRESHOLD = 0.1f;
     private static final int MAX_RAYS_PER_GROUP = 32;
+    /** Dominant-axis-and-sign buckets of classifyDominantTetFace: +-X, +-Y, +-Z. */
+    private static final int DIRECTION_BUCKETS = 6;
     private static final int TET_TYPE_COUNT = 6; // S0-S5
 
     /**
@@ -509,14 +511,13 @@ public class ESVTTraversalOptimizer implements Optimizer<ESVTData> {
     }
 
     private int classifyDominantTetFace(Vector3f direction) {
-        // Tetrahedron has 4 faces (0-3); classify by dominant direction component.
-        // Face assignment (axis-sign -> face id):
-        //   +X -> 0,  -X -> 1   (X-dominant; face 0 is the +X bucket)
-        //   +Y -> 2,  -Y -> 3   (Y-dominant)
-        //   +Z -> 2,  -Z -> 3   (Z-dominant; shares Y faces deliberately,
-        //                        but +Z and -Z are NEVER aliased onto face 0)
-        // This is a total function over all 6 axis-sign cases with no accidental
-        // aliasing onto the +X bucket (face 0).
+        // Classify by dominant axis and sign into one of six buckets (0-5). A tetrahedron has only four
+        // faces, but a ray has six axis-sign directions, and a four-bucket map put +Y with +Z and -Y with
+        // -Z, so formCoherentGroup grouped Y-dominant and Z-dominant rays together (Luciferase-mdd2y).
+        // The bucket is a grouping key, not a face index of ESVTTopology.FACES_PER_TET.
+        //   +X -> 0,  -X -> 1
+        //   +Y -> 2,  -Y -> 3
+        //   +Z -> 4,  -Z -> 5
         var normalized = new Vector3f(direction);
         if (normalized.length() > 0) {
             normalized.normalize();
@@ -531,7 +532,7 @@ public class ESVTTraversalOptimizer implements Optimizer<ESVTData> {
         } else if (absY >= absX && absY >= absZ) {
             return normalized.y > 0 ? 2 : 3;  // +Y -> 2, -Y -> 3
         } else {
-            return normalized.z > 0 ? 2 : 3;  // +Z -> 2, -Z -> 3
+            return normalized.z > 0 ? 4 : 5;  // +Z -> 4, -Z -> 5
         }
     }
 
@@ -622,16 +623,13 @@ public class ESVTTraversalOptimizer implements Optimizer<ESVTData> {
     }
 
     private int calculateDominantFace(List<Integer> indices, Vector3f[] directions) {
-        var faceCounts = new int[4];
+        var faceCounts = new int[DIRECTION_BUCKETS];
         for (int index : indices) {
-            var face = classifyDominantTetFace(directions[index]);
-            if (face >= 0 && face < 4) {
-                faceCounts[face]++;
-            }
+            faceCounts[classifyDominantTetFace(directions[index])]++;
         }
 
         var maxFace = 0;
-        for (int i = 1; i < 4; i++) {
+        for (int i = 1; i < DIRECTION_BUCKETS; i++) {
             if (faceCounts[i] > faceCounts[maxFace]) {
                 maxFace = i;
             }
