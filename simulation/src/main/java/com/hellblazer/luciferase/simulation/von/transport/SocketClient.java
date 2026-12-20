@@ -21,8 +21,9 @@ import com.hellblazer.luciferase.simulation.von.TransportVonMessage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.BufferedOutputStream;
 import java.io.IOException;
-import java.io.ObjectOutputStream;
+import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.function.Consumer;
@@ -31,16 +32,14 @@ import java.util.function.Consumer;
  * Client-side socket connection for inter-process communication.
  * <p>
  * Establishes a TCP connection to a remote SocketServer and provides <em>send-only</em>
- * message transport via Java Serialization. The transport is unidirectional: a SocketClient
- * only ever writes to the remote SocketServer; it never reads.
+ * message transport. Each message is one length-prefixed protobuf frame (RDR-004 Direction B,
+ * Luciferase-irh; see {@link VonWire} and {@code lucien/von.proto}). The transport is unidirectional:
+ * a SocketClient only ever writes to the remote SocketServer; it never reads.
  * <p>
- * <b>Why send-only (Luciferase-ihy0s):</b> SocketServer opens only an {@link ObjectInputStream}
- * on each accepted connection and never an {@code ObjectOutputStream}. A receive-side
- * {@code new ObjectInputStream(socket.getInputStream())} on the client therefore blocks
- * <em>forever</em> in its constructor, which synchronously reads the Java serialization stream
- * header ({@code STREAM_MAGIC}/{@code STREAM_VERSION}) that the server never emits. The earlier
- * receive loop deadlocked silently, leaking a thread and a socket. Inbound messages from a peer
- * arrive instead via that peer's own SocketClient connecting to this node's SocketServer.
+ * <b>Why send-only (Luciferase-ihy0s):</b> SocketServer never writes anything back on an accepted
+ * connection, so a client that waited for a reply would block forever and leak a thread and a socket.
+ * Inbound messages from a peer arrive instead via that peer's own SocketClient connecting to this
+ * node's SocketServer.
  * <p>
  * Thread Model:
  * <ul>
@@ -82,7 +81,7 @@ public class SocketClient {
     @SuppressWarnings("unused")
     private final Consumer<TransportVonMessage> messageHandler;
     private Socket socket;
-    private ObjectOutputStream outStream;
+    private OutputStream outStream;
     private volatile boolean connected = false;
 
     /**
@@ -114,7 +113,7 @@ public class SocketClient {
     /**
      * Establish connection to remote server.
      * <p>
-     * Opens the socket and the outbound {@link ObjectOutputStream}. No receive thread is started:
+     * Opens the socket and its buffered output stream. Nothing is written until the first send. No receive thread is started:
      * the client is send-only (see class docs / Luciferase-ihy0s).
      *
      * @throws IOException if connection fails
@@ -123,8 +122,7 @@ public class SocketClient {
         var sock = new Socket();
         try {
             sock.connect(new InetSocketAddress(remoteAddress.hostname(), remoteAddress.port()), connectTimeoutMs);
-            this.outStream = new ObjectOutputStream(sock.getOutputStream());
-            this.outStream.flush();
+            this.outStream = new BufferedOutputStream(sock.getOutputStream());
             this.socket = sock;
             this.connected = true;
         } catch (IOException e) {
@@ -145,7 +143,9 @@ public class SocketClient {
      * Thread-safe via synchronization.
      *
      * @param message Message to send
-     * @throws IOException if send fails or client is disconnected
+     * @throws VonWireException if the message fails wire validation or exceeds {@link VonWire#MAX_FRAME_BYTES}
+     *                          (nothing is written)
+     * @throws IOException      if send fails or client is disconnected
      */
     public synchronized void send(TransportVonMessage message) throws IOException {
         if (!connected) {
@@ -153,13 +153,7 @@ public class SocketClient {
         }
 
         log.debug("Sending message type={} to {}", message.type(), remoteAddress.toUrl());
-        outStream.writeObject(message);
-        outStream.flush();
-        // Luciferase-zwyf2: clear the ObjectOutputStream handle table after each message. Without
-        // reset() the table retains a strong back-reference to every object ever written on this
-        // long-lived connection, growing unbounded and eventually causing OOM. TransportVonMessage
-        // records are value objects, so losing cross-message reference dedup is harmless.
-        outStream.reset();
+        VonWire.writeFrame(outStream, message);
     }
 
     /**

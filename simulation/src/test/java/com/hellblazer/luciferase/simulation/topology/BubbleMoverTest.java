@@ -125,7 +125,7 @@ class BubbleMoverTest {
     }
 
     @Test
-    void testMoveOfEmptyBubbleFailsAsNotYetImplemented() {
+    void testMoveOfEmptyBubbleFailsForWantOfBounds() {
         // Create bubble with no entities
         bubbleGrid.createBubbles(1, (byte) 1, 10);
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
@@ -141,12 +141,11 @@ class BubbleMoverTest {
 
         var result = mover.execute(proposal);
 
-        // A grid-created bubble has bounds before it holds any entity, so the "no bounds" check in
-        // execute() does not fire for an empty one. It reaches the unimplemented-relocation failure,
-        // and no entity appears or disappears.
+        // An empty bubble has no bounds (they come from its entities), so execute() refuses the move at its
+        // "no bounds" check, and no entity appears or disappears.
         assertFalse(result.success(), "A move of an empty bubble must not report success");
-        assertTrue(result.message().contains("not yet implemented"),
-                   "Failure message must state the operation is not yet implemented: " + result.message());
+        assertTrue(result.message().contains("no bounds"),
+                   "Failure message must say the bubble has no bounds: " + result.message());
         assertEquals(0, result.entitiesBefore(), "Empty bubble has no entities before the move");
         assertEquals(0, result.entitiesAfter(), "Empty bubble has no entities after the move");
     }

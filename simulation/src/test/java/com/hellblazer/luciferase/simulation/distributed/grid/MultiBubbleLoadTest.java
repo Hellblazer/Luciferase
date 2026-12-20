@@ -13,7 +13,6 @@ import com.hellblazer.luciferase.simulation.config.WorldBounds;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -43,6 +42,9 @@ class MultiBubbleLoadTest {
 
     private static final Logger log = LoggerFactory.getLogger(MultiBubbleLoadTest.class);
 
+    /** The shortest deadline waitForTicks applies: a hang guard far above the time a run takes. */
+    private static final long HANG_GUARD_MS = 120_000L;
+
     private GridMultiBubbleSimulation simulation;
     private final MemoryMXBean memoryMxBean = ManagementFactory.getMemoryMXBean();
 
@@ -60,9 +62,13 @@ class MultiBubbleLoadTest {
      * Wait for simulation to reach target tick count with timeout.
      */
     private void waitForTicks(long targetTicks, long timeoutMs) throws InterruptedException {
+        // timeoutMs is the run time a test expects on an idle machine. The deadline is a hang guard, not a bound on
+        // speed (Luciferase-8znoq.56): it is never shorter than HANG_GUARD_MS, so a loaded runner does not fail a test
+        // that asserts on entities, not on time.
+        long deadlineMs = Math.max(timeoutMs, HANG_GUARD_MS);
         long start = System.currentTimeMillis();
         while (simulation.getTickCount() < targetTicks) {
-            if (System.currentTimeMillis() - start > timeoutMs) {
+            if (System.currentTimeMillis() - start > deadlineMs) {
                 fail("Timeout waiting for " + targetTicks + " ticks. Current: " + simulation.getTickCount());
             }
             TimeUnit.MILLISECONDS.sleep(10);
@@ -167,8 +173,11 @@ class MultiBubbleLoadTest {
 
     // ========== Test 2: Heavy Load (500+ entities) ==========
 
+    /**
+     * The correctness half of the 500-entity run: no entity is lost over 1000 ticks. No timing is asserted
+     * (Luciferase-8znoq.73); the latency and heap bounds are in {@link #testHeavyLoad500EntitiesLatencyAndHeap()}.
+     */
     @Test
-    @DisabledIfEnvironmentVariable(named = "CI", matches = "true", disabledReason = "Flaky performance test: P99 tick latency exceeds required <25ms threshold in CI environment")
     void testHeavyLoad500Entities() throws InterruptedException {
         log.info("Test 2: Heavy Load - 500+ Entities");
 
@@ -178,11 +187,28 @@ class MultiBubbleLoadTest {
         int initialCount = simulation.getRealEntities().size();
         assertEquals(500, initialCount);
 
+        simulation.start();
+        waitForTicks(1000, 35000);
+        simulation.stop();
+
+        assertEquals(initialCount, simulation.getRealEntities().size(), "Zero entity loss");
+    }
+
+    /**
+     * The wall-clock and heap bounds of the 500-entity run. Tagged performance (Luciferase-8znoq.73): the p99 tick
+     * latency and the heap growth depend on host load and the GC, so it runs under -Pperformance and not in CI.
+     */
+    @Test
+    @Tag("performance")
+    void testHeavyLoad500EntitiesLatencyAndHeap() throws InterruptedException {
+        var config = GridConfiguration.DEFAULT_3X3;
+        simulation = new GridMultiBubbleSimulation(config, 500, WorldBounds.DEFAULT);
+
         forceGC();
         long initialHeapMB = getHeapUsageMB();
 
         simulation.start();
-        waitForTicks(1000, 35000);  // 1000 ticks with 35s timeout
+        waitForTicks(1000, 35000);
 
         // Collect tick time samples for p99 calculation
         var samples = collectTickTimeSamples(100);
@@ -190,24 +216,16 @@ class MultiBubbleLoadTest {
 
         simulation.stop();
 
-        // Verify entity retention
-        int finalCount = simulation.getRealEntities().size();
-        assertEquals(initialCount, finalCount, "Zero entity loss");
-
-        // Verify reasonable latency (p99 < 50ms - relaxed for full test suite load)
-        // Under full suite execution, system contention causes latency variance
-        // Measured 39.1ms during concurrent test execution
         long p99Ns = calculatePercentile(samples, 99.0);
         double p99Ms = p99Ns / 1_000_000.0;
         assertTrue(p99Ms < 50.0, "P99 tick latency must be <50ms, got " + p99Ms + "ms");
 
-        // Verify memory stability
         forceGC();
         long finalHeapMB = getHeapUsageMB();
         long heapGrowthMB = finalHeapMB - initialHeapMB;
         assertTrue(heapGrowthMB < 50, "Heap growth should be <50MB, got " + heapGrowthMB + "MB");
 
-        log.info("Test 2 passed: 500 entities, p99={}ms, heap growth={}MB",
+        log.info("Test 2 (performance) passed: 500 entities, p99={}ms, heap growth={}MB",
                  String.format("%.2f", p99Ms), heapGrowthMB);
     }
 
@@ -336,7 +354,9 @@ class MultiBubbleLoadTest {
 
     // ========== Test 6: Scaling Test (4 vs 9 bubbles) ==========
 
+    /** The per-entity cost ratio of two runs is a timing figure: tagged performance (Luciferase-8znoq.73). */
     @Test
+    @Tag("performance")
     void testScaling4vs9Bubbles() throws InterruptedException {
         log.info("Test 6: Scaling Test - 4 vs 9 Bubbles");
 
@@ -415,8 +435,9 @@ class MultiBubbleLoadTest {
 
     // ========== Test 8: Latency Distribution ==========
 
+    /** Latency percentiles: tagged performance (Luciferase-8znoq.73), so it runs under -Pperformance and not in CI. */
     @Test
-    @DisabledIfEnvironmentVariable(named = "CI", matches = "true", disabledReason = "Flaky performance test: P99 tick latency threshold (<25ms) varies with system load")
+    @Tag("performance")
     void testLatencyDistribution() throws InterruptedException {
         log.info("Test 8: Latency Distribution");
 

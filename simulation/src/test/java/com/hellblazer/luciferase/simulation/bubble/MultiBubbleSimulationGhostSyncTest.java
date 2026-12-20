@@ -135,11 +135,11 @@ class MultiBubbleSimulationGhostSyncTest {
         // Drive ticks deterministically instead of start() + Thread.sleep()
         tick(10);
 
-        // Ghost creation itself cannot be asserted here: MultiBubbleSimulation builds its TetreeGhostSyncAdapter
-        // before the partition exists, so the adapter has no per-bubble sync and getGhostCount() stays 0
-        // (bead Luciferase-pq144). The invariants below hold whatever the ghost layer does.
         assertEquals(10, simulation.getTickCount());
         assertGhostLayerConsistent(50);
+        // Luciferase-pq144: the adapter used to be built before the partition existed and held no ghost sync for
+        // any bubble, so no ghost was ever created. This fails if that comes back.
+        assertTrue(simulation.getGhostCount() > 0, "boundary entities must produce ghosts");
     }
 
     @Test
@@ -204,6 +204,9 @@ class MultiBubbleSimulationGhostSyncTest {
         assertEquals(72, simulation.getTickCount());
         assertGhostLayerConsistent(100);
 
+        // Ghosts are created (Luciferase-pq144: an adapter with no ghost sync for the bubbles creates none)
+        assertTrue(midGhostCount > 0, "ghosts must exist early in the run");
+        assertTrue(finalGhostCount > 0, "ghosts are refreshed as entities move, so they are still held after the TTL");
         // A ghost layer that ages out stale entries never grows without bound: every ghost is of a distinct
         // real entity on a distinct holder, so it cannot exceed (real entities x other bubbles)
         assertTrue(midGhostCount <= 100 * simulation.getAllBubbles().size());
@@ -442,6 +445,7 @@ class MultiBubbleSimulationGhostSyncTest {
         // Ghost sync over a many-bubble topology keeps the entity accounting intact
         assertEquals(12, simulation.getTickCount());
         assertGhostLayerConsistent(200);
+        assertTrue(simulation.getGhostCount() > 0, "a many-bubble topology must produce ghosts (Luciferase-pq144)");
     }
 
     /** Drive {@code ticks} deterministic single-step ticks (no start(), no sleeping). */

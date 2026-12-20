@@ -1,5 +1,6 @@
 package com.hellblazer.luciferase.simulation.ghost;
 
+import com.hellblazer.luciferase.simulation.von.transport.LogText;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.distributed.migration.MigrationLogPersistence;
 import com.hellblazer.luciferase.simulation.distributed.migration.TransactionState;
@@ -180,7 +181,7 @@ public class MigrationLog {
                 );
                 persistence.recordPrepare(state);
             } catch (Exception e) {
-                log.error("Failed to persist migration to WAL: {}", e.getMessage(), e);
+                log.error("Failed to persist migration to WAL: {}", LogText.bounded(e.getMessage()), LogText.loggable(e));
                 // Continue anyway - in-memory log is still valid
             }
         }

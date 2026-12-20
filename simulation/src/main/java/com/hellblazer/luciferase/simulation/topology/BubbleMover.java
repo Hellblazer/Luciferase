@@ -40,7 +40,8 @@ import java.util.UUID;
  * <b>Safety Guarantees</b>:
  * <ul>
  *   <li>No entity movement: Entities stay at their world positions</li>
- *   <li>100% retention: Entity count unchanged (validation check only)</li>
+ *   <li>Entity count unchanged: a move touches no entity record and the mover never rolls anything back; it checks
+ *       the count after the move and reports a mismatch, and the executor then runs its own count check</li>
  *   <li>Bounds validation: New bounds don't overlap excessively with neighbors</li>
  * </ul>
  * <p>

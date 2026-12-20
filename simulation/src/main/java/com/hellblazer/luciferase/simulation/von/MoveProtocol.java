@@ -40,15 +40,38 @@ public class MoveProtocol {
     private final float aoiRadius;
 
     /**
-     * Create a MOVE protocol handler.
+     * How far past the AOI radius a neighbour may drift before a move drops the link. Links are made inside the AOI
+     * radius and kept out to AOI + this buffer, so a bubble that hovers at the edge of the radius does not link and
+     * unlink on every move.
+     */
+    static final float NEIGHBOR_RETENTION_BUFFER = 10.0f;
+
+    /**
+     * Create a MOVE protocol handler with the index's AOI radius, the one {@link JoinProtocol} links by.
      *
      * @param index        Spatial neighbor index
      * @param eventEmitter Callback for VON events
-     * @param aoiRadius    Area of Interest radius
+     */
+    public MoveProtocol(SpatialNeighborIndex index, Consumer<Event> eventEmitter) {
+        this(index, eventEmitter, Objects.requireNonNull(index, "index cannot be null").aoiRadius());
+    }
+
+    /**
+     * Create a MOVE protocol handler. The radius must be the index's: JoinProtocol links by {@code index.aoiRadius()},
+     * and a move that used another radius would link and drop neighbours by a different rule than a join.
+     *
+     * @param index        Spatial neighbor index
+     * @param eventEmitter Callback for VON events
+     * @param aoiRadius    Area of Interest radius; must equal {@code index.aoiRadius()}
+     * @throws IllegalArgumentException if the radius differs from the index's
      */
     public MoveProtocol(SpatialNeighborIndex index, Consumer<Event> eventEmitter, float aoiRadius) {
         this.index = Objects.requireNonNull(index, "index cannot be null");
         this.eventEmitter = Objects.requireNonNull(eventEmitter, "eventEmitter cannot be null");
+        if (aoiRadius != index.aoiRadius()) {
+            throw new IllegalArgumentException("MoveProtocol radius " + aoiRadius + " differs from the index's "
+                                               + index.aoiRadius() + ": joins and moves must use one AOI radius");
+        }
         this.aoiRadius = aoiRadius;
     }
 
@@ -56,7 +79,7 @@ public class MoveProtocol {
      * Execute MOVE protocol for a bubble's position update.
      * <p>
      * Steps:
-     * 1. Update position in index
+     * 1. (none: the index reads the mover's position from the node, so there is nothing to update in it)
      * 2. Notify all current neighbors
      * 3. Check for boundary crossing
      * 4. Discover new neighbors via k-NN
@@ -70,8 +93,8 @@ public class MoveProtocol {
         Objects.requireNonNull(mover, "mover cannot be null");
         Objects.requireNonNull(newPosition, "newPosition cannot be null");
 
-        // Step 1: Update position in index
-        index.updatePosition(mover.id(), newPosition);
+        // Step 1: the index scans its nodes and reads each node's position as it is now, so there is nothing to
+        // update in it (Luciferase-ilong).
 
         // Step 2: Notify all current neighbors of position change
         List<UUID> currentNeighbors = new ArrayList<>(mover.neighbors());
@@ -110,7 +133,7 @@ public class MoveProtocol {
             if (neighbor != null) {
                 // Check if neighbor is too far away (beyond AOI + buffer)
                 double dist = distance(newPosition, neighbor.position());
-                float maxDistance = aoiRadius + 10.0f; // AOI + buffer
+                float maxDistance = aoiRadius + NEIGHBOR_RETENTION_BUFFER;
 
                 if (dist > maxDistance) {
                     toRemove.add(neighborId);

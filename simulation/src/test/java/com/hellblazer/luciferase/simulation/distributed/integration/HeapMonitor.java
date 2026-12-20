@@ -39,7 +39,7 @@ public class HeapMonitor {
     private final MemoryMXBean               memoryMXBean;
     private final CopyOnWriteArrayList<MemorySnapshot> snapshots;
     private       ScheduledExecutorService   executor;
-    private       long                       peakMemory;
+    private volatile long              peakMemory;
     private volatile Clock clock = Clock.system();
 
     /**
@@ -184,11 +184,12 @@ public class HeapMonitor {
         var heapUsage = memoryMXBean.getHeapMemoryUsage().getUsed();
         var timestamp = clock.currentTimeMillis();
 
-        snapshots.add(new MemorySnapshot(timestamp, heapUsage));
-
+        // The peak first: a reader that sees the snapshot also sees a peak that covers it
         if (heapUsage > peakMemory) {
             peakMemory = heapUsage;
         }
+
+        snapshots.add(new MemorySnapshot(timestamp, heapUsage));
     }
 }
 

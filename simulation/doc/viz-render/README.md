@@ -1,7 +1,7 @@
 # Multi-Client WebSocket Streaming Documentation
 
 **Version:** 1.0.0
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
 **Status:** Implemented and unit/integration tested in the repository. No production deployment is documented here. Known gaps are listed in [ARCHITECTURE.md](ARCHITECTURE.md#known-gaps).
 
 ## Quick links
@@ -39,7 +39,7 @@ int port = server.port();   // actual listening port
 
 ### Production-style configuration (API key and TLS)
 
-`RenderingServerConfig.secureDefaults(apiKey)` leaves the keystore fields null, and `RenderingServer.start()` then fails with a `NullPointerException`. Until that is fixed, build the security record with a keystore path:
+`RenderingServerConfig.secureDefaults(apiKey)` leaves the keystore fields null, and `RenderingServer.start()` then fails with an `IllegalStateException` ("TLS is enabled but keystorePath is not set"). Until that is fixed, build the security record with a keystore path:
 
 ```java
 var security = new SecurityConfig(
@@ -55,7 +55,7 @@ var config = new RenderingServerConfig(
     7090, List.of(), 4, security,
     CacheConfig.defaults(), BuildConfig.defaults(), 10_000,
     StreamingConfig.defaults(), PerformanceConfig.defaults(),
-    0.0f, 1024.0f);
+    0.0f, 1024.0f);   // binds loopback; add .withBindHost("0.0.0.0") to accept other machines
 new RenderingServer(config).start();
 ```
 
@@ -115,7 +115,7 @@ graph TB
 
 Data flow for one client:
 
-1. The client opens a WebSocket to `/ws/render`. If an API key is set, the server checks the key during connect: from the `Authorization` header, or from the `Sec-WebSocket-Protocol` offer for browsers.
+1. The client opens a WebSocket to `/ws/render`. If an API key is set, the server checks the credential during connect: the `Authorization` header for non-browser clients, or a single-use ticket from `POST /api/ws-ticket`, offered in the `Sec-WebSocket-Protocol` header, for browsers.
 2. `RegionStreamer` admits the session if fewer than `maxClientsPerServer` sessions are open. Otherwise it closes the socket with 4001.
 3. The client sends `REGISTER_CLIENT` with a viewport. The session moves to STREAMING.
 4. `ViewportTracker` computes the visible regions with a frustum test.
@@ -171,7 +171,7 @@ Details, including what is not enforced, are in [SECURITY.md](SECURITY.md).
 
 ## Testing
 
-Tests are in `simulation/src/test/java/com/hellblazer/luciferase/simulation/viz/render/`. Counts as of 2026-12-16: 47 Java files (40 `*Test` classes, 3 `*Benchmark` classes, and 4 shared fixtures or helpers), including three in the `protocol/` subpackage. The `@Test` annotation appears 371 times in that tree.
+Tests are in `simulation/src/test/java/com/hellblazer/luciferase/simulation/viz/render/`. The tree holds `*Test` classes, `*Benchmark` classes, and shared fixtures and helpers, and a `protocol/` subpackage. Counts go stale with every change, so none are kept here: count the files with `ls simulation/src/test/java/com/hellblazer/luciferase/simulation/viz/render | wc -l` and the tests with `grep -rhE '^\s*@(Test|ParameterizedTest|RepeatedTest)' simulation/src/test/java/com/hellblazer/luciferase/simulation/viz/render | wc -l`, or read the executed count per module from `.github/test-floors.json`.
 
 Notable classes:
 
@@ -190,4 +190,4 @@ The full list is in [ARCHITECTURE.md](ARCHITECTURE.md#known-gaps). The short ver
 ---
 
 **Document Version:** 1.0.0
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20

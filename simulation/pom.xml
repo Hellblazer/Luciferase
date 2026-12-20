@@ -41,6 +41,13 @@
             <groupId>${project.groupId}</groupId>
             <artifactId>lucien</artifactId>
         </dependency>
+        <dependency>
+            <!-- TlsTransport, which GrpcBubbleNetworkChannel builds its server and channels with (RDR-005,
+                 Luciferase-va5), and the gRPC ghost and balance servers that FirefliesGrpcSecurityTest runs the real
+                 Fireflies credentials against. lucien-distributed does not depend on simulation, so there is no cycle. -->
+            <groupId>${project.groupId}</groupId>
+            <artifactId>lucien-distributed</artifactId>
+        </dependency>
         <!-- simulation.viz.render uses ONLY render's pure-data ESVT types
              (esvt.core.ESVTData/ESVTNodeUnified, esvt.builder.ESVTBuilder — none of which import
              javafx or lwjgl). render itself declares javafx-graphics + lwjgl for its GPU/UI

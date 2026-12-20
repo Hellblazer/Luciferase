@@ -14,6 +14,7 @@ import com.hellblazer.luciferase.simulation.viz.render.protocol.ProtocolConstant
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -50,6 +51,7 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * @author hal.hildebrand
  */
+@Timeout(120)
 class RenderingServerE2ETest {
 
     // World is 0-1024, regionLevel=2 → 4 per axis → regionSize=256.
@@ -91,8 +93,9 @@ class RenderingServerE2ETest {
      * <p>
      * The entities are injected before the client registers, so the first streaming cycle that sees the
      * region builds it from all five entities. Injecting after registration races the streaming cycle: a
-     * build that starts between two {@code updateEntity} calls is discarded as stale and nothing
-     * reschedules it until the 10 s backfill (Luciferase-8znoq.89). The
+     * build that starts between two {@code updateEntity} calls is discarded as stale and rebuilt, up to
+     * three times ({@code AdaptiveRegionManager} MAX_STALE_DISCARDS); injecting after registration still races
+     * the first cycle (Luciferase-8znoq.89). The
      * only waits are hang guards on events: the WebSocket connect, the send, and the binary frame, which
      * exists only after the region build has completed and been cached. The test asserts nothing about
      * how long the build takes.
@@ -184,5 +187,96 @@ class RenderingServerE2ETest {
         assertTrue(payload.length > 0, "Payload must not be empty");
 
         ws.sendClose(WebSocket.NORMAL_CLOSURE, "Test complete");
+    }
+
+    /**
+     * Luciferase-n4pik: the stale path on the real server, with real build and streaming threads. An entity
+     * joins the region while its first build is finishing, so that build is discarded and the region is
+     * built again. The client must receive the rebuilt region, version 1 because a discarded build takes no
+     * version, and no backfill may have run: the backfill is the only other thing that rebuilds a region, and
+     * it first runs 10 s after start.
+     */
+    @Test
+    void testStaleBuild_isRebuiltWithoutWaitingForTheBackfill() throws Exception {
+        var regionManager = server.getRegionManager();
+        // Voxel cells are 16 units wide here, so each of these entities fills a cell of its own.
+        for (int i = 0; i < 5; i++) {
+            regionManager.updateEntity("stale-entity-" + i, 8f + 32f * i, 8f, 8f, "PREY");
+        }
+        // The sixth entity arrives on the builder thread, after the first build started and before its
+        // staleness check.
+        regionManager.beforeStaleCheckHook = () -> regionManager.updateEntity("stale-late", 200f, 200f, 200f, "PREY");
+
+        var firstFrame = new CompletableFuture<ByteBuffer>();
+        var ws = httpClient.newWebSocketBuilder()
+            .buildAsync(URI.create("ws://localhost:" + server.port() + "/ws/render"),
+                new WebSocket.Listener() {
+                    @Override
+                    public CompletionStage<?> onBinary(WebSocket webSocket, ByteBuffer data, boolean last) {
+                        var copy = ByteBuffer.allocate(data.remaining());
+                        copy.put(data);
+                        copy.flip();
+                        firstFrame.complete(copy);
+                        return WebSocket.Listener.super.onBinary(webSocket, data, last);
+                    }
+                })
+            .get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        var registerMsg = Map.of(
+            "type", "REGISTER_CLIENT",
+            "clientId", "e2e-stale-client",
+            "viewport", Map.of(
+                "eye",         Map.of("x", 128f, "y", 128f, "z", -300f),
+                "lookAt",      Map.of("x", 128f, "y", 128f, "z", 128f),
+                "up",          Map.of("x", 0.0f, "y", 1.0f, "z", 0.0f),
+                "fovY",        (float) (Math.PI / 3.0),
+                "aspectRatio", 1.0f,
+                "nearPlane",   1.0f,
+                "farPlane",    2000.0f
+            )
+        );
+        ws.sendText(JSON.writeValueAsString(registerMsg), true).get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+
+        var frame = firstFrame.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+
+        assertNull(regionManager.beforeStaleCheckHook, "the hook fired, so the first build was overtaken");
+        assertEquals(0, regionManager.backfillRuns(), "the region was rebuilt by the stale path, not by a backfill");
+        var header = BinaryFrameCodec.decodeHeader(frame);
+        assertNotNull(header);
+        assertEquals(1, header.buildVersion(), "the discarded first build took no version");
+        assertEquals(2, server.getRegionBuilder().getTotalBuilds(), "the discarded build and the rebuild");
+
+        // The delivered build holds all six entities: the same voxels built outside the server match it,
+        // and the five-entity build differs, so the comparison can tell the two apart.
+        var delivered = octreeNodeCount(BinaryFrameCodec.extractPayload(frame));
+        var sixEntities = expectedNodeCount(true);
+        assertNotEquals(expectedNodeCount(false), sixEntities, "control: five and six entities build differently");
+        assertEquals(sixEntities, delivered, "the client received the build that includes the late entity");
+
+        ws.sendClose(WebSocket.NORMAL_CLOSURE, "Test complete");
+    }
+
+    private static int octreeNodeCount(byte[] payload) throws java.io.IOException {
+        var raw = SerializationUtils.isCompressed(payload) ? SerializationUtils.decompress(payload) : payload;
+        return SerializationUtils.deserializeESVO(raw).getNodeIndices().length;
+    }
+
+    /** Node count of the region built outside the server from the five entities, plus the late one if asked. */
+    private static int expectedNodeCount(boolean withLateEntity) throws Exception {
+        var positions = new java.util.ArrayList<javax.vecmath.Point3f>();
+        for (int i = 0; i < 5; i++) {
+            positions.add(new javax.vecmath.Point3f(8f + 32f * i, 8f, 8f));
+        }
+        if (withLateEntity) {
+            positions.add(new javax.vecmath.Point3f(200f, 200f, 200f));
+        }
+        var config = BuildConfig.testing();
+        try (var builder = new RegionBuilder(config)) {
+            var region = new AdaptiveRegionManager(RenderingServerConfig.testing()).regionForPosition(8f, 8f, 8f);
+            var bounds = new AdaptiveRegionManager(RenderingServerConfig.testing()).boundsForRegion(region);
+            var built = builder.build(new RegionBuilder.BuildRequest(region, positions, bounds, 0, true,
+                                                                     RegionBuilder.BuildType.ESVO, 0L))
+                               .get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            return octreeNodeCount(built.serializedData());
+        }
     }
 }

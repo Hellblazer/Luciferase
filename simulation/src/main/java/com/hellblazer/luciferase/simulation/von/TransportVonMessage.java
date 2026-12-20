@@ -18,18 +18,21 @@
 package com.hellblazer.luciferase.simulation.von;
 
 import javax.vecmath.Point3d;
-import java.io.Serializable;
 import java.util.List;
 import java.util.Objects;
 
 /**
- * Serializable wrapper for Message for network transport.
+ * Wire wrapper for Message for network transport.
  * <p>
- * Problem: Message contains JavaFX types (Point3d) and javax.vecmath types (Point3f)
- * that are not Serializable or have problematic serialization.
+ * Problem: Message contains javax.vecmath types (Point3d, Point3f) and richer domain types that have no
+ * place on a network wire.
  * <p>
- * Solution: Decompose Point3f into 3x float (posX, posY, posZ) to ensure reliable
- * Java Serialization without depending on external type serialization behavior.
+ * Solution: Decompose Point3d into 3x double (posX, posY, posZ) and every nested type into scalars. On the
+ * socket the record travels as the protobuf message {@code VonMessage} inside a length-prefixed
+ * {@code VonEnvelope} frame ({@code lucien/von.proto}; framing:
+ * {@link com.hellblazer.luciferase.simulation.von.transport.VonWire}; converter:
+ * {@link com.hellblazer.luciferase.simulation.von.transport.VonWireConverter}). Java serialization is not
+ * used (RDR-004 Direction B).
  * <p>
  * Supports all Message types:
  * <ul>
@@ -60,10 +63,7 @@ public record TransportVonMessage(
     String queryId,                        // Query correlation ID (null for non-query types)
     TransportBubbleBounds bounds,          // Spatial bounds for JoinRequest/Move (null for other types)
     TransportMigrationMessage migration    // 2PC payload for MigrationProtocolMessages (null for other types)
-) implements Serializable {
-    @java.io.Serial
-    private static final long serialVersionUID = 6L; // Incremented: posX/Y/Z widened float->double (Luciferase-0frcy.127)
-
+) {
     /**
      * Compact constructor with validation.
      * Handles legacy calls with 8 parameters by creating new record with null ghosts/bucket.

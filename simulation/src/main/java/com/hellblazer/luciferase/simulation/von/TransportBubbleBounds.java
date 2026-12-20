@@ -21,17 +21,15 @@ import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import com.hellblazer.luciferase.simulation.bubble.BubbleBounds;
 
 import javax.vecmath.Point3i;
-import java.io.Serializable;
 
 /**
- * Serializable wire representation of {@link BubbleBounds} (Luciferase-vzyrf, completes "Phase 6B").
+ * Wire representation of {@link BubbleBounds} (Luciferase-vzyrf, completes "Phase 6B"). On the socket it
+ * travels as the protobuf message {@code VonBubbleBounds} ({@code lucien/von.proto}; converter:
+ * {@link com.hellblazer.luciferase.simulation.von.transport.VonWireConverter}).
  * <p>
- * {@code BubbleBounds} carries a {@code TetreeKey} root and two {@code Point3i} RDGCS corners — none
- * of which are on the strict RDR-004 deserialization allow-list ({@link
- * com.hellblazer.luciferase.simulation.von.transport.VonTransportFilter}). Rather than admit those
- * gadget-surface types into the network deserialization path, this record decomposes the bounds into
- * primitives only (long/int), exactly as {@code TransportVonMessage}/{@code TransportNeighborInfo}
- * decompose {@code Point3f}/{@code Point3d}. The {@code TetreeKey} round-trips losslessly via its
+ * {@code BubbleBounds} carries a {@code TetreeKey} root and two {@code Point3i} RDGCS corners. This
+ * record decomposes the bounds into primitives only (long/int), exactly as
+ * {@code TransportVonMessage}/{@code TransportNeighborInfo} decompose {@code Point3f}/{@code Point3d}. The {@code TetreeKey} round-trips losslessly via its
  * {@code (level, lowBits, highBits)} identity ({@link TetreeKey#create(byte, long, long)}).
  * <p>
  * Wire identity: {@code level}, {@code lowBits}, {@code highBits} reconstruct the root key;
@@ -49,10 +47,7 @@ public record TransportBubbleBounds(
     int rdgMaxX,
     int rdgMaxY,
     int rdgMaxZ
-) implements Serializable {
-
-    @java.io.Serial
-    private static final long serialVersionUID = 1L;
+) {
 
     /**
      * Decompose a {@link BubbleBounds} into its primitive wire form.

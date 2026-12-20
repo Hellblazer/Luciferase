@@ -16,13 +16,14 @@ import com.hellblazer.luciferase.simulation.causality.EntityMigrationState;
 import com.hellblazer.luciferase.common.grpc.GrpcCredentialFactory;
 import com.hellblazer.luciferase.common.grpc.GrpcServerHardening;
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.lucien.distributed.TlsTransport;
+import com.hellblazer.luciferase.lucien.distributed.TransportSecurity;
 import com.hellblazer.luciferase.simulation.events.EntityDepartureEvent;
 import com.hellblazer.luciferase.simulation.events.EntityRollbackEvent;
 import com.hellblazer.luciferase.simulation.events.ViewSynchronyAck;
 
 // gRPC
 import io.grpc.ChannelCredentials;
-import io.grpc.Grpc;
 import io.grpc.ManagedChannel;
 import io.grpc.Server;
 import io.grpc.ServerBuilder;
@@ -87,8 +88,9 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     /**
      * Transport-security opt-in flag (Luciferase-7wzml.200).
      *
-     * <p>Full mTLS with peer-identity binding is tracked in Luciferase-l9dny (coordinates
-     * with RDR-005/RDR-013 cert plumbing). Until that work is done this flag is the only
+     * <p>Mutual TLS with peer verification (the peer is an active member; ids and ranks in requests
+     * are not bound to it, Luciferase-ah3) is set with {@link #setCredentials}; the certificate
+     * plumbing is Luciferase-l9dny (coordinates with RDR-005/RDR-013). Until that work is done this flag is the only
      * way to enable the channel: callers must explicitly opt into plaintext rather than
      * silently inheriting an insecure default.
      *
@@ -97,7 +99,7 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
      */
     private volatile boolean allowPlaintext = false;
 
-    // mTLS + peer-identity binding (Luciferase-l9dny, RDR-023). When serverAuth / channelCredentials are set
+    // mTLS with peer verification (Luciferase-l9dny, RDR-023). When serverAuth / channelCredentials are set
     // (via setCredentials), the channel uses mutual-TLS with a PeerAuthInterceptor instead of plaintext, and
     // the allowPlaintext opt-in is bypassed on that side (credentials take precedence). Both sides should be
     // configured together for a working mTLS node. Null = mTLS not configured for that side.
@@ -143,7 +145,7 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     }
 
     /**
-     * Configure mutual-TLS with peer-identity binding for migration RPCs (Luciferase-l9dny, RDR-023).
+     * Configure mutual TLS with peer verification (the peer is an active member; ids and ranks in requests are not bound to it, Luciferase-ah3) for migration RPCs (Luciferase-l9dny, RDR-023).
      * <p>
      * Must be called BEFORE {@link #initialize} (server) and before the first outbound send (client). When
      * set, the server installs the {@link GrpcCredentialFactory.ServerAuth}'s (trust-any) mTLS credentials
@@ -202,10 +204,16 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
             ServerBuilder<?> bubbleServerBuilder;
             var auth = this.serverAuth;
             if (auth != null) {
-                bubbleServerBuilder = Grpc.newServerBuilderForPort(port, auth.credentials())
+                // TlsTransport, not Grpc.newServerBuilderForPort: Delos member certificates are Ed25519, which the
+                // standard builder's BoringSSL cannot present (RDR-005, Luciferase-va5). ServerAuth.insecure() has
+                // no interceptor and logs its plaintext warning here.
+                TransportSecurity.requireServerAuth("GrpcBubbleNetworkChannel", auth);
+                bubbleServerBuilder = TlsTransport.serverBuilder(port, auth.credentials())
                     .addService(new BubbleMigrationServiceImpl())
-                    .executor(executorService)
-                    .intercept(auth.interceptor());
+                    .executor(executorService);
+                if (auth.interceptor() != null) {
+                    bubbleServerBuilder.intercept(auth.interceptor());
+                }
             } else {
                 // Server-side plaintext gate (Luciferase-7wzml.200 I1). Mirror the client-side gate in
                 // getOrCreateChannel(): both directions must opt in. Passing this gate is an explicit
@@ -214,8 +222,9 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                 if (!allowPlaintext) {
                     throw new IllegalStateException(
                         "Server: transport requires either mTLS (setCredentials(...)) or an explicit "
-                        + "plaintext opt-in via setAllowPlaintext(true). Full mTLS with peer-identity "
-                        + "binding is Luciferase-l9dny (RDR-023/RDR-005 cert plumbing).");
+                        + "plaintext opt-in via setAllowPlaintext(true). Mutual TLS with peer verification (the "
+                        + "peer is an active member; ids and ranks in requests are not bound to it, "
+                        + "Luciferase-ah3) is Luciferase-l9dny (RDR-023/RDR-005 cert plumbing).");
                 }
                 bubbleServerBuilder = NettyServerBuilder.forPort(port)
                     .addService(new BubbleMigrationServiceImpl())
@@ -554,7 +563,10 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
             var creds = this.channelCredentials;
             if (creds != null) {
                 log.debug("Creating mTLS gRPC channel to {}:{}", host, port);
-                return Grpc.newChannelBuilderForAddress(host, port, creds)
+                TransportSecurity.requireChannelCredentials("GrpcBubbleNetworkChannel", creds);
+                return TlsTransport.channelBuilder(host + ":" + port, creds, clock)
+                    .maxInboundMessageSize(com.hellblazer.luciferase.common.grpc.GrpcServerHardening
+                                               .DEFAULT_MAX_INBOUND_MESSAGE_BYTES)
                     .executor(executorService)
                     .build();
             }
@@ -566,7 +578,8 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                 throw new IllegalStateException(
                     "transport requires either mTLS (setCredentials(...)) or an explicit plaintext "
                     + "opt-in: call setAllowPlaintext(true) or use GrpcBubbleNetworkChannel(true). "
-                    + "Full mTLS with peer-identity binding is Luciferase-l9dny (RDR-023/RDR-005 cert plumbing).");
+                    + "Mutual TLS with peer verification (the peer is an active member; ids and ranks in requests "
+                    + "are not bound to it, Luciferase-ah3) is Luciferase-l9dny (RDR-023/RDR-005 cert plumbing).");
             }
 
             log.debug("Creating plaintext gRPC channel to {}:{} (opt-in)", host, port);

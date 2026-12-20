@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.simulation.ghost;
 
+import com.hellblazer.luciferase.simulation.von.transport.LogText;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityData;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostEntityHalo;
@@ -230,8 +231,9 @@ public class GhostStateManager {
      * @param maxGhosts      maximum number of ghosts to track
      */
     public GhostStateManager(java.util.function.Supplier<BubbleBounds> boundsSupplier, int maxGhosts) {
+        // The supplier may return null: a bubble that holds no entity has no bounds (Luciferase-59ui2). Ghost
+        // positions are then not clamped.
         this.boundsSupplier = Objects.requireNonNull(boundsSupplier, "boundsSupplier must not be null");
-        Objects.requireNonNull(boundsSupplier.get(), "bounds must not be null");
         this.maxGhosts = maxGhosts;
         this.deadReckoning = new DeadReckoningEstimator();
         this.lifecycle = new GhostLifecycleStateMachine(); // 500ms TTL, 300ms staleness threshold (STALE precedes EXPIRED)
@@ -277,7 +279,7 @@ public class GhostStateManager {
         synchronized (admissionLock) {
             boolean present = ghostStates.containsKey(entityId);
             if (!present && ghostStates.size() >= maxGhosts) {
-                log.warn("Max ghost limit ({}) reached, dropping update for {}", maxGhosts, entityId);
+                log.warn("Max ghost limit ({}) reached, dropping update for {}", maxGhosts, LogText.bounded(String.valueOf(entityId)));
                 return;
             }
             isNewGhost = !present;
@@ -295,7 +297,7 @@ public class GhostStateManager {
         deadReckoning.onAuthoritativeUpdate(adapter, position);
 
         log.debug("Updated ghost {} from bubble {} at position {} with velocity {}",
-                 entityId, sourceBubbleId, position, velocity);
+                 LogText.bounded(String.valueOf(entityId)), sourceBubbleId, position, velocity);
 
         // Metrics: record latency
         if (metrics != null) {
@@ -323,7 +325,7 @@ public class GhostStateManager {
 
         // Check for null prediction
         if (predictedPosition == null) {
-            log.warn("Dead reckoning returned null for entity {}, using last known position", entityId);
+            log.warn("Dead reckoning returned null for entity {}, using last known position", LogText.bounded(String.valueOf(entityId)));
             return new Point3f(state.ghostEntity.position());
         }
 
@@ -353,7 +355,7 @@ public class GhostStateManager {
             for (var entityId : ghostStates.keySet()) {
                 if (expiredDebugStrings.contains(entityId.toDebugString())) {
                     removeGhost(entityId);
-                    log.debug("Culled stale ghost {} at time {}", entityId, currentTime);
+                    log.debug("Culled stale ghost {} at time {}", LogText.bounded(String.valueOf(entityId)), currentTime);
                 }
             }
         }
@@ -409,7 +411,7 @@ public class GhostStateManager {
         if (removed != null) {
             deadReckoning.clearEntity(entityId);
             lifecycle.remove(entityId.toDebugString());
-            log.debug("Removed ghost {}", entityId);
+            log.debug("Removed ghost {}", LogText.bounded(String.valueOf(entityId)));
         }
 
         // Metrics: record latency
@@ -497,12 +499,15 @@ public class GhostStateManager {
     }
 
     /**
-     * Clamp position to bubble bounds.
+     * Clamp position to bubble bounds. A position is left as it is when the supplier has no bounds (the bubble holds no entity).
      * Uses BubbleBounds.contains() to check if position is within bounds.
      * If outside bounds, clamps to RDGCS min/max in Cartesian space.
      */
     private Point3f clampToBounds(Point3f position) {
         var bounds = boundsSupplier.get();
+        if (bounds == null) {
+            return position;  // no bounds, nothing to clamp to
+        }
         // Check if already within bounds
         if (bounds.contains(position)) {
             return position;

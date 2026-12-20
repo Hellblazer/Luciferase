@@ -211,13 +211,14 @@ import { RenderClient }  from './render-client.js';
 import { decodeFrame }   from './frame-parser.js';
 import { SceneManager }  from './scene-manager.js';
 import { VoxelRenderer } from './voxel-renderer.js';
+import { parseWorldSize, wireCamera } from './viewer-camera.js';
 
 // ── Configuration (overridable via URL parameters) ──────────────────────────
 // Example: voxel-viewer.html?server=ws://myhost:7090&worldSize=2048
 const params      = new URLSearchParams(window.location.search);
 const serverUrl   = params.get('server')    || 'ws://localhost:7090/ws/render';
 const apiKey      = params.get('apiKey')    || null;
-const worldSize   = Number(params.get('worldSize') || 1024);
+const worldSize   = parseWorldSize(params.get('worldSize'));
 const regionLevel = Number(params.get('regionLevel') || 4);
 const clientId    = `browser-${Math.random().toString(36).slice(2, 10)}`;
 
@@ -238,6 +239,11 @@ const voxelRenderer = new VoxelRenderer(
 );
 voxelRenderer.attach(sceneManager);
 voxelRenderer.start();
+
+// The SceneManager starts with eye == lookAt == (0,0,0), a view with no direction: the server would refuse it, or
+// build a frustum from it and stream nothing. wireCamera gives both the SceneManager and the renderer a real
+// starting camera and forwards the user's camera moves to the SceneManager.
+wireCamera(sceneManager, voxelRenderer, worldSize);
 
 // ── WebSocket Client ─────────────────────────────────────────────────────────
 const client = new RenderClient(serverUrl, {
@@ -274,7 +280,7 @@ client.on('binaryFrame', async (buffer) => {
 const statusDot  = document.getElementById('status-dot');
 const statusText = document.getElementById('status-text');
 
-client.on('statusChange', ({ connected, reconnecting, attempt }) => {
+client.on('statusChange', ({ connected, reconnecting, attempt, authFailed }) => {
     statusDot.className = connected    ? 'connected'
                         : reconnecting ? 'reconnecting'
                         : '';
@@ -295,6 +301,8 @@ client.on('statusChange', ({ connected, reconnecting, attempt }) => {
 
     } else if (reconnecting) {
         statusText.textContent = `Reconnecting… (${attempt})`;
+    } else if (authFailed) {
+        statusText.textContent = 'Unauthorized (check apiKey)';
     } else {
         statusText.textContent = 'Disconnected';
     }

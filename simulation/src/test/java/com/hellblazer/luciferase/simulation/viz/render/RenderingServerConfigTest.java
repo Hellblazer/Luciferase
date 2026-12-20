@@ -280,4 +280,57 @@ class RenderingServerConfigTest {
         assertEquals(7090, config.port());
         assertNull(config.security().apiKey());  // Should use permissive security
     }
+
+    // ----- exposure and CORS settings (Luciferase-8znoq.67, Luciferase-x1was) -----
+
+    private static RenderingServerConfig exposed(SecurityConfig security) {
+        return RenderingServerConfig.testing().withBindHost(RenderingServerConfig.WILDCARD_BIND_HOST)
+            .withSecurity(security);
+    }
+
+    @Test
+    void validate_refusesABindBeyondLoopback_withNoApiKey() {
+        var config = exposed(new SecurityConfig(null, false, true, "ks", "pw", "pw", false, 0));
+
+        var e = assertThrows(IllegalArgumentException.class, config::validate);
+
+        assertTrue(e.getMessage().contains("0.0.0.0") && e.getMessage().contains("API key is required"), e.getMessage());
+    }
+
+    @Test
+    void validate_refusesABindBeyondLoopback_withNoTls() {
+        var config = exposed(new SecurityConfig(null, false, false, null, null, null, false, 0));
+
+        // No key either; the key is checked first, so give it one to reach the TLS check without the older rule.
+        assertThrows(IllegalArgumentException.class, config::validate);
+        var keyedNoTls = exposed(new SecurityConfig("k", false, false, null, null, null, false, 0));
+        var e = assertThrows(IllegalArgumentException.class, keyedNoTls::validate);
+        assertTrue(e.getMessage().contains("TLS must be enabled"), e.getMessage());
+    }
+
+    @Test
+    void validate_acceptsABindBeyondLoopback_withAKeyAndTls() {
+        var config = exposed(new SecurityConfig("k", false, true, "ks", "pw", "pw", false, 0));
+
+        assertDoesNotThrow(config::validate);
+    }
+
+    @Test
+    void validate_acceptsLoopbackWithoutAKeyOrTls() {
+        assertDoesNotThrow(RenderingServerConfig.testing()::validate);
+        assertDoesNotThrow(RenderingServerConfig.testing().withBindHost("localhost")::validate);
+    }
+
+    @Test
+    void allowedOrigins_defaultToNone_andRefuseAnythingButExactOrigins() {
+        assertEquals(List.of(), RenderingServerConfig.testing().allowedOrigins());
+        var ok = RenderingServerConfig.testing().withAllowedOrigins(List.of("http://localhost:8080", "https://viz.example.org"));
+        assertEquals(2, ok.allowedOrigins().size());
+
+        for (var bad : List.of("*", "", "  ", "localhost:8080", "ftp://x", "http://localhost:8080/", "http://x/path")) {
+            var e = assertThrows(IllegalArgumentException.class,
+                                 () -> RenderingServerConfig.testing().withAllowedOrigins(List.of(bad)), "'" + bad + "'");
+            assertTrue(e.getMessage().contains("allowedOrigins"), e.getMessage());
+        }
+    }
 }

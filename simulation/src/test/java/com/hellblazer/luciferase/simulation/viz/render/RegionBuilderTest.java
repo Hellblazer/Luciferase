@@ -4,11 +4,14 @@ import com.hellblazer.luciferase.geometry.Point3i;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -21,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * Tests for RegionBuilder - records, position conversion, and constructor.
  */
+@Timeout(60)
 class RegionBuilderTest {
 
     private RegionBuilder regionBuilder;
@@ -385,53 +389,125 @@ class RegionBuilderTest {
 
     @Test
     void testBackpressure_evictsLowestPriorityInvisible_OLogN() throws Exception {
-        // This test verifies S2: O(log n) eviction using ConcurrentSkipListSet
-        var smallBuilder = new RegionBuilder(1, 5, 10, 64);
+        // This test verifies S2: O(log n) eviction using ConcurrentSkipListSet.
+        // Builds stay held until runAll(), so the depth is what was submitted and no worker thread
+        // drains the queue while the test counts it (Luciferase-1gh0v).
+        var held = new HeldExecutor();
+        var smallBuilder = new RegionBuilder(1, 5, 10, 64, 60_000L, 3, held);
 
         try {
-            // Use larger voxel set to make builds take longer
-            var positions = new ArrayList<Point3f>();
-            var random = new java.util.Random(42);
-            for (int i = 0; i < 500; i++) {
-                positions.add(new Point3f(random.nextFloat(), random.nextFloat(), random.nextFloat()));
-            }
+            var positions = List.of(new Point3f(0.25f, 0.25f, 0.25f), new Point3f(0.75f, 0.75f, 0.75f));
             var bounds = new RegionBounds(0, 0, 0, 1, 1, 1);
 
             // Add invisible builds with different timestamps
             var timestamps = new long[]{100, 200, 50, 300, 150};
+            var futures = new ArrayList<CompletableFuture<RegionBuilder.BuiltRegion>>();
 
             for (int i = 0; i < 5; i++) {
-                var request = new RegionBuilder.BuildRequest(
-                        new RegionId(i, 0),
-                        positions,
-                        bounds,
-                        0,
+                futures.add(smallBuilder.build(new RegionBuilder.BuildRequest(
+                        new RegionId(i, 0), positions, bounds, 0,
                         false, // invisible
                         RegionBuilder.BuildType.ESVO,
-                        timestamps[i]
-                );
-                smallBuilder.build(request);
+                        timestamps[i])));
             }
 
-            // Submit visible build - should evict oldest (timestamp 50)
-            var visibleRequest = new RegionBuilder.BuildRequest(
-                    new RegionId(200L, 0),
-                    positions,
-                    bounds,
-                    0,
+            // Submit visible build - should evict oldest (timestamp 50, region 2)
+            smallBuilder.build(new RegionBuilder.BuildRequest(
+                    new RegionId(200L, 0), positions, bounds, 0,
                     true, // visible
                     RegionBuilder.BuildType.ESVO,
-                    System.currentTimeMillis()
-            );
-
-            smallBuilder.build(visibleRequest);
+                    1_000L));
 
             // The eviction uses ConcurrentSkipListSet.pollFirst() which is O(log n)
             // compared to scanning entire queue which would be O(n)
             assertEquals(5, smallBuilder.getQueueDepth());
+            assertTrue(futures.get(2).isCompletedExceptionally(),
+                    "The invisible build with the lowest timestamp is the one evicted");
+            for (int i : new int[]{0, 1, 3, 4}) {
+                assertFalse(futures.get(i).isDone(), "Invisible build " + i + " stays queued");
+            }
 
         } finally {
+            held.runAll();
             smallBuilder.close();
+        }
+    }
+
+    /**
+     * Luciferase-8znoq.94: an evicted build left the queue count when it was evicted, and its pool task
+     * took it out again when it ran, so each eviction undercounted the queue by one. The task of an
+     * evicted build must not count again, must not build, and its future must fail so the caller asks again.
+     */
+    @Test
+    void testEvictedBuild_leavesQueueCountOnce_andNeverRuns() throws Exception {
+        var held = new HeldExecutor();
+        try (var smallBuilder = new RegionBuilder(1, 5, 10, 64, 60_000L, 3, held)) {
+            var positions = List.of(new Point3f(0.5f, 0.5f, 0.5f));
+            var bounds = new RegionBounds(0, 0, 0, 1, 1, 1);
+
+            var invisible = new ArrayList<CompletableFuture<RegionBuilder.BuiltRegion>>();
+            for (int i = 0; i < 5; i++) {
+                invisible.add(smallBuilder.build(new RegionBuilder.BuildRequest(
+                        new RegionId(i, 0), positions, bounds, 0, false, RegionBuilder.BuildType.ESVO, i)));
+            }
+            var visible = smallBuilder.build(new RegionBuilder.BuildRequest(
+                    new RegionId(100L, 0), positions, bounds, 0, true, RegionBuilder.BuildType.ESVO, 100));
+
+            assertEquals(5, smallBuilder.getQueueDepth(), "Full queue stays full after an eviction");
+            assertEquals(6, held.heldCount(), "Every submission, the evicted one included, is a pool task");
+
+            // The evicted build is the first task: running it must not change the depth.
+            assertTrue(held.runOne());
+            assertEquals(5, smallBuilder.getQueueDepth(),
+                    "The task of an evicted build must not take the queue count down a second time");
+            assertEquals(0, smallBuilder.getTotalBuilds(), "An evicted build must not run");
+            var failure = assertThrows(ExecutionException.class, () -> invisible.get(0).get());
+            assertInstanceOf(RegionBuilder.BuildQueueFullException.class, failure.getCause());
+
+            // Each remaining build takes the count down by exactly one.
+            for (int expected = 4; expected >= 0; expected--) {
+                assertTrue(held.runOne());
+                assertEquals(expected, smallBuilder.getQueueDepth());
+            }
+            assertEquals(5, smallBuilder.getTotalBuilds());
+            assertNotNull(visible.get());
+            for (int i = 1; i < 5; i++) {
+                assertNotNull(invisible.get(i).get());
+            }
+        }
+    }
+
+    /**
+     * Luciferase-8znoq.94: invisible builds with the same timestamp (a backfill schedules many in one
+     * millisecond) were collapsed by the eviction set, so all but one were immune to eviction.
+     */
+    @Test
+    void testEviction_invisibleBuildsWithEqualTimestamps_areEachEvictable() throws Exception {
+        var held = new HeldExecutor();
+        try (var smallBuilder = new RegionBuilder(1, 5, 10, 64, 60_000L, 3, held)) {
+            var positions = List.of(new Point3f(0.5f, 0.5f, 0.5f));
+            var bounds = new RegionBounds(0, 0, 0, 1, 1, 1);
+
+            var invisible = new ArrayList<CompletableFuture<RegionBuilder.BuiltRegion>>();
+            for (int i = 0; i < 5; i++) {
+                invisible.add(smallBuilder.build(new RegionBuilder.BuildRequest(
+                        new RegionId(i, 0), positions, bounds, 0, false, RegionBuilder.BuildType.ESVO, 7L)));
+            }
+            for (int v = 0; v < 5; v++) {
+                final int id = 100 + v;
+                assertDoesNotThrow(() -> smallBuilder.build(new RegionBuilder.BuildRequest(
+                        new RegionId(id, 0), positions, bounds, 0, true, RegionBuilder.BuildType.ESVO, 100L)),
+                        "Visible build " + v + " evicts an invisible build");
+            }
+            assertEquals(5, smallBuilder.getQueueDepth());
+            assertTrue(invisible.stream().allMatch(CompletableFuture::isCompletedExceptionally),
+                    "All five equal-timestamp invisible builds were evictable");
+            assertThrows(RegionBuilder.BuildQueueFullException.class,
+                    () -> smallBuilder.build(new RegionBuilder.BuildRequest(
+                            new RegionId(999L, 0), positions, bounds, 0, true, RegionBuilder.BuildType.ESVO, 101L)),
+                    "With only visible builds left a visible build is rejected");
+            held.runAll();
+            assertEquals(0, smallBuilder.getQueueDepth());
         }
     }
 
@@ -674,5 +750,130 @@ class RegionBuilderTest {
             assertTrue(result.serializedData().length > 0);
             assertEquals(key, result.key());
         }
+    }
+
+    // ===== Review follow-ups (Luciferase-8znoq.94, 1gh0v): queue leak, closed pool, running build, Error, close =====
+
+    private static RegionBuilder.BuildRequest request(long id, boolean visible, long timestamp) {
+        return new RegionBuilder.BuildRequest(new RegionId(id, 0), List.of(new Point3f(0.5f, 0.5f, 0.5f)),
+                                              new RegionBounds(0, 0, 0, 1, 1, 1), 0, visible,
+                                              RegionBuilder.BuildType.ESVO, timestamp);
+    }
+
+    /** A finished build used to stay in the priority queue for good: nothing polled it, and the worker never removed it. */
+    @Test
+    void testFinishedBuilds_leaveNoTicketBehind() throws Exception {
+        var held = new HeldExecutor();
+        try (var builder = new RegionBuilder(1, 5, 10, 64, 60_000L, 3, held)) {
+            for (int i = 0; i < 5; i++) {
+                builder.build(request(i, false, i));
+            }
+            var visible = builder.build(request(100, true, 100));   // evicts one invisible build
+            assertEquals(5, builder.queuedTicketCount(), "the evicted ticket left the queue, the other five wait");
+
+            held.runAll();
+
+            assertNotNull(visible.get());
+            assertEquals(0, builder.getQueueDepth());
+            assertEquals(0, builder.queuedTicketCount(), "every finished or evicted build is gone from the queue");
+        }
+    }
+
+    /** The pool refuses the task (it shut down between the closed check and the submit): the ticket is taken back. */
+    @Test
+    void testBuildWhenThePoolRefuses_rollsTheTicketBack() {
+        var held = new HeldExecutor();
+        try (var builder = new RegionBuilder(1, 5, 10, 64, 60_000L, 3, held)) {
+            held.rejectNewTasks();
+
+            var thrown = assertThrows(IllegalStateException.class, () -> builder.build(request(1, false, 1)));
+
+            assertTrue(thrown.getMessage().contains("closed"), thrown.getMessage());
+            assertEquals(0, builder.getQueueDepth(), "the count of the refused build is taken back");
+            assertEquals(0, builder.queuedTicketCount(), "and so is its ticket");
+        }
+    }
+
+    /**
+     * An eviction must pass over a build a worker has already started: counting it out would count it out again
+     * when the worker finishes, and failing its future would fail a build that is running.
+     */
+    @Test
+    void testEviction_skipsABuildThatIsAlreadyRunning() throws Exception {
+        var held = new HeldExecutor();
+        try (var builder = new RegionBuilder(1, 5, 10, 64, 60_000L, 3, held)) {
+            var started = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            builder.afterClaimHook = () -> {
+                started.countDown();
+                try {
+                    release.await(60, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            };
+            var invisible = new ArrayList<CompletableFuture<RegionBuilder.BuiltRegion>>();
+            for (int i = 0; i < 5; i++) {
+                invisible.add(builder.build(request(i, false, i)));   // build 0 is the first eviction candidate
+            }
+            var worker = new Thread(held::runOne);   // claims build 0 and blocks inside the hook
+            worker.start();
+            assertTrue(started.await(60, TimeUnit.SECONDS));
+            builder.afterClaimHook = null;
+
+            var visible = builder.build(request(100, true, 100));   // must evict build 1, not the running build 0
+
+            assertFalse(invisible.get(0).isDone(), "the running build was not touched");
+            var failure = assertThrows(ExecutionException.class, () -> invisible.get(1).get());
+            assertInstanceOf(RegionBuilder.BuildQueueFullException.class, failure.getCause());
+            assertEquals(5, builder.getQueueDepth(), "the running build still counts: 5 - 1 evicted + 1 visible");
+
+            release.countDown();
+            worker.join(60_000);
+            held.runAll();
+
+            assertNotNull(invisible.get(0).get(), "the running build finished normally");
+            assertNotNull(visible.get());
+            assertEquals(0, builder.getQueueDepth(), "each of the five admitted builds left the count exactly once");
+            assertEquals(0, builder.queuedTicketCount());
+        }
+    }
+
+    /** An Error in a worker (NoClassDefFoundError, OutOfMemoryError) must still complete the future its callers wait on. */
+    @Test
+    void testErrorInAWorker_completesTheFuture_andLeavesTheQueueClean() throws Exception {
+        var held = new HeldExecutor();
+        try (var builder = new RegionBuilder(1, 5, 10, 64, 60_000L, 3, held)) {
+            builder.afterClaimHook = () -> { throw new NoClassDefFoundError("scripted"); };
+            var future = builder.build(request(1, true, 1));
+
+            assertTrue(held.runOne());
+
+            assertTrue(future.isCompletedExceptionally(), "the caller's pending mark clears");
+            var failure = assertThrows(ExecutionException.class, future::get);
+            assertInstanceOf(NoClassDefFoundError.class, failure.getCause());
+            assertEquals(0, builder.getQueueDepth());
+            assertEquals(0, builder.queuedTicketCount());
+        }
+    }
+
+    /** close() drops the tasks the pool never ran; the callers waiting on them must be told. */
+    @Test
+    void testClose_failsTheFuturesOfBuildsThatNeverRan() throws Exception {
+        var held = new HeldExecutor();
+        var builder = new RegionBuilder(1, 5, 10, 64, 60_000L, 3, held);
+        var first = builder.build(request(1, true, 1));
+        var second = builder.build(request(2, false, 2));
+
+        builder.close();   // nothing has run: the held tasks are dropped
+
+        assertTrue(first.isCompletedExceptionally());
+        assertTrue(second.isCompletedExceptionally());
+        var failure = assertThrows(ExecutionException.class, first::get);
+        assertInstanceOf(IllegalStateException.class, failure.getCause());
+        assertEquals(0, builder.getQueueDepth());
+        assertEquals(0, builder.queuedTicketCount());
+        held.runAll();   // a dropped task that runs late finds its ticket claimed and does nothing
+        assertEquals(0, builder.getTotalBuilds());
     }
 }

@@ -47,8 +47,8 @@ class OwnerChangeSitesCarryRecordTest {
         var it = grid.getAllBubbles().iterator();
         var src = it.next();
         var dst = it.next();
-        var srcKey = src.bounds().rootKey();
-        var dstKey = dst.bounds().rootKey();
+        var srcKey = grid.getKeyForBubble(src.id());
+        var dstKey = grid.getKeyForBubble(dst.id());
         src.putRecord(record());
 
         var checker = mock(TetrahedralContainmentChecker.class);
@@ -80,8 +80,8 @@ class OwnerChangeSitesCarryRecordTest {
         var it = grid.getAllBubbles().iterator();
         var src = it.next();
         var dst = it.next();
-        var srcKey = src.bounds().rootKey();
-        var dstKey = dst.bounds().rootKey();
+        var srcKey = grid.getKeyForBubble(src.id());
+        var dstKey = grid.getKeyForBubble(dst.id());
         src.putRecord(record());
 
         // The grid hands the migration a spy of the source whose take throws; the spy shares the real store.

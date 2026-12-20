@@ -28,7 +28,7 @@ The analyzer reads bytecode references. It misses a dependency that is used only
 | `ch.qos.logback:logback-classic` | SLF4J backend, bound at run time by the `ServiceLoader`. |
 | `org.openjfx:javafx-graphics` (render), `org.openjfx:javafx-controls`, `org.openjfx:javafx-swing` (portal) | The classes sit in the platform-classifier jar; the declaration resolves the plain jar, which the analyzer reports unused. Render declares `javafx-graphics` because it imports only `javafx.scene.shape`. |
 | `org.lwjgl:lwjgl`, `org.lwjgl:lwjgl-opengl`, `org.lwjgl:lwjgl-glfw` | render's `${lwjgl.natives}` jars hold native libraries that LWJGL unpacks and loads at run time; the analyzer reports them unused. The pattern has no classifier segment, so it also covers the plain jars. |
-| `io.grpc:grpc-netty-shaded` | gRPC transport, found through `ManagedChannelProvider` and `NameResolverProvider` service files. |
+| `io.grpc:grpc-netty-shaded` | gRPC transport, found through `ManagedChannelProvider` and `NameResolverProvider` service files. lucien-distributed declares it at compile scope (`TlsTransport` builds the TLS context on it, RDR-005); simulation declares it too. |
 | `org.apache.tomcat:annotations-api` | Declared for Java 9+ generated code (comment in `grpc/pom.xml`). |
 | `org.jetbrains.kotlin:kotlin-stdlib` | Javalin run-time dependency, pinned in portal for convergence. |
 | `org.testfx:testfx-core` | Pulled in by `testfx-junit5`; declared so the managed version applies. |

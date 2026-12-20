@@ -47,7 +47,7 @@ class TopologyRemediationTest {
 
     @BeforeEach
     void setUp() {
-        bubbleGrid = new TetreeBubbleGrid((byte) 2);
+        bubbleGrid = new TetreeBubbleGrid((byte) 21);
         accountant = new EntityAccountant();
         metrics    = new TopologyMetrics();
         executor   = new TopologyExecutor(bubbleGrid, accountant, metrics);
@@ -62,27 +62,11 @@ class TopologyRemediationTest {
 
     @Test
     void maxLevelSourceFailsFast() {
-        // Create a level-0 bubble and immediately promote it to a key at level 21
-        // by registering a manually-constructed Tet key so the splitter's max-level
-        // guard fires.
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
-        var bubble = bubbleGrid.getAllBubbles().iterator().next();
-        addEntities(bubble, 100);
-
-        // Re-register the bubble at a level-21 key (same bubble, new key)
-        var key21 = bubbleGrid.getKeyForBubble(bubble.id());
-
-        // Build a max-level Tet from the existing key, then descend 21 levels from
-        // the current level to reach a level-21 key.  Since this is a test for the
-        // guard condition itself, use a direct splitter instantiation and pass a
-        // proposal whose source is a bubble that the grid registers at level 21.
-        // The simplest approach: swap the bubble's registration key directly.
-        // Because TetreeBubbleGrid may not expose a re-register API, we use a
-        // mock/stub-free variant: create a second grid with the bubble at level 21.
-        var grid21 = new TetreeBubbleGrid((byte) 2);
-        var maxLevelTet = buildMaxLevelTet();
-        var maxKey = maxLevelTet.tmIndex();
-        grid21.addBubble(bubble, maxKey);
+        // A partition grid at level 21 (cube edge 1): every leaf is at the finest level, so the splitter's
+        // max-level guard fires (a legacy grid would be refused earlier, Luciferase-czarw).
+        var grid21 = new TetreeBubbleGrid((byte) 21);
+        grid21.createOneCubeBubbles(1f, 10L);
+        var bubble = grid21.getAllBubbles().iterator().next();
         var acct21 = new EntityAccountant();
         acct21.register(bubble.id(), UUID.randomUUID());
 
@@ -93,18 +77,11 @@ class TopologyRemediationTest {
 
         var result = splitter.execute(proposal);
         assertFalse(result.success(), "Source at MAX_LEVEL must fail fast — cannot subdivide further");
+        assertEquals(1L, metrics.getSplitMetrics().failuresByReason().get("MAX_LEVEL_EXCEEDED"),
+                     "it failed for the max-level guard and not for another reason");
         // Entity conservation: failure must not move entities
         assertEquals(1, acct21.entitiesInBubble(bubble.id()).size(),
                      "Source bubble must retain all entities when MAX_LEVEL guard fires");
-    }
-
-    /** Returns a valid Tet at level 21 (max refinement). */
-    private com.hellblazer.luciferase.lucien.tetree.Tet buildMaxLevelTet() {
-        var t = new com.hellblazer.luciferase.lucien.tetree.Tet(0, 0, 0, (byte) 0, (byte) 0);
-        for (int i = 0; i < 21; i++) {
-            t = t.child(0);
-        }
-        return t;
     }
 
     // ---- .41: no entity leak; children added to grid, source removed ------
@@ -114,7 +91,7 @@ class TopologyRemediationTest {
 
     @Test
     void newBubbleInGridForSuccessfulSplit() {
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
         addEntities(bubble, 5100);
         int before = accountant.entitiesInBubble(bubble.id()).size();
@@ -147,7 +124,7 @@ class TopologyRemediationTest {
 
     @Test
     void splitSuccessRecordedExactlyOnce() {
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
         addEntities(bubble, 5100);
 
@@ -174,7 +151,7 @@ class TopologyRemediationTest {
 
     @Test
     void splitEventReportsActualEntitiesMoved() {
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
         addEntities(bubble, 5100);
 
@@ -227,7 +204,7 @@ class TopologyRemediationTest {
 
     @Test
     void successEventNotFiredBeforeCommit() {
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
         addEntities(bubble, 5100);
 

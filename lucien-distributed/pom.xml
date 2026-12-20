@@ -57,9 +57,9 @@
         <dependency>
             <groupId>io.grpc</groupId>
             <artifactId>grpc-netty-shaded</artifactId>
-            <!-- Transport only: loaded by gRPC's NameResolver/ManagedChannelProvider
-                 ServiceLoader, never referenced by source. -->
-            <scope>runtime</scope>
+            <!-- The transport, loaded by gRPC's NameResolver/ManagedChannelProvider ServiceLoader. Compile scope
+                 because TlsTransport builds the TLS context on the JDK provider: the bundled BoringSSL cannot
+                 present the Ed25519 certificate of a Delos member (RDR-005, Luciferase-va5). -->
         </dependency>
 
         <!-- Test dependencies -->
@@ -78,6 +78,18 @@
         <dependency>
             <groupId>org.mockito</groupId>
             <artifactId>mockito-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <!-- ListAppender: the security tests assert the insecure opt-out is logged at WARN (RDR-005) -->
+            <groupId>ch.qos.logback</groupId>
+            <artifactId>logback-classic</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <!-- ListAppender lives in logback-core and the tests import it directly -->
+            <groupId>ch.qos.logback</groupId>
+            <artifactId>logback-core</artifactId>
             <scope>test</scope>
         </dependency>
     </dependencies>

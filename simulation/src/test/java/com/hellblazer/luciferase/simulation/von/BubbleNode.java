@@ -52,7 +52,9 @@ public class BubbleNode implements Node {
 
     @Override
     public Point3d position() {
-        return bubble.centroid();
+        // A bubble that holds no entity has no centroid (Luciferase-59ui2); like von.Bubble, sit at the origin
+        var centroid = bubble.centroid();
+        return centroid != null ? centroid : new Point3d(0, 0, 0);
     }
 
     @Override

@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.balancing.grpc;
 
+import com.hellblazer.luciferase.common.grpc.GrpcCredentialFactory;
 import com.google.protobuf.ByteString;
 import com.hellblazer.luciferase.lucien.balancing.BalanceExchangeException;
 import com.hellblazer.luciferase.lucien.balancing.TwoOneBalanceChecker;
@@ -333,7 +334,7 @@ class GrpcBalanceExchangeTest {
         com.hellblazer.luciferase.lucien.balancing.proto.ViolationBatch lastSentViolationBatch;
 
         MockBalanceCoordinatorClient() {
-            super(0, new MockServiceDiscovery());
+            super(0, new MockServiceDiscovery(), 10, 100L, GrpcCredentialFactory.insecureChannel());
         }
 
         @Override

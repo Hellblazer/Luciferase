@@ -147,6 +147,21 @@ public class BubbleLifecycleTest {
     }
 
     /**
+     * A bubble that holds no entity has no bounds (Luciferase-59ui2): merging it with another is that other's bounds,
+     * and merging two of them is no bounds.
+     */
+    @Test
+    public void testMergedBoundsWithAnEmptyBubble() {
+        var bubble = createBubbleWithEntities(10, 10.0f);
+        var bounds = bubble.bounds();
+        assertNotNull(bounds, "premise: a bubble with entities has bounds");
+
+        assertSame(bounds, lifecycle.calculateMergedBounds(bounds, null), "second empty");
+        assertSame(bounds, lifecycle.calculateMergedBounds(null, bounds), "first empty");
+        assertNull(lifecycle.calculateMergedBounds(null, null), "both empty");
+    }
+
+    /**
      * Test 6: Merged bubble has combined neighbors
      * <p>
      * Validates: Merged bubble has union of VON neighbors

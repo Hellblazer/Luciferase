@@ -17,22 +17,21 @@
 
 package com.hellblazer.luciferase.simulation.von;
 
-import java.io.Serializable;
-
 /**
  * Primitive-only wire carrier for the 2PC {@link MigrationProtocolMessages} family (Luciferase-l5gr9).
  * <p>
  * The 2PC domain messages carry rich types — {@code IdempotencyToken} and {@code EntitySnapshot}
- * (the latter with an arbitrary {@code Object content}). Placing those on the VoN deserialization
- * allow-list ({@code VonTransportFilter}) would re-open the RDR-004 gadget vector. This record instead
- * decomposes every subtype into {@code String}/boxed-primitive fields so the narrow allow-list never
- * has to admit a domain type. The {@code subtype} discriminator drives reconstruction.
+ * (the latter with an arbitrary {@code Object content}). The wire is a closed protobuf schema
+ * ({@code VonMigrationMessage} in {@code lucien/von.proto}; converter:
+ * {@link com.hellblazer.luciferase.simulation.von.transport.VonWireConverter}), so this record decomposes
+ * every subtype into {@code String}/boxed-primitive fields. The {@code subtype} discriminator drives
+ * reconstruction.
  * <p>
  * Boxed types ({@code Long}/{@code Double}/{@code Boolean}) are used for fields that belong to an
  * optional group (idempotency token, entity snapshot): a {@code null} signals the group is absent.
  * <p>
  * {@code snapContent} carries the entity content as a {@code String} only. Arbitrary domain content
- * is intentionally NOT serialized — round-tripping rich content under the narrow allow-list would
+ * is intentionally NOT sent — round-tripping rich content over the closed wire schema would
  * require a per-type codec, which is out of scope. Callers needing content fidelity must register a
  * codec; the 2PC control fields (transaction, token, position, epoch/version) always round-trip.
  *
@@ -66,7 +65,5 @@ public record TransportMigrationMessage(
     String  reason,
     String  destProcessId,     // PrepareResponse destination process UUID as String
     Boolean confirmed          // CommitRequest
-) implements Serializable {
-    @java.io.Serial
-    private static final long serialVersionUID = 1L;
+) {
 }

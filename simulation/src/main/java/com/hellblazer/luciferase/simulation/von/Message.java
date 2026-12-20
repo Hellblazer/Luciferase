@@ -126,15 +126,17 @@ public sealed interface Message
     /**
      * Transport-friendly ghost entity representation.
      * <p>
-     * Serializable format for P2P ghost synchronization carrying all
-     * SimulationGhostEntity data needed for reconstruction on the receiver.
+     * Wire-friendly format for P2P ghost synchronization carrying all
+     * SimulationGhostEntity data needed for reconstruction on the receiver. On the VoN socket it travels as
+     * a protobuf message (see {@code TransportGhostData} and {@code lucien/von.proto}); no Java
+     * serialization is involved.
      * <p>
-     * <b>Serialization Contract:</b>
+     * <b>Content Contract:</b>
      * <ul>
      *   <li>All fields use primitive types or standard Java types (String, Point3f)</li>
      *   <li>The {@code contentValue} field stores entity content as a String representation</li>
-     *   <li>Simple content types (String, primitives, enums) can be serialized directly</li>
-     *   <li>The {@code contentClass} field identifies the runtime type for deserialization</li>
+     *   <li>Simple content types (String, primitives, enums) are carried directly as Strings</li>
+     *   <li>The {@code contentClass} field identifies the runtime type the receiver rebuilds from the String</li>
      * </ul>
      * <p>
      * <b>Supported Content Types:</b>

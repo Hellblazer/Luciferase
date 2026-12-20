@@ -1,7 +1,7 @@
 # Development Guide
 
 **Version:** 1.0.0
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
 
 ## Overview
 
@@ -45,7 +45,7 @@ src/main/java/com/hellblazer/luciferase/simulation/viz/
     TetreeSpatialIndexFacade.java, DirtyTracker.java, BuildQueue.java
 
 src/test/java/com/hellblazer/luciferase/simulation/viz/render/
-  (47 Java files as of 2026-12-16, including protocol/ and shared fixtures)
+  (including protocol/ and shared fixtures)
 
 doc/viz-render/
   README.md, ARCHITECTURE.md, API.md, SECURITY.md, PERFORMANCE.md,
@@ -158,7 +158,7 @@ testClock.advance(1000L);              // move time forward one second
 
 Components that take the clock: `RenderingServer`, `RegionStreamer`, `RegionBuilder`, `ViewportTracker`, `RegionCache` (for access timestamps), `AdaptiveRegionManager`, `EntityStreamConsumer` (reconnect timing), `RateLimiter`, and `AuthAttemptRateLimiter`.
 
-The clock does not control Caffeine TTL in `RenderingServer`, which uses the system ticker. To test TTL expiry without `Thread.sleep`, construct `RegionCache` with the three-argument constructor and a Caffeine `Ticker` that the test controls.
+`RenderingServer` builds the cache's Caffeine ticker from its clock, so a test that calls `setClock(testClock)` before `start()` and advances the `TestClock` past `regionCacheTtlMs` sees entries expire, without `Thread.sleep` (`RenderingServerTest.testRegionCacheTtl_followsTheInjectedClock`). A clock that cannot report elapsed time (`Clock.fixed`) leaves expiry on the system ticker. A test of `RegionCache` alone can use the three-argument constructor and its own `Ticker`.
 
 ### Package-private access for benchmarks and concurrency tests
 
@@ -281,4 +281,4 @@ Issue tracking and commit conventions are in the repository root `CLAUDE.md`. Th
 ---
 
 **Document Version:** 1.0.0
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20

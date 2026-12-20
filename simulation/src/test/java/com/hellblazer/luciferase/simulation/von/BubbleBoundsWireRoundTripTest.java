@@ -22,7 +22,8 @@ import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3d;
 import javax.vecmath.Point3f;
-import java.io.*;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -40,9 +41,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * without null guards, producing an NPE chain many frames after the silent data loss (RDR-004 class).
  * <p>
  * These tests assert bounds are <b>non-null and equal</b> after conversion AND after a real
- * Java-serialization round-trip through the {@link
- * com.hellblazer.luciferase.simulation.von.transport.VonTransportFilter} allow-list (which the wire
- * payload must pass, since the filter ends in {@code !*}).
+ * protobuf frame round-trip ({@link com.hellblazer.luciferase.simulation.von.transport.VonWire}), the
+ * byte path of SocketServer/SocketClient (RDR-004 Direction B).
  *
  * @author hal.hildebrand
  */
@@ -101,30 +101,25 @@ class BubbleBoundsWireRoundTripTest {
     }
 
     /**
-     * End-to-end: the JoinRequest wire message carrying bounds must survive plain Java serialization
-     * (the SocketServer/SocketClient byte path). The RDR-004 allow-list filter admitting
-     * TransportBubbleBounds is covered separately in the transport package
-     * (VonDeserializationHardeningTest).
+     * End-to-end: the JoinRequest wire message carrying bounds must survive the protobuf frame (the
+     * SocketServer/SocketClient byte path). The bounds fields themselves are covered by
+     * VonWireConverterContractTest in the transport package.
      */
     @Test
-    void joinRequestBoundsSurvivesSerializedWire() throws Exception {
+    void joinRequestBoundsSurvivesFramedWire() throws Exception {
         var bounds = sampleBounds();
         var original = new Message.JoinRequest(UUID.randomUUID(), new Point3d(1, 2, 3), bounds, 99L);
         var wire = MessageConverter.toTransport(original);
 
         var baos = new ByteArrayOutputStream();
-        try (var oos = new ObjectOutputStream(baos)) {
-            oos.writeObject(wire);
-        }
+        com.hellblazer.luciferase.simulation.von.transport.VonWire.writeFrame(baos, wire);
 
-        TransportVonMessage recoveredWire;
-        try (var ois = new ObjectInputStream(new ByteArrayInputStream(baos.toByteArray()))) {
-            recoveredWire = (TransportVonMessage) ois.readObject();
-        }
+        TransportVonMessage recoveredWire = com.hellblazer.luciferase.simulation.von.transport.VonWire.readFrame(
+            new ByteArrayInputStream(baos.toByteArray()));
 
         assertNotNull(recoveredWire.bounds());
         var recovered = (Message.JoinRequest) MessageConverter.fromTransport(recoveredWire);
         assertEquals(bounds, recovered.bounds(),
-            "bounds must round-trip equal through serialized wire (vzyrf)");
+            "bounds must round-trip equal through the framed wire (vzyrf)");
     }
 }

@@ -117,7 +117,7 @@ Run `process-classes` before `exec:java`. `mvn test` handles it for the test.
 `GrpcBubbleNetworkChannel` has two modes:
 
 - **Plaintext** (`new GrpcBubbleNetworkChannel(true)`, or `setAllowPlaintext(true)`): used by the example and the test. Not for use between hosts.
-- **Mutual TLS with peer identity binding**: `setCredentials(serverAuth, channelCredentials)`, called before `initialize` on the server and before the first send on a client. The `GrpcCredentialFactory` in the `common` module (`common/src/main/java/com/hellblazer/luciferase/common/grpc/`) builds the server credentials and a `PeerAuthInterceptor`. The Javadoc recommends `GrpcCredentialFactory.serverAuth(...)`, which pairs the credentials with the verifying interceptor. When mTLS is configured, plaintext is bypassed on that side.
+- **Mutual TLS with peer verification** (the peer is an active member; ids and ranks in requests are not bound to it, Luciferase-ah3): `setCredentials(serverAuth, channelCredentials)`, called before `initialize` on the server and before the first send on a client. The `GrpcCredentialFactory` in the `common` module (`common/src/main/java/com/hellblazer/luciferase/common/grpc/`) builds the server credentials and a `PeerAuthInterceptor`. The Javadoc recommends `GrpcCredentialFactory.serverAuth(...)`, which pairs the credentials with the verifying interceptor. When mTLS is configured, plaintext is bypassed on that side.
 
 The example does not configure mTLS. Its `TwoNodeExample` main uses plaintext.
 

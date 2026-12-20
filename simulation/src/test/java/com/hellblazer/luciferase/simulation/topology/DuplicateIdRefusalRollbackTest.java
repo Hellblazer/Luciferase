@@ -7,10 +7,15 @@ import com.hellblazer.luciferase.simulation.bubble.TetreeBubbleGrid;
 import com.hellblazer.luciferase.simulation.distributed.integration.EntityAccountant;
 import com.hellblazer.luciferase.simulation.distributed.integration.EntityValidationResult;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
+import com.hellblazer.luciferase.simulation.topology.events.SplitEvent;
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
@@ -213,13 +218,16 @@ class DuplicateIdRefusalRollbackTest {
     }
 
     /**
-     * A record that the destination refuses for another reason cannot be moved back to the grid at all. No
-     * bubble in the grid can take it, so there is no consistent state to restore: the failure is counted, logged
-     * and put in the result, and the record stays in the discarded child it came from.
+     * A record that the destination refuses for another reason goes back into the child it came from, and the
+     * rollback then DECLARES IT LOST (Luciferase-fy4fu): the record is logged in full at error, the accountant entry
+     * is removed, the child is removed from the grid, and the result lists the entity as unrestored and as lost. The
+     * grid ends as the restored source with no child of it. The forced refusal is a spy source whose put of one
+     * record throws.
      */
     @Test
-    void split_lateRollback_whenAPutThrows_theResultNamesTheRecordThatWasNotRestored() {
+    void split_lateRollback_whenAPutThrows_theRecordIsDeclaredLostAndTheGridIsAPartition() {
         populate(source, ENTITIES);
+        var baseIds = RollbackAsserts.bubbleIds(grid);
         var key = grid.getKeyForBubble(source.id());
         grid.removeBubble(source.id());
         var spySource = spy(source);
@@ -229,13 +237,115 @@ class DuplicateIdRefusalRollbackTest {
         doThrow(new RuntimeException("put refused")).doCallRealMethod().when(spySource)
             .putRecord(argThat(r -> r != null && r.id().equals(victim)));
         accountant.failValidation(1);
+        var children = new AtomicReference<List<UUID>>();
+        executor.addListener(event -> {
+            if (event instanceof SplitEvent split) {
+                children.set(split.childBubbleIds());
+            }
+        });
+        var atFailure = new ArrayList<EnhancedBubble>();
+        var recordAtFailure = new AtomicReference<String>();
+        accountant.onValidationFailure(() -> {
+            atFailure.addAll(grid.getAllBubbles());
+            for (var bubble : atFailure) {
+                if (bubble != spySource) {
+                    bubble.getAllEntityRecords().stream().filter(r -> r.id().equals(victim))
+                          .forEach(r -> recordAtFailure.set(r.toString()));
+                }
+            }
+        });
 
-        var result = executor.execute(splitProposal(spySource));
+        try (var log = new RollbackAsserts.ExecutorLog()) {
+            var result = executor.execute(splitProposal(spySource));
 
-        assertFalse(result.success(), "the split must fail: " + result.message());
-        assertEquals(List.of(UUID.fromString(victim)), result.unrestoredEntities());
-        assertTrue(result.message().contains(victim), "the message names the entity: " + result.message());
-        assertEquals(ENTITIES - 1, spySource.entityCount(), "every other record is back in the source");
+            assertFalse(result.success(), "the split must fail: " + result.message());
+            assertEquals(List.of(UUID.fromString(victim)), result.unrestoredEntities());
+            assertEquals(List.of(UUID.fromString(victim)), result.lostEntities(), "it is declared lost");
+            assertTrue(result.message().contains(victim), "the message names the entity: " + result.message());
+            assertEquals(ENTITIES - 1, spySource.entityCount(), "every other record is back in the source");
+
+            // The record was in exactly one child; that child is out of the grid now, and so is the record.
+            var holders = atFailure.stream().filter(b -> b != spySource && b.getEntities().contains(victim)).toList();
+            assertEquals(1, holders.size(), "the refused record was held once");
+            var holder = holders.get(0);
+            assertNull(grid.getBubbleById(holder.id()), "the holder is out of the grid");
+            assertEquals(baseBubbles, grid.getBubbleCount());
+            assertTrue(children.get().contains(holder.id()), "and it was one of the split's children");
+            assertNull(accountant.getLocationOfEntity(UUID.fromString(victim)), "the accountant entry is removed");
+            assertFalse(accountant.getDistribution().containsKey(holder.id()), "no id points at the removed bubble");
+            assertEquals(ENTITIES - 1, accountant.entitiesInBubble(spySource.id()).size());
+            assertEquals(ENTITIES - 1, accountant.getDistribution().values().stream().mapToInt(Integer::intValue).sum());
+            RollbackAsserts.assertPartition(grid, accountant, baseIds);
+            assertNotNull(recordAtFailure.get(), "the test saw the record in its child");
+            assertTrue(log.declaredLost(victim, recordAtFailure.get()), "the whole record is logged at error");
+        }
+    }
+
+
+    /**
+     * Neither bubble takes the record: the source refuses it and the child it came from refuses it back. The record
+     * is lost. The result lists the entity as lost, the accountant entry is removed with it (no bubble holds the
+     * record, so the accountant names nothing for it), and the error log carries the whole record (a mutant that
+     * stops reporting LOST fails the list assertion).
+     */
+    @Test
+    void split_lateRollback_whenNeitherBubbleTakesTheRecord_listsItAsLostAndLogsTheRecord() {
+        var spyChildren = new boolean[1];
+        grid = new TetreeBubbleGrid((byte) 21) {
+            @Override
+            public void addBubble(EnhancedBubble bubble, com.hellblazer.luciferase.lucien.tetree.TetreeKey<?> key) {
+                super.addBubble(spyChildren[0] && !org.mockito.Mockito.mockingDetails(bubble).isSpy() ? spy(bubble) : bubble, key);
+            }
+        };
+        grid.createOneCubeBubbles(512f, 10L);
+        accountant = new HookAccountant();
+        executor = new TopologyExecutor(grid, accountant, metrics);
+        baseBubbles = grid.getBubbleCount();
+        var first = grid.getBubblesWithKeys().entrySet().iterator().next();
+        source = first.getValue();
+        sourceCell = Tet.tetrahedron(first.getKey());
+
+        populate(source, ENTITIES);
+        var key = grid.getKeyForBubble(source.id());
+        grid.removeBubble(source.id());
+        var spySource = spy(source);
+        grid.addBubble(spySource, key);
+        var victimRecord = new ArrayList<>(spySource.getAllEntityRecords()).get(0);
+        var victim = victimRecord.id();
+        doThrow(new RuntimeException("source refuses")).when(spySource)
+            .putRecord(argThat(r -> r != null && r.id().equals(victim)));
+        spyChildren[0] = true;
+        accountant.failValidation(1);
+        accountant.onValidationFailure(() -> {
+            for (var bubble : grid.getAllBubbles()) {
+                if (bubble != spySource && org.mockito.Mockito.mockingDetails(bubble).isSpy()) {   // the split's children
+                    doThrow(new RuntimeException("child refuses")).when(bubble)
+                        .putRecord(argThat(r -> r != null && r.id().equals(victim)));
+                }
+            }
+        });
+        var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(TopologyExecutor.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            var result = executor.execute(splitProposal(spySource));
+
+            assertFalse(result.success(), result.message());
+            assertEquals(List.of(UUID.fromString(victim)), result.unrestoredEntities());
+            assertTrue(grid.getAllBubbles().stream().noneMatch(b -> b.getEntities().contains(victim)),
+                       "no bubble holds the lost record");
+            assertEquals(List.of(UUID.fromString(victim)), result.lostEntities());
+            assertNull(accountant.getLocationOfEntity(UUID.fromString(victim)),
+                       "the accountant entry goes with the record that no bubble holds");
+            assertTrue(appender.list.stream().anyMatch(e -> e.getLevel() == Level.ERROR
+                                                            && e.getFormattedMessage().contains("LOST")
+                                                            && e.getFormattedMessage().contains(victimRecord.toString())),
+                       "the whole record is logged at error");
+            assertTrue(accountant.validate().success());
+        } finally {
+            logger.detachAppender(appender);
+        }
     }
 
     // ---- differing copies: the copy in the bubble the accountant names survives ----

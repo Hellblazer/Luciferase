@@ -200,6 +200,10 @@ public class MultiBubbleSimulation implements AutoCloseable {
 
         // Step 4: Initialize velocities
         initializeVelocities(entities);
+
+        // The ghost sync adapter was built before these bubbles existed (the orchestrator and the query service take
+        // it at construction); it registers them on the first processBoundaryEntities, and any bubble made later the
+        // same way (Luciferase-pq144).
     }
 
     /**

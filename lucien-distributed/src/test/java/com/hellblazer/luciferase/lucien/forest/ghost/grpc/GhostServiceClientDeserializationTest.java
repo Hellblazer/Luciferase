@@ -6,6 +6,7 @@
 package com.hellblazer.luciferase.lucien.forest.ghost.grpc;
 
 import com.google.protobuf.ByteString;
+import com.hellblazer.luciferase.common.grpc.GrpcCredentialFactory;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.forest.ghost.ContentSerializer;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostElement;
@@ -94,7 +95,7 @@ class GhostServiceClientDeserializationTest {
         channel = InProcessChannelBuilder.forName(name).directExecutor().build();
 
         var client = new GhostServiceClient<MortonKey, LongEntityID, String>(0, SERIALIZER, LongEntityID.class,
-                                                                             null, null);
+                                                                             null, GrpcCredentialFactory.insecureChannel());
         injectStub(client, 1, GhostExchangeGrpc.newBlockingStub(channel));
 
         var elements = client.requestGhostElements(1, 9L, GhostType.FACES, List.of(key));
@@ -153,7 +154,8 @@ class GhostServiceClientDeserializationTest {
         server = InProcessServerBuilder.forName(name).directExecutor().addService(fixedBatchService(batch)).build().start();
         channel = InProcessChannelBuilder.forName(name).directExecutor().build();
 
-        var client = new GhostServiceClient<MortonKey, LongEntityID, String>(0, SERIALIZER, LongEntityID.class, null, null);
+        var client = new GhostServiceClient<MortonKey, LongEntityID, String>(0, SERIALIZER, LongEntityID.class, null,
+                                                                             GrpcCredentialFactory.insecureChannel());
         injectStub(client, 1, GhostExchangeGrpc.newBlockingStub(channel));
 
         var result = client.requestGhostElements(1, 0L, GhostType.FACES, List.of());
@@ -170,7 +172,8 @@ class GhostServiceClientDeserializationTest {
         server = InProcessServerBuilder.forName(name).directExecutor().addService(fixedBatchService(batch)).build().start();
         channel = InProcessChannelBuilder.forName(name).directExecutor().build();
 
-        var client = new GhostServiceClient<MortonKey, LongEntityID, String>(0, SERIALIZER, LongEntityID.class, null, null);
+        var client = new GhostServiceClient<MortonKey, LongEntityID, String>(0, SERIALIZER, LongEntityID.class, null,
+                                                                             GrpcCredentialFactory.insecureChannel());
         injectStub(client, 1, GhostExchangeGrpc.newBlockingStub(channel));
 
         var result = client.requestGhostElements(1, 0L, GhostType.FACES, List.of());
@@ -191,7 +194,8 @@ class GhostServiceClientDeserializationTest {
         server = InProcessServerBuilder.forName(name).directExecutor().addService(fixedBatchService(batch)).build().start();
         channel = InProcessChannelBuilder.forName(name).directExecutor().build();
 
-        var client = new GhostServiceClient<MortonKey, LongEntityID, String>(0, SERIALIZER, LongEntityID.class, null, null);
+        var client = new GhostServiceClient<MortonKey, LongEntityID, String>(0, SERIALIZER, LongEntityID.class, null,
+                                                                             GrpcCredentialFactory.insecureChannel());
         injectStub(client, 1, GhostExchangeGrpc.newBlockingStub(channel));
 
         var result = client.requestGhostElements(1, 0L, GhostType.FACES, List.of());

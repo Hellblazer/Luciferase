@@ -1,6 +1,6 @@
 # Portal Module Architecture
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
 **Status**: Current
 
 ## Overview
@@ -77,7 +77,7 @@ The package has no mesh file loader. See `MESH_HANDLING_GUIDE.md`.
 - `TetreeView` and `ScaledTetreeView` (`portal.mesh.spatial`): tetrahedral tree rendering.
 - `OctreeInspectorApp` (`portal.esvo`): ESVO octree inspector. See `OCTREE_INSPECTOR_ARCHITECTURE.md`.
 - `ESVTInspectorApp` (`portal.esvt`): ESVT inspector.
-- `SpatialInspectorApp` (`portal.inspector`): spatial index inspector. Its server side is `portal.web.SpatialInspectorServer`.
+- `SpatialInspectorApp` (`portal.inspector`): spatial index inspector. Its server side is `portal.web.SpatialInspectorServer`, which has no authentication and so listens on loopback (`127.0.0.1`) unless a bind host is named: the five-argument constructor takes it first, and `main` takes `[port [bindHost]]` (pass `0.0.0.0` to accept other machines). Every way of starting it, including `JavalinTest.test(server.app(), ...)`, binds that host.
 
 The portal has no `SpatialIndexView` base class and no `OctreeView` class at HEAD.
 

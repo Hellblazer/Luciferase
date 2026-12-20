@@ -70,7 +70,7 @@ class EntityStreamConsumerTest {
         var latch = new CountDownLatch(2);
 
         // Create mock upstream that sends this JSON
-        mockUpstream = Javalin.create().start(0);
+        mockUpstream = Javalin.create().start("127.0.0.1", 0);
         mockPort = mockUpstream.port();
 
         mockUpstream.ws("/ws/entities", ws -> {
@@ -101,7 +101,7 @@ class EntityStreamConsumerTest {
     @Test
     void testSuccessfulConnection() throws Exception {
         // Create real upstream server
-        mockUpstream = Javalin.create().start(0);
+        mockUpstream = Javalin.create().start("127.0.0.1", 0);
         mockPort = mockUpstream.port();
 
         var connectionLatch = new CountDownLatch(1);
@@ -263,7 +263,7 @@ class EntityStreamConsumerTest {
     @Test
     void testEntityForwardingToRegionManager() throws Exception {
         // Test that entities are forwarded to AdaptiveRegionManager
-        mockUpstream = Javalin.create().start(0);
+        mockUpstream = Javalin.create().start("127.0.0.1", 0);
         mockPort = mockUpstream.port();
 
         var entitySent = new CountDownLatch(1);
@@ -320,8 +320,8 @@ class EntityStreamConsumerTest {
         disabledReason = "Flaky: 2-second WebSocket connect timeout races GitHub Actions Ubuntu runner scheduling under contention. Local dev coverage retained.")
     void testMultipleUpstreams() throws Exception {
         // Test handling multiple upstream servers concurrently
-        var upstream1 = Javalin.create().start(0);
-        var upstream2 = Javalin.create().start(0);
+        var upstream1 = Javalin.create().start("127.0.0.1", 0);
+        var upstream2 = Javalin.create().start("127.0.0.1", 0);
 
         var connection1 = new CountDownLatch(1);
         var connection2 = new CountDownLatch(1);
@@ -457,7 +457,7 @@ class EntityStreamConsumerTest {
 
         // We need access to onText directly — use the package-private onMessage path instead.
         // Drive the size-guard logic via the connect path: supply a real WS that sends oversized chunks.
-        var mockServer = Javalin.create().start(0);
+        var mockServer = Javalin.create().start("127.0.0.1", 0);
         var abortObserved = new CountDownLatch(1);
 
         mockServer.ws("/ws/entities", ws -> {
@@ -506,7 +506,7 @@ class EntityStreamConsumerTest {
      */
     @Test
     void testFragmentsUnderCapAssembleAndFlushCorrectly() throws Exception {
-        var mockServer = Javalin.create().start(0);
+        var mockServer = Javalin.create().start("127.0.0.1", 0);
 
         mockServer.ws("/ws/entities", ws -> {
             ws.onConnect(ctx -> {
@@ -567,7 +567,7 @@ class EntityStreamConsumerTest {
             5_000L, 1L, 5, 5L, 4096, 1024
         );
 
-        var mockServer = Javalin.create().start(0);
+        var mockServer = Javalin.create().start("127.0.0.1", 0);
 
         mockServer.ws("/ws/entities", ws -> {
             ws.onConnect(ctx -> {
@@ -628,7 +628,7 @@ class EntityStreamConsumerTest {
 
         var tinyCapConfig = new PerformanceConfig(5_000L, 1L, 5, 5L, 4096, 1024);
 
-        var mockServer = Javalin.create().start(0);
+        var mockServer = Javalin.create().start("127.0.0.1", 0);
         mockServer.ws("/ws/entities", ws -> {
             ws.onConnect(ctx -> {
                 // Single oversized frame: 0 + 2000 > 1024 cap fires on the first onText call.

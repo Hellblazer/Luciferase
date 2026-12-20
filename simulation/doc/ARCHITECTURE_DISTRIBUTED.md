@@ -128,7 +128,7 @@ No code path computes a neighbor-consistency ratio. There is no `Manager.calcula
 
 `Manager.leave(bubble)` removes the bubble from the registry and the bubble map.
 
-`von.JoinProtocol.join` and `von.LeaveProtocol` implement a more complete protocol: the joiner is routed to the closest bubble, obtains a neighbor list whose bounds overlap its own, establishes neighbor links both ways, and then inserts itself into the spatial index. Concurrent joins are serialized with a lock. These protocols are tested directly. They are not used by `Manager`.
+`von.JoinProtocol.join` and `von.LeaveProtocol` implement a more complete protocol: the joiner is routed to the closest bubble, obtains a neighbor list (the acceptor, the bubbles whose centroid is within the AOI radius of the join position, and the bubbles whose bounds overlap its own), establishes neighbor links both ways, and then inserts itself into the spatial index. `MoveProtocol` keeps the same rule as a bubble moves (its constructor rejects an AOI radius other than the index's, which `JoinProtocol` uses) and drops links beyond the AOI radius plus `NEIGHBOR_RETENTION_BUFFER` (10.0 units, so a bubble at the edge of the radius does not link and unlink on every move), so a link made only by overlapping bounds is dropped on the first move if the other centroid is that far away; neighbor consistency counts the bubbles within the AOI radius ([NC_MONITORING_STRATEGY.md](NC_MONITORING_STRATEGY.md)). A bubble's bounds are the box of its entities and a bubble with no entity has none (Luciferase-59ui2). Concurrent joins are serialized with a lock. These protocols are tested directly. They are not used by `Manager`.
 
 Message records in `von.Message` (a sealed interface): `JoinRequest`, `JoinResponse`, `Move`, `Leave`, `GhostSync`, `Ack`, `Query`, `QueryResponse`. Each carries a `timestamp` taken from `MessageFactory` (see [Time and determinism](#time-and-determinism)).
 
@@ -145,6 +145,8 @@ This transport is the one that `Manager` uses in tests and in single-process run
 ### Socket transport
 
 `von.transport.SocketTransport` implements `von.transport.NetworkTransport`. The same package holds `SocketConnectionManager`, `ConcurrentMemberDirectory` and `ProcessAddress`. `von.NodeBootstrap` (`NodeBootstrap.assemble(...)`) wires a `Manager`, a socket connection manager and the fault subsystem for a node. `von.FirefliesMemberLookup` discovers members from a Fireflies view.
+
+On the wire a message is a 4-byte length (1 to 262144) plus one protobuf `VonEnvelope` (`grpc/src/main/proto/lucien/von.proto`), written and read by `von.transport.VonWire`; there is no Java serialization on the socket. `VonWireConverter` is the single place a frame is accepted: it checks the closed sets of message types and migration subtypes, every UUID, finite numbers, list and string limits and the bubble bounds, and a pre-parse scan bounds list entries and nesting before the parser builds anything. A frame that fails is dropped with its connection. The socket still has no peer authentication or transport security, so `SocketServer` and `SocketConnectionManager` accept loopback addresses only (Luciferase-ah3).
 
 Multi-node operation over sockets is not complete. Check the open beads with `bd list --status open --limit 0` before relying on it.
 

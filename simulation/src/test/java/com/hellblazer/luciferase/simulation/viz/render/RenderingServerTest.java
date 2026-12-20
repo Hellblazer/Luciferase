@@ -224,6 +224,17 @@ class RenderingServerTest {
         assertTrue(builder.has("avgBuildTimeMs"), "Builder should have 'avgBuildTimeMs' field");
         assertTrue(builder.get("avgBuildTimeMs").isDouble(), "avgBuildTimeMs should be double");
 
+        // Backfill and build-retry metrics (Luciferase-n4pik)
+        var backfill = json.get("backfill");
+        assertNotNull(backfill, "Response should have 'backfill' field");
+        for (var field : new String[]{"runs", "buildsScheduled", "lastRunBuildsScheduled", "regionsSkipped"}) {
+            assertTrue(backfill.has(field) && backfill.get(field).isNumber(), "backfill should have numeric '" + field + "'");
+        }
+        var streaming = json.get("streaming");
+        assertNotNull(streaming, "Response should have 'streaming' field");
+        assertEquals(0, streaming.get("buildRetriesExhausted").asLong());
+        assertTrue(streaming.has("backpressureSkips"));
+
         // Verify cache metrics
         assertTrue(json.has("cache"), "Response should have 'cache' field");
         var cache = json.get("cache");
@@ -893,7 +904,8 @@ class RenderingServerTest {
         // Reserve a port, then try to start the RenderingServer on the same port.
         // app.start(port) will throw because the port is already bound.
         int reservedPort;
-        try (var blocker = new ServerSocket(0)) {
+        // The server binds loopback, so the port is blocked on loopback (Luciferase-8znoq.67)
+        try (var blocker = new ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
             reservedPort = blocker.getLocalPort();
 
             var config = new RenderingServerConfig(
@@ -943,7 +955,8 @@ class RenderingServerTest {
     @Test
     void testSecondStartAfterFailedStartThrowsIllegalStateException() throws Exception {
         int reservedPort;
-        try (var blocker = new java.net.ServerSocket(0)) {
+        // The server binds loopback, so the port is blocked on loopback (Luciferase-8znoq.67)
+        try (var blocker = new java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
             reservedPort = blocker.getLocalPort();
 
             var config = new RenderingServerConfig(
@@ -1033,7 +1046,8 @@ class RenderingServerTest {
      */
     @Test
     void testFailedStartReleasesBackfillExecutor() throws Exception {
-        try (var blocker = new ServerSocket(0)) {
+        // The server binds loopback, so the port is blocked on loopback (Luciferase-8znoq.67)
+        try (var blocker = new ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
             var config = new RenderingServerConfig(
                 blocker.getLocalPort(), List.of(), 2, SecurityConfig.permissive(), CacheConfig.testing(),
                 BuildConfig.testing(), 1_000, StreamingConfig.testing(), PerformanceConfig.testing(),
@@ -1074,5 +1088,99 @@ class RenderingServerTest {
                        "Health and metrics should be cached separately");
 
         server.stop();
+    }
+
+    /** The cache expires entries on the server's clock, so a test advances a TestClock instead of waiting. */
+    @Test
+    void testRegionCacheTtl_followsTheInjectedClock() {
+        var ttlMs = RenderingServerConfig.testing().performance().regionCacheTtlMs();
+        server = new RenderingServer(RenderingServerConfig.testing());
+        var testClock = new TestClock(1_000L);
+        server.setClock(testClock);
+        server.start();
+        var key = new RegionCache.CacheKey(new RegionId(1L, 0), 0);
+        var built = new RegionBuilder.BuiltRegion(key.regionId(), 0, RegionBuilder.BuildType.ESVO,
+                                                  new byte[100], false, 1L, 1_000L, 1L);
+        server.getRegionCache().put(key, RegionCache.CachedRegion.from(built, 1_000L));
+
+        testClock.advance(ttlMs - 1);
+        assertTrue(server.getRegionCache().get(key).isPresent(), "inside the TTL the entry is served");
+        // The read above counts as an access, so the TTL (expireAfterAccess) starts again from it.
+        testClock.advance(ttlMs + 1);
+
+        assertTrue(server.getRegionCache().get(key).isEmpty(), "past the TTL on the injected clock the entry has expired");
+    }
+
+    /** A clock with no elapsed-time reading must not break the cache: expiry stays on the system ticker. */
+    @Test
+    void testRegionCache_withAClockThatCannotMeasureElapsedTime_stillWorks() {
+        server = new RenderingServer(RenderingServerConfig.testing());
+        server.setClock(com.hellblazer.luciferase.common.time.Clock.fixed(1_000L));
+        server.start();
+        var key = new RegionCache.CacheKey(new RegionId(1L, 0), 0);
+        var built = new RegionBuilder.BuiltRegion(key.regionId(), 0, RegionBuilder.BuildType.ESVO,
+                                                  new byte[100], false, 1L, 1_000L, 1L);
+
+        server.getRegionCache().put(key, RegionCache.CachedRegion.from(built, 1_000L));
+
+        assertTrue(server.getRegionCache().get(key).isPresent());
+    }
+
+    /** The cache's time base is fixed when the server starts, so a later clock change is refused, not half applied. */
+    @Test
+    void testSetClock_afterStart_isRefused_andLeavesTheClockAlone() {
+        server = new RenderingServer(RenderingServerConfig.testing());
+        var first = new TestClock(1_000L);
+        server.setClock(first);
+        server.start();
+
+        var e = assertThrows(IllegalStateException.class, () -> server.setClock(new TestClock(5_000L)));
+
+        assertTrue(e.getMessage().contains("before start"), e.getMessage());
+        var key = new RegionCache.CacheKey(new RegionId(1L, 0), 0);
+        var built = new RegionBuilder.BuiltRegion(key.regionId(), 0, RegionBuilder.BuildType.ESVO,
+                                                  new byte[100], false, 1L, 1_000L, 1L);
+        server.getRegionCache().put(key, RegionCache.CachedRegion.from(built, 1_000L));
+        first.advance(RenderingServerConfig.testing().performance().regionCacheTtlMs() + 1);
+        assertTrue(server.getRegionCache().get(key).isEmpty(), "expiry still follows the clock that was set first");
+    }
+
+    /** The fallback to the system ticker is silent in behavior, so it logs once at debug. */
+    @Test
+    void testRegionCache_clockWithoutElapsedTime_logsTheFallbackOnce() {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(RenderingServer.class);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        var savedLevel = logger.getLevel();
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(ch.qos.logback.classic.Level.DEBUG);
+        try {
+            server = new RenderingServer(RenderingServerConfig.testing());
+            server.setClock(Clock.fixed(1_000L));
+            server.start();
+            var key = new RegionCache.CacheKey(new RegionId(1L, 0), 0);
+            var built = new RegionBuilder.BuiltRegion(key.regionId(), 0, RegionBuilder.BuildType.ESVO,
+                                                      new byte[100], false, 1L, 1_000L, 1L);
+            server.getRegionCache().put(key, RegionCache.CachedRegion.from(built, 1_000L));
+            server.getRegionCache().get(key);
+        } finally {
+            logger.setLevel(savedLevel);
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+
+        var fallbacks = appender.list.stream()
+                                .filter(e -> e.getFormattedMessage().contains("system ticker")).count();
+        assertEquals(1, fallbacks, "logged once, however many times the cache reads the time");
+    }
+
+    /** After stop() there is no cache, so a clock set then is allowed; it is the one a later start uses. */
+    @Test
+    void testSetClock_afterStop_isAllowed() {
+        server = new RenderingServer(RenderingServerConfig.testing());
+        server.start();
+        server.stop();
+
+        assertDoesNotThrow(() -> server.setClock(new TestClock(2_000L)));
     }
 }

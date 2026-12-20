@@ -222,6 +222,26 @@ public class ViewportTracker {
     }
 
     /**
+     * Whether one region is in the client's frustum now, without recording anything as the client's
+     * last-visible set. One frustum test, so callers that ask about a single region need not compute every
+     * visible region ({@link #peekVisibleRegions}). A region the manager does not hold is not visible.
+     *
+     * @param clientId Client identifier
+     * @param regionId Region to test
+     * @return true if the client has a viewport and the region is in it
+     */
+    public boolean isRegionVisible(String clientId, RegionId regionId) {
+        var state = clients.get(clientId);
+        if (state == null || state.frustum == null || !regionManager.getAllRegions().contains(regionId)) {
+            return false;
+        }
+        var bounds = regionManager.boundsForRegion(regionId);
+        return state.frustum.intersectsAABB(
+            bounds.minX(), bounds.minY(), bounds.minZ(),
+            bounds.maxX(), bounds.maxY(), bounds.maxZ());
+    }
+
+    /**
      * Determine LOD level for a given distance from camera.
      * <p>
      * Uses configurable distance thresholds from StreamingConfig:
