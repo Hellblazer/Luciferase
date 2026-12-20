@@ -79,7 +79,7 @@ class LifecycleCoordinatorShutdownBudgetTest {
     @ParameterizedTest(name = "{0} components in one layer")
     @ValueSource(ints = {1, 20})
     void budgetIsLayerBoundNotComponentBound(int k) {
-        var coordinator = new LifecycleCoordinator(1000L, null, new TestClock());
+        var coordinator = new LifecycleCoordinator(1000L, null, new TestClock(1_000_000L));
         for (int i = 0; i < k; i++) {
             coordinator.register(component("S" + i, List.of(), () -> { }));
         }
@@ -100,7 +100,7 @@ class LifecycleCoordinatorShutdownBudgetTest {
      */
     @Test
     void lowerLayersRunAfterUpperLayerTimeout() {
-        var coordinator = new LifecycleCoordinator(1000L, null, new TestClock());
+        var coordinator = new LifecycleCoordinator(1000L, null, new TestClock(1_000_000L));
         var lower = new MockComponent("Lower", new ArrayList<>(), new ArrayList<>());   // layer 0, stops by itself
         var upper = component("Upper", List.of("Lower"), () -> { });                    // layer 1, never completes
         coordinator.register(lower);
@@ -122,7 +122,7 @@ class LifecycleCoordinatorShutdownBudgetTest {
      */
     @Test
     void rollingSlackPassedToLowerLayer() {
-        var clock = new TestClock();
+        var clock = new TestClock(1_000_000L);
         var coordinator = new LifecycleCoordinator(1000L, null, clock);
         var lower = component("Lower", List.of(), () -> { });                            // layer 0, never completes
         var upper = component("Upper", List.of("Lower"), () -> clock.advance(100));      // layer 1, takes 100 ms
