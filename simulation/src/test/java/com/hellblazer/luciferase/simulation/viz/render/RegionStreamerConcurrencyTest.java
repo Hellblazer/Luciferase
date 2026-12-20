@@ -38,7 +38,7 @@ class RegionStreamerConcurrencyTest {
 
     @BeforeEach
     void setUp() {
-        testClock = new TestClock();
+        testClock = new TestClock(1_000_000L);
         testClock.setTime(1000L);
 
         var serverConfig = RenderingServerConfig.testing();

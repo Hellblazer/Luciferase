@@ -208,13 +208,7 @@ that says `common` carries `javafx-graphics` or rules it out for that reason des
 before that commit: in Approach, Research Findings, Open Questions, Decision and Consequences, and
 in the Phased delivery and PR2 progress entries.
 
-An enforcer `bannedDependencies` rule in `common/pom.xml` (execution `ban-ui-toolkits`) now does the job the module boundary
-did. It bans `org.openjfx:*` and `org.lwjgl:*`, transitive dependencies included, and fails the
-build of `common` if either appears. The rule covers `common` only. Simulation depends on
-`render`, which carries JavaFX and LWJGL, and stays free of both through the exclusions on that
-dependency in `simulation/pom.xml`. Those exclusions are the only mechanism: no enforcer rule and no
-CI job checks simulation's classpath, so dropping an exclusion or gaining a new transitive path would
-fail nothing (bead `Luciferase-pv2zk`).
+An enforcer `bannedDependencies` rule (execution `ban-ui-toolkits`) now does the job the module boundary did. It bans `org.openjfx:*` and `org.lwjgl:*`, transitive dependencies included, and fails the build of `common`, `lucien`, `lucien-distributed`, `sentry` and `simulation` if either appears (`common` since PR #323; the others since Luciferase-8znoq.74 and Luciferase-pv2zk). Simulation reaches `render`, which carries JavaFX and LWJGL, and keeps both off its classpath through the exclusions on that dependency in `simulation/pom.xml`; its rule fails the build if an exclusion is dropped or a new transitive path appears. `render` and `portal` carry both by design and have no rule.
 
 Checked by hand 2026-12-19 at main `d7a3f160`, after `./mvnw install -DskipTests`:
 `./mvnw -o dependency:tree -pl common | grep -E 'openjfx|lwjgl'` and the same with `-pl simulation`

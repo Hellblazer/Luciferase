@@ -50,8 +50,8 @@
                     <!-- SU-4.1 (D2): common is the headless leaf. The RD coordinate kernel now lives
                          here instead of in a JavaFX-free geometry module (RDR-006). This rule fails
                          the build if common's own dependency graph, transitive dependencies
-                         included, contains org.openjfx or org.lwjgl artifacts. It checks only
-                         common; other modules are not covered by it. -->
+                         included, contains org.openjfx or org.lwjgl artifacts. The same rule runs in
+                         lucien, lucien-distributed, sentry and simulation, each on its own graph. -->
                     <execution>
                         <id>ban-ui-toolkits</id>
                         <goals>
@@ -73,9 +73,10 @@
                 </executions>
             </plugin>
             <plugin>
-                <!-- SU-4.2: the one TestClock (common.time.TestClock) and the one CIEnvironmentCheck
-                     (common.testing.CIEnvironmentCheck) are shared as common:test-jar. Only those two classes are packaged, so the test-jar puts nothing else on a
-                     consumer's test classpath. Consumers declare it with <type>test-jar</type> and
+                <!-- SU-4.2: the one TestClock (common.time.TestClock), the one CIEnvironmentCheck
+                     (common.testing.CIEnvironmentCheck) and the generated mTLS test credentials
+                     (common.testing.TestCredentials) are shared as common:test-jar. Only those three classes are
+                     packaged, so the test-jar puts nothing else on a consumer's test classpath. Consumers declare it with <type>test-jar</type> and
                      <scope>test</scope>. The compile job of maven.yml runs `install -DskipTests`, which builds
                      and installs this jar; -Dmaven.test.skip=true would not. -->
                 <groupId>org.apache.maven.plugins</groupId>
@@ -90,6 +91,7 @@
                             <includes>
                                 <include>com/hellblazer/luciferase/common/time/TestClock.class</include>
                                 <include>com/hellblazer/luciferase/common/testing/CIEnvironmentCheck.class</include>
+                                <include>com/hellblazer/luciferase/common/testing/TestCredentials.class</include>
                             </includes>
                         </configuration>
                     </execution>

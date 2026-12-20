@@ -867,26 +867,17 @@ class RenderingServerAuthTest {
         assertEquals(200, goodResp.statusCode(), "Valid key must succeed after failures (limiter reset)");
     }
 
-    /** Minimal controllable clock for deterministic testing. */
-    static final class ControllableClock implements com.hellblazer.luciferase.common.time.Clock {
-        private volatile long millis;
-        ControllableClock(long initial) { this.millis = initial; }
-        void setTime(long ms) { this.millis = ms; }
-        @Override public long currentTimeMillis() { return millis; }
-        @Override public long nanoTime() { return millis * 1_000_000L; }
-    }
-
     @Test
     void testRestInjectedClock_usedByRateLimiter() throws Exception {
         // Validate that the REST rate limiter uses the injected clock (not wall-clock).
-        // By injecting a ControllableClock we control time; the rate limiter's window logic
+        // By injecting a TestClock we control time; the rate limiter's window logic
         // must respect it. We exhaust attempts, advance the clock past the window,
         // and verify the next request is accepted again (not locked).
         if (server != null) {
             server.stop();
         }
 
-        var testClock = new ControllableClock(1000L);
+        var testClock = new com.hellblazer.luciferase.common.time.TestClock(1000L);
 
         var config = new RenderingServerConfig(
             0, List.of(), 2,

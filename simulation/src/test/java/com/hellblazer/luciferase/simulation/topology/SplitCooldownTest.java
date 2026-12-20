@@ -42,7 +42,7 @@ class SplitCooldownTest {
 
     @BeforeEach
     void setUp() {
-        testClock = new TestClock();
+        testClock = new TestClock(1_000_000L);
         testClock.setTime(1000L); // Start at t=1000ms
         tracker = new SplitCooldownTracker();
         tracker.setClock(testClock);
@@ -143,7 +143,7 @@ class SplitCooldownTest {
 
         // Create tracker with test clock
         var testTracker = new SplitCooldownTracker();
-        var clock = new TestClock();
+        var clock = new TestClock(1_000_000L);
         clock.setTime(5000L);
         testTracker.setClock(clock);
 

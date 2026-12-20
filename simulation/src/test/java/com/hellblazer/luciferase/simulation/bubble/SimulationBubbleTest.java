@@ -301,7 +301,7 @@ class SimulationBubbleTest {
 
     @Test
     void testClockInjection() throws Exception {
-        var testClock = new TestClock();
+        var testClock = new TestClock(1_000_000L);
         testClock.setTime(1000L);
 
         var behavior = new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f, WorldBounds.DEFAULT);
