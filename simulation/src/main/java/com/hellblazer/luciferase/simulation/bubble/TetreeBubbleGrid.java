@@ -135,6 +135,8 @@ public class TetreeBubbleGrid {
      * @param maxLevel   Maximum tree level for distribution
      * @param targetFrameMs Target frame time budget for each bubble
      * @throws IllegalArgumentException if count <= 0 or maxLevel invalid
+     * @implNote Replacing the bubbles also clears the spatial index, so no entry of a replaced bubble is left in it
+     *           (Luciferase-y1llg).
      */
     public void createBubbles(int count, byte maxLevel, long targetFrameMs) {
         if (count <= 0) {
@@ -152,6 +154,7 @@ public class TetreeBubbleGrid {
         try {
             bubblesByKey.clear();
             keyByBubbleId.clear();
+            spatialIndex.clear();   // its entries are the replaced bubbles' (Luciferase-y1llg)
         } finally {
             indexLock.writeLock().unlock();
         }
@@ -274,6 +277,9 @@ public class TetreeBubbleGrid {
      * ({@code faceNeighbor(faceNeighbor(t,f).face()).tet() == t}), never a shared-vertex count: the
      * Bey-SFC face neighbor is non-conforming (shares 0–3 vertices — see CLAUDE.md). The in-bounds
      * level-{@code L} tet set is finite, so BFS terminates.
+     * <p>
+     * Replacing the bubbles also clears the spatial index, so no entry of a replaced bubble is left in it
+     * (Luciferase-y1llg); the clear happens when the partition is materialized.
      *
      * @param granularityHint granularity hint {@code N} driving level selection — NOT a target count. The
      *                        realized bubble count is the number of in-bounds level-{@code L} tets and
@@ -364,7 +370,8 @@ public class TetreeBubbleGrid {
      * overlap, so for the same world it also takes the seven cubes that only touch the world and returns
      * 48 leaves, 42 of them outside it.
      * <p>
-     * Any bubbles already in the grid are replaced. Like the other creation methods this is not
+     * Any bubbles already in the grid are replaced, and so are the entries of the Tetree spatial index (Luciferase-y1llg;
+     * {@link #removeBubble} leaves a removed bubble's entry in place). Like the other creation methods this is not
      * thread-safe: build the grid before exposing it to concurrent readers.
      *
      * @param cubeEdge      the cube edge; it must be the cube edge of a level from 1 to the maximum
@@ -406,6 +413,7 @@ public class TetreeBubbleGrid {
         try {
             bubblesByKey.clear();
             keyByBubbleId.clear();
+            spatialIndex.clear();   // its entries are the replaced bubbles' (Luciferase-y1llg)
         } finally {
             indexLock.writeLock().unlock();
         }
@@ -443,9 +451,11 @@ public class TetreeBubbleGrid {
      */
     public byte getMaxLeafLevel() {
         // Two independent reads (atomic watermark + volatile base); their max() composition is benign
-        // under the tolerated race — resolveLeafKey runs under TopologyExecutor.executionLock in
-        // production, and locating one level too shallow/deep for an in-bounds point still up-walks to
-        // the correct leaf. Floor at the base partition level so a partition grid never locates above L.
+        // under the tolerated race. resolveLeafKey does NOT run under TopologyExecutor.executionLock: its
+        // callers (TetrahedralContainmentChecker, TetrahedralMigrationRouter, PredatorPreyGridSimulation) take
+        // no such lock, so a split can add its children while a router reads. That is safe because the
+        // watermark only rises (except across createBubbles, createOneCubeBubbles and clear(), which reset it) and
+        // locating one level too shallow/deep for an in-bounds point still up-walks to the correct leaf. Floor at the base partition level so a partition grid never locates above L.
         int watermark = maxLeafLevel.get();
         byte base = partitionLevel;
         return (byte) Math.max(watermark, base);
@@ -465,9 +475,11 @@ public class TetreeBubbleGrid {
      * interior of WorldBounds is owned by exactly one leaf bubble at level {@code >= getBaseLevel()}
      * (full interior coverage, no interior overlap over the refinement forest); face-boundary ties are
      * resolved by the {@code contains12DOP} closed-simplex strict ordering, consistent with
-     * {@link com.hellblazer.luciferase.lucien.tetree.Tet#tmIndex()} key derivation. A parent leaf and its
-     * Bey children are never simultaneously present (a split removes the parent — AC-2.5), so the up-walk
-     * finds exactly one owning leaf.
+     * {@link com.hellblazer.luciferase.lucien.tetree.Tet#tmIndex()} key derivation. A split adds the 8 Bey
+     * children to the grid before it removes the parent (AC-2.5), so for the duration of a split a parent and its
+     * children are both registered; the up-walk returns the deepest registered key, so a position in the parent
+     * resolves to a child while the split runs and to the parent only before it. Once a split has succeeded only
+     * the children remain; after a failed split the parent resolves again.
      *
      * @param tetree   the spatial index to locate against
      * @param position the position to resolve
@@ -1061,13 +1073,14 @@ public class TetreeBubbleGrid {
     }
 
     /**
-     * Clear all bubbles from the grid.
+     * Clear all bubbles from the grid, and the spatial index with them (Luciferase-y1llg).
      */
     public void clear() {
         indexLock.writeLock().lock();
         try {
             bubblesByKey.clear();
             keyByBubbleId.clear();
+            spatialIndex.clear();   // its entries are the replaced bubbles' (Luciferase-y1llg)
         } finally {
             indexLock.writeLock().unlock();
         }

@@ -27,28 +27,56 @@ import java.util.UUID;
  * @param message         description of result or error
  * @param entitiesBefore  entity count before operation
  * @param entitiesAfter   entity count after operation
- * @param unrestoredEntities each entity once whose record a rollback could not move back to the bubble the
- *                        accountant restored it to: the destination refused it, already held a copy of the id, or
- *                        the move failed. For these entities the accountant and the stores can disagree, and the
- *                        record may sit in a bubble the grid no longer holds (a discarded split child or collapse
- *                        parent); the repair is tracked in Luciferase-fy4fu. Where the destination already held
- *                        the id, its copy stays and the other is dropped (logged at error with both records).
- *                        An entity the rollback found with no record to move, or with no bubble object to move
- *                        it between, is counted in the log only and is not listed here. Empty when the
- *                        operation succeeded or every record went back. The message names the listed entities too.
+ * @param unrestoredEntities each entity once that a failed operation's undo did not put back in full. It lists:
+ *                        an entity whose record the rollback could not move back to the bubble the accountant
+ *                        restored it to, because the destination refused it, already held a copy of the id, or the
+ *                        move failed (including an accountant that would not move the entry); an entity whose record no bubble would take (lost); and an entity held by a
+ *                        bubble the operation added (a split child, a collapse parent) that still held records when the
+ *                        undo finished (lost). Where the destination already held the id, its copy stays and the other is
+ *                        dropped (logged at error with both records). An entity the rollback found with no record to
+ *                        move, with no bubble object to move it between, or with no accountant entry is listed too: the
+ *                        accountant total and the bubble total can then differ (the only case in which they do).
+ *                        Empty when the operation succeeded or every record went back. The message names the listed
+ *                        entities too.
+ * @param lostEntities    the subset of {@code unrestoredEntities} that were declared LOST (Luciferase-fy4fu): a record
+ *                        no bubble of the grid holds or would take, from any cause: the restored bubble refused it, the
+ *                        splitter's or merger's own put-back threw, a bubble the operation added still held it when the
+ *                        undo finished, or its record could not be found in a bubble of the grid. Each record that
+ *                        exists is logged in full at error and its accountant entry is removed. A bubble that held lost
+ *                        records is removed from the grid and the accountant, so the grid ends as the restored bubbles
+ *                        with no child of them and no id points at an unregistered bubble.
+ * @param tilingChanged   true when a failed operation left a tiling other than the one it found: the source of a split
+ *                        could not be put back and its children stay, a collapse's child could not be put back and the
+ *                        parent (or nothing) holds its region, or the rollback could not re-add a bubble the operation
+ *                        removed and the bubbles it added stay. The geometry the caller published is then out of date
+ *                        although {@code success} is false. False when the operation succeeded (it changed the tiling
+ *                        by design) or the grid is as it was.
  */
 public record TopologyExecutionResult(
     boolean success,
     String message,
     int entitiesBefore,
     int entitiesAfter,
-    List<UUID> unrestoredEntities
+    List<UUID> unrestoredEntities,
+    List<UUID> lostEntities,
+    boolean tilingChanged
 ) {
     public TopologyExecutionResult {
         unrestoredEntities = List.copyOf(new LinkedHashSet<>(unrestoredEntities));
+        lostEntities = List.copyOf(new LinkedHashSet<>(lostEntities));
     }
 
     public TopologyExecutionResult(boolean success, String message, int entitiesBefore, int entitiesAfter) {
-        this(success, message, entitiesBefore, entitiesAfter, List.of());
+        this(success, message, entitiesBefore, entitiesAfter, List.of(), List.of(), false);
+    }
+
+    public TopologyExecutionResult(boolean success, String message, int entitiesBefore, int entitiesAfter,
+                                   List<UUID> unrestoredEntities) {
+        this(success, message, entitiesBefore, entitiesAfter, unrestoredEntities, List.of(), false);
+    }
+
+    public TopologyExecutionResult(boolean success, String message, int entitiesBefore, int entitiesAfter,
+                                   List<UUID> unrestoredEntities, List<UUID> lostEntities) {
+        this(success, message, entitiesBefore, entitiesAfter, unrestoredEntities, lostEntities, false);
     }
 }

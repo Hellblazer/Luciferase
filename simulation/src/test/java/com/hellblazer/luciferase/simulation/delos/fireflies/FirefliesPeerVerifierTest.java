@@ -31,13 +31,13 @@ import com.hellblazer.delos.stereotomy.identifier.BasicIdentifier;
 import com.hellblazer.delos.stereotomy.identifier.QualifiedBase64Identifier;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import com.hellblazer.luciferase.common.time.TestClock;
 import org.joou.ULong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.security.KeyPair;
 import java.security.SecureRandom;
-import java.security.cert.CertificateExpiredException;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.time.Instant;
@@ -51,8 +51,6 @@ import java.util.function.Predicate;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.mock;
 
 /**
  * SPI-mandated regression test for {@link FirefliesPeerVerifier} (RDR-005). Promotes the merged forged-cert spike
@@ -150,15 +148,48 @@ class FirefliesPeerVerifierTest {
         assertFalse(verifier.verifiedIdentity(garbage).isPresent(), "garbage UID/DC must be REJECTED without throwing");
     }
 
+    /**
+     * The validity gate on its own: the same real, in-view, correctly bound certificate that
+     * {@link #acceptsLegitimateMemberCert()} accepts is rejected once the verifier's clock is past its end, so the
+     * rejection is the validity gate and nothing else. (Delos refuses to mint an out-of-window certificate, so time
+     * has to move after issuance; the verifier's clock is the injected one.)
+     */
     @Test
-    void rejectsExpiredCert() throws Exception {
-        // Delos refuses to MINT an out-of-window cert (Certificates.sign calls checkValidity at build time), so an
-        // expired cert only arises from time passing after issuance. Simulate that condition deterministically: a
-        // cert whose checkValidity() reports expiry must be rejected on the validity gate, before any DN/crypto work.
-        var expired = mock(X509Certificate.class);
-        doThrow(new CertificateExpiredException("expired")).when(expired).checkValidity();
+    void rejectsExpiredCert() {
+        var clock = new TestClock(VALID_FROM.plus(VALID_FOR).plusSeconds(1).toEpochMilli());
+        var verifier = new FirefliesPeerVerifier(kerl, memberInView, clock);
+        assertFalse(verifier.verifiedIdentity(legitimateCert).isPresent(), "expired member cert must be REJECTED");
+
+        // certificate times have second resolution, so the end of the window is only known to within a second
+        clock.setTime(VALID_FROM.plus(VALID_FOR).minusSeconds(1).toEpochMilli());
+        assertTrue(verifier.verifiedIdentity(legitimateCert).isPresent(),
+                   "the same certificate verifies inside its window, so the rejection above is the validity gate");
+    }
+
+    @Test
+    void rejectsANullCertificateWithoutThrowing() {
         var verifier = new FirefliesPeerVerifier(kerl, memberInView);
-        assertFalse(verifier.verifiedIdentity(expired).isPresent(), "expired member cert must be REJECTED");
+        assertFalse(verifier.verifiedIdentity(null).isPresent(), "no certificate is not a member");
+    }
+
+    @Test
+    void rejectsACertificateWhoseValidityCheckThrowsWithoutThrowing() throws Exception {
+        var broken = org.mockito.Mockito.mock(X509Certificate.class);
+        org.mockito.Mockito.doThrow(new IllegalStateException("broken certificate")).when(broken)
+                           .checkValidity(org.mockito.ArgumentMatchers.any(java.util.Date.class));
+        var verifier = new FirefliesPeerVerifier(kerl, d -> true);
+        assertFalse(verifier.verifiedIdentity(broken).isPresent(),
+                    "the verifier never throws: an unchecked failure in the validity check is a rejection");
+    }
+
+    @Test
+    void rejectsCertNotYetValid() {
+        var clock = new TestClock(VALID_FROM.minusSeconds(1).toEpochMilli());
+        var verifier = new FirefliesPeerVerifier(kerl, memberInView, clock);
+        assertFalse(verifier.verifiedIdentity(legitimateCert).isPresent(), "not-yet-valid member cert must be REJECTED");
+
+        clock.setTime(VALID_FROM.toEpochMilli());
+        assertTrue(verifier.verifiedIdentity(legitimateCert).isPresent(), "valid from its first instant");
     }
 
     @Test

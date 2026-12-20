@@ -5,41 +5,27 @@
  */
 package com.hellblazer.luciferase.simulation.von;
 
-import com.hellblazer.luciferase.lucien.entity.UUIDEntityID;
-import com.hellblazer.luciferase.lucien.entity.UUIDGenerator;
-import com.hellblazer.luciferase.lucien.tetree.Tetree;
 import com.hellblazer.luciferase.simulation.bubble.BubbleBounds;
-import com.hellblazer.luciferase.simulation.bubble.SpatialLevelHeuristic;
 import javax.vecmath.Point3d;
 
-import javax.vecmath.Point3f;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 /**
- * Spatial index for VON neighbor discovery. All read paths execute as linear
- * scans of an internal {@link ConcurrentHashMap}. A {@link Tetree} mirror is
- * retained as a write-only architectural option (kept in sync by insert /
- * remove / updatePosition) but no read path currently consumes it.
+ * Spatial index for VON neighbor discovery. Every query is a linear scan of an internal
+ * {@link ConcurrentHashMap}, which reads each {@link Node}'s position and bounds as they are now.
  * <p>
- * <b>Why ALL reads via the flat map (RDR-003 Phase 0 evolution + cold-cache
- * benchmark).</b> Phase 0 Step 3 validation (sc4) measured the original
- * "all queries on Tetree" design and found per-candidate {@code getEntity}
- * cost dominated {@link #findWithinRadius} for VoN's typical radii — the
- * dual-store dispatcher was introduced, routing range queries via flat-map
- * linear scan but keeping k-NN on the Tetree for its k-NN cache benefit
- * (0.5 μs lookup latency for cycled-query workloads). That intermediate
- * design is gone: {@link #findKNearest} now scans the flat map too.
- * <p>
- * The cold-cache benchmark
- * ({@code simulation/src/test/java/.../TetreeKNearestColdCacheBenchmark.java})
- * then measured the cost when cache misses dominate: 326 μs at N=1K, 11 ms
- * at N=10K, 688 ms at N=100K — catastrophic against the 2 ms operational /
- * 5 ms stress thresholds. Production cache-miss rate is unmeasured but
- * non-trivial: each Tetree write (via {@code updateEntity}) can bump
- * {@code spatialVersion} and invalidate cache entries; high-update-rate
- * workloads (every bubble moves every tick) could see most queries cold.
+ * <b>Why the flat map and no Tetree (RDR-003 Phase 0 evolution + cold-cache benchmark).</b> Phase 0 Step 3
+ * validation (sc4) measured the original "all queries on Tetree" design and found per-candidate {@code getEntity}
+ * cost dominated {@link #findWithinRadius} for VoN's typical radii. A dual-store dispatcher then routed range
+ * queries through a flat-map scan and kept k-NN on the Tetree for its k-NN cache (0.5 μs lookup latency for
+ * cycled-query workloads). The cold-cache benchmark
+ * ({@code simulation/src/test/java/.../TetreeKNearestColdCacheBenchmark.java}) then measured the cost when cache
+ * misses dominate: 326 μs at N=1K, 11 ms at N=10K, 688 ms at N=100K, against the 2 ms operational and 5 ms stress
+ * thresholds. Production cache-miss rate is unmeasured but non-trivial: each Tetree write can bump
+ * {@code spatialVersion} and invalidate cache entries, and a workload in which every bubble moves every tick could
+ * see most queries cold.
  * <p>
  * Per-cell summary:
  *
@@ -50,142 +36,79 @@ import java.util.stream.Collectors;
  * <tr><td>100K</td> <td>22 ms</td>    <td>0.5 μs</td>  <td>688 ms</td></tr>
  * </table>
  *
- * Linear scan is the safer floor: 3-32× faster than cold Tetree at every
- * measured N, with predictable latency that does not collapse under cache
- * pressure. It does sacrifice the cache-hit fast path (which would have given
- * sub-μs latency for steady-state cycled queries) — and the N=100K linear-scan
- * cost (22 ms) does exceed the 5 ms stress threshold from Phase 0 Step 4. The
- * deliberate choice (Phase 0 Step 5, post-cold-cache-measurement) is to accept
- * the stress-threshold regression in exchange for predictability across all
- * cache states.
+ * Linear scan is 3-32x faster than the cold Tetree at every measured N, with predictable latency under cache
+ * pressure. It gives up the cache-hit fast path, and the N=100K linear-scan cost (22 ms) exceeds the 5 ms stress
+ * threshold from Phase 0 Step 4. That trade was accepted in Phase 0 Step 5.
  * <p>
- * Final dispatch policy: ALL read paths use the flat map. The Tetree mirror
- * is retained for the architectural option but does no reads. A follow-up
- * decision to remove it entirely is out of scope for this iteration.
+ * <b>No Tetree mirror (Luciferase-ilong).</b> The index used to keep a Tetree that {@code insert}, {@code remove}
+ * and {@code updatePosition} wrote and no query read. Every move paid a Tetree update for it, and the Tetree's
+ * non-negative-coordinate check made {@code MoveProtocol.move} throw {@link IllegalArgumentException} before the
+ * neighbours were notified, so a structure no query read imposed a precondition on VON positions. The mirror, the
+ * {@code updatePosition} call that fed it (a {@link Node} reads its position dynamically, so the call changed
+ * nothing a query sees) and the constructor that took the mirror's refinement level are gone. A node may have any
+ * finite position, negative coordinates included. A future Tetree-backed read path would have to bring its own index
+ * and show, with a benchmark at the node counts VON uses, that it beats the scan.
  * <p>
- * <b>What about closing {@code Luciferase-gig} and {@code Luciferase-ay7}?</b>
- * The architectural integration with Tetree exists; future workloads that
- * actually benefit from spatial pruning (small radius, very large N, or queries
- * that don't iterate every candidate) can route through the Tetree path
- * directly. The dispatch policy is conservative for VoN's measured workload,
- * not a rejection of the spatial-index option.
+ * <b>Public API.</b> The two-argument constructor is the only one.
  * <p>
- * <b>Public API preserved.</b> Existing callers using the two-argument
- * constructor continue to work; the spatial level is computed from the
- * {@code aoiRadius} via {@link SpatialLevelHeuristic#computeDefault(float)}.
- * A three-argument constructor lets deployments pin an explicit level.
- * <p>
- * <b>Behavioral contract change vs the pre-mj7 implementation.</b>
- * {@link #updatePosition(UUID, Point3d)} is no longer a no-op — it propagates
- * the new centroid to the {@code Tetree} mirror. No query reads that mirror
- * ({@link #findKNearest} and {@link #findClosestTo} scan the flat map, which
- * reads each {@link Node}'s position dynamically), so the call only keeps the
- * mirror consistent for a future Tetree-backed read path. The flat map's
- * stored {@link Node} reference is unchanged.
- * <p>
- * <b>Coordinate domain.</b> {@link Tetree} requires non-negative coordinates
- * (tetrahedral SFC root is the positive octant). Callers must supply positions
- * in {@code [0, +&infin;)}<sup>3</sup>. Negative components produce an
- * {@link IllegalArgumentException} from the Tetree mirror write in
- * {@link #insert} / {@link #updatePosition}.
- * <p>
- * Thread-safe: {@link ConcurrentHashMap} for the flat store (all reads),
- * {@link Tetree}'s internal read/write locking for the mirror (writes only).
+ * Thread-safe: {@link ConcurrentHashMap} for the flat store.
  *
  * @author hal.hildebrand
  */
 public class SpatialNeighborIndex {
 
-    private final Tetree<UUIDEntityID, Node> tetree;
     private final ConcurrentHashMap<UUID, Node> nodes;
-    private final byte                          spatialLevel;
     private final float                         aoiRadius;
     private final float                         boundaryBuffer;
 
     /**
-     * Create a spatial neighbor index with the default heuristic-derived spatial level.
-     * <p>
-     * The spatial level is computed via
-     * {@link SpatialLevelHeuristic#computeDefault(float)} from {@code aoiRadius}. For
-     * the canonical VoN configuration ({@code aoiRadius = 50}, world extent
-     * {@code 200}) this resolves to level {@code 18} (cell-edge 8 units). The level
-     * is used only when writing the Tetree mirror ({@link #insert},
-     * {@link #updatePosition}); every query ({@link #findKNearest},
-     * {@link #findWithinRadius}, ...) scans the flat map and ignores it.
+     * Create a spatial neighbor index.
      *
      * @param aoiRadius      Area of Interest radius
      * @param boundaryBuffer Additional buffer for boundary detection
      */
     public SpatialNeighborIndex(float aoiRadius, float boundaryBuffer) {
-        this(aoiRadius, boundaryBuffer, SpatialLevelHeuristic.computeDefault(aoiRadius));
-    }
-
-    /**
-     * Create a spatial neighbor index with an explicit Tetree refinement level.
-     * <p>
-     * Use this constructor when the deployment's AoI distribution diverges from the
-     * heuristic-derived default. The level only affects where entities are
-     * stored in the write-only Tetree mirror; no query result depends on it.
-     *
-     * @param aoiRadius      Area of Interest radius
-     * @param boundaryBuffer Additional buffer for boundary detection
-     * @param spatialLevel   Tetree refinement level for indexed entities
-     */
-    public SpatialNeighborIndex(float aoiRadius, float boundaryBuffer, byte spatialLevel) {
         this.aoiRadius      = aoiRadius;
         this.boundaryBuffer = boundaryBuffer;
-        this.spatialLevel   = spatialLevel;
-        this.tetree         = new Tetree<>(new UUIDGenerator());
         this.nodes          = new ConcurrentHashMap<>();
     }
 
     /**
-     * Insert a node into both stores.
+     * The Area of Interest radius this index was built with: bubbles whose centroids lie within it of a bubble are
+     * its neighbours ({@link JoinProtocol}, {@link MoveProtocol}).
      *
-     * @param node VON node to insert. Its centroid (returned by {@link Node#position()})
-     *             must have non-negative coordinates &mdash; Tetree constraint.
+     * @return the AOI radius
+     */
+    public float aoiRadius() {
+        return aoiRadius;
+    }
+
+    /**
+     * Insert a node into the index.
+     *
+     * @param node VON node to insert
      */
     public void insert(Node node) {
-        tetree.insert(new UUIDEntityID(node.id()), toPoint3f(node.position()), spatialLevel, node);
         nodes.put(node.id(), node);
     }
 
     /**
-     * Remove a node from both stores.
+     * Remove a node from the index.
      *
      * @param nodeId Node UUID to remove
      */
     public void remove(UUID nodeId) {
-        tetree.removeEntity(new UUIDEntityID(nodeId));
         nodes.remove(nodeId);
     }
 
     /**
-     * Get a node by ID. Reads from the flat map for direct {@code O(1)} lookup
-     * without the Tetree's per-cell traversal overhead.
+     * Get a node by ID: a direct {@code O(1)} map lookup.
      *
      * @param nodeId Node UUID
      * @return Node or null if not found
      */
     public Node get(UUID nodeId) {
         return nodes.get(nodeId);
-    }
-
-    /**
-     * Update the Tetree mirror to reflect a new centroid.
-     * <p>
-     * The flat map's stored {@link Node} reference is unchanged (the {@link Node}
-     * reads its position dynamically), and every query scans the flat map, so
-     * query results do not depend on this call. It keeps the write-only Tetree
-     * mirror at the node's current centroid; callers that move a node's centroid
-     * should still invoke it so a future Tetree-backed read path starts from a
-     * consistent mirror.
-     *
-     * @param nodeId      Node UUID
-     * @param newPosition New centroid position (must have non-negative coordinates)
-     */
-    public void updatePosition(UUID nodeId, Point3d newPosition) {
-        tetree.updateEntity(new UUIDEntityID(nodeId), toPoint3f(newPosition), spatialLevel);
     }
 
     /**
@@ -229,7 +152,7 @@ public class SpatialNeighborIndex {
      * Find k nearest nodes to a position. Linear scan of the flat map with a
      * bounded max-heap of size k.
      * <p>
-     * See {@link #findClosestTo} for the cold-cache rationale. Algorithm is
+     * See the class JavaDoc for the cold-cache rationale. Algorithm is
      * O(N log k) — efficient for the small k typical in VoN
      * ({@code k = 10}). Returns at most k nodes sorted closest-first.
      *
@@ -367,19 +290,8 @@ public class SpatialNeighborIndex {
 
     @Override
     public String toString() {
-        return String.format("SpatialNeighborIndex{nodes=%d, level=%d, aoiRadius=%.2f, boundaryBuffer=%.2f}",
-                             size(), spatialLevel, aoiRadius, boundaryBuffer);
-    }
-
-    // ==================== private helpers ====================
-
-    /**
-     * Convert a JavaFX double-precision {@link Point3d} to a vecmath single-precision
-     * {@link Point3f} for Tetree consumption. Float-mantissa precision (~7 decimal
-     * digits) is sufficient for VoN's 200-unit world.
-     */
-    private static Point3f toPoint3f(Point3d p) {
-        return new Point3f((float) p.getX(), (float) p.getY(), (float) p.getZ());
+        return String.format("SpatialNeighborIndex{nodes=%d, aoiRadius=%.2f, boundaryBuffer=%.2f}",
+                             size(), aoiRadius, boundaryBuffer);
     }
 
 }

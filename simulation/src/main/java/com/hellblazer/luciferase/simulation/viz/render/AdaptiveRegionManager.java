@@ -71,6 +71,18 @@ public class AdaptiveRegionManager {
 
     private volatile Clock clock = Clock.system();
 
+    // Backfill metrics (Luciferase-n4pik): runs that found dirty regions, builds they asked for, regions
+    // they skipped for queue pressure, and the builds the latest run asked for.
+    private final AtomicLong backfillRuns = new AtomicLong();
+    private final AtomicLong backfillBuildsScheduled = new AtomicLong();
+    private final AtomicLong backfillRegionsSkipped = new AtomicLong();
+    private volatile int lastBackfillScheduled;
+
+    // Test seams (each fires once, on the thread that completes a build)
+    volatile Runnable beforeStaleCheckHook;   // before the finished build's staleness check
+    volatile Runnable beforeDirtyClearHook;   // between the staleness check and the dirty clear
+    volatile Runnable betweenCountAndDirtyHook;   // in markModified, after the count goes up and before the dirty mark
+
     // Phase 2 components (setter injection)
     private volatile RegionBuilder builder;
     private volatile RegionCache cache;
@@ -146,30 +158,37 @@ public class AdaptiveRegionManager {
     public void scheduleBuild(RegionId region, boolean visible) {
         if (builder == null) {
             log.debug("Builder not wired, skipping build for region {}", region);
-            buildNotCompleted(region, false);
+            buildNotCompleted(region, visible, false);
             return;
         }
 
         var state = regions.get(region);
         if (state == null) {
             log.debug("Region {} state is null, skipping build", region);
-            buildNotCompleted(region, false);
+            buildNotCompleted(region, visible, false);
             return;
         }
 
-        if (state.entities().isEmpty()) {
-            log.debug("Region {} has no entities, skipping build", region);
-            buildNotCompleted(region, false);
+        // A region that holds no entity and was never built has nothing to show or to replace. One that was
+        // built and has since emptied is built again with no entities: the empty frame replaces the cached
+        // one, so clients stop showing entities that left (Luciferase-7qreh). Do not ask the streamer to
+        // retry here; an empty region would only spend its retries.
+        if (state.entities().isEmpty() && state.buildVersion().get() == 0) {
+            log.debug("Region {} has no entities and was never built, skipping build", region);
+            buildNotCompleted(region, visible, false);
             return;
         }
 
         // Check cache first. A cached build is current only while the region is clean: a dirty region
         // changed after its last build, so the cached copy is stale and the region is rebuilt.
+        // The streamer is asked to retry, not just told: if the build that cached this region completed
+        // before the streamer recorded its request, nothing else offers the cached frame to the client
+        // that is waiting for it, and the retry does (Luciferase-n4pik).
         if (cache != null) {
             var cacheKey = new RegionCache.CacheKey(region, 0);
             if (!state.dirty().get() && cache.get(cacheKey).isPresent()) {
                 log.debug("Region {} LOD 0 found in cache and clean, skipping build", region);
-                buildNotCompleted(region, false);
+                buildNotCompleted(region, visible, true);
                 return;
             }
         }
@@ -201,13 +220,25 @@ public class AdaptiveRegionManager {
         try {
             builder.build(request).whenComplete((builtRegion, error) -> {
                 if (error != null) {
-                    log.error("Build failed for region {}: {}", region, error.getMessage());
-                    buildNotCompleted(region, true);
+                    var cause = error instanceof java.util.concurrent.CompletionException && error.getCause() != null
+                                ? error.getCause() : error;
+                    if (cause instanceof RegionBuilder.BuildQueueFullException) {
+                        // An invisible build evicted to make room for a visible one: expected under load.
+                        log.debug("Build for region {} evicted: {}", region, cause.getMessage());
+                    } else {
+                        log.error("Build failed for region {}: {}", region, cause.getMessage());
+                    }
+                    buildNotCompleted(region, visible, true);
                 } else {
                     // Check if region was modified during the build. If so, the result is stale: do not
                     // cache it as current, and build again from the entities as they are now. After
                     // MAX_STALE_DISCARDS discards the next result is kept, so a region that keeps changing
                     // still reaches its clients; it stays dirty and the backfill rebuilds it.
+                    var staleHook = beforeStaleCheckHook;
+                    if (staleHook != null) {
+                        beforeStaleCheckHook = null;
+                        staleHook.run();
+                    }
                     long currentModCount = state.modificationCount().get();
                     boolean stale = currentModCount != modCountAtBuildStart;
                     if (stale) {
@@ -222,9 +253,20 @@ public class AdaptiveRegionManager {
                     }
                     state.staleDiscards().set(0);
 
-                    // A kept stale build leaves the region dirty; a current one marks it clean
+                    // A kept stale build leaves the region dirty; a current one marks it clean. An entity change
+                    // can land between the check above and the clear: it increments the modification count
+                    // before it sets dirty, so re-reading the count after the clear sees every change whose
+                    // dirty mark the clear could have erased, and puts the mark back (compare-and-clear).
                     if (!stale) {
+                        var hook = beforeDirtyClearHook;
+                        if (hook != null) {
+                            beforeDirtyClearHook = null;
+                            hook.run();
+                        }
                         state.dirty().set(false);
+                        if (state.modificationCount().get() != modCountAtBuildStart) {
+                            state.dirty().set(true);
+                        }
                     }
                     // Stamp the monotonic build version
                     var version = state.buildVersion().incrementAndGet();
@@ -254,7 +296,7 @@ public class AdaptiveRegionManager {
             });
         } catch (RegionBuilder.BuildQueueFullException | RegionBuilder.CircuitBreakerOpenException e) {
             log.warn("Failed to schedule build for region {}: {}", region, e.getMessage());
-            buildNotCompleted(region, true);
+            buildNotCompleted(region, visible, true);
         }
     }
 
@@ -263,10 +305,21 @@ public class AdaptiveRegionManager {
      * build and, when {@code retry} is set, asks again (Luciferase-8znoq.89). The streamer records a region
      * as pending from its request until {@code onRegionBuilt}; without this call every ending other than
      * success left the region pending, and the viewport diff reports a region as added only once.
+     * <p>
+     * Only a visible build is the streamer's own request. An invisible one is a backfill build: the next
+     * backfill is its retry, and telling the streamer would clear the pending mark of a build the streamer
+     * has in flight for the same region, so the next cycle would build it twice (Luciferase-n4pik).
+     * <p>
+     * Whatever the ending, the run of stale discards is over (Luciferase-n4pik): the next build of the
+     * region starts with its full allowance.
      */
-    private void buildNotCompleted(RegionId region, boolean retry) {
+    private void buildNotCompleted(RegionId region, boolean visible, boolean retry) {
+        var state = regions.get(region);
+        if (state != null) {
+            state.staleDiscards().set(0);
+        }
         var streamer = regionStreamer;
-        if (streamer != null) {
+        if (visible && streamer != null) {
             streamer.onBuildNotCompleted(region, retry);
         }
     }
@@ -305,6 +358,7 @@ public class AdaptiveRegionManager {
         int maxQueueDepth = builder.getMaxQueueDepth();
         int queueThreshold = (int) (maxQueueDepth * 0.8);
         int skipped = 0;
+        int scheduled = 0;
 
         for (var region : dirty) {
             int currentDepth = builder.getQueueDepth();
@@ -317,13 +371,39 @@ public class AdaptiveRegionManager {
                 continue;
             }
             scheduleBuild(region, false);  // invisible = low priority
+            scheduled++;
         }
+
+        backfillRuns.incrementAndGet();
+        backfillBuildsScheduled.addAndGet(scheduled);
+        backfillRegionsSkipped.addAndGet(skipped);
+        lastBackfillScheduled = scheduled;
 
         if (skipped > 0) {
             log.warn("Skipped {} dirty regions due to queue backpressure", skipped);
         }
 
         return skipped;
+    }
+
+    /** Backfill runs that found at least one dirty region. */
+    public long backfillRuns() {
+        return backfillRuns.get();
+    }
+
+    /** Builds all backfill runs asked for. */
+    public long backfillBuildsScheduled() {
+        return backfillBuildsScheduled.get();
+    }
+
+    /** Dirty regions backfill runs skipped because the build queue was past 80% of its depth. */
+    public long backfillRegionsSkipped() {
+        return backfillRegionsSkipped.get();
+    }
+
+    /** Builds the latest backfill run asked for. */
+    public int lastBackfillScheduled() {
+        return lastBackfillScheduled;
     }
 
     /**
@@ -358,20 +438,23 @@ public class AdaptiveRegionManager {
         var newRegion = regionForPosition(x, y, z);
         var oldRegion = entityRegionMap.get(entityId);
 
+        boolean oldEmptied = false;
         if (oldRegion != null && !oldRegion.equals(newRegion)) {
             // Entity crossed region boundary
             var oldState = regions.get(oldRegion);
             if (oldState != null) {
-                oldState.entities.removeIf(e -> e.id().equals(entityId));
-                oldState.dirty.set(true);
-                oldState.modificationCount.incrementAndGet();
-                oldState.lastModifiedMs = clock.currentTimeMillis();
+                synchronized (oldState.entities) {
+                    oldState.entities.removeIf(e -> e.id().equals(entityId));
+                    oldEmptied = oldState.entities.isEmpty();
+                    markModified(oldState);
+                }
                 log.debug("Entity {} moved from region {} to {}", entityId, oldRegion, newRegion);
             }
         }
 
         var newState = regions.computeIfAbsent(newRegion, this::createRegionState);
 
+        boolean newRefilled;
         // The capacity check and the subsequent add must be atomic for a given
         // region. entities is a CopyOnWriteArrayList (read-optimized, not a
         // thread-safe mutator): concurrent updateEntity() calls for different
@@ -386,17 +469,66 @@ public class AdaptiveRegionManager {
                         "Region %s has reached maximum entity limit of %d. Cannot add entity %s",
                         newRegion, maxEntitiesPerRegion, entityId));
             }
+            newRefilled = newState.entities.isEmpty();
 
             // Update or add entity in new region
             var position = new EntityPosition(entityId, x, y, z, type);
             newState.entities.removeIf(e -> e.id().equals(entityId));  // Remove old position
             newState.entities.add(position);
-            newState.dirty.set(true);
-            newState.modificationCount.incrementAndGet();
-            newState.lastModifiedMs = clock.currentTimeMillis();
+            markModified(newState);
         }
 
         entityRegionMap.put(entityId, newRegion);
+
+        // A built region that just emptied or refilled is rebuilt now for the clients viewing it, so they
+        // do not wait for the periodic backfill (Luciferase-7qreh). The build runs after the locks above.
+        if (oldEmptied) {
+            occupancyChanged(oldRegion);
+        }
+        if (newRefilled && newState.buildVersion.get() > 0) {
+            occupancyChanged(newRegion);
+        }
+    }
+
+    /**
+     * Mark a region dirty without changing its entities, so the next backfill rebuilds it. Used when on-demand
+     * builds of a clean region keep failing: the backfill builds only dirty regions.
+     *
+     * @param region Region to rebuild on the next backfill; ignored if the region has no state
+     */
+    public void markDirty(RegionId region) {
+        var state = regions.get(region);
+        if (state != null) {
+            state.dirty.set(true);
+        }
+    }
+
+    /**
+     * Record that a region's entities changed. The modification count goes up before the dirty mark is
+     * set: a build that finishes in between then sees the changed count and puts the mark back, so a change
+     * is never left clean (compare-and-clear in {@link #scheduleBuild}).
+     */
+    private void markModified(RegionState state) {
+        state.modificationCount.incrementAndGet();
+        var hook = betweenCountAndDirtyHook;
+        if (hook != null) {
+            hook.run();
+        }
+        state.dirty.set(true);
+        state.lastModifiedMs = clock.currentTimeMillis();
+    }
+
+    /**
+     * A region that was built has just become empty or non-empty. Ask the streamer to rebuild it if a
+     * client is viewing it: an empty build replaces the cached frame so the client stops showing entities
+     * that left, and a refill reaches the client without waiting for the backfill (Luciferase-7qreh).
+     */
+    private void occupancyChanged(RegionId region) {
+        var state = regions.get(region);
+        var streamer = regionStreamer;
+        if (streamer != null && state != null && state.buildVersion.get() > 0) {
+            streamer.onRegionOccupancyChanged(region);
+        }
     }
 
     /**
@@ -411,11 +543,16 @@ public class AdaptiveRegionManager {
         if (region != null) {
             var state = regions.get(region);
             if (state != null) {
-                state.entities.removeIf(e -> e.id().equals(entityId));
-                state.dirty.set(true);
-                state.modificationCount.incrementAndGet();
-                state.lastModifiedMs = clock.currentTimeMillis();
+                boolean emptied;
+                synchronized (state.entities) {
+                    state.entities.removeIf(e -> e.id().equals(entityId));
+                    emptied = state.entities.isEmpty();
+                    markModified(state);
+                }
                 log.debug("Entity {} removed from region {}", entityId, region);
+                if (emptied) {
+                    occupancyChanged(region);
+                }
             }
         }
     }

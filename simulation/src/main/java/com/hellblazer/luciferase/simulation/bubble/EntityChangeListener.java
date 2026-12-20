@@ -5,6 +5,10 @@ import javax.vecmath.Point3f;
 /**
  * Observer interface for entity lifecycle changes.
  * Enables loose coupling between entity store and bounds tracker.
+ * <p>
+ * The store calls a listener on the thread that changed the entity, with the store's mutation lock held. A listener
+ * must be quick and must not wait on another thread that needs this store: that thread would wait for the lock the
+ * listener's caller holds.
  *
  * @author hal.hildebrand
  */

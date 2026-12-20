@@ -3,6 +3,7 @@
  */
 package com.hellblazer.luciferase.simulation.ghost;
 
+import com.hellblazer.luciferase.simulation.von.transport.LogText;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.ExternalBubbleTracker;
@@ -226,7 +227,7 @@ public class BubbleGhostManager<ID extends EntityID, Content> {
         if (optimizer.shouldBypassGhostSync(bubble.id(), neighborBubble)) {
             // Same server - no ghost needed, direct access will be used
             log.debug("Skipping ghost creation for entity {} to neighbor {} (same-server bypass)",
-                      entityId.toDebugString(), neighborBubble);
+                      LogText.bounded(entityId.toDebugString()), neighborBubble);
             return;
         }
 

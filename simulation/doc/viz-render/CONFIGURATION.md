@@ -1,11 +1,11 @@
 # Configuration Guide
 
 **Version:** 1.0.0
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
 
 ## Overview
 
-`RenderingServerConfig` is an immutable record. It holds the listen port, the upstream list, the region level, and five sub-records: `SecurityConfig`, `CacheConfig`, `BuildConfig`, `StreamingConfig` and `PerformanceConfig`. The record also has `maxEntitiesPerRegion`, `worldMin` and `worldMax`. Sub-records have no `with*` methods. To change one value, construct a new record.
+`RenderingServerConfig` is an immutable record. It holds the listen port, the upstream list, the region level, and five sub-records: `SecurityConfig`, `CacheConfig`, `BuildConfig`, `StreamingConfig` and `PerformanceConfig`. The record also has `maxEntitiesPerRegion`, `worldMin`, `worldMax`, `bindHost`, `allowedOrigins` and `trustedProxies`. Sub-records have no `with*` methods. To change one value, construct a new record.
 
 ## Factory methods
 
@@ -31,9 +31,14 @@ public record RenderingServerConfig(
     StreamingConfig streaming,
     PerformanceConfig performance,
     float worldMin,                  // world bounds, applied to all axes
-    float worldMax
+    float worldMax,
+    String bindHost,                 // listen address; null or blank = loopback (127.0.0.1)
+    List<String> allowedOrigins,     // browser origins that may call POST /api/ws-ticket and open /ws/render (empty: no CORS; the upgrade then admits loopback origins on a keyless server and any origin on a keyed one)
+    List<String> trustedProxies      // proxy IP addresses whose X-Forwarded-For is believed; empty = ignore the header
 )
 ```
+
+The constructors of the first eleven, twelve and thirteen components are available: `bindHost` null (loopback), no `allowedOrigins` and no `trustedProxies`. **An existing 11-argument construction that was reachable from other machines now binds loopback only.** Add `.withBindHost("0.0.0.0")` (or an interface address) to keep exposing it, with an API key and TLS.
 
 | Field | `secureDefaults` | `testing` | Enforced |
 |-------|------------------|-----------|----------|
@@ -41,6 +46,27 @@ public record RenderingServerConfig(
 | `regionLevel` | 4 (16 per axis) | 2 (4 per axis) | Yes. No range check in code. |
 | `maxEntitiesPerRegion` | 10,000 | 1,000 | Yes. Enforced by `AdaptiveRegionManager.updateEntity`. |
 | `worldMin` / `worldMax` | 0.0 / 1024.0 | 0.0 / 1024.0 | Yes |
+| `bindHost` | null (loopback) | null (loopback) | Yes. See Bind address. |
+| `allowedOrigins` | empty | empty | Yes. See Cross-origin ticket requests. |
+| `trustedProxies` | empty | empty | Yes. See Behind a reverse proxy. |
+
+### Bind address
+
+The HTTP and WebSocket listener binds `bindHost`. When it is null or blank the server binds loopback (`127.0.0.1`), so only processes on the same machine can connect. That is the same default the VON socket transport uses. The factory methods do not set it.
+
+To accept connections from other machines, set it: `config.withBindHost("0.0.0.0")` listens on every interface, and an interface address such as `10.0.0.5` listens on that one. Set an API key and TLS at the same time (see [SECURITY.md](SECURITY.md)). `start()` logs a separate warning for each of the two that is missing when the listener is not loopback (no API key; no TLS), and still starts. `validate()` refuses both, so call it where the configuration is built. A TLS listener binds the same host and port as a plain one. `RenderingServerConfig.effectiveBindHost()` returns the address that will be used and `exposedBeyondLoopback()` says whether it accepts other machines.
+
+A loopback bind also keeps another local process from answering in the server's place: on macOS a process holding `127.0.0.1:P` shadows a wildcard listener on `P`, but cannot hold a port the server has already bound on `127.0.0.1`.
+
+### Cross-origin ticket requests
+
+The rendering server serves no pages. `voxel-viewer.html` comes from the visualization servers (or any static host), so its ticket request to `POST /api/ws-ticket` is cross-origin; it is same-origin only behind a reverse proxy that puts both under one origin. List the page's origins in `allowedOrigins`: `config.withAllowedOrigins(List.of("http://localhost:8080"))`. Entries are exact origins (scheme, host, port; no path, no trailing slash, no `*`) and the constructor refuses anything else. The server answers CORS on that one path only. With the list empty, a browser page on another origin cannot read a ticket (its `fetch` fails as a network error) and only non-browser clients, or a page behind a same-origin proxy, can obtain one. See [API.md](API.md#authentication).
+
+The same list gates the WebSocket upgrade. A server with no API key admits a browser page only from a loopback origin or a listed one (403 otherwise); a page opened from `file://` has the origin `null` and needs to be served from `http://localhost` or listed. A server with a key and a non-empty list refuses unlisted origins unless they match the request's `Host`. A client that sends no `Origin` header is never refused. Independently, a server bound to loopback refuses with 403 any request, REST or upgrade, whose `Host` is not `localhost`, a loopback literal or the host of a listed origin (DNS rebinding); a server bound beyond loopback does not check `Host`. Behind a proxy that passes the public name in `Host`, list the public origin. See [SECURITY.md](SECURITY.md#layer-2-api-key-authentication).
+
+### Behind a reverse proxy
+
+`config.withTrustedProxies(List.of("10.0.0.5"))` makes the server read `X-Forwarded-For` when the direct peer is that address, and count the rate limit and the failed-attempt lockout against the client it names instead of against the proxy. Entries are IP address literals (no names, no ranges); the constructor refuses anything else. With the list empty (the default) the header is ignored. List only addresses that no other program can connect from, and make sure the proxy appends to `X-Forwarded-For` or adds its own line (every line is read, joined in order). A peer that is not listed is never believed. See [SECURITY.md](SECURITY.md#layer-2-api-key-authentication).
 
 ### Region grid
 
@@ -102,15 +128,17 @@ var security = new SecurityConfig(apiKey, true, true,
 ## CacheConfig
 
 ```java
-public record CacheConfig(long maxCacheMemoryBytes)
+public record CacheConfig(long maxCacheMemoryBytes, long maxPinnedBytes)
 ```
+
+`new CacheConfig(maxCacheMemoryBytes)` leaves `maxPinnedBytes` at 0, which means the default: the 10% of `maxCacheMemoryBytes` that the unpinned tier leaves free. A positive value sets the pinned cap in bytes. A region that would take pinned memory past the cap stays in the unpinned tier, evictable, and is counted in `pinsRefused`.
 
 | Factory | Value |
 |---------|-------|
 | `defaults()` | 256 MiB (268,435,456 bytes) |
 | `testing()` | 16 MiB |
 
-`RegionCache` uses this value as the total memory limit. Its Caffeine tier is weighted to 90% of the limit. Above 90% of the limit the cache evicts down to 75% (emergency eviction). The region cache TTL is `PerformanceConfig.regionCacheTtlMs`.
+`RegionCache` uses this value as the total memory limit. Its Caffeine tier is weighted to 90% of the limit, and pinned regions (those a client views) are capped separately at `maxPinnedBytes`, by default the remaining 10%. Above 90% of the limit the cache evicts down to 75% (emergency eviction). The region cache TTL is `PerformanceConfig.regionCacheTtlMs`.
 
 ## BuildConfig
 
@@ -134,7 +162,7 @@ public record BuildConfig(
 | `circuitBreakerTimeoutMs` | 60,000 | 10,000 |
 | `circuitBreakerFailureThreshold` | 3 | 3 |
 
-Used by `RegionBuilder`. A full queue rejects an invisible build. A visible build evicts the lowest-priority invisible build if one is queued. A region whose failure count is at or above the threshold is blocked for `circuitBreakerTimeoutMs` after its last failure.
+Used by `RegionBuilder`. **If you raise `circuitBreakerTimeoutMs` above about 62 s**, note that `RegionStreamer` asks again for a region whose build was refused only twelve times, over 62.7 s (100 ms doubling to a 10 s cap, not derived from this setting); it then leaves the region to the 10-second backfill, which builds it once the breaker allows. The region is late, not lost, but clients wait for the backfill. A full queue rejects an invisible build. A visible build evicts the lowest-priority invisible build if one is queued. A region whose failure count is at or above the threshold is blocked for `circuitBreakerTimeoutMs` after its last failure.
 
 `secureDefaults()` uses `BuildConfig.defaults()`, so the build pool has one thread unless the caller sets a larger value.
 
@@ -239,8 +267,10 @@ var config = new RenderingServerConfig(
         new float[]{100f, 300f, 700f}, 3,
         30_000L, 30, true, 100, 65_536),
     PerformanceConfig.defaults(),
-    0.0f, 1024.0f);
-config.validate();
+    0.0f, 1024.0f)
+    .withBindHost("0.0.0.0")                     // reachable from other machines; the default is loopback
+    .withAllowedOrigins(List.of("https://viz.internal:8443"));  // pages that fetch tickets cross-origin
+config.validate();                               // refuses 0.0.0.0 without an API key and TLS
 
 new RenderingServer(config).start();
 ```
@@ -258,4 +288,4 @@ Staging or production: build the record as in the example above. An API key requ
 ---
 
 **Document Version:** 1.0.0
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20

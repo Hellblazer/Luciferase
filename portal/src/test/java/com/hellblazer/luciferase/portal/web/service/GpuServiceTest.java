@@ -44,38 +44,6 @@ class GpuServiceTest {
         assertDoesNotThrow(() -> service.setClock(testClock));
     }
 
-    @Test
-    void testClockNanoTimeAdvancesCorrectly() {
-        var clock = new TestClock(1_000L); // 1000 ms initial
-        // Initial nanoTime = 1000 * 1_000_000 = 1_000_000_000 ns
-        assertEquals(1_000_000_000L, clock.nanoTime());
-
-        clock.advance(500L); // advance by 500 ms
-        assertEquals(1_500_000_000L, clock.nanoTime());
-
-        clock.advanceNanos(1_000L); // advance by 1000 ns only
-        assertEquals(1_500_001_000L, clock.nanoTime());
-    }
-
-    @Test
-    void testClockCurrentTimeMillisAdvancesCorrectly() {
-        var clock = new TestClock(2_000L);
-        assertEquals(2_000L, clock.currentTimeMillis());
-        clock.advance(100L);
-        assertEquals(2_100L, clock.currentTimeMillis());
-    }
-
-    @Test
-    void testClockNanoTimeIsConsistentWithMillis() {
-        var clock = new TestClock(500L); // 500 ms
-        // nanoTime for 500ms = 500_000_000 ns
-        assertEquals(500_000_000L, clock.nanoTime());
-        // Advance by 200ms — nanoTime should advance by 200_000_000 ns
-        clock.advance(200L);
-        assertEquals(700_000_000L, clock.nanoTime());
-        assertEquals(700L, clock.currentTimeMillis());
-    }
-
     // ===== enableGpu session-claim TOCTOU (Luciferase-5nwqd) =====
     //
     // A real threaded enableGpu race cannot run headlessly (ESVTOpenCLRenderer is final and

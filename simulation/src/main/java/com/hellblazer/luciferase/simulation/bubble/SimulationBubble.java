@@ -76,6 +76,8 @@ public class SimulationBubble {
 
     private static final Logger log = LoggerFactory.getLogger(SimulationBubble.class);
 
+    private final RefusedMoveLog refusedPositions = new RefusedMoveLog();
+
     /**
      * Tracks the controller most recently registered with the global {@link com.hellblazer.primeMover.Kairos}
      * state. Used solely to detect and warn on the last-writer-wins overwrite described in the class
@@ -285,6 +287,11 @@ public class SimulationBubble {
         return controller;
     }
 
+    /** How many entity moves the bubble's store has refused since this simulation was created. */
+    long refusedPositionCount() {
+        return refusedPositions.total();
+    }
+
     /**
      * Clean up velocity entries for entities that no longer exist.
      * <p>
@@ -373,9 +380,6 @@ public class SimulationBubble {
                 deltaTime
             );
 
-            // Store velocity for next tick
-            velocities.put(entity.id(), newVelocity);
-
             // Compute new position
             var newPosition = new Point3f(entity.position());
             newPosition.x += newVelocity.x * deltaTime;
@@ -387,8 +391,22 @@ public class SimulationBubble {
             newPosition.y = worldBounds.clamp(newPosition.y);
             newPosition.z = worldBounds.clamp(newPosition.z);
 
-            // Update position in bubble
-            bubble.updateEntityPosition(entity.id(), newPosition);
+            // Update position in bubble. The store refuses a position it cannot index (NaN, infinite, negative);
+            // one refused entity stays where it was and does not stop the tick for the others (Luciferase-bh09s).
+            try {
+                bubble.updateEntityPosition(entity.id(), newPosition);
+            } catch (IllegalArgumentException refused) {
+                var logged = refusedPositions.record(entity.id());
+                if (logged != null) {
+                    log.warn("Entity {} stays at {}: its new position {} was refused: {} ({}; logged first and every {}th)",
+                             entity.id(), entity.position(), newPosition, refused.getMessage(), logged.describe(),
+                             RefusedMoveLog.EVERY);
+                }
+                continue;
+            }
+
+            // Store velocity for next tick
+            velocities.put(entity.id(), newVelocity);
         }
 
         // 3. Record metrics

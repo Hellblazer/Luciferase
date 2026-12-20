@@ -49,7 +49,7 @@ class TopologyExecutorTest {
 
     @BeforeEach
     void setUp() {
-        bubbleGrid = new TetreeBubbleGrid((byte) 2);
+        bubbleGrid = new TetreeBubbleGrid((byte) 21);
         accountant = new EntityAccountant();
         metrics = new TopologyMetrics();
         executor = new TopologyExecutor(bubbleGrid, accountant, metrics);
@@ -58,7 +58,7 @@ class TopologyExecutorTest {
     @Test
     void testExecuteSplitProposal() {
         // Create bubble with >5000 entities
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
         addEntities(bubble, 5100);
 
@@ -132,7 +132,7 @@ class TopologyExecutorTest {
     @Test
     void testExecuteMoveProposal() {
         // Create bubble with entities
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
         addEntities(bubble, 500);
 
@@ -167,7 +167,7 @@ class TopologyExecutorTest {
         // Execute
         var result = executor.execute(proposal);
 
-        // Bubble relocation is deferred (Luciferase-0frcy.123): the executor must NOT
+        // Bubble relocation is not implemented, and nothing plans it: the executor must NOT
         // report success for an unimplemented no-op move. It rolls back and reports failure.
         assertFalse(result.success(), "Move must report failure while relocation is unimplemented");
         assertTrue(result.message().contains("not yet implemented"),
@@ -190,7 +190,7 @@ class TopologyExecutorTest {
      */
     @Test
     void testRemovedBubbleMoveNoNpe() {
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
         addEntities(bubble, 100);
 
@@ -214,7 +214,7 @@ class TopologyExecutorTest {
      */
     @Test
     void testSplitEntitiesMovedPositive() {
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
         addEntities(bubble, 5100);
 
@@ -305,7 +305,7 @@ class TopologyExecutorTest {
      */
     @Test
     void testDegenerateSplitPlaneHandled() {
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
         addEntities(bubble, 5100);
 
@@ -326,7 +326,7 @@ class TopologyExecutorTest {
     @Test
     void testExecuteValidatesEntityConservation() {
         // Create bubble with entities
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
         addEntities(bubble, 5100);
 
@@ -386,7 +386,7 @@ class TopologyExecutorTest {
     @Test
     void testExecuteSerializesOperations() {
         // Create bubble
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
         addEntities(bubble, 5100);
 
@@ -479,7 +479,7 @@ class TopologyExecutorTest {
 
         // First run - use merge operation which works reliably
         var testClock1 = new TestClock(fixedTime);
-        var bubbleGrid1 = new TetreeBubbleGrid((byte) 2);
+        var bubbleGrid1 = new TetreeBubbleGrid((byte) 21);
         var accountant1 = new EntityAccountant();
         var executor1 = new TopologyExecutor(bubbleGrid1, accountant1, new TopologyMetrics());
         executor1.setClock(testClock1);
@@ -501,7 +501,7 @@ class TopologyExecutorTest {
 
         // Second run with same clock time
         var testClock2 = new TestClock(fixedTime);
-        var bubbleGrid2 = new TetreeBubbleGrid((byte) 2);
+        var bubbleGrid2 = new TetreeBubbleGrid((byte) 21);
         var accountant2 = new EntityAccountant();
         var executor2 = new TopologyExecutor(bubbleGrid2, accountant2, new TopologyMetrics());
         executor2.setClock(testClock2);
@@ -618,7 +618,7 @@ class TopologyExecutorTest {
 
         // First run
         var uuidSupplier1 = new SeededUuidSupplier(seed);
-        var bubbleGrid1 = new TetreeBubbleGrid((byte) 2);
+        var bubbleGrid1 = new TetreeBubbleGrid((byte) 21);
         var accountant1 = new EntityAccountant();
         var executor1 = new TopologyExecutor(bubbleGrid1, accountant1, new TopologyMetrics());
         executor1.setUuidSupplier(uuidSupplier1);
@@ -640,7 +640,7 @@ class TopologyExecutorTest {
 
         // Second run with same seed
         var uuidSupplier2 = new SeededUuidSupplier(seed);
-        var bubbleGrid2 = new TetreeBubbleGrid((byte) 2);
+        var bubbleGrid2 = new TetreeBubbleGrid((byte) 21);
         var accountant2 = new EntityAccountant();
         var executor2 = new TopologyExecutor(bubbleGrid2, accountant2, new TopologyMetrics());
         executor2.setUuidSupplier(uuidSupplier2);
@@ -691,7 +691,7 @@ class TopologyExecutorTest {
     @Test
     void testRollbackRestoresAccountantDistributionAfterExecutorValidateFails() {
         // Build grid + entities
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
 
         // Track entity IDs so we can verify location after rollback

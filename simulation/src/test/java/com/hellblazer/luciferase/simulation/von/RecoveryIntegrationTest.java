@@ -60,7 +60,7 @@ class RecoveryIntegrationTest {
         vonManager = mock(Manager.class);
         topology = mock(PartitionTopology.class);
         faultHandler = mock(FaultHandler.class);
-        testClock = new TestClock();
+        testClock = new TestClock(1_000_000L);
 
         // Mock vonManager to return empty bubbles list by default
         when(vonManager.getAllBubbles()).thenReturn(List.of());

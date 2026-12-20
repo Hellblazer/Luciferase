@@ -34,7 +34,7 @@ class RateLimiterTest {
 
     @BeforeEach
     void setUp() {
-        testClock = new TestClock();
+        testClock = new TestClock(1_000_000L);
         testClock.setTime(1000L);  // Start at t=1000ms
         rateLimiter = new RateLimiter(5, testClock);  // 5 requests per minute
     }
@@ -246,5 +246,43 @@ class RateLimiterTest {
         // Total rejections should be 5 (across all IPs)
         assertEquals(5, rateLimiter.getRejectionCount(),
                      "Should track rejections across all IPs");
+    }
+
+    /** The tracked set has a cap: distinct addresses past it do not make the map grow. */
+    @Test
+    void testTrackedAddresses_areCapped() {
+        var capped = new RateLimiter(5, testClock, 100);
+
+        for (int i = 0; i < 1_000; i++) {
+            assertTrue(capped.allowRequest("10.0." + (i / 250) + "." + (i % 250)), "first request of address " + i);
+        }
+
+        assertTrue(capped.trackedClients() <= 100, "tracked: " + capped.trackedClients());
+    }
+
+    /** An address idle for a window and a second is forgotten, so the map does not keep every address ever seen. */
+    @Test
+    void testIdleAddresses_areForgotten() {
+        for (int i = 0; i < 50; i++) {
+            rateLimiter.allowRequest("172.16.0." + i);
+        }
+        assertEquals(50, rateLimiter.trackedClients());
+
+        testClock.advance(61_001L);
+
+        assertEquals(0, rateLimiter.trackedClients());
+    }
+
+    /** Just inside the window an address is still tracked, so the limit it hit still holds. */
+    @Test
+    void testAddressesInsideTheWindow_areKept() {
+        for (int i = 0; i < 5; i++) {
+            rateLimiter.allowRequest("172.16.1.1");
+        }
+
+        testClock.advance(59_000L);
+
+        assertEquals(1, rateLimiter.trackedClients());
+        assertFalse(rateLimiter.allowRequest("172.16.1.1"), "still over the limit inside the window");
     }
 }

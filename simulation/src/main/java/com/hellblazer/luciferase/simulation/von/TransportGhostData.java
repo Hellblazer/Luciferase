@@ -19,25 +19,15 @@ package com.hellblazer.luciferase.simulation.von;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
-import java.io.Serializable;
 
 /**
- * Serializable transport representation of a ghost entity.
+ * Transport representation of a ghost entity.
  * <p>
- * Decomposes Point3f into individual float components (posX, posY, posZ)
- * for reliable Java Serialization over network sockets. This is the wire format
- * used in TransportMessage for cross-process ghost synchronization.
- *
- * <h3>BREAKING wire-format change — serialVersionUID 1 → 2 (Luciferase-chmxx)</h3>
- * <p>
- * Three velocity fields ({@code velX}, {@code velY}, {@code velZ}) were added in the
- * Luciferase-chmxx bead, changing the record from 10 fields to 13 fields.
- * The {@code serialVersionUID} was bumped from {@code 1L} to {@code 2L} to reflect this.
- * <p>
- * This is a <strong>BREAKING</strong> change: a v1 receiver that deserializes a v2
- * record (or vice versa) will throw {@link java.io.InvalidClassException}. Rolling
- * upgrades and mixed-version clusters are <strong>NOT</strong> supported for this record.
- * A <strong>full cluster restart</strong> is required when upgrading across this change.
+ * Decomposes Point3f into individual float components (posX, posY, posZ) and the velocity into
+ * (velX, velY, velZ). On the socket it travels as the protobuf message {@code VonGhostData}
+ * ({@code lucien/von.proto}; converter:
+ * {@link com.hellblazer.luciferase.simulation.von.transport.VonWireConverter}), inside GhostSync, for
+ * cross-process ghost synchronization.
  *
  * @author hal.hildebrand
  */
@@ -55,15 +45,7 @@ public record TransportGhostData(
     float velX,
     float velY,
     float velZ
-) implements Serializable {
-
-    /**
-     * Wire-format version 2: added velX, velY, velZ (Luciferase-chmxx).
-     * Version 1 had 10 fields; version 2 has 13 fields.
-     * INCOMPATIBLE with version 1 — mixed-version deserialization throws
-     * {@link java.io.InvalidClassException}.
-     */
-    private static final long serialVersionUID = 2L;
+) {
 
     /**
      * Create TransportGhostData from a Message.TransportGhost.

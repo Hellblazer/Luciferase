@@ -29,14 +29,12 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Regression test for Luciferase-ihy0s: SocketClient must be send-only and must NOT construct a
- * receive-side {@link java.io.ObjectInputStream}.
+ * Regression test for Luciferase-ihy0s: SocketClient must be send-only and must NOT start a receive loop.
  * <p>
- * Root cause guarded here: SocketServer opens only an ObjectInputStream on each accepted
- * connection and never an ObjectOutputStream. A client-side
- * {@code new ObjectInputStream(socket.getInputStream())} blocks forever in its constructor reading
- * the serialization stream header the server never emits, silently leaking a daemon thread and a
- * socket. These tests bound the connect+send round-trip with a hard timeout so a regression
+ * Root cause guarded here: SocketServer only reads on each accepted connection and never writes. A
+ * client-side receive loop therefore blocks forever waiting for bytes the server never emits (with Java
+ * serialization, in the {@code ObjectInputStream} constructor reading the stream header), silently
+ * leaking a daemon thread and a socket. These tests bound the connect+send round-trip with a hard timeout so a regression
  * (reintroduction of the receive loop) fails fast rather than hanging CI, and assert that no
  * {@code socket-client-recv-*} thread is ever spawned.
  *
@@ -59,8 +57,8 @@ class SocketClientSendOnlyTest {
 
     /**
      * connect()+send() against a real (input-only) SocketServer completes within a bounded time and
-     * the server actually receives the message. If the client reintroduced a receive-side OIS
-     * constructor it would deadlock; the assertTimeoutPreemptively bound makes that fail fast.
+     * the server actually receives the message. If the client reintroduced a receive loop
+     * it would deadlock; the assertTimeoutPreemptively bound makes that fail fast.
      */
     @Test
     void connectAndSendCompletesWithoutDeadlock() {
@@ -68,7 +66,7 @@ class SocketClientSendOnlyTest {
             var received = new AtomicReference<TransportVonMessage>();
             var latch = new CountDownLatch(1);
 
-            // Server mirrors the production wiring: input-only, never opens an ObjectOutputStream.
+            // Server mirrors the production wiring: input-only, never writes to the client.
             server = new SocketServer(ProcessAddress.localhost("server", 0), msg -> {
                 received.set(msg);
                 latch.countDown();

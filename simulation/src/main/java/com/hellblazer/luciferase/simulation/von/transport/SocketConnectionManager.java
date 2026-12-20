@@ -194,9 +194,11 @@ public class SocketConnectionManager implements ConnectionManager {
      * Check if a hostname resolves to a loopback address.
      * <p>
      * RDR-004: enforces Inc 6 loopback-only scope on the <em>resolved</em> address rather than a
-     * string match, so a name that resolves off-loopback no longer passes. Removing this restriction
-     * for Inc 7+ remote-host support is gated on the VoN deserialization hardening landing first
-     * (bead Luciferase-ah3). An unresolvable host is treated as non-loopback (rejected).
+     * string match, so a name that resolves off-loopback no longer passes. The wire format is no longer
+     * Java serialization (RDR-004 Direction B, wire half), but that does not lift the restriction: the VoN
+     * socket still has no peer authentication and no transport security (RDR-005 model), and Inc 7+
+     * remote-host support stays blocked until it has both (bead Luciferase-ah3). An unresolvable host is
+     * treated as non-loopback (rejected).
      *
      * @param hostname Hostname to check
      * @return true if {@code hostname} resolves to a loopback address

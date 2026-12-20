@@ -17,7 +17,10 @@
 
 package com.hellblazer.luciferase.lucien.forest.ghost.grpc;
 
-import com.hellblazer.luciferase.common.grpc.GrpcCredentialFactory;
+import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.lucien.distributed.RankBounds;
+import com.hellblazer.luciferase.lucien.distributed.TlsTransport;
+import com.hellblazer.luciferase.lucien.distributed.TransportSecurity;
 import com.hellblazer.luciferase.common.grpc.GrpcServerHardening;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
@@ -30,7 +33,6 @@ import com.hellblazer.luciferase.lucien.forest.ghost.proto.*;
 
 import java.util.ArrayList;
 import io.grpc.ChannelCredentials;
-import io.grpc.Grpc;
 import io.grpc.ManagedChannel;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
@@ -78,6 +80,18 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
     private final Class<ID> entityIdClass;
     private final ServiceDiscovery serviceDiscovery;
     private final ChannelCredentials channelCredentials;
+    private final int maxRank;
+
+    // the time source of the channels' peer rechecks (injectable for testing); read when a channel is first built
+    private volatile Clock clock = Clock.system();
+
+    /**
+     * Sets the clock the channels' re-verification of a server runs on; call it before the first request, because a
+     * channel takes the clock when it is built.
+     */
+    public void setClock(Clock clock) {
+        this.clock = java.util.Objects.requireNonNull(clock, "clock");
+    }
 
     // Virtual thread executor for concurrent operations
     private final ExecutorService virtualExecutor;
@@ -92,22 +106,6 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
     private final Map<String, StreamingConnection> activeStreams;
     
     /**
-     * Creates a new ghost service client.
-     * 
-     * @param currentRank the rank of this process
-     * @param contentSerializer serializer for content objects
-     * @param entityIdClass class for entity ID deserialization
-     * @param serviceDiscovery service discovery mechanism
-     */
-    public GhostServiceClient(int currentRank,
-                             ContentSerializer<Content> contentSerializer,
-                             Class<ID> entityIdClass,
-                             ServiceDiscovery serviceDiscovery) {
-        this(currentRank, contentSerializer, entityIdClass, serviceDiscovery,
-             GrpcCredentialFactory.insecureChannel());
-    }
-
-    /**
      * Creates a new ghost service client with explicit outbound channel credentials (RDR-005).
      *
      * @param currentRank the rank of this process
@@ -115,19 +113,40 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
      * @param entityIdClass class for entity ID deserialization
      * @param serviceDiscovery service discovery mechanism
      * @param channelCredentials transport credentials for outbound channels —
-     *        {@code GrpcCredentialFactory.insecureChannel()} for plaintext (in-process/test) or
-     *        {@code GrpcCredentialFactory.mtlsChannel(...)} for mTLS
+     *        {@code GrpcCredentialFactory.mtlsChannel(...)} for mTLS, or
+     *        {@code GrpcCredentialFactory.insecureChannel()} to opt out for tests and loopback development
+     *        (logged at WARN); {@code null} is refused
      */
     public GhostServiceClient(int currentRank,
                              ContentSerializer<Content> contentSerializer,
                              Class<ID> entityIdClass,
                              ServiceDiscovery serviceDiscovery,
                              ChannelCredentials channelCredentials) {
+        this(currentRank, contentSerializer, entityIdClass, serviceDiscovery, channelCredentials,
+             RankBounds.DEFAULT_MAX_RANK);
+    }
+
+    /**
+     * Creates a new ghost service client that rejects a response carrying a rank above {@code maxRank}.
+     *
+     * @param maxRank largest rank a response may carry (an {@code owner_rank}, a {@code source_rank}, or a key of a
+     *        per-rank map); a response with a rank outside {@code [0, maxRank]} is rejected whole, before any element
+     *        of it is converted or returned
+     * @see #GhostServiceClient(int, ContentSerializer, Class, ServiceDiscovery, ChannelCredentials)
+     */
+    public GhostServiceClient(int currentRank,
+                             ContentSerializer<Content> contentSerializer,
+                             Class<ID> entityIdClass,
+                             ServiceDiscovery serviceDiscovery,
+                             ChannelCredentials channelCredentials,
+                             int maxRank) {
+        this.maxRank = RankBounds.requireValidMaxRank(maxRank);
         this.currentRank = currentRank;
         this.contentSerializer = contentSerializer;
         this.entityIdClass = entityIdClass;
         this.serviceDiscovery = serviceDiscovery;
-        this.channelCredentials = channelCredentials;
+        this.channelCredentials = TransportSecurity.requireChannelCredentials(
+            "GhostServiceClient rank " + currentRank, channelCredentials);
         this.channels = new ConcurrentHashMap<>();
         this.blockingStubs = new ConcurrentHashMap<>();
         this.asyncStubs = new ConcurrentHashMap<>();
@@ -177,6 +196,9 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
             
             var request = requestBuilder.build();
             var response = stub.requestGhosts(request);
+            if (rejectRanks("ghost batch", targetRank, RankBounds.badRank(response, maxRank))) {
+                return null;
+            }
             
             log.debug("Received {} ghost elements from rank {}", 
                      response.getElementsCount(), targetRank);
@@ -190,6 +212,16 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
         }
     }
     
+    /** True, and counted as a failure, when the response carries a rank outside {@code [0, maxRank]}. */
+    private boolean rejectRanks(String what, int targetRank, String bad) {
+        if (bad == null) {
+            return false;
+        }
+        log.error("Rejecting {} from rank {}: {} is not in [0, {}]", what, targetRank, bad, maxRank);
+        failureCount.incrementAndGet();
+        return true;
+    }
+
     /**
      * Requests ghost elements from a remote process, returning domain objects.
      *
@@ -288,6 +320,9 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
                 .build();
             
             var response = stub.syncGhosts(request);
+            if (rejectRanks("sync response", targetRank, RankBounds.badRank(response, maxRank))) {
+                return null;
+            }
             
             log.debug("Synchronized {} total elements from rank {} across {} trees", 
                      response.getTotalElements(), targetRank, treeIds.size());
@@ -423,7 +458,11 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
                 .setRequesterRank(currentRank)
                 .build();
             
-            return stub.getGhostStats(request);
+            var response = stub.getGhostStats(request);
+            if (rejectRanks("stats response", targetRank, RankBounds.badRank(response, maxRank))) {
+                return null;
+            }
+            return response;
             
         } catch (StatusRuntimeException e) {
             log.error("Failed to get stats from rank {}: {}", targetRank, e.getStatus());
@@ -463,13 +502,12 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
             }
             
             log.debug("Creating channel to rank {} at {}", rank, endpoint);
-            // RDR-005: credentials default to insecure (plaintext); mTLS is injected by the caller.
-            // endpoint is a host:port target — Grpc.newChannelBuilder resolves it as
-            // ManagedChannelBuilder.forTarget did (default name resolver).
+            // RDR-005: the caller supplies the credentials (mTLS, or the logged plaintext opt-out).
+            // endpoint is a host:port target, resolved by the default name resolver.
             // Luciferase-onzvy: bound the inbound (response) size on the client. Without this the receiving side has
             // no cap on a SyncResponse, leaving it exposed to a response-amplification DoS from a compromised/buggy
             // peer. Mirrors the server inbound bound (GrpcServerHardening.DEFAULT_MAX_INBOUND_MESSAGE_BYTES).
-            return Grpc.newChannelBuilder(endpoint, channelCredentials)
+            return TlsTransport.channelBuilder(endpoint, channelCredentials, clock)
                 .keepAliveTime(30, TimeUnit.SECONDS)
                 .keepAliveTimeout(5, TimeUnit.SECONDS)
                 .keepAliveWithoutCalls(true)

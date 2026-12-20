@@ -262,7 +262,7 @@ class TetrahedralMigrationTest {
         var missingKey = missingTet.tmIndex();
 
         // A real key that IS in the grid (for the destination)
-        var destKey = grid.getAllBubbles().iterator().next().bounds().rootKey();
+        var destKey = grid.getKeyForBubble(grid.getAllBubbles().iterator().next().id());
 
         // Stub checker: returns one MigrationRecord whose sourceKey is not in grid.
         // Position is placed 1000 Cartesian units past a face of the source tet so the exact face-distance
@@ -298,8 +298,8 @@ class TetrahedralMigrationTest {
         var bubbleIter = grid2.getAllBubbles().iterator();
         var bubble1 = bubbleIter.next();
         var bubble2 = bubbleIter.next();
-        var src2Key = bubble1.bounds().rootKey();
-        var dst2Key = bubble2.bounds().rootKey();
+        var src2Key = grid2.getKeyForBubble(bubble1.id());
+        var dst2Key = grid2.getKeyForBubble(bubble2.id());
         var spyGrid2 = Mockito.spy(grid2);
         var mockSrc2 = Mockito.mock(EnhancedBubble.class);
         var mockDst2 = Mockito.mock(EnhancedBubble.class);
@@ -322,9 +322,10 @@ class TetrahedralMigrationTest {
         doThrow(new RuntimeException("rollback forced")).when(mockDst2).removeEntity("entity-rb2");
         doReturn(mockSrc2).when(spyGrid2).getBubble(src2Key);
         doReturn(mockDst2).when(spyGrid2).getBubble(dst2Key);
-        // Stub mockSrc2.bounds() so hysteresis computation works; use bubble1's real bounds
-        when(mockSrc2.bounds()).thenReturn(bubble1.bounds());
-        when(mockDst2.bounds()).thenReturn(bubble2.bounds());
+        // Stub mockSrc2.bounds() so hysteresis computation works; an empty bubble has no bounds of its own, so use the
+        // bounds of its grid cell
+        when(mockSrc2.bounds()).thenReturn(BubbleBounds.fromTetreeKey(src2Key));
+        when(mockDst2.bounds()).thenReturn(BubbleBounds.fromTetreeKey(dst2Key));
 
         var checker2 = Mockito.mock(TetrahedralContainmentChecker.class);
         var rec2Record = new TetrahedralContainmentChecker.MigrationRecord(
@@ -355,7 +356,7 @@ class TetrahedralMigrationTest {
         grid.createBubbles(1, (byte) 1, 16);
 
         var realBubble = grid.getAllBubbles().iterator().next();
-        var srcKey = realBubble.bounds().rootKey();
+        var srcKey = grid.getKeyForBubble(realBubble.id());
         var dstKey = new CompactTetreeKey((byte) 1, 77_777_777L);
 
         // Position far outside the Tetree domain so the RDGCS overshoot exceeds HYSTERESIS_DIST=2.0f
@@ -419,7 +420,7 @@ class TetrahedralMigrationTest {
         var grid = new TetreeBubbleGrid((byte) 1);
         grid.createBubbles(1, (byte) 1, 16);
         var bubble = grid.getAllBubbles().iterator().next();
-        TetreeKey<?> srcKey = bubble.bounds().rootKey();
+        TetreeKey<?> srcKey = grid.getKeyForBubble(bubble.id());
         var pos = pointPastFace(Tet.tetrahedron(srcKey), faceIdx, dist);
         var dstKey = new CompactTetreeKey((byte) 1, 88_888_888L);
 
@@ -516,8 +517,8 @@ class TetrahedralMigrationTest {
         var iter = grid.getAllBubbles().iterator();
         var gridBubble1 = iter.next();
         var gridBubble2 = iter.next();
-        var srcKey = gridBubble1.bounds().rootKey();
-        var dstKey = gridBubble2.bounds().rootKey();
+        var srcKey = grid.getKeyForBubble(gridBubble1.id());
+        var dstKey = grid.getKeyForBubble(gridBubble2.id());
 
         var spyGrid = Mockito.spy(grid);
         doReturn(srcBubble).when(spyGrid).getBubble(srcKey);
@@ -631,7 +632,7 @@ class TetrahedralMigrationTest {
         var grid = new TetreeBubbleGrid((byte) 1);
         grid.createBubbles(1, (byte) 1, 16);
         var realBubble = grid.getAllBubbles().iterator().next();
-        var key = realBubble.bounds().rootKey();
+        var key = grid.getKeyForBubble(realBubble.id());
 
         // Both source and destination point to the SAME bubble instance
         var spyGrid = Mockito.spy(grid);
@@ -664,10 +665,10 @@ class TetrahedralMigrationTest {
 
     /**
      * Luciferase-0frcy.59: TetrahedralContainmentChecker.checkMigrations must
-     * derive the source bubble key directly from the bubble's own bounds (O(1)),
+     * derive the source bubble key directly from the grid's registration of the bubble (O(1)),
      * not by scanning getAllBubbles() twice (O(n) per call, O(n^2) per tick).
      * This verifies the FUNCTIONAL contract that the source key of every produced
-     * migration record equals bubble.bounds().rootKey() — the value the direct
+     * migration record equals the bubble's grid key (Luciferase-59ui2: an empty bubble has no bounds) — the value the direct
      * O(1) lookup returns — for an entity that has escaped its bubble.
      */
     @Test
@@ -678,7 +679,7 @@ class TetrahedralMigrationTest {
         var checker = new TetrahedralContainmentChecker(tet, grid);
 
         var bubble = grid.getAllBubbles().iterator().next();
-        var expectedSourceKey = bubble.bounds().rootKey();
+        var expectedSourceKey = grid.getKeyForBubble(bubble.id());
         assertNotNull(expectedSourceKey, "Bubble must have a root key");
 
         // Place an entity far outside the bubble bounds so it is flagged as escaped.

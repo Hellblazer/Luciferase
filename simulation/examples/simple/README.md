@@ -43,7 +43,7 @@ The port is the first argument, else the `predatorprey.port` system property, el
 
 From an IDE or Maven test runner, `PredatorPreyGridWebDemo` (a JUnit class in the test tree) starts the same demo: `mvn test -pl simulation -Dtest=PredatorPreyGridWebDemo`.
 
-The log prints a `PPDEMO` line every 100 ticks with the entity total seen by the accountant, by the bubbles and as distinct ids, the validation result, and the split and collapse counts. The three totals stay equal.
+The log prints a `PPDEMO` line every 100 ticks with the entity total seen by the accountant, by the bubbles and as distinct ids, the validation result, and the split and collapse counts. The three totals stay equal unless a topology rollback lists an entity it could not restore. Then the probe's `unrestored=` count is above zero. A record that the rollback could not put back is declared lost when a bubble added by the failed split or collapse still held it, when no bubble would take it back, or when the splitter's own put-back threw: it is logged in full at error, its accountant entry and that bubble are removed, and all three totals fall by one together. A duplicate id at the destination keeps one copy, so the totals stay equal. The accountant total and the bubble total differ only when the rollback found no record, no bubble object or no accountant entry for an entity; that entity is listed and counted in `unrestored=`. Per-bubble counts can differ from the accountant's after a duplicate or a failed move while the totals stay equal.
 
 ---
 

@@ -164,6 +164,14 @@ public class BubbleLifecycle {
      * Calculate merged bounds encompassing both bubbles.
      */
     public BubbleBounds calculateMergedBounds(BubbleBounds bounds1, BubbleBounds bounds2) {
+        // A bubble that holds no entity has no bounds (Luciferase-59ui2): the merge of one bubble's box and nothing is
+        // that box, and of two empty bubbles is nothing.
+        if (bounds1 == null) {
+            return bounds2;
+        }
+        if (bounds2 == null) {
+            return bounds1;
+        }
         return BubbleBounds.encompassing(bounds1, bounds2);
     }
 

@@ -573,9 +573,10 @@ public class EnhancedBubble implements AutoCloseable {
 
     /**
      * Get the centroid of this bubble based on entity positions.
-     * Returns the average position of all entities, or tetrahedral centroid if no entities.
+     * Returns the average position of all entities, or {@code null} when the bubble holds none (it then has no bounds
+     * either; Luciferase-59ui2). {@code von.Bubble.position()} places an empty bubble at the origin.
      *
-     * @return Centroid point or null if no bounds
+     * @return Centroid point or null if the bubble holds no entity
      */
     public Point3d centroid() {
         return boundsTracker.centroid();

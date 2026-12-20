@@ -41,13 +41,20 @@
             <groupId>${project.groupId}</groupId>
             <artifactId>lucien</artifactId>
         </dependency>
+        <dependency>
+            <!-- TlsTransport, which GrpcBubbleNetworkChannel builds its server and channels with (RDR-005,
+                 Luciferase-va5), and the gRPC ghost and balance servers that FirefliesGrpcSecurityTest runs the real
+                 Fireflies credentials against. lucien-distributed does not depend on simulation, so there is no cycle. -->
+            <groupId>${project.groupId}</groupId>
+            <artifactId>lucien-distributed</artifactId>
+        </dependency>
         <!-- simulation.viz.render uses ONLY render's pure-data ESVT types
              (esvt.core.ESVTData/ESVTNodeUnified, esvt.builder.ESVTBuilder — none of which import
-             javafx or lwjgl). render itself declares javafx-controls + lwjgl for its GPU/UI
+             javafx or lwjgl). render itself declares javafx-graphics + lwjgl for its GPU/UI
              renderers, which simulation's code path never touches. RDR-006 PR2 excludes those so
              the headless simulation/distributed classpath carries no JavaFX/LWJGL via render.
              The exclusions below are what keep simulation free of JavaFX and LWJGL; common carries
-             neither. -->
+             neither. The ban-ui-toolkits enforcer rule in this pom fails the build if either appears. -->
         <dependency>
             <groupId>${project.groupId}</groupId>
             <artifactId>render</artifactId>
@@ -90,12 +97,93 @@
             <groupId>com.github.ben-manes.caffeine</groupId>
             <artifactId>caffeine</artifactId>
         </dependency>
+        <dependency>
+            <!-- CommitteeBallotBox imports HashMultiset; arrived only through delos and grpc. -->
+            <groupId>com.google.guava</groupId>
+            <artifactId>guava</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.google.protobuf</groupId>
+            <artifactId>protobuf-java</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.grpc</groupId>
+            <artifactId>grpc-api</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.grpc</groupId>
+            <artifactId>grpc-stub</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>javax.vecmath</groupId>
+            <artifactId>vecmath</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
+        </dependency>
+        <!-- Logging backend: src/main/resources/logback.xml configures it, so it is needed at run time; only
+             tests name its classes (ListAppender and others). -->
+        <dependency>
+            <groupId>ch.qos.logback</groupId>
+            <artifactId>logback-core</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-annotations</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.eclipse.jetty</groupId>
+            <artifactId>jetty-server</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.eclipse.jetty</groupId>
+            <artifactId>jetty-util</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.eclipse.jetty.websocket</groupId>
+            <artifactId>websocket-jetty-api</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.eclipse.jetty.toolchain</groupId>
+            <artifactId>jetty-jakarta-servlet-api</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.hellblazer.delos</groupId>
+            <artifactId>grpc</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.hellblazer.delos</groupId>
+            <artifactId>cryptography</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.hellblazer.delos</groupId>
+            <artifactId>stereotomy</artifactId>
+        </dependency>
+        <!-- Delos needs these at run time; only simulation's tests name their classes. -->
+        <dependency>
+            <groupId>org.jooq</groupId>
+            <artifactId>joou</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-core</artifactId>
+            <scope>runtime</scope>
+        </dependency>
 
-        <!-- Test Only Dependencies Below This Line-->
         <dependency>
             <groupId>ch.qos.logback</groupId>
             <artifactId>logback-classic</artifactId>
+            <scope>runtime</scope>
         </dependency>
+
+        <!-- Test Only Dependencies Below This Line-->
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>
@@ -142,6 +230,35 @@
     </dependencies>
     <build>
         <plugins>
+            <plugin>
+                <!-- RDR-006: simulation is headless. It reaches render, which declares JavaFX and LWJGL, and
+                     keeps them off its classpath only through the exclusions on that dependency. This rule
+                     fails the build if org.openjfx or org.lwjgl appears anywhere in the dependency graph,
+                     so a dropped exclusion or a new transitive path is caught. Same rule as common's
+                     ban-ui-toolkits (SU-4.1). -->
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-enforcer-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>ban-ui-toolkits</id>
+                        <goals>
+                            <goal>enforce</goal>
+                        </goals>
+                        <configuration>
+                            <rules>
+                                <bannedDependencies>
+                                    <excludes>
+                                        <exclude>org.openjfx:*</exclude>
+                                        <exclude>org.lwjgl:*</exclude>
+                                    </excludes>
+                                    <searchTransitive>true</searchTransitive>
+                                    <message>simulation must stay headless: no JavaFX (org.openjfx) or LWJGL (org.lwjgl) dependencies (RDR-006).</message>
+                                </bannedDependencies>
+                            </rules>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <!-- Add integration-test source directory -->
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>

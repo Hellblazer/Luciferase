@@ -20,7 +20,9 @@ package com.hellblazer.luciferase.simulation.von;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
-import java.io.*;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -114,27 +116,21 @@ class TransportVonMessageTest {
     }
 
     @Test
-    void testSerialization() throws IOException, ClassNotFoundException {
+    void testWireFrameRoundTrip() throws IOException {
         var original = new TransportVonMessage(
-            "GHOST_SYNC",
-            "bubble-1",
-            "bubble-2",
+            "Move",
+            "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
             10.5f, 20.25f, 30.75f,
             "entity-42",
             12345L
         );
 
-        // Serialize
+        // Frame (protobuf, length-prefixed), then read the frame back
         var baos = new ByteArrayOutputStream();
-        var oos = new ObjectOutputStream(baos);
-        oos.writeObject(original);
-        oos.close();
-
-        // Deserialize
-        var bais = new ByteArrayInputStream(baos.toByteArray());
-        var ois = new ObjectInputStream(bais);
-        var recovered = (TransportVonMessage) ois.readObject();
-        ois.close();
+        com.hellblazer.luciferase.simulation.von.transport.VonWire.writeFrame(baos, original);
+        var recovered = com.hellblazer.luciferase.simulation.von.transport.VonWire.readFrame(
+            new ByteArrayInputStream(baos.toByteArray()));
 
         // Verify
         assertEquals(original.type(), recovered.type());

@@ -18,9 +18,9 @@ package com.hellblazer.luciferase.simulation.distributed.integration;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
+import org.junit.jupiter.api.Timeout;
 
 import java.util.ArrayList;
 
@@ -28,12 +28,27 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Test suite for HeapMonitor - memory leak detection.
- * Disabled in CI: All tests depend on GC behavior and timing which varies in CI environments.
+ * The tests that read the heap growth rate or a leak verdict depend on GC behavior and carry the
+ * performance tag ({@code testStableMemory}, {@code testGrowingMemory}, {@code testGrowthRate}); the others wait
+ * for snapshots by polling (10 s hang guard), not by sleeping.
  *
  * @author hal.hildebrand
  */
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true", disabledReason = "All HeapMonitor tests depend on GC behavior and timing which varies in CI")
+@Timeout(60)
 class HeapMonitorTest {
+
+    private static final long DEADLINE_MS = 10_000;
+
+    /** Wait until the monitor holds {@code count} snapshots, up to the deadline. */
+    private void awaitSnapshots(int count) throws InterruptedException {
+        var deadline = System.nanoTime() + DEADLINE_MS * 1_000_000L;
+        while (monitor.getSnapshots().size() < count) {
+            if (System.nanoTime() > deadline) {
+                fail("Timed out waiting for " + count + " snapshots; got " + monitor.getSnapshots().size());
+            }
+            Thread.sleep(5);
+        }
+    }
 
     private HeapMonitor monitor;
 
@@ -60,17 +75,28 @@ class HeapMonitorTest {
 
     @Test
     void testSnapshotCollection() throws InterruptedException {
+        // The monitor reads its injected clock for each snapshot's time stamp, so a fixed clock shows it
+        var clock = new com.hellblazer.luciferase.common.time.TestClock(5_000L);
+        monitor.setClock(clock);
         monitor.start(50);
-        Thread.sleep(200);
+        awaitSnapshots(3);
 
         var snapshots = monitor.getSnapshots();
-        assertTrue(snapshots.size() >= 3, "Should have collected at least 3 snapshots in 200ms");
+        long previous = Long.MIN_VALUE;
+        for (var snapshot : snapshots) {
+            assertEquals(5_000L, snapshot.timestamp(), "each time stamp comes from the injected clock");
+            assertTrue(snapshot.timestamp() >= previous, "time stamps do not decrease");
+            previous = snapshot.timestamp();
+            assertTrue(snapshot.heapUsage() > 0, "each snapshot records the heap in use");
+        }
+        assertTrue(monitor.getPeakMemory() >= snapshots.stream().mapToLong(m -> m.heapUsage()).max().getAsLong(),
+                   "the peak covers every snapshot taken");
     }
 
     @Test
     void testPeakMemory() throws InterruptedException {
         monitor.start(50);
-        Thread.sleep(100);
+        awaitSnapshots(1);
 
         var peakMemory = monitor.getPeakMemory();
         assertTrue(peakMemory > 0, "Peak memory should be positive");
@@ -85,6 +111,7 @@ class HeapMonitorTest {
     }
 
     @Test
+    @Tag("performance")
     void testStableMemory() throws InterruptedException {
         monitor.start(50);
         Thread.sleep(300);
@@ -94,6 +121,7 @@ class HeapMonitorTest {
     }
 
     @Test
+    @Tag("performance")
     void testGrowingMemory() throws InterruptedException {
         // Stabilize heap before starting
         System.gc();
@@ -120,6 +148,7 @@ class HeapMonitorTest {
     }
 
     @Test
+    @Tag("performance")
     void testGrowthRate() throws InterruptedException {
         // Stabilize heap before starting
         System.gc();
@@ -147,7 +176,7 @@ class HeapMonitorTest {
     @Test
     void testMultipleSnapshots() throws InterruptedException {
         monitor.start(50);
-        Thread.sleep(250);
+        awaitSnapshots(4);
 
         var snapshots = monitor.getSnapshots();
         assertTrue(snapshots.size() >= 4, "Should have multiple snapshots");
@@ -163,7 +192,7 @@ class HeapMonitorTest {
     @Test
     void testGetSnapshots() throws InterruptedException {
         monitor.start(50);
-        Thread.sleep(150);
+        awaitSnapshots(1);
 
         var snapshots = monitor.getSnapshots();
         assertFalse(snapshots.isEmpty(), "Should have collected snapshots");
@@ -177,7 +206,7 @@ class HeapMonitorTest {
     @Test
     void testCleanUp() throws InterruptedException {
         monitor.start(50);
-        Thread.sleep(100);
+        awaitSnapshots(1);
 
         assertTrue(monitor.getSnapshots().size() > 0, "Should have snapshots before cleanup");
 

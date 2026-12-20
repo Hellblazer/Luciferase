@@ -46,6 +46,17 @@ class ClientViewportTest {
     }
 
     @Test
+    void testEyeEqualToLookAt_rejected() {
+        // A viewport with no direction has no frustum; the server would stream nothing to it (Luciferase-x1was).
+        var ex = assertThrows(IllegalArgumentException.class, () -> new ClientViewport(
+            new Point3f(0f, 0f, 0f),
+            new Point3f(0f, 0f, 0f),
+            new Vector3f(0f, 1f, 0f),
+            (float) (Math.PI / 3), 1.0f, 0.1f, 100f));
+        assertTrue(ex.getMessage().contains("eye and lookAt"), ex.getMessage());
+    }
+
+    @Test
     void testInvalidParameters() {
         // Test nearPlane <= 0
         assertThrows(IllegalArgumentException.class, () -> {

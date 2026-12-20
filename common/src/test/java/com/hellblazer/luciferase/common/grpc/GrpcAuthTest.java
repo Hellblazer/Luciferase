@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.common.grpc;
 
+import com.hellblazer.luciferase.common.testing.TestCredentials;
 import io.grpc.Attributes;
 import io.grpc.ChannelCredentials;
 import io.grpc.Grpc;
@@ -30,22 +31,17 @@ import org.junit.jupiter.api.Test;
 
 import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSession;
-import java.io.ByteArrayInputStream;
 import java.lang.reflect.Proxy;
-import java.nio.charset.StandardCharsets;
-import java.security.KeyFactory;
 import java.security.PrivateKey;
 import java.security.cert.Certificate;
-import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
-import java.security.spec.PKCS8EncodedKeySpec;
-import java.util.Base64;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -57,36 +53,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class GrpcAuthTest {
 
-    // Throwaway EC self-signed cert + PKCS8 key (CN=luciferase-test, UID=test-member). Test fixtures only.
-    private static final String CERT_PEM = """
-        -----BEGIN CERTIFICATE-----
-        MIIBxTCCAWugAwIBAgIUSJNl7QU354hZbcNYf3iUuWi26HswCgYIKoZIzj0EAwIw
-        NzEYMBYGA1UEAwwPbHVjaWZlcmFzZS10ZXN0MRswGQYKCZImiZPyLGQBAQwLdGVz
-        dC1tZW1iZXIwIBcNMjYwNTI1MTU0MTU5WhgPMjEyNjA1MDExNTQxNTlaMDcxGDAW
-        BgNVBAMMD2x1Y2lmZXJhc2UtdGVzdDEbMBkGCgmSJomT8ixkAQEMC3Rlc3QtbWVt
-        YmVyMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAElsNuMitnEFzulXZDXJhkHqbC
-        kWDr/hcDRLvPtXrXSYpJOmEKB7YDBzTtZsiWxlAKP281bMzDRixltHkGNm/w7KNT
-        MFEwHQYDVR0OBBYEFENQByxeLJtrYTtNlKKWrIBhg5HkMB8GA1UdIwQYMBaAFENQ
-        ByxeLJtrYTtNlKKWrIBhg5HkMA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwID
-        SAAwRQIhALpV3QSUouQ6F5vNtCF5H7jEGwHFzmVeXQpBIfYdoFulAiAMkz16j7tV
-        rrMLPIOdjMe2d4NGkUSfnwX/S9EW1TQntw==
-        -----END CERTIFICATE-----
-        """;
-
-    private static final String KEY_PKCS8_BASE64 =
-        "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgsAplYmfGNfNKlgBP"
-        + "7Mo+lZNJFSrI0ydYoGs3NYyvpKmhRANCAASWw24yK2cQXO6VdkNcmGQepsKRYOv+"
-        + "FwNEu8+1etdJikk6YQoHtgMHNO1myJbGUAo/bzVszMNGLGW0eQY2b/Ds";
-
-    private static X509Certificate testCertificate() throws Exception {
-        var factory = CertificateFactory.getInstance("X.509");
-        return (X509Certificate) factory.generateCertificate(
-            new ByteArrayInputStream(CERT_PEM.getBytes(StandardCharsets.UTF_8)));
+    // The EC key pair and self-signed certificate are generated once per JVM (TestCredentials); none is checked in.
+    private static X509Certificate testCertificate() {
+        return TestCredentials.certificate();
     }
 
-    private static PrivateKey testKey() throws Exception {
-        var der = Base64.getDecoder().decode(KEY_PKCS8_BASE64);
-        return KeyFactory.getInstance("EC").generatePrivate(new PKCS8EncodedKeySpec(der));
+    private static PrivateKey testKey() {
+        return TestCredentials.privateKey();
     }
 
     // ---- GrpcCredentialFactory ------------------------------------------------------------------
@@ -112,6 +85,33 @@ class GrpcAuthTest {
         var bundle = GrpcCredentialFactory.serverAuth(testKey(), testCertificate(), acceptingVerifier("m1"));
         assertNotNull(bundle.credentials(), "bundle must carry server credentials");
         assertNotNull(bundle.interceptor(), "bundle must carry the matching interceptor");
+    }
+
+    @Test
+    void insecureOptOutIsExplicitAndHasNoInterceptor() {
+        var optOut = GrpcCredentialFactory.ServerAuth.insecure();
+        assertTrue(optOut.isInsecure(), "the opt-out is reported as insecure");
+        assertNull(optOut.interceptor(), "plaintext has no peer to authenticate, so no interceptor");
+        assertTrue(GrpcCredentialFactory.isInsecure(GrpcCredentialFactory.insecureServer()));
+        assertTrue(GrpcCredentialFactory.isInsecure(GrpcCredentialFactory.insecureChannel()));
+    }
+
+    @Test
+    void mtlsCredentialsAreNotInsecure() throws Exception {
+        var key = testKey();
+        var cert = testCertificate();
+        assertFalse(GrpcCredentialFactory.isInsecure(GrpcCredentialFactory.mtlsServer(key, cert)));
+        assertFalse(GrpcCredentialFactory.isInsecure(GrpcCredentialFactory.mtlsChannel(key, cert)));
+        assertFalse(GrpcCredentialFactory.serverAuth(key, cert, acceptingVerifier("m1")).isInsecure(),
+                    "a bundle built from a certificate and a verifier is not the opt-out");
+    }
+
+    @Test
+    void secureCredentialsWithoutInterceptorAreRefused() throws Exception {
+        // trust-any mTLS credentials with no verifier behind them would be encrypted but UNAUTHENTICATED
+        var credentials = GrpcCredentialFactory.mtlsServer(testKey(), testCertificate());
+        assertThrows(IllegalArgumentException.class, () -> new GrpcCredentialFactory.ServerAuth(credentials, null));
+        assertThrows(NullPointerException.class, () -> new GrpcCredentialFactory.ServerAuth(null, null));
     }
 
     // ---- PeerAuthInterceptor --------------------------------------------------------------------

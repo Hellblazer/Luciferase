@@ -34,7 +34,7 @@ class RegionStreamerTest {
 
     @BeforeEach
     void setUp() {
-        testClock = new TestClock();
+        testClock = new TestClock(1_000_000L);
         testClock.setTime(1000L);
 
         var serverConfig = RenderingServerConfig.testing();
@@ -94,6 +94,33 @@ class RegionStreamerTest {
         // ViewportTracker should have the viewport registered
         var visible = viewportTracker.visibleRegions("session-2");
         assertNotNull(visible, "Should have visibility info after registration");
+    }
+
+    /**
+     * A REGISTER_CLIENT whose eye equals its lookAt has no direction: the client gets an ERROR instead of
+     * a session that silently streams nothing (Luciferase-x1was, the voxel-viewer registered this way).
+     */
+    @Test
+    void testRegisterClient_eyeEqualToLookAt_getsAnError() {
+        var ctx = new FakeWsContext("session-2b");
+        streamer.onConnectInternal(ctx);
+
+        streamer.onMessageInternal(ctx, """
+            {
+                "type": "REGISTER_CLIENT",
+                "clientId": "client-degenerate",
+                "viewport": {
+                    "eye": {"x": 0, "y": 0, "z": 0},
+                    "lookAt": {"x": 0, "y": 0, "z": 0},
+                    "up": {"x": 0, "y": 1, "z": 0},
+                    "fovY": 1.047, "aspectRatio": 1.777, "nearPlane": 0.1, "farPlane": 1000.0
+                }
+            }
+            """);
+
+        assertEquals(1, ctx.sentMessages.size(), "exactly one reply");
+        assertTrue(ctx.sentMessages.get(0).contains("ERROR"), ctx.sentMessages.get(0));
+        assertTrue(ctx.sentMessages.get(0).contains("eye and lookAt"), ctx.sentMessages.get(0));
     }
 
     /**
@@ -630,6 +657,53 @@ class RegionStreamerTest {
         completion.accept(new java.io.IOException("reset again"));
 
         assertEquals(1, fixture.streamer.bufferPool.getStats().returnCount(), "Returned exactly once on failure");
+    }
+
+    /** A sink that throws before it accepts the frame must still release the slot and the buffer, once. */
+    @Test
+    void testPooledBuffer_andSlot_releasedWhenTheSinkThrowsSynchronously() {
+        var fixture = new StreamingFixture(20);
+        fixture.addRegions(1);
+        var sink = new SlowSinkContext("pool-throws") {
+            @Override
+            public void sendBinary(java.nio.ByteBuffer data, java.util.function.Consumer<Throwable> onComplete) {
+                throw new IllegalStateException("socket closed under us");
+            }
+        };
+        fixture.connectSeeingEverything(sink);
+
+        fixture.cycle();
+        fixture.cycle();   // flushed: the sink throws
+
+        var session = fixture.streamer.sessions.get("pool-throws");
+        assertEquals(0, session.pendingSends.get(), "the send slot of a frame the sink refused is released");
+        var stats = fixture.streamer.bufferPool.getStats();
+        assertEquals(1, stats.borrowCount());
+        assertEquals(stats.borrowCount(), stats.returnCount(), "the buffer goes back exactly once");
+    }
+
+    /** A frame that cannot be encoded never reaches the buffer: its slot and its pooled buffer are released at once. */
+    @Test
+    void testEncodeFailure_releasesTheSlotAndTheBuffer() {
+        var fixture = new StreamingFixture(20);
+        fixture.addRegions(1);
+        // A cached region with no region id cannot be encoded (the codec reads its level and morton code),
+        // and it fails after the buffer has been borrowed.
+        var key = fixture.regionKeys.get(0);
+        var broken = new RegionBuilder.BuiltRegion(null, 0, RegionBuilder.BuildType.ESVO, new byte[100], false, 1L, 1000L, 1L);
+        fixture.cache.put(key, RegionCache.CachedRegion.from(broken, 1000L));
+        var sink = new SlowSinkContext("encode-fails");
+        fixture.connectSeeingEverything(sink);
+
+        fixture.cycle();
+        fixture.cycle();
+
+        var session = fixture.streamer.sessions.get("encode-fails");
+        assertEquals(0, session.pendingSends.get(), "no slot is held for a frame that was never buffered");
+        assertEquals(0, sink.received.size(), "nothing reached the sink");
+        var stats = fixture.streamer.bufferPool.getStats();
+        assertTrue(stats.borrowCount() >= 1, "control: the failing path did borrow a buffer");
+        assertEquals(stats.borrowCount(), stats.returnCount(), "and returned it");
     }
 
     /** Frames still buffered when the client closes are flushed to the sink, then returned once on completion. */
@@ -1189,8 +1263,10 @@ class RegionStreamerTest {
 
     /** A streamer over a real cache and region manager, with N cached regions all visible to the client. */
     private static class StreamingFixture {
-        final TestClock clock = new TestClock();
-        final RegionCache cache = new RegionCache(2_000, java.time.Duration.ofMinutes(5));
+        final TestClock clock = new TestClock(1_000_000L);
+        // No pinned cap: these tests count pins of a few 1 KB regions in a 2 KB cache, and are not about the cap.
+        final RegionCache cache = new RegionCache(2_000, java.time.Duration.ofMinutes(5),
+                                                  com.github.benmanes.caffeine.cache.Ticker.systemTicker(), Long.MAX_VALUE);
         final AdaptiveRegionManager regions = new AdaptiveRegionManager(RenderingServerConfig.testing());
         final List<RegionCache.CacheKey> regionKeys = new ArrayList<>();
         final RegionStreamer streamer;

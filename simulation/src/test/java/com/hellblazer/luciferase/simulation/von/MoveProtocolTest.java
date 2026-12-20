@@ -355,4 +355,15 @@ public class MoveProtocolTest {
     private BubbleNode wrapBubbleWithEvents(EnhancedBubble bubble) {
         return new BubbleNode(bubble, capturedEvents::add);
     }
+
+    /** A join links by the index's radius, so a move may not use another one. */
+    @Test
+    public void testARadiusDifferentFromTheIndexCannotBeBuilt() {
+        assertThrows(IllegalArgumentException.class,
+                     () -> new MoveProtocol(index, capturedEvents::add, AOI_RADIUS + 1.0f));
+        assertDoesNotThrow(() -> new MoveProtocol(index, capturedEvents::add, AOI_RADIUS));
+        // The two-argument form takes the index's radius
+        var fromIndex = new MoveProtocol(index, capturedEvents::add);
+        assertTrue(fromIndex.toString().contains("aoiRadius=" + String.format("%.2f", AOI_RADIUS)));
+    }
 }

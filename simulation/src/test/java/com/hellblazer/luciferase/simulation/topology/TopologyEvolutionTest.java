@@ -49,7 +49,7 @@ class TopologyEvolutionTest {
 
     @BeforeEach
     void setUp() {
-        bubbleGrid = new TetreeBubbleGrid((byte) 2);
+        bubbleGrid = new TetreeBubbleGrid((byte) 21);
         accountant = new EntityAccountant();
         metrics = new TopologyMetrics();
         executor = new TopologyExecutor(bubbleGrid, accountant, metrics);
@@ -59,7 +59,7 @@ class TopologyEvolutionTest {
     @Test
     void testNaturalSplitEvolution() {
         // Start with single bubble
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
 
         // Add entities until split threshold exceeded (>5000)
@@ -150,7 +150,7 @@ class TopologyEvolutionTest {
     @Test
     void testNaturalMoveEvolution() {
         // Start with single bubble
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
 
         // Add entities clustered away from center
@@ -188,7 +188,7 @@ class TopologyEvolutionTest {
         // Execute move
         var result = executor.execute(proposal);
 
-        // Bubble relocation is deferred (Luciferase-0frcy.123): a no-op move must report
+        // Bubble relocation is not implemented, and nothing plans it: a no-op move must report
         // failure (and roll back), not silently succeed. Entity conservation must hold.
         assertFalse(result.success(), "Move must report failure while relocation is unimplemented");
         assertTrue(result.message().contains("not yet implemented"),
@@ -208,7 +208,7 @@ class TopologyEvolutionTest {
     @Test
     void testSequentialEvolution() {
         // Start with 2 bubbles
-        bubbleGrid.createBubbles(2, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubbles = bubbleGrid.getAllBubbles().stream().toList();
         var bubble1 = bubbles.get(0);
         var bubble2 = bubbles.get(1);
@@ -263,7 +263,7 @@ class TopologyEvolutionTest {
         // do not collide with existing bubbles.  Use createBubbles(1, level=1) for bubble1,
         // and separate bubbles at level 2 for bubble2/bubble3 so there is no key collision
         // when bubble1 (level 1) is split into level-2 children.
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubble1 = bubbleGrid.getAllBubbles().iterator().next();
 
         // Add bubble2 and bubble3 at a level-2 tet that is NOT a child of bubble1

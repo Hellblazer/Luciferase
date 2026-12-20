@@ -36,10 +36,30 @@
         </dependency>
         <dependency>
             <groupId>io.grpc</groupId>
+            <artifactId>grpc-api</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.grpc</groupId>
+            <artifactId>grpc-stub</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.google.protobuf</groupId>
+            <artifactId>protobuf-java</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>javax.vecmath</groupId>
+            <artifactId>vecmath</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.grpc</groupId>
             <artifactId>grpc-netty-shaded</artifactId>
-            <!-- Transport only: loaded by gRPC's NameResolver/ManagedChannelProvider
-                 ServiceLoader, never referenced by source. -->
-            <scope>runtime</scope>
+            <!-- The transport, loaded by gRPC's NameResolver/ManagedChannelProvider ServiceLoader. Compile scope
+                 because TlsTransport builds the TLS context on the JDK provider: the bundled BoringSSL cannot
+                 present the Ed25519 certificate of a Delos member (RDR-005, Luciferase-va5). -->
         </dependency>
 
         <!-- Test dependencies -->
@@ -60,5 +80,48 @@
             <artifactId>mockito-core</artifactId>
             <scope>test</scope>
         </dependency>
+        <dependency>
+            <!-- ListAppender: the security tests assert the insecure opt-out is logged at WARN (RDR-005) -->
+            <groupId>ch.qos.logback</groupId>
+            <artifactId>logback-classic</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <!-- ListAppender lives in logback-core and the tests import it directly -->
+            <groupId>ch.qos.logback</groupId>
+            <artifactId>logback-core</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <!-- lucien-distributed must stay headless (RDR-006): no JavaFX or LWJGL anywhere in its dependency graph.
+                     Same rule as common's ban-ui-toolkits (SU-4.1). -->
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-enforcer-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>ban-ui-toolkits</id>
+                        <goals>
+                            <goal>enforce</goal>
+                        </goals>
+                        <configuration>
+                            <rules>
+                                <bannedDependencies>
+                                    <excludes>
+                                        <exclude>org.openjfx:*</exclude>
+                                        <exclude>org.lwjgl:*</exclude>
+                                    </excludes>
+                                    <searchTransitive>true</searchTransitive>
+                                    <message>lucien-distributed must stay headless: no JavaFX (org.openjfx) or LWJGL (org.lwjgl) dependencies (RDR-006).</message>
+                                </bannedDependencies>
+                            </rules>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
 </project>

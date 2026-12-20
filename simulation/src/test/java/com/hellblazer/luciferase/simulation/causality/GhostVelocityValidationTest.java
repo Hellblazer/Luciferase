@@ -17,7 +17,7 @@
 
 package com.hellblazer.luciferase.simulation.causality;
 
-import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.simulation.bubble.BubbleBounds;
 import com.hellblazer.luciferase.simulation.delos.mock.MockFirefliesView;
 import com.hellblazer.luciferase.simulation.entity.StringEntityID;
@@ -42,29 +42,10 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class GhostVelocityValidationTest {
 
-    /** Deterministic fixed clock. */
-    private static final class FixedClock implements Clock {
-        volatile long millis;
-
-        FixedClock(long millis) {
-            this.millis = millis;
-        }
-
-        @Override
-        public long currentTimeMillis() {
-            return millis;
-        }
-
-        @Override
-        public long nanoTime() {
-            return millis * 1_000_000L;
-        }
-    }
-
     private GhostStateManager ghostStateManager;
     private EntityMigrationStateMachine fsm;
     private GhostStateListener listener;
-    private FixedClock clock;
+    private TestClock clock;
 
     @BeforeEach
     void setUp() {
@@ -79,7 +60,7 @@ class GhostVelocityValidationTest {
         listener = new GhostStateListener(ghostStateManager, fsm);
         fsm.addListener(listener);
 
-        clock = new FixedClock(0L);
+        clock = new TestClock(0L);
         listener.setClock(clock);
     }
 
@@ -111,7 +92,7 @@ class GhostVelocityValidationTest {
 
         // Advance the clock by 40ms: dead reckoning extrapolates x by 10 * 0.04 = 0.4 units,
         // while the listener passes ghost.position() (p0) as expectedPosition → delta = 0.4.
-        clock.millis = 40L;
+        clock.setTime(40L);
 
         // GHOST → MIGRATING_IN triggers validation.
         var result = fsm.transition(entityId, EntityMigrationState.MIGRATING_IN);

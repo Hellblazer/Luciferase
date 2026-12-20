@@ -19,32 +19,46 @@ package com.hellblazer.luciferase.lucien.distributed;
 import com.hellblazer.luciferase.common.grpc.GrpcCredentialFactory;
 import com.hellblazer.luciferase.common.grpc.PeerAuthInterceptor;
 import com.hellblazer.luciferase.lucien.balancing.grpc.BalanceCoordinatorClient;
+import com.hellblazer.luciferase.lucien.balancing.grpc.BalanceCoordinatorServer;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.forest.ghost.ContentSerializer;
+import com.hellblazer.luciferase.lucien.forest.ghost.GhostType;
 import com.hellblazer.luciferase.lucien.forest.ghost.ServiceDiscovery;
 import com.hellblazer.luciferase.lucien.forest.ghost.grpc.GhostCommunicationManager;
 import com.hellblazer.luciferase.lucien.forest.ghost.grpc.GhostServiceClient;
+import com.hellblazer.luciferase.lucien.forest.ghost.proto.GhostExchangeGrpc;
+import com.hellblazer.luciferase.lucien.forest.ghost.proto.StatsRequest;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
+import io.grpc.ManagedChannel;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * RDR-005 per-client credential plumbing (move-then-auth): the lucien-distributed gRPC clients and the
- * communication manager accept injectable transport credentials and route them to the channel/server
- * builders. These tests assert the WIRING — construction via the new credential-accepting constructors
- * succeeds (i.e. {@code Grpc.newChannelBuilder(...)} / {@code Grpc.newServerBuilderForPort(...).build()}
- * run with the supplied credentials). The factory's actual mTLS correctness and forged-cert behavior are
- * covered by {@code common}'s GrpcAuthTest; the insecure default path is covered by the existing
- * integration tests. Real mTLS activation (FirefliesPeerVerifier + the load-bearing forged-cert spike)
- * is deferred RDR-005 work.
+ * RDR-005 per-client credential plumbing: the credentials a client, a communication manager or a balance host is
+ * given are the ones its channel or server uses. Each case can fail: a client given TLS credentials must fail against
+ * a plaintext server, a client given plaintext must succeed against it, and an interceptor that a manager is given
+ * must deny a call that no verifier vouches for. The verification itself is covered by
+ * {@code GhostServerSecurityTest} and {@code BalanceServerSecurityTest} here, and by {@code FirefliesGrpcSecurityTest}
+ * in {@code simulation} with the real {@code FirefliesPeerVerifier}.
  *
  * @author hal.hildebrand
  */
+@Timeout(60)
 class CredentialPlumbingTest {
 
     private static final ContentSerializer<String> SERIALIZER = new ContentSerializer<>() {
@@ -64,27 +78,122 @@ class CredentialPlumbingTest {
         }
     };
 
-    private static final ServiceDiscovery GHOST_DISCOVERY = new ServiceDiscovery() {
-        @Override
-        public String getEndpoint(int rank) {
-            return "localhost:" + (50000 + rank);
-        }
+    @TempDir
+    Path certDir;
 
-        @Override
-        public void registerEndpoint(int rank, String endpoint) {
+    @Test
+    void ghostServiceClientUsesTheCredentialsItIsGiven() throws Exception {
+        var manager = plaintextManager();
+        try {
+            var peer = TestCertificates.generate("plumbing-ghost-peer", certDir);
+            var plaintext = new GhostServiceClient<MortonKey, LongEntityID, String>(
+                1, SERIALIZER, LongEntityID.class, ghostDiscovery(manager.getPort()),
+                GrpcCredentialFactory.insecureChannel());
+            var tls = new GhostServiceClient<MortonKey, LongEntityID, String>(
+                1, SERIALIZER, LongEntityID.class, ghostDiscovery(manager.getPort()),
+                GrpcCredentialFactory.mtlsChannel(peer.key(), peer.certificate()));
+            try {
+                assertNotNull(plaintext.requestGhosts(0, 1L, GhostType.FACES, null),
+                              "plaintext credentials reach a plaintext server");
+                assertNull(tls.requestGhosts(0, 1L, GhostType.FACES, null),
+                           "TLS credentials do not complete a handshake with a plaintext server");
+            } finally {
+                plaintext.shutdown();
+                tls.shutdown();
+            }
+        } finally {
+            manager.shutdown();
         }
+    }
 
-        @Override
-        public Map<Integer, String> getAllEndpoints() {
-            return Map.of();
+    @Test
+    void balanceCoordinatorClientUsesTheCredentialsItIsGiven() throws Exception {
+        var service = new BalanceCoordinatorServer(new BalanceServerSecurityTest.StubProvider());
+        var server = service.buildServer(0, GrpcCredentialFactory.ServerAuth.insecure(), 1 << 20).start();
+        try {
+            var peer = TestCertificates.generate("plumbing-balance-peer", certDir);
+            var discovery = balanceDiscovery(server.getPort());
+            var plaintext = new BalanceCoordinatorClient(1, discovery, 10, 100L,
+                                                         GrpcCredentialFactory.insecureChannel());
+            var tls = new BalanceCoordinatorClient(1, discovery, 10, 100L,
+                                                   GrpcCredentialFactory.mtlsChannel(peer.key(), peer.certificate()));
+            try {
+                assertNotNull(plaintext.getRemoteStatistics(0), "plaintext credentials reach a plaintext server");
+                assertNull(tls.getRemoteStatistics(0),
+                           "TLS credentials do not complete a handshake with a plaintext server");
+            } finally {
+                plaintext.shutdown();
+                tls.shutdown();
+            }
+        } finally {
+            server.shutdownNow();
+            server.awaitTermination(5, TimeUnit.SECONDS);
+            service.shutdown();
         }
-    };
+    }
 
-    private static final BalanceCoordinatorClient.ServiceDiscovery BALANCE_DISCOVERY =
-        new BalanceCoordinatorClient.ServiceDiscovery() {
+    @Test
+    void ghostCommunicationManagerInsecureServerPathServesPlaintext() throws Exception {
+        // the explicit plaintext opt-out builds a server with no interceptor, and it serves a plaintext call
+        var manager = plaintextManager();
+        ManagedChannel channel = null;
+        try {
+            assertTrue(manager.getPort() > 0, "the manager reports the port it bound");
+            channel = TlsTransport.channelBuilder("localhost:" + manager.getPort(),
+                                                  GrpcCredentialFactory.insecureChannel()).build();
+            var stub = GhostExchangeGrpc.newBlockingStub(channel).withDeadlineAfter(10, TimeUnit.SECONDS);
+            assertNotNull(stub.getGhostStats(StatsRequest.newBuilder().setRequesterRank(1).build()));
+        } finally {
+            if (channel != null) {
+                channel.shutdownNow();
+                channel.awaitTermination(5, TimeUnit.SECONDS);
+            }
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void ghostCommunicationManagerServerAuthWiresInterceptor() throws Exception {
+        // Plaintext credentials with an interceptor: a plaintext call has no TLS session, so the interceptor, when it
+        // is installed, denies it. Without the .intercept(...) the same call would be served.
+        var serverAuth = new GrpcCredentialFactory.ServerAuth(
+            GrpcCredentialFactory.insecureServer(),
+            new PeerAuthInterceptor(cert -> Optional.of("test-member")));
+        var manager = new GhostCommunicationManager<MortonKey, LongEntityID, String>(
+            0, "localhost", 0, SERIALIZER, LongEntityID.class, ghostDiscovery(1), serverAuth,
+            GrpcCredentialFactory.insecureChannel());
+        manager.start();
+        ManagedChannel channel = null;
+        try {
+            channel = TlsTransport.channelBuilder("localhost:" + manager.getPort(),
+                                                  GrpcCredentialFactory.insecureChannel()).build();
+            var stub = GhostExchangeGrpc.newBlockingStub(channel).withDeadlineAfter(10, TimeUnit.SECONDS);
+            var ex = assertThrows(StatusRuntimeException.class,
+                                  () -> stub.getGhostStats(StatsRequest.newBuilder().setRequesterRank(1).build()));
+            assertEquals(Status.Code.UNAUTHENTICATED, ex.getStatus().getCode(),
+                         "the interceptor the manager was given must run on every call");
+        } finally {
+            if (channel != null) {
+                channel.shutdownNow();
+                channel.awaitTermination(5, TimeUnit.SECONDS);
+            }
+            manager.shutdown();
+        }
+    }
+
+    private GhostCommunicationManager<MortonKey, LongEntityID, String> plaintextManager() throws Exception {
+        var manager = new GhostCommunicationManager<MortonKey, LongEntityID, String>(
+            0, "localhost", 0, SERIALIZER, LongEntityID.class, ghostDiscovery(1),
+            GrpcCredentialFactory.ServerAuth.insecure(), GrpcCredentialFactory.insecureChannel());
+        manager.start();
+        return manager;
+    }
+
+    private static ServiceDiscovery ghostDiscovery(int port) {
+        return new ServiceDiscovery() {
             @Override
             public String getEndpoint(int rank) {
-                return "localhost:" + (50000 + rank);
+                return "localhost:" + port;
             }
 
             @Override
@@ -96,57 +205,23 @@ class CredentialPlumbingTest {
                 return Map.of();
             }
         };
-
-    @Test
-    void ghostServiceClientAcceptsExplicitChannelCredentials() {
-        var client = new GhostServiceClient<MortonKey, LongEntityID, String>(
-            0, SERIALIZER, LongEntityID.class, GHOST_DISCOVERY, GrpcCredentialFactory.insecureChannel());
-        try {
-            assertNotNull(client);
-        } finally {
-            client.shutdown();
-        }
     }
 
-    @Test
-    void balanceCoordinatorClientAcceptsExplicitChannelCredentials() {
-        var client = new BalanceCoordinatorClient(
-            0, BALANCE_DISCOVERY, 10, 100L, GrpcCredentialFactory.insecureChannel());
-        try {
-            assertNotNull(client);
-        } finally {
-            client.shutdown();
-        }
-    }
+    private static BalanceCoordinatorClient.ServiceDiscovery balanceDiscovery(int port) {
+        return new BalanceCoordinatorClient.ServiceDiscovery() {
+            @Override
+            public String getEndpoint(int rank) {
+                return "localhost:" + port;
+            }
 
-    @Test
-    void ghostCommunicationManagerInsecureServerPathBuilds() {
-        // serverAuth == null -> insecure server (today's behavior) built via Grpc.newServerBuilderForPort.
-        var mgr = new GhostCommunicationManager<MortonKey, LongEntityID, String>(
-            0, "localhost", 0, SERIALIZER, LongEntityID.class, GHOST_DISCOVERY,
-            null, GrpcCredentialFactory.insecureChannel());
-        try {
-            assertNotNull(mgr);
-        } finally {
-            mgr.shutdown();
-        }
-    }
+            @Override
+            public void registerEndpoint(int rank, String endpoint) {
+            }
 
-    @Test
-    void ghostCommunicationManagerServerAuthWiresInterceptor() {
-        // Verifies the serverAuth branch installs the PeerAuthInterceptor on the server builder. Uses
-        // insecure creds + an accept-all verifier purely to exercise the .intercept(...) wiring path;
-        // real mTLS + cryptographic verification (FirefliesPeerVerifier) is the deferred RDR-005 work.
-        var serverAuth = new GrpcCredentialFactory.ServerAuth(
-            GrpcCredentialFactory.insecureServer(),
-            new PeerAuthInterceptor(cert -> Optional.of("test-member")));
-        var mgr = new GhostCommunicationManager<MortonKey, LongEntityID, String>(
-            0, "localhost", 0, SERIALIZER, LongEntityID.class, GHOST_DISCOVERY,
-            serverAuth, GrpcCredentialFactory.insecureChannel());
-        try {
-            assertNotNull(mgr);
-        } finally {
-            mgr.shutdown();
-        }
+            @Override
+            public Map<Integer, String> getAllEndpoints() {
+                return Map.of();
+            }
+        };
     }
 }

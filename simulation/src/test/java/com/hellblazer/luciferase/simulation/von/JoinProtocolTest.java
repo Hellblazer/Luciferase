@@ -91,10 +91,9 @@ public class JoinProtocolTest {
      */
     @Test
     public void testRouteToAcceptor() {
-        // Create 3 existing bubbles. The neighbour list is the set of bubbles whose bounds overlap the joiner's.
-        // BubbleBoundsTracker starts every bubble at the level-10 root tetrahedron and only expands it, so all
-        // bubble bounds share that cell and overlap: the joiner is linked to all three, the closest included.
-        // Bead Luciferase-59ui2: when bounds stop sharing the root cell this assertion will need changing.
+        // Create 3 existing bubbles. A bubble's bounds are the box of its entities (Luciferase-59ui2), so the three
+        // bubbles' bounds do not overlap each other or the joiner's. The joiner is linked to the closest bubble (the
+        // acceptor) and to the bubbles within the AOI radius (50) of it: the acceptor is the only one of the three.
         var bubble1 = createBubble(new Point3f(100.0f, 100.0f, 100.0f), 100);
         var bubble2 = createBubble(new Point3f(20.0f, 20.0f, 20.0f), 100);  // Closest
         var bubble3 = createBubble(new Point3f(200.0f, 200.0f, 200.0f), 100);
@@ -115,10 +114,12 @@ public class JoinProtocolTest {
         // Perform join
         joinProtocol.join(joinerNode, joinerNode.position());
 
-        // The closest bubble (the acceptor) must be in the joiner's neighbour list, and the link bidirectional
-        assertTrue(joinerNode.neighbors().contains(bubble2.id()),
-                   "Closest bubble (acceptor) must be in the joiner's neighbour list");
+        // The closest bubble (the acceptor) is the joiner's only neighbour, and the link is bidirectional
+        assertEquals(Set.of(bubble2.id()), joinerNode.neighbors(),
+                     "The joiner links to the closest bubble, not to the bubbles 90 and 190 units away");
         assertTrue(node2.neighbors().contains(joiner.id()), "Acceptor must list the joiner");
+        assertFalse(node1.neighbors().contains(joiner.id()), "A bubble outside the AOI radius is not told of the joiner");
+        assertFalse(node3.neighbors().contains(joiner.id()), "A bubble outside the AOI radius is not told of the joiner");
     }
 
     /**
@@ -162,8 +163,7 @@ public class JoinProtocolTest {
         var existingWithEvents = new BubbleNode(existingBubble, existingEvents::add);
         index.insert(existingWithEvents);  // Replace with event-tracking wrapper
 
-        // Joiner joins nearby. Bubble bounds always share the root tetrahedron cell, so they overlap and the
-        // neighbour link is made. Bead Luciferase-59ui2: when that is fixed this assertion will need changing.
+        // Joiner joins nearby (7 units from the existing bubble's centroid, inside the AOI radius, bounds apart)
         var joiner = createBubble(new Point3f(55.0f, 55.0f, 55.0f), 100);
         var joinerNode = wrapBubble(joiner);
 
@@ -291,6 +291,89 @@ public class JoinProtocolTest {
         // Verify idempotent - still only 1 bubble
         assertEquals(1, index.size(),
                     "Duplicate join should not create duplicate entry");
+    }
+
+    /**
+     * A bubble holds no bounds until it holds an entity (Luciferase-59ui2): an empty joiner links to its acceptor and
+     * to the bubbles within the AOI radius of the join position, and does not throw on its null bounds.
+     */
+    @Test
+    public void testEmptyJoinerLinksToAcceptorAndAoiNeighboursOnly() {
+        var near = wrapBubble(createBubble(new Point3f(60.0f, 60.0f, 60.0f), 10));
+        var alsoNear = wrapBubble(createBubble(new Point3f(80.0f, 60.0f, 60.0f), 10));
+        var far = wrapBubble(createBubble(new Point3f(400.0f, 400.0f, 400.0f), 10));
+        index.insert(near);
+        index.insert(alsoNear);
+        index.insert(far);
+
+        var empty = new EnhancedBubble(UUID.randomUUID(), SPATIAL_LEVEL, TARGET_FRAME_MS);
+        var emptyNode = wrapBubble(empty);
+        assertNull(emptyNode.bounds(), "premise: an empty bubble has no bounds");
+
+        joinProtocol.join(emptyNode, new Point3d(65.0, 60.0, 60.0));
+
+        assertEquals(Set.of(near.id(), alsoNear.id()), emptyNode.neighbors());
+        assertFalse(far.neighbors().contains(empty.id()), "a bubble 400 units away is not linked");
+    }
+
+    /**
+     * A bubble whose bounds overlap the joiner's is a neighbour though its centroid is outside the AOI radius.
+     */
+    @Test
+    public void testBoundsOverlapLinksBeyondTheAoiRadius() {
+        var acceptor = wrapBubble(createBubble(new Point3f(12.0f, 12.0f, 12.0f), 10));
+        // A spread bubble: entities at 10 and 200, so its box covers the joiner's and its centroid (105) is 130 units
+        // from the join position
+        var spread = new EnhancedBubble(UUID.randomUUID(), SPATIAL_LEVEL, TARGET_FRAME_MS);
+        spread.addEntity("s1", new Point3f(10.0f, 10.0f, 10.0f), new Object());
+        spread.addEntity("s2", new Point3f(200.0f, 200.0f, 200.0f), new Object());
+        var spreadNode = wrapBubble(spread);
+        var far = wrapBubble(createBubble(new Point3f(900.0f, 900.0f, 900.0f), 10));
+        index.insert(acceptor);
+        index.insert(spreadNode);
+        index.insert(far);
+
+        var joiner = wrapBubble(createBubble(new Point3f(10.0f, 10.0f, 10.0f), 10));
+        assertTrue(joiner.bounds().overlaps(spread.bounds()), "premise: the boxes overlap");
+        assertTrue(joiner.position().distance(spreadNode.position()) > AOI_RADIUS, "premise: outside the AOI radius");
+
+        joinProtocol.join(joiner, joiner.position());
+
+        assertEquals(Set.of(acceptor.id(), spread.id()), joiner.neighbors());
+        assertFalse(far.neighbors().contains(joiner.id()));
+    }
+
+    /**
+     * The acceptor is the joiner's neighbour whatever its distance and bounds: the closest site of the overlay is
+     * always one (the VON rule), so a joiner that has only far, non-overlapping bubbles around still joins the graph.
+     */
+    @Test
+    public void testTheAcceptorIsLinkedEvenOutsideTheAoiWithBoundsApart() {
+        var far = wrapBubble(createBubble(new Point3f(300.0f, 300.0f, 300.0f), 10));
+        index.insert(far);
+        var joiner = wrapBubble(createBubble(new Point3f(10.0f, 10.0f, 10.0f), 10));
+        assertTrue(joiner.position().distance(far.position()) > AOI_RADIUS, "premise: outside the AOI radius");
+        assertFalse(joiner.bounds().overlaps(far.bounds()), "premise: bounds apart");
+
+        joinProtocol.join(joiner, joiner.position());
+
+        assertEquals(Set.of(far.id()), joiner.neighbors(), "the only bubble, the acceptor, is the neighbour");
+        assertTrue(far.neighbors().contains(joiner.id()), "and the link is both ways");
+    }
+
+    /** An acceptor that holds no entity has no bounds and sits at the origin; the join must still link to it. */
+    @Test
+    public void testAnEmptyAcceptorIsLinked() {
+        var empty = new EnhancedBubble(UUID.randomUUID(), SPATIAL_LEVEL, TARGET_FRAME_MS);
+        var emptyNode = wrapBubble(empty);
+        assertNull(emptyNode.bounds(), "premise: an empty bubble has no bounds");
+        index.insert(emptyNode);
+        var joiner = wrapBubble(createBubble(new Point3f(300.0f, 300.0f, 300.0f), 10));
+
+        joinProtocol.join(joiner, joiner.position());
+
+        assertEquals(Set.of(empty.id()), joiner.neighbors(), "the empty acceptor is the neighbour");
+        assertTrue(emptyNode.neighbors().contains(joiner.id()), "and the link is both ways");
     }
 
     // ========== Helper Methods ==========

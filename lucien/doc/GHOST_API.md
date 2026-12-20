@@ -74,8 +74,14 @@ The manager takes a clock through `setClock`.
 `GhostCommunicationManager` is in `lucien-distributed`. It runs a gRPC server for this rank and makes requests to others.
 
 ```java
+// mutual TLS: the server credentials with the interceptor that verifies each caller, and the client credentials
+// that verify each server (build both from a member with FirefliesGrpcSecurity.forMember in the simulation module)
+var serverAuth = GrpcCredentialFactory.serverAuth(key, certificate, verifier);
+var channelCredentials = GrpcCredentialFactory.mtlsChannel(key, certificate, verifier);
+
 var comm = new GhostCommunicationManager<MortonKey, LongEntityID, String>(
-    currentRank, bindAddress, port, contentSerializer, LongEntityID.class, serviceDiscovery);
+    currentRank, bindAddress, port, contentSerializer, LongEntityID.class, serviceDiscovery,
+    serverAuth, channelCredentials);
 comm.start();                                // throws IOException
 comm.addGhostLayer(treeId, layer);
 
@@ -84,7 +90,13 @@ SyncResponse sync = comm.syncGhosts(targetRank, List.of(treeId), GhostType.FACES
 comm.shutdown();
 ```
 
-The constructor shown is the six-argument form. There are two more overloads that add parameters; see the source. The
+The credentials are required: a `null` is refused. For tests and loopback development, plaintext is an explicit opt-out
+that logs a warning: pass `GrpcCredentialFactory.ServerAuth.insecure()` and `GrpcCredentialFactory.insecureChannel()`
+in place of the two credentials.
+
+The constructor shown has eight arguments. There are two more overloads, with nine and ten: the ninth is the inbound
+message size limit in bytes, the tenth the largest rank a request or response may carry. All three take `serverAuth` and
+`channelCredentials`; the constructors that took no credentials were removed. The
 `requestGhostsAsync` method returns a `CompletableFuture<GhostBatch>`. `getRemoteStats(rank)` and `getLocalStats()`
 report statistics.
 

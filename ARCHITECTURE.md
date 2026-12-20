@@ -74,7 +74,7 @@ graph TD
     lucien --> common
 ```
 
-`grpc` contains only `.proto` files and declares none. `common` declares no JavaFX or LWJGL dependency, and a `maven-enforcer-plugin` `bannedDependencies` rule in `common/pom.xml` (`ban-ui-toolkits`) fails the build if `org.openjfx:*` or `org.lwjgl:*` appears in its dependency tree, so `common` itself cannot pick up either. The rule checks only the dependency graph of `common`; other modules are not covered by it.
+`grpc` contains only `.proto` files and declares none. `common` declares no JavaFX or LWJGL dependency, and a `maven-enforcer-plugin` `bannedDependencies` rule (`ban-ui-toolkits`) fails the build if `org.openjfx:*` or `org.lwjgl:*` appears in the dependency tree of `common`, `lucien`, `lucien-distributed`, `sentry` or `simulation`, so none of them can pick up either. `simulation` reaches `render` and keeps both off its classpath through the exclusions on that dependency. `render` and `portal` carry both by design and have no rule.
 
 ### Module Dependencies
 

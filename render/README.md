@@ -92,8 +92,8 @@ From `render/pom.xml`:
 
 - `common`, `lucien` (module dependencies in this repository)
 - `com.hellblazer.gpu-support:resource` (external; GPU resource management)
-- LWJGL (`lwjgl`, `lwjgl-opengl`, `lwjgl-glfw`), `javafx-controls`, `javax.vecmath`, SLF4J, Jackson
-- Test scope: `com.hellblazer.gpu-support:gpu-test-framework`, JUnit 5, AssertJ, logback, JMH
+- LWJGL (`lwjgl`, `lwjgl-opengl`, `lwjgl-glfw`, `lwjgl-opencl`), `javafx-graphics`, `javax.vecmath`, SLF4J, Jackson
+- Test scope: `com.hellblazer.gpu-support:gpu-test-framework`, JUnit 5, `opentest4j`, AssertJ, logback, JMH
 
 `gpu-test-framework` and `resource` are external artifacts from `com.hellblazer.gpu-support`. They are not modules in this repository.
 

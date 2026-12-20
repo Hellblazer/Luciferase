@@ -1,7 +1,7 @@
 # Performance Design
 
 **Version:** 1.0.0
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
 **Status:** Implemented. The repository contains no recorded benchmark results for this server, so this document gives none. The benchmark classes are listed in [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Overview
@@ -47,7 +47,7 @@ The threshold of 10 and the 50 ms timeout are constants in `RegionStreamer`. The
 
 ### Tiers
 
-- Pinned map: `ConcurrentHashMap`. Entries are not evicted.
+- Pinned map: `ConcurrentHashMap`. Entries are not evicted, up to `maxPinnedBytes` (default 10% of the cache limit).
 - Unpinned cache: Caffeine, with `expireAfterAccess` set to `PerformanceConfig.regionCacheTtlMs()` and a maximum weight of 90% of `CacheConfig.maxCacheMemoryBytes()`.
 
 `put` adds to the unpinned tier. `pin` moves an entry to the pinned map. `unpin` moves it back.
@@ -62,7 +62,7 @@ Above 90% of `maxCacheMemoryBytes`, the cache runs emergency eviction and evicts
 
 ### Clock
 
-The production cache uses Caffeine's system ticker for TTL, so TTL expiry does not follow the injected `Clock`. The three-argument `RegionCache` constructor takes a `Ticker`, which tests can use to control expiry.
+The production cache's ticker reads the server's injected `Clock` (`clock.nanoTime()`), so TTL expiry follows `setClock`. A clock that cannot report elapsed time (`Clock.fixed`) falls back to the system ticker. Set the clock before `start()`: `setClock` after `start()` throws `IllegalStateException`, because entries stamped on one clock's time base and read on another's would not expire at the right moment. The `RegionCache` constructor that takes a `Ticker` lets a test control expiry without a server.
 
 ## Endpoint response cache
 
@@ -142,14 +142,14 @@ var build = new BuildConfig(2, 8, 64, 20, 60_000L, 3);
 
 ## Known limitations
 
-1. The pinned tier has no size cap: memory held by pinned regions grows with the number of distinct regions in view.
+1. The pinned tier is capped (`CacheConfig.maxPinnedBytes`, default the 10% of `maxCacheMemoryBytes` that the unpinned tier leaves free). Regions past the cap stay evictable and are counted in `cache.pinsRefused`; a viewer of such a region can see it rebuilt more often.
 2. The streaming interval is global. All sessions are served on the same cycle.
 3. Session buffers are flushed only by the 10-frame rule or the streaming cycle check, with no separate timer.
-4. The production region cache uses system time for TTL.
+4. Set the clock before `start()`; `setClock` after `start()` throws `IllegalStateException`.
 5. There is no horizontal scaling. One process holds all sessions and the cache.
 6. The batch threshold and flush timeout are fixed constants.
 
 ---
 
 **Document Version:** 1.0.0
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
