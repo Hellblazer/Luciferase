@@ -80,12 +80,14 @@ class ESVTFrontToBackBenchmarkTest {
      *
      * <p>Re-captured 2026-12-20 (Luciferase-r8jrw). The tree is now drawn over the whole cube (a cube root of six
      * root tetrahedra); before, only the one sixth under a type-0 root was, and this scene had one hitting ray
-     * (mean 13.0). The exhaustive figure was measured again with the two prune breaks of {@code ESVTTraversal}
-     * switched off: hitCount=11, totalIterations=359, mean=32.636364.
+     * (mean 13.0). The exhaustive figure was measured with the two prune breaks of {@code ESVTTraversal}
+     * switched off: hitCount=12, totalIterations=412, mean=34.333333. (32.636364 over 11 hits was the figure
+     * before the shared {@code MollerTrumboreIntersection.BOUNDARY_TOLERANCE}; see the note on
+     * {@link #FRONTTOBACK_MEAN_ITERATIONS}.)
      * Scene: Random(42), depth 6, 2000 sphere samples, radius 0.3.
      * Rays: 64×64 grid, camera (2,2,2) lookAt (0.5,0.5,0.5) fov 60.
      */
-    static final double BASELINE_MEAN_ITERATIONS_EXHAUSTIVE = 32.636364;
+    static final double BASELINE_MEAN_ITERATIONS_EXHAUSTIVE = 34.333333;
 
     // -------------------------------------------------------------------------
     // P2 constants (captured 2026-06-11 after CPU rewrite):
@@ -108,17 +110,28 @@ class ESVTFrontToBackBenchmarkTest {
     // -------------------------------------------------------------------------
     /**
      * Regression guard for the depth-6 scene: at most 1% overhead vs exhaustive. The scene now has 11 hitting rays
-     * and pruning fires (ratio 0.69). The real perf gate is {@code DENSE_PRUNE_MARGIN} in
+     * and pruning fires (ratio 0.73). The real perf gate is {@code DENSE_PRUNE_MARGIN} in
      * {@code testDenseScenePruning}.
      */
     static final double PRUNE_MARGIN = 1.01;
 
     /**
      * Exact mean iterations per hit after P2 rewrite.
-     * Re-captured 2026-12-20 (Luciferase-r8jrw): hitCount=11, totalIterations=249, mean=22.636364 (was 13.0 on the
+     * Re-captured 2026-12-20 (Luciferase-r8jrw): hitCount=12, totalIterations=302, mean=25.166667 (was 13.0 on the
      * one-hit scene of the one-sixth tree).
+     *
+     * <p>Why it moved twice. The cube root (7a7ff157) took it from 13.0 to 22.636364 (11 hits, 249 iterations): the
+     * tree now covers the whole cube, so six root tetrahedra are tried and more rays hit. The shared boundary
+     * tolerance (baeb3748, 1e-5 on the barycentric bounds, the same constant in the OpenCL kernel and the GLSL
+     * shader) took it to 25.166667. The camera looks along the cube diagonal, so the central rays lie in planes
+     * that adjacent tetrahedra share and cross cells along edges; with exact bounds the CPU reader missed some of
+     * those cells and the kernel did not, and with the tolerance all three accept them. A ray that grazes an edge
+     * now enters both cells that meet there, which is the extra work. Measured with the tolerance set to 0 the
+     * figures are 22.636364 and 10.814286 again; the origin-inside rule moves neither. With the prune breaks
+     * switched off every ray gives the same hit and t as with them on, so the extra iterations are not lost
+     * pruning or ordering.
      */
-    static final double FRONTTOBACK_MEAN_ITERATIONS = 22.636364;
+    static final double FRONTTOBACK_MEAN_ITERATIONS = 25.166667;
 
     // -------------------------------------------------------------------------
     // Dense scene constants (depth-3 sphere, same Random(42), same camera).
@@ -128,8 +141,8 @@ class ESVTFrontToBackBenchmarkTest {
     /**
      * Minimum number of hitting rays in the depth-3 scene.
      * Guards against silent scene degeneration to a near-zero-hit case.
-     * Observed (2026-12-20, Luciferase-r8jrw, whole-cube tree): hitCount=140 from a depth-3 sphere with 64×64 rays
-     * (44 on the one-sixth tree before). Floor 40 stays, as the guard against degeneration; the scene is not
+     * Observed (2026-12-20, Luciferase-r8jrw, whole-cube tree): hitCount=144 from a depth-3 sphere with 64×64 rays
+     * (44 on the one-sixth tree before, 140 before the shared boundary tolerance). Floor 40 stays, as the guard against degeneration; the scene is not
      * near it.
      */
     static final int DENSE_HIT_COUNT_FLOOR = 40;
@@ -137,12 +150,13 @@ class ESVTFrontToBackBenchmarkTest {
     /**
      * Mean iterations per hit in the depth-3 scene with the exhaustive traversal.
      * Re-captured 2026-12-20 (Luciferase-r8jrw) with the prune breaks of {@code ESVTTraversal} switched off, on the
-     * whole-cube tree: hitCount=140, totalIterations=2548, mean=18.200000. (The 2026-06-11 figure, 11.090909 over
-     * 44 hits, was for the one-sixth tree.)
+     * whole-cube tree: hitCount=144, totalIterations=2730, mean=18.958333. (The 2026-06-11 figure, 11.090909 over
+     * 44 hits, was for the one-sixth tree; 18.2 over 140 hits was the whole-cube tree before the shared boundary
+     * tolerance, see {@link #FRONTTOBACK_MEAN_ITERATIONS}.)
      * Scene: Random(42), depth 3, 2000 sphere samples, radius 0.3.
      * Rays: 64×64 grid, camera (2,2,2) lookAt (0.5,0.5,0.5) fov 60.
      */
-    static final double DENSE_BASELINE_MEAN_ITERATIONS_EXHAUSTIVE = 18.2;
+    static final double DENSE_BASELINE_MEAN_ITERATIONS_EXHAUSTIVE = 18.958333;
 
     /**
      * Required prune fraction for the dense scene. Front-to-back must visit at most
@@ -153,10 +167,12 @@ class ESVTFrontToBackBenchmarkTest {
 
     /**
      * Exact mean iterations per hit after P2 rewrite on the dense (depth-3) scene.
-     * Re-captured 2026-12-20 (Luciferase-r8jrw): hitCount=140, totalIterations=1514, mean=10.814286.
-     * Ratio vs exhaustive: 10.814286 / 18.2 = 0.594 (beats DENSE_PRUNE_MARGIN=0.70).
+     * Re-captured 2026-12-20 (Luciferase-r8jrw): hitCount=144, totalIterations=1630, mean=11.319444.
+     * Ratio vs exhaustive: 11.319444 / 18.958333 = 0.597 (beats DENSE_PRUNE_MARGIN=0.70). The whole-cube tree
+     * before the shared boundary tolerance gave 140 hits and 10.814286; see {@link #FRONTTOBACK_MEAN_ITERATIONS}
+     * for why the tolerance adds hits and iterations.
      */
-    static final double DENSE_FRONTTOBACK_MEAN_ITERATIONS = 10.814286;
+    static final double DENSE_FRONTTOBACK_MEAN_ITERATIONS = 11.319444;
 
     /** Tolerance for double mean comparison (means of integers; effectively exact). */
     private static final double MEAN_EPSILON = 1e-3;
