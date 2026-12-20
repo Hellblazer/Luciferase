@@ -470,6 +470,83 @@ build vac; floors "$D/f.json" simulation=10 alpha=8 beta=3; rebuild_needs
 rootpom "$D/src" '${test.excluded.groups}' '**/*$*'; src "$D/src" alpha ATest with-tests
 expectx "with a root pom, a module with executed tests and no test source fails (the class check saw nothing)" 1 "module 'beta' has 3 executed tests but the scan found no test class" check --floors "$D/f.json" --needs "$D/n.json" --src-root "$D/src"
 
+
+# ---- the shell guards of the build-status steps in maven.yml, run for real ----------------------
+# step_script NAME EVENT : the `run:` text of the named step of .github/workflows/maven.yml, with
+# ${{ github.event_name }} replaced by EVENT. Fails when the step is not there, so a renamed
+# step cannot leave these cases examining nothing.
+step_script() {
+  python3 -I - "$HERE/../.github/workflows/maven.yml" "$1" "$2" <<'P'
+import re, sys
+lines = open(sys.argv[1]).read().splitlines()
+for i, l in enumerate(lines):
+    if l.strip() == "- name: " + sys.argv[2]:
+        break
+else:
+    sys.exit(f"step not found: {sys.argv[2]}")
+j = next(k for k in range(i, len(lines)) if lines[k].strip() == "run: |")
+col = len(lines[j]) - len(lines[j].lstrip())
+body = []
+for l in lines[j + 1:]:
+    if l.strip() and len(l) - len(l.lstrip()) <= col:
+        break
+    body.append(l)
+ind = min(len(l) - len(l.lstrip()) for l in body if l.strip())
+print(re.sub(r"\$\{\{\s*github\.event_name\s*\}\}", sys.argv[3], "\n".join(l[ind:] for l in body)))
+P
+}
+# gitrepo DIR : a repo with this checkout's scripts, a floor file (alpha=8) and one commit.
+gitrepo() {
+  rm -rf "$1"; mkdir -p "$1/.github" "$1/alpha/src/test/java"
+  ln -s "$HERE" "$1/scripts"
+  git -C "$1" init -q . && git -C "$1" config user.email t@t && git -C "$1" config user.name t && git -C "$1" config commit.gpgsign false
+  floors "$1/.github/test-floors.json" alpha=8
+  printf 'class ATest { @Test void t() {} }\n' > "$1/alpha/src/test/java/ATest.java"
+  git -C "$1" add -A && git -C "$1" commit -q -m base
+}
+# runstep DIR NAME EVENT [VAR=value ...] : run a step's script in DIR; sets OUT and RC.
+runstep() {
+  local d="$1" name="$2" ev="$3"; shift 3
+  step_script "$name" "$ev" > "$d/step.sh" || { OUT="step not found"; RC=99; return; }
+  OUT="$(cd "$d" && env RUNNER_TEMP="$d" "$@" bash -e "$d/step.sh" 2>&1)"; RC=$?
+}
+gexpect() {  # gexpect NAME WANT_RC REGEX
+  if [ "$RC" != "$2" ]; then echo "not ok - $1: exit $RC, wanted $2"; echo "$OUT" | sed 's/^/    /'; bad=$((bad + 1)); return; fi
+  if ! printf '%s\n' "$OUT" | grep -Eq -- "$3"; then echo "not ok - $1: output lacks /$3/"; echo "$OUT" | sed 's/^/    /'; bad=$((bad + 1)); return; fi
+  echo "ok - $1"; pass=$((pass + 1))
+}
+STEP_FLOORS="Check per-module test floors"; STEP_LOWER="Check a lowered floor names a bead"
+G="$TMP/git1"; gitrepo "$G"
+# second commit: the floor lowered to 7
+floors "$G/.github/test-floors.json" alpha=7
+git -C "$G" -c user.email=t@t -c user.name=t commit -q -am lowered
+runstep "$G" "$STEP_LOWER" pull_request PR_TITLE="Delete tests" PR_BODY=""
+gexpect "lowered-floor step: a floor lowered against the first parent fails without a bead" 1 "floor of 'alpha' lowered from 8 to 7"
+runstep "$G" "$STEP_LOWER" pull_request PR_TITLE="Delete tests Luciferase-8znoq.58" PR_BODY=""
+gexpect "lowered-floor step: the same change passes with a bead in the title" 0 'names Luciferase-8znoq\.58'
+H="$TMP/git2"; gitrepo "$H"
+runstep "$H" "$STEP_LOWER" pull_request PR_TITLE="x" PR_BODY=""
+gexpect "lowered-floor step: a checkout with no first parent fails with the fetch-depth message" 1 'cannot compare floors: the merge commit has no first parent'
+H2="$TMP/git3"; gitrepo "$H2"; git -C "$H2" rm -q .github/test-floors.json; git -C "$H2" -c user.email=t@t -c user.name=t commit -q -m nofloors
+printf 'x\n' > "$H2/f.txt"; git -C "$H2" add -A; git -C "$H2" -c user.email=t@t -c user.name=t commit -q -m next
+runstep "$H2" "$STEP_LOWER" pull_request PR_TITLE="x" PR_BODY=""
+gexpect "lowered-floor step: a base branch with no floor file passes with a notice" 0 'nothing to compare'
+# the floors step: a pull request passes --changed, so a count above the floor fails; a push only warns
+F="$TMP/git4"; gitrepo "$F"
+printf 'class BTest { @Test void t() {} }\n' > "$F/alpha/src/test/java/BTest.java"; git -C "$F" add -A
+git -C "$F" -c user.email=t@t -c user.name=t commit -q -m addtest
+python3 -I - "$F/needs.json" <<'P'
+import hashlib, json, sys
+k = lambda n: hashlib.sha1(n.encode()).hexdigest()[:8]
+open(sys.argv[1], "w").write(json.dumps({"j": {"result": "success", "outputs": {"summary": json.dumps(
+    {"job": "j", "unreadable": [], "modules": {"alpha": {"tests": 10, "skipped": 0, "failures": 0, "errors": 0, "files": 2,
+     "classes": {k("ATest"): 5, k("BTest"): 5}}}})}}}))
+P
+runstep "$F" "$STEP_FLOORS" pull_request NEEDS_JSON="$(cat "$F/needs.json")"
+gexpect "floors step, pull_request: a count above the floor on a PR that adds a test source fails" 1 "FAIL: module 'alpha' executed 10 tests, floor is 8"
+runstep "$F" "$STEP_FLOORS" push NEEDS_JSON="$(cat "$F/needs.json")"
+gexpect "floors step, push: the same count only warns" 0 "::warning::module 'alpha' executed 10"
+
 # ---- inputs -----------------------------------------------------------------
 build badf; rebuild_needs; echo '{"modules": {}}' > "$D/f.json"
 expect "empty floor file is exit 2" 2 'at least one module' "$D/f.json" "$D/n.json"
