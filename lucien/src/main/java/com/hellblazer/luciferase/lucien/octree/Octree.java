@@ -317,33 +317,12 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
 
     @Override
     protected List<MortonKey> getChildNodes(MortonKey nodeIndex) {
-        var children = new ArrayList<MortonKey>();
-        var level = nodeIndex.getLevel();
+        return nearestPresentDescendants(nodeIndex);
+    }
 
-        if (level >= maxDepth) {
-            return children; // No children possible at max depth
-        }
-
-        var parentCoords = MortonCurve.decode(nodeIndex.getMortonCode());
-        var parentCellSize = Constants.lengthAtLevel(level);
-        var childCellSize = parentCellSize / 2;
-        var childLevel = (byte) (level + 1);
-
-        // Check all 8 potential children
-        for (var i = 0; i < OCTREE_CHILDREN; i++) {
-            var childX = parentCoords[0] + ((i & 1) != 0 ? childCellSize : 0);
-            var childY = parentCoords[1] + ((i & 2) != 0 ? childCellSize : 0);
-            var childZ = parentCoords[2] + ((i & 4) != 0 ? childCellSize : 0);
-
-            var childIndex = new MortonKey(MortonCurve.encode(childX, childY, childZ), childLevel);
-
-            // Only add if child exists in spatial index
-            if (spatialIndex.containsKey(childIndex)) {
-                children.add(childIndex);
-            }
-        }
-
-        return children;
+    @Override
+    protected boolean hasNodeHierarchy() {
+        return true;
     }
 
     @Override

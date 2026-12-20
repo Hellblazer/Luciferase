@@ -1139,8 +1139,9 @@ implements SpatialIndex<Key, ID, Content>,
     }
 
     /**
-     * Pre-allocate nodes based on expected entity count and distribution. This can significantly improve bulk insertion
-     * performance by reducing allocation overhead.
+     * Pre-allocate nodes based on expected entity count and distribution. It is meant to cut allocation overhead during a bulk
+     * insertion; the gain has not been measured (a 2026-12-20 probe found bulk insertion about as fast as single
+     * inserts).
      *
      * @param expectedEntityCount Expected number of entities to insert
      * @param distribution        Spatial distribution pattern of entities
@@ -2144,11 +2145,64 @@ implements SpatialIndex<Key, ID, Content>,
     }
 
     /**
-     * Get child nodes of a given node. Default implementation returns empty list. Subclasses should override to provide
-     * actual parent-child relationships.
+     * Get child nodes of a given node: the nearest nodes below it that are present in the index. Default
+     * implementation returns an empty list, for indices that keep no hierarchy between their nodes; those also leave
+     * {@link #hasNodeHierarchy()} false, so every node is a root. Hierarchical subclasses return
+     * {@link #nearestPresentDescendants(SpatialKey)}.
      */
     protected List<Key> getChildNodes(Key nodeIndex) {
         return Collections.emptyList();
+    }
+
+    /**
+     * Whether {@link #getChildNodes} links a node to the nodes below it. When true, a root is a node with no ancestor
+     * in the index and the tree is walked from the roots down; when false, every node is a root with no children.
+     * Octree and Tetree return true.
+     */
+    protected boolean hasNodeHierarchy() {
+        return false;
+    }
+
+    /**
+     * The nearest nodes below {@code node} that are present in the index, in key order: a present node whose nearest
+     * present ancestor is {@code node}. A child at {@code level + 1} is one; so is a node several levels down when the
+     * levels between it and {@code node} hold no node, which is what an index holds when entities are inserted at
+     * different levels. The key type must support {@link SpatialKey#firstDescendantAtLevel} and order its keys level
+     * first, which MortonKey and TetreeKey do: the descendants of a key at one level are then one subrange of the
+     * index, and the deepest level present is the level of its last key.
+     */
+    protected List<Key> nearestPresentDescendants(Key node) {
+        var result = new ArrayList<Key>();
+        if (spatialIndex.isEmpty()) {
+            return result;
+        }
+        var level = node.getLevel();
+        byte deepest;
+        try {
+            deepest = spatialIndex.lastKey().getLevel();
+        } catch (NoSuchElementException e) {
+            return result; // emptied concurrently
+        }
+        for (var l = (byte) (level + 1); l <= deepest; l++) {
+            var lo = node.firstDescendantAtLevel(l);
+            var hi = node.lastDescendantAtLevel(l);
+            for (var key : spatialIndex.subMap(lo, true, hi, true).keySet()) {
+                if (l == level + 1 || !hasPresentAncestorBelow(key, level)) {
+                    result.add(key);
+                }
+            }
+        }
+        return result;
+    }
+
+    /** Whether some present node lies strictly between {@code key} and the ancestor at {@code level}. */
+    private boolean hasPresentAncestorBelow(Key key, byte level) {
+        for (var p = key.parent(); p != null && p.getLevel() > level; p = p.parent()) {
+            if (spatialIndex.containsKey(p)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -2191,26 +2245,29 @@ implements SpatialIndex<Key, ID, Content>,
     protected abstract Stream<Key> getRayTraversalOrder(Ray3D ray);
 
     /**
-     * Get root nodes for traversal. Default implementation returns all nodes at the minimum level. Subclasses can
-     * override for specific root node logic.
+     * Get root nodes for traversal: the nodes with no ancestor in the index (found by walking {@code parent()}), in
+     * key order. Entities inserted at different levels, or in places far apart, give several roots at different
+     * levels, and a node whose parent level holds no node is a root when no higher ancestor is present either. An
+     * index without a node hierarchy ({@link #hasNodeHierarchy()} false) has every node as a root.
      */
     protected Set<Key> getRootNodes() {
-        var roots = new HashSet<Key>();
-        var minLevel = Byte.MAX_VALUE;
-
-        // Find minimum level
+        var roots = new LinkedHashSet<Key>();
+        var hierarchy = hasNodeHierarchy();
         for (Key index : spatialIndex.keySet()) {
-            var level = index.getLevel();
-            if (level < minLevel) {
-                minLevel = level;
-                roots.clear();
-                roots.add(index);
-            } else if (level == minLevel) {
+            if (!hierarchy || !hasPresentAncestor(index)) {
                 roots.add(index);
             }
         }
-
         return roots;
+    }
+
+    private boolean hasPresentAncestor(Key key) {
+        for (var p = key.parent(); p != null; p = p.parent()) {
+            if (spatialIndex.containsKey(p)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -2583,7 +2640,7 @@ implements SpatialIndex<Key, ID, Content>,
         // Luciferase-7gnh2) must still be descended into, or its children and their entities are silently dropped
         // from visitor-based traversal.
         SpatialNodeImpl<ID> node = spatialIndex.get(nodeIndex);
-        if (node == null || (node.isEmpty() && !hasChildren(nodeIndex))) {
+        if (node == null || (node.isEmpty() && !hasChildren(nodeIndex) && getChildNodes(nodeIndex).isEmpty())) {
             return;
         }
 

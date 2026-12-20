@@ -1685,27 +1685,12 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
 
     @Override
     protected List<TetreeKey<? extends TetreeKey<?>>> getChildNodes(TetreeKey<? extends TetreeKey<?>> tetIndex) {
-        List<TetreeKey<? extends TetreeKey<?>>> children = new ArrayList<>();
-        Tet parentTet = Tet.tetrahedron(tetIndex);
-        byte level = parentTet.l();
+        return nearestPresentDescendants(tetIndex);
+    }
 
-        if (level >= maxDepth) {
-            return children; // No children possible at max depth
-        }
-
-        // Use the t8code-compliant Tet.child() method to generate the 8 children
-        // This ensures proper Bey refinement scheme and correct connectivity
-        for (int childIndex = 0; childIndex < TetreeConnectivity.CHILDREN_PER_TET; childIndex++) {
-            Tet childTet = parentTet.child(childIndex);
-            TetreeKey<? extends TetreeKey<?>> childSFCIndex = childTet.tmIndex();
-
-            // Only add if child exists in spatial index
-            if (spatialIndex.containsKey(childSFCIndex)) {
-                children.add(childSFCIndex);
-            }
-        }
-
-        return children;
+    @Override
+    protected boolean hasNodeHierarchy() {
+        return true;
     }
 
     // These methods are now handled by AbstractSpatialIndex

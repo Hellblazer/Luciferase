@@ -66,16 +66,19 @@ void traverseFrom(TreeVisitor<Key, ID, Content> visitor, TraversalStrategy strat
 void traverseRegion(TreeVisitor<Key, ID, Content> visitor, Spatial region, TraversalStrategy strategy);
 ```
 
-- `traverse` starts from the index's root nodes (`getRootNodes()`) and visits the nodes reachable from them through
-  `getChildNodes`. The roots are the minimum-level nodes, and the children of a node are the nodes one level below it. A
-  node with no ancestor chain down from a minimum-level node is not visited: for example, entities inserted at levels 10
-  and 12 in different places leave the level-12 node unreached. Use `traverseRegion` to reach every node in a region.
+- `traverse` visits every node in the index once, in every strategy. It starts from the root nodes (`getRootNodes()`) and
+  follows `getChildNodes`. A root is a node with no ancestor in the index, found by walking `parent()`; entities
+  inserted at different levels or far apart leave several roots, at different levels. The children of a node are the
+  nearest nodes below it that are present, so a child can be several levels below its parent when the levels between hold
+  no node. Octree and Tetree work this way. Prism, Pyramid and the flat SFC array keep no node hierarchy, so every node
+  in them is a root with no children. An empty node that has no node below it is skipped, as before.
 - `traverseFrom` starts at one node. If the node does not exist, the visitor gets `beginTraversal(0, 0)` and
   `endTraversal(0, 0)`, and nothing else.
 - `traverseRegion` runs `spatialRangeQuery` for the region and starts a traversal at each node the query returns,
   skipping nodes already visited. A region that yields no bounds produces no visits.
 
-`traverseFrom` reports the start node's key level, and each descendant one more. `traverseRegion` reports each region node's
+`traverseFrom` reports the start node's key level, and each descendant one more than its parent's reported level (the
+depth from the start, not the descendant's key level, when levels are missing). `traverseRegion` reports each region node's
 key level. In all three methods, `getMaxDepth()` counts generations below the start node, not the reported level.
 
 ## Examples
