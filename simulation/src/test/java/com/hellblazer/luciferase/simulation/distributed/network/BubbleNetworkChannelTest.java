@@ -154,6 +154,9 @@ class BubbleNetworkChannelTest {
     @Test
     @DisplayName("Packet loss simulation")
     void testPacketLoss() {
+        // Seeded: FakeNetworkChannel's Random is otherwise unseeded, and this test asserts on which sends are lost (a flake
+        // of about 1 in 500 per run each way). With java.util.Random(42), the 10 sends at 50% loss lose 5 and deliver 5.
+        channel1.setSeed(42L);
         channel1.setPacketLoss(0.5); // 50% loss rate
 
         var entityId = UUID.randomUUID();

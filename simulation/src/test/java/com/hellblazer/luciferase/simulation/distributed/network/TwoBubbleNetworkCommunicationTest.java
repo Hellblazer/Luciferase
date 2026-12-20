@@ -222,6 +222,9 @@ class TwoBubbleNetworkCommunicationTest {
     @Test
     @DisplayName("Reliability: Graceful handling of packet loss")
     void testPacketLossHandling() {
+        // Seeded: FakeNetworkChannel's Random is otherwise unseeded, and this test asserts on which sends are lost (a flake
+        // of about 1 in 500 per run each way). With java.util.Random(42), the 20 sends at 50% loss lose 10 and deliver 10.
+        ((FakeNetworkChannel) node1.getNetworkChannel()).setSeed(42L);
         node1.setPacketLoss(0.5); // 50% loss rate
 
         var entityId = UUID.randomUUID();

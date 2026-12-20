@@ -386,6 +386,8 @@ class TwoNodeDistributedMigrationTest {
     @DisplayName("Recovery from transient network failures")
     void testTransientFailureRecovery() {
         // Enable packet loss
+        // Seeded so the drop sequence is the same every run; with java.util.Random(42) the first send is delivered.
+        channel1.setSeed(42L);
         node1.setPacketLoss(0.5); // 50% loss
         var entityId = UUID.randomUUID();
 
