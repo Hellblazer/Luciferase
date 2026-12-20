@@ -168,18 +168,18 @@ Dead reckoning extrapolates a position from the last authoritative update and ve
 
 ## Entity migration
 
-`distributed.migration.CrossProcessMigration` implements `AutoCloseable`. Its `migrate(entityId, source, dest)` returns a `CompletableFuture<MigrationResult>`. Each migration is a nested `@Entity` class (`CrossProcessMigrationEntity`, a PrimeMover entity) with states `ACQUIRING_LOCK`, `PREPARE`, `COMMIT` and `ABORT`.
+`distributed.migration.CrossProcessMigration` implements `AutoCloseable`. Its `migrate(entityId, source, dest)` and `migrate(migrationId, entityId, source, dest)` return a `CompletableFuture<MigrationResult>`. Both bubbles must implement `EntityStoreOperations`; one that does not fails the migration with `NO_ENTITY_STORE` before anything moves. Each migration is a nested `@Entity` class (`CrossProcessMigrationEntity`, a PrimeMover entity) with states `ACQUIRING_LOCK`, `PREPARE`, `COMMIT` and `ABORT`.
 
 Flow:
 
 1. `ACQUIRING_LOCK`: `tryLock` on a per-entity lock. A held lock is retried up to `MigrationConfig.maxLockRetries()` times (10 by default), `lockRetryIntervalNs` apart (5 ms by default). Per-entity locks are held in a `ConcurrentHashMap` of `WeakReference<ReentrantLock>`.
-2. `PREPARE`: snapshot the entity and remove it from the source. A failed removal fails the migration.
-3. `COMMIT`: add the snapshot to the destination. A failed add moves the migration to `ABORT`.
-4. `ABORT`: add the snapshot back to the source. If that fails, the entity is recorded as orphaned and the rollback failure is counted in `MigrationMetrics`.
+2. `PREPARE`: snapshot the whole entity record (position, content, velocity, type, sensing radius, added bucket), write the PREPARE record to the WAL, and remove the entity from the source. A failed removal fails the migration and resolves the PREPARE as ABORT. A removal that throws is checked with `EntityStoreOperations.holding`: HELD resolves as ABORT, NOT_HELD restores the entity, and UNKNOWN (including a store that returns no snapshot) records the transaction ORPHANED and re-adds nothing.
+3. `COMMIT`: add the snapshot to the destination. A refused add moves the migration to `ABORT`. An add that throws is checked the same way: HELD completes the migration, NOT_HELD aborts, UNKNOWN records ORPHANED (`ADD_OUTCOME_UNKNOWN`) and restores nothing. Once the add returns true the destination holds the entity and nothing after it may abort; the COMMIT record is written, retried once, and queued if the WAL still refuses it.
+4. `ABORT`: add the snapshot back to the source and write ABORT. If the restore fails, the entity is recorded as orphaned (ORPHANED in the WAL) and the rollback failure is counted in `MigrationMetrics`. An `Error` in any phase still releases the lock and completes the future (`INTERNAL_ERROR`).
 
-PREPARE and COMMIT are each timed against `MigrationConfig.phaseTimeoutMs()`. `totalTimeoutMs()` is not enforced on success. When ABORT starts past it, ABORT logs an error and still restores the source. The failure reasons are listed below.
+PREPARE and COMMIT are each timed against `MigrationConfig.phaseTimeoutMs()`. `totalTimeoutMs()` is an alert: it is checked only when ABORT starts, which logs an error past it and still restores the source, because skipping the restore would lose the entity. It does not fail a migration that succeeds. The failure reasons are listed below.
 
-Idempotency uses `IdempotencyStore` with `UUID` tokens. The default TTL is 5 minutes (`IdempotencyStore()`); `IdempotencyStore(long ttlMs)` sets another TTL. `migrate` creates a new token on each call, so a retried call from a caller is not matched against the earlier one, and `ALREADY_APPLIED` does not catch that retry. The key (entity, source, destination) is held only while the migration is in flight and is released on success or failure, so the same entity can migrate between the same pair later.
+Idempotency has two parts, both in `IdempotencyStore`. The key (entity, source, destination) guards a migration while it is in flight (`ALREADY_APPLIED` for a second one) and is released on success or failure, so the same entity can migrate between the same pair later. The request id is the caller's: `migrate(migrationId, ...)` joins a repeat of a running id to the first future, returns the stored success of an id that succeeded less than the TTL ago, and runs a new migration for an id that failed or whose success is older than the TTL. A live id used for a different entity, source or destination fails with `REQUEST_ID_REUSED`. `migrate(entityId, source, dest)` generates a fresh id, so it has no retry protection. The default TTL is 5 minutes (`IdempotencyStore()`); `IdempotencyStore(long ttlMs)` sets another. `CrossProcessMigration` calls `IdempotencyStore.cleanup()` on its 60 second maintenance pass, and `setClock` sets the store's clock too.
 
 Ordering: PREPARE removes the entity from the source before COMMIT adds it to the destination. On the normal path the entity is never at both ends at once, which is what the ordering is for. The cost is a window in which it is at neither end. A COMMIT whose destination add succeeds completes the migration even when it runs past `phaseTimeoutMs`, so the entity is not left at both ends. A refused add is repaired by ABORT, which restores the snapshot to the source. If ABORT also fails, the entity is orphaned (see Known gaps).
 
@@ -189,13 +189,23 @@ Ordering: PREPARE removes the entity from the source before COMMIT adds it to th
 | `ALREADY_APPLIED` | The idempotency store reported a duplicate token when the call was checked. |
 | `UNREACHABLE` | The destination reference is null (`DESTINATION_NULL`), or it implements `EntityStoreOperations` and reports `isReachable() == false` (`DESTINATION_UNREACHABLE`). |
 | `WAL_PREPARE_FAILED` | The WAL could not record PREPARE. This is checked before the removal, so the entity was not removed and nothing needs rollback. |
-| `PREPARE_FAILED` | The source reported that removal failed, or PREPARE threw. If the throw came after the removal, the entity is no longer at the source. |
-| `TIMEOUT` | Removal took longer than `phaseTimeoutMs` (metric `PREPARE_TIMEOUT`). The entity removed by that PREPARE is restored to the source. A WAL ABORT is written only when the restore succeeds. If the restore fails, the migration is logged as critical and the PREPARE stays open in the WAL. |
-| `COMMIT_FAILED` | The add to the destination reported failure or threw. ABORT then restores the source. |
+| `NO_ENTITY_STORE` | The source or the destination does not implement `EntityStoreOperations`. Nothing moved. |
+| `REQUEST_ID_REUSED` | The request id is live and belongs to a different migration. |
+| `WAL_UNRESOLVED` | An earlier migration of this entity left a WAL resolution record unwritten and the WAL still refuses it. The entity did not move. |
+| `INTERNAL_ERROR` | An `Error` stopped a phase. The lock is released; an entity that may have left the source is recorded ORPHANED. |
+| `PREPARE_FAILED` | The source reported that removal failed, or PREPARE threw. If the throw came after the removal, the entity is restored, or recorded ORPHANED when the source cannot say whether it still holds it. |
+| `TIMEOUT` | Removal took longer than `phaseTimeoutMs` (metric `PREPARE_TIMEOUT`). The entity removed by that PREPARE is restored to the source and ABORT is written. If the restore fails, the migration is logged as critical and the transaction is recorded ORPHANED. |
+| `COMMIT_FAILED` | The add to the destination reported failure, or threw and the destination does not hold the entity, or threw and could not say (ORPHANED, nothing restored). |
 | `COMMIT_TIMEOUT` | The add was refused, and it returned after `phaseTimeoutMs`. ABORT then restores the source. An add that succeeded is a completed migration even when late, so it does not produce this reason. |
-| `ROLLBACK_FAILED` | ABORT threw while restoring the source. The entity is recorded as orphaned. |
+| `ROLLBACK_FAILED` | ABORT could not restore the source. The entity is recorded as orphaned. |
 
 Phase times are measured after each phase returns, so a slow phase is only detected when it finishes. With the defaults, a refused COMMIT that returns after 100 ms ends as `COMMIT_TIMEOUT`, and ABORT restores the source. `MigrationConfig` requires `totalTimeoutMs >= 3 × phaseTimeoutMs`.
+
+### WAL resolution and recovery
+
+With a `MigrationLogPersistence` wired, every migration ends in one resolution record: COMMIT (entity at the destination), ABORT (at the source), ORPHANED (possibly in no bubble, for an operator) or SUPERSEDED (written by recovery when the entity has moved on). A record the WAL refuses is queued in `CrossProcessMigration` (`getUnresolvedWalEntities()`, `getPendingWalRecords()`). It is retried before the entity migrates again, on every maintenance pass and before recovery reads the WAL.
+
+`MigrationRecovery` settles the transactions that still have only a PREPARE. For each one it asks the coordinator to hold the entity (a migration in flight is left alone, `IN_FLIGHT`), then asks every local store `holding(entityId)`. A store that cannot answer, or whose answer is UNKNOWN, leaves the transaction open and nothing is written. Two holders record ORPHANED. One holder gives COMMIT (the destination), ABORT (the source) or SUPERSEDED (another bubble). No holder rebuilds the entity from the PREPARE record's snapshot into the source and records ABORT, or ORPHANED when that fails. One bad record does not stop the others. `loadResolutions()` returns the last resolution per transaction. Recovery asks only bubbles in this process: a bubble in another process cannot be asked, and a transaction with one stays open.
 
 `CrossProcessMigration` is not constructed by `Manager`, `Bubble` or any production class in `src/main`. The causality package's `MigrationCoordinator` talks to it through the `CrossProcessMigrationProtocol` seam, so it can be wired later without change.
 
@@ -261,9 +271,9 @@ Values from the code at HEAD:
 
 - `CrossProcessMigration`, `ViewCommitteeConsensus`, `MoveProtocol`, `JoinProtocol`, `LeaveProtocol` and `GhostSyncVONIntegration` are not wired into the bubble runtime. Their tests exercise them directly.
 - The 2PC protocol has no production caller, so "migration with exactly-once semantics" describes the library component only.
-- Orphaned entities (a failed ABORT rollback) are kept in memory and reported by `CrossProcessMigration.getOrphanedEntities()`. The tree has no automated reconciliation for them.
+- Orphaned entities (a failed rollback, or an unknown remove or add outcome) are kept in memory, reported by `CrossProcessMigration.getOrphanedEntities()` and recorded ORPHANED in the WAL. `MigrationRecovery.retryOrphaned()` tries them again; nothing calls it on a schedule, and nothing reconciles a transaction whose bubbles are in another process.
 - ABORT never removes an entity from the destination. A COMMIT whose add succeeds is a completed migration even if it returns after `phaseTimeoutMs`, so no rollback runs for it.
-- PREPARE timeouts leave the entity removed from the source, and the WAL PREPARE record is written but nothing reads it back.
+- A PREPARE timeout restores the entity and writes ABORT. If the WAL refuses the record, the queued record is written by the next retry; until then the PREPARE is open in the WAL.
 - gRPC code exists in this module (`distributed/network/GrpcBubbleNetworkChannel.java`, `consensus/committee/CommitteeServiceImpl.java`), but the bubble runtime in `von` does not use it. `SocketTransport` is the transport `NodeBootstrap` wires.
 
 ---

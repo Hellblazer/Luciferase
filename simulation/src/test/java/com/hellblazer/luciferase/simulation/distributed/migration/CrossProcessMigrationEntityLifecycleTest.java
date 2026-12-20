@@ -314,7 +314,8 @@ class CrossProcessMigrationEntityLifecycleTest {
             txnId -> {}, // walRecordCommit
             txnId -> {}, // walRecordAbort
             (txnId, reason) -> {}, // walRecordOrphaned
-            id -> {}  // recordUnresolvedWal
+            pending -> {}, // recordUnresolvedWal
+            id -> true // walClearFor
         );
 
         // Back-date phaseStartTime to 6 minutes ago (well past the 5-min orphan threshold).

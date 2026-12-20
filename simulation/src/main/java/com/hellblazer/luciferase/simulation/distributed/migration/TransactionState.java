@@ -111,7 +111,12 @@ public record TransactionState(
          * dangling; {@code MigrationLogPersistence.loadIncomplete()} does not return these and
          * {@code loadOrphaned()} does.
          */
-        ORPHANED
+        ORPHANED,
+        /**
+         * Resolved without a rebuild: the entity is in one bubble, which is neither this transaction's source
+         * nor its destination, so a later move has taken it on.
+         */
+        SUPERSEDED
     }
 
     /**
@@ -131,8 +136,10 @@ public record TransactionState(
      * @param posX              Position x, null when the snapshot had no position
      * @param posY              Position y
      * @param posZ              Position z
-     * @param content           Content text when {@code contentKind} is STRING, otherwise null
-     * @param contentKind       NONE, STRING, TYPE (the content is the entity's type) or UNSUPPORTED:&lt;class&gt;;
+     * @param content           Content text when {@code contentKind} is STRING, the {@link EntityType} name when it
+     *                          is TYPE, otherwise null
+     * @param contentKind       NONE, STRING, TYPE (the content is an {@link EntityType}, which need not be the
+     *                          entity's own type) or UNSUPPORTED:&lt;class&gt;;
      *                          null in a record written before this field existed, read as NONE
      * @param velX              Velocity x, null in a record written before velocity was kept (read as zero)
      * @param velY              Velocity y
@@ -217,7 +224,8 @@ public record TransactionState(
             } else if (content instanceof String str) {
                 text = str;
                 kind = "STRING";
-            } else if (content instanceof EntityType) {
+            } else if (content instanceof EntityType contentType) {
+                text = contentType.name();
                 kind = "TYPE";
             } else {
                 kind = "UNSUPPORTED:" + content.getClass().getName();
@@ -245,13 +253,13 @@ public record TransactionState(
             var kindName = contentKind == null ? "NONE" : contentKind;
             switch (kindName) {
                 case "STRING" -> rebuilt = content;
-                case "TYPE" -> rebuilt = entityType;
+                case "TYPE" -> rebuilt = content == null ? null : EntityType.valueOf(content);
                 case "NONE" -> rebuilt = null;
                 default -> {
                     return null;
                 }
             }
-            if (kindName.equals("TYPE") && entityType == null) {
+            if (kindName.equals("TYPE") && rebuilt == null) {
                 return null;
             }
             var velocity = new Vector3f(velX == null ? 0f : velX, velY == null ? 0f : velY, velZ == null ? 0f : velZ);

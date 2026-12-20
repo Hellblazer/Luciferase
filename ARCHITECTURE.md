@@ -240,7 +240,7 @@ public class MyService {
 
 #### Network Simulation
 
-`FakeNetworkChannel` (`distributed/network`) implements `BubbleNetworkChannel` with a configurable packet loss rate (`packetLossRate`) and a fixed latency in milliseconds (`networkLatencyMs`).
+`FakeNetworkChannel` implements `BubbleNetworkChannel` for tests, with a configurable packet loss rate (`packetLossRate`) and a fixed latency in milliseconds (`networkLatencyMs`). It lives in the simulation module's test sources (`src/test/.../distributed/network`) and is not part of the shipped jar; `BubbleNetworkChannel.deliverPending()` is the production hook it uses to deliver queued messages on a node tick.
 
 `GhostStateManager` (`ghost` package) holds boundary entity state and cross-bubble visibility.
 

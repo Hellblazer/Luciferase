@@ -196,7 +196,7 @@ ABORT: Remove from destination
 **Migration Protocol**:
 1. ✅ Zero duplicates in normal operation
 2. ✅ Exactly-once semantics via idempotency tokens
-3. ✅ <300ms total migration latency (3 phases × 100ms)
+3. ✅ Each phase is timed against 100ms; the 300ms total is an alert for an ABORT, not a limit on a migration
 4. ✅ Deterministic testing via Clock interface (H3.7)
 5. ✅ Graceful failure handling with rollback
 6. ✅ MigrationLog provides audit trail
@@ -495,7 +495,7 @@ See `simulation/doc/GHOST_LAYER_CONSOLIDATION_ANALYSIS.md` for full consolidatio
 ### Migration Timeouts
 ```java
 private static final long PHASE_TIMEOUT_MS = 100;   // Per-phase (PREPARE/COMMIT/ABORT)
-private static final long TOTAL_TIMEOUT_MS = 300;   // Total migration
+private static final long TOTAL_TIMEOUT_MS = 300;   // Alert only: ABORT logs past it and still restores
 private static final long LOCK_TIMEOUT_MS = 50;     // Lock acquisition
 ```
 

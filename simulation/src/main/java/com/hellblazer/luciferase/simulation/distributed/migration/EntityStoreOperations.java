@@ -62,12 +62,36 @@ public interface EntityStoreOperations {
      *
      * @param entityId Entity identifier
      * @return the entity's current snapshot, or {@code null} if this store does not hold the entity or
-     *         does not track the entity's full state. A store used by {@link MigrationRecovery}, or whose
-     *         failed add the coordinator checks, must answer {@code null} only for an entity it does not
-     *         hold: the answer decides whether the entity is re-added
+     *         does not track the entity's full state. A {@code null} does not say which: use {@link #holding}
+     *         to decide whether the entity is in this store
      */
     default EntitySnapshot getEntitySnapshot(String entityId) {
         return null;
+    }
+
+    /** What a store can say about one entity. */
+    enum Holding {
+        /** The store holds the entity. */
+        HELD,
+        /** The store tracks its entities and does not hold this one. */
+        NOT_HELD,
+        /** The store cannot say. Never read it as {@link #NOT_HELD}: the answer decides whether an entity is re-added. */
+        UNKNOWN
+    }
+
+    /**
+     * Whether this store holds the entity (Luciferase-jv5rh). The coordinator uses it after a remove or an add
+     * that threw, and {@link MigrationRecovery} uses it on every local store. The default answers HELD when
+     * {@link #getEntitySnapshot} returns a snapshot and UNKNOWN when it returns {@code null}, because a
+     * {@code null} snapshot may mean a store that does not track state; a store that does track which entities it
+     * holds overrides this and answers NOT_HELD. May throw when the store cannot be reached; callers treat that
+     * as UNKNOWN.
+     *
+     * @param entityId Entity identifier
+     * @return HELD, NOT_HELD or UNKNOWN
+     */
+    default Holding holding(String entityId) {
+        return getEntitySnapshot(entityId) != null ? Holding.HELD : Holding.UNKNOWN;
     }
 
     /**

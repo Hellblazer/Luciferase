@@ -93,6 +93,18 @@ final class ClockedBubble implements BubbleReference, TestableEntityStore {
         return untracked ? null : entities.get(entityId);
     }
 
+    /** Tracked bubbles know what they hold; an {@link #untracked} one says UNKNOWN, and a failing check throws. */
+    @Override
+    public Holding holding(String entityId) {
+        if (snapshotThrowsAfterRemoveAttempt && removeAttempted) {
+            throw new IllegalStateException("holding unavailable");
+        }
+        if (untracked) {
+            return Holding.UNKNOWN;
+        }
+        return entities.containsKey(entityId) ? Holding.HELD : Holding.NOT_HELD;
+    }
+
     @Override
     public boolean removeEntity(String entityId) {
         removeAttempted = true;

@@ -17,36 +17,48 @@
 
 package com.hellblazer.luciferase.simulation.distributed.migration;
 
+import com.hellblazer.luciferase.simulation.distributed.migration.EntityStoreOperations.Holding;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
- * Settles the migrations a crash or a failed rollback left open in the {@link MigrationLogPersistence} WAL
+ * Settles the migrations a crash or a failed WAL write left open in the {@link MigrationLogPersistence} WAL
  * (Luciferase-jv5rh). It is the consumer of {@link MigrationLogPersistence#loadIncomplete()} that the
  * coordinator's tombstones were waiting for.
  * <p>
- * The WAL says where the migration stopped, not where the entity is, so for each open transaction it asks
- * the two bubbles' entity stores:
+ * The WAL says where the migration stopped, not where the entity is, so for each open transaction recovery asks
+ * <em>every</em> local bubble's store whether it holds the entity, under the same per-entity hold that a
+ * migration takes, and acts on the answers:
  * <ul>
- *   <li>only the destination holds it: the add happened; a COMMIT record is written</li>
- *   <li>only the source holds it: the removal never happened or was rolled back; an ABORT record is written</li>
- *   <li>neither holds it: the entity is rebuilt from the PREPARE record's snapshot and added to the source
- *       (the re-rollback); on success an ABORT record is written, on failure the transaction is recorded
- *       ORPHANED for an operator</li>
- *   <li>both hold it: two copies, which no automatic step can choose between; recorded ORPHANED</li>
- *   <li>a bubble has no store here, or a store throws: nothing is written, the transaction stays open and
- *       is reported ESCALATED, to be run again when the store is there</li>
+ *   <li>a migration of the entity is in flight: nothing is written, the transaction is ESCALATED as IN_FLIGHT</li>
+ *   <li>a store cannot be asked, or cannot say (UNKNOWN), or the transaction's source or destination is not among
+ *       the stores: nothing is written and the transaction is ESCALATED; run recovery again when they can</li>
+ *   <li>two or more stores hold it: ORPHANED (TWO_COPIES), for an operator</li>
+ *   <li>only the destination holds it: COMMIT</li>
+ *   <li>only the source holds it: ABORT</li>
+ *   <li>only another bubble holds it: SUPERSEDED, a later move took it on, and nothing is rebuilt</li>
+ *   <li>no store holds it: the entity is rebuilt from the PREPARE record's snapshot and added to the source (the
+ *       re-rollback); on success ABORT, on failure or an unusable snapshot ORPHANED</li>
  * </ul>
- * Stores must answer {@link EntityStoreOperations#getEntitySnapshot} with {@code null} only for an entity
- * they do not hold; a store that does not track entity state would make "neither holds it" a guess, and
- * must not be passed in.
+ * Before it reads the WAL, recovery asks the coordinator to retry the resolution records it could not write, so a
+ * migration that completed with its COMMIT record refused is closed by a COMMIT and not mistaken for a lost entity
+ * that despawned later.
+ * <p>
+ * The stores supplier must name every bubble in this process that can hold the entity. A bubble outside this
+ * process cannot be asked; the entity may be there, and recovery cannot know. Recovery after a crash only makes
+ * sense when the stores survive the crash, as persistent bubbles do; with in-memory bubbles, a rebuild after a
+ * restart repopulates the source from the snapshot and nothing else.
+ * <p>
+ * Stores must answer {@link EntityStoreOperations#holding} truthfully; a store that does not track entity state
+ * answers UNKNOWN, and recovery then leaves the transaction open.
  * <p>
  * Remote bubbles have no entity store in this process (there is no remote participant that answers
  * "do you hold this entity"), so a transaction with a remote bubble is ESCALATED until one exists.
@@ -63,9 +75,11 @@ public final class MigrationRecovery {
         COMMITTED_AT_DESTINATION,
         /** Only the source held the entity; ABORT written. */
         ALREADY_AT_SOURCE,
+        /** Another bubble held the entity, a later move had taken it on; SUPERSEDED written, nothing rebuilt. */
+        SUPERSEDED_BY_LATER_MOVE,
         /** No bubble held the entity; it was rebuilt from the WAL and added to the source; ABORT written. */
         RESTORED_TO_SOURCE,
-        /** Needs an operator, or a store that is not here yet; see {@link Resolution#detail()}. */
+        /** Needs an operator, or a store that is not here yet, or a migration to finish; see {@link Resolution#detail()}. */
         ESCALATED
     }
 
@@ -78,59 +92,113 @@ public final class MigrationRecovery {
     public record Resolution(UUID transactionId, String entityId, Outcome outcome, String detail) {
     }
 
-    private final MigrationLogPersistence      wal;
-    private final Function<UUID, EntityStoreOperations> stores;
+    /** What recovery needs from the coordinator that runs the migrations in this process. */
+    public interface Coordinator {
+        /**
+         * Hold the entity against new migrations while recovery decides.
+         *
+         * @return a handle to close when done, or {@code null} when a migration of the entity is in flight
+         */
+        AutoCloseable tryHold(String entityId);
+
+        /**
+         * Retry the resolution records the coordinator could not write.
+         *
+         * @return true when none is left
+         */
+        boolean retryUnresolvedWal();
+
+        /** Recovery wrote the resolution of this transaction; the coordinator stops counting it unresolved. */
+        void markWalResolved(UUID transactionId);
+    }
+
+    private final MigrationLogPersistence                  wal;
+    private final Supplier<Map<UUID, EntityStoreOperations>> stores;
+    private final Coordinator                              coordinator;
 
     /**
-     * @param wal    the WAL to read and to write resolution records to
-     * @param stores finds the entity store of a bubble by id; returns null when this process has none
+     * @param wal         the WAL to read and to write resolution records to
+     * @param stores      every bubble store in this process, by bubble id; asked afresh for each recovery pass
+     * @param coordinator the coordinator whose migrations may be in flight, normally the
+     *                    {@link CrossProcessMigration} that wrote the WAL
      */
-    public MigrationRecovery(MigrationLogPersistence wal, Function<UUID, EntityStoreOperations> stores) {
+    public MigrationRecovery(MigrationLogPersistence wal, Supplier<Map<UUID, EntityStoreOperations>> stores,
+                             Coordinator coordinator) {
         this.wal = Objects.requireNonNull(wal, "wal");
         this.stores = Objects.requireNonNull(stores, "stores");
+        this.coordinator = Objects.requireNonNull(coordinator, "coordinator");
     }
 
     /**
-     * Settle every transaction that has a PREPARE record and no COMMIT, ABORT or ORPHANED record.
+     * Settle every transaction that has a PREPARE record and no COMMIT, ABORT, SUPERSEDED or ORPHANED record.
      *
      * @return one resolution per transaction
      * @throws IOException if the WAL cannot be read
      */
     public List<Resolution> recover() throws IOException {
+        coordinator.retryUnresolvedWal();
         var resolutions = new ArrayList<Resolution>();
         for (var state : wal.loadIncomplete()) {
-            resolutions.add(resolve(state, true));
+            resolutions.add(resolveOne(state, true));
         }
         return resolutions;
     }
 
     /**
      * Try again on the transactions recorded ORPHANED, for when the bubble that was missing is there or an
-     * operator has changed what the stores hold. A transaction that settles gets its COMMIT or ABORT record
-     * and leaves {@link MigrationLogPersistence#loadOrphaned()}.
+     * operator has changed what the stores hold. A transaction that settles gets its resolution record and
+     * leaves {@link MigrationLogPersistence#loadOrphaned()}.
      *
      * @return one resolution per orphaned transaction
      * @throws IOException if the WAL cannot be read
      */
     public List<Resolution> retryOrphaned() throws IOException {
+        coordinator.retryUnresolvedWal();
         var resolutions = new ArrayList<Resolution>();
         for (var orphan : wal.loadOrphaned()) {
-            resolutions.add(resolve(orphan.state(), false));
+            resolutions.add(resolveOne(orphan.state(), false));
         }
         return resolutions;
     }
 
-    private Resolution resolve(TransactionState state, boolean recordOrphanOnFailure) throws IOException {
+    /** One transaction; a failure in it never stops the others. */
+    private Resolution resolveOne(TransactionState state, boolean recordOrphan) {
         var txn = state.transactionId();
         var entityId = state.entityId();
-        EntityStoreOperations source;
-        EntityStoreOperations dest;
+        AutoCloseable hold;
         try {
-            source = stores.apply(state.sourceBubble());
-            dest = stores.apply(state.destBubble());
+            hold = coordinator.tryHold(entityId);
+        } catch (RuntimeException e) {
+            return escalate(txn, entityId, "could not hold the entity: " + e, e);
+        }
+        if (hold == null) {
+            return escalate(txn, entityId, "IN_FLIGHT: a migration of the entity is running", null);
+        }
+        try {
+            return resolveHeld(state, recordOrphan);
+        } catch (IOException | RuntimeException e) {
+            return escalate(txn, entityId, "recovery failed: " + e, e);
+        } finally {
+            try {
+                hold.close();
+            } catch (Exception e) {
+                log.warn("Recovery: could not release the hold on entity {}", entityId, e);
+            }
+        }
+    }
+
+    private Resolution resolveHeld(TransactionState state, boolean recordOrphan) throws IOException {
+        var txn = state.transactionId();
+        var entityId = state.entityId();
+
+        Map<UUID, EntityStoreOperations> all;
+        try {
+            all = stores.get();
         } catch (RuntimeException e) {
             return escalate(txn, entityId, "store lookup failed: " + e, e);
         }
+        var source = all.get(state.sourceBubble());
+        var dest = all.get(state.destBubble());
         if (source == null || dest == null) {
             return escalate(txn, entityId, "no entity store in this process for "
                                            + (source == null ? "source bubble " + state.sourceBubble() : "")
@@ -138,55 +206,88 @@ public final class MigrationRecovery {
                                            + (dest == null ? "destination bubble " + state.destBubble() : ""), null);
         }
 
-        boolean sourceHolds;
-        boolean destHolds;
+        // Ask every store; an answer that is missing is not a "no"
+        var holders = new ArrayList<UUID>();
+        for (var entry : all.entrySet()) {
+            Holding holding;
+            try {
+                holding = entry.getValue().holding(entityId);
+            } catch (RuntimeException e) {
+                return escalate(txn, entityId, "bubble " + entry.getKey() + " could not be asked: " + e, e);
+            }
+            if (holding == null || holding == Holding.UNKNOWN) {
+                return escalate(txn, entityId, "bubble " + entry.getKey() + " cannot say whether it holds the entity",
+                                null);
+            }
+            if (holding == Holding.HELD) {
+                holders.add(entry.getKey());
+            }
+        }
+
+        if (holders.size() > 1) {
+            return orphan(txn, entityId, "TWO_COPIES: bubbles " + holders + " hold the entity", recordOrphan);
+        }
+        if (holders.size() == 1) {
+            var holder = holders.getFirst();
+            if (holder.equals(state.destBubble())) {
+                wal.recordCommit(txn);
+                resolved(txn);
+                log.info("Recovery: transaction {} entity {} is at the destination; COMMIT recorded", txn, entityId);
+                return new Resolution(txn, entityId, Outcome.COMMITTED_AT_DESTINATION, "");
+            }
+            if (holder.equals(state.sourceBubble())) {
+                wal.recordAbort(txn);
+                resolved(txn);
+                log.info("Recovery: transaction {} entity {} is at the source; ABORT recorded", txn, entityId);
+                return new Resolution(txn, entityId, Outcome.ALREADY_AT_SOURCE, "");
+            }
+            wal.recordSuperseded(txn, "entity found in bubble " + holder);
+            resolved(txn);
+            log.info("Recovery: transaction {} entity {} is in bubble {}, a later move; SUPERSEDED recorded", txn,
+                     entityId, holder);
+            return new Resolution(txn, entityId, Outcome.SUPERSEDED_BY_LATER_MOVE, "");
+        }
+
+        // No store holds it: the re-rollback, from the snapshot the PREPARE record kept
+        EntitySnapshot snapshot;
         try {
-            sourceHolds = source.getEntitySnapshot(entityId) != null;
-            destHolds = dest.getEntitySnapshot(entityId) != null;
+            snapshot = state.snapshot() == null ? null : state.snapshot().toEntitySnapshot();
         } catch (RuntimeException e) {
-            return escalate(txn, entityId, "a store could not say whether it holds the entity: " + e, e);
+            return orphan(txn, entityId, "SNAPSHOT_INCOMPLETE: " + e, recordOrphan);
         }
-
-        if (destHolds && sourceHolds) {
-            return orphan(txn, entityId, "TWO_COPIES: both bubbles hold the entity", recordOrphanOnFailure);
-        }
-        if (destHolds) {
-            wal.recordCommit(txn);
-            log.info("Recovery: transaction {} entity {} is at the destination; COMMIT recorded", txn, entityId);
-            return new Resolution(txn, entityId, Outcome.COMMITTED_AT_DESTINATION, "");
-        }
-        if (sourceHolds) {
-            wal.recordAbort(txn);
-            log.info("Recovery: transaction {} entity {} is at the source; ABORT recorded", txn, entityId);
-            return new Resolution(txn, entityId, Outcome.ALREADY_AT_SOURCE, "");
-        }
-
-        // Neither bubble holds it: the re-rollback, from the snapshot the PREPARE record kept
-        var snapshot = state.snapshot() == null ? null : state.snapshot().toEntitySnapshot();
         if (snapshot == null) {
             return orphan(txn, entityId, "SNAPSHOT_INCOMPLETE: the PREPARE record cannot rebuild the entity",
-                          recordOrphanOnFailure);
+                          recordOrphan);
         }
         boolean restored;
         try {
             restored = source.addEntity(snapshot);
         } catch (RuntimeException e) {
-            return orphan(txn, entityId, "RESTORE_THREW: " + e, recordOrphanOnFailure);
+            return orphan(txn, entityId, "RESTORE_THREW: " + e, recordOrphan);
         }
         if (!restored) {
-            return orphan(txn, entityId, "RESTORE_REFUSED: the source did not take the entity back",
-                          recordOrphanOnFailure);
+            return orphan(txn, entityId, "RESTORE_REFUSED: the source did not take the entity back", recordOrphan);
         }
         wal.recordAbort(txn);
+        resolved(txn);
         log.info("Recovery: transaction {} entity {} rebuilt from the WAL and restored to the source; ABORT recorded",
                  txn, entityId);
         return new Resolution(txn, entityId, Outcome.RESTORED_TO_SOURCE, "");
+    }
+
+    private void resolved(UUID txn) {
+        try {
+            coordinator.markWalResolved(txn);
+        } catch (RuntimeException e) {
+            log.warn("Recovery: coordinator could not mark transaction {} resolved", txn, e);
+        }
     }
 
     private Resolution orphan(UUID txn, String entityId, String reason, boolean record) throws IOException {
         log.error("Recovery: transaction {} entity {} needs an operator: {}", txn, entityId, reason);
         if (record) {
             wal.recordOrphaned(txn, reason);
+            resolved(txn);
         }
         return new Resolution(txn, entityId, Outcome.ESCALATED, reason);
     }

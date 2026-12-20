@@ -155,6 +155,9 @@ public class LocalBubbleReference implements BubbleReference, EntityStoreOperati
      */
     @Override
     public EntitySnapshot getEntitySnapshot(String entityId) {
+        if (!bubble.hasEntity(entityId)) {
+            return null;
+        }
         for (var record : bubble.getAllEntityRecords()) {
             if (record.id().equals(entityId)) {
                 var p = record.position();
@@ -164,6 +167,12 @@ public class LocalBubbleReference implements BubbleReference, EntityStoreOperati
             }
         }
         return null;
+    }
+
+    /** A local bubble knows which entities it holds, so a miss is NOT_HELD, not UNKNOWN. */
+    @Override
+    public Holding holding(String entityId) {
+        return bubble.hasEntity(entityId) ? Holding.HELD : Holding.NOT_HELD;
     }
 
     /** A bubble in this process is always reachable. */

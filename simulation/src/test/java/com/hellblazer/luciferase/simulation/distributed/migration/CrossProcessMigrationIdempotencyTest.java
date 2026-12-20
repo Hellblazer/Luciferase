@@ -209,12 +209,119 @@ class CrossProcessMigrationIdempotencyTest {
         }
     }
 
+    /** The TTL boundary: a stored success is still returned at exactly the TTL, and gone one millisecond later. */
+    @Test
+    void storedSuccessLastsExactlyTheTimeToLive() throws Exception {
+        var store = new IdempotencyStore(60_000L);
+        store.setClock(clock);
+        var id = UUID.randomUUID();
+        var m = new CrossProcessMigration(store, new MigrationMetrics(), MigrationConfig.defaults());
+        m.setClock(clock);
+        try {
+            var first = m.migrate(id, ENTITY, a, b).get(5, TimeUnit.SECONDS);
+            assertTrue(first.success());
+
+            clock.advance(60_000L);
+            assertSame(first, m.migrate(id, ENTITY, a, b).get(5, TimeUnit.SECONDS), "at exactly the TTL it is stored");
+            assertEquals(1, b.addCalls.get());
+
+            clock.advance(1L);
+            var again = m.migrate(id, ENTITY, b, a).get(5, TimeUnit.SECONDS);
+            assertNotSame(first, again, "one millisecond past the TTL the id is a new request");
+            assertTrue(a.holds(ENTITY) && !b.holds(ENTITY), "and it ran");
+        } finally {
+            m.stop();
+        }
+    }
+
+    /** An id belongs to one migration: reusing it for another entity fails, and the first one's result is kept. */
+    @Test
+    void requestIdReusedForAnotherMigrationIsRefused() throws Exception {
+        var id = UUID.randomUUID();
+        a.put("other-entity");
+        var first = migration.migrate(id, ENTITY, a, b).get(5, TimeUnit.SECONDS);
+        assertTrue(first.success());
+
+        var reuse = migration.migrate(id, "other-entity", a, b).get(5, TimeUnit.SECONDS);
+
+        assertFalse(reuse.success());
+        assertEquals("REQUEST_ID_REUSED", reuse.reason());
+        assertEquals("other-entity", reuse.entityId());
+        assertTrue(a.holds("other-entity"), "the other entity did not move");
+        assertSame(first, migration.migrate(id, ENTITY, a, b).get(5, TimeUnit.SECONDS),
+                   "the first migration's stored result is unchanged");
+        assertEquals(1, metrics.getSuccessfulMigrations());
+    }
+
+    /** The store refuses an id reused with a different source or destination, and treats it as the same id only once. */
+    @Test
+    void claimOfALiveIdWithDifferentParametersIsNotTheOwner() {
+        var id = UUID.randomUUID();
+        var src = UUID.randomUUID();
+        var dst = UUID.randomUUID();
+        var first = dedup.claimRequest(id, ENTITY, src, dst);
+
+        var otherDest = dedup.claimRequest(id, ENTITY, src, UUID.randomUUID());
+        var otherEntity = dedup.claimRequest(id, "x", src, dst);
+
+        assertTrue(first.owner());
+        assertFalse(otherDest.owner());
+        assertFalse(otherEntity.owner());
+        assertEquals("REQUEST_ID_REUSED", otherDest.future().join().reason());
+        assertEquals("REQUEST_ID_REUSED", otherEntity.future().join().reason());
+        assertNotSame(first.future(), otherDest.future());
+        assertFalse(first.future().isDone(), "the original request is untouched");
+    }
+
+    /** A late completion of an old claim does not drop the entry a newer claim stored under the same id. */
+    @Test
+    void lateCompletionOfAnOldClaimDoesNotDropANewerClaim() {
+        var id = UUID.randomUUID();
+        var src = UUID.randomUUID();
+        var dst = UUID.randomUUID();
+        var old = dedup.claimRequest(id, ENTITY, src, dst);
+        var failure = MigrationResult.failure(ENTITY, "X");
+        old.future().complete(failure);
+        dedup.completeRequest(id, old.future(), failure);
+        var fresh = dedup.claimRequest(id, ENTITY, src, dst);
+        assertTrue(fresh.owner());
+
+        dedup.completeRequest(id, old.future(), failure);  // the old claim reports again, late
+
+        var joined = dedup.claimRequest(id, ENTITY, src, dst);
+        assertFalse(joined.owner(), "the newer claim is still in flight");
+        assertSame(fresh.future(), joined.future());
+    }
+
+    /** The coordinator's 60 second pass forgets finished requests: the table does not grow without bound. */
+    @Test
+    void maintenancePassForgetsExpiredRequests() throws Exception {
+        var store = new IdempotencyStore(60_000L);
+        var m = new CrossProcessMigration(store, new MigrationMetrics(), MigrationConfig.defaults());
+        m.setClock(clock);  // also the store's clock
+        try {
+            assertTrue(m.migrate(UUID.randomUUID(), ENTITY, a, b).get(5, TimeUnit.SECONDS).success());
+            assertEquals(1, store.requestCount());
+
+            m.triggerMaintenanceForTesting();
+            assertEquals(1, store.requestCount(), "within the TTL the request is kept");
+
+            clock.advance(61_000L);
+            m.triggerMaintenanceForTesting();
+            assertEquals(0, store.requestCount(), "past the TTL the pass forgets it");
+        } finally {
+            m.stop();
+        }
+    }
+
     /** An in-flight request: a repeat of its id joins the same future instead of starting another. */
     @Test
     void repeatOfAnInFlightRequestJoinsTheSameFuture() {
         var id = UUID.randomUUID();
-        var first = dedup.claimRequest(id);
-        var second = dedup.claimRequest(id);
+        var src = UUID.randomUUID();
+        var dst = UUID.randomUUID();
+        var first = dedup.claimRequest(id, ENTITY, src, dst);
+        var second = dedup.claimRequest(id, ENTITY, src, dst);
 
         assertTrue(first.owner());
         assertFalse(second.owner());
@@ -222,8 +329,8 @@ class CrossProcessMigrationIdempotencyTest {
 
         var failure = MigrationResult.failure(ENTITY, "X");
         first.future().complete(failure);
-        dedup.completeRequest(id, failure);
-        var afterFailure = dedup.claimRequest(id);
+        dedup.completeRequest(id, first.future(), failure);
+        var afterFailure = dedup.claimRequest(id, ENTITY, src, dst);
         assertTrue(afterFailure.owner(), "a failed request is forgotten");
     }
 

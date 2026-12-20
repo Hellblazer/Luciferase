@@ -29,6 +29,7 @@ import javax.vecmath.Point3d;
 import javax.vecmath.Vector3f;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -54,6 +55,30 @@ class MigrationRecoveryTest {
     private ClockedBubble                   dest;
     private final Map<UUID, EntityStoreOperations> stores = new HashMap<>();
     private MigrationRecovery               recovery;
+    private final StubCoordinator           coordinator = new StubCoordinator();
+
+    /** A coordinator whose in-flight answer and calls the test controls. */
+    private static final class StubCoordinator implements MigrationRecovery.Coordinator {
+        volatile boolean inFlight;
+        final java.util.concurrent.atomic.AtomicInteger retries = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.List<UUID> resolved = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        @Override
+        public AutoCloseable tryHold(String entityId) {
+            return inFlight ? null : () -> { };
+        }
+
+        @Override
+        public boolean retryUnresolvedWal() {
+            retries.incrementAndGet();
+            return true;
+        }
+
+        @Override
+        public void markWalResolved(UUID transactionId) {
+            resolved.add(transactionId);
+        }
+    }
 
     @BeforeEach
     void setUp() throws Exception {
@@ -63,7 +88,7 @@ class MigrationRecoveryTest {
         dest = new ClockedBubble(clock);
         stores.put(source.id, source);
         stores.put(dest.id, dest);
-        recovery = new MigrationRecovery(wal, stores::get);
+        recovery = new MigrationRecovery(wal, () -> new HashMap<>(stores), coordinator);
     }
 
     private EntitySnapshot fullSnapshot(Object content) {
@@ -73,7 +98,7 @@ class MigrationRecoveryTest {
 
     private UUID prepare(EntitySnapshot snapshot) throws Exception {
         var txn = UUID.randomUUID();
-        wal.recordPrepare(new TransactionState(txn, ENTITY, source.id, dest.id, source.id, dest.id,
+        wal.recordPrepare(new TransactionState(txn, snapshot.entityId(), source.id, dest.id, source.id, dest.id,
                                                TransactionState.SerializedSnapshot.from(snapshot), UUID.randomUUID(),
                                                TransactionState.MigrationPhase.PREPARE, 1_000L));
         return txn;
@@ -89,6 +114,8 @@ class MigrationRecoveryTest {
         assertEquals(1, resolutions.size());
         assertEquals(Outcome.COMMITTED_AT_DESTINATION, resolutions.getFirst().outcome());
         assertTrue(wal.loadIncomplete().isEmpty());
+        assertEquals(TransactionState.MigrationPhase.COMMIT, onlyResolution(), "the entity is at the destination: COMMIT");
+        assertEquals(List.of(resolutions.getFirst().transactionId()), coordinator.resolved);
         assertEquals(0, source.addCalls.get(), "the entity is where it should be: nothing is added");
     }
 
@@ -101,6 +128,7 @@ class MigrationRecoveryTest {
 
         assertEquals(Outcome.ALREADY_AT_SOURCE, resolutions.getFirst().outcome());
         assertTrue(wal.loadIncomplete().isEmpty());
+        assertEquals(TransactionState.MigrationPhase.ABORT, onlyResolution(), "the entity is at the source: ABORT");
         assertEquals(0, source.addCalls.get(), "re-adding would put a second copy in the source");
     }
 
@@ -121,6 +149,13 @@ class MigrationRecoveryTest {
         assertEquals(77L, restored.addedBucket());
         assertTrue(wal.loadIncomplete().isEmpty());
         assertTrue(wal.loadOrphaned().isEmpty());
+        assertEquals(TransactionState.MigrationPhase.ABORT, onlyResolution(), "rebuilt at the source: ABORT");
+    }
+
+    private TransactionState.MigrationPhase onlyResolution() throws Exception {
+        var all = wal.loadResolutions();
+        assertEquals(1, all.size(), "one resolution record: " + all);
+        return all.values().iterator().next();
     }
 
     @Test
@@ -154,6 +189,45 @@ class MigrationRecoveryTest {
 
         assertEquals(Outcome.RESTORED_TO_SOURCE, recovery.recover().getFirst().outcome());
         assertEquals(EntityType.PREDATOR, source.entities.get(ENTITY).content());
+    }
+
+    /** The entity's content is its own type; the record's type field differs. Both come back as they were. */
+    @Test
+    void entityTypeContentSurvivesWhenTheRecordTypeDiffers() throws Exception {
+        var snap = new EntitySnapshot(ENTITY, new Point3d(1, 2, 3), EntityType.PREDATOR, source.id, 5L, 2L, 1_000L,
+                                      new Vector3f(1, 0, 0), EntityType.PREY, 3f, 9L);
+        prepare(snap);
+
+        assertEquals(Outcome.RESTORED_TO_SOURCE, recovery.recover().getFirst().outcome());
+        var restored = source.entities.get(ENTITY);
+        assertEquals(EntityType.PREDATOR, restored.content());
+        assertEquals(EntityType.PREY, restored.type());
+    }
+
+    /** One WAL record that cannot be rebuilt does not stop recovery of the others (a bad type name here). */
+    @Test
+    void aBadRecordDoesNotStopRecoveryOfTheOthers() throws Exception {
+        var badSnapshot = new EntitySnapshot("bad-entity", new Point3d(1, 2, 3), "payload", source.id, 5L, 2L, 1_000L,
+                                             new Vector3f(1, 0, 0), EntityType.PREY, 3f, 9L);
+        prepare(badSnapshot);
+        prepare(fullSnapshot("payload"));
+        // damage the first record: a type name the enum does not have
+        try (var files = java.nio.file.Files.walk(tempDir)) {
+            for (var f : files.filter(java.nio.file.Files::isRegularFile).toList()) {
+                var text = java.nio.file.Files.readString(f);
+                java.nio.file.Files.writeString(f, text.replace("\"PREY\"", "\"NOPE\""));
+            }
+        }
+
+        var resolutions = recovery.recover();
+
+        assertEquals(2, resolutions.size(), "both transactions were looked at: " + resolutions);
+        var byEntity = new HashMap<String, Outcome>();
+        resolutions.forEach(r -> byEntity.put(r.entityId(), r.outcome()));
+        assertEquals(Outcome.RESTORED_TO_SOURCE, byEntity.get(ENTITY), "the good record was recovered");
+        assertTrue(source.entities.containsKey(ENTITY));
+        assertEquals(Outcome.ESCALATED, byEntity.get("bad-entity"));
+        assertFalse(source.entities.containsKey("bad-entity"), "nothing is built from a record that cannot be read");
     }
 
     @Test
@@ -209,6 +283,93 @@ class MigrationRecoveryTest {
         source.removeEntity("something");  // arms the throw
 
         var resolutions = recovery.recover();
+
+        assertEquals(Outcome.ESCALATED, resolutions.getFirst().outcome());
+        assertEquals(1, wal.loadIncomplete().size());
+    }
+
+    /** The entity moved on, A to B to C: the transaction is SUPERSEDED and nothing is rebuilt at A. */
+    @Test
+    void entityThatMovedOnToAThirdBubbleIsSupersededNotRebuilt() throws Exception {
+        var third = new ClockedBubble(clock);
+        stores.put(third.id, third);
+        var txn = prepare(fullSnapshot("payload"));
+        third.entities.put(ENTITY, fullSnapshot("payload"));
+
+        var resolutions = recovery.recover();
+
+        assertEquals(Outcome.SUPERSEDED_BY_LATER_MOVE, resolutions.getFirst().outcome());
+        assertEquals(0, source.addCalls.get(), "a second copy at the source would duplicate the entity");
+        assertFalse(source.entities.containsKey(ENTITY));
+        assertEquals(TransactionState.MigrationPhase.SUPERSEDED, wal.loadResolutions().get(txn));
+        assertTrue(wal.loadIncomplete().isEmpty());
+        assertTrue(wal.loadOrphaned().isEmpty());
+    }
+
+    /** A store that cannot say whether it holds the entity leaves the transaction open, nothing written. */
+    @Test
+    void aStoreThatCannotSayLeavesTheTransactionOpen() throws Exception {
+        dest.untracked = true;
+        prepare(fullSnapshot("payload"));
+
+        var resolutions = recovery.recover();
+
+        assertEquals(Outcome.ESCALATED, resolutions.getFirst().outcome());
+        assertEquals(1, wal.loadIncomplete().size());
+        assertTrue(wal.loadResolutions().isEmpty(), "nothing written");
+        assertEquals(0, source.addCalls.get(), "an entity must not be rebuilt from a guess");
+    }
+
+    /** A third bubble that cannot be asked also blocks the rebuild: the entity may be there. */
+    @Test
+    void anUnaskableThirdBubbleBlocksTheRebuild() throws Exception {
+        var third = new ClockedBubble(clock);
+        third.untracked = true;
+        stores.put(third.id, third);
+        prepare(fullSnapshot("payload"));
+
+        assertEquals(Outcome.ESCALATED, recovery.recover().getFirst().outcome());
+        assertEquals(0, source.addCalls.get());
+        assertEquals(1, wal.loadIncomplete().size());
+    }
+
+    /** A migration of the entity is running: recovery writes nothing and rebuilds nothing. */
+    @Test
+    void inFlightMigrationIsLeftAlone() throws Exception {
+        prepare(fullSnapshot("payload"));
+        coordinator.inFlight = true;
+
+        var resolutions = recovery.recover();
+
+        assertEquals(Outcome.ESCALATED, resolutions.getFirst().outcome());
+        assertTrue(resolutions.getFirst().detail().startsWith("IN_FLIGHT"), resolutions.getFirst().detail());
+        assertTrue(wal.loadResolutions().isEmpty());
+        assertEquals(1, wal.loadIncomplete().size());
+        assertEquals(0, source.addCalls.get());
+        assertTrue(coordinator.resolved.isEmpty());
+
+        coordinator.inFlight = false;
+        assertEquals(Outcome.RESTORED_TO_SOURCE, recovery.recover().getFirst().outcome());
+    }
+
+    /** The coordinator is asked to retry its refused WAL records before recovery reads the WAL. */
+    @Test
+    void coordinatorRetriesItsRefusedRecordsFirst() throws Exception {
+        recovery.recover();
+        recovery.retryOrphaned();
+
+        assertEquals(2, coordinator.retries.get());
+    }
+
+    /** A store lookup that throws leaves the transaction open instead of failing recovery. */
+    @Test
+    void aFailingStoreLookupLeavesTheTransactionOpen() throws Exception {
+        prepare(fullSnapshot("payload"));
+        var failing = new MigrationRecovery(wal, () -> {
+            throw new IllegalStateException("no stores yet");
+        }, coordinator);
+
+        var resolutions = failing.recover();
 
         assertEquals(Outcome.ESCALATED, resolutions.getFirst().outcome());
         assertEquals(1, wal.loadIncomplete().size());

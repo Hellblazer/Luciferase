@@ -77,10 +77,17 @@ class CrossProcessMigrationOutcomeSafetyTest {
 
     /** After a committed migration the destination alone holds the entity and the lock and key are free. */
     private void assertCommittedAtDestinationOnly(MigrationResult result) throws Exception {
+        assertCommittedAtDestinationOnly(result, true);
+    }
+
+    private void assertCommittedAtDestinationOnly(MigrationResult result, boolean migrateBack) throws Exception {
         assertTrue(result.success(), "a positive destination ack must report success, got " + result.reason());
         assertTrue(dest.holds(ENTITY), "the destination holds the entity");
         assertFalse(source.holds(ENTITY), "no failure after the ack may re-add the entity to the source");
         assertEquals(0, source.addCalls.get(), "abort() must not have run");
+        if (!migrateBack) {
+            return;
+        }
         // Lock released: the entity can be migrated back (a held lock would answer ALREADY_MIGRATING).
         var back = migration.migrate(ENTITY, dest, source).get(5, TimeUnit.SECONDS);
         assertTrue(back.success(), "lock must be released after the migration, got " + back.reason());
@@ -120,7 +127,13 @@ class CrossProcessMigrationOutcomeSafetyTest {
 
         var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
 
-        assertCommittedAtDestinationOnly(result);
+        assertCommittedAtDestinationOnly(result, false);
+        assertEquals(java.util.Set.of(ENTITY), migration.getUnresolvedWalEntities(), "the COMMIT record is owed");
+        // The WAL still refuses COMMIT, so the entity may not migrate again yet (Luciferase-jv5rh). The refusal is
+        // WAL_UNRESOLVED, not ALREADY_MIGRATING: the lock was released.
+        var back = migration.migrate(ENTITY, dest, source).get(5, TimeUnit.SECONDS);
+        assertEquals("WAL_UNRESOLVED", back.reason());
+        assertTrue(dest.holds(ENTITY) && !source.holds(ENTITY), "nothing moved");
         wal.close();
     }
 

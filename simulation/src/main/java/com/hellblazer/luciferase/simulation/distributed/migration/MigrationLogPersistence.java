@@ -220,6 +220,47 @@ public class MigrationLogPersistence {
     }
 
     /**
+     * Record that a transaction's PREPARE is stale: the entity is in exactly one bubble, and it is neither the
+     * transaction's source nor its destination, so a later migration or move has already taken it on. The
+     * transaction is resolved (it is not incomplete and nothing is rebuilt), and the note says where the entity was
+     * found (Luciferase-jv5rh, written by {@link MigrationRecovery}).
+     *
+     * @param transactionId Transaction UUID to mark as superseded
+     * @param note          Where the entity was found, for the operator
+     * @throws IOException If write fails
+     */
+    public void recordSuperseded(UUID transactionId, String note) throws IOException {
+        lock.writeLock().lock();
+        try {
+            var node = mapper.createObjectNode();
+            node.put("transactionId", transactionId.toString());
+            node.put("phase", "SUPERSEDED");
+            node.put("reason", note == null ? "" : note);
+            appendDurable(mapper.writeValueAsString(node));
+            log.trace("Recorded SUPERSEDED for transaction {}", transactionId);
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * The last resolution record of each transaction that has one: COMMIT, ABORT, SUPERSEDED or ORPHANED. A
+     * transaction with only a PREPARE record is not in the map. This tells COMMIT from ABORT, which
+     * {@link #loadIncomplete()} cannot.
+     *
+     * @return resolution phase by transaction id
+     * @throws IOException If read fails or the WAL has interior corruption (see {@link #loadIncomplete()})
+     */
+    public Map<UUID, TransactionState.MigrationPhase> loadResolutions() throws IOException {
+        lock.readLock().lock();
+        try {
+            return Map.copyOf(scan().resolutions);
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /**
      * A transaction recorded as ORPHANED: its PREPARE record and the reason.
      *
      * @param state  The PREPARE record, with the entity's snapshot
@@ -253,7 +294,8 @@ public class MigrationLogPersistence {
     }
 
     /** What one pass over the WAL found. */
-    private record Scan(Map<UUID, TransactionState> transactions, Set<UUID> completed, Map<UUID, String> orphaned) {
+    private record Scan(Map<UUID, TransactionState> transactions, Set<UUID> completed, Map<UUID, String> orphaned,
+                        Map<UUID, TransactionState.MigrationPhase> resolutions) {
     }
 
     /**
@@ -305,9 +347,10 @@ public class MigrationLogPersistence {
             var transactions = new HashMap<UUID, TransactionState>();
             var completed = new HashSet<UUID>();
             var orphaned = new HashMap<UUID, String>();
+            var resolutions = new HashMap<UUID, TransactionState.MigrationPhase>();
 
             if (!Files.exists(walFile)) {
-                return new Scan(transactions, completed, orphaned);  // No WAL file yet
+                return new Scan(transactions, completed, orphaned, resolutions);  // No WAL file yet
             }
 
             // Physical-position torn-tail discipline (Luciferase-7wzml.198 S3 fix):
@@ -360,12 +403,15 @@ public class MigrationLogPersistence {
                         var state = mapper.treeToValue(jsonObject, TransactionState.class);
                         transactions.put(txnId, state);
                     } else if (phase == TransactionState.MigrationPhase.COMMIT ||
-                               phase == TransactionState.MigrationPhase.ABORT) {
-                        // Mark as completed/aborted
+                               phase == TransactionState.MigrationPhase.ABORT ||
+                               phase == TransactionState.MigrationPhase.SUPERSEDED) {
+                        // Mark as completed/aborted/superseded
                         completed.add(txnId);
+                        resolutions.put(txnId, phase);
                     } else if (phase == TransactionState.MigrationPhase.ORPHANED) {
                         var reason = jsonObject.get("reason");
                         orphaned.put(txnId, reason == null ? "" : reason.asText());
+                        resolutions.put(txnId, phase);
                     }
                 } catch (Exception e) {
                     if (isTornTailCandidate) {
@@ -387,7 +433,7 @@ public class MigrationLogPersistence {
                 }
             }
 
-            return new Scan(transactions, completed, orphaned);
+            return new Scan(transactions, completed, orphaned, resolutions);
         }
     }
 

@@ -28,6 +28,7 @@ import javax.vecmath.Point3d;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -82,6 +83,13 @@ class CrossProcessMigrationWalResolutionTest {
         wal = log;
         migration = new CrossProcessMigration(new IdempotencyStore(), metrics, MigrationConfig.defaults(), wal);
         migration.setClock(clock);
+    }
+
+    private void startWith(IdempotencyStore dedup, java.util.function.Supplier<com.hellblazer.luciferase.common.time.Clock> clockSource)
+    throws IOException {
+        wal = new MigrationLogPersistence(processId, tempDir);
+        migration = new CrossProcessMigration(dedup, metrics, MigrationConfig.defaults(), wal);
+        migration.setClock(clockSource.get());
     }
 
     private void startPlain() throws IOException {
@@ -192,7 +200,7 @@ class CrossProcessMigrationWalResolutionTest {
     @Test
     void commitRecordThatFailsTwiceStillCompletesAndIsCounted() throws Exception {
         var failing = new FailingWal(processId, tempDir);
-        failing.commitFailuresLeft.set(2);
+        failing.commitFailuresLeft.set(3);  // the migration's two attempts and the retry recovery runs first
         start(failing);
 
         var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
@@ -202,11 +210,60 @@ class CrossProcessMigrationWalResolutionTest {
         assertEquals(1, wal.loadIncomplete().size(), "the PREPARE stays open: the WAL refused COMMIT");
         assertEquals(Set.of(ENTITY), migration.getUnresolvedWalEntities());
 
-        // recovery settles it from the stores
-        var recovery = new MigrationRecovery(wal, id -> id.equals(source.id) ? source : dest);
+        var txn = wal.loadIncomplete().getFirst().transactionId();
+
+        // recovery settles it from the stores, and the coordinator stops counting the transaction (Luciferase-jv5rh)
+        var recovery = new MigrationRecovery(wal, () -> Map.of(source.id, source, dest.id, dest), migration);
         assertEquals(MigrationRecovery.Outcome.COMMITTED_AT_DESTINATION, recovery.recover().getFirst().outcome());
         assertTrue(wal.loadIncomplete().isEmpty());
+        assertTrue(migration.getUnresolvedWalEntities().isEmpty(), "a record recovery wrote is no longer unresolved");
+        assertEquals(Map.of(txn, TransactionState.MigrationPhase.COMMIT), wal.loadResolutions(),
+                     "COMMIT, not ABORT: the entity is at the destination");
     }
+
+    /** The WAL refused COMMIT twice: the record is queued and written by the next retry (Luciferase-jv5rh). */
+    @Test
+    void refusedCommitRecordIsWrittenByALaterRetry() throws Exception {
+        var failing = new FailingWal(processId, tempDir);
+        failing.commitFailuresLeft.set(2);
+        start(failing);
+
+        assertTrue(migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS).success());
+        assertEquals(Set.of(ENTITY), migration.getUnresolvedWalEntities());
+
+        assertTrue(migration.retryUnresolvedWal(), "the WAL takes the record now");
+
+        assertTrue(migration.getUnresolvedWalEntities().isEmpty());
+        assertTrue(wal.loadIncomplete().isEmpty(), "COMMIT written");
+        assertEquals(1, wal.loadResolutions().size());
+        assertEquals(TransactionState.MigrationPhase.COMMIT, wal.loadResolutions().values().iterator().next());
+    }
+
+    /** An entity with a refused record cannot migrate again while the WAL still refuses it. */
+    @Test
+    void entityWithARefusedRecordDoesNotMigrateAgainUntilItIsWritten() throws Exception {
+        var failing = new FailingWal(processId, tempDir);
+        failing.commitFailuresLeft.set(2);
+        start(failing);
+        assertTrue(migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS).success());
+        assertEquals(Set.of(ENTITY), migration.getUnresolvedWalEntities());
+        failing.commitFailuresLeft.set(Integer.MAX_VALUE);  // the WAL still refuses
+
+        var back = migration.migrate(ENTITY, dest, source).get(5, TimeUnit.SECONDS);
+
+        assertFalse(back.success());
+        assertEquals("WAL_UNRESOLVED", back.reason());
+        assertTrue(dest.holds(ENTITY) && !source.holds(ENTITY), "nothing moved");
+        assertEquals(1, wal.loadIncomplete().size(), "no second PREPARE was written");
+
+        failing.commitFailuresLeft.set(0);
+        var again = migration.migrate(ENTITY, dest, source).get(5, TimeUnit.SECONDS);
+
+        assertTrue(again.success(), "the retry wrote the old COMMIT first: " + again.reason());
+        assertTrue(migration.getUnresolvedWalEntities().isEmpty());
+        assertTrue(wal.loadIncomplete().isEmpty());
+    }
+
 
     @Test
     void abortRecordThatFailsAfterAGoodRestoreIsNotAnOrphan() throws Exception {
@@ -222,6 +279,12 @@ class CrossProcessMigrationWalResolutionTest {
         assertTrue(migration.getOrphanedEntities().isEmpty(), "a good restore must not be reported as lost");
         assertEquals(0, metrics.getRollbackFailures());
         assertEquals(Set.of(ENTITY), migration.getUnresolvedWalEntities());
+
+        failing.failAbort = false;
+        assertTrue(migration.retryUnresolvedWal());
+        assertTrue(migration.getUnresolvedWalEntities().isEmpty());
+        assertTrue(wal.loadIncomplete().isEmpty(), "the retry wrote ABORT");
+        assertEquals(TransactionState.MigrationPhase.ABORT, wal.loadResolutions().values().iterator().next());
     }
 
     // ---- an Error inside a phase ----
@@ -269,6 +332,154 @@ class CrossProcessMigrationWalResolutionTest {
         // the entity can be migrated again: the lock was released
         var retry = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
         assertTrue(retry.success(), retry.reason());
+    }
+
+    // ---- an Error before the phases run ----
+
+    /** The idempotency store throws an Error: the lock is already held, and it must not stay held. */
+    @Test
+    void errorBeforePrepareStillReleasesTheLockAndCompletesTheFuture() throws Exception {
+        var failOnce = new AtomicInteger(1);
+        var dedup = new IdempotencyStore() {
+            @Override
+            public boolean checkAndStoreMigration(IdempotencyToken token) {
+                if (failOnce.getAndDecrement() > 0) {
+                    throw new AssertionError("injected Error from the idempotency store");
+                }
+                return super.checkAndStoreMigration(token);
+            }
+        };
+        startWith(dedup, () -> clock);
+
+        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+
+        assertFalse(result.success());
+        assertEquals("INTERNAL_ERROR", result.reason());
+        assertEquals(0, metrics.getConcurrentMigrations(), "the gauge was incremented and is back to zero");
+        assertTrue(source.holds(ENTITY), "nothing moved");
+        assertTrue(wal.loadIncomplete().isEmpty());
+        assertEquals(0, migration.getActiveEntityCount());
+
+        var retry = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        assertTrue(retry.success(), "the lock was released: " + retry.reason());
+    }
+
+    // ---- the commit point ----
+
+    /** The clock throws right after the destination's add: the entity is at the destination, so it is a success. */
+    @Test
+    void clockThatThrowsAfterTheAddStillCompletesAsSuccessWithOneHolder() throws Exception {
+        var throwsLeft = new AtomicInteger();
+        var throwingClock = (com.hellblazer.luciferase.common.time.Clock) () -> {
+            if (throwsLeft.getAndDecrement() > 0) {
+                throw new IllegalStateException("injected clock failure");
+            }
+            return clock.currentTimeMillis();
+        };
+        startWith(new IdempotencyStore(), () -> throwingClock);
+        dest.onAdd = () -> throwsLeft.set(1);  // the first clock read after the add throws
+
+        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+
+        assertTrue(result.success(), "the destination acknowledged the add: " + result.reason());
+        assertTrue(dest.holds(ENTITY) && !source.holds(ENTITY), "exactly one holder, the destination");
+        assertEquals(0, source.addCalls.get(), "the source was not restored");
+        assertEquals(TransactionState.MigrationPhase.COMMIT, wal.loadResolutions().values().iterator().next());
+    }
+
+    /** A refused remove that overran the phase timeout resolves the PREPARE as ABORT: the entity never left. */
+    @Test
+    void refusedRemoveThatOverranTheTimeoutWritesAbort() throws Exception {
+        startPlain();
+        source.rejectRemoves = true;
+        source.removeCostMs = MigrationConfig.defaults().phaseTimeoutMs() + 1;
+
+        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+
+        assertEquals("TIMEOUT", result.reason());
+        assertTrue(source.holds(ENTITY));
+        assertEquals(0, source.addCalls.get(), "the entity never left: nothing is re-added");
+        assertEquals(1, wal.loadResolutions().size());
+        assertEquals(TransactionState.MigrationPhase.ABORT, wal.loadResolutions().values().iterator().next());
+        assertResolvedAsAbort();
+    }
+
+    // ---- recovery beside a running migration ----
+
+    /**
+     * Recovery runs while a migration is blocked in the destination's add. The PREPARE is open, the source has
+     * given the entity up and the destination has not answered. Recovery must not rebuild the entity at the source
+     * (two holders) and must write nothing (Luciferase-jv5rh).
+     */
+    @Test
+    void recoveryDuringAnInFlightMigrationWritesNothingAndLeavesOneHolder() throws Exception {
+        startPlain();
+        var inAdd = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        dest.onAdd = () -> {
+            inAdd.countDown();
+            try {
+                release.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        var running = java.util.concurrent.CompletableFuture.supplyAsync(
+        () -> migration.migrate(ENTITY, source, dest).join());
+        assertTrue(inAdd.await(10, TimeUnit.SECONDS), "the migration reached the destination's add");
+        var recovery = new MigrationRecovery(wal, () -> Map.of(source.id, source, dest.id, dest), migration);
+
+        var resolutions = recovery.recover();
+
+        assertEquals(1, resolutions.size(), "the open PREPARE was seen");
+        assertEquals(MigrationRecovery.Outcome.ESCALATED, resolutions.getFirst().outcome());
+        assertTrue(resolutions.getFirst().detail().startsWith("IN_FLIGHT"), resolutions.getFirst().detail());
+        assertEquals(0, source.addCalls.get(), "nothing was rebuilt at the source");
+        assertTrue(wal.loadResolutions().isEmpty(), "nothing was written");
+
+        release.countDown();
+        assertTrue(running.get(10, TimeUnit.SECONDS).success());
+        assertTrue(dest.holds(ENTITY) && !source.holds(ENTITY), "exactly one holder, the destination");
+        assertEquals(TransactionState.MigrationPhase.COMMIT, wal.loadResolutions().values().iterator().next());
+        assertEquals(0, source.addCalls.get());
+    }
+
+    /**
+     * The migration's COMMIT record was refused, then the entity despawned from the destination. Recovery must
+     * close the transaction with the COMMIT the migration owed, not read an empty destination as a lost entity and
+     * rebuild it at the source.
+     */
+    @Test
+    void refusedCommitThenDespawnIsClosedAsCommitNotRebuilt() throws Exception {
+        var failing = new FailingWal(processId, tempDir);
+        failing.commitFailuresLeft.set(2);
+        start(failing);
+        assertTrue(migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS).success());
+        var txn = wal.loadIncomplete().getFirst().transactionId();
+        dest.entities.remove(ENTITY);  // the entity despawned
+        var recovery = new MigrationRecovery(wal, () -> Map.of(source.id, source, dest.id, dest), migration);
+
+        var resolutions = recovery.recover();
+
+        assertTrue(resolutions.isEmpty(), "the retry closed the transaction before recovery read the WAL");
+        assertEquals(0, source.addCalls.get(), "no ghost was rebuilt at the source");
+        assertFalse(source.holds(ENTITY));
+        assertEquals(Map.of(txn, TransactionState.MigrationPhase.COMMIT), wal.loadResolutions());
+    }
+
+    /** A source store that answers only getEntitySnapshot and returns null: the remove outcome stays UNKNOWN. */
+    @Test
+    void nullSnapshotAfterAThrownRemoveIsUnknownNotAbsent() throws Exception {
+        startPlain();
+        source.untracked = true;     // getEntitySnapshot returns null although the entity is held
+        source.throwOnRemove = true;
+
+        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+
+        assertEquals("PREPARE_FAILED", result.reason());
+        assertEquals(0, source.addCalls.get(), "a null snapshot is not proof of absence: nothing is re-added");
+        assertTrue(source.holds(ENTITY));
+        assertEquals(1, wal.loadOrphaned().size());
     }
 
     // ---- the failure is counted once, after the restore ----

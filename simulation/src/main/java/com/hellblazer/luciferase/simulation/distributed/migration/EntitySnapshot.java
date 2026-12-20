@@ -91,7 +91,7 @@ public record EntitySnapshot(
         return new Vector3f(velocity);
     }
 
-    /** True when the snapshot has a velocity, type or sensing radius that the seven-component form cannot hold. */
+    /** True when the snapshot has a velocity, type, sensing radius or added time that the seven-component form cannot hold. */
     public boolean hasMotionState() {
         return velocity.x != 0f || velocity.y != 0f || velocity.z != 0f || type != null || sensingRadius != 0f
                || addedBucket != 0L;

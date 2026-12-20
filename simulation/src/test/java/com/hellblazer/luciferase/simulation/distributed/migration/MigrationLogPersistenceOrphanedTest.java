@@ -83,6 +83,42 @@ class MigrationLogPersistenceOrphanedTest {
         reopened.close();
     }
 
+    /** loadResolutions tells COMMIT from ABORT from SUPERSEDED from ORPHANED, the last record per transaction. */
+    @Test
+    void loadResolutionsNamesTheLastResolutionOfEachTransaction() throws Exception {
+        var wal = new MigrationLogPersistence(UUID.randomUUID(), tempDir);
+        var commit = UUID.randomUUID();
+        var abort = UUID.randomUUID();
+        var superseded = UUID.randomUUID();
+        var orphaned = UUID.randomUUID();
+        var orphanedThenAborted = UUID.randomUUID();
+        var open = UUID.randomUUID();
+        for (var txn : new UUID[] { commit, abort, superseded, orphaned, orphanedThenAborted, open }) {
+            wal.recordPrepare(prepareRecord(txn, new EntitySnapshot("e-" + txn, new Point3d(1, 2, 3), "c",
+                                                                    UUID.randomUUID(), 1L, 1L, 1L)));
+        }
+        wal.recordCommit(commit);
+        wal.recordAbort(abort);
+        wal.recordSuperseded(superseded, "moved on to another bubble");
+        wal.recordOrphaned(orphaned, "why");
+        wal.recordOrphaned(orphanedThenAborted, "why");
+        wal.recordAbort(orphanedThenAborted);
+
+        var resolutions = wal.loadResolutions();
+
+        assertEquals(TransactionState.MigrationPhase.COMMIT, resolutions.get(commit));
+        assertEquals(TransactionState.MigrationPhase.ABORT, resolutions.get(abort));
+        assertEquals(TransactionState.MigrationPhase.SUPERSEDED, resolutions.get(superseded));
+        assertEquals(TransactionState.MigrationPhase.ORPHANED, resolutions.get(orphaned));
+        assertEquals(TransactionState.MigrationPhase.ABORT, resolutions.get(orphanedThenAborted));
+        assertFalse(resolutions.containsKey(open), "an open PREPARE has no resolution");
+        assertEquals(1, wal.loadIncomplete().size(), "only the open one is incomplete: SUPERSEDED resolves too");
+        assertEquals(open, wal.loadIncomplete().getFirst().transactionId());
+        assertEquals(1, wal.loadOrphaned().size());
+        assertEquals(orphaned, wal.loadOrphaned().getFirst().state().transactionId());
+        wal.close();
+    }
+
     @Test
     void snapshotRoundTripsThroughTheWalWithMotionState() throws Exception {
         var wal = new MigrationLogPersistence(UUID.randomUUID(), tempDir);
