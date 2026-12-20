@@ -301,10 +301,6 @@ class PredatorPreyGridStatusTest {
             assertEquals(200, script.statusCode());
             assertTrue(script.body().contains("entityBoxes"), "the page reads the frame's boxes");
             assertTrue(script.body().contains("toggle-reach"), "and wires the toggle");
-            // The script's default for the reach is the checkbox's own state, and nothing in it sets the reach on by itself.
-            assertTrue(script.body().contains("let reachVisible = document.getElementById('toggle-reach').checked;"),
-                       "the script reads the default from the checkbox");
-            assertFalse(Pattern.compile("reachVisible\\s*=\\s*true").matcher(script.body()).find(), "no script path turns the reach on");
             assertFalse(Pattern.compile("\\bimport\\s[^;]*from\\s*['\"]https?:").matcher(script.body()).find(),
                         "the page imports nothing from the network by itself (Three.js comes through the import map)");
             assertFalse(Pattern.compile("(?m)^\\s*import\\b").matcher(get(server.port(), "/predator-prey-grid-boxes.js").body()).find(),
@@ -312,15 +308,67 @@ class PredatorPreyGridStatusTest {
             var boxes = get(server.port(), "/predator-prey-grid-boxes.js");
             assertEquals(200, boxes.statusCode());
             assertTrue(boxes.body().contains("export function boxPlacement"), "the pure functions are served");
-            // Source-text pins, the only kind of page test the repository has (no JavaScript runs in a test): the status poll
-            // aborts a request that never answers, and clears its timer whichever way the request ends (Luciferase-tdfpz).
-            var body = script.body();
-            assertTrue(body.contains("new AbortController()") && body.contains("{ signal: controller.signal }")
-                       && body.contains("controller.abort()"), "the status fetch carries an abort signal");
-            assertTrue(Pattern.compile("(?s)\\.finally\\(\\(\\) => \\{\\s*clearTimeout\\(timeout\\);\\s*statusPollInFlight = false;")
-                              .matcher(body).find(), "the timer is cleared and the in-flight flag released in finally");
-            assertTrue(body.contains("reachGrowth(entry, worldSize)") && boxes.body().contains("rUnbounded"),
-                       "the page reads and draws an unbounded reach");
+        } finally {
+            server.stop();
+        }
+    }
+
+    /**
+     * TEXT CHECKS on the served files; they do not run the page. The JavaScript tests ({@link PredatorPreyGridPageBoxesTest},
+     * {@link PredatorPreyGridPageStatusPollTest}) cover the module's behaviour with fakes, so what they cannot reach is the
+     * page script's wiring, and this test matches these lines of {@code predator-prey-grid.js} as text:
+     * <ul>
+     * <li>the import of {@code createEntityBoxes} and {@code createStatusPoller};
+     * <li>the reach checkbox passed as {@code toggle}, and {@code worldSize: () => worldSize};
+     * <li>the outline made as {@code new THREE.LineSegments(unitBoxEdges, new THREE.LineBasicMaterial(material))},
+     *     {@code scene.add} to show it, and {@code scene.remove} with {@code material.dispose()} to hide it;
+     * <li>{@code fetchFn: (url, options) => fetch(url, options)} and the {@code /api/status} url, so the signal the module
+     *     passes reaches {@code fetch};
+     * <li>the abort controller, {@code setTimeout} and {@code clearTimeout} passed as the poller's collaborators, the 5 s
+     *     timeout, and the poll started on {@code setInterval};
+     * <li>{@code entityBoxes.clear()} in the entity socket's close handler and {@code entityBoxes.update(...)} in its
+     *     message handler;
+     * </ul>
+     * and, in the HTML, the legend's CSS {@code max-width: 260px}. A mistake in the page script that these patterns do not
+     * match, such as a wrong DOM id in {@code render}, still breaks the page without failing a test.
+     */
+    @Test
+    void theServedPageHandsTheTestedModuleItsCollaboratorsAndTheLegendIsNarrow() throws Exception {
+        var server = new MultiBubbleVisualizationServer(0);
+        server.start();
+        try {
+            var html = get(server.port(), "/predator-prey-grid.html").body();
+            var legend = Pattern.compile("(?s)\\.legend\\s*\\{[^}]*\\}").matcher(html);
+            assertTrue(legend.find(), "a .legend rule");
+            assertTrue(legend.group().contains("max-width: 260px;"), "TEXT CHECK of the CSS, not a rendering: " + legend.group());
+
+            var page = get(server.port(), "/predator-prey-grid.js").body();
+            var wiring = new String[] {
+                "import { createEntityBoxes, createStatusPoller } from './predator-prey-grid-boxes.js';",
+                "toggle: document.getElementById('toggle-reach'),",
+                "worldSize: () => worldSize,",
+                "createLines: (material) => new THREE.LineSegments(unitBoxEdges, new THREE.LineBasicMaterial(material)),",
+                "show: (lines) => scene.add(lines),",
+                "scene.remove(lines);",
+                "lines.material.dispose();",
+                "fetchFn: (url, options) => fetch(url, options),",
+                "url: `${window.location.protocol}//${window.location.host}/api/status`,",
+                "createAbortController: () => new AbortController(),",
+                "setTimer: (callback, ms) => setTimeout(callback, ms),",
+                "clearTimer: (timer) => clearTimeout(timer),",
+                "timeoutMs: STATUS_FETCH_TIMEOUT_MS",
+                "const STATUS_FETCH_TIMEOUT_MS = 5000;",
+                "setInterval(statusPoller.poll, STATUS_POLL_MS);"
+            };
+            for (var line : wiring) {
+                assertTrue(page.contains(line), "TEXT CHECK: the page script has the line " + line);
+            }
+            assertTrue(Pattern.compile("(?s)hide: \\(lines\\) => \\{\\s*scene\\.remove\\(lines\\);\\s*lines\\.material\\.dispose\\(\\);").matcher(page).find(),
+                       "TEXT CHECK: hiding an outline removes it from the scene and disposes its material");
+            assertTrue(Pattern.compile("(?s)entityWs\\.onclose = \\(\\) => \\{[^}]*entityBoxes\\.clear\\(\\);").matcher(page).find(),
+                       "TEXT CHECK: the entity socket's close clears the boxes");
+            assertTrue(Pattern.compile("(?s)entityWs\\.onmessage = (?:(?!entityWs\\.onclose).)*?entityBoxes\\.update\\(data\\.entityBoxes\\);").matcher(page).find(),
+                       "TEXT CHECK: a frame updates the boxes");
         } finally {
             server.stop();
         }
