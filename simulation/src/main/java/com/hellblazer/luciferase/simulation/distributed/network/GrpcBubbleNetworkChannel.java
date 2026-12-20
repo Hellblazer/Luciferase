@@ -722,7 +722,7 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                     .setSourceBubbleId(request.getSourceBubbleId())
                     .setTargetBubbleId(request.getTargetBubbleId())
                     .setAccepted(true)
-                    .setResponseTimestamp(clock.nanoTime())
+                    .setResponseTimestamp(clock.currentTimeMillis())
                     .build();
 
                 responseObserver.onNext(response);
@@ -810,7 +810,7 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                 .setVersion(1)
                 .setBubbleId(localNodeId.toString())
                 .setHealthy(true)
-                .setResponseTimestamp(clock.nanoTime())
+                .setResponseTimestamp(clock.currentTimeMillis())
                 .setStatusMessage("OK")
                 .setPendingMigrations(0)
                 .setActiveEntities(0)
