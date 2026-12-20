@@ -132,12 +132,12 @@ jobs:
       # The eight full-length oracle runs of the predator-prey grid demo (RDR-024,
       # Luciferase-pc7wn). They are tagged performance-long, so maven.yml never runs them;
       # the PR build runs the shorter PredatorPreyGridOracleTest. Naming the class with
-      # -Dtest overrides the group exclusion. Measured 176 s on a loaded 16-core Mac
+      # -Dtest overrides the group exclusion. All eight took 129 s on a GitHub runner
       # (2026-12-20). It runs after the failsafe step whatever that step's outcome, and
       # reuses this job's build, so the schedule pays for one build.
       - name: Run full-length oracle tests
         id: oracle
-        if: always() && steps.build.outcome == 'success'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         continue-on-error: true
         run: >-
           ./mvnw -batch-mode surefire:test -pl simulation

@@ -32,6 +32,7 @@ jobs:
         run: |
           scripts/test-check-ci-coverage.sh
           scripts/test-check-test-floors.sh
+          scripts/test-weekly-report-summary.sh
           scripts/test-refcheck.sh
           scripts/check-ci-coverage.sh
 

@@ -4,7 +4,8 @@
 Used by .github/workflows/weekly-integration.yml, once per test step. Red (exit 1) when the
 step verified too little (no test executed, any skipped, fewer executed than
 MIN_EXECUTED_TESTS, fewer report files than MIN_REPORT_FILES, a report that does not
-parse, a skipped or cancelled step), and red on any test failure while
+parse, a skipped or cancelled step, a failed step whose reports show no failing test),
+and red on any test failure while
 FAIL_ON_TEST_FAILURE is "true".
 
 Environment: REPORT_GLOB, MIN_EXECUTED_TESTS, MIN_REPORT_FILES (required); STEP_OUTCOME,
@@ -63,6 +64,8 @@ if len(reports) < min_files:
     harness.append(f"only {len(reports)} report file(s), floor is {min_files}")
 if outcome in ("skipped", "cancelled"):
     harness.append(f"{label} step outcome was {outcome}")
+if outcome == "failure" and failed == 0:
+    harness.append(f"{label} step failed with no failing test in its reports")
 
 red = bool(harness) or (fail_on_test_failure and failed > 0)
 lines = [f"## {title}", ""]
