@@ -46,7 +46,7 @@ import java.util.List;
  * merges the two id-ordered runs once and numbers the union: each owned record and each returned ghost gets its place
  * in the union's id order (an id held by both is numbered once, at the owned record; ghosts of one id share a number).
  * A query takes each snapshot's answer as a run of ranks, ascending, and merges the two runs by comparing the union
- * numbers, which are ints. The only id compares are the O(owned + ghosts) of that one merge per tick and bubble.
+ * numbers, which are ints. The only id compares in this class are the O(owned + ghosts) of that one merge per tick and bubble; each snapshot sorts its own ids once when it is built.
  * <p>
  * A zero-radius perception is not given this source: it reads the owned snapshot only.
  *

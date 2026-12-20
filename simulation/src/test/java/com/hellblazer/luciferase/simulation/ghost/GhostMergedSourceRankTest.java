@@ -30,6 +30,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * Luciferase-ewa3t: a result that mixes a bubble's own records with ghosts is in id order, with the owned record
  * winning an id both hold, and one ghost returned for an id several ghosts hold. The reference is what the merged
  * source answered before ranks: the owned answer plus the ghosts not owned, one per id, sorted by id.
+ * Where several ghosts hold one id the reference takes the first given, which is not the old rule (first in grid order);
+ * the random test compares ids only, and {@code severalGhostsOfOneIdReturnOne} covers which ghost is returned.
  */
 @Timeout(60)
 class GhostMergedSourceRankTest {

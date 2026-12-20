@@ -59,7 +59,7 @@ public final class Perception {
      */
     @FunctionalInterface
     public interface Source {
-        /** Entities within {@code radius} of {@code center}, in any order. */
+        /** Entities within {@code radius} of {@code center}. The interface promises no order; a source may return id order. */
         List<EntityRecord> within(Point3f center, float radius);
 
         /**

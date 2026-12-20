@@ -44,7 +44,7 @@ import java.util.UUID;
  * (grid against one cube: 27.2 against 27.0 ms, and 123.5 against 123.2 ms), and a prey query there returns about half of its leaf. At edge
  * 512 the whole tick was 13.9 against 17.4 ms, 41.9 against 42.9 ms and 142 against 136 ms at 5,000, 10,000 and
  * 19,000 entities (grid against one cube, one run each). 1,120 entities was never ablated. So the grid was not shown to
- * be the reason the tick got faster; it is here for a leaf whose queries cover a small part of it, which these runs
+ * be the reason the tick got faster (all of these figures are from before Luciferase-ewa3t removed the per-query id sort); it is here for a leaf whose queries cover a small part of it, which these runs
  * did not isolate, and it costs one pass over the records when the snapshot is built.
  * <p>
  * <b>Cell side.</b> The side asked for is the run's largest sensing radius, R_max. It is raised to

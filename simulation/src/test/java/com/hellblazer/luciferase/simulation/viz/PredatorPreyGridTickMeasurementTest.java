@@ -37,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * JVM: a later size follows a warmed JIT. Run one size per JVM ({@code -Dppgrid.sizes=5000}) for a cold figure each.
  * <p>
  * <b>How the buckets map to the spike's.</b> The spike's "prey sense" timed {@code computeVelocity} of prey only. This
- * SENSE phase also holds the predators, the construction of each perception and the id sort of every result. The spike's "other" held {@code getAllEntityRecords}, the bounds tracker's rebuild, owner resolution and
+ * SENSE phase also holds the predators and the construction of each perception; results are ordered by an int rank, and the id sort that gives the ranks is in SNAPSHOT (Luciferase-ewa3t). The spike's "other" held {@code getAllEntityRecords}, the bounds tracker's rebuild, owner resolution and
  * the store updates; here those are SNAPSHOT (reading the records and building the index), APPLY (integration, owner
  * resolution, store updates) and TOPOLOGY. So SENSE here is larger than the spike's prey-sense bucket for the same
  * work, and the two shares are not like for like. The totals are.
