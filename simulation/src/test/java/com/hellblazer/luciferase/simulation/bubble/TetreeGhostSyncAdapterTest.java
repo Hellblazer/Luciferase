@@ -652,6 +652,147 @@ class TetreeGhostSyncAdapterTest {
         assertEquals(expectedHeldIds(grid), actualHeldIds(grid));
     }
 
+    /**
+     * The ghost test is conservative in RDG axes: a Cartesian displacement of length d moves an RDG coordinate by up
+     * to d * sqrt(3/2), along (-1,1,1)/sqrt(3) for the first. These entities are 9.9 from the target's box point
+     * (60,60,60), so they need a ghost there; they sit on the diagonal where the RDG separation is the largest, 12.1,
+     * which is past 10 * sqrt(3/2) = 12.25 once the target's rounded coordinate (42.43 to 42) is counted. A reach of
+     * R * 1 instead of R * sqrt(3/2) misses the entity, and so does a reach with either "+1" of rounding left out.
+     */
+    @Test
+    void anEntityNearTheAoiOnTheRdgDiagonalIsGhostedBothWays() {
+        for (float sign : new float[]{1f, -1f}) {
+            var grid = new TetreeBubbleGrid((byte) 2);
+            TetreeBubbleFactory.createBubbles(grid, 9, (byte) 2, 100);
+            var source = grid.getAllBubbles().iterator().next();
+            var target = grid.getBubble(grid.resolveAdjacentLeafKeys(grid.getKeyForBubble(source.id())).iterator().next());
+            target.addEntity("target-anchor", new Point3f(60f, 60f, 60f), new Object());
+            // a = 5.70 gives a distance a * sqrt(3) = 9.87 from the target
+            float a = 5.70f * sign;
+            var probe = new Point3f(60f - a, 60f + a, 60f + a);
+            assertEquals(9.87f, probe.distance(new Point3f(60f, 60f, 60f)), 0.01f, "premise: inside the AOI radius");
+            source.addEntity("probe", probe, new Object());
+            adapter = new TetreeGhostSyncAdapter(grid, grid.getNeighborFinder());
+
+            assertTrue(adapter.findBoundaryNeighbors(source).contains(target.id()),
+                       "boxes 9.87 apart are neighbours, sign " + sign);
+            adapter.processBoundaryEntities(1L);
+            adapter.onBucketComplete(1L);
+
+            assertTrue(adapter.getGhostsForBubble(target.id()).stream().anyMatch(g -> g.entityId().toString().equals("probe")),
+                       "the probe is within the AOI radius of the target's box: ghosted there, sign " + sign);
+            assertTrue(adapter.getGhostsForBubble(source.id()).stream()
+                              .anyMatch(g -> g.entityId().toString().equals("target-anchor")),
+                       "and the anchor within the AOI radius of the source's box: ghosted back, sign " + sign);
+        }
+    }
+
+    /** Past the AOI radius along the same diagonal there is no ghost, so the test above is not an always-true rule. */
+    @Test
+    void anEntityBeyondTheAoiOnTheRdgDiagonalIsNotGhosted() {
+        var source = bubbleGrid.getAllBubbles().iterator().next();
+        var target = bubbleGrid.getBubble(bubbleGrid.resolveAdjacentLeafKeys(bubbleGrid.getKeyForBubble(source.id()))
+                                                    .iterator().next());
+        target.addEntity("target-anchor", new Point3f(60f, 60f, 60f), new Object());
+        source.addEntity("probe", new Point3f(60f - 8.1f, 60f + 8.1f, 60f + 8.1f), new Object());  // 14.0 away
+        adapter = new TetreeGhostSyncAdapter(bubbleGrid, neighborFinder);
+
+        adapter.processBoundaryEntities(1L);
+        adapter.onBucketComplete(1L);
+
+        assertEquals(0, adapter.getTotalGhostCount(), "14 units from the target's box is beyond the AOI radius");
+    }
+
+    /**
+     * Ghost lifetime: nothing removes a ghost when its entity leaves the AOI or the bubble; the TTL does. An entity that
+     * stays is refreshed each bucket and stays ghosted, one that was removed or moved away is gone
+     * GHOST_TTL_BUCKETS buckets after its last refresh.
+     */
+    @Test
+    void aGhostWhoseEntityLeavesOrIsRemovedIsGoneAfterTheTtlAndOneThatStaysIsKept() {
+        var source = bubbleGrid.getAllBubbles().iterator().next();
+        var target = bubbleGrid.getBubble(bubbleGrid.resolveAdjacentLeafKeys(bubbleGrid.getKeyForBubble(source.id()))
+                                                    .iterator().next());
+        target.addEntity("target-anchor", new Point3f(60f, 60f, 60f), new Object());
+        source.addEntity("stays", new Point3f(55f, 60f, 60f), new Object());
+        source.addEntity("removed", new Point3f(56f, 60f, 60f), new Object());
+        source.addEntity("leaves", new Point3f(57f, 60f, 60f), new Object());
+        adapter = new TetreeGhostSyncAdapter(bubbleGrid, neighborFinder);
+
+        for (long bucket = 1; bucket <= 3; bucket++) {
+            adapter.processBoundaryEntities(bucket);
+            adapter.onBucketComplete(bucket);
+        }
+        assertEquals(Set.of("stays", "removed", "leaves"), heldInTarget(target));
+
+        source.removeEntity("removed");
+        source.updateEntityPosition("leaves", new Point3f(20f, 60f, 60f));   // 40 from the target's box
+        // Bucket 3 was the last refresh of both. It is live through bucket 3 + TTL and gone one bucket later.
+        long lastLive = 3 + GhostBoundarySync.GHOST_TTL_BUCKETS;
+        for (long bucket = 4; bucket <= lastLive; bucket++) {
+            adapter.processBoundaryEntities(bucket);
+            adapter.onBucketComplete(bucket);
+            assertEquals(Set.of("stays", "removed", "leaves"), heldInTarget(target), "still held in bucket " + bucket);
+        }
+        adapter.processBoundaryEntities(lastLive + 1);
+        adapter.onBucketComplete(lastLive + 1);
+        assertEquals(Set.of("stays"), heldInTarget(target), "the removed and the departed entity's ghosts expired; the one that stays was refreshed");
+    }
+
+    private Set<String> heldInTarget(EnhancedBubble target) {
+        var ids = new TreeSet<String>();
+        for (var ghost : adapter.getGhostsForBubble(target.id())) {
+            ids.add(ghost.entityId().toString());
+        }
+        ids.remove("target-anchor");
+        return ids;
+    }
+
+    /** A bubble the grid no longer holds loses its ghost sync, health, tracker and ghost store. */
+    @Test
+    void registerNewBubblesDropsTheSyncOfABubbleTheGridNoLongerHolds() {
+        seedAnchors(bubbleGrid);
+        adapter = new TetreeGhostSyncAdapter(bubbleGrid, neighborFinder);
+        var bubbles = new ArrayList<>(bubbleGrid.getAllBubbles());
+        var gone = bubbles.get(0);
+        var kept = bubbles.get(1);
+        adapter.processBoundaryEntities(1L);
+        adapter.onBucketComplete(1L);
+        assertNotNull(adapter.getHealth(gone.id()));
+        assertFalse(adapter.getGhostsForBubble(gone.id()).isEmpty(), "premise: the bubble held ghosts");
+
+        assertTrue(bubbleGrid.removeBubble(gone.id()));
+        adapter.processBoundaryEntities(2L);
+
+        assertNull(adapter.getHealth(gone.id()), "health dropped");
+        assertNull(adapter.getTracker(gone.id()), "tracker dropped");
+        assertTrue(adapter.getGhostsForBubble(gone.id()).isEmpty(), "ghost store dropped");
+        assertNotNull(adapter.getHealth(kept.id()), "a bubble still in the grid keeps its sync");
+        assertEquals(0, adapter.registerNewBubbles(), "nothing new, and the removed one stays dropped");
+    }
+
+    /** The neighbour count the health record expects follows the bounds, which follow the entities, tick by tick. */
+    @Test
+    void theExpectedNeighbourCountIsRefreshedEveryTick() {
+        var bubbles = new ArrayList<>(bubbleGrid.getAllBubbles());
+        var source = bubbles.get(0);
+        var target = bubbleGrid.getBubble(bubbleGrid.resolveAdjacentLeafKeys(bubbleGrid.getKeyForBubble(source.id()))
+                                                    .iterator().next());
+        // Registered while every bubble is empty: no bounds, no neighbours
+        adapter = new TetreeGhostSyncAdapter(bubbleGrid, neighborFinder);
+        assertEquals(0, adapter.getHealth(source.id()).getExpectedNeighbors());
+
+        source.addEntity("s", new Point3f(55f, 60f, 60f), new Object());
+        target.addEntity("t", new Point3f(60f, 60f, 60f), new Object());
+        assertEquals(1, adapter.findBoundaryNeighbors(source).size(), "premise: the source now has a neighbour");
+        adapter.processBoundaryEntities(1L);
+        assertEquals(1, adapter.getHealth(source.id()).getExpectedNeighbors(), "refreshed from the bounds");
+
+        target.removeEntity("t");   // the target holds nothing: it has no bounds, so it is no neighbour
+        adapter.processBoundaryEntities(2L);
+        assertEquals(0, adapter.getHealth(source.id()).getExpectedNeighbors(), "and again when they change");
+    }
+
     // ========== Helpers ==========
 
     /**

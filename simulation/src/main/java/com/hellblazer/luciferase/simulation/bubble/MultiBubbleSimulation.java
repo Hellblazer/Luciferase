@@ -201,10 +201,9 @@ public class MultiBubbleSimulation implements AutoCloseable {
         // Step 4: Initialize velocities
         initializeVelocities(entities);
 
-        // Step 5: The ghost sync adapter was built before any bubble existed (the orchestrator and the query service
-        // take it at construction), so it holds no ghost sync for the bubbles just made: register them now. Bubbles
-        // made later (a split's children) are registered by the adapter as it processes the grid (Luciferase-pq144).
-        gridOrchestrator.getGhostSyncAdapter().registerNewBubbles();
+        // The ghost sync adapter was built before these bubbles existed (the orchestrator and the query service take
+        // it at construction); it registers them on the first processBoundaryEntities, and any bubble made later the
+        // same way (Luciferase-pq144).
     }
 
     /**

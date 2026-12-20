@@ -47,7 +47,11 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>
  * Key Differences from GridGhostSyncAdapter:
  * - Uses TetreeNeighborFinder instead of GridConfiguration
- * - Neighbor detection via bounds.overlaps() instead of distance calculation
+ * - A neighbour is an adjacent leaf whose bounds lie within AOI_RADIUS of this bubble's bounds, and an entity is
+ *   ghosted into a neighbour when it is within AOI_RADIUS of that neighbour's bounds; both are tested on a
+ *   conservative box in RDG axes ({@link #findBoundaryNeighbors}, {@link #isNearBounds}), not on a distance
+ *   between centres. The margin is the constant AOI_RADIUS, not a behaviour's sensing radius, so this layer is
+ *   separate from the ghost rule of RDR-024 and is used only by MultiBubbleSimulation
  * - Supports variable neighbor count (up to 70 same-level tets) instead of fixed 8
  * - Works with TetreeBubbleGrid instead of BubbleGrid
  *
@@ -156,7 +160,12 @@ public class TetreeGhostSyncAdapter {
     public void processBoundaryEntities(long currentBucket) {
         // A bubble the grid gained since the last call (a split's child) has no ghost sync yet
         registerNewBubbles();
+        // One id lookup for the whole tick; the per-entity loop below does no bubble scan
+        var bubblesById = new HashMap<UUID, EnhancedBubble>();
         for (var bubble : bubbleGrid.getAllBubbles()) {
+            bubblesById.put(bubble.id(), bubble);
+        }
+        for (var bubble : bubblesById.values()) {
             processBubbleBoundaryEntities(bubble, currentBucket);
         }
     }
@@ -337,7 +346,15 @@ public class TetreeGhostSyncAdapter {
     // Package-private for regression testing of registration-key lookup
     // (Luciferase-0frcy.60 / .85).
     Set<UUID> findBoundaryNeighbors(EnhancedBubble bubble) {
-        var neighbors = new HashSet<UUID>();
+        return boundaryNeighborBounds(bubble).keySet();
+    }
+
+    /**
+     * The neighbours of {@link #findBoundaryNeighbors}, each with the bounds read once. One call per bubble per tick
+     * gives the per-entity loop everything it needs without another bubble or bounds lookup.
+     */
+    private Map<UUID, BubbleBounds> boundaryNeighborBounds(EnhancedBubble bubble) {
+        var neighbors = new HashMap<UUID, BubbleBounds>();
         var myBounds = bubble.bounds();
 
         if (myBounds == null) {
@@ -366,14 +383,14 @@ public class TetreeGhostSyncAdapter {
         // leaf's ghosts reach the coarser neighbour and vice-versa.
         var adjacentLeafKeys = bubbleGrid.resolveAdjacentLeafKeys(myKey);
 
-        // Filter by bounds overlap (area-of-interest)
+        // Keep the leaves whose bounds are within the AOI radius of this bubble's bounds
         for (var neighborKey : adjacentLeafKeys) {
             try {
                 var neighborBubble = bubbleGrid.getBubble(neighborKey);
                 var neighborBounds = neighborBubble.bounds();
 
                 if (neighborBounds != null && boundsWithinAoi(myBounds, neighborBounds)) {
-                    neighbors.add(neighborBubble.id());
+                    neighbors.put(neighborBubble.id(), neighborBounds);
                 }
             } catch (NoSuchElementException e) {
                 // Neighbor key doesn't have a bubble - skip
@@ -392,8 +409,8 @@ public class TetreeGhostSyncAdapter {
             return;
         }
 
-        // Find neighbors that need ghosts
-        var neighbors = findBoundaryNeighbors(bubble);
+        // Find neighbors that need ghosts, each with its bounds, once for all of this bubble's entities
+        var neighbors = boundaryNeighborBounds(bubble);
         // The neighbour count follows the bounds, which follow the entities
         var health = healthByBubble.get(bubbleId);
         if (health != null) {
@@ -408,7 +425,7 @@ public class TetreeGhostSyncAdapter {
             var position = entityRecord.position();
 
             // Determine which neighbors need ghosts for this entity
-            var neighborsNeedingGhosts = findNeighborsNeedingGhosts(bubble, position, neighbors);
+            var neighborsNeedingGhosts = findNeighborsNeedingGhosts(position, neighbors);
 
             if (neighborsNeedingGhosts.isEmpty()) {
                 continue;  // Entity not near any boundary
@@ -442,42 +459,20 @@ public class TetreeGhostSyncAdapter {
     }
 
     /**
-     * Determine which neighbors need ghosts for a specific entity.
-     * <p>
-     * An entity near the boundary (within AOI_RADIUS of neighbor bounds)
-     * triggers ghost creation in that neighbor.
+     * Determine which neighbors need ghosts for a specific entity: those whose bounds the entity is within
+     * AOI_RADIUS of, tested on the conservative RDG-axis box of {@link #isNearBounds}.
      *
-     * @param bubble               Source bubble
-     * @param entityPosition       Entity position
-     * @param boundaryNeighbors    Set of neighbor UUIDs with overlapping bounds
+     * @param entityPosition    Entity position
+     * @param boundaryNeighbors Neighbour bubble ids with their bounds, as {@link #boundaryNeighborBounds} resolved them
      * @return Set of neighbor UUIDs that need ghosts
      */
-    private Set<UUID> findNeighborsNeedingGhosts(
-        EnhancedBubble bubble,
-        Point3f entityPosition,
-        Set<UUID> boundaryNeighbors
-    ) {
+    private Set<UUID> findNeighborsNeedingGhosts(Point3f entityPosition, Map<UUID, BubbleBounds> boundaryNeighbors) {
         var result = new HashSet<UUID>();
-
-        for (var neighborId : boundaryNeighbors) {
-            // Find the neighbor bubble
-            var neighborBubble = findBubbleById(neighborId);
-            if (neighborBubble == null) {
-                continue;
-            }
-
-            var neighborBounds = neighborBubble.bounds();
-            if (neighborBounds == null) {
-                continue;
-            }
-
-            // Check if entity is within AOI_RADIUS of neighbor bounds
-            // For simplicity, check if entity is contained or close to neighbor bounds
-            if (isNearBounds(entityPosition, neighborBounds, AOI_RADIUS)) {
-                result.add(neighborId);
+        for (var neighbor : boundaryNeighbors.entrySet()) {
+            if (isNearBounds(entityPosition, neighbor.getValue(), AOI_RADIUS)) {
+                result.add(neighbor.getKey());
             }
         }
-
         return result;
     }
 
@@ -516,7 +511,8 @@ public class TetreeGhostSyncAdapter {
      * covers every point within AOI_RADIUS of it. Conservative.
      */
     private static boolean boundsWithinAoi(BubbleBounds mine, BubbleBounds other) {
-        int margin = (int) Math.ceil(AOI_RADIUS * RDG_STRETCH) + 1;
+        // Two rounded coordinates differ by at most the true difference plus one, and they are integers
+        int margin = (int) Math.floor(AOI_RADIUS * RDG_STRETCH + 1.0);
         var lo = mine.rdgMin();
         var hi = mine.rdgMax();
         var olo = other.rdgMin();
@@ -524,21 +520,6 @@ public class TetreeGhostSyncAdapter {
         return !(hi.x + margin < olo.x || lo.x - margin > ohi.x
                  || hi.y + margin < olo.y || lo.y - margin > ohi.y
                  || hi.z + margin < olo.z || lo.z - margin > ohi.z);
-    }
-
-    /**
-     * Find bubble by UUID.
-     *
-     * @param bubbleId Bubble UUID
-     * @return EnhancedBubble or null if not found
-     */
-    private EnhancedBubble findBubbleById(UUID bubbleId) {
-        for (var bubble : bubbleGrid.getAllBubbles()) {
-            if (bubble.id().equals(bubbleId)) {
-                return bubble;
-            }
-        }
-        return null;
     }
 
     private java.util.function.BiConsumer<UUID, List<SimulationGhostEntity<StringEntityID, Object>>> createGhostSender(UUID sourceBubbleId) {
