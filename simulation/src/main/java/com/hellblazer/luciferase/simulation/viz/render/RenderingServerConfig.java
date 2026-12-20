@@ -35,15 +35,16 @@ import java.util.List;
  *                             bind, enable TLS and an API key: {@link #validate()} refuses a configuration without them, and
  *                             {@code RenderingServer.start()} logs a warning for each one missing.
  * @param allowedOrigins       Browser origins (scheme, host, port: {@code http://localhost:8080}) whose pages may call
- *                             {@code POST /api/ws-ticket} from another origin. Empty by default: only a page the
- *                             rendering server serves no pages, so only a page on the same origin behind a reverse
- *                             proxy, or a non-browser client, can get a ticket. Exact origins only; {@code *} is
+ *                             {@code POST /api/ws-ticket} from another origin. Empty by default: the rendering
+ *                             server serves no pages, so only a page on the same origin behind a reverse proxy,
+ *                             or a non-browser client, can get a ticket. Exact origins only; {@code *} is
  *                             refused. Only that one endpoint answers CORS. The list also gates the WebSocket upgrade:
  *                             see {@code SECURITY.md}.
  * @param trustedProxies       IP address literals of reverse proxies whose {@code X-Forwarded-For} header is believed
  *                             (no names, no ranges). Empty by default: the header is ignored and every request counts
- *                             against its peer address. Set it only when a proxy you run is the sole way to reach the
- *                             listener; a client that can reach the listener directly can send the header as well.
+ *                             against its peer address. List only addresses that no other program can connect from;
+ *                             a listed address is believed about every client it names, so the proxy must append to
+ *                             the header or add its own line. A peer that is not listed is never believed.
  * @author hal.hildebrand
  */
 public record RenderingServerConfig(

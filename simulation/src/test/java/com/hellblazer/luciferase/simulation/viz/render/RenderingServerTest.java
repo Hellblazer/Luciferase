@@ -1173,4 +1173,14 @@ class RenderingServerTest {
                                 .filter(e -> e.getFormattedMessage().contains("system ticker")).count();
         assertEquals(1, fallbacks, "logged once, however many times the cache reads the time");
     }
+
+    /** After stop() there is no cache, so a clock set then is allowed; it is the one a later start uses. */
+    @Test
+    void testSetClock_afterStop_isAllowed() {
+        server = new RenderingServer(RenderingServerConfig.testing());
+        server.start();
+        server.stop();
+
+        assertDoesNotThrow(() -> server.setClock(new TestClock(2_000L)));
+    }
 }

@@ -89,6 +89,10 @@ public class RenderingServer implements AutoCloseable {
     // w1tk: Rate limiter (null if rate limiting disabled)
     private RateLimiter rateLimiter;
     private final ClientAddresses clientAddresses;
+    private final java.util.Set<String> listedHosts;
+    /** Refusals by the Host and Origin checks; the WARN for each is logged for the first and every 100th. */
+    private final java.util.concurrent.atomic.AtomicLong hostRefusals = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong originRefusals = new java.util.concurrent.atomic.AtomicLong();
 
     // rp9u: Endpoint response cache (1s TTL to reduce overhead from frequent polling)
     private Cache<String, String> endpointCache;
@@ -108,6 +112,7 @@ public class RenderingServer implements AutoCloseable {
     public RenderingServer(RenderingServerConfig config) {
         this.config = config;
         this.clientAddresses = new ClientAddresses(config.trustedProxies());
+        this.listedHosts = ClientAddresses.hostsOf(config.allowedOrigins());
         this.regionManager = new AdaptiveRegionManager(config);
         // Use the clock field (default Clock.system()) rather than a fresh Clock.system() literal so the
         // server and its EntityStreamConsumer share one clock instance from construction — closing the
@@ -125,7 +130,8 @@ public class RenderingServer implements AutoCloseable {
 
     /**
      * Set the clock for deterministic testing. Call it before {@link #start()}: the region cache stamps entries on
-     * the clock's time base, and a switch afterwards would make them expire at the wrong moment.
+     * the clock's time base, and a switch while running would make them expire at the wrong moment. After
+     * {@link #stop()} the cache is gone, so a clock set then is allowed and is the one a later start uses.
      *
      * @throws IllegalStateException if the server has been started
      */
@@ -267,15 +273,14 @@ public class RenderingServer implements AutoCloseable {
         }
     }
 
-    /**
-     * The cache's expiry time source, read from the server's clock on every call so that {@link #setClock} before
-     * or after start moves it. A test that advances a {@code TestClock} past {@code regionCacheTtlMs} sees the
-     * expiry. A clock that cannot report elapsed time ({@code Clock.fixed}) leaves expiry on the system ticker.
-     * Set the clock before {@code start()}: entries stamped on one clock's time base and read on another's do not
-     * expire at the right moment.
-     */
     private final AtomicBoolean tickerFellBack = new AtomicBoolean();
 
+    /**
+     * The cache's expiry time source: the server's clock, read on every call. {@link #setClock} is refused after
+     * {@code start()}, so the clock the cache was stamped on is the clock it is read on, and a test that advances a
+     * {@code TestClock} past {@code regionCacheTtlMs} sees the expiry. A clock that cannot report elapsed time
+     * ({@code Clock.fixed}) leaves expiry on the system ticker, and that is logged once at debug.
+     */
     private com.github.benmanes.caffeine.cache.Ticker clockTicker() {
         return () -> {
             try {
@@ -290,9 +295,31 @@ public class RenderingServer implements AutoCloseable {
         };
     }
 
-    /** The address a request counts against: the peer, or the forwarded client when the peer is a trusted proxy. */
+    /**
+     * Log a refusal caused by a header the client chose: the value is bounded to 80 characters with control
+     * characters replaced, and the WARN is written for the first refusal and every 100th, so a page or a script
+     * cannot fill the log.
+     */
+    private void logRefusal(java.util.concurrent.atomic.AtomicLong counter, String what, String value) {
+        var n = counter.incrementAndGet();
+        if (n == 1 || n % 100 == 0) {
+            log.warn("{} (refusal {}): {}", what, n, ClientAddresses.forLog(value));
+        }
+    }
+
+    /** Whether the Host header passes the loopback Host check; always true for a server bound beyond loopback. */
+    private boolean hostAdmitted(String hostHeader) {
+        return config.exposedBeyondLoopback() || ClientAddresses.permitsHost(hostHeader, listedHosts);
+    }
+
+    /**
+     * The address a request counts against: the peer, or the forwarded client when the peer is a trusted proxy.
+     * Every {@code X-Forwarded-For} line is read, joined in order, because a proxy may add its own line instead of
+     * appending to the client's, and the client's line then comes first.
+     */
     private String clientAddress(io.javalin.http.Context ctx) {
-        return clientAddresses.clientAddress(ctx.ip(), ctx.header("X-Forwarded-For"));
+        var lines = java.util.Collections.list(ctx.req().getHeaders("X-Forwarded-For"));
+        return clientAddresses.clientAddress(ctx.ip(), lines.isEmpty() ? null : String.join(",", lines));
     }
 
     private void startResources() {
@@ -409,6 +436,21 @@ public class RenderingServer implements AutoCloseable {
             }
         });
 
+        // Host check for a server bound to loopback: a web page that points its own DNS name at 127.0.0.1 is
+        // same-origin with the server, so Origin cannot protect the REST endpoints, but the page's name is
+        // in Host. Every request must name localhost, a loopback literal or a listed origin's host, and
+        // is refused with 403 before any limiter that counts failures and before any endpoint. A server bound
+        // beyond loopback is not checked: its own name is not known here.
+        if (!config.exposedBeyondLoopback()) {
+            app.before(ctx -> {
+                if (!hostAdmitted(ctx.header("Host"))) {
+                    logRefusal(hostRefusals, "Request refused - Host not admitted", ctx.header("Host"));
+                    ctx.status(403).json(Map.of("error", "Host not admitted"));
+                    ctx.skipRemainingHandlers();
+                }
+            });
+        }
+
         // w1tk: Add rate limiting filter. Registered ahead of the CORS and key handlers so that every request,
         // including a listed-origin preflight that those answer early, counts against the general limiter.
         if (rateLimiter != null) {
@@ -516,9 +558,14 @@ public class RenderingServer implements AutoCloseable {
         var upgradeOrigins = java.util.Set.copyOf(config.allowedOrigins());
         var keyless = config.security().apiKey() == null;
         app.wsBeforeUpgrade("/ws/render", ctx -> {
+            if (!hostAdmitted(ctx.header("Host"))) {
+                logRefusal(hostRefusals, "WebSocket upgrade refused - Host not admitted", ctx.header("Host"));
+                ctx.res().setHeader("Sec-WebSocket-Protocol", null);
+                throw new io.javalin.http.ForbiddenResponse("Host not admitted");
+            }
             var origin = ctx.header("Origin");
             if (!ClientAddresses.permitsUpgrade(origin, ctx.header("Host"), upgradeOrigins, keyless)) {
-                log.warn("WebSocket upgrade refused - origin not admitted: origin={}", origin);
+                logRefusal(originRefusals, "WebSocket upgrade refused - origin not admitted", origin);
                 ctx.res().setHeader("Sec-WebSocket-Protocol", null);
                 throw new io.javalin.http.ForbiddenResponse("Origin not admitted");
             }
@@ -544,7 +591,9 @@ public class RenderingServer implements AutoCloseable {
                     var peerHost = (remoteAddr instanceof InetSocketAddress isa)
                         ? isa.getAddress().getHostAddress()
                         : remoteAddr.toString();
-                    var clientHost = clientAddresses.clientAddress(peerHost, ctx.header("X-Forwarded-For"));
+                    var forwardedLines = ctx.session.getUpgradeRequest().getHeaders("X-Forwarded-For");
+                    var clientHost = clientAddresses.clientAddress(
+                        peerHost, forwardedLines == null || forwardedLines.isEmpty() ? null : String.join(",", forwardedLines));
 
                     // vyik: Check if client is blocked due to too many failed auth attempts
                     var authLimiter = authLimiters.get(clientHost,

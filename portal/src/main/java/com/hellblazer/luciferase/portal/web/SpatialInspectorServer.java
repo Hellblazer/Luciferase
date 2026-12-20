@@ -134,6 +134,58 @@ public class SpatialInspectorServer {
         this.app = createApp();
     }
 
+    private final AtomicInteger hostRefusals = new AtomicInteger();
+
+    /** Log a refused Host: bounded to 80 characters, control characters replaced, the first and every 100th only. */
+    private void logHostRefusal(String host) {
+        var n = hostRefusals.incrementAndGet();
+        if (n == 1 || n % 100 == 0) {
+            var bounded = host == null ? "-" : (host.length() > 80 ? host.substring(0, 80) + "..." : host);
+            var text = new StringBuilder();
+            bounded.codePoints().forEach(c -> text.appendCodePoint(Character.isISOControl(c) ? '?' : c));
+            log.warn("Request refused - Host not admitted (refusal {}): {}", n, text);
+        }
+    }
+
+    /** Whether the listener is bound to a loopback address. An address that does not resolve counts as exposed. */
+    private boolean loopbackBind() {
+        try {
+            return java.net.InetAddress.getByName(bindHost).isLoopbackAddress();
+        } catch (java.net.UnknownHostException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Whether a {@code Host} header names this machine: {@code localhost} or a loopback address literal, parsed as an
+     * authority (no user info, path, query or fragment), never matched by prefix or substring. An address literal is
+     * four dotted numbers or the colon form of IPv6; nothing is resolved.
+     */
+    static boolean hostAdmitted(String hostHeader) {
+        if (hostHeader == null) {
+            return true;
+        }
+        try {
+            var uri = java.net.URI.create("http://" + hostHeader.trim());
+            if (uri.getRawUserInfo() != null || !uri.getRawPath().isEmpty() || uri.getRawQuery() != null
+                || uri.getRawFragment() != null) {
+                return false;
+            }
+            var host = uri.getHost();
+            if (host == null) {
+                return false;
+            }
+            if (host.equalsIgnoreCase("localhost")) {
+                return true;
+            }
+            var bare = host.startsWith("[") && host.endsWith("]") ? host.substring(1, host.length() - 1) : host;
+            var shaped = bare.matches("\\d{1,3}(\\.\\d{1,3}){3}") || (bare.indexOf(':') >= 0 && bare.matches("[0-9a-fA-F:.]+"));
+            return shaped && java.net.InetAddress.ofLiteral(bare).isLoopbackAddress();
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
     private Javalin createApp() {
         var javalin = Javalin.create(config -> {
             // start(port) and JavalinTest.test(app, ...) both start the app with this host, so every way of
@@ -143,6 +195,21 @@ public class SpatialInspectorServer {
             config.http.defaultContentType = "application/json";
             config.http.maxRequestSize = 10_000_000L; // 10MB for large meshes like bunny
         });
+
+        // Host check, for a server bound to loopback. The server has no authentication, so a web page that
+        // points its own DNS name at 127.0.0.1 (DNS rebinding) would be same-origin with every endpoint and
+        // static page. Its name is in Host, so every request must name localhost or a loopback address; others
+        // get 403 before any endpoint. A server bound beyond loopback is not checked: its own name is not
+        // known here. A request with no Host header (HTTP/1.0) cannot come from a browser and passes.
+        if (loopbackBind()) {
+            javalin.before(ctx -> {
+                if (!hostAdmitted(ctx.header("Host"))) {
+                    logHostRefusal(ctx.header("Host"));
+                    ctx.status(403).json(Map.of("error", "Host not admitted"));
+                    ctx.skipRemainingHandlers();
+                }
+            });
+        }
 
         // Global exception handler
         javalin.exception(Exception.class, (e, ctx) -> {

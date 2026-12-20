@@ -145,7 +145,7 @@ var build = new BuildConfig(2, 8, 64, 20, 60_000L, 3);
 1. The pinned tier is capped (`CacheConfig.maxPinnedBytes`, default the 10% of `maxCacheMemoryBytes` that the unpinned tier leaves free). Regions past the cap stay evictable and are counted in `cache.pinsRefused`; a viewer of such a region can see it rebuilt more often.
 2. The streaming interval is global. All sessions are served on the same cycle.
 3. Session buffers are flushed only by the 10-frame rule or the streaming cycle check, with no separate timer.
-4. Set the clock before `start()`: the region cache's TTL time base is fixed at the first entry.
+4. Set the clock before `start()`; `setClock` after `start()` throws `IllegalStateException`.
 5. There is no horizontal scaling. One process holds all sessions and the cache.
 6. The batch threshold and flush timeout are fixed constants.
 
