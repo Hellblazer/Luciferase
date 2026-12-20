@@ -23,7 +23,7 @@
    "reasons": [
     "Flaky: probabilistic sustained-fault recovery with random network degradation; wall-clock recovery (<=6s at :363) varies with CI runner contention. Runs locally for dev."
    ],
-   "decision": "proposed: one CI gate. At PR 386's head (4e51c9c1) the class has no gate (a 4-seed parameterized test). The entry leaves when PR 386 merges."
+   "decision": "proposed: one CI gate. At PR 386's head (e730f38b) the class has no gate (a 4-seed parameterized test). The entry leaves when PR 386 merges."
   },
   "lucien/src/test/java/com/hellblazer/luciferase/lucien/balancing/fault/PhaseA2FaultTolerantDistributedForestTest.java": {
    "annotations": 0,
@@ -785,7 +785,7 @@
     "Long-running memory test - enable manually for performance validation",
     "Large-scale performance test - enable manually for stress testing"
    ],
-   "decision": "proposed: two long-running memory and scale tests, run by hand (@Disabled reasons). PR 390 (head b824dd0d) adds one CI read to this file, so its entry's env_reads goes from 0 to 1 when it merges."
+   "decision": "proposed: two long-running memory and scale tests, run by hand (@Disabled reasons)."
   },
   "simulation/src/test/java/com/hellblazer/luciferase/simulation/bubble/SimulationBubbleTest.java": {
    "annotations": 2,
@@ -799,7 +799,7 @@
     "Flaky: tick-count assertion depends on wall-clock scheduling; CI runners cannot guarantee multi-tick progress in the test's polling window. Local dev coverage retained.",
     "Long-running test (30+ seconds) to validate periodic cleanup. Cleanup runs every 1800 ticks (30s at 60fps). Manual validation test, not for CI."
    ],
-   "decision": "proposed: two CI gates: testFlockingBehaviorIntegration (the tick count depends on wall-clock scheduling) and the 30 s periodic-cleanup test. At PR 386's head (4e51c9c1) the cleanup gate is gone and the tick gate stays; at PR 390's head (b824dd0d) the tick gate is gone and the cleanup gate stays. The entry leaves when both have merged; each regenerates it (annotations 2 to 1)."
+   "decision": "proposed: two CI gates: testFlockingBehaviorIntegration (the tick count depends on wall-clock scheduling) and the 30 s periodic-cleanup test. At PR 386's head (e730f38b) the cleanup gate is gone and the tick gate stays; at PR 390's head (180c6fe6) the tick gate is gone and the cleanup gate stays. The entry leaves when both have merged; each regenerates it (annotations 2 to 1)."
   },
   "simulation/src/test/java/com/hellblazer/luciferase/simulation/distributed/grid/MultiBubbleGhostSyncTest.java": {
    "annotations": 2,
@@ -813,7 +813,7 @@
     "Class-level gate: every test uses Thread.sleep(<small-ms>) waiting for ghost-sync propagation. Simulation ticks at 16ms but CI scheduling can starve them, breaking timing-bounded ghost-arrival assertions. testDiagonalGhostSync has already failed once; the rest of the class shares the same shape and is preemptively gated to break the per-round whack-a-mole cycle. Local dev coverage retained.",
     "Flaky: 100ms Thread.sleep is too tight for diagonal ghost propagation under GitHub Actions Ubuntu runner load (simulation ticks every 16ms but CI scheduler can starve them). Local dev coverage retained."
    ],
-   "decision": "proposed: two CI gates. At PR 390's head (b824dd0d) the class has none (ticks are driven by driveTicks). The entry leaves when PR 390 merges."
+   "decision": "proposed: two CI gates. At PR 390's head (180c6fe6) the class has none (ticks are driven by driveTicks). The entry leaves when PR 390 merges."
   },
   "simulation/src/test/java/com/hellblazer/luciferase/simulation/distributed/grid/MultiBubbleLoadTest.java": {
    "annotations": 2,
@@ -827,7 +827,7 @@
     "Flaky performance test: P99 tick latency exceeds required <25ms threshold in CI environment",
     "Flaky performance test: P99 tick latency threshold (<25ms) varies with system load"
    ],
-   "decision": "proposed: two CI gates. At PR 388's head (5d068cab) the class has none: testHeavyLoad500Entities is split into an untagged correctness half and a tagged latency half. The entry leaves when PR 388 merges."
+   "decision": "proposed: two CI gates. At PR 388's head (b4ef02a3) the class has none: testHeavyLoad500Entities is split into an untagged correctness half and a tagged latency half. The entry leaves when PR 388 merges."
   },
   "simulation/src/test/java/com/hellblazer/luciferase/simulation/distributed/integration/HeapMonitorTest.java": {
    "annotations": 1,
@@ -840,7 +840,7 @@
    "reasons": [
     "All HeapMonitor tests depend on GC behavior and timing which varies in CI"
    ],
-   "decision": "proposed: one CI gate. At PR 390's head (b824dd0d) the class has none: the GC-dependent tests are tagged performance and the rest are rewritten. The entry leaves when PR 390 merges."
+   "decision": "proposed: one CI gate. At PR 390's head (180c6fe6) the class has none: the GC-dependent tests are tagged performance and the rest are rewritten. The entry leaves when PR 390 merges."
   },
   "simulation/src/test/java/com/hellblazer/luciferase/simulation/lifecycle/LifecycleCoordinatorTest.java": {
    "annotations": 8,
@@ -860,7 +860,7 @@
     "Wall-clock: barrier orTimeout is real-time; asserts a tight timing window",
     "Wall-clock: rolling-slack transfer measured against real component stop time"
    ],
-   "decision": "proposed: eight CI gates here. At PR 386's head (4e51c9c1) the file has no CI gate: the shutdown-budget tests read the budget from the logged error on a TestClock, the wall-clock bounds are tagged performance (six tags), and the unregister race test is rewritten. The entry leaves when PR 386 merges."
+   "decision": "proposed: eight CI gates here. At PR 386's head (e730f38b) the file has no CI gate: the shutdown-budget tests read the budget from the logged error on a TestClock, the wall-clock bounds are tagged performance (six tags), and the unregister race test is rewritten. The entry leaves when PR 386 merges."
   },
   "simulation/src/test/java/com/hellblazer/luciferase/simulation/topology/BubbleMergerTest.java": {
    "annotations": 0,
@@ -873,7 +873,7 @@
    "reasons": [
     "EntityAccountant prevents registering same entity in multiple bubbles - duplicate scenario not realistic"
    ],
-   "decision": "proposed: the @Disabled reason says EntityAccountant prevents registering one entity in two bubbles. That is not true: EntityAccountant.register (EntityAccountant.java:57-70) puts the entity in the bubble's set without checking any other bubble, so the duplicate scenario can occur. PR 388 (head 5d068cab) removes the @Disabled and re-enables the test (Luciferase-fy4fu); the entry leaves when it merges."
+   "decision": "proposed: the @Disabled reason says EntityAccountant prevents registering one entity in two bubbles. That is not true: EntityAccountant.register (EntityAccountant.java:57-70) puts the entity in the bubble's set without checking any other bubble, so the duplicate scenario can occur. PR 388 (head b4ef02a3) removes the @Disabled and re-enables the test (Luciferase-fy4fu); the entry leaves when it merges."
   },
   "simulation/src/test/java/com/hellblazer/luciferase/simulation/viz/render/RegionStreamerValidationTest.java": {
    "annotations": 0,
