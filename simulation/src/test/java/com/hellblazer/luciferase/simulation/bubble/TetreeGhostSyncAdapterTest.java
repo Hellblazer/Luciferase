@@ -82,6 +82,7 @@ class TetreeGhostSyncAdapterTest {
 
     @Test
     void testFindBoundaryNeighbors_OverlapDetection() {
+        seedAnchors(bubbleGrid);
         adapter = new TetreeGhostSyncAdapter(bubbleGrid, neighborFinder);
 
         var bubbles = new ArrayList<>(bubbleGrid.getAllBubbles());
@@ -107,11 +108,12 @@ class TetreeGhostSyncAdapterTest {
 
         assertEquals(expected1, holders(bubbleGrid, "entity1"), "entity1 ghost recipients");
         assertEquals(expected2, holders(bubbleGrid, "entity2"), "entity2 ghost recipients");
-        assertEquals(expected1.size() + expected2.size(), adapter.getTotalGhostCount());
+        assertEquals(expectedHeldIds(bubbleGrid), actualHeldIds(bubbleGrid));
     }
 
     @Test
     void testProcessBoundaryEntities_CreatesGhosts() {
+        seedAnchors(bubbleGrid);
         adapter = new TetreeGhostSyncAdapter(bubbleGrid, neighborFinder);
 
         var bubble = new ArrayList<>(bubbleGrid.getAllBubbles()).get(0);
@@ -131,20 +133,22 @@ class TetreeGhostSyncAdapterTest {
 
         assertEquals(expected1, holders(bubbleGrid, "entity1"));
         assertEquals(expected2, holders(bubbleGrid, "entity2"));
-        assertEquals(expected1.size() + expected2.size(), adapter.getTotalGhostCount());
+        assertEquals(expectedHeldIds(bubbleGrid), actualHeldIds(bubbleGrid));
         // The source bubble never holds a ghost of its own entity
-        assertTrue(adapter.getGhostsForBubble(bubble.id()).isEmpty());
+        assertTrue(adapter.getGhostsForBubble(bubble.id()).stream()
+                          .noneMatch(g -> g.entityId().toString().startsWith("entity")));
     }
 
     @Test
     void testGhostExpiration_AfterTTL() {
+        seedAnchors(bubbleGrid);
         adapter = new TetreeGhostSyncAdapter(bubbleGrid, neighborFinder);
 
         var bubble = new ArrayList<>(bubbleGrid.getAllBubbles()).get(0);
         var pos = new Point3f(10.0f, 10.0f, 10.0f);
         bubble.addEntity("entity1", pos, new Object());
-        var expectedGhosts = recipients(bubbleGrid, bubble, pos).size();
-        assertTrue(expectedGhosts > 0, "scenario must exercise ghost creation");
+        assertTrue(recipients(bubbleGrid, bubble, pos).size() > 0, "scenario must exercise ghost creation");
+        var expectedGhosts = countHeld(expectedHeldIds(bubbleGrid));
 
         // Create ghosts at bucket 1
         adapter.processBoundaryEntities(1L);
@@ -164,6 +168,7 @@ class TetreeGhostSyncAdapterTest {
 
     @Test
     void testMemoryLimit_EnforceMax1000PerNeighbor() {
+        seedAnchors(bubbleGrid);
         adapter = new TetreeGhostSyncAdapter(bubbleGrid, neighborFinder);
 
         var bubble = new ArrayList<>(bubbleGrid.getAllBubbles()).get(0);
@@ -189,16 +194,21 @@ class TetreeGhostSyncAdapterTest {
         adapter.processBoundaryEntities(1L);
         adapter.onBucketComplete(1L);
 
-        // GhostBoundarySync.MAX_GHOSTS_PER_NEIGHBOR (1000) caps each recipient: 1500 offered, 1000 kept
+        // GhostBoundarySync.MAX_GHOSTS_PER_NEIGHBOR (1000) caps what this source sends to each recipient: 1500
+        // offered (and the source's two anchors), 1000 kept. The other bubbles' anchors also ghost into the
+        // recipients, so count the ghosts this source sent.
         for (var b : bubbleGrid.getAllBubbles()) {
             var expected = recipients.contains(b.id()) ? GhostBoundarySync.MAX_GHOSTS_PER_NEIGHBOR : 0;
-            assertEquals(expected, adapter.getGhostsForBubble(b.id()).size(), "ghosts held by " + b.id());
+            var fromSource = adapter.getGhostsForBubble(b.id()).stream()
+                                    .filter(g -> g.sourceBubbleId().equals(bubble.id()))
+                                    .count();
+            assertEquals(expected, fromSource, "ghosts from the source held by " + b.id());
         }
-        assertEquals(recipients.size() * GhostBoundarySync.MAX_GHOSTS_PER_NEIGHBOR, adapter.getTotalGhostCount());
     }
 
     @Test
     void testMultiNeighborGhosts_Variable4To12Neighbors() {
+        seedAnchors(bubbleGrid);
         adapter = new TetreeGhostSyncAdapter(bubbleGrid, neighborFinder);
 
         // Each bubble's expected-neighbour count is its bounds-overlapping adjacent leaves (at most 12)
@@ -219,6 +229,7 @@ class TetreeGhostSyncAdapterTest {
 
     @Test
     void testGhostSyncMetrics_Tracking() {
+        seedAnchors(bubbleGrid);
         adapter = new TetreeGhostSyncAdapter(bubbleGrid, neighborFinder);
 
         var bubble = new ArrayList<>(bubbleGrid.getAllBubbles()).get(0);
@@ -230,15 +241,13 @@ class TetreeGhostSyncAdapterTest {
         adapter.processBoundaryEntities(1L);
         adapter.onBucketComplete(1L);
 
-        assertEquals(expected.size(), adapter.getTotalGhostCount(), "one ghost per recipient");
+        assertEquals(countHeld(expectedHeldIds(bubbleGrid)), adapter.getTotalGhostCount());
 
         // Per-bubble metrics: each recipient holds exactly one ghost of entity1, everyone else none
         for (var b : bubbleGrid.getAllBubbles()) {
-            var ghosts = adapter.getGhostsForBubble(b.id());
-            assertEquals(expected.contains(b.id()) ? 1 : 0, ghosts.size(), "ghosts held by " + b.id());
-            for (var ghost : ghosts) {
-                assertEquals("entity1", ghost.entityId().toString());
-            }
+            var ghosts = adapter.getGhostsForBubble(b.id()).stream()
+                                .filter(g -> g.entityId().toString().equals("entity1")).toList();
+            assertEquals(expected.contains(b.id()) ? 1 : 0, ghosts.size(), "ghosts of entity1 held by " + b.id());
         }
     }
 
@@ -248,6 +257,7 @@ class TetreeGhostSyncAdapterTest {
         var grid = new TetreeBubbleGrid((byte) 3);
         TetreeBubbleFactory.createBubbles(grid, 20, (byte) 3, 100);
 
+        seedAnchors(grid);
         var finder = grid.getNeighborFinder();
         adapter = new TetreeGhostSyncAdapter(grid, finder);
 
@@ -266,6 +276,7 @@ class TetreeGhostSyncAdapterTest {
 
     @Test
     void testBoundsOverlapDetection_Conservative() {
+        seedAnchors(bubbleGrid);
         adapter = new TetreeGhostSyncAdapter(bubbleGrid, neighborFinder);
 
         var bubble1 = new ArrayList<>(bubbleGrid.getAllBubbles()).get(0);
@@ -285,11 +296,12 @@ class TetreeGhostSyncAdapterTest {
         assertTrue(adapter.findBoundaryNeighbors(bubble1).containsAll(held),
                    "ghost holders must be boundary neighbours of the source");
         assertEquals(expected, held);
-        assertEquals(expected.size(), adapter.getTotalGhostCount());
+        assertEquals(expectedHeldIds(bubbleGrid), actualHeldIds(bubbleGrid));
     }
 
     @Test
     void testThreadSafety_ConcurrentGhostOps() throws Exception {
+        seedAnchors(bubbleGrid);
         adapter = new TetreeGhostSyncAdapter(bubbleGrid, neighborFinder);
 
         var bubbles = new ArrayList<>(bubbleGrid.getAllBubbles());
@@ -319,14 +331,12 @@ class TetreeGhostSyncAdapterTest {
         assertTrue(executor.awaitTermination(60, TimeUnit.SECONDS), "executor must terminate");
 
         // Every entity needs ghosts on exactly its recipients; all 40 entities are in the grid
-        int expectedGhosts = 0;
         for (int t = 0; t < 4; t++) {
             var bubble = bubbles.get(t % bubbles.size());
-            assertEquals(10, bubble.getAllEntityRecords().size(), "bubble " + t + " must hold its 10 entities");
-            for (int i = 0; i < 10; i++) {
-                expectedGhosts += recipients(bubbleGrid, bubble, new Point3f(10.0f + i, 10.0f + i, 10.0f + i)).size();
-            }
+            assertEquals(10, bubble.getAllEntityRecords().stream().filter(r -> r.id().startsWith("thread")).count(),
+                         "bubble " + t + " must hold its 10 entities");
         }
+        int expectedGhosts = countHeld(expectedHeldIds(bubbleGrid));
         assertTrue(expectedGhosts > 0, "scenario must exercise ghost creation");
 
         // Process boundary entities
@@ -360,6 +370,7 @@ class TetreeGhostSyncAdapterTest {
 
     @Test
     void testLargePopulation_500Entities_WithGhosts() {
+        seedAnchors(bubbleGrid);
         adapter = new TetreeGhostSyncAdapter(bubbleGrid, neighborFinder);
 
         var bubbles = new ArrayList<>(bubbleGrid.getAllBubbles());
@@ -377,18 +388,14 @@ class TetreeGhostSyncAdapterTest {
             positionsByBubble.computeIfAbsent(bubble, b -> new ArrayList<>()).add(pos);
         }
 
-        int expectedGhosts = 0;
-        for (var entry : positionsByBubble.entrySet()) {
-            for (var pos : entry.getValue()) {
-                expectedGhosts += recipients(bubbleGrid, entry.getKey(), pos).size();
-            }
-        }
+        int expectedGhosts = countHeld(expectedHeldIds(bubbleGrid));
         assertTrue(expectedGhosts > 0, "scenario must exercise ghost creation");
 
         adapter.processBoundaryEntities(1L);
         adapter.onBucketComplete(1L);
 
         assertEquals(expectedGhosts, adapter.getTotalGhostCount(), "ghosts for 500 entities");
+        assertEquals(expectedHeldIds(bubbleGrid), actualHeldIds(bubbleGrid));
     }
 
     @Test
@@ -397,6 +404,7 @@ class TetreeGhostSyncAdapterTest {
         var deepGrid = new TetreeBubbleGrid((byte) 4);
         TetreeBubbleFactory.createBubbles(deepGrid, 30, (byte) 4, 100);
 
+        seedAnchors(deepGrid);
         var deepFinder = deepGrid.getNeighborFinder();
         adapter = new TetreeGhostSyncAdapter(deepGrid, deepFinder);
 
@@ -410,18 +418,14 @@ class TetreeGhostSyncAdapterTest {
             positionsByBubble.computeIfAbsent(bubble, b -> new ArrayList<>()).add(pos);
         }
 
-        int expectedGhosts = 0;
-        for (var entry : positionsByBubble.entrySet()) {
-            for (var pos : entry.getValue()) {
-                expectedGhosts += recipients(deepGrid, entry.getKey(), pos).size();
-            }
-        }
+        int expectedGhosts = countHeld(expectedHeldIds(deepGrid));
         assertTrue(expectedGhosts > 0, "scenario must exercise ghost creation");
 
         adapter.processBoundaryEntities(1L);
         adapter.onBucketComplete(1L);
 
         assertEquals(expectedGhosts, adapter.getTotalGhostCount(), "ghosts across the deep topology");
+        assertEquals(expectedHeldIds(deepGrid), actualHeldIds(deepGrid));
     }
 
     @Test
@@ -481,6 +485,7 @@ class TetreeGhostSyncAdapterTest {
         var grid = new TetreeBubbleGrid((byte) 3);
         TetreeBubbleFactory.createBubbles(grid, 30, (byte) 3, 100);
         var finder = grid.getNeighborFinder();
+        seedAnchors(grid);
         adapter = new TetreeGhostSyncAdapter(grid, finder);
 
         var worldBounds = new WorldBounds(-500f, 500f);
@@ -527,6 +532,7 @@ class TetreeGhostSyncAdapterTest {
      */
     @Test
     void withoutPhysicsManagerGhostsCarryZeroVelocity() {
+        seedAnchors(bubbleGrid);
         adapter = new TetreeGhostSyncAdapter(bubbleGrid, neighborFinder);
         // No setPhysicsManager() — physicsManager stays null
 
@@ -553,12 +559,289 @@ class TetreeGhostSyncAdapterTest {
         }
     }
 
+    /**
+     * A bubble's bounds are the box of its entities, so adjacent bubbles' boxes seldom overlap. A neighbour is a bubble
+     * whose box is within the AOI radius, and an entity gets a ghost in a neighbour when it is within the AOI radius
+     * of that neighbour's box (Luciferase-pq144; the rule used to compare against the root tetrahedron's centroid).
+     */
+    @Test
+    void anEntityWithinTheAoiOfANeighboursBoxGetsAGhostThereAndOneBeyondDoesNot() {
+        var source = bubbleGrid.getAllBubbles().iterator().next();
+        var sourceKey = bubbleGrid.getKeyForBubble(source.id());
+        var target = bubbleGrid.getBubble(bubbleGrid.resolveAdjacentLeafKeys(sourceKey).iterator().next());
+        assertNotSame(source, target);
+        // Only these two hold entities. The target's box is the single point (60,60,60).
+        target.addEntity("target-anchor", new Point3f(60f, 60f, 60f), new Object());
+        // The source's box runs from its first entity to the probe, so it always lies within reach of the target's.
+        source.addEntity("near", new Point3f(55f, 60f, 60f), new Object());      // 5 from the target's box
+        source.addEntity("far", new Point3f(30f, 60f, 60f), new Object());       // 30 from it
+        adapter = new TetreeGhostSyncAdapter(bubbleGrid, neighborFinder);
+
+        assertTrue(adapter.findBoundaryNeighbors(source).contains(target.id()),
+                   "the source's box (30..55) is within the AOI radius of the target's (60)");
+        adapter.processBoundaryEntities(1L);
+        adapter.onBucketComplete(1L);
+
+        var held = adapter.getGhostsForBubble(target.id()).stream().map(g -> g.entityId().toString()).toList();
+        assertTrue(held.contains("near"), "5 units from the target's box: ghosted, got " + held);
+        assertFalse(held.contains("far"), "30 units from the target's box: not ghosted, got " + held);
+        assertTrue(adapter.getGhostsForBubble(source.id()).stream()
+                          .anyMatch(g -> g.entityId().toString().equals("target-anchor")),
+                   "the target's anchor is 5 units from the source's box (30..55): ghosted the other way too");
+    }
+
+    @Test
+    void bubblesWhoseBoxesAreFarApartAreNotNeighbours() {
+        var source = bubbleGrid.getAllBubbles().iterator().next();
+        var target = bubbleGrid.getBubble(bubbleGrid.resolveAdjacentLeafKeys(bubbleGrid.getKeyForBubble(source.id()))
+                                                    .iterator().next());
+        source.addEntity("s", new Point3f(10f, 10f, 10f), new Object());
+        target.addEntity("t", new Point3f(80f, 80f, 80f), new Object());
+        adapter = new TetreeGhostSyncAdapter(bubbleGrid, neighborFinder);
+
+        assertFalse(adapter.findBoundaryNeighbors(source).contains(target.id()), "boxes 120 units apart");
+        adapter.processBoundaryEntities(1L);
+        adapter.onBucketComplete(1L);
+        assertEquals(0, adapter.getTotalGhostCount());
+    }
+
+    /**
+     * Luciferase-pq144: the adapter registered the bubbles the grid held when it was built, so a bubble added after it
+     * (a split's child, or any bubble of a simulation that builds the adapter first) had no ghost sync and neither
+     * sent nor received a ghost.
+     */
+    @Test
+    void aBubbleAddedAfterTheAdapterIsBuiltIsRegisteredAndTakesPartInGhostSync() {
+        var emptyGrid = new TetreeBubbleGrid((byte) 2);
+        adapter = new TetreeGhostSyncAdapter(emptyGrid, emptyGrid.getNeighborFinder());
+        assertEquals(0, adapter.getTotalGhostCount());
+
+        TetreeBubbleFactory.createBubbles(emptyGrid, 9, (byte) 2, 100);
+        seedAnchors(emptyGrid);
+        var bubbles = new ArrayList<>(emptyGrid.getAllBubbles());
+        var source = bubbles.get(0);
+        var pos = new Point3f(10f, 10f, 10f);
+        source.addEntity("late", pos, new Object());
+        var expected = recipients(emptyGrid, source, pos);
+        assertFalse(expected.isEmpty(), "scenario must exercise ghost creation");
+
+        assertEquals(bubbles.size(), adapter.registerNewBubbles(), "every bubble is new to the adapter");
+        assertEquals(0, adapter.registerNewBubbles(), "a second call finds nothing new");
+        assertFalse(adapter.registerBubble(source), "a registered bubble is not registered again");
+
+        adapter.processBoundaryEntities(1L);
+        adapter.onBucketComplete(1L);
+        assertEquals(expectedHeldIds(emptyGrid), actualHeldIds(emptyGrid));
+        assertTrue(adapter.getTotalGhostCount() > 0);
+    }
+
+    /** processBoundaryEntities registers a bubble it has not seen, without a call to register it. */
+    @Test
+    void processBoundaryEntitiesRegistersBubblesTheGridGainedSinceTheLastCall() {
+        var grid = new TetreeBubbleGrid((byte) 2);
+        adapter = new TetreeGhostSyncAdapter(grid, grid.getNeighborFinder());
+        TetreeBubbleFactory.createBubbles(grid, 9, (byte) 2, 100);
+        seedAnchors(grid);
+        var source = grid.getAllBubbles().iterator().next();
+        source.addEntity("late", new Point3f(10f, 10f, 10f), new Object());
+
+        adapter.processBoundaryEntities(1L);
+        adapter.onBucketComplete(1L);
+
+        assertTrue(adapter.getTotalGhostCount() > 0, "ghosts form without an explicit registration");
+        assertEquals(expectedHeldIds(grid), actualHeldIds(grid));
+    }
+
+    /**
+     * The ghost test is conservative in RDG axes: a Cartesian displacement of length d moves an RDG coordinate by up
+     * to d * sqrt(3/2), along (-1,1,1)/sqrt(3) for the first. These entities are 9.9 from the target's box point
+     * (60,60,60), so they need a ghost there; they sit on the diagonal where the RDG separation is the largest, 12.1,
+     * which is just under 10 * sqrt(3/2) = 12.25 once the target's rounded coordinate (42.43 to 42) is counted. A reach of
+     * R * 1 instead of R * sqrt(3/2) misses the entity, and so does a reach with either "+1" of rounding left out.
+     */
+    @Test
+    void anEntityNearTheAoiOnTheRdgDiagonalIsGhostedBothWays() {
+        for (float sign : new float[]{1f, -1f}) {
+            var grid = new TetreeBubbleGrid((byte) 2);
+            TetreeBubbleFactory.createBubbles(grid, 9, (byte) 2, 100);
+            var source = grid.getAllBubbles().iterator().next();
+            var target = grid.getBubble(grid.resolveAdjacentLeafKeys(grid.getKeyForBubble(source.id())).iterator().next());
+            target.addEntity("target-anchor", new Point3f(60f, 60f, 60f), new Object());
+            // a = 5.70 gives a distance a * sqrt(3) = 9.87 from the target
+            float a = 5.70f * sign;
+            var probe = new Point3f(60f - a, 60f + a, 60f + a);
+            assertEquals(9.87f, probe.distance(new Point3f(60f, 60f, 60f)), 0.01f, "premise: inside the AOI radius");
+            source.addEntity("probe", probe, new Object());
+            adapter = new TetreeGhostSyncAdapter(grid, grid.getNeighborFinder());
+
+            assertTrue(adapter.findBoundaryNeighbors(source).contains(target.id()),
+                       "boxes 9.87 apart are neighbours, sign " + sign);
+            adapter.processBoundaryEntities(1L);
+            adapter.onBucketComplete(1L);
+
+            assertTrue(adapter.getGhostsForBubble(target.id()).stream().anyMatch(g -> g.entityId().toString().equals("probe")),
+                       "the probe is within the AOI radius of the target's box: ghosted there, sign " + sign);
+            assertTrue(adapter.getGhostsForBubble(source.id()).stream()
+                              .anyMatch(g -> g.entityId().toString().equals("target-anchor")),
+                       "and the anchor within the AOI radius of the source's box: ghosted back, sign " + sign);
+        }
+    }
+
+    /** Past the AOI radius along the same diagonal there is no ghost, so the test above is not an always-true rule. */
+    @Test
+    void anEntityBeyondTheAoiOnTheRdgDiagonalIsNotGhosted() {
+        var source = bubbleGrid.getAllBubbles().iterator().next();
+        var target = bubbleGrid.getBubble(bubbleGrid.resolveAdjacentLeafKeys(bubbleGrid.getKeyForBubble(source.id()))
+                                                    .iterator().next());
+        target.addEntity("target-anchor", new Point3f(60f, 60f, 60f), new Object());
+        source.addEntity("probe", new Point3f(60f - 8.1f, 60f + 8.1f, 60f + 8.1f), new Object());  // 14.0 away
+        adapter = new TetreeGhostSyncAdapter(bubbleGrid, neighborFinder);
+
+        adapter.processBoundaryEntities(1L);
+        adapter.onBucketComplete(1L);
+
+        assertEquals(0, adapter.getTotalGhostCount(), "14 units from the target's box is beyond the AOI radius");
+    }
+
+    /**
+     * Ghost lifetime: nothing removes a ghost when its entity leaves the AOI or the bubble; the TTL does. An entity that
+     * stays is refreshed each bucket and stays ghosted, one that was removed or moved away is gone
+     * GHOST_TTL_BUCKETS buckets after its last refresh.
+     */
+    @Test
+    void aGhostWhoseEntityLeavesOrIsRemovedIsGoneAfterTheTtlAndOneThatStaysIsKept() {
+        var source = bubbleGrid.getAllBubbles().iterator().next();
+        var target = bubbleGrid.getBubble(bubbleGrid.resolveAdjacentLeafKeys(bubbleGrid.getKeyForBubble(source.id()))
+                                                    .iterator().next());
+        target.addEntity("target-anchor", new Point3f(60f, 60f, 60f), new Object());
+        source.addEntity("stays", new Point3f(55f, 60f, 60f), new Object());
+        source.addEntity("removed", new Point3f(56f, 60f, 60f), new Object());
+        source.addEntity("leaves", new Point3f(57f, 60f, 60f), new Object());
+        adapter = new TetreeGhostSyncAdapter(bubbleGrid, neighborFinder);
+
+        for (long bucket = 1; bucket <= 3; bucket++) {
+            adapter.processBoundaryEntities(bucket);
+            adapter.onBucketComplete(bucket);
+        }
+        assertEquals(Set.of("stays", "removed", "leaves"), heldInTarget(target));
+
+        source.removeEntity("removed");
+        source.updateEntityPosition("leaves", new Point3f(20f, 60f, 60f));   // 40 from the target's box
+        // Bucket 3 was the last refresh of both. It is live through bucket 3 + TTL and gone one bucket later.
+        long lastLive = 3 + GhostBoundarySync.GHOST_TTL_BUCKETS;
+        for (long bucket = 4; bucket <= lastLive; bucket++) {
+            adapter.processBoundaryEntities(bucket);
+            adapter.onBucketComplete(bucket);
+            assertEquals(Set.of("stays", "removed", "leaves"), heldInTarget(target), "still held in bucket " + bucket);
+        }
+        adapter.processBoundaryEntities(lastLive + 1);
+        adapter.onBucketComplete(lastLive + 1);
+        assertEquals(Set.of("stays"), heldInTarget(target), "the removed and the departed entity's ghosts expired; the one that stays was refreshed");
+    }
+
+    private Set<String> heldInTarget(EnhancedBubble target) {
+        var ids = new TreeSet<String>();
+        for (var ghost : adapter.getGhostsForBubble(target.id())) {
+            ids.add(ghost.entityId().toString());
+        }
+        ids.remove("target-anchor");
+        return ids;
+    }
+
+    /** A bubble the grid no longer holds loses its ghost sync, health, tracker and ghost store. */
+    @Test
+    void registerNewBubblesDropsTheSyncOfABubbleTheGridNoLongerHolds() {
+        seedAnchors(bubbleGrid);
+        adapter = new TetreeGhostSyncAdapter(bubbleGrid, neighborFinder);
+        var bubbles = new ArrayList<>(bubbleGrid.getAllBubbles());
+        var gone = bubbles.get(0);
+        var kept = bubbles.get(1);
+        adapter.processBoundaryEntities(1L);
+        adapter.onBucketComplete(1L);
+        assertNotNull(adapter.getHealth(gone.id()));
+        assertFalse(adapter.getGhostsForBubble(gone.id()).isEmpty(), "premise: the bubble held ghosts");
+
+        assertTrue(bubbleGrid.removeBubble(gone.id()));
+        adapter.processBoundaryEntities(2L);
+
+        assertNull(adapter.getHealth(gone.id()), "health dropped");
+        assertNull(adapter.getTracker(gone.id()), "tracker dropped");
+        assertTrue(adapter.getGhostsForBubble(gone.id()).isEmpty(), "ghost store dropped");
+        assertNotNull(adapter.getHealth(kept.id()), "a bubble still in the grid keeps its sync");
+        assertEquals(0, adapter.registerNewBubbles(), "nothing new, and the removed one stays dropped");
+    }
+
+    /** The neighbour count the health record expects follows the bounds, which follow the entities, tick by tick. */
+    @Test
+    void theExpectedNeighbourCountIsRefreshedEveryTick() {
+        var bubbles = new ArrayList<>(bubbleGrid.getAllBubbles());
+        var source = bubbles.get(0);
+        var target = bubbleGrid.getBubble(bubbleGrid.resolveAdjacentLeafKeys(bubbleGrid.getKeyForBubble(source.id()))
+                                                    .iterator().next());
+        // Registered while every bubble is empty: no bounds, no neighbours
+        adapter = new TetreeGhostSyncAdapter(bubbleGrid, neighborFinder);
+        assertEquals(0, adapter.getHealth(source.id()).getExpectedNeighbors());
+
+        source.addEntity("s", new Point3f(55f, 60f, 60f), new Object());
+        target.addEntity("t", new Point3f(60f, 60f, 60f), new Object());
+        assertEquals(1, adapter.findBoundaryNeighbors(source).size(), "premise: the source now has a neighbour");
+        adapter.processBoundaryEntities(1L);
+        assertEquals(1, adapter.getHealth(source.id()).getExpectedNeighbors(), "refreshed from the bounds");
+
+        target.removeEntity("t");   // the target holds nothing: it has no bounds, so it is no neighbour
+        adapter.processBoundaryEntities(2L);
+        assertEquals(0, adapter.getHealth(source.id()).getExpectedNeighbors(), "and again when they change");
+    }
+
     // ========== Helpers ==========
 
     /**
+     * Give every bubble two anchor entities, at (2,2,2) and (25,25,25), so that every bubble has bounds. A bubble that
+     * holds no entity has no bounds (Luciferase-59ui2) and is nobody's ghost neighbour. Every bubble's box is then the
+     * same box, so adjacent leaves overlap and a position inside it is inside every neighbour's bounds. Seed before the
+     * adapter is built when a test reads the neighbour counts the adapter takes at registration.
+     */
+    private static void seedAnchors(TetreeBubbleGrid grid) {
+        int i = 0;
+        for (var bubble : grid.getAllBubbles()) {
+            bubble.addEntity("anchor-lo-" + i, new Point3f(2f, 2f, 2f), new Object());
+            bubble.addEntity("anchor-hi-" + i, new Point3f(25f, 25f, 25f), new Object());
+            i++;
+        }
+    }
+
+    /** For every bubble, the ids of the entities that must be ghosted into it: those {@link #recipients} names. */
+    private Map<UUID, Set<String>> expectedHeldIds(TetreeBubbleGrid grid) {
+        var result = new HashMap<UUID, Set<String>>();
+        for (var source : grid.getAllBubbles()) {
+            for (var record : source.getAllEntityRecords()) {
+                for (var recipient : recipients(grid, source, record.position())) {
+                    result.computeIfAbsent(recipient, k -> new TreeSet<>()).add(record.id());
+                }
+            }
+        }
+        return result;
+    }
+
+    /** For every bubble that holds a ghost, the ids of the ghosts it holds. */
+    private Map<UUID, Set<String>> actualHeldIds(TetreeBubbleGrid grid) {
+        var result = new HashMap<UUID, Set<String>>();
+        for (var bubble : grid.getAllBubbles()) {
+            for (var ghost : adapter.getGhostsForBubble(bubble.id())) {
+                result.computeIfAbsent(bubble.id(), k -> new TreeSet<>()).add(ghost.entityId().toString());
+            }
+        }
+        return result;
+    }
+
+    private static int countHeld(Map<UUID, Set<String>> held) {
+        return held.values().stream().mapToInt(Set::size).sum();
+    }
+
+    /**
      * Neighbours that must receive a ghost of an entity at {@code position} in {@code source}: the bubbles
-     * {@code findBoundaryNeighbors} reports whose bounds contain the position or whose centroid is within
-     * the 10-unit AOI radius.
+     * {@code findBoundaryNeighbors} reports whose bounds contain the position or lie within the 10-unit AOI radius
+     * of it. Restated here with the AOI ball taken into the bounds' own coordinates.
      */
     // The 10.0f below mirrors TetreeGhostSyncAdapter.AOI_RADIUS, which is private and so not reachable from here.
     private Set<UUID> recipients(TetreeBubbleGrid grid, EnhancedBubble source, Point3f position) {
@@ -571,15 +854,28 @@ class TetreeGhostSyncAdapterTest {
             if (bounds == null) {
                 continue;
             }
-            var centroid = bounds.centroid();
-            var near = centroid != null
-                       && position.distanceSquared(new Point3f((float) centroid.x, (float) centroid.y,
-                                                               (float) centroid.z)) <= 10.0f * 10.0f;
-            if (bounds.contains(position) || near) {
+            if (bounds.contains(position) || aoiBallTouches(bounds, position, 10.0f)) {
                 result.add(neighborId);
             }
         }
         return result;
+    }
+
+    /**
+     * True when the bounds' box meets the box, in RDG coordinates, of the ball of {@code radius} around the position.
+     * Each RDG coordinate is a signed sum of the three Cartesian ones over sqrt(2), so the ball reaches
+     * {@code radius * sqrt(3/2)} either way on each axis (and one unit more for the rounding of the box).
+     */
+    private static boolean aoiBallTouches(BubbleBounds bounds, Point3f position, float radius) {
+        double reach = radius * Math.sqrt(3.0 / 2.0) + 1.0;
+        double[] c = {(-position.x + position.y + position.z) / Math.sqrt(2.0),
+                      (position.x - position.y + position.z) / Math.sqrt(2.0),
+                      (position.x + position.y - position.z) / Math.sqrt(2.0)};
+        var bmin = bounds.rdgMin();
+        var bmax = bounds.rdgMax();
+        return c[0] + reach >= bmin.x && c[0] - reach <= bmax.x
+               && c[1] + reach >= bmin.y && c[1] - reach <= bmax.y
+               && c[2] + reach >= bmin.z && c[2] - reach <= bmax.z;
     }
 
     /** First bubble in the grid that has at least one ghost recipient for {@code position}. */

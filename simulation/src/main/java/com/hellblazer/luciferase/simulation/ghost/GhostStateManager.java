@@ -231,8 +231,9 @@ public class GhostStateManager {
      * @param maxGhosts      maximum number of ghosts to track
      */
     public GhostStateManager(java.util.function.Supplier<BubbleBounds> boundsSupplier, int maxGhosts) {
+        // The supplier may return null: a bubble that holds no entity has no bounds (Luciferase-59ui2). Ghost
+        // positions are then not clamped.
         this.boundsSupplier = Objects.requireNonNull(boundsSupplier, "boundsSupplier must not be null");
-        Objects.requireNonNull(boundsSupplier.get(), "bounds must not be null");
         this.maxGhosts = maxGhosts;
         this.deadReckoning = new DeadReckoningEstimator();
         this.lifecycle = new GhostLifecycleStateMachine(); // 500ms TTL, 300ms staleness threshold (STALE precedes EXPIRED)
@@ -498,12 +499,15 @@ public class GhostStateManager {
     }
 
     /**
-     * Clamp position to bubble bounds.
+     * Clamp position to bubble bounds. A position is left as it is when the supplier has no bounds (the bubble holds no entity).
      * Uses BubbleBounds.contains() to check if position is within bounds.
      * If outside bounds, clamps to RDGCS min/max in Cartesian space.
      */
     private Point3f clampToBounds(Point3f position) {
         var bounds = boundsSupplier.get();
+        if (bounds == null) {
+            return position;  // no bounds, nothing to clamp to
+        }
         // Check if already within bounds
         if (bounds.contains(position)) {
             return position;

@@ -86,6 +86,14 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
 
     private final ScheduledExecutorService scheduler;
     private final AtomicBoolean running = new AtomicBoolean(false);
+    /** Held for the length of a tick, so stop() can wait for the tick in flight. */
+    private final java.util.concurrent.locks.ReentrantLock tickLock = new java.util.concurrent.locks.ReentrantLock();
+    private static final long STOP_WAIT_SECONDS = 5;
+    /** Serializes start() and stop(), so a stop() cannot fall between start()'s flag change and its task assignment. */
+    private final Object lifecycle = new Object();
+    private volatile long stopWaitMillis = TimeUnit.SECONDS.toMillis(STOP_WAIT_SECONDS);
+    /** Set when a stop() gave up waiting for a tick; cleared by start(). close() reads it. */
+    private volatile boolean tickOutlivedStop = false;
     private final AtomicLong tickCount = new AtomicLong(0);
     private final AtomicLong currentBucket = new AtomicLong(0);
     // Tick-failure observability + circuit-break state (Luciferase-a57pj). tickFailureCount is a lifetime
@@ -178,43 +186,105 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
      * Start the simulation.
      */
     public void start() {
-        if (running.compareAndSet(false, true)) {
-            // Clear circuit-break state so a restart begins healthy (lifetime tickFailureCount is retained).
-            failed = false;
-            consecutiveTickFailures.set(0);
-            initializeVelocities();
+        synchronized (lifecycle) {
+            if (running.compareAndSet(false, true)) {
+                // Clear circuit-break state so a restart begins healthy (lifetime tickFailureCount is retained).
+                failed = false;
+                tickOutlivedStop = false;
+                consecutiveTickFailures.set(0);
+                initializeVelocities();
 
-            tickTask = scheduler.scheduleAtFixedRate(
-                this::tick,
-                0,
-                DEFAULT_TICK_INTERVAL_MS,
-                TimeUnit.MILLISECONDS
-            );
+                tickTask = scheduler.scheduleAtFixedRate(
+                    this::scheduledTick,
+                    0,
+                    DEFAULT_TICK_INTERVAL_MS,
+                    TimeUnit.MILLISECONDS
+                );
 
-            log.info("GridMultiBubbleSimulation started: {} bubbles", gridConfig.bubbleCount());
+                log.info("GridMultiBubbleSimulation started: {} bubbles", gridConfig.bubbleCount());
+            }
         }
     }
 
     /**
-     * Stop the simulation.
+     * Stop the simulation. Returns once the tick in flight has finished, waiting up to 5 seconds, so a caller that
+     * then drives {@link #tick()} does not overlap it. Called on the tick's own thread (from a behaviour, say), it
+     * does not wait. The circuit-breaker does not come through here: it clears the running flag itself.
+     * <p>
+     * If the wait times out, stop() logs a warning and returns with that tick still running. The tick checks the
+     * running flag before each bubble's update and before the migration and ghost sync, so it finishes the bubble it
+     * is in and then exits without counting itself as a tick. After stop() returns on a timeout the tick can
+     * therefore still change the entities of the one bubble it is in (their positions and velocities), and nothing
+     * else: no further bubble, no migration, no ghost sync. {@link #close()} then leaves the velocities in place and
+     * does not interrupt that tick.
      */
     public void stop() {
-        if (running.compareAndSet(true, false)) {
-            if (tickTask != null) {
-                tickTask.cancel(false);
-                tickTask = null;
+        boolean stopped;
+        synchronized (lifecycle) {
+            stopped = running.compareAndSet(true, false);
+            if (stopped) {
+                var task = tickTask;
+                if (task != null) {
+                    task.cancel(false);
+                    tickTask = null;
+                }
+            }
+        }
+        if (stopped) {
+            if (!awaitInFlightTick()) {
+                tickOutlivedStop = true;
             }
             log.info("GridMultiBubbleSimulation stopped after {} ticks. {}", tickCount.get(), metrics);
         }
     }
 
+    /** @return false when the tick in flight was still running when the wait ended */
+    private boolean awaitInFlightTick() {
+        if (tickLock.isHeldByCurrentThread()) {
+            return true;
+        }
+        try {
+            if (tickLock.tryLock(stopWaitMillis, TimeUnit.MILLISECONDS)) {
+                tickLock.unlock();
+                return true;
+            }
+            log.warn("A tick was still running {} ms after stop(): it will exit at its next check", stopWaitMillis);
+            return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.warn("Interrupted while waiting for the running tick to finish");
+            return false;
+        }
+    }
+
+    /** Shorten the wait stop() gives a running tick; for tests that hold a tick past it. */
+    void setStopWait(java.time.Duration wait) {
+        this.stopWaitMillis = wait.toMillis();
+    }
+
+    /** Whether a tick holds the tick lock now; for tests. */
+    boolean tickInFlight() {
+        return tickLock.isLocked();
+    }
+
+    /**
+     * Stop the simulation and release its scheduler. Normally this clears the velocities and interrupts the
+     * scheduler thread. If a {@link #stop()} gave up on a tick that is still running, it does neither: the velocities
+     * stay where that tick can still write them, and the scheduler is shut down without an interrupt, so the tick
+     * exits at its next check (before its next bubble) instead of failing partway through one.
+     */
     @Override
     public void close() {
         stop();
 
-        physicsManager.getVelocities().clear();
-
-        scheduler.shutdownNow();
+        var tickStillRunning = tickOutlivedStop && tickLock.isLocked();
+        if (tickStillRunning) {
+            log.warn("close(): a tick outlived stop(); leaving the velocities and not interrupting it");
+            scheduler.shutdown();
+        } else {
+            physicsManager.getVelocities().clear();
+            scheduler.shutdownNow();
+        }
         try {
             if (!scheduler.awaitTermination(1, TimeUnit.SECONDS)) {
                 log.warn("Scheduler did not terminate within 1 second");
@@ -458,7 +528,46 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
         );
     }
 
-    private void tick() {
+    /**
+     * Run one tick now, on the calling thread. A test drives this to get a reproducible number of ticks without a
+     * timer or a sleep. It does not start the simulation and does not give the entities their initial velocities
+     * ({@code start()} does).
+     * <p>
+     * It must not be called while the simulation is started: the scheduler's ticks and this one would overlap, and a
+     * tick is not written to run concurrently with another.
+     *
+     * @throws IllegalStateException if the simulation is running
+     */
+    void tick() {
+        if (running.get()) {
+            throw new IllegalStateException("tick() is for a simulation that is not started; the scheduler is ticking it");
+        }
+        tickLock.lock();
+        try {
+            runTick(false);
+        } finally {
+            tickLock.unlock();
+        }
+    }
+
+    /** The scheduler's tick: not run once stop() has been called, and visible to stop() while it runs. */
+    private void scheduledTick() {
+        tickLock.lock();
+        try {
+            if (running.get()) {
+                runTick(true);
+            }
+        } finally {
+            tickLock.unlock();
+        }
+    }
+
+    /**
+     * One tick; {@link #start()} schedules this at a fixed rate and {@link #tick()} runs it once. A scheduled tick
+     * returns without counting itself as soon as the simulation is stopped, at the next bubble or before the
+     * migration and ghost sync.
+     */
+    private void runTick(boolean scheduled) {
         try {
             long startNs = clock.nanoTime();
             float deltaTime = DEFAULT_TICK_INTERVAL_MS / 1000.0f;
@@ -469,10 +578,14 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
                 fb.swapVelocityBuffers();
             }
 
-            // Update all bubbles
+            // Update all bubbles. A scheduled tick that stop() gave up waiting for exits here: it does not start
+            // another bubble's mutation once the simulation is stopped.
             int totalEntities = 0;
             for (int row = 0; row < gridConfig.rows(); row++) {
                 for (int col = 0; col < gridConfig.columns(); col++) {
+                    if (scheduled && !running.get()) {
+                        return;
+                    }
                     var bubble = bubbleGrid.getBubble(new BubbleCoordinate(row, col));
                     updateBubbleEntities(bubble, deltaTime, gridConfig.cellMin(new BubbleCoordinate(row, col)),
                                          gridConfig.cellMax(new BubbleCoordinate(row, col)));
@@ -486,6 +599,9 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
             // same locked region as the ghost writes here (Luciferase-0frcy.64 / .97). Previously the
             // ghost writes ran outside the lock, so getAllEntities() could observe partially-written
             // ghost state or a ghost snapshot from a different tick phase than the real-entity snapshot.
+            if (scheduled && !running.get()) {
+                return;
+            }
             synchronized (snapshotLock) {
                 migration.checkMigrations(tickCount.get());
 

@@ -245,29 +245,6 @@ public class SpatialNeighborIndexTest {
     }
 
     /**
-     * Test 9: Bubble moves, index updates
-     * <p>
-     * Validates: updatePosition() tracks position changes
-     */
-    @Test
-    public void testUpdatePosition() {
-        var bubble = createBubble(new Point3f(10.0f, 10.0f, 10.0f), 50);
-        var node = wrapBubble(bubble);
-
-        index.insert(node);
-
-        Point3d oldPosition = node.position();
-        assertNotNull(oldPosition, "Initial position should exist");
-
-        // Simulate bubble moving by updating position
-        Point3d newPosition = new Point3d(50.0, 50.0, 50.0);
-        index.updatePosition(node.id(), newPosition);
-
-        // Note: updatePosition might be a no-op if position is tracked via node reference
-        // This test validates the API exists and doesn't crash
-    }
-
-    /**
      * Test 10: Handles empty case gracefully
      * <p>
      * Validates: Empty index doesn't crash

@@ -41,17 +41,17 @@ public class BubbleBoundsTracker implements EntityChangeListener {
     private long rebuildCount;  // guarded by monitor; counts rebuilds from all entity positions
 
     /**
-     * Create a bounds tracker at the specified spatial level.
+     * Create a bounds tracker at the specified spatial level. A new tracker holds no entity and so has no bounds:
+     * {@link #bounds()} is {@code null} until the first entity is added, and then is the box of that entity
+     * (Luciferase-59ui2). It used to start at the level root tetrahedron at the origin, which every later bounds
+     * only grew, so the bounds of any two bubbles overlapped.
      *
      * @param spatialLevel Tetree refinement level
      */
     public BubbleBoundsTracker(byte spatialLevel) {
         this.spatialLevel = spatialLevel;
         this.entityPositions = new ConcurrentHashMap<>();
-
-        // Initialize bounds to root tetrahedron at specified level
-        var rootKey = com.hellblazer.luciferase.lucien.tetree.TetreeKey.create(spatialLevel, 0L, 0L);
-        this.bounds = BubbleBounds.fromTetreeKey(rootKey);
+        this.bounds = null;
     }
 
     /**
@@ -75,9 +75,11 @@ public class BubbleBoundsTracker implements EntityChangeListener {
 
     /**
      * Get the centroid of this bubble based on entity positions.
-     * Returns the average position of all entities, or tetrahedral centroid if no entities.
+     * Returns the average position of all entities, or {@code null} when the tracker holds none: a bubble with no
+     * entity has no bounds and no centroid (Luciferase-59ui2). {@code von.Bubble.position()} places such a bubble at
+     * the origin.
      *
-     * @return Centroid point or null if no bounds
+     * @return Centroid point or null if no entities
      */
     public Point3d centroid() {
         synchronized (monitor) {
@@ -86,25 +88,15 @@ public class BubbleBoundsTracker implements EntityChangeListener {
                 return null;
             }
 
-            // If there are entities, compute centroid from their positions
-            if (!entityPositions.isEmpty()) {
-                double sumX = 0, sumY = 0, sumZ = 0;
-                int count = 0;
-
-                for (var position : entityPositions.values()) {
-                    sumX += position.x;
-                    sumY += position.y;
-                    sumZ += position.z;
-                    count++;
-                }
-
-                if (count > 0) {
-                    return new Point3d(sumX / count, sumY / count, sumZ / count);
-                }
+            // Here the tracker holds at least one entity (null was returned above otherwise)
+            double sumX = 0, sumY = 0, sumZ = 0;
+            for (var position : entityPositions.values()) {
+                sumX += position.x;
+                sumY += position.y;
+                sumZ += position.z;
             }
-
-            // Fall back to tetrahedral centroid if no entities
-            return bounds.centroid();
+            int count = entityPositions.size();
+            return new Point3d(sumX / count, sumY / count, sumZ / count);
         }
     }
 
@@ -134,7 +126,8 @@ public class BubbleBoundsTracker implements EntityChangeListener {
             rebuildIfStale();
             entityPositions.put(entityId, position);
 
-            // Update bounds atomically with the position write
+            // Update bounds atomically with the position write. The first entity of an empty tracker (new, or emptied
+            // by removes) starts the box; later ones expand it.
             if (bounds == null) {
                 bounds = BubbleBounds.fromEntityPositions(List.of(position), spatialLevel);
             } else {

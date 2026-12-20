@@ -49,7 +49,6 @@ distributed/grid/GridMultiBubbleSimulationTest.java
 distributed/grid/MultiBubbleGhostSyncTest.java
 distributed/grid/PerformanceBenchmark.java
 distributed/integration/GCPauseMeasurementTest.java
-distributed/integration/HeapMonitorTest.java
 distributed/migration/MigrationOracleTest.java
 distributed/migration/OptimisticMigratorTest.java
 distributed/network/FailureRecoveryTest.java

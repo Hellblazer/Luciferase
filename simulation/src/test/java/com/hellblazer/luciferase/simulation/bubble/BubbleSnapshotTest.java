@@ -456,15 +456,19 @@ class BubbleSnapshotTest {
         assertSame(EntityBox.EMPTY, none, "the one empty value, never null");
     }
 
-    /** What the store does with such a position, so the snapshot is where it is caught. */
+    /**
+     * The bubble refuses a NaN position when the record comes in (Luciferase-bh09s); a snapshot built from records that
+     * did not come through a bubble still refuses it.
+     */
     @Test
-    void theBubbleStoreDoesNotCheckPositionsOnEntry() {
+    void theBubbleStoreRefusesNonFinitePositionsOnEntryAndTheSnapshotStillCatchesThem() {
         try (var bubble = new EnhancedBubble(UUID.randomUUID(), (byte) 10, 100L)) {
-            bubble.putRecord(record("nan", Float.NaN, 1f, 1f));   // the store takes it: it does not check positions
-            assertEquals(1, bubble.getAllEntityRecords().size());
-            var e = assertThrows(IllegalArgumentException.class, () -> BubbleSnapshot.ofOwned(bubble.getAllEntityRecords(), 45f));
-            assertTrue(e.getMessage().contains("nan"), "the snapshot is where it is caught: " + e.getMessage());
+            assertThrows(IllegalArgumentException.class, () -> bubble.putRecord(record("nan", Float.NaN, 1f, 1f)));
+            assertEquals(0, bubble.getAllEntityRecords().size(), "a refused record is not stored");
         }
+        var e = assertThrows(IllegalArgumentException.class,
+                             () -> BubbleSnapshot.ofOwned(List.of(record("nan", Float.NaN, 1f, 1f)), 45f));
+        assertTrue(e.getMessage().contains("nan"), "the snapshot is where a bare record is caught: " + e.getMessage());
     }
 
     // ---- Frozen --------------------------------------------------------------------------------------------------

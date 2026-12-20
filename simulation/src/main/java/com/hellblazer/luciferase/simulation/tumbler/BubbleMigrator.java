@@ -10,6 +10,7 @@ package com.hellblazer.luciferase.simulation.tumbler;
 
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.persistence.PersistenceManager;
+import com.hellblazer.luciferase.simulation.bubble.MutationLocks;
 import com.hellblazer.luciferase.simulation.von.Bubble;
 import com.hellblazer.luciferase.simulation.von.Manager;
 import org.slf4j.Logger;
@@ -303,6 +304,9 @@ public class BubbleMigrator {
      * bubble and the source bubble is left open. Only the staged ones: an id the target already held, and that
      * {@code putRecord} refused, is the target's own and stays (Luciferase-onv6v).
      * Metrics are never updated on rollback so they cannot double-count.
+     * <p>
+     * The migration holds both bubbles' {@link MutationLocks} from the snapshot to the commit or the rollback, so a
+     * split, merge or move of either bubble does not interleave with it.
      */
     private MigrationResult executeMigration(Bubble sourceBubble, UUID sourceServerId, UUID targetServerId,
                                              long startTime) {
@@ -322,130 +326,136 @@ public class BubbleMigrator {
                                        "Failed to create bubble on target server", 0);
         }
 
-        // Step 2: Snapshot entities from source (source still authoritative).
-        var entities = sourceBubble.getAllEntityRecords();
+        // Both bubbles' mutation locks, in the order every writer takes them (MutationLocks), from the snapshot to the
+        // commit or the rollback: a split or move of either bubble cannot run between the snapshot and the close of
+        // the source, so an entity the snapshot holds is not changed or taken away under it. The neighbour ACK wait
+        // is inside, so the two bubbles' writers wait for it too.
+        try (var ignored = MutationLocks.lock(sourceBubble, targetBubble)) {
+            // Step 2: Snapshot entities from source (source still authoritative).
+            var entities = sourceBubble.getAllEntityRecords();
 
-        // Steps 2b–5 run inside a try/catch so any failure (including a mid-staging
-        // addEntity throw) rolls back the staging.
-        // On exception: remove all staged entities from target (rollback); leave source open.
-        // Metrics are NEVER updated in the rollback path — no double-count possible.
-        var staged = new java.util.ArrayList<String>(entities.size());
-        try {
-            // WAL bracket open: ENTITY_DEPARTURE logged before staging (inside try so a WAL
-            // failure that is re-thrown would also be rolled back, though in practice the
-            // per-entity catch absorbs WAL failures as warnings).
-            if (persistenceManager != null) {
-                for (var entity : entities) {
-                    try {
-                        persistenceManager.logEntityDeparture(
-                            UUID.fromString(entity.id()), bubbleId, targetBubble.id());
-                    } catch (java.io.IOException | IllegalArgumentException walEx) {
-                        // Fail loud: when persistence is enabled the WAL bracket MUST be durable. A
-                        // swallowed open-bracket failure leaves an in-flight migration unrecoverable on
-                        // restart. Re-throw so the outer catch rolls back staging and leaves the source
-                        // authoritative (RDR-016 R2). This is pre-staging, so rollback is a no-op here.
-                        throw new RuntimeException(
-                            "WAL ENTITY_DEPARTURE log failed for entity " + entity.id() + " in bubble "
-                            + bubbleId + ": " + walEx.getMessage(), walEx);
-                    }
-                }
-            }
-
-            // Stage entities onto target — source still authoritative (not yet closed).
-            // If putRecord throws mid-loop the catch below removes the entities this migration staged,
-            // and only those: the target may already hold an id of its own, which putRecord refuses.
-            for (var entity : entities) {
-                targetBubble.putRecord(entity);
-                staged.add(entity.id());
-            }
-            log.debug("Staged {} entities onto target {} (source {} still authoritative)",
-                      entities.size(), targetBubble.id(), bubbleId);
-
-            // Step 3: Target bubble sends MOVE to neighbors (position unchanged) and
-            // Step 4: Wait for neighbor ACKs with a clock-derived deadline.
-            // broadcastMoveAsync fires sendToNeighborAsync per neighbor and returns a
-            // CompletableFuture<Void> that completes when all ACKs arrive (or
-            // immediately when there are no neighbors).
-            // On timeout we treat the migration as failed — no silent success when
-            // neighbors haven't confirmed the server change (mt7hi clock-injection sweep).
-            var ackTimeoutMs = neighborAckTimeout.toMillis();
-            var ackDeadline = clock.currentTimeMillis() + ackTimeoutMs;
+            // Steps 2b–5 run inside a try/catch so any failure (including a mid-staging
+            // addEntity throw) rolls back the staging.
+            // On exception: remove all staged entities from target (rollback); leave source open.
+            // Metrics are NEVER updated in the rollback path — no double-count possible.
+            var staged = new java.util.ArrayList<String>(entities.size());
             try {
-                targetBubble.broadcastMoveAsync()
-                            .get(ackTimeoutMs, TimeUnit.MILLISECONDS);
-            } catch (TimeoutException ackTimeout) {
-                var elapsed = clock.currentTimeMillis() - (ackDeadline - ackTimeoutMs);
-                log.warn("Neighbor ACK timeout after {}ms for bubble {} migration to server {}",
-                         elapsed, bubbleId, targetServerId);
-                throw new RuntimeException("neighbor ack timeout after " + elapsed + "ms");
-            } catch (ExecutionException ackEx) {
-                log.warn("Neighbor ACK failed for bubble {} migration to server {}: {}",
-                         bubbleId, targetServerId, ackEx.getCause().getMessage());
-                throw new RuntimeException("neighbor ack failed: " + ackEx.getCause().getMessage(), ackEx.getCause());
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-                throw new RuntimeException("neighbor ack interrupted", ie);
-            }
-            // ackDeadline used only for the elapsed-time log message above; no raw sleep.
-
-            // WAL bracket close: MIGRATION_COMMIT logged per entity. This runs BEFORE the true point of
-            // no return (sourceBubble.close() below), so a WAL failure here MUST abort the migration —
-            // re-throw to the outer catch, which rolls back staging and leaves the source authoritative.
-            // Swallowing it would let the source close with no durable commit record; on restart, recovery
-            // would replay ENTITY_DEPARTURE (MIGRATING_OUT) with no MIGRATION_COMMIT and force the entity
-            // back onto the source while the target also owns it — split-brain ownership (RDR-016 R2).
-            if (persistenceManager != null) {
-                for (var entity : entities) {
-                    try {
-                        persistenceManager.logMigrationCommit(
-                            UUID.fromString(entity.id()));
-                    } catch (java.io.IOException | IllegalArgumentException walEx) {
-                        throw new RuntimeException(
-                            "WAL MIGRATION_COMMIT log failed for entity " + entity.id() + " in bubble "
-                            + bubbleId + " — aborting migration before source close: " + walEx.getMessage(),
-                            walEx);
+                // WAL bracket open: ENTITY_DEPARTURE logged before staging (inside try so a WAL
+                // failure that is re-thrown would also be rolled back, though in practice the
+                // per-entity catch absorbs WAL failures as warnings).
+                if (persistenceManager != null) {
+                    for (var entity : entities) {
+                        try {
+                            persistenceManager.logEntityDeparture(
+                                UUID.fromString(entity.id()), bubbleId, targetBubble.id());
+                        } catch (java.io.IOException | IllegalArgumentException walEx) {
+                            // Fail loud: when persistence is enabled the WAL bracket MUST be durable. A
+                            // swallowed open-bracket failure leaves an in-flight migration unrecoverable on
+                            // restart. Re-throw so the outer catch rolls back staging and leaves the source
+                            // authoritative (RDR-016 R2). This is pre-staging, so rollback is a no-op here.
+                            throw new RuntimeException(
+                                "WAL ENTITY_DEPARTURE log failed for entity " + entity.id() + " in bubble "
+                                + bubbleId + ": " + walEx.getMessage(), walEx);
+                        }
                     }
                 }
+
+                // Stage entities onto target — source still authoritative (not yet closed).
+                // If putRecord throws mid-loop the catch below removes the entities this migration staged,
+                // and only those: the target may already hold an id of its own, which putRecord refuses.
+                for (var entity : entities) {
+                    targetBubble.putRecord(entity);
+                    staged.add(entity.id());
+                }
+                log.debug("Staged {} entities onto target {} (source {} still authoritative)",
+                          entities.size(), targetBubble.id(), bubbleId);
+
+                // Step 3: Target bubble sends MOVE to neighbors (position unchanged) and
+                // Step 4: Wait for neighbor ACKs with a clock-derived deadline.
+                // broadcastMoveAsync fires sendToNeighborAsync per neighbor and returns a
+                // CompletableFuture<Void> that completes when all ACKs arrive (or
+                // immediately when there are no neighbors).
+                // On timeout we treat the migration as failed — no silent success when
+                // neighbors haven't confirmed the server change (mt7hi clock-injection sweep).
+                var ackTimeoutMs = neighborAckTimeout.toMillis();
+                var ackDeadline = clock.currentTimeMillis() + ackTimeoutMs;
+                try {
+                    targetBubble.broadcastMoveAsync()
+                                .get(ackTimeoutMs, TimeUnit.MILLISECONDS);
+                } catch (TimeoutException ackTimeout) {
+                    var elapsed = clock.currentTimeMillis() - (ackDeadline - ackTimeoutMs);
+                    log.warn("Neighbor ACK timeout after {}ms for bubble {} migration to server {}",
+                             elapsed, bubbleId, targetServerId);
+                    throw new RuntimeException("neighbor ack timeout after " + elapsed + "ms");
+                } catch (ExecutionException ackEx) {
+                    log.warn("Neighbor ACK failed for bubble {} migration to server {}: {}",
+                             bubbleId, targetServerId, ackEx.getCause().getMessage());
+                    throw new RuntimeException("neighbor ack failed: " + ackEx.getCause().getMessage(), ackEx.getCause());
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw new RuntimeException("neighbor ack interrupted", ie);
+                }
+                // ackDeadline used only for the elapsed-time log message above; no raw sleep.
+
+                // WAL bracket close: MIGRATION_COMMIT logged per entity. This runs BEFORE the true point of
+                // no return (sourceBubble.close() below), so a WAL failure here MUST abort the migration —
+                // re-throw to the outer catch, which rolls back staging and leaves the source authoritative.
+                // Swallowing it would let the source close with no durable commit record; on restart, recovery
+                // would replay ENTITY_DEPARTURE (MIGRATING_OUT) with no MIGRATION_COMMIT and force the entity
+                // back onto the source while the target also owns it — split-brain ownership (RDR-016 R2).
+                if (persistenceManager != null) {
+                    for (var entity : entities) {
+                        try {
+                            persistenceManager.logMigrationCommit(
+                                UUID.fromString(entity.id()));
+                        } catch (java.io.IOException | IllegalArgumentException walEx) {
+                            throw new RuntimeException(
+                                "WAL MIGRATION_COMMIT log failed for entity " + entity.id() + " in bubble "
+                                + bubbleId + " — aborting migration before source close: " + walEx.getMessage(),
+                                walEx);
+                        }
+                    }
+                }
+
+                // COMMIT POINT — no rollback after this line.
+                // Step 5: Deactivate source bubble — target is now the sole authoritative copy.
+                sourceBubble.close();
+
+                // Step 6: Update metrics — sourceServerId is threaded in from the caller who knows
+                // which server owns the bubble. This replaces the hollow getServerForBubble() stub that
+                // unconditionally returned null, which caused the source ServerMetrics to never be
+                // decremented after a migration (Luciferase-7wzml.44).
+                // Runs exactly once on the success path; skipped entirely on rollback.
+                var sourceMetrics = tumbler.getServerMetrics(sourceServerId);
+                var targetMetrics = tumbler.getServerMetrics(targetServerId);
+
+                if (sourceMetrics != null) {
+                    sourceMetrics.removeBubble(sourceBubble.entityCount());
+                }
+                if (targetMetrics != null) {
+                    targetMetrics.addBubble(targetBubble.entityCount());
+                }
+
+                // Record cooldown
+                migrationCooldowns.put(bubbleId, clock.currentTimeMillis());
+
+                long durationMs = (clock.nanoTime() - startTime) / 1_000_000;
+                log.info("Migration complete: bubble {} to server {} in {}ms",
+                         bubbleId, targetServerId, durationMs);
+
+                return new MigrationResult(bubbleId, targetServerId, true, "Success", durationMs);
+
+            } catch (Exception e) {
+                // ROLLBACK: remove all staged entities from target so no entity exists in both bubbles.
+                // Source is left open (close() was not called); it remains authoritative.
+                log.warn("Migration of bubble {} failed, rolling back {} staged entities from target {}: {}",
+                         bubbleId, staged.size(), targetBubble.id(), e.getMessage());
+                staged.forEach(targetBubble::removeEntity);
+                log.info("Rollback complete: {} entities removed from target {}; source {} remains authoritative",
+                         staged.size(), targetBubble.id(), bubbleId);
+                return new MigrationResult(bubbleId, targetServerId, false,
+                                           "Error: " + e.getMessage(), 0);
             }
-
-            // COMMIT POINT — no rollback after this line.
-            // Step 5: Deactivate source bubble — target is now the sole authoritative copy.
-            sourceBubble.close();
-
-            // Step 6: Update metrics — sourceServerId is threaded in from the caller who knows
-            // which server owns the bubble. This replaces the hollow getServerForBubble() stub that
-            // unconditionally returned null, which caused the source ServerMetrics to never be
-            // decremented after a migration (Luciferase-7wzml.44).
-            // Runs exactly once on the success path; skipped entirely on rollback.
-            var sourceMetrics = tumbler.getServerMetrics(sourceServerId);
-            var targetMetrics = tumbler.getServerMetrics(targetServerId);
-
-            if (sourceMetrics != null) {
-                sourceMetrics.removeBubble(sourceBubble.entityCount());
-            }
-            if (targetMetrics != null) {
-                targetMetrics.addBubble(targetBubble.entityCount());
-            }
-
-            // Record cooldown
-            migrationCooldowns.put(bubbleId, clock.currentTimeMillis());
-
-            long durationMs = (clock.nanoTime() - startTime) / 1_000_000;
-            log.info("Migration complete: bubble {} to server {} in {}ms",
-                     bubbleId, targetServerId, durationMs);
-
-            return new MigrationResult(bubbleId, targetServerId, true, "Success", durationMs);
-
-        } catch (Exception e) {
-            // ROLLBACK: remove all staged entities from target so no entity exists in both bubbles.
-            // Source is left open (close() was not called); it remains authoritative.
-            log.warn("Migration of bubble {} failed, rolling back {} staged entities from target {}: {}",
-                     bubbleId, staged.size(), targetBubble.id(), e.getMessage());
-            staged.forEach(targetBubble::removeEntity);
-            log.info("Rollback complete: {} entities removed from target {}; source {} remains authoritative",
-                     staged.size(), targetBubble.id(), bubbleId);
-            return new MigrationResult(bubbleId, targetServerId, false,
-                                       "Error: " + e.getMessage(), 0);
         }
     }
 

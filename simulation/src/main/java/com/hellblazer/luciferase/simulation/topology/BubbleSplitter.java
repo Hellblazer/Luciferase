@@ -91,8 +91,10 @@ import java.util.function.Supplier;
  * <b>Not covered</b> (open, so splits are not yet safe on a live tick path):
  * <ul>
  *   <li>An unlocked add to the source after the drained check and before {@code removeBubble} is not caught
- *       and strands the entity. {@code EntityPhysicsManager.updateBubbleEntities} writes without the lock
- *       (Luciferase-pwhyp).</li>
+ *       and strands the entity. Every multi-step writer in this package, in {@code bubble} and in
+ *       {@code tumbler} ({@code BubbleMigrator}) takes
+ *       {@link MutationLocks} ({@code EntityPhysicsManager.updateBubbleEntities} too, since Luciferase-pwhyp), so
+ *       only a writer that does not follow the protocol can do this.</li>
  *   <li>A duplicate id (two bubbles hold one id, which only an earlier bug can cause) fails the split with
  *       {@code RECORD_REFUSED}, or, when a rollback meets it, keeps the copy the source holds and drops the child's;
  *       the drop is logged at error with both records. Backing off and retrying does not clear a persistent
@@ -408,7 +410,10 @@ public class BubbleSplitter {
         // for the removal. A writer that resolved the source before the split and queued on its lock must
         // re-check the grid once it has the lock (TetrahedralMigration does). A writer that adds without the
         // lock is redistributed by the drain loop, or fails the split in the drained check; an unlocked add
-        // after the drained check and before removeBubble is still not caught (Luciferase-pwhyp).
+        // after the drained check and before removeBubble is still not caught; every multi-step writer in topology,
+        // bubble and tumbler takes MutationLocks (EntityPhysicsManager.updateBubbleEntities and BubbleMigrator since
+        // Luciferase-pwhyp), so only a writer that
+        // does not follow the protocol can do that.
         var allBubbles = new EnhancedBubble[9];
         allBubbles[0] = sourceBubble;
         System.arraycopy(childBubbles, 0, allBubbles, 1, 8);

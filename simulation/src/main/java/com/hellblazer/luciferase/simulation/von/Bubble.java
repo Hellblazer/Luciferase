@@ -750,14 +750,34 @@ public class Bubble extends EnhancedBubble implements Node {
         // For now, use a simple approach: get any available member
         // In production, this would use TetreeKey routing
         try {
-            var bounds = this.bounds();
-            if (bounds != null && bounds.rootKey() != null) {
-                return transport.routeToKey(bounds.rootKey());
+            // Route on the position asked for: the tetrahedron that holds it at this bubble's level. (This bubble's own
+            // bounds say where its entities are, and an empty bubble has none: Luciferase-59ui2.)
+            // One rule for any finite position: route to the nearest cell. VON positions may be negative
+            // (Luciferase-ilong) or beyond the Tetree's domain, and a Tetree cell has an address inside the
+            // domain, so each coordinate is clamped into it. The member that owns that cell knows the closer
+            // neighbours, and the JOIN request still carries the real position. A non-finite position has no
+            // nearest cell: no acceptor.
+            if (!Double.isFinite(position.x) || !Double.isFinite(position.y) || !Double.isFinite(position.z)) {
+                log.warn("No route for a non-finite position {}", position);
+                return null;
+            }
+            var key = BubbleBounds.fromEntityPositions(
+                List.of(new javax.vecmath.Point3f(clampToDomain(position.x), clampToDomain(position.y),
+                                                  clampToDomain(position.z))),
+                getSpatialLevel()).rootKey();
+            if (key != null) {
+                return transport.routeToKey(key);
             }
         } catch (Transport.TransportException e) {
             log.warn("Route to key failed: {}", LogText.bounded(e.getMessage()));
         }
         return null;
+    }
+
+    /** The coordinate, clamped into the Tetree's domain {@code [0, lengthAtLevel(0))}. */
+    private static float clampToDomain(double coordinate) {
+        float upper = Math.nextDown((float) com.hellblazer.luciferase.lucien.Constants.lengthAtLevel((byte) 0));
+        return (float) Math.min(Math.max(0.0, coordinate), upper);
     }
 
     // ========== Nested Types ==========

@@ -292,7 +292,9 @@ class EnhancedBubbleEntityBoxTest {
             snapshot(b);
             var before = b.entityBox();
 
-            b.updateEntityPosition("a", new Point3f(Float.NaN, 1f, 1f));
+            // The bubble refuses a NaN position (Luciferase-bh09s), so the record that cannot be built into a snapshot
+            // carries a NaN velocity, which the bubble takes and the snapshot refuses.
+            b.updateEntityPosition("a", new Point3f(10f, 10f, 10f), new Vector3f(Float.NaN, 0f, 0f));
             assertThrows(IllegalArgumentException.class, () -> snapshot(b));
             assertSame(before, b.entityBox(), "the failed snapshot never reached the bubble");
 

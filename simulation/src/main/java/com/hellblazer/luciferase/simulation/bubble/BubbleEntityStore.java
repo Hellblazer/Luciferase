@@ -6,21 +6,35 @@ import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.simulation.entity.StringEntityID;
 import com.hellblazer.luciferase.simulation.entity.StringEntityIDGenerator;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * Manages entity lifecycle and spatial indexing via Tetree.
- * Notifies registered EntityChangeListeners on entity changes.
- * Thread-safe via ConcurrentHashMap and Tetree internal synchronization.
+ * Notifies registered EntityChangeListeners on entity changes; they are called with the store's mutation lock held
+ * (see {@link EntityChangeListener}).
+ * <p>
+ * Locking. Every change takes the store's mutation lock ({@link #getMutationLock}), the one a split, merge or
+ * migration holds across its steps ({@link MutationLocks}). The spatial index is also behind a read-write lock that a
+ * change holds for the length of one index operation (a move takes the entity out of the index and puts it back). The
+ * reads that go through the index ({@link #kNearestNeighbors}, {@link #queryRange}, {@link #entityCount}) share that
+ * lock with one another and wait only for an index operation in progress, never for a split or migration's whole
+ * hold of the mutation lock. {@link #getAllEntityRecords} takes the mutation lock, so it does wait for a split or
+ * migration in progress. {@link #hasEntity} and {@link #getEntities} read the id map and never wait.
  *
  * @author hal.hildebrand
  */
 public class BubbleEntityStore {
+
+    private static final Logger log = LoggerFactory.getLogger(BubbleEntityStore.class);
 
     private final Map<String, StringEntityID> idMapping;  // Forward: String -> StringEntityID
     private final Map<StringEntityID, String> reverseMapping;  // Luciferase-gn3p: Reverse: StringEntityID -> String (O(1) lookup)
@@ -33,6 +47,11 @@ public class BubbleEntityStore {
     // concurrent removeEntity and leave spatialIndex out of sync with the
     // id/reverse maps (the "zombie entity" race — Luciferase-0frcy.81).
     private final ReentrantLock mutationLock = new ReentrantLock();
+    // Guards the spatial index and the id maps against readers for the length of one index change (a move takes the
+    // entity out of the index and puts it back). Readers (kNearestNeighbors, queryRange, entityCount) share it, so
+    // concurrent readers do not wait for one another; only a mutation's index window excludes them. A mutator takes
+    // mutationLock first and this one second, a reader takes only this one, and no listener runs while it is held.
+    private final ReentrantReadWriteLock indexLock = new ReentrantReadWriteLock();
 
     /**
      * Create an entity store with spatial indexing.
@@ -41,11 +60,21 @@ public class BubbleEntityStore {
      * @param realTimeController Real-time controller for simulation time
      */
     public BubbleEntityStore(byte spatialLevel, RealTimeController realTimeController) {
+        this(spatialLevel, realTimeController, new Tetree<>(new StringEntityIDGenerator(), 10, spatialLevel));
+    }
+
+    /**
+     * Create an entity store over a given spatial index. For tests that need an index which refuses an insert the
+     * real one would take (the restore of an entity after a refused move); the index must be empty and built for
+     * {@code spatialLevel}.
+     */
+    BubbleEntityStore(byte spatialLevel, RealTimeController realTimeController,
+                      Tetree<StringEntityID, BubbleEntityData> spatialIndex) {
         this.spatialLevel = spatialLevel;
         this.realTimeController = realTimeController;
         this.idMapping = new ConcurrentHashMap<>();
         this.reverseMapping = new ConcurrentHashMap<>();  // Luciferase-gn3p: Bidirectional mapping
-        this.spatialIndex = new Tetree<>(new StringEntityIDGenerator(), 10, spatialLevel);
+        this.spatialIndex = spatialIndex;
         this.listeners = new CopyOnWriteArrayList<>();
     }
 
@@ -54,7 +83,7 @@ public class BubbleEntityStore {
      *
      * @param listener Listener to register
      */
-    public void addEntityChangeListener(EntityChangeListener listener) {
+    public void addEntityChangeListener(EntityChangeListener listener) {  // called with the mutation lock held
         listeners.add(listener);
     }
 
@@ -69,6 +98,12 @@ public class BubbleEntityStore {
      * @param entityId Entity identifier
      * @param position Entity position
      * @param content  Entity content
+     * @throws IllegalArgumentException if the position has a NaN, infinite or negative coordinate, or the spatial index
+     *                                  refuses it; the store is unchanged, and an entity the store already holds under
+     *                                  this id stays as it was (Luciferase-bh09s). If the index also refuses to take
+     *                                  that held entry back, the entity is dropped, the listeners get
+     *                                  {@code onEntityRemoved}, and the refusal is thrown with the restore failure
+     *                                  suppressed
      */
     public void addEntity(String entityId, Point3f position, Object content) {
         // Use simulation time instead of wall-clock time for determinism
@@ -85,6 +120,8 @@ public class BubbleEntityStore {
      * @throws IllegalStateException if this store already holds an entity with the record's id. Ownership is
      *                               exclusive, so a second record for an id is a bug in the caller; it is
      *                               refused before anything is changed. ({@link #addEntity} does not check.)
+     * @throws IllegalArgumentException if the record's position has a NaN, infinite or negative coordinate, or the
+     *                                  spatial index refuses it; the store is unchanged
      */
     public void putRecord(BubbleEntityRecord record) {
         mutationLock.lock();
@@ -101,15 +138,51 @@ public class BubbleEntityStore {
     private void insert(BubbleEntityRecord record) {
         mutationLock.lock();
         try {
+            // Refuse a position the index would refuse (or, for NaN, would take) before any map is touched.
+            requireIndexablePosition(record.position());
             var entityId = record.id();
             var internalId = new StringEntityID(entityId);
-            // Luciferase-gn3p: Maintain both forward and reverse mappings atomically
-            idMapping.put(entityId, internalId);
-            reverseMapping.put(internalId, entityId);
 
             var entityData = new BubbleEntityData(record.position(), record.content(), record.addedBucket(),
                                                   record.velocity(), record.type(), record.sensingRadius());
-            spatialIndex.insert(internalId, record.position(), spatialLevel, entityData);
+            // The index goes first: if it refuses the position, the id maps are not written for a new id. Luciferase-bh09s.
+            // addEntity does not check for a held id, so the entity this id already names is put back after a refusal.
+            // If that restore fails as well, the index no longer holds the id, so the maps drop it and the listeners
+            // are told it is gone: the store never holds an id the index lacks, at the price of losing that entity.
+            RuntimeException failure = null;
+            var dropped = false;
+            indexLock.writeLock().lock();
+            try {
+                var prior = spatialIndex.getEntity(internalId);
+                try {
+                    spatialIndex.insert(internalId, record.position(), spatialLevel, entityData);
+                } catch (RuntimeException refused) {
+                    discardFromIndex(internalId, refused);
+                    if (prior != null) {
+                        try {
+                            spatialIndex.insert(internalId, prior.position, spatialLevel, prior);
+                        } catch (RuntimeException restoreFailed) {
+                            refused.addSuppressed(restoreFailed);
+                            dropAfterFailedRestore(entityId, internalId, refused);
+                            dropped = true;
+                        }
+                    }
+                    failure = refused;
+                }
+                if (failure == null) {
+                    // Luciferase-gn3p: Maintain both forward and reverse mappings atomically
+                    idMapping.put(entityId, internalId);
+                    reverseMapping.put(internalId, entityId);
+                }
+            } finally {
+                indexLock.writeLock().unlock();
+            }
+            if (failure != null) {
+                if (dropped) {
+                    notifyDropped(entityId, failure);
+                }
+                throw failure;
+            }
 
             // Notify listeners
             for (var listener : listeners) {
@@ -118,6 +191,71 @@ public class BubbleEntityStore {
         } finally {
             mutationLock.unlock();
         }
+    }
+
+    /**
+     * Refuse a position that cannot be indexed: a coordinate that is NaN, infinite or negative. The Tetree itself
+     * refuses a negative coordinate but takes NaN, which would then reach the bounds tracker and every distance
+     * computed from the entity (Luciferase-bh09s).
+     */
+    private static void requireIndexablePosition(Point3f position) {
+        if (!Float.isFinite(position.x) || !Float.isFinite(position.y) || !Float.isFinite(position.z)) {
+            throw new IllegalArgumentException("Entity position must be finite, got: " + position);
+        }
+        if (position.x < 0f || position.y < 0f || position.z < 0f) {
+            throw new IllegalArgumentException("Entity position must not be negative, got: " + position);
+        }
+    }
+
+    /**
+     * The index refused an entity's new position and then refused to take the old entry back: it no longer holds
+     * the id. Drop the id from both maps and tell the listeners, so the maps, the index, the bounds and the
+     * listeners agree that the entity is gone. The caller still throws the original refusal, with the restore
+     * failure suppressed on it.
+     * <p>
+     * If the index also refuses to take the id out, it keeps a record for an id the maps no longer hold: that is
+     * logged at ERROR, once per drop, and the removal failure is suppressed on the thrown refusal.
+     */
+    private void dropAfterFailedRestore(String entityId, StringEntityID internalId, RuntimeException refused) {
+        log.error("Entity {} was lost: the spatial index refused its new position and then its old one",
+                  boundedId(entityId), refused);
+        // The failed restore may itself have left a record behind in the index
+        if (!discardFromIndex(internalId, refused)) {
+            log.error("Entity {}: the spatial index could not remove its record, so it keeps a record the maps no longer hold",
+                      boundedId(entityId));
+        }
+        idMapping.remove(entityId);
+        reverseMapping.remove(internalId);
+    }
+
+    /** Tell the listeners an entity was dropped by {@link #dropAfterFailedRestore}; called with no index lock held. */
+    private void notifyDropped(String entityId, RuntimeException refused) {
+        for (var listener : listeners) {
+            try {
+                listener.onEntityRemoved(entityId);
+            } catch (RuntimeException listenerFailed) {
+                refused.addSuppressed(listenerFailed);
+            }
+        }
+    }
+
+    /**
+     * Take an entity the index may have half-registered out of the index after the index refused it. The index
+     * records the entity before it places it, so a refused position can leave a record behind.
+     */
+    private boolean discardFromIndex(StringEntityID internalId, RuntimeException refusal) {
+        try {
+            spatialIndex.removeEntity(internalId);
+            return true;
+        } catch (RuntimeException cleanupFailure) {
+            refusal.addSuppressed(cleanupFailure);
+            return false;
+        }
+    }
+
+    /** An id as a log line shows it: at most 64 characters, so a long id cannot flood the log. */
+    private static String boundedId(String entityId) {
+        return entityId.length() <= 64 ? entityId : entityId.substring(0, 64) + "...";
     }
 
     /**
@@ -162,11 +300,16 @@ public class BubbleEntityStore {
                 // CRITICAL: Remove from spatial index FIRST
                 // This ensures getAllEntityRecords() won't return partial/inconsistent results
                 // if queried concurrently during removal
-                spatialIndex.removeEntity(internalId);
+                indexLock.writeLock().lock();
+                try {
+                    spatialIndex.removeEntity(internalId);
 
-                // Luciferase-gn3p: Remove from both mappings atomically (forward + reverse)
-                idMapping.remove(entityId);
-                reverseMapping.remove(internalId);
+                    // Luciferase-gn3p: Remove from both mappings atomically (forward + reverse)
+                    idMapping.remove(entityId);
+                    reverseMapping.remove(internalId);
+                } finally {
+                    indexLock.writeLock().unlock();
+                }
 
                 // Notify listeners
                 for (var listener : listeners) {
@@ -196,6 +339,11 @@ public class BubbleEntityStore {
      * @param entityId    Entity to update
      * @param newPosition New position
      * @param newVelocity New velocity, or {@code null} to keep the current one
+     * @throws IllegalArgumentException if the new position has a NaN, infinite or negative coordinate, or the spatial
+     *                                  index refuses it. The entity stays at its old position with its old velocity
+     *                                  and no listener is told (Luciferase-bh09s). If the index also refuses to take the old entry
+     *                                  back, the entity is dropped, the listeners get {@code onEntityRemoved}, and the
+     *                                  refusal is thrown with the restore failure suppressed.
      */
     public void updateEntityPosition(String entityId, Point3f newPosition, Vector3f newVelocity) {
         mutationLock.lock();
@@ -209,14 +357,43 @@ public class BubbleEntityStore {
             if (oldData != null) {
                 var oldPosition = oldData.position;
 
-                // Remove old entity
-                spatialIndex.removeEntity(internalId);
+                // Validate before the old entry is removed: a refused move must leave the entity where it was.
+                requireIndexablePosition(newPosition);
 
-                // Re-add with new position (BubbleEntityData is immutable record)
+                // BubbleEntityData is an immutable record, so the new data is a new record
                 var newData = new BubbleEntityData(newPosition, oldData.content, oldData.addedBucket,
                                                    newVelocity != null ? newVelocity : oldData.velocity,
                                                    oldData.type, oldData.sensingRadius);
-                spatialIndex.insert(internalId, newPosition, spatialLevel, newData);
+
+                // Remove old entity and re-add it; if the index refuses the new position for a reason the check above
+                // does not know (a coordinate beyond its range), put the old entry back before rethrowing
+                RuntimeException failure = null;
+                var dropped = false;
+                indexLock.writeLock().lock();
+                try {
+                    spatialIndex.removeEntity(internalId);
+                    try {
+                        spatialIndex.insert(internalId, newPosition, spatialLevel, newData);
+                    } catch (RuntimeException refused) {
+                        discardFromIndex(internalId, refused);
+                        try {
+                            spatialIndex.insert(internalId, oldData.position, spatialLevel, oldData);
+                        } catch (RuntimeException restoreFailed) {
+                            refused.addSuppressed(restoreFailed);
+                            dropAfterFailedRestore(entityId, internalId, refused);
+                            dropped = true;
+                        }
+                        failure = refused;
+                    }
+                } finally {
+                    indexLock.writeLock().unlock();
+                }
+                if (failure != null) {
+                    if (dropped) {
+                        notifyDropped(entityId, failure);
+                    }
+                    throw failure;
+                }
 
                 // Notify listeners
                 for (var listener : listeners) {
@@ -244,7 +421,12 @@ public class BubbleEntityStore {
      * @return Entity count
      */
     public int entityCount() {
-        return spatialIndex.entityCount();
+        indexLock.readLock().lock();
+        try {
+            return spatialIndex.entityCount();
+        } finally {
+            indexLock.readLock().unlock();
+        }
     }
 
     /**
@@ -304,6 +486,17 @@ public class BubbleEntityStore {
         if (radius <= 0) {
             throw new IllegalArgumentException("Radius must be positive: " + radius);
         }
+        // Under the index lock (shared with other readers): a refused move takes the entity out of the index and puts
+        // it back, and a reader between the two would miss it
+        indexLock.readLock().lock();
+        try {
+            return queryRangeLocked(center, radius);
+        } finally {
+            indexLock.readLock().unlock();
+        }
+    }
+
+    private List<BubbleEntityRecord> queryRangeLocked(Point3f center, float radius) {
 
         // Create bounding cube for sphere (origin at sphere's min corner, extent = 2*radius)
         // Clamp to positive coordinates since Tetree requires positive coordinate space
@@ -359,6 +552,16 @@ public class BubbleEntityStore {
      * @return List of k nearest entities
      */
     public List<BubbleEntityRecord> kNearestNeighbors(Point3f query, int k) {
+        // Under the index lock, as queryRange is: no read between the take and the restore of a refused move
+        indexLock.readLock().lock();
+        try {
+            return kNearestNeighborsLocked(query, k);
+        } finally {
+            indexLock.readLock().unlock();
+        }
+    }
+
+    private List<BubbleEntityRecord> kNearestNeighborsLocked(Point3f query, int k) {
         // Use unbounded search (maxDistance = Float.MAX_VALUE)
         var entityIds = spatialIndex.kNearestNeighbors(query, k, Float.MAX_VALUE);
 
@@ -410,7 +613,7 @@ public class BubbleEntityStore {
      * position and velocity so later mutation of the originals cannot corrupt stored state
      * (Luciferase-7wzml.189).
      */
-    private record BubbleEntityData(Point3f position, Object content, long addedBucket, Vector3f velocity,
+    record BubbleEntityData(Point3f position, Object content, long addedBucket, Vector3f velocity,
                                     EntityType type, float sensingRadius) {
         BubbleEntityData {
             // Defensive copy on store — prevents caller aliasing/mutation hazard.

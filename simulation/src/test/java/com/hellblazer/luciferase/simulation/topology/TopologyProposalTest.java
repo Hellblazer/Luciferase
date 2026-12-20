@@ -17,6 +17,7 @@
 package com.hellblazer.luciferase.simulation.topology;
 
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.luciferase.simulation.bubble.BubbleBounds;
 import com.hellblazer.luciferase.simulation.bubble.TetreeBubbleGrid;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.distributed.integration.EntityAccountant;
@@ -427,7 +428,8 @@ class TopologyProposalTest {
     void testSplitPlaneIntersection() {
         bubbleGrid.createBubbles(1, (byte) 1, 10);
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
-        var bounds = bubble.bounds();
+        // An empty bubble has no bounds of its own (Luciferase-59ui2): use the box of its grid cell
+        var bounds = BubbleBounds.fromTetreeKey(bubbleGrid.getKeyForBubble(bubble.id()));
         var centroid = bounds.centroid();
 
         // Plane through centroid should intersect

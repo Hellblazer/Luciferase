@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -256,7 +257,8 @@ class PredatorPreyGridEntityBoxTest {
                 boxes.put(bubble.id(), bubble.entityBox());
             }
 
-            // Corrupt one entity's position the way a bug outside the demo's apply could: the store takes it.
+            // Corrupt one entity's velocity the way a bug outside the demo's apply could: the store takes a velocity
+            // that is not finite (it refuses a position that is not, Luciferase-bh09s) and the snapshot refuses it.
             EnhancedBubble holder = null;
             EnhancedBubble.EntityRecord victim = null;
             for (var bubble : sim.grid().getAllBubbles()) {
@@ -266,7 +268,7 @@ class PredatorPreyGridEntityBoxTest {
                     victim = records.get(0);
                 }
             }
-            holder.updateEntityPosition(victim.id(), new Point3f(Float.NaN, 1f, 1f), victim.velocity());
+            holder.updateEntityPosition(victim.id(), victim.position(), new Vector3f(Float.NaN, 0f, 0f));
 
             for (int attempt = 0; attempt < 2; attempt++) {
                 var refused = assertThrows(IllegalArgumentException.class, sim::tick);
@@ -279,7 +281,7 @@ class PredatorPreyGridEntityBoxTest {
 
             holder.updateEntityPosition(victim.id(), victim.position(), victim.velocity());
             sim.tick();
-            assertEquals(4, sim.currentTick(), "with the position repaired the same tick runs");
+            assertEquals(4, sim.currentTick(), "with the velocity repaired the same tick runs");
             assertNotEquals(boxes, snapshotOfBoxes(sim), "and the boxes are those of the new snapshot");
         }
     }
