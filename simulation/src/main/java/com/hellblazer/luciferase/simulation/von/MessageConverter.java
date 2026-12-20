@@ -32,7 +32,7 @@ import java.util.UUID;
  * - JoinRequest, JoinResponse, Move, Leave, GhostSync, Ack, Query
  * <p>
  * Design:
- * - toTransport: Pattern matches on message type to extract serializable fields
+ * - toTransport: Pattern matches on message type to extract wire fields
  * - fromTransport: Uses type field to dispatch reconstruction of correct subtype
  *
  * @author hal.hildebrand
@@ -40,13 +40,13 @@ import java.util.UUID;
 public class MessageConverter {
 
     /**
-     * Convert domain Message to serializable TransportVonMessage.
+     * Convert domain Message to wire-format TransportVonMessage.
      * <p>
      * Pattern matches all Message subtypes and extracts their fields
      * into the wire format. GhostSync messages include the ghost list and bucket.
      *
      * @param message Domain Message
-     * @return TransportVonMessage ready for serialization
+     * @return TransportVonMessage ready to be framed onto the socket (VonWire)
      * @throws IllegalArgumentException if message type is unknown
      */
     public static TransportVonMessage toTransport(Message message) {
@@ -75,7 +75,7 @@ public class MessageConverter {
     }
 
     /**
-     * Convert serializable TransportVonMessage back to domain Message.
+     * Convert wire-format TransportVonMessage back to domain Message.
      * <p>
      * Uses type field to dispatch reconstruction of correct subtype.
      * Handles GhostSync specially by reconstructing the ghost list.
@@ -185,9 +185,7 @@ public class MessageConverter {
     // ==================== JoinResponse Conversion ====================
 
     private static TransportVonMessage joinResponseToTransport(Message.JoinResponse msg) {
-        // Convert neighbor set to transport format. Collect into a concrete ArrayList: Stream.toList()
-        // returns an ImmutableCollections type that is not on the VoN deserialization allow-list
-        // (RDR-004), so it would be rejected on the receiving side.
+        // Convert neighbor set to transport format.
         var transportNeighbors = msg.neighbors().stream()
             .map(TransportNeighborInfo::from)
             .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
@@ -375,8 +373,8 @@ public class MessageConverter {
     // ==================== Migration 2PC Conversion (Luciferase-l5gr9) ====================
     //
     // The 2PC subtypes carry rich domain types (IdempotencyToken, EntitySnapshot). They are
-    // decomposed into a primitive-only TransportMigrationMessage so the VonTransportFilter
-    // deserialization allow-list never has to admit a domain type (RDR-004 hygiene). Every
+    // decomposed into a primitive-only TransportMigrationMessage so the closed protobuf
+    // wire schema (lucien/von.proto) never has to carry a domain type (RDR-004 hygiene). Every
     // subtype's control fields round-trip non-null; EntitySnapshot.content is carried as a
     // String only (see TransportMigrationMessage javadoc).
 
@@ -508,7 +506,7 @@ public class MessageConverter {
 
     // NOTE: EntitySnapshot.content is String-only on the wire. TransportMigrationMessage carries
     // snapContent() as a String, so any richer in-memory content type is collapsed to its String
-    // form when serialized and reconstructed here. Callers must not assume non-String content
+    // form when sent and reconstructed here. Callers must not assume non-String content
     // survives a transport round-trip (RDR-004 wire-hygiene constraint).
     private static EntitySnapshot reconstructSnapshot(TransportMigrationMessage tm) {
         if (tm.snapEntityId() == null && tm.snapAuthorityBubbleId() == null) {

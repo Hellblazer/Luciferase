@@ -1,0 +1,120 @@
+syntax = "proto3";
+
+option java_multiple_files = true;
+option java_package = "com.hellblazer.luciferase.lucien.von.proto";
+option java_outer_classname = "VonProto";
+option objc_class_prefix = "Von";
+
+package lucien.von;
+
+import "lucien/ghost.proto";
+
+// Wire format of the VoN socket transport (RDR-004 Direction B, Luciferase-irh).
+//
+// This replaces Java serialization on the von/transport socket. Every message is a closed schema:
+// no Any, no bytes that carry a serialized object, no open-ended Object field. Frames are a 4-byte
+// big-endian length followed by one serialized VonEnvelope (see SocketServer/SocketClient); the
+// receiver rejects a declared length over 512 KiB before it allocates.
+//
+// Presence rules: every field the Java records allow to be null is declared `optional` (strings,
+// boxed numbers) or is a message-typed field, so null and the zero value stay distinct on the wire.
+// Plain scalar fields are the Java records' primitives and are never null.
+
+// One frame. A frame whose body is not set (an unknown or future message kind, or an empty frame) is
+// rejected by the receiver; adding a new kind means adding a oneof member and a handler.
+message VonEnvelope {
+    oneof body {
+        VonMessage von_message = 1;
+    }
+}
+
+// TransportVonMessage. Which fields are meaningful depends on `type`, exactly as in the record.
+message VonMessage {
+    optional string type = 1;                 // required; open string, as in the record
+    optional string source_bubble_id = 2;     // required; UUID
+    optional string target_bubble_id = 3;     // required; UUID
+    double pos_x = 4;
+    double pos_y = 5;
+    double pos_z = 6;
+    optional string entity_id = 7;
+    int64 timestamp = 8;
+    VonGhostList ghosts = 9;                  // unset = null (non-GhostSync); set but empty = empty list
+    optional int64 bucket = 10;               // unset = null
+    VonNeighborList neighbors = 11;           // unset = null (non-JoinResponse)
+    optional string query_id = 12;
+    VonBubbleBounds bounds = 13;              // JoinRequest / Move
+    VonMigrationMessage migration = 14;       // 2PC payload
+}
+
+// A list that can be distinguished from an absent list (proto3 repeated fields cannot).
+message VonGhostList {
+    repeated VonGhostData items = 1;
+}
+
+message VonNeighborList {
+    repeated VonNeighborInfo items = 1;
+}
+
+// TransportGhostData. position and velocity are three floats each, the shape of lucien.ghost.Point3f.
+message VonGhostData {
+    optional string entity_id = 1;
+    lucien.ghost.Point3f position = 2;        // required
+    optional string content_class = 3;
+    optional string content_value = 4;
+    optional string source_tree_id = 5;
+    int64 epoch = 6;
+    int64 version = 7;
+    int64 timestamp = 8;
+    lucien.ghost.Point3f velocity = 9;        // required
+}
+
+// TransportNeighborInfo.
+message VonNeighborInfo {
+    optional string node_id = 1;              // required; UUID
+    double pos_x = 2;
+    double pos_y = 3;
+    double pos_z = 4;
+    VonBubbleBounds bounds = 5;               // unset = null
+}
+
+// TransportBubbleBounds: a TetreeKey as (level, low_bits, high_bits) plus the RDGCS box corners.
+message VonBubbleBounds {
+    int32 level = 1;                          // 0..MortonCurve.MAX_REFINEMENT_LEVEL
+    fixed64 low_bits = 2;                     // raw 64-bit patterns, not magnitudes
+    fixed64 high_bits = 3;
+    sint32 rdg_min_x = 4;
+    sint32 rdg_min_y = 5;
+    sint32 rdg_min_z = 6;
+    sint32 rdg_max_x = 7;
+    sint32 rdg_max_y = 8;
+    sint32 rdg_max_z = 9;
+}
+
+// TransportMigrationMessage: the 2PC MigrationProtocolMessages family decomposed to scalars.
+// The tok_* group (idempotency token) and snap_* group (entity snapshot) are each absent when
+// their fields are unset. snap_content is a String only; it is never an object.
+message VonMigrationMessage {
+    optional string subtype = 1;              // required
+    optional string transaction_id = 2;       // required; UUID
+    int64 timestamp = 3;
+    optional string tok_entity_id = 4;
+    optional string tok_source_process_id = 5;    // UUID
+    optional string tok_dest_process_id = 6;      // UUID
+    optional int64 tok_timestamp = 7;
+    optional string tok_nonce = 8;                // UUID
+    optional string snap_entity_id = 9;
+    optional double snap_pos_x = 10;
+    optional double snap_pos_y = 11;
+    optional double snap_pos_z = 12;
+    optional string snap_content = 13;
+    optional string snap_authority_bubble_id = 14; // UUID
+    optional int64 snap_epoch = 15;
+    optional int64 snap_version = 16;
+    optional int64 snap_timestamp = 17;
+    optional string source_id = 18;               // UUID
+    optional string dest_id = 19;                 // UUID
+    optional bool success = 20;
+    optional string reason = 21;
+    optional string dest_process_id = 22;         // UUID
+    optional bool confirmed = 23;
+}

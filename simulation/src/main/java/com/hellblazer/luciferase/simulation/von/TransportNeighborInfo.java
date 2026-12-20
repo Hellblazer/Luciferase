@@ -20,14 +20,14 @@ package com.hellblazer.luciferase.simulation.von;
 import com.hellblazer.luciferase.simulation.bubble.BubbleBounds;
 import javax.vecmath.Point3d;
 
-import java.io.Serializable;
 import java.util.UUID;
 
 /**
- * Serializable transport representation of a neighbor's information.
+ * Transport representation of a neighbor's information.
  * <p>
- * Decomposes Point3d into individual components for reliable
- * Java Serialization over network sockets. This is the wire format used in
+ * Decomposes Point3d into individual components. On the socket it travels as the protobuf message
+ * {@code VonNeighborInfo} ({@code lucien/von.proto}; converter:
+ * {@link com.hellblazer.luciferase.simulation.von.transport.VonWireConverter}), inside
  * TransportVonMessage for neighbor set transmission in JoinResponse messages.
  * <p>
  * Phase 6B (Luciferase-vzyrf): BubbleBounds now transmitted via the primitive-decomposed
@@ -41,9 +41,7 @@ public record TransportNeighborInfo(
     double posY,
     double posZ,
     TransportBubbleBounds bounds
-) implements Serializable {
-
-    private static final long serialVersionUID = 2L; // Incremented: added bounds (Luciferase-vzyrf)
+) {
 
     /**
      * Legacy 4-argument constructor (pre-bounds). Defaults {@code bounds} to {@code null}.

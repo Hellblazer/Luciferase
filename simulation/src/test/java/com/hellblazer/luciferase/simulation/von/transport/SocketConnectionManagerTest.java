@@ -260,7 +260,8 @@ class SocketConnectionManagerTest {
         // Send message
         var testMsg = new TransportVonMessage(
             "JOIN_REQUEST",
-            "client", "server", 0f, 0f, 0f, null, 0L, null, null, null, null
+            // The wire requires UUID bubble ids (RDR-004 Direction B); the process ids are the map keys.
+            "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", 0f, 0f, 0f, null, 0L, null, null, null, null
         );
 
         client.sendToProcess("server", testMsg);

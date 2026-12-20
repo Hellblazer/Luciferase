@@ -21,9 +21,9 @@ import com.hellblazer.luciferase.simulation.von.TransportVonMessage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.BufferedInputStream;
 import java.io.EOFException;
 import java.io.IOException;
-import java.io.ObjectInputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -41,9 +41,14 @@ import java.util.function.Consumer;
 /**
  * Server-side socket listener for inter-process communication.
  * <p>
- * Accepts inbound TCP connections and deserializes TransportVonMessage objects
- * from connected clients. Each client connection is handled in a separate thread
+ * Accepts inbound TCP connections and decodes {@link TransportVonMessage}s from
+ * connected clients. Each client connection is handled in a separate thread
  * from the executor.
+ * <p>
+ * Wire format (RDR-004 Direction B, Luciferase-irh): length-prefixed protobuf frames, see
+ * {@link VonWire} and {@code lucien/von.proto}. No Java serialization is read from the socket. A frame
+ * that is oversize, truncated, unparseable, of an unknown message kind or invalid is logged once at WARN,
+ * the connection is closed, and the accept loop and the other connections carry on.
  * <p>
  * Thread Model:
  * <ul>
@@ -68,7 +73,7 @@ public class SocketServer {
 
     /**
      * Per-client read timeout (Luciferase-7wzml.33). A peer that sends no complete object within
-     * this window causes {@code readObject()} to throw {@link java.net.SocketTimeoutException},
+     * this window causes the frame read to throw {@link java.net.SocketTimeoutException},
      * releasing the thread and socket. Sized at 30 s: generous enough for a legitimate slow-but-
      * alive peer, short enough to bound the slow-loris / stalled-connection attack surface.
      */
@@ -168,9 +173,9 @@ public class SocketServer {
                 try {
                     var clientSocket = serverSocket.accept();
                     // Luciferase-7wzml.33: set read timeout so a stalled / slow-loris peer
-                    // cannot pin a thread + socket indefinitely. readObject() will throw
+                    // cannot pin a thread + socket indefinitely. The frame read will throw
                     // SocketTimeoutException (a subclass of IOException, caught below) when
-                    // no complete object arrives within the window.
+                    // no complete frame arrives within the window.
                     try {
                         clientSocket.setSoTimeout(READ_TIMEOUT_MS);
                     } catch (SocketException e) {
@@ -224,19 +229,28 @@ public class SocketServer {
     /**
      * Handle a connected client socket.
      * <p>
-     * Reads TransportVonMessage objects until EOF or error, invoking
-     * messageHandler for each message.
+     * Reads length-prefixed protobuf frames until EOF or error, invoking
+     * messageHandler for each decoded message. A malformed frame ends this
+     * connection only.
      *
      * @param clientSocket Connected client socket
      */
     private void handleClient(Socket clientSocket) {
-        try (var stream = new ObjectInputStream(clientSocket.getInputStream())) {
-            stream.setObjectInputFilter(VonTransportFilter.create());  // RDR-004: reject non-wire types
+        try (var in = new BufferedInputStream(clientSocket.getInputStream())) {
             while (running) {
-                var message = (TransportVonMessage) stream.readObject();
+                var message = VonWire.readFrame(in);
+                if (message == null) {
+                    // Clean EOF between frames
+                    log.info("Client disconnected: {}", clientSocket.getRemoteSocketAddress());
+                    break;
+                }
                 log.debug("Received message type={} from {}", message.type(), clientSocket.getRemoteSocketAddress());
                 messageHandler.accept(message);
             }
+        } catch (VonWireException e) {
+            // RDR-004: a frame that breaks the wire format. Logged once, connection closed in finally.
+            log.warn("Rejected malformed frame from {}, closing connection: {}",
+                     clientSocket.getRemoteSocketAddress(), e.getMessage());
         } catch (EOFException | SocketException e) {
             // Normal client disconnect
             log.info("Client disconnected: {}", clientSocket.getRemoteSocketAddress());
@@ -249,8 +263,6 @@ public class SocketServer {
             if (running) {
                 log.error("IO error reading from client {}", clientSocket.getRemoteSocketAddress(), e);
             }
-        } catch (ClassNotFoundException e) {
-            log.error("Unknown message class from client {}", clientSocket.getRemoteSocketAddress(), e);
         } finally {
             clientSockets.remove(clientSocket);
             try {
@@ -277,7 +289,7 @@ public class SocketServer {
             serverSocket.close();
         }
 
-        // Close all connected client sockets to unblock readObject() calls
+        // Close all connected client sockets to unblock frame reads
         // Synchronized because clientSockets is Collections.synchronizedSet(HashSet)
         // which requires external synchronization for iteration
         synchronized (clientSockets) {

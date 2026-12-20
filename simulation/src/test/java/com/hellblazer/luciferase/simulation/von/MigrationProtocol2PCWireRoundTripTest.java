@@ -19,14 +19,12 @@ package com.hellblazer.luciferase.simulation.von;
 
 import com.hellblazer.luciferase.simulation.distributed.migration.EntitySnapshot;
 import com.hellblazer.luciferase.simulation.distributed.migration.IdempotencyToken;
+import com.hellblazer.luciferase.simulation.von.transport.VonWire;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3d;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
-import java.io.ObjectInputFilter;
-import java.io.ObjectInputStream;
-import java.io.ObjectOutputStream;
 import java.util.List;
 import java.util.UUID;
 
@@ -48,31 +46,14 @@ import java.time.Duration;
  * This test enforces RDR-004 hygiene: every message type the converter produces must
  * <ol>
  *   <li>round-trip through {@link MessageConverter} without {@code IllegalArgumentException},</li>
- *   <li>survive the strict {@code VonTransportFilter} deserialization allow-list, and</li>
+ *   <li>survive the protobuf frame ({@code VonWire}) the socket carries, and</li>
  *   <li>reconstruct non-null with control fields preserved.</li>
  * </ol>
- * The allow-list is kept NARROW: the rich domain types ({@code IdempotencyToken},
+ * The wire schema is closed: the rich domain types ({@code IdempotencyToken},
  * {@code EntitySnapshot}, arbitrary {@code Object content}) are decomposed into the primitive-only
- * {@code TransportMigrationMessage}, so no domain type is ever admitted to deserialization.
+ * {@code TransportMigrationMessage}, so no domain type is ever on the wire.
  */
 class MigrationProtocol2PCWireRoundTripTest {
-
-    // Mirror of the production VonTransportFilter allow-list pattern. Kept here (the production
-    // class is package-private in von.transport) to assert the wire payload survives the NARROW
-    // list — if a future change admits a rich domain type, this test fails.
-    private static final String FILTER_PATTERN =
-        "com.hellblazer.luciferase.simulation.von.TransportVonMessage;"
-        + "com.hellblazer.luciferase.simulation.von.TransportGhostData;"
-        + "com.hellblazer.luciferase.simulation.von.TransportNeighborInfo;"
-        + "com.hellblazer.luciferase.simulation.von.TransportBubbleBounds;"
-        + "com.hellblazer.luciferase.simulation.von.TransportMigrationMessage;"
-        + "java.util.ArrayList;"
-        + "java.util.Collections$UnmodifiableList;"
-        + "java.util.Arrays$ArrayList;"
-        + "java.lang.*;"
-        + "java.time.*;"
-        + "java.math.*;"
-        + "!*";
 
     private final UUID txId = UUID.fromString("11111111-1111-1111-1111-111111111111");
     private final UUID sourceId = UUID.fromString("22222222-2222-2222-2222-222222222222");
@@ -146,61 +127,40 @@ class MigrationProtocol2PCWireRoundTripTest {
     }
 
     /**
-     * The serialized 2PC wire object must survive the NARROW VonTransportFilter allow-list. This is
-     * the core RDR-004 hygiene assertion: no rich domain type is admitted to deserialization, only
-     * the primitive-only TransportVonMessage + TransportMigrationMessage carriers.
+     * Every 2PC wire object must survive the protobuf frame the socket carries. This is the core RDR-004
+     * hygiene assertion: only the primitive-only TransportVonMessage + TransportMigrationMessage carriers
+     * are on the wire.
      */
     @Test
-    void wireObjectSurvivesNarrowDeserializationAllowList() throws Exception {
-        var filter = ObjectInputFilter.Config.createFilter(FILTER_PATTERN);
-
+    void wireObjectSurvivesTheProtobufFrame() throws Exception {
         for (var original : allSubtypes()) {
             var transport = MessageConverter.toTransport(original);
 
             var baos = new ByteArrayOutputStream();
-            try (var oos = new ObjectOutputStream(baos)) {
-                oos.writeObject(transport);
-            }
+            VonWire.writeFrame(baos, transport);
 
-            try (var ois = new ObjectInputStream(new ByteArrayInputStream(baos.toByteArray()))) {
-                ois.setObjectInputFilter(filter);
-                var read = ois.readObject();   // must NOT be rejected by the narrow filter
-                assertInstanceOf(TransportVonMessage.class, read);
-                var roundTripped = MessageConverter.fromTransport((TransportVonMessage) read);
-                assertEquals(original.getClass(), roundTripped.getClass());
-            }
+            var read = VonWire.readFrame(new ByteArrayInputStream(baos.toByteArray()));
+            assertEquals(transport, read);
+            var roundTripped = MessageConverter.fromTransport(read);
+            assertEquals(original, roundTripped);
         }
     }
 
     /**
-     * Rich domain types must never reach the wire. Two layers of defence:
-     * (1) the domain types are not even {@link java.io.Serializable} (they cannot be serialized), and
-     * (2) even were a serializable look-alike attempted, the narrow allow-list rejects unknown classes
-     *     ({@code String} is on the list and round-trips; a synthetic non-listed type is rejected).
+     * Rich domain types must never reach the wire: they are not {@link java.io.Serializable}, and the
+     * carrier record holds only strings, boxed numbers and booleans (no {@code Object} component).
      */
     @Test
-    void richDomainTypesAreNotOnTheWire() throws Exception {
-        // Defence (1): the decomposed domain types are not Serializable, so they cannot be written.
+    void richDomainTypesAreNotOnTheWire() {
         assertTrue(!(java.io.Serializable.class.isAssignableFrom(IdempotencyToken.class)),
                    "IdempotencyToken must not be Serializable (kept off the wire)");
         assertTrue(!(java.io.Serializable.class.isAssignableFrom(EntitySnapshot.class)),
                    "EntitySnapshot must not be Serializable (kept off the wire)");
 
-        // Defence (2): the narrow allow-list rejects a class that is not an enumerated wire type.
-        var filter = ObjectInputFilter.Config.createFilter(FILTER_PATTERN);
-        var baos = new ByteArrayOutputStream();
-        try (var oos = new ObjectOutputStream(baos)) {
-            oos.writeObject(new java.util.PriorityQueue<String>());  // gadget-class collection, not on the list
-        }
-        try (var ois = new ObjectInputStream(new ByteArrayInputStream(baos.toByteArray()))) {
-            ois.setObjectInputFilter(filter);
-            boolean rejected = false;
-            try {
-                ois.readObject();
-            } catch (java.io.InvalidClassException e) {
-                rejected = true;
-            }
-            assertTrue(rejected, "Non-wire type (PriorityQueue) must be rejected by the narrow allow-list");
+        var allowed = java.util.Set.of(String.class, long.class, Long.class, Double.class, Boolean.class);
+        for (var component : TransportMigrationMessage.class.getRecordComponents()) {
+            assertTrue(allowed.contains(component.getType()),
+                       "TransportMigrationMessage." + component.getName() + " has non-scalar type " + component.getType());
         }
     }
 }
