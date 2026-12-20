@@ -68,14 +68,15 @@ public class LevelSelector {
             maxZ = Math.max(maxZ, p.z);
         }
 
-        // Count the dimensions that actually extend. A zero extent does not mean "same location":
-        // it means a flat batch (sheet or line), which is sized over the remaining dimensions.
-        float dx = maxX - minX;
-        float dy = maxY - minY;
-        float dz = maxZ - minZ;
-        int dimensions = (dx > 0 ? 1 : 0) + (dy > 0 ? 1 : 0) + (dz > 0 ? 1 : 0);
-
-        if (dimensions == 0) {
+        // A zero extent does not mean "same location": it means a flat batch (sheet or line), which is
+        // sized over the remaining dimensions.
+        double[] extents = { (double) maxX - minX, (double) maxY - minY, (double) maxZ - minZ };
+        java.util.Arrays.sort(extents); // ascending
+        int first = 0; // extents[first..2] are the dimensions that count
+        while (first < 3 && !(extents[first] > 0)) {
+            first++;
+        }
+        if (first == 3) {
             return 15; // All points at same location
         }
 
@@ -83,13 +84,32 @@ public class LevelSelector {
         int targetCells = positions.size() / TARGET_ENTITIES_PER_NODE;
         targetCells = Math.max(1, Math.min(targetCells, positions.size() / MIN_ENTITIES_PER_NODE));
 
-        // Calculate level based on cell count
-        // At each level, we have 2^(dimensions*level) cells over the extended dimensions
-        // (8^level for a volume). No extent product is formed, so tiny extents cannot underflow.
-        int level = (int) Math.ceil(Math.log(targetCells) / Math.log(1 << dimensions));
+        // Calculate level based on cell count. At each level there are 2^(dimensions*level) cells over
+        // the counted dimensions (8^level for a volume). No extent product is formed, so tiny extents
+        // cannot underflow.
+        //
+        // A dimension thinner than one cell at the level it would be sized to is a sheet or a line at
+        // that resolution, so it is dropped and the level recomputed. That makes a 1e-6 slab size like
+        // the exact sheet instead of jumping when the thickness reaches zero.
+        double largest = extents[2];
+        int level;
+        while (true) {
+            int dimensions = 3 - first;
+            level = (int) Math.ceil(Math.log(targetCells) / Math.log(1 << dimensions));
+            int effective = Math.max(5, Math.min(15, level));
+            if (dimensions > 1 && extents[first] < Math.scalb(largest, -effective)) {
+                first++;
+            } else {
+                break;
+            }
+        }
 
-        // Adjust based on spatial distribution
-        float avgDimension = (dx + dy + dz) / 3.0f;
+        // Adjust based on spatial distribution, over the dimensions that count
+        double sum = 0;
+        for (int i = first; i < 3; i++) {
+            sum += extents[i];
+        }
+        double avgDimension = sum / (3 - first);
         if (avgDimension > 10000) {
             level = Math.max(5, level - 2); // Coarser for very spread data
         } else if (avgDimension > 1000) {

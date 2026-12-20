@@ -171,6 +171,47 @@ public class LevelSelectorTest {
     }
 
     @Test
+    public void testSelectOptimalLevelNearlyFlatSlabMatchesExactSheet() {
+        // 200,000 entities over 100 x 100: the exact sheet sizes to level 6. A slab of 1e-6 is far
+        // thinner than any cell at that level, so it must give the same level, not jump to the 3D value.
+        byte sheet = slabLevel(200_000, 0f, 21L);
+        assertEquals(6, sheet);
+        for (float thickness : new float[] { 1e-6f, 1e-4f, 1e-2f }) {
+            assertEquals(sheet, slabLevel(200_000, thickness, 21L), "thickness " + thickness);
+        }
+        // A slab as thick as the cells is a volume, and sizes as one.
+        assertEquals(5, slabLevel(200_000, 50f, 21L));
+    }
+
+    private static byte slabLevel(int count, float thickness, long seed) {
+        List<Point3f> positions = new ArrayList<>();
+        Random rand = new Random(seed);
+        for (int i = 0; i < count; i++) {
+            positions.add(new Point3f(rand.nextFloat() * 100, rand.nextFloat() * 100, rand.nextFloat() * thickness));
+        }
+        return LevelSelector.selectOptimalLevel(positions, 100);
+    }
+
+    @Test
+    public void testSelectOptimalLevelSpreadAdjustmentUsesOnlyTheExtendedDimensions() {
+        // A line of 100,000 points sizes to level 10. The spread adjustment must read the line's own
+        // length: 1500 is "spread" (level - 1), 15000 is "very spread" (level - 2). Averaging over all
+        // three axes (500 and 5000) missed both thresholds.
+        assertEquals(9, lineLevel(1500f));
+        assertEquals(8, lineLevel(15000f));
+        assertEquals(10, lineLevel(500f));
+    }
+
+    private static byte lineLevel(float length) {
+        List<Point3f> positions = new ArrayList<>();
+        Random rand = new Random(31L);
+        for (int i = 0; i < 100_000; i++) {
+            positions.add(new Point3f(rand.nextFloat() * length, 0, 0));
+        }
+        return LevelSelector.selectOptimalLevel(positions, 100);
+    }
+
+    @Test
     public void testSelectOptimalLevelRegularVolumePinned() {
         // Levels the 3D path produced before the degenerate-extent rule changed; must not move.
         assertEquals(5, levelForCube(1000, 500f, 1));
