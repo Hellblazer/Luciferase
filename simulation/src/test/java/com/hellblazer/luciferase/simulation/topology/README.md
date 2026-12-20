@@ -1,11 +1,11 @@
 # Dynamic Topology Adaptation
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
 **Status**: Split and merge are implemented in `src/main/java/com/hellblazer/luciferase/simulation/topology/`. Tests in this directory. Multi-node operation is not production-ready (see open beads).
 
 Bubble boundaries adapt to the entity distribution. A bubble splits when it is overcrowded and merges when it is underpopulated. Moving a bubble's boundary to follow an entity cluster is not implemented: `BubbleMover.execute()` returns failure, nothing in `src/main` creates a `MoveProposal`. Each split or merge is proposed, voted on through the committee consensus in `consensus/committee`, and executed with a snapshot and rollback.
 
-Counts as of 2026-12-20: 43 main Java files in the `topology` package tree (counted 2026-12-16); 318 `@Test` annotations in 37 test files under this directory (`git grep -c @Test` over it).
+Counts as of 2026-12-20: 45 main Java files in the `topology` package tree; 316 `@Test` annotations in 36 test files under this directory (`.java` files only; `git grep -c @Test` also matches this README).
 
 ## Quick start: running the demos
 

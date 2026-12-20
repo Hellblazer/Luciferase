@@ -11,7 +11,7 @@ The root `pom.xml` binds `analyze-only` (execution `analyze-dependencies`) to th
 - a declared dependency no class uses,
 - a compile-scope dependency that only tests use.
 
-The exceptions are the `ignored*Dependencies` lists in the root `pluginManagement` entry for the plugin, written as `groupId:artifactId` patterns. The table below says why each is there. The lists live in the root, so every pattern applies to every module: `ch.qos.logback:*` silences the check for logback in all of them, not only in simulation and portal. The plugin documents the pattern syntax as `[groupId]:[artifactId]:[type]:[version]`, each segment optional with `*` wildcards (the parameter description in `maven-dependency-plugin` 3.9.0's `plugin.xml`), so there is no classifier segment and `org.lwjgl:lwjgl` matches the plain jar and the `${lwjgl.natives}` jar alike. To check one module by hand:
+The exceptions are the `ignored*Dependencies` lists in the root `pluginManagement` entry for the plugin, written as `groupId:artifactId` patterns. The table below says why each is there. The lists live in the root, so every pattern applies to every module: `ch.qos.logback:logback-classic` silences the unused-declared check for logback-classic in every module, not only the ones that bind it at run time. The plugin documents the pattern syntax as `[groupId]:[artifactId]:[type]:[version]`, each segment optional with `*` wildcards (the parameter description in `maven-dependency-plugin` 3.9.0's `plugin.xml`), so there is no classifier segment and `org.lwjgl:lwjgl` matches the plain jar and the `${lwjgl.natives}` jar alike. To check one module by hand:
 
 ```bash
 ./mvnw -B -DskipTests verify -pl <module> -am

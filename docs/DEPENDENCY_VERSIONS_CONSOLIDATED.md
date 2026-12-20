@@ -4,7 +4,7 @@
 **Status**: Active
 **Owner**: Project Maintainers
 
-Every version below was checked on 2026-12-16 against the root `pom.xml` (`<properties>`, `<dependencyManagement>`, `<pluginManagement>`) and the module poms. The root pom is the authority. If a version here disagrees with it, the pom is right and this file is stale.
+Every version below was checked on 2026-12-16 or 2026-12-20 (see the Verification Record) against the root `pom.xml` (`<properties>`, `<dependencyManagement>`, `<pluginManagement>`) and the module poms. The root pom is the authority. If a version here disagrees with it, the pom is right and this file is stale.
 
 ---
 
@@ -69,6 +69,7 @@ Root `pom.xml` `<properties>`:
 | `joou` | 0.9.4 |
 | `micrometer-core` | 1.9.5 |
 | `okhttp` | 4.12.0 |
+| `opentest4j` | 1.3.0 |
 
 ---
 
