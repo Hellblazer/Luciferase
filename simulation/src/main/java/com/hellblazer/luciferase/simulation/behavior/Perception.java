@@ -14,6 +14,7 @@ import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble.EntityRecord;
 import javax.vecmath.Point3f;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Random;
@@ -58,8 +59,20 @@ public final class Perception {
      */
     @FunctionalInterface
     public interface Source {
-        /** Entities within {@code radius} of {@code center}, in any order. */
+        /** Entities within {@code radius} of {@code center}. The interface promises no order; a source may return id order. */
         List<EntityRecord> within(Point3f center, float radius);
+
+        /**
+         * Entities within {@code radius} of {@code center}, in id order: by {@link String#compareTo} on the id, a tie
+         * keeping the order {@link #within} gave. The default sorts what {@code within} returns. A source that can
+         * produce id order without comparing ids per query (a {@link com.hellblazer.luciferase.simulation.bubble.BubbleSnapshot}
+         * ranks its records once) overrides it. The list is the caller's to modify.
+         */
+        default List<EntityRecord> withinInIdOrder(Point3f center, float radius) {
+            var found = new ArrayList<>(within(center, radius));
+            found.sort(BY_ID);
+            return found;
+        }
     }
 
     private static final Comparator<EntityRecord> BY_ID = Comparator.comparing(EntityRecord::id);
@@ -208,9 +221,7 @@ public final class Perception {
      */
     public List<EntityRecord> withinRadius(float radius) {
         checkRadius(radius);
-        var found = candidates(radius);
-        found.sort(BY_ID);
-        return List.copyOf(found);
+        return List.copyOf(candidates(radius));
     }
 
     /**
@@ -228,22 +239,38 @@ public final class Perception {
             throw new IllegalArgumentException("k must be positive, got " + k);
         }
         checkRadius(maxRadius);
+        // The candidates are in id order, so a tie in distance is broken on the id by their position: rank the
+        // candidates by (squared distance, position), take the first k, and put those back in position order.
         var found = candidates(maxRadius);
-        found.sort(Comparator.<EntityRecord>comparingDouble(this::distanceSquared).thenComparing(EntityRecord::id));
-        var kept = new ArrayList<>(found.subList(0, Math.min(k, found.size())));
-        kept.sort(BY_ID);
+        int n = found.size();
+        int m = Math.min(k, n);
+        var byDistance = new long[n];
+        for (int i = 0; i < n; i++) {
+            // A squared distance is a non-negative float, whose bit pattern orders as the number does.
+            byDistance[i] = ((long) Float.floatToRawIntBits(distanceSquared(found.get(i))) << 32) | i;
+        }
+        Arrays.sort(byDistance);
+        var positions = new int[m];
+        for (int i = 0; i < m; i++) {
+            positions[i] = (int) byDistance[i];
+        }
+        Arrays.sort(positions);
+        var kept = new ArrayList<EntityRecord>(m);
+        for (int p : positions) {
+            kept.add(found.get(p));
+        }
         return List.copyOf(kept);
     }
 
     /**
-     * What the source returns, less anything beyond {@code radius} of the anchor. The bound is the perception's
+     * What the source returns in id order, less anything beyond {@code radius} of the anchor. The bound is the perception's
      * own: it does not rest on the source having filtered by distance (the bubble's store does; a source that merges
      * ghosts may not).
      */
     private ArrayList<EntityRecord> candidates(float radius) {
         float limit = radius * radius;
         var kept = new ArrayList<EntityRecord>();
-        for (var r : source.within(position, radius)) {
+        for (var r : source.withinInIdOrder(position, radius)) {
             if (distanceSquared(r) <= limit) {
                 kept.add(r);
             }
