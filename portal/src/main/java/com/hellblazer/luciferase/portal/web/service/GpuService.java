@@ -109,11 +109,11 @@ public class GpuService {
             throw new IllegalStateException("GPU already enabled for session. Disable first.");
         }
 
-        // OpenCL availability probe. isOpenCLAvailable() catches Exception but not Error;
-        // on a headless runner with no OpenCL native binding, loading the LWJGL native can
-        // throw UnsatisfiedLinkError / NoClassDefFoundError (subclasses of Error), which would
-        // otherwise escape to the generic Exception handler as a 500. Treat any Throwable here
-        // as "GPU unavailable" and surface it as a graceful 409 (IllegalStateException), never 500.
+        // OpenCL availability probe. isOpenCLAvailable() catches Exception and LinkageError;
+        // on a headless runner with no OpenCL native binding, loading the LWJGL native throws
+        // UnsatisfiedLinkError / NoClassDefFoundError (LinkageErrors), which the probe turns into false.
+        // Any other Error would otherwise escape to the generic Exception handler as a 500, so treat any
+        // Throwable here as "GPU unavailable" and surface it as a graceful 409 (IllegalStateException).
         boolean openCLAvailable;
         try {
             openCLAvailable = ESVTOpenCLRenderer.isOpenCLAvailable();
