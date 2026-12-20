@@ -18,6 +18,7 @@ package com.hellblazer.luciferase.simulation.distributed.network;
 
 import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.lucien.distributed.migration.proto.BubbleMigrationServiceGrpc;
+import com.hellblazer.luciferase.lucien.distributed.migration.proto.EntityDepartureEvent;
 import com.hellblazer.luciferase.lucien.distributed.migration.proto.HealthCheckRequest;
 import io.grpc.Grpc;
 import io.grpc.InsecureChannelCredentials;
@@ -35,6 +36,31 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  */
 @Timeout(60)
 class GrpcBubbleNetworkChannelResponseClockTest {
+
+    @Test
+    void migrationResponseCarriesTheClockMilliseconds() throws Exception {
+        var clock = new TestClock(1_700_000_000_123L);
+        var server = new GrpcBubbleNetworkChannel(true);
+        server.setClock(clock);
+        server.initialize(UUID.randomUUID(), "localhost:0");
+        var channel = Grpc.newChannelBuilder(server.getLocalAddress(), InsecureChannelCredentials.create()).build();
+        try {
+            var stub = BubbleMigrationServiceGrpc.newBlockingStub(channel);
+            var event = EntityDepartureEvent.newBuilder()
+                                            .setVersion(1)
+                                            .setEntityId("entity-1")
+                                            .setSourceBubbleId(UUID.randomUUID().toString())
+                                            .setTargetBubbleId(UUID.randomUUID().toString())
+                                            .build();
+
+            var response = stub.initiateMigration(event);
+
+            assertEquals(1_700_000_000_123L, response.getResponseTimestamp());
+        } finally {
+            channel.shutdownNow().awaitTermination(10, TimeUnit.SECONDS);
+            server.close();
+        }
+    }
 
     @Test
     void healthCheckResponseCarriesTheClockMilliseconds() throws Exception {
