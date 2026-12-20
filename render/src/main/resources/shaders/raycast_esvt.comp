@@ -295,51 +295,20 @@ vec2 decodeContourPosThick(int value) {
     return vec2(pos, thick);
 }
 
-// Ray-contour intersection
-// Returns vec2(tEntry, tExit) or vec2(-1, -1) if no intersection
-vec2 intersectContour(int contour, vec3 rayOrigin, vec3 rayDir, float tetScale) {
-    vec3 normal = decodeContourNormal(contour);
-    vec2 posThick = decodeContourPosThick(contour);
-
-    float pos = posThick.x * tetScale;
-    float halfThick = posThick.y * tetScale * 0.5;
-
-    // Compute dot products
-    float denom = dot(normal, rayDir);
-    float originDot = dot(normal, rayOrigin);
-
-    // Handle near-parallel case
-    if (abs(denom) < 1e-10) {
-        // Ray parallel to plane - check if inside slab
-        float dist = abs(originDot - pos);
-        if (dist <= halfThick) {
-            return vec2(-1e30, 1e30);  // Infinite range
-        }
-        return vec2(-1.0, -1.0);  // No intersection
-    }
-
-    // Compute intersection with both planes of the slab
-    float t1 = (pos - halfThick - originDot) / denom;
-    float t2 = (pos + halfThick - originDot) / denom;
-
-    // Ensure t1 <= t2
-    if (t1 > t2) {
-        float tmp = t1;
-        t1 = t2;
-        t2 = tmp;
-    }
-
-    return vec2(t1, t2);
+// Contour frame (Luciferase-r8jrw): a contour plane is n . u = pos, where u is the point measured from the
+// tetrahedron's anchor vertex (the minimum corner of its cube, vertex 0) in units of the tetrahedron's size.
+// Every caller passes rayOrigin already relative to that anchor (ray.origin - tetAnchor(...)), and tetScale is
+// the tetrahedron's size, so the plane position scales by tetScale. Mirrors ESVTTraversal and the OpenCL kernel.
+vec3 tetAnchor(vec3 v0, vec3 v1, vec3 v2, vec3 v3) {
+    return min(min(v0, v1), min(v2, v3));
 }
 
-// Apply contour refinement to a hit
-// Refines the hit t-parameter using contour data if available
-// Returns: vec3(refinedT, normalX, normalY) where normal.z is computed from normalization
-// Returns (-1, 0, 0) if contours indicate no hit
+// Apply contour refinement to a hit: the hit moves to the contour plane when the plane crossing lies inside the
+// tetrahedron's span [tEntry, tExit], and otherwise stays at tEntry. A contour never removes a hit: a ray parallel
+// to the plane keeps the entry hit as well.
 struct ContourRefinement {
     float t;
     vec3 normal;
-    bool valid;
 };
 
 ContourRefinement refineHitWithContours(uvec2 node, int entryFace, float tEntry, float tExit,
@@ -347,11 +316,10 @@ ContourRefinement refineHitWithContours(uvec2 node, int entryFace, float tEntry,
     ContourRefinement result;
     result.t = tEntry;
     result.normal = vec3(0.0);
-    result.valid = true;
 
     uint contourMask = getContourMask(node);
-    if (contourMask == 0u) {
-        // No contours - use basic hit
+    if (contourMask == 0u || entryFace < 0) {
+        // No contours (or no entry face to select a slot by) - use basic hit
         return result;
     }
 
@@ -362,34 +330,23 @@ ContourRefinement refineHitWithContours(uvec2 node, int entryFace, float tEntry,
     // Check if entry face has a contour
     if (hasContour(node, entryFace)) {
         int contour = contourData.contours[contourPtr + contourOffset];
+        vec3 contourNormal = decodeContourNormal(contour);
+        vec2 posThick = decodeContourPosThick(contour);
+        float pos = posThick.x * tetScale;
 
-        // Intersect ray with contour slab
-        vec2 contourHit = intersectContour(contour, rayOrigin, rayDir, tetScale);
+        // Refine to the contour plane when it lies inside the tetrahedron
+        float denom = dot(contourNormal, rayDir);
+        if (abs(denom) > 1e-10) {
+            float refinedT = (pos - dot(contourNormal, rayOrigin)) / denom;
+            if (refinedT >= tEntry && refinedT <= tExit) {
+                result.t = refinedT;
+                result.normal = normalize(contourNormal);
 
-        if (contourHit.x > 0.0 && contourHit.y > 0.0) {
-            // Refine hit to contour surface
-            // The actual surface is at the center of the slab
-            vec3 contourNormal = decodeContourNormal(contour);
-            vec2 posThick = decodeContourPosThick(contour);
-            float pos = posThick.x * tetScale;
-
-            // Calculate refined t
-            float denom = dot(contourNormal, rayDir);
-            if (abs(denom) > 1e-10) {
-                float refinedT = (pos - dot(contourNormal, rayOrigin)) / denom;
-                if (refinedT >= tEntry && refinedT <= tExit) {
-                    result.t = refinedT;
-                    result.normal = normalize(contourNormal);
-
-                    // Ensure normal faces ray
-                    if (dot(result.normal, rayDir) > 0) {
-                        result.normal = -result.normal;
-                    }
+                // Ensure normal faces ray
+                if (dot(result.normal, rayDir) > 0) {
+                    result.normal = -result.normal;
                 }
             }
-        } else if (contourHit.x == -1.0 && contourHit.y == -1.0) {
-            // Ray misses contour slab - no hit
-            result.valid = false;
         }
     }
 
@@ -557,16 +514,16 @@ void getChildVertices(int parentType, int beyIdx, float scale, out vec3 cv0, out
             cv0 = pv3 * scale; cv1 = m03 * scale; cv2 = m13 * scale; cv3 = m23 * scale;
             break;
         case 4: // Octahedral region
-            cv0 = m01 * scale; cv1 = m02 * scale; cv2 = m03 * scale; cv3 = m12 * scale;
+            cv0 = m01 * scale; cv1 = m02 * scale; cv2 = m03 * scale; cv3 = m13 * scale;
             break;
         case 5:
             cv0 = m01 * scale; cv1 = m02 * scale; cv2 = m12 * scale; cv3 = m13 * scale;
             break;
         case 6:
-            cv0 = m02 * scale; cv1 = m03 * scale; cv2 = m12 * scale; cv3 = m23 * scale;
+            cv0 = m02 * scale; cv1 = m03 * scale; cv2 = m13 * scale; cv3 = m23 * scale;
             break;
         case 7:
-            cv0 = m03 * scale; cv1 = m12 * scale; cv2 = m13 * scale; cv3 = m23 * scale;
+            cv0 = m02 * scale; cv1 = m12 * scale; cv2 = m13 * scale; cv3 = m23 * scale;
             break;
     }
 }
@@ -843,12 +800,7 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                     // Apply contour refinement if available
                     ContourRefinement contourRef = refineHitWithContours(
                         childNode, childHit.entryFace, childHit.tEntry, childHit.tExit,
-                        ray.origin, ray.direction, childScale);
-
-                    if (!contourRef.valid) {
-                        // Contour indicates no hit - continue searching
-                        continue;
-                    }
+                        ray.origin - tetAnchor(cv0, cv1, cv2, cv3), ray.direction, childScale);
 
                     // Update global min-t rather than returning immediately — closer hits may follow
                     if (contourRef.t < bestT) {
@@ -888,12 +840,7 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                     // Apply contour refinement if available
                     ContourRefinement contourRef = refineHitWithContours(
                         childNode, childHit.entryFace, childHit.tEntry, childHit.tExit,
-                        ray.origin, ray.direction, childScale);
-
-                    if (!contourRef.valid) {
-                        // Contour indicates no hit - continue searching
-                        continue;
-                    }
+                        ray.origin - tetAnchor(cv0, cv1, cv2, cv3), ray.direction, childScale);
 
                     // Update global min-t rather than returning immediately — closer hits may follow
                     if (contourRef.t < bestT) {
@@ -984,12 +931,7 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                     // Apply contour refinement if available
                     ContourRefinement contourRef = refineHitWithContours(
                         childNode, childHit.entryFace, childHit.tEntry, childHit.tExit,
-                        ray.origin, ray.direction, childScale);
-
-                    if (!contourRef.valid) {
-                        // Contour indicates no hit - continue searching
-                        continue;
-                    }
+                        ray.origin - tetAnchor(cv0, cv1, cv2, cv3), ray.direction, childScale);
 
                     // Update global min-t rather than returning immediately — closer hits may follow
                     if (contourRef.t < bestT) {
@@ -1029,12 +971,7 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                     // Apply contour refinement if available
                     ContourRefinement contourRef = refineHitWithContours(
                         childNode, childHit.entryFace, childHit.tEntry, childHit.tExit,
-                        ray.origin, ray.direction, childScale);
-
-                    if (!contourRef.valid) {
-                        // Contour indicates no hit - continue searching
-                        continue;
-                    }
+                        ray.origin - tetAnchor(cv0, cv1, cv2, cv3), ray.direction, childScale);
 
                     // Update global min-t rather than returning immediately — closer hits may follow
                     if (contourRef.t < bestT) {

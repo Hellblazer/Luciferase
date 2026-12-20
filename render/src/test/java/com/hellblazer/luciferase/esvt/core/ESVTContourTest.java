@@ -198,6 +198,31 @@ public class ESVTContourTest {
         assertTrue(posThick[1] > 30.0f, "Thickness should be large for wide bounds");
     }
 
+    /**
+     * The decoded normal is the input scaled so its largest component is 31, to within the 6-bit quantisation of
+     * the other two (half a step, 0.5, plus the tiny slack of the hierarchical encoding). This is the ESVO
+     * reference's property ({@code encodeContourNormal}). The earlier compensation factors (2^-20 and 2^-14 for
+     * y and x) left errors of up to 1.5 steps, which the direction tolerances above do not see.
+     */
+    @Test
+    void encodedNormalIsWithinHalfAStepOfTheScaledInput() {
+        var random = new java.util.Random(20261221);
+        float worst = 0;
+        for (int i = 0; i < 20000; i++) {
+            var n = new Vector3f(random.nextFloat() * 2 - 1, random.nextFloat() * 2 - 1, random.nextFloat() * 2 - 1);
+            if (n.length() < 0.05f) {
+                continue;
+            }
+            n.normalize();
+            float max = Math.max(Math.abs(n.x), Math.max(Math.abs(n.y), Math.abs(n.z)));
+            var decoded = ESVTContour.decodeNormal(ESVTContour.encodeNormal(n));
+            float scale = 31.0f / max;
+            worst = Math.max(worst, Math.max(Math.abs(decoded.x - n.x * scale),
+                                             Math.max(Math.abs(decoded.y - n.y * scale), Math.abs(decoded.z - n.z * scale))));
+        }
+        assertTrue(worst <= 0.51f, "worst per-component error " + worst + " exceeds half a quantisation step");
+    }
+
     private void testNormalRoundTrip(Vector3f original, float tolerance) {
         original.normalize();
         int encoded = ESVTContour.encodeNormal(original);

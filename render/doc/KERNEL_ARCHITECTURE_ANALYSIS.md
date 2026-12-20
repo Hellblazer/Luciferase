@@ -53,7 +53,7 @@ __kernel void rayTraverseDAG(
 
 The tetrahedral kernel traverses ESVT nodes. It uses in-place intersection helpers (`intersectTetrahedronInplace`, `intersectUnitCubeInplace`) and recomputes child vertices from the parent with `getChildVertices`. Entry-face and contour refinement are in `refineHitWithContoursInplace`.
 
-Known open item: the ESVT builder does not produce contour data yet, so the contour path always reads the placeholder. See `render/README.md` (bead `Luciferase-r8jrw`).
+Contours: `ESVTBuilder.buildFromVoxels` writes contour data (`build(Tetree)` does not), and the kernel reads each contour in the leaf tetrahedron's anchor frame (`ESVTNodeUnified` javadoc). The kernel was run against the CPU reader on hand-built leaves for all eight Morton children; see `render/README.md` (bead `Luciferase-r8jrw`).
 
 ## Vendor workarounds in source
 
@@ -74,7 +74,7 @@ Protected hooks subclasses override: `getKernelSource`-style source selection, `
 ## Open points
 
 - Whether the DAG node layout should be unified with the ESVO layout. Doing so would let one traversal function read both, at the cost of changing the DAG builder's output.
-- Whether the ESVT contour path needs a producer before the ESVT renderer is used for anything beyond testing.
+- Whether the builder's tree geometry should change so contours matter on voxel-built scenes (`render/README.md`, bead `Luciferase-r8jrw`).
 - Measured GPU throughput for any of the three kernels is not in the repository. The January performance targets were not measured and are not restated here.
 
 ## Related

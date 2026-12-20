@@ -27,9 +27,19 @@ import javax.vecmath.Vector3f;
  * <p><b>Contour value format (32 bits):</b>
  * <pre>
  * Bits 0-17  (18 bits): Encoded normal direction
- * Bits 18-24 (7 bits):  Position offset (signed, relative to tet center)
- * Bits 25-31 (7 bits):  Thickness (unsigned, half-width of the slab)
+ * Bits 18-24 (7 bits):  Position offset (signed, relative to the tet's anchor vertex)
+ * Bits 25-31 (7 bits):  Thickness (unsigned, full width of the slab)
  * </pre>
+ *
+ * <p><b>Frame (Luciferase-r8jrw):</b> a contour plane is {@code n . u = pos}, where {@code u} is a point measured
+ * from the tetrahedron's anchor vertex (vertex 0, the minimum corner of its cube) in units of the tetrahedron's
+ * size (the cube edge), and {@code n} is the decoded normal. The decoded normal is not a unit vector: its largest
+ * component is +/-31, so {@code |n|} lies between 31 and about 54, and {@code pos} and the bounds are in units of
+ * {@code |n|} times the tet size. The position field covers {@code +/-}{@link #BOUND_RANGE}; a plane outside it
+ * cannot be encoded. All three readers (CPU {@code ESVTTraversal}, {@code raycast_esvt.comp},
+ * {@code esvt_ray_traversal.cl}) subtract the anchor from the ray origin and scale by the tet size before testing
+ * the plane. Below the root the shader's anchor comes from a scaled standard simplex, not from the tetrahedron the
+ * CPU reader rebuilds, so the frame is the same in form and not in value there.
  *
  * <p>Based on Laine & Karras 2010 ESVO contour encoding, adapted for tetrahedra.
  *
@@ -42,7 +52,8 @@ public final class ESVTContour {
 
     // Encoding constants (from ESVO reference)
     private static final float NORMAL_SCALE = 31.0f;
-    private static final float BOUND_RANGE = 48.0f;
+    /** Largest magnitude of an encodable position or bound, in decoded-normal units. */
+    public static final float BOUND_RANGE = 48.0f;
 
     // exp2(-18) = 1.0f / (1 << 18) = 1.0f / 262144.0f
     private static final float EXP2_NEG18 = 1.0f / 262144.0f;
@@ -84,11 +95,12 @@ public final class ESVTContour {
         // Hierarchical encoding with XOR for signed representation
         // First encode z (bits 0-5)
         int value = clamp((int) (nz + 32.5f), 0, 63) ^ 32;
-        // Encode y (bits 6-11), subtracting accumulated value effect
-        float yAccum = value * EXP2_NEG26 * 64.0f; // = value / 1048576
+        // Encode y (bits 6-11). decodeNormal reads y from value << 20, so the bits already set (z) add
+        // value * 2^-6 to the decoded y; subtract that, as the ESVO reference (encodeContourNormal) does.
+        float yAccum = value * (1.0f / 64.0f);
         value |= (clamp((int) (ny - yAccum + 32.5f), 0, 63) ^ 32) << 6;
-        // Encode x (bits 12-17), subtracting accumulated value effect
-        float xAccum = value * EXP2_NEG26 * 4096.0f; // = value / 16384
+        // Encode x (bits 12-17). decodeNormal reads x from value << 14: the bits set so far add value * 2^-12.
+        float xAccum = value * (1.0f / 4096.0f);
         value |= (clamp((int) (nx - xAccum + 32.5f), 0, 63) ^ 32) << 12;
 
         return value;
@@ -117,8 +129,8 @@ public final class ESVTContour {
      * Matches ESVO reference: encodeContourBounds
      *
      * @param value Existing value with encoded normal
-     * @param lo    Low bound (distance from tet center along normal)
-     * @param hi    High bound (distance from tet center along normal)
+     * @param lo    Low bound ({@code n . u} of the slab's near plane, from the tet's anchor vertex)
+     * @param hi    High bound ({@code n . u} of the slab's far plane, from the tet's anchor vertex)
      * @return Complete contour value with position and thickness
      */
     public static int encodeBounds(int value, float lo, float hi) {
@@ -161,8 +173,8 @@ public final class ESVTContour {
      * Create a contour value from normal and bounds.
      *
      * @param normal Surface normal
-     * @param lo     Low bound along normal from tet center
-     * @param hi     High bound along normal from tet center
+     * @param lo     Low bound along the normal, from the tet's anchor vertex
+     * @param hi     High bound along the normal, from the tet's anchor vertex
      * @return Complete encoded contour value
      */
     public static int encode(Vector3f normal, float lo, float hi) {
@@ -171,7 +183,10 @@ public final class ESVTContour {
 
     /**
      * Transform a parent contour to a child tetrahedron.
-     * Matches ESVO reference: xformContourToChild
+     * Matches ESVO reference: xformContourToChild.
+     *
+     * <p>This is the ESVO voxel-centre frame (position from the centre, half-size steps), not the ESVT anchor
+     * frame the readers use; nothing in the ESVT readers or the builder calls it.
      *
      * @param value       Parent contour value
      * @param childOffset Offset of child center from parent center (normalized [-0.5, 0.5])
@@ -197,12 +212,13 @@ public final class ESVTContour {
      * Compute ray-contour intersection.
      *
      * <p>The contour defines a slab (infinite plane with thickness).
-     * This returns the t-parameter range where the ray is inside the slab.
+     * This returns the t-parameter range where the ray is inside the slab. The ESVT readers do not call it:
+     * they refine a hit to the slab's centre plane and never discard one for a parallel ray.
      *
      * @param contour   Encoded contour value
-     * @param rayOrigin Ray origin relative to tet center
+     * @param rayOrigin Ray origin relative to the tet's anchor vertex, in world units
      * @param rayDir    Ray direction (normalized)
-     * @param tetScale  Scale of the tetrahedron
+     * @param tetScale  Size of the tetrahedron (cube edge) in world units
      * @return float[2] = {tEntry, tExit} or null if no intersection
      */
     public static float[] intersectRay(int contour, Vector3f rayOrigin, Vector3f rayDir, float tetScale) {

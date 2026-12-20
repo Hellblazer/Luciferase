@@ -79,12 +79,6 @@ typedef struct {
     int exitFace;
 } TetrahedronHit;
 
-typedef struct {
-    float t;
-    float3 normal;
-    bool valid;
-} ContourRefinement;
-
 // ============================================================================
 // LOOKUP TABLES
 // ============================================================================
@@ -217,53 +211,36 @@ float2 decodeContourPosThick(int value) {
     return (float2)(pos, thick);
 }
 
-// ARITHMETIC VERSION: Avoids fabs() which crashes on macOS OpenCL
-float2 intersectContour(int contour, float3 rayOrigin, float3 rayDir, float tetScale) {
-    float3 normal = decodeContourNormal(contour);
-    float2 posThick = decodeContourPosThick(contour);
-
-    float pos = posThick.x * tetScale;
-    float halfThick = posThick.y * tetScale * 0.5f;
-
-    float denom = dot(normal, rayDir);
-    float originDot = dot(normal, rayOrigin);
-
-    // MANUAL absolute value (fabs() crashes on macOS OpenCL)
-    float absDenom = (denom >= 0.0f) ? denom : -denom;
-
-    if (absDenom < 1e-10f) {
-        // MANUAL absolute value for distance check
-        float diff = originDot - pos;
-        float dist = (diff >= 0.0f) ? diff : -diff;
-        if (dist <= halfThick) {
-            return (float2)(-1e30f, 1e30f);
-        }
-        return (float2)(-1.0f, -1.0f);
-    }
-
-    float t1 = (pos - halfThick - originDot) / denom;
-    float t2 = (pos + halfThick - originDot) / denom;
-
-    // Use arithmetic swap instead of conditional
-    float minT = (t1 < t2) ? t1 : t2;
-    float maxT = (t1 < t2) ? t2 : t1;
-
-    return (float2)(minT, maxT);
+// Contour frame (Luciferase-r8jrw): a contour plane is n . u = pos, where u is the point measured from the
+// tetrahedron's anchor vertex (the minimum corner of its cube, vertex 0) in units of the tetrahedron's size.
+// Every caller passes rayOrigin already relative to that anchor (rayOrigin - tetAnchor(...)), and tetScale is
+// the tetrahedron's size, so the plane position scales by tetScale. Mirrors ESVTTraversal and raycast_esvt.comp.
+float3 tetAnchor(float3 v0, float3 v1, float3 v2, float3 v3) {
+    // Component-wise minimum by comparison (macOS OpenCL builtins such as fabs() have crashed; keep to arithmetic)
+    float x01 = (v0.x < v1.x) ? v0.x : v1.x;
+    float y01 = (v0.y < v1.y) ? v0.y : v1.y;
+    float z01 = (v0.z < v1.z) ? v0.z : v1.z;
+    float x23 = (v2.x < v3.x) ? v2.x : v3.x;
+    float y23 = (v2.y < v3.y) ? v2.y : v3.y;
+    float z23 = (v2.z < v3.z) ? v2.z : v3.z;
+    return (float3)((x01 < x23) ? x01 : x23, (y01 < y23) ? y01 : y23, (z01 < z23) ? z01 : z23);
 }
 
+// Refine a leaf hit with its contour: the hit moves to the contour plane when the plane crossing lies inside the
+// tetrahedron's span [tEntry, tExit], and otherwise stays at tEntry. A contour never removes a hit: a ray parallel
+// to the plane keeps the entry hit as well. rayOrigin is relative to the anchor; tetScale is the tetrahedron's size.
 // INPLACE VERSION: Avoids struct return AND fabs() crashes on macOS OpenCL
 void refineHitWithContoursInplace(ESVTNode node, int entryFace,
                                    float tEntry, float tExit,
                                    float3 rayOrigin, float3 rayDir,
                                    float tetScale,
                                    __global const int* contours,
-                                   float* tOut, float3* normalOut, bool* validOut) {
+                                   float* tOut, float3* normalOut) {
     *tOut = tEntry;
     *normalOut = (float3)(0.0f);
-    *validOut = true;
 
     uint contourMask = getContourMask(node);
-    if (contourMask == 0u) {
+    if (contourMask == 0u || entryFace < 0) {
         return;
     }
 
@@ -272,42 +249,24 @@ void refineHitWithContoursInplace(ESVTNode node, int entryFace,
 
     if (hasContour(node, entryFace)) {
         int contour = contours[contourPtr + contourOffset];
-        float2 contourHit = intersectContour(contour, rayOrigin, rayDir, tetScale);
+        float3 contourNormal = decodeContourNormal(contour);
+        float2 posThick = decodeContourPosThick(contour);
+        float pos = posThick.x * tetScale;
 
-        if (contourHit.x > 0.0f && contourHit.y > 0.0f) {
-            float3 contourNormal = decodeContourNormal(contour);
-            float2 posThick = decodeContourPosThick(contour);
-            float pos = posThick.x * tetScale;
-
-            float denom = dot(contourNormal, rayDir);
-            // MANUAL absolute value (fabs() crashes on macOS OpenCL)
-            float absDenom = (denom >= 0.0f) ? denom : -denom;
-            if (absDenom > 1e-10f) {
-                float refinedT = (pos - dot(contourNormal, rayOrigin)) / denom;
-                if (refinedT >= tEntry && refinedT <= tExit) {
-                    *tOut = refinedT;
-                    *normalOut = normalize(contourNormal);
-                    if (dot(*normalOut, rayDir) > 0) {
-                        *normalOut = -(*normalOut);
-                    }
+        float denom = dot(contourNormal, rayDir);
+        // MANUAL absolute value (fabs() crashes on macOS OpenCL)
+        float absDenom = (denom >= 0.0f) ? denom : -denom;
+        if (absDenom > 1e-10f) {
+            float refinedT = (pos - dot(contourNormal, rayOrigin)) / denom;
+            if (refinedT >= tEntry && refinedT <= tExit) {
+                *tOut = refinedT;
+                *normalOut = normalize(contourNormal);
+                if (dot(*normalOut, rayDir) > 0) {
+                    *normalOut = -(*normalOut);
                 }
             }
-        } else if (contourHit.x == -1.0f && contourHit.y == -1.0f) {
-            *validOut = false;
         }
     }
-}
-
-// Legacy wrapper (may crash on some OpenCL implementations)
-ContourRefinement refineHitWithContours(ESVTNode node, int entryFace,
-                                        float tEntry, float tExit,
-                                        float3 rayOrigin, float3 rayDir,
-                                        float tetScale,
-                                        __global const int* contours) {
-    ContourRefinement result;
-    refineHitWithContoursInplace(node, entryFace, tEntry, tExit, rayOrigin, rayDir,
-                                  tetScale, contours, &result.t, &result.normal, &result.valid);
-    return result;
 }
 
 // ============================================================================
@@ -449,10 +408,9 @@ TetrahedronHit intersectTetrahedron(float3 rayOrigin, float3 rayDir,
 // RAY-AABB (UNIT CUBE) INTERSECTION
 // ============================================================================
 //
-// This is used for root-level intersection because the Tetree uses CUBIC octant
-// subdivision internally, not geometric Bey tetrahedron subdivision. The root
-// "tetrahedron type" in the tree describes orientation for surface normals,
-// but the spatial subdivision covers the FULL [0,1]^3 cube, not just 1/6 of it.
+// This is the root-level test: it admits any ray that crosses the unit cube. The kernel
+// then descends by Bey subdivision from the root simplex (SIMPLEX_STANDARD[rootType], 1/6 of
+// the cube), so only the part of the cube inside that simplex is drawn.
 
 typedef struct {
     bool hit;
@@ -581,10 +539,10 @@ void getChildVerticesFromParent(float3 pv0, float3 pv1, float3 pv2, float3 pv3,
         case 1: *cv0 = pv1; *cv1 = m01; *cv2 = m12; *cv3 = m13; break;
         case 2: *cv0 = pv2; *cv1 = m02; *cv2 = m12; *cv3 = m23; break;
         case 3: *cv0 = pv3; *cv1 = m03; *cv2 = m13; *cv3 = m23; break;
-        case 4: *cv0 = m01; *cv1 = m02; *cv2 = m03; *cv3 = m12; break;
+        case 4: *cv0 = m01; *cv1 = m02; *cv2 = m03; *cv3 = m13; break;
         case 5: *cv0 = m01; *cv1 = m02; *cv2 = m12; *cv3 = m13; break;
-        case 6: *cv0 = m02; *cv1 = m03; *cv2 = m12; *cv3 = m23; break;
-        case 7: *cv0 = m03; *cv1 = m12; *cv2 = m13; *cv3 = m23; break;
+        case 6: *cv0 = m02; *cv1 = m03; *cv2 = m13; *cv3 = m23; break;
+        case 7: *cv0 = m02; *cv1 = m12; *cv2 = m13; *cv3 = m23; break;
     }
 }
 
@@ -685,10 +643,9 @@ __kernel void traverseESVT(
     // =========================================================================
     // ROOT INTERSECTION: Use UNIT CUBE, not tetrahedron!
     // =========================================================================
-    // The Tetree uses CUBIC octant subdivision internally. The root node
-    // represents the FULL [0,1]^3 coordinate space, not just 1/6th of it.
-    // The "tetrahedron type" describes orientation for Bey subdivision,
-    // but spatial coverage is cubic.
+    // This test admits any ray that crosses the unit cube. The descent below starts
+    // from the root simplex (1/6 of the cube) and takes Bey children of it, so only
+    // the part of the cube inside that simplex is drawn.
 
     // Test ray-root intersection using CUBE bounds [0,1]^3
     float rootHit_tEntry = 1e30f;
@@ -841,15 +798,10 @@ __kernel void traverseESVT(
                         // Use inplace version to avoid struct return
                         float contourT;
                         float3 contourNormal;
-                        bool contourValid;
                         refineHitWithContoursInplace(
                             childNode, childHit_entryFace, childHit_tEntry, childHit_tExit,
-                            rayOrigin, rayDir, childScale, contours,
-                            &contourT, &contourNormal, &contourValid);
-
-                        if (!contourValid) {
-                            continue;
-                        }
+                            rayOrigin - tetAnchor(cv0, cv1, cv2, cv3), rayDir, childScale, contours,
+                            &contourT, &contourNormal);
 
                         // Found valid leaf hit - check if it's closer
                         if (contourT < bestT) {
@@ -948,15 +900,10 @@ __kernel void traverseESVT(
                         // Use inplace version to avoid struct return
                         float contourT;
                         float3 contourNormal;
-                        bool contourValid;
                         refineHitWithContoursInplace(
                             childNode, childHit_entryFace, childHit_tEntry, childHit_tExit,
-                            rayOrigin, rayDir, childScale, contours,
-                            &contourT, &contourNormal, &contourValid);
-
-                        if (!contourValid) {
-                            continue;
-                        }
+                            rayOrigin - tetAnchor(cv0, cv1, cv2, cv3), rayDir, childScale, contours,
+                            &contourT, &contourNormal);
 
                         // Found valid leaf hit - check if it's closer
                         if (contourT < bestT) {

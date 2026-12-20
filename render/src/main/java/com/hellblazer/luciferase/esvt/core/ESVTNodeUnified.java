@@ -43,6 +43,27 @@ import java.nio.ByteBuffer;
  *   Bits 8-11:  normalMask (4 bits) - which faces have custom normals
  *   Bits 12-31: contourPtr (20 bits) - contour data pointer
  *
+ * Contours (contourMask, contourPtr, and the {@code contours} array of {@link ESVTData}):
+ *   A contour is a slab {@code n . u in [pos - thickness/2, pos + thickness/2]} with {@code u} the point
+ *   measured FROM THE TETRAHEDRON'S ANCHOR VERTEX, IN UNITS OF THE TETRAHEDRON'S SIZE. The anchor is the
+ *   componentwise minimum of the four vertices (the minimum corner of the tetrahedron's cube, vertex 0) and the
+ *   size is the cube edge, {@code max.x - min.x}, which every tetrahedron of the tree spans. In world terms the
+ *   plane is {@code n . (p - anchor) = pos * size}. The ESVT frame is not the ESVO one, where a contour is
+ *   relative to the voxel centre. The three readers subtract the anchor the same way:
+ *   {@code ESVTTraversal} (CPU), {@code raycast_esvt.comp} (GLSL) and {@code esvt_ray_traversal.cl} (OpenCL).
+ *   Below the root the shader's anchor comes from a scaled standard simplex, not from the tetrahedron the CPU
+ *   reader rebuilds, so the frame is the same in form and not in value there.
+ *   The readers refine a hit to the slab's centre plane {@code n . u = pos} when the ray crosses it between the
+ *   leaf's entry and exit, and keep the entry hit otherwise. They never discard a hit for a contour. The slab's
+ *   thickness is not read by them; it only decides, in the producer, which leaves get a contour (a slab that
+ *   trims less than {@code contourError} of the tetrahedron's extent is not written).
+ *   Only leaves carry contours, and a node's slot for a face is
+ *   {@code contourPtr + bitCount(contourMask & ((1 << face) - 1))}, the face being the ray's entry face into the
+ *   leaf. {@code ESVTBuilder.buildFromVoxels} writes the same slab in every face slot (mask 0xF) of each surface
+ *   leaf. The encoding ({@link ESVTContour}) limits {@code pos +- thickness/2} to {@code +-48} normal units
+ *   (the decoded normal has a largest component of 31); a plane outside that range cannot be stored, and the
+ *   producer leaves that leaf without a contour.
+ *
  * Key insight: Child types are derived via TetreeConnectivity.PARENT_TYPE_TO_CHILD_TYPE[type][childIdx]
  * Benchmark: 1.04ns lookup vs 0.84ns extraction = 0.20ns difference (negligible)
  *

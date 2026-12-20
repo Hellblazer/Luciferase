@@ -322,10 +322,9 @@ public final class MollerTrumboreIntersection {
     // RAY-AABB (UNIT CUBE) INTERSECTION
     // ============================================================================
     //
-    // Used for root-level intersection because the Tetree uses CUBIC octant
-    // subdivision internally, not geometric Bey tetrahedron subdivision. The root
-    // "tetrahedron type" describes orientation for surface normals, but the spatial
-    // subdivision covers the FULL [0,1]^3 cube, not just 1/6 of it.
+    // Used for the root-level test: it admits any ray that crosses the unit cube. The
+    // readers then descend by Bey subdivision from the root simplex (1/6 of the cube),
+    // so only the part of the cube inside that simplex is drawn.
 
     /**
      * Result of ray-AABB intersection test.
