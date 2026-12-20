@@ -59,7 +59,11 @@ public class LevelSelector {
      * Select optimal level for bulk insertion based on data characteristics, for an index whose root cell is the
      * Octree and Tetree root cell ({@code Constants.lengthAtLevel(0)}). Use the three-argument form for any other
      * domain size.
+     *
+     * @deprecated assumes the Octree and Tetree root cell, which is wrong for any other index (a Prism's world size
+     *             differs). Use {@link #selectOptimalLevel(List, int, double)}.
      */
+    @Deprecated
     public static byte selectOptimalLevel(List<Point3f> positions, int maxEntitiesPerNode) {
         return selectOptimalLevel(positions, maxEntitiesPerNode, Constants.lengthAtLevel((byte) 0));
     }

@@ -166,7 +166,6 @@ class TraversalLookupCostTest {
             nodes[d] = counter.nodes;
             assertEquals(octree.nodeCount(), nodes[d], "the traversal visits every node");
         }
-        System.out.println("LOOKUPS " + nodes[0] + " nodes " + lookups[0] + " lookups; " + nodes[1] + " nodes " + lookups[1] + " lookups");
         assertEquals(585, nodes[0]);
         assertEquals(4681, nodes[1]);
         for (var d = 0; d < 2; d++) {

@@ -236,6 +236,41 @@ class SparseTreeTraversalTest {
         }
     }
 
+    /**
+     * A region node that an earlier region node reaches as a descendant is reported one level below that node, with
+     * that node as parent, under every strategy. The region holds the chain at levels 4, 5, 8 and 9: the nodes at 8
+     * and 9 are reached from the one at 5 and report 6 and 7, not their key levels.
+     */
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    @SuppressWarnings({ "unchecked", "rawtypes" })
+    void traverseRegionReportsAGapChainBelowItsAncestorUnderEveryStrategy(Kind kind) {
+        var index = newIndex(kind);
+        populate(index);
+        var region = new com.hellblazer.luciferase.lucien.Spatial.Cube(250_000f, 0f, 0f, 400_000f);
+        for (var strategy : TraversalStrategy.values()) {
+            var recorder = new Recorder();
+            index.traverseRegion(recorder, region, strategy);
+            var reportedByKeyLevel = new HashMap<Integer, Integer>();
+            var parentLevelByKeyLevel = new HashMap<Integer, Integer>();
+            for (var i = 0; i < recorder.order.size(); i++) {
+                var key = (SpatialKey) recorder.order.get(i);
+                if (key.getLevel() > 9) {
+                    continue; // a region query also returns the other two nodes, which are not part of the chain
+                }
+                reportedByKeyLevel.put((int) key.getLevel(), (Integer) recorder.levels.get(i));
+                var parent = (SpatialKey) recorder.parents.get(key);
+                parentLevelByKeyLevel.put((int) key.getLevel(), parent == null ? null : (int) parent.getLevel());
+            }
+            var label = kind + " " + strategy;
+            assertEquals(Map.of(4, 4, 5, 5, 8, 6, 9, 7), reportedByKeyLevel, label + ": reported levels by key level");
+            assertNull(parentLevelByKeyLevel.get(4), label + ": the chain head has no parent");
+            assertEquals(4, parentLevelByKeyLevel.get(5), label);
+            assertEquals(5, parentLevelByKeyLevel.get(8), label);
+            assertEquals(8, parentLevelByKeyLevel.get(9), label);
+        }
+    }
+
     /** Check that every strategy visits each node once, with the nearest present ancestor as parent and depth below it. */
     @SuppressWarnings({ "unchecked", "rawtypes" })
     private static void checkStructure(String label, AbstractSpatialIndex index, int expectedNodes, int expectedRoots,

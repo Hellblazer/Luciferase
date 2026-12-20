@@ -31,8 +31,8 @@ public enum TraversalStrategy {
      * Breadth-first search traversal. The start nodes are queued first and the queue is drained once, so a node is
      * visited after every node queued before it. The children of a node are queued when it is visited, not visited
      * then. For {@code traverse} (every root reports level 0) the reported levels never decrease; for
-     * {@code traverseRegion} each region node starts at its own key level, shallowest first, and the levels of its
-     * descendants follow in queue order.
+     * {@code traverseRegion} each region node starts at its own key level, shallowest first, unless an earlier region
+     * node reaches it as a descendant, and the levels of the descendants follow in queue order.
      */
     BREADTH_FIRST,
 
