@@ -128,7 +128,11 @@ class PredatorPreyGridExchangeMeasurementTest {
     }
 
     private static int[] sizes() {
-        return java.util.Arrays.stream(System.getProperty("ppgrid.sizes", "1120").split(",")).map(String::trim)
+        return sizes("1120");
+    }
+
+    private static int[] sizes(String fallback) {
+        return java.util.Arrays.stream(System.getProperty("ppgrid.sizes", fallback).split(",")).map(String::trim)
                                .mapToInt(Integer::parseInt).toArray();
     }
 
@@ -199,12 +203,14 @@ class PredatorPreyGridExchangeMeasurementTest {
      * {@code ppgrid.sizes} (a total of entities, one predator in 28 as above) when {@code ppgrid.prey} is not given. So
      * {@code -Dppgrid.world=1024 -Dppgrid.sizes=3000 -Dppgrid.ghosts=on} measures the demo at a world of 1024 with 3,000 entities, its
      * groups and its thresholds; {@code -Dppgrid.groups}, {@code -Dppgrid.spread}, {@code -Dppgrid.groupShare}, {@code -Dppgrid.split}
-     * and {@code -Dppgrid.collapse} change them. {@code ppgrid.ticks} (default 60) is the length of the run.
+     * and {@code -Dppgrid.collapse} change them. {@code ppgrid.sizes} defaults to 2000, the demo's own total. {@code ppgrid.ticks} (default 60) is the length of the run.
      * <p>
      * Per run it prints: the mean tick over ticks 21 to 60 (the window of the uniform runs) and over the whole run, the worst tick
      * of the run and which tick it was, the first split and first collapse, the splits and collapses and leaves at the end, and the
      * worst tick right after a split (the split's own tick, the next, and the worst of the five after it). Where no split fell in the run the
-     * post-split figures say so. The figures are printed, not asserted.
+     * post-split figures say so. The figures are printed, not asserted; the one assertion is that a run at the demo's own size
+     * (the default {@code ppgrid.sizes}) with no {@code ppgrid.*} override measures exactly {@code Config.defaults()}. The time is that of
+     * {@code sim.tick()} alone: the demo's frame and status build, on the tick thread after it, add 0.4 to 1 ms.
      * <p>
      * Run it one at a time and on a machine doing nothing else: the load average before and after is in the report.
      */
@@ -216,7 +222,7 @@ class PredatorPreyGridExchangeMeasurementTest {
                                     + "host: %d processors, load average %.2f before the run%n", os.getAvailableProcessors(),
                                     os.getSystemLoadAverage()));
         for (var mode : modes()) {
-            for (int entities : sizes()) {
+            for (int entities : sizes("2000")) {
                 measureDemo(entities, mode, report);
             }
         }
@@ -235,12 +241,18 @@ class PredatorPreyGridExchangeMeasurementTest {
                 properties.put(name, System.getProperty(name));
             }
         }
+        boolean noOverrides = properties.isEmpty();
         int predators = properties.containsKey("ppgrid.predators") ? Integer.parseInt(properties.get("ppgrid.predators"))
                                                                    : Math.round(entities / 28f);
         properties.putIfAbsent("ppgrid.predators", Integer.toString(predators));
         properties.putIfAbsent("ppgrid.prey", Integer.toString(entities - predators));
         int ticks = Integer.getInteger("ppgrid.ticks", TICKS);
         var config = PredatorPreyGridDemo.configFrom(properties);
+        var defaults = PredatorPreyGridSimulation.Config.defaults();
+        if (noOverrides && entities == defaults.groupCount() * defaults.preyPerGroup() + defaults.scatteredPrey() + defaults.predators()) {
+            // A run at the demo's own size, with nothing overridden, is the demo's configuration and no other.
+            assertEquals(defaults, config, "the measured configuration drifted from Config.defaults()");
+        }
         try (var sim = new PredatorPreyGridSimulation(config)) {
             sim.setGhostsEnabled(ghosts);
             var timer = new Timer(ticks);

@@ -85,6 +85,73 @@ class PredatorPreyGridFreeFlockingTest {
         assertEquals(0.001f, groups(1L, 512f, 2, 10, 0.001f, 0, 0).groupSpread());
     }
 
+    /** The pair of thresholds that no property reaches in a direct construction: the collapse threshold must be below the split threshold. */
+    @Test
+    void collapseThresholdMustBeBelowSplitThreshold() {
+        for (int[] pair : new int[][] { { 10, 10 }, { 10, 11 }, { 1, 1_000_000 } }) {
+            var e = assertThrows(IllegalArgumentException.class,
+                                 () -> new PredatorPreyGridSimulation.Config(1L, 512f, 2, 5, SPREAD, 0, 0, pair[0], pair[1], 20, 20, 1),
+                                 "split " + pair[0] + " collapse " + pair[1] + " must be refused");
+            assertTrue(e.getMessage().contains("collapseThreshold") && e.getMessage().contains("splitThreshold"), e.getMessage());
+        }
+        assertEquals(9, new PredatorPreyGridSimulation.Config(1L, 512f, 2, 5, SPREAD, 0, 0, 10, 9, 20, 20, 1).collapseThreshold(),
+                     "one below is accepted");
+    }
+
+    /** Prey and predators are bounded so that an absurd count is refused and never attempted; the prey bound counts grouped and scattered together. */
+    @Test
+    void preyAndPredatorCountsHaveAnUpperBound() {
+        int maxPrey = PredatorPreyGridSimulation.Config.MAX_PREY;
+        int maxPredators = PredatorPreyGridSimulation.Config.MAX_PREDATORS;
+        assertEquals(maxPrey, groups(1L, 512f, 0, 0, SPREAD, maxPrey, 0).scatteredPrey(), "the bound itself is accepted");
+        assertEquals(maxPredators, groups(1L, 512f, 0, 0, SPREAD, 0, maxPredators).predators());
+        var e = assertThrows(IllegalArgumentException.class, () -> groups(1L, 512f, 0, 0, SPREAD, maxPrey + 1, 0));
+        assertTrue(e.getMessage().contains("prey") && e.getMessage().contains(Integer.toString(maxPrey + 1)), e.getMessage());
+        e = assertThrows(IllegalArgumentException.class, () -> groups(1L, 512f, 0, 0, SPREAD, Integer.MAX_VALUE, 0));
+        assertTrue(e.getMessage().contains(Integer.toString(Integer.MAX_VALUE)), e.getMessage());
+        e = assertThrows(IllegalArgumentException.class, () -> groups(1L, 512f, 64, Integer.MAX_VALUE, SPREAD, 0, 0),
+                         "64 * Integer.MAX_VALUE overflows an int and must still be refused");
+        assertTrue(e.getMessage().contains("prey"), e.getMessage());
+        e = assertThrows(IllegalArgumentException.class, () -> groups(1L, 512f, 2, maxPrey / 2, SPREAD, 1, 0),
+                         "grouped and scattered prey count together");
+        assertTrue(e.getMessage().contains(Integer.toString(maxPrey + 1)), e.getMessage());
+        e = assertThrows(IllegalArgumentException.class, () -> groups(1L, 512f, 0, 0, SPREAD, 0, maxPredators + 1));
+        assertTrue(e.getMessage().contains("predators") && e.getMessage().contains(Integer.toString(maxPredators + 1)), e.getMessage());
+    }
+
+    /** With no groups the spread is never read, so any value is accepted, and the run is the same as with a valid one. */
+    @Test
+    void groupSpreadIsIgnoredWhenThereAreNoGroups() {
+        for (float spread : new float[] { 0f, -1f, Float.NaN, 5f }) {
+            var config = groups(9L, 512f, 0, 0, spread, 30, 4);
+            try (var sim = new PredatorPreyGridSimulation(config); var valid = new PredatorPreyGridSimulation(groups(9L, 512f, 0, 0, SPREAD, 30, 4))) {
+                assertEquals(34, sim.probe().accountantTotal());
+                assertEquals(positions(valid), positions(sim), "the spread does not change a run with no groups: " + spread);
+            }
+        }
+    }
+
+    private static List<Point3f> positions(PredatorPreyGridSimulation sim) {
+        var all = new java.util.ArrayList<Point3f>();
+        for (var bubble : sim.grid().getAllBubbles()) {
+            for (var record : bubble.getAllEntityRecords()) {
+                all.add(new Point3f(record.position()));
+            }
+        }
+        all.sort(java.util.Comparator.<Point3f>comparingDouble(q -> q.x).thenComparingDouble(q -> q.y).thenComparingDouble(q -> q.z));
+        return all;
+    }
+
+    /** The R_max the simulation reports is the one the demo's clearance rules are written against. */
+    @Test
+    void theSimulationReportsTheDemosRMax() {
+        try (var sim = new PredatorPreyGridSimulation(groups(1L, 512f, 1, 5, SPREAD, 0, 1))) {
+            assertEquals(PredatorPreyGridSimulation.R_MAX, sim.maxSensingRadius());
+        }
+        assertFalse(PredatorPreyGridSimulation.cellsCanSplit(128f, 1), "at 128 the child's clearance is 36.9, under R_max");
+        assertTrue(PredatorPreyGridSimulation.cellsCanSplit(256f, 1), "at 256 it is 73.9");
+    }
+
     // -----------------------------------------------------------------------------------------
     // Spawn in loose groups
     // -----------------------------------------------------------------------------------------
@@ -148,6 +215,63 @@ class PredatorPreyGridFreeFlockingTest {
                 assertEquals(centre.z, sz / n, 0.2 * sigma, "mean z in a world of " + world);
                 assertEquals(Math.sqrt(3) * sigma, Math.sqrt(sq / n), 0.1 * Math.sqrt(3) * sigma, "spread in a world of " + world);
             }
+        }
+    }
+
+    /**
+     * The widest spread, the most members and a small world: a group's cloud reaches past the walls and is clamped back to the spawn
+     * margin (2 percent of the edge), so every spawn point is inside it and the construction finds an owner for each.
+     */
+    @Test
+    void membersOfTheWidestGroupsInASmallWorldStayInsideTheSpawnMargin() {
+        float world = 256f;
+        float margin = 2.0f * (world / 100f);
+        int perGroup = 120;
+        int clamped = 0;
+        for (long seed : new long[] { 1L, 2L, 3L, 42L, 1234L }) {
+            var config = groups(seed, world, PredatorPreyGridSimulation.Config.MAX_GROUPS, perGroup,
+                                PredatorPreyGridSimulation.Config.MAX_GROUP_SPREAD, 0, 0);
+            try (var sim = new PredatorPreyGridSimulation(config)) {
+                assertEquals(PredatorPreyGridSimulation.Config.MAX_GROUPS * perGroup, sim.probe().accountantTotal());
+                for (var p : positions(sim)) {
+                    for (float v : new float[] { p.x, p.y, p.z }) {
+                        assertTrue(v >= margin && v <= world - margin, "spawn point " + p + " is outside the margin " + margin);
+                        if (v == margin || v == world - margin) {
+                            clamped++;
+                        }
+                    }
+                }
+            }
+        }
+        assertTrue(clamped > 0, "the case reaches the clamp (otherwise it tests nothing): " + clamped + " coordinates were clamped");
+    }
+
+    /**
+     * Consecutive seeds give unrelated group centres. A bare {@code new Random(seed)} puts the first {@code nextFloat} of seeds 1, 2, 3
+     * nearly at one value, so the first centres of seeds 1..12 would all sit at about one x; with the mixer, twelve independent uniform
+     * draws spread over the centre range: their range exceeds half of it on every axis (the chance of independent draws failing that
+     * is 0.3 percent, and this run is deterministic).
+     */
+    @Test
+    void consecutiveSeedsPutTheirFirstGroupsAtUnrelatedCentres() {
+        float world = 1024f;
+        float clear = Math.max(3 * SPREAD * world, PredatorPreyGridSimulation.GROUP_WALL_CLEARANCE);
+        float span = world - 2 * clear;
+        float[] lo = { Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE };
+        float[] hi = { -Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE };
+        for (long seed = 1; seed <= 12; seed++) {
+            try (var sim = new PredatorPreyGridSimulation(groups(seed, world, 1, 1, SPREAD, 0, 0))) {
+                var c = sim.groupCentres().get(0);
+                float[] v = { c.x, c.y, c.z };
+                for (int axis = 0; axis < 3; axis++) {
+                    lo[axis] = Math.min(lo[axis], v[axis]);
+                    hi[axis] = Math.max(hi[axis], v[axis]);
+                }
+            }
+        }
+        for (int axis = 0; axis < 3; axis++) {
+            assertTrue(hi[axis] - lo[axis] > 0.5f * span,
+                       "axis " + axis + ": the first centres of seeds 1..12 lie within " + (hi[axis] - lo[axis]) + " of each other, under half of " + span);
         }
     }
 

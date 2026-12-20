@@ -177,6 +177,10 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
                          int minAgeTicks, int maxRefinementLevels) {
         /** The most groups a run may have. */
         public static final int   MAX_GROUPS       = 64;
+        /** The most prey (grouped and scattered together) a run may have. */
+        public static final int   MAX_PREY         = 100_000;
+        /** The most predators a run may have. */
+        public static final int   MAX_PREDATORS    = 100_000;
         /** The widest group spread: three times it on each side of a centre fits inside the world, with the centre clear of the walls. */
         public static final float MAX_GROUP_SPREAD = 0.1f;
 
@@ -198,7 +202,15 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
             if (predators < 0) {
                 throw new IllegalArgumentException("predators must not be negative, got " + predators);
             }
-            if (!(groupSpread > 0f) || groupSpread > MAX_GROUP_SPREAD) {
+            if ((long) groupCount * preyPerGroup + scatteredPrey > MAX_PREY) {
+                throw new IllegalArgumentException("prey (groupCount * preyPerGroup + scatteredPrey) must be at most " + MAX_PREY
+                                                   + ", got " + ((long) groupCount * preyPerGroup + scatteredPrey));
+            }
+            if (predators > MAX_PREDATORS) {
+                throw new IllegalArgumentException("predators must be at most " + MAX_PREDATORS + ", got " + predators);
+            }
+            // With no groups the spread is never read, so it is not checked.
+            if (groupCount > 0 && (!(groupSpread > 0f) || groupSpread > MAX_GROUP_SPREAD)) {
                 throw new IllegalArgumentException("groupSpread must be above 0 and at most " + MAX_GROUP_SPREAD
                                                    + " of the world edge, got " + groupSpread);
             }
@@ -225,12 +237,31 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
          * The browser demo: a world of 1024, 12 groups of 120 prey (spread 0.05 of the edge, 51.2 units), 489 scattered prey,
          * 71 predators (2,000 entities); a leaf over 330 entities splits and 8 siblings under 130 in total collapse. The world,
          * the count and the thresholds are the ones the measurements of Luciferase-rfxk9.12 chose (T3 subject simulation-ghost,
-         * "rdr-024-free-flocking-config-measurement-2026-12-20"): a tick of this configuration stays under 50 ms with
-         * ghosts on for a run of several minutes, where a world of 512 or the same count in groups of 260 does not.
+         * "rdr-024-free-flocking-config-measurement-2026-12-20"). What was measured, with ghosts on, on the development
+         * machine under load from other work, timing {@code tick()} only (the demo's frame and status build add 0.4 to 1 ms):
+         * in the first minute the mean tick is about 11 ms, the worst ordinary tick about 20 ms, and the first split's own tick
+         * 41 to 49 ms. The mean rises as the flocks tighten, to a plateau of 22 to 29 ms by ten minutes, and isolated ticks of
+         * 47 to 170 ms were seen after several minutes (the cause was not isolated). A world of 512 with the same 2,000 entities
+         * averages 31.5 ms with a split tick of 48 to 51 ms; 512 with 1,120 entities also fits (about 12 ms at the start,
+         * 13 to 15 ms flat over 4,000 ticks).
          */
         public static Config defaults() {
             return new Config(42L, 1024f, 12, 120, 0.05f, 489, 71, 330, 130, 20, 300, 1);
         }
+    }
+
+    /**
+     * R_max of the demo's behaviours: the pack hunters' sensing radius, the largest (the prey's is 35). The behaviours below
+     * are built from it, and the simulation reports it as {@link #maxSensingRadius()}.
+     */
+    static final float R_MAX = 45.0f;
+
+    /**
+     * True when a cell of a world of {@code worldSize} can be split {@code levels} times with a clearance above {@link #R_MAX}
+     * in the smallest leaf (RDR-024 step 4). Below it the simulation still runs, and every crowded leaf is refused a split.
+     */
+    static boolean cellsCanSplit(float worldSize, int levels) {
+        return Clearance.ofEdge(worldSize / (1 << levels)) > R_MAX;
     }
 
     /** True when {@code size} is {@code 2^(21-L)} for a Tetree level {@code L} from 1 to 21. */
@@ -359,7 +390,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         // The behaviours do not depend on the grid or the executor, so R_max is known before the executor is built.
         preyBehavior = new PreyBehavior(35.0f, 18.0f, 25.0f, 0.6f, 1.5f, 1.0f, 1.0f, 3.0f, world,
                                         new Random(config.seed() + 1));
-        predatorBehavior = new PackHuntingBehavior(45.0f, 13.0f, 18.0f, 0.8f, world,
+        predatorBehavior = new PackHuntingBehavior(R_MAX, 13.0f, 18.0f, 0.8f, world,
                                                    new Random(config.seed() + 2));
         behaviorOf.put(EntityType.PREY, preyBehavior);
         behaviorOf.put(EntityType.PREDATOR, predatorBehavior);

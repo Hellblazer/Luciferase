@@ -75,7 +75,7 @@ class PredatorPreyGridDemoSettingsTest {
         assertEquals(25, allGrouped.preyPerGroup());
         assertEquals(0, allGrouped.scatteredPrey());
 
-        var noneGrouped = configFrom("ppgrid.prey", "100", "ppgrid.groupShare", "0");
+        var noneGrouped = configFrom("ppgrid.prey", "100", "ppgrid.groups", "0");
         assertEquals(0, noneGrouped.preyPerGroup());
         assertEquals(100, noneGrouped.scatteredPrey());
 
@@ -114,9 +114,64 @@ class PredatorPreyGridDemoSettingsTest {
         for (var kv : bad) {
             var e = assertThrows(IllegalArgumentException.class, () -> configFrom(kv[0], kv[1]),
                                  kv[0] + "=" + kv[1] + " must be refused");
-            assertTrue(e.getMessage().contains(kv[0]), "the message names the property " + kv[0] + ": " + e.getMessage());
-            assertTrue(e.getMessage().contains("'" + kv[1] + "'"), "the message quotes the value '" + kv[1] + "': " + e.getMessage());
+            assertTrue(e.getMessage().startsWith(kv[0] + " must be "), "the message begins with the bad property " + kv[0] + ": " + e.getMessage());
+            assertTrue(e.getMessage().endsWith(", got '" + kv[1] + "'"), "the message ends with the bad value '" + kv[1] + "': " + e.getMessage());
+            for (var other : PredatorPreyGridDemo.PROPERTIES) {
+                if (!other.equals(kv[0])) {
+                    assertFalse(e.getMessage().contains(other + " ") || e.getMessage().contains(other + "="),
+                                "the message is about " + kv[0] + " alone, not " + other + ": " + e.getMessage());
+                }
+            }
         }
+    }
+
+    /** Another property set alongside the bad one does not appear in the message about the bad one. */
+    @Test
+    void theMessageIsAboutTheBadPropertyEvenWhenOthersAreSet() {
+        var e = assertThrows(IllegalArgumentException.class, () -> configFrom("ppgrid.seed", "5", "ppgrid.predators", "3", "ppgrid.world", "300"));
+        assertEquals("ppgrid.world must be a power of two of 256 or more (below that a cell cannot split and keep R_max clear of its leaf), got '300'",
+                     e.getMessage());
+    }
+
+    /** Below 256 no cell can split, so the start-up refuses it and names ppgrid.world; 256 is accepted. */
+    @Test
+    void aWorldTooSmallToSplitIsRefusedAtStartUp() {
+        for (var world : new String[] { "128", "64", "2", "1" }) {
+            var e = assertThrows(IllegalArgumentException.class, () -> configFrom("ppgrid.world", world), "world " + world);
+            assertTrue(e.getMessage().startsWith("ppgrid.world must be ") && e.getMessage().endsWith("got '" + world + "'"), e.getMessage());
+        }
+        assertEquals(256f, configFrom("ppgrid.world", "256").worldSize());
+    }
+
+    @Test
+    void groupShareWithNoGroupsIsRefusedAndBothPropertiesAreNamed() {
+        var e = assertThrows(IllegalArgumentException.class, () -> configFrom("ppgrid.groups", "0", "ppgrid.groupShare", "0.5"));
+        assertTrue(e.getMessage().startsWith("ppgrid.groupShare is set (to '0.5')") && e.getMessage().contains("ppgrid.groups is 0"), e.getMessage());
+        assertEquals(0, configFrom("ppgrid.groups", "0").groupCount(), "no groups and no share is fine");
+    }
+
+    @Test
+    void aPreyCountThatLeavesAGroupEmptyIsRefusedAndTheRemedyIsNamed() {
+        // 5 prey at the default share of three quarters over 12 groups: 0 each.
+        var e = assertThrows(IllegalArgumentException.class, () -> configFrom("ppgrid.prey", "5"));
+        assertTrue(e.getMessage().contains("ppgrid.groups is 12") && e.getMessage().contains("ppgrid.prey 5")
+                   && e.getMessage().contains("ppgrid.groupShare") && e.getMessage().contains("ppgrid.groups=0"), e.getMessage());
+        e = assertThrows(IllegalArgumentException.class, () -> configFrom("ppgrid.prey", "100", "ppgrid.groupShare", "0"));
+        assertTrue(e.getMessage().contains("ppgrid.groupShare 0.0"), e.getMessage());
+        assertEquals(1, configFrom("ppgrid.prey", "12", "ppgrid.groupShare", "1").preyPerGroup(), "one prey in each group is enough");
+    }
+
+    @Test
+    void preyAndPredatorCountsAreBoundedAndTheBoundIsNamed() {
+        var e = assertThrows(IllegalArgumentException.class, () -> configFrom("ppgrid.prey", "2147483647"));
+        assertEquals("ppgrid.prey must be a count from 0 to " + PredatorPreyGridSimulation.Config.MAX_PREY + ", got '2147483647'", e.getMessage());
+        e = assertThrows(IllegalArgumentException.class, () -> configFrom("ppgrid.predators", "2147483647"));
+        assertEquals("ppgrid.predators must be a count from 0 to " + PredatorPreyGridSimulation.Config.MAX_PREDATORS + ", got '2147483647'",
+                     e.getMessage());
+        assertEquals(PredatorPreyGridSimulation.Config.MAX_PREY,
+                     preyOf(configFrom("ppgrid.prey", Integer.toString(PredatorPreyGridSimulation.Config.MAX_PREY))));
+        assertThrows(IllegalArgumentException.class,
+                     () -> configFrom("ppgrid.prey", Integer.toString(PredatorPreyGridSimulation.Config.MAX_PREY + 1)));
     }
 
     /** A pair of values that are each fine alone but together are not: the collapse threshold must be below the split threshold. */
@@ -124,9 +179,9 @@ class PredatorPreyGridDemoSettingsTest {
     void valuesThatAreWrongTogetherAreRefusedAndNameTheirProperties() {
         var d = PredatorPreyGridSimulation.Config.defaults();
         var e = assertThrows(IllegalArgumentException.class, () -> configFrom("ppgrid.split", "50", "ppgrid.collapse", "50"));
-        assertTrue(e.getMessage().contains("ppgrid.collapse") && e.getMessage().contains("ppgrid.split"), e.getMessage());
+        assertEquals("ppgrid.collapse (50) must be below ppgrid.split (50)", e.getMessage());
         e = assertThrows(IllegalArgumentException.class, () -> configFrom("ppgrid.collapse", Integer.toString(d.splitThreshold())));
-        assertTrue(e.getMessage().contains("ppgrid.collapse") && e.getMessage().contains("ppgrid.split"), e.getMessage());
+        assertEquals("ppgrid.collapse (" + d.splitThreshold() + ") must be below ppgrid.split (" + d.splitThreshold() + ")", e.getMessage());
     }
 
     @Test

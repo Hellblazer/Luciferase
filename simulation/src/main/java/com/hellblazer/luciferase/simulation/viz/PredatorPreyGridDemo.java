@@ -42,14 +42,15 @@ import java.util.concurrent.TimeUnit;
  * <table>
  *   <caption>The ppgrid properties</caption>
  *   <tr><th>property</th><th>meaning</th></tr>
- *   <tr><td>{@code ppgrid.world}</td><td>edge of the world cube: a power of two, 256 or more for splits to be allowed (a leaf
- *       must be wider than R_max times the square root of 3 after a split; at 128 every split is refused)</td></tr>
- *   <tr><td>{@code ppgrid.prey}</td><td>prey in all, grouped and scattered</td></tr>
- *   <tr><td>{@code ppgrid.predators}</td><td>predators, scattered uniformly</td></tr>
+ *   <tr><td>{@code ppgrid.world}</td><td>edge of the world cube: a power of two, 256 or more: below 256 a cell cannot split (a leaf must be wider than R_max times the square
+ *       root of 3 after a split), so it is refused at start-up</td></tr>
+ *   <tr><td>{@code ppgrid.prey}</td><td>prey in all, grouped and scattered, 0 to {@value PredatorPreyGridSimulation.Config#MAX_PREY}</td></tr>
+ *   <tr><td>{@code ppgrid.predators}</td><td>predators, scattered uniformly, 0 to {@value PredatorPreyGridSimulation.Config#MAX_PREDATORS}</td></tr>
  *   <tr><td>{@code ppgrid.groups}</td><td>prey groups, 0 to {@value PredatorPreyGridSimulation.Config#MAX_GROUPS}</td></tr>
- *   <tr><td>{@code ppgrid.groupShare}</td><td>fraction of the prey spawned in groups, 0 to 1; the rest are scattered uniformly</td></tr>
+ *   <tr><td>{@code ppgrid.groupShare}</td><td>fraction of the prey spawned in groups, 0 to 1; the rest are scattered uniformly. Refused with {@code ppgrid.groups=0}, and when
+ *       it leaves a group empty (use {@code ppgrid.groups=0} for no groups)</td></tr>
  *   <tr><td>{@code ppgrid.spread}</td><td>spread of a group along each axis, as a fraction of the world edge, above 0 and at most
- *       {@value PredatorPreyGridSimulation.Config#MAX_GROUP_SPREAD}</td></tr>
+ *       {@value PredatorPreyGridSimulation.Config#MAX_GROUP_SPREAD}; checked when given or when there are groups</td></tr>
  *   <tr><td>{@code ppgrid.split}</td><td>a leaf holding more entities than this is split</td></tr>
  *   <tr><td>{@code ppgrid.collapse}</td><td>8 sibling leaves holding fewer entities than this in total collapse; below {@code ppgrid.split}</td></tr>
  *   <tr><td>{@code ppgrid.checkInterval}</td><td>ticks between topology checks</td></tr>
@@ -134,9 +135,10 @@ public final class PredatorPreyGridDemo {
     /**
      * The run's configuration: {@link PredatorPreyGridSimulation.Config#defaults()} with each {@code ppgrid.*} entry of
      * {@code properties} applied. Entries whose name does not start with {@code ppgrid.} are ignored; a {@code ppgrid.} name
-     * that is not in {@link #PROPERTIES}, a value that does not parse, and a configuration that
-     * {@link PredatorPreyGridSimulation.Config} refuses are all refused with an {@link IllegalArgumentException} that names the
-     * property and quotes the value. The refinement depth is not settable: it is 1.
+     * that is not in {@link #PROPERTIES}, a value that does not parse, and a value out of its range are refused with an
+     * {@link IllegalArgumentException} whose message starts with the property's name and quotes the value
+     * ({@code ppgrid.collapse} against {@code ppgrid.split}, {@code ppgrid.groupShare} with {@code ppgrid.groups=0} and a group left empty name
+     * the properties involved). A world below 256, where no cell can split, is refused here. The refinement depth is not settable: it is 1.
      * <p>
      * {@code ppgrid.prey} is the total of grouped and scattered prey. {@code ppgrid.groupShare} of it is spread over the groups, each
      * getting the same whole number, and the rest are scattered. With neither given, the default's own counts result.
@@ -162,34 +164,55 @@ public final class PredatorPreyGridDemo {
         int interval = intOf(properties, "ppgrid.checkInterval", d.topologyCheckInterval());
         int minAge = intOf(properties, "ppgrid.minAge", d.minAgeTicks());
 
+        if (!PredatorPreyGridSimulation.isLevelCubeEdge(world)
+        || !PredatorPreyGridSimulation.cellsCanSplit(world, d.maxRefinementLevels())) {
+            throw bad("ppgrid.world", properties, "a power of two of 256 or more (below that a cell cannot split and keep R_max clear of its leaf)");
+        }
+        if (prey < 0 || prey > PredatorPreyGridSimulation.Config.MAX_PREY) {
+            throw bad("ppgrid.prey", properties, "a count from 0 to " + PredatorPreyGridSimulation.Config.MAX_PREY);
+        }
+        if (predators < 0 || predators > PredatorPreyGridSimulation.Config.MAX_PREDATORS) {
+            throw bad("ppgrid.predators", properties, "a count from 0 to " + PredatorPreyGridSimulation.Config.MAX_PREDATORS);
+        }
+        if (groups < 0 || groups > PredatorPreyGridSimulation.Config.MAX_GROUPS) {
+            throw bad("ppgrid.groups", properties, "a count from 0 to " + PredatorPreyGridSimulation.Config.MAX_GROUPS);
+        }
         if (!(share >= 0.0 && share <= 1.0)) {
             throw bad("ppgrid.groupShare", properties, "a fraction from 0 to 1");
         }
-        if (prey < 0) {
-            throw bad("ppgrid.prey", properties, "a count of 0 or more");
+        if (properties.containsKey("ppgrid.groupShare") && groups == 0) {
+            throw new IllegalArgumentException("ppgrid.groupShare is set (to '" + properties.get("ppgrid.groupShare")
+                                               + "') but ppgrid.groups is 0, so no prey are grouped; drop ppgrid.groupShare or set ppgrid.groups above 0");
         }
-        if (collapse >= split && split >= 1) {
-            throw new IllegalArgumentException("ppgrid.collapse (" + collapse + ") must be below ppgrid.split (" + split + ")");
-        }
-        int perGroup = groups == 0 ? 0 : (int) Math.floor(prey * share / groups + 1e-9);
-        int scattered = prey - groups * perGroup;
-        try {
-            return new PredatorPreyGridSimulation.Config(seed, world, groups, perGroup, spread, scattered, predators, split, collapse,
-                                                         interval, minAge, d.maxRefinementLevels());
-        } catch (IllegalArgumentException refused) {
-            throw new IllegalArgumentException(refused.getMessage() + " (" + describe(properties) + ")", refused);
-        }
-    }
-
-    /** The ppgrid entries given, for an error message: the name and value of each. */
-    private static String describe(Map<String, String> properties) {
-        var given = new java.util.TreeMap<String, String>();
-        for (var e : properties.entrySet()) {
-            if (e.getKey().startsWith("ppgrid.")) {
-                given.put(e.getKey(), "'" + e.getValue() + "'");
+        if (properties.containsKey("ppgrid.spread") || groups > 0) {
+            if (!(spread > 0f && spread <= PredatorPreyGridSimulation.Config.MAX_GROUP_SPREAD)) {
+                throw bad("ppgrid.spread", properties, "a fraction of the world edge above 0 and at most "
+                                                       + PredatorPreyGridSimulation.Config.MAX_GROUP_SPREAD);
             }
         }
-        return given.isEmpty() ? "no ppgrid properties set" : "set: " + given;
+        if (split < 1) {
+            throw bad("ppgrid.split", properties, "a count of 1 or more");
+        }
+        if (collapse < 0) {
+            throw bad("ppgrid.collapse", properties, "a count of 0 or more");
+        }
+        if (collapse >= split) {
+            throw new IllegalArgumentException("ppgrid.collapse (" + collapse + ") must be below ppgrid.split (" + split + ")");
+        }
+        if (interval < 1) {
+            throw bad("ppgrid.checkInterval", properties, "a count of 1 or more");
+        }
+        if (minAge < 0) {
+            throw bad("ppgrid.minAge", properties, "a count of 0 or more");
+        }
+        int perGroup = groups == 0 ? 0 : (int) Math.floor(prey * share / groups + 1e-9);
+        if (groups > 0 && perGroup == 0) {
+            throw new IllegalArgumentException("ppgrid.groups is " + groups + " but ppgrid.prey " + prey + " at ppgrid.groupShare " + share
+                                               + " puts no prey in a group; raise ppgrid.prey or ppgrid.groupShare, or set ppgrid.groups=0");
+        }
+        int scattered = prey - groups * perGroup;
+        return new PredatorPreyGridSimulation.Config(seed, world, groups, perGroup, spread, scattered, predators, split, collapse,
+                                                     interval, minAge, d.maxRefinementLevels());
     }
 
     private static IllegalArgumentException bad(String name, Map<String, String> properties, String expected) {
