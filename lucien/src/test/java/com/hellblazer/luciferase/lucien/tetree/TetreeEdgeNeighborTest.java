@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Timeout;
 
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -266,14 +267,19 @@ public class TetreeEdgeNeighborTest {
      * dropped or spurious cross-level neighbor.
      */
     @Test
-    @Timeout(60)
+    @Timeout(300) // hang guard, not a bound: the class took 59.80 s on the CI runner (run 50633281374)
     void crossLevelEdgeNeighborReciprocitySweep() {
         var finder = new TetreeNeighborFinder();
+        // One full edge-neighbor set per distinct tet: the sweep asks for the same tet's set once as a subject and
+        // again as the neighbor of each tet that lists it, so the sets are computed once and reused.
+        var fullSets = new HashMap<TetreeKey<?>, Set<TetreeKey<?>>>();
         int checked = 0;
         for (var t : CrossLevelNeighborOracle.refinedTets(4)) {
             var tKey = t.tmIndex();
-            for (var n : CrossLevelNeighborOracle.fullEdgeNeighbors(finder, t)) {
-                assertTrue(CrossLevelNeighborOracle.fullEdgeNeighbors(finder, Tet.tetrahedron(n)).contains(tKey),
+            for (var n : fullSets.computeIfAbsent(tKey, k -> CrossLevelNeighborOracle.fullEdgeNeighbors(finder, t))) {
+                var reverse = fullSets.computeIfAbsent(n, k -> CrossLevelNeighborOracle.fullEdgeNeighbors(
+                finder, Tet.tetrahedron(k)));
+                assertTrue(reverse.contains(tKey),
                            "edge-neighbor relation must be reciprocal: " + tKey + " -> " + n
                            + " but the reverse set does not contain " + tKey);
                 checked++;
@@ -345,7 +351,7 @@ public class TetreeEdgeNeighborTest {
      * the children of the same-level fan along the edge and the coarser ring is its inverse.
      */
     @Test
-    @Timeout(60)
+    @Timeout(300) // hang guard, not a bound: the class took 59.80 s on the CI runner (run 50633281374)
     void crossLevelEdgeNeighborPerEdgeReciprocity() {
         var finder = new TetreeNeighborFinder();
         int finerPairs = 0, coarserPairs = 0;
