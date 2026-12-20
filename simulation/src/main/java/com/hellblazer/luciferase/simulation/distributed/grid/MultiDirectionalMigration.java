@@ -219,6 +219,10 @@ public class MultiDirectionalMigration {
             entityId,
             new Point3f(entity.position()),  // Copy position
             entity.content(),
+            entity.addedBucket(),
+            new javax.vecmath.Vector3f(entity.velocity()),
+            entity.type(),
+            entity.sensingRadius(),
             velocity != null ? new javax.vecmath.Vector3f(velocity) : null,
             sourceCoord,
             targetCoord,
@@ -273,8 +277,13 @@ public class MultiDirectionalMigration {
                     "Source no longer holds entity at commit (concurrent migration); intent stale");
             }
             try {
-                // Step 1: Add entity to target bubble (target now owns entity)
-                targetBubble.addEntity(entityId, intent.position(), intent.content());
+                // Step 1: Put the whole record into the target bubble (target now owns entity). The record keeps
+                // its velocity, type, sensing radius and added time: addEntity would reset them
+                // (Luciferase-zzhsv). The target refuses an id it already holds.
+                targetBubble.putRecord(new EnhancedBubble.EntityRecord(entityId, new Point3f(intent.position()),
+                                                                       intent.content(), intent.addedBucket(),
+                                                                       new javax.vecmath.Vector3f(intent.recordVelocity()),
+                                                                       intent.type(), intent.sensingRadius()));
             } catch (Exception e) {
                 // Add failed - no rollback needed, entity stays in source
                 metrics.recordFailure();
@@ -354,7 +363,11 @@ public class MultiDirectionalMigration {
      * @param entityId Entity ID
      * @param position Entity position (copied)
      * @param content Entity content
-     * @param velocity Entity velocity (copied)
+     * @param addedBucket Time the entity was first added, kept across the move
+     * @param recordVelocity Velocity stored in the entity's record (copied), kept across the move
+     * @param type Entity type, kept across the move
+     * @param sensingRadius Sensing radius, kept across the move
+     * @param velocity Entity velocity from the simulation's velocity map (copied), null when it has none
      * @param sourceCoord Source bubble coordinate
      * @param targetCoord Target bubble coordinate
      * @param direction Migration direction
@@ -364,6 +377,10 @@ public class MultiDirectionalMigration {
         String entityId,
         Point3f position,
         Object content,
+        long addedBucket,
+        javax.vecmath.Vector3f recordVelocity,
+        com.hellblazer.luciferase.simulation.entity.EntityType type,
+        float sensingRadius,
         javax.vecmath.Vector3f velocity,
         BubbleCoordinate sourceCoord,
         BubbleCoordinate targetCoord,

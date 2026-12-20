@@ -56,6 +56,58 @@ class MultiDirectionalMigrationTest {
         velocities.clear();
     }
 
+    // ========== Record fidelity (Luciferase-zzhsv) ==========
+
+    @Test
+    void testMigrationKeepsVelocityTypeSensingRadiusAndAddedBucket() {
+        var sourceCoord = new BubbleCoordinate(0, 1);
+        var sourceBubble = bubbleGrid.getBubble(sourceCoord);
+        float boundaryY = gridConfig.cellMax(sourceCoord).y;
+        var position = new Point3f(150f, boundaryY + MultiDirectionalMigration.HYSTERESIS_DISTANCE + 0.1f, 50f);
+        var record = new EnhancedBubble.EntityRecord("predator-1", position, "payload", 1234L,
+                                                     new Vector3f(0.5f, 1f, -0.25f),
+                                                     com.hellblazer.luciferase.simulation.entity.EntityType.PREDATOR,
+                                                     12.5f);
+        sourceBubble.putRecord(record);
+        velocities.put("predator-1", new Vector3f(0f, 1f, 0f));
+
+        migration.checkMigrations(1);
+
+        var targetBubble = bubbleGrid.getBubble(new BubbleCoordinate(1, 1));
+        assertNull(sourceBubble.takeRecord("predator-1"), "the source no longer holds the entity");
+        var moved = targetBubble.takeRecord("predator-1");
+        assertNotNull(moved, "the target holds the entity");
+        assertEquals(record.position(), moved.position());
+        assertEquals("payload", moved.content());
+        assertEquals(1234L, moved.addedBucket(), "the time the entity was added is kept");
+        assertEquals(new Vector3f(0.5f, 1f, -0.25f), moved.velocity(), "velocity is kept");
+        assertEquals(com.hellblazer.luciferase.simulation.entity.EntityType.PREDATOR, moved.type(), "type is kept");
+        assertEquals(12.5f, moved.sensingRadius(), "sensing radius is kept");
+        assertEquals(new Vector3f(0f, 1f, 0f), velocities.get("predator-1"), "the velocity map still has the entity");
+    }
+
+    @Test
+    void testTargetHoldingTheIdLeavesTheSourceRecordWhole() {
+        var sourceCoord = new BubbleCoordinate(0, 1);
+        var sourceBubble = bubbleGrid.getBubble(sourceCoord);
+        float boundaryY = gridConfig.cellMax(sourceCoord).y;
+        var position = new Point3f(150f, boundaryY + MultiDirectionalMigration.HYSTERESIS_DISTANCE + 0.1f, 50f);
+        var record = new EnhancedBubble.EntityRecord("prey-1", position, "payload", 7L, new Vector3f(1f, 2f, 3f),
+                                                     com.hellblazer.luciferase.simulation.entity.EntityType.PREY, 3f);
+        sourceBubble.putRecord(record);
+        // The target already holds the id: the migration is refused and the source keeps the whole record.
+        var targetBubble = bubbleGrid.getBubble(new BubbleCoordinate(1, 1));
+        targetBubble.addEntity("prey-1", new Point3f(150f, 150f, 50f), null);
+
+        migration.checkMigrations(1);
+
+        var kept = sourceBubble.takeRecord("prey-1");
+        assertNotNull(kept, "the source still holds the entity");
+        assertEquals(new Vector3f(1f, 2f, 3f), kept.velocity());
+        assertEquals(3f, kept.sensingRadius());
+        assertEquals(7L, kept.addedBucket());
+    }
+
     // ========== Cardinal Direction Tests ==========
 
     @Test

@@ -89,21 +89,21 @@ CI=true mvn test -pl simulation     # reproduce CI skipping
 Simulation-specific tips:
 
 1. Use `TestClock`, not the system time.
-2. `FakeNetworkChannel` delivers queued messages when `flushPendingMessages()` runs and the clock has reached their delivery time. Assert after advancing the clock and flushing.
+2. `FakeNetworkChannel` delivers queued messages when `flushPendingMessages()` (or `deliverPending()`, which a `DistributedBubbleNode` calls on every `processTick()`) runs and the clock has reached their delivery time. Assert after advancing the clock and ticking or flushing.
 3. Ghost updates are applied in `GhostStateManager.tick(currentTime)`. Advance the clock and call `tick` before asserting.
 
 ---
 
 ## Network simulation with FakeNetworkChannel
 
-`FakeNetworkChannel` (`simulation/src/main/java/com/hellblazer/luciferase/simulation/distributed/network/FakeNetworkChannel.java`) implements `BubbleNetworkChannel` in memory. It supports:
+`FakeNetworkChannel` (`simulation/src/test/java/com/hellblazer/luciferase/simulation/distributed/network/FakeNetworkChannel.java`, test sources only since Luciferase-uxsji) implements `BubbleNetworkChannel` in memory. It supports:
 
 - `setClock(Clock)`: delivery times come from the injected clock
 - `setNetworkLatency(long latencyMs)`: fixed delivery delay
 - `setPacketLoss(double lossRate)`: drop rate
 - `setSeed(long seed)`: fixed seed for the loss decisions
 - `sendEntityDeparture`, `sendViewSynchronyAck`, `sendEntityRollback`: the send calls, with listeners set through `setEntityDepartureListener` and related methods
-- `flushPendingMessages()`, `getPendingMessageCount()`: deliver or count queued messages
+- `flushPendingMessages()`, `deliverPending()` (the `BubbleNetworkChannel` hook the node tick calls, which flushes), `getPendingMessageCount()`: deliver or count queued messages
 - `FakeNetworkChannel.getOrCreate(UUID)` and `clearNetwork()`: a shared in-process registry
 
 A deterministic reliable-network test:

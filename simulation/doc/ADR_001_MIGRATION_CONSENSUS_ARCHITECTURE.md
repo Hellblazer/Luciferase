@@ -50,23 +50,49 @@ The migration/consensus architecture has evolved through multiple phases:
 
 **Protocol Flow**:
 ```yaml
+Request (caller-supplied migration id, Luciferase-x42ck):
+1. migrate(migrationId, entityId, source, dest) claims the id in the IdempotencyStore
+2. A repeat of a running id gets the first request's future; a repeat of an id that succeeded less than
+   5 minutes ago gets the stored success and moves nothing; a failed id is forgotten and runs again
+3. migrate(entityId, source, dest) is a new request with a fresh id
+
 PREPARE Phase (100ms timeout):
 1. Generate idempotency token (UUID)
-2. Check IdempotencyStore (reject if duplicate)
-3. Snapshot entity state for rollback
-4. REMOVE entity from source bubble
-5. Entity is now "in flight"
+2. Check IdempotencyStore (reject if duplicate in flight)
+3. Both bubbles must be EntityStoreOperations (LocalBubbleReference is); otherwise fail NO_ENTITY_STORE
+   before anything is touched (Luciferase-jv5rh)
+4. Snapshot the whole entity record for rollback: position, content, velocity, type, sensing radius, added time
+5. Write PREPARE (with the snapshot) to the WAL
+6. REMOVE entity from source bubble
+7. Entity is now "in flight"
 
 COMMIT Phase (100ms timeout):
-1. ADD entity to destination bubble
-2. Persist idempotency token with 5-minute TTL
+1. ADD entity to destination bubble. If the add throws, ask the destination whether it holds the entity:
+   held means forward (success), not held means ABORT, unanswerable means ORPHANED with nothing restored
+2. Write COMMIT to the WAL (one retry; if it still fails the PREPARE stays open and is counted)
 3. Success: Entity now at destination
 
 ABORT Phase (on failure, 100ms timeout):
-1. RE-ADD entity to source from snapshot
-2. Remove idempotency token (allow retry)
-3. Entity restored to original location
+1. RE-ADD entity to source from snapshot. The total timeout (300ms) is an alert, not a limit: an ABORT past
+   it logs the overrun and still restores
+2. Write ABORT to the WAL, or ORPHANED when the re-add failed
+3. Remove idempotency token (allow retry)
+4. Entity restored to original location
 ```
+
+**WAL resolution** (Luciferase-jv5rh): every ending writes a resolution record. COMMIT: the entity is at the
+destination. ABORT: it is at the source, including when it never left. ORPHANED: it may be in no bubble (the
+rollback failed, or the outcome of the removal or the add is unknown); the PREPARE record's snapshot is kept for
+`MigrationRecovery`, and `loadIncomplete()` does not return the transaction while `loadOrphaned()` does.
+`MigrationRecovery` settles open transactions by asking the two stores where the entity is: the destination
+holds it (COMMIT), the source holds it (ABORT), neither holds it (rebuild from the WAL snapshot and re-add to the
+source), both hold it (ORPHANED, an operator decides). A WAL write that fails leaves the PREPARE open and is
+counted in `CrossProcessMigration.getUnresolvedWalEntities()`.
+
+**Not yet built**: a remote 2PC participant. The wire messages exist (`MigrationProtocolMessages`) but nothing
+answers them, `RemoteBubbleProxy` has no add or remove, and the transport message cannot carry velocity, type,
+sensing radius or the added time (`MessageConverter` refuses such a snapshot). A cross-process migration to a
+remote bubble therefore fails with NO_ENTITY_STORE until Luciferase-ut59r supplies them.
 
 **Key Insight**: Remove-then-commit prevents duplicates. If COMMIT fails, entity can be restored from snapshot. Traditional add-first approach risks duplicates if remove fails after add succeeds.
 
@@ -191,7 +217,7 @@ ABORT: Remove from destination
 1. ⚠️ Entity unavailable for ~100ms during migration
 2. ⚠️ Rollback failure is critical condition (see Recovery Architecture below)
 3. ⚠️ Additional memory for entity snapshots during migration
-4. ⚠️ Idempotency store cleanup required (5-min TTL)
+4. ⚠️ Idempotency store cleanup required (5-min TTL); request ids are remembered for the TTL, so a caller that reuses an id inside it after a success gets the old result
 
 **Consensus Protocol**:
 1. ⚠️ Requires Delos Fireflies dependency
