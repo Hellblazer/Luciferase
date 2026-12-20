@@ -12,7 +12,7 @@ five concrete indexes: Octree (cubic, Morton keys), SFCArrayIndex (flat Morton-s
 The module also contains collision detection, tree balancing, forest management, ghost-layer support and
 dynamic scene occlusion culling (DSOC).
 
-Counts below were taken from `lucien/src/main/java` on 2026-12-16: 299 `.java` files in 28 packages; 288 after Luciferase-8znoq.27 removed 11 unreferenced classes.
+Counts below were taken from `lucien/src/main/java` on 2026-12-16: 299 `.java` files in 28 packages; 288 after Luciferase-8znoq.27 removed 11 unreferenced classes, 289 after Luciferase-bhofo added TetLatticeStar.
 There are 528 `.java` files under `lucien/src/test/java`. Counts in this file will drift; recount with
 `find lucien/src/main/java -name '*.java' | wc -l` before relying on them.
 
@@ -49,7 +49,7 @@ lucien/                      38  Root: abstractions, spatial types, geometry hel
 ├── pyramid/                 10  PyramidIndex, PyramidKey, Pyramid, PyramidNeighborDetector, PyramidKeyCodec
 ├── sfc/                      5  SFCArrayIndex, LitmaxBigmin, MortonTraversal, SFCTraversal, SFCInterval
 ├── simd/                     1  SIMDMortonEncoder
-├── tetree/                  28  Tetree, Tet, TetreeKey, TetreeConnectivity, TetreeNeighborFinder, ...
+├── tetree/                  29  Tetree, Tet, TetreeKey, TetreeConnectivity, TetreeNeighborFinder, ...
 │   └── internal/            1  TetDistance
 └── visitor/                  6  TreeVisitor, AbstractTreeVisitor, EntityCollectorVisitor, NodeCountVisitor, ...
 ```
