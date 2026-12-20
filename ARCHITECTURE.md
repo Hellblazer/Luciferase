@@ -220,7 +220,7 @@ Application code that wants them must construct them itself. `simulation/doc/ARC
 
 The `Clock` interface is described under Key Design Principles, section 4. The H3 determinism epic, `simulation/doc/H3_DETERMINISM_EPIC.md`, records the design. Its own phase counts predate the recount below.
 
-Raw time calls: on 2026-12-16, `src/main` contains 175 direct `System.currentTimeMillis()` or `System.nanoTime()` calls outside `Clock.java`, excluding comment lines. They are 48 in lucien, 104 in render, 19 in portal, and 4 in simulation. All four simulation calls are under `simulation/src/main/.../examples/`, so none are in simulation's runtime classes. The other modules have none.
+Raw time reads: on 2026-12-20, after bead `Luciferase-c79fg`, `src/main` outside `Clock.java` holds 57 raw reads of the wall or monotonic clock, all in 18 lucien files: 49 of `System.currentTimeMillis()` or `System.nanoTime()` and 8 of a no-argument `Instant.now()`, `LocalDateTime.now()` or similar. Render, portal, simulation, common, sentry, lucien-distributed and grpc have none. `NoRawSystemTimeGuardTest` in `common` scans every module in the root pom, comments and string literals excluded, and fails on any raw read that is not in its allowance, a map from file to the exact count it may keep (`Clock.java` 3, and the lucien files for `Luciferase-mt7hi`). The allowance can only shrink: a file whose count drops below its entry fails the test until the entry is lowered.
 
 Pattern (standard Clock injection):
 

@@ -352,7 +352,7 @@ If a test suspected of flakiness:
 
 ### Clock Interface
 
-Status (grep on 2026-12-16): 175 direct `System.currentTimeMillis()` or `System.nanoTime()` calls remain in `src/main` outside `Clock.java`, excluding comment lines. The breakdown is in the H3 Epic Phase Breakdown below.
+Status (scan on 2026-12-20): 57 raw clock reads remain in `src/main` outside `Clock.java`, all in lucien: 49 of `System.currentTimeMillis()` or `System.nanoTime()` and 8 of a no-argument `Instant.now()` or `LocalDateTime.now()`. The breakdown is in the H3 Epic Phase Breakdown below. `NoRawSystemTimeGuardTest` (`common`) fails on a new raw read in any module and on a lucien file whose count is not exactly its allowance.
 
 **Core Abstraction** (`common/src/main/java/com/hellblazer/luciferase/common/time/Clock.java`):
 ```java
@@ -396,19 +396,18 @@ void testTimeBasedBehavior() {
 
 ### H3 Epic Phase Breakdown
 
-The H3 epic plan (`simulation/doc/H3_DETERMINISM_EPIC.md`) has its own phase counts from an earlier date. They are not re-checked here. The current recount, from `src/main` outside `Clock.java`, excluding comment lines, on 2026-12-16:
+The H3 epic plan (`simulation/doc/H3_DETERMINISM_EPIC.md`) has its own phase counts from an earlier date. They are not re-checked here. The current recount, from `src/main` outside `Clock.java`, comments and string literals excluded, on 2026-12-20 (the guard's patterns: `System.currentTimeMillis` and `nanoTime`, a `System.*` static import, no-argument `now()` of the `java.time` types, `new Date()`, `Calendar.getInstance`, `java.time.Clock.system*`):
 
-- lucien: 48
-- render: 104
-- portal: 19
-- simulation: 4, all under `simulation/src/main/.../examples/`
-- common, sentry, lucien-distributed, grpc: 0
-- Total: 175
+- lucien: 57 (49 `System` reads, 8 `now()` reads), in 18 files; bead `Luciferase-mt7hi`
+- render, portal, simulation, common, sentry, lucien-distributed, grpc: 0
+- Total: 57
+
+On 2026-12-16 the count was 175: lucien 48, render 104, portal 19, simulation 4. Bead `Luciferase-c79fg` converted render, portal and simulation.
 
 ### Best Practices
 
-1. **Use volatile Clock field**: Ensures thread visibility without synchronization
-2. **Setter injection**: Avoids breaking existing callers
+1. **Constructor overload that delegates with `Clock.system()`**: the class takes its clock in a `final` field, so there is no visibility question and no window where the clock is unset. Use a `volatile Clock` field with a setter only where a subclass hierarchy makes constructor chaining impractical (`AbstractOptimizationPipeline`), and read the field once into a local for each timed interval so both ends of the interval use one clock
+2. **Keep the old constructor**: the overload that adds a `Clock` sits beside the existing one, which passes `Clock.system()`, so existing callers do not change
 3. **Default to Clock.system()**: Production defaults to system clock
 4. **For records**: Take the timestamp from a `Clock` passed to the constructor (see CONTRIBUTING.md)
 
@@ -652,7 +651,7 @@ VERBOSE_TESTS=true mvn test
 
 - **lucien**: ForestConcurrencyTest, spatial indexing tests
 - **simulation**: VolumeAnimatorGhostTest, MultiBubbleLoadTest, topology tests, and the `von` package (network integration and distributed tests)
-- **Clock interface conversion**: 175 call sites remain in `src/main`, outside `Clock.java` (2026-12-16)
+- **Clock interface conversion**: 57 raw reads remain in `src/main`, outside `Clock.java`, all in lucien (2026-12-20)
 
 ---
 
