@@ -482,6 +482,155 @@ class CrossProcessMigrationWalResolutionTest {
         assertEquals(1, wal.loadOrphaned().size());
     }
 
+    // ---- recovery on the maintenance pass ----
+
+    private void openTransaction(UUID txn, String entityId, UUID sourceBubble, UUID destBubble, boolean orphan)
+    throws Exception {
+        var snap = new EntitySnapshot(entityId, new Point3d(1, 2, 3), "payload", sourceBubble, 5L, 2L, 1_000L,
+                                      new javax.vecmath.Vector3f(0.25f, -0.5f, 4f),
+                                      com.hellblazer.luciferase.simulation.entity.EntityType.PREDATOR, 6f, 77L);
+        wal.recordPrepare(new TransactionState(txn, entityId, sourceBubble, destBubble, sourceBubble, destBubble,
+                                               TransactionState.SerializedSnapshot.from(snap), UUID.randomUUID(),
+                                               TransactionState.MigrationPhase.PREPARE, 1_000L));
+        if (orphan) {
+            wal.recordOrphaned(txn, "test orphan");
+        }
+    }
+
+    private java.util.function.Supplier<Map<UUID, EntityStoreOperations>> bothStores() {
+        return () -> Map.of(source.id, source, dest.id, dest);
+    }
+
+    /** An orphaned transaction is retried on the maintenance pass, with the injected clock and no sleeping. */
+    @Test
+    void maintenancePassRetriesAnOrphanedTransactionUntilItSettles() throws Exception {
+        startPlain();
+        migration.enableRecovery(bothStores(), 10);
+        source.entities.remove(ENTITY);
+        openTransaction(UUID.randomUUID(), ENTITY, source.id, dest.id, true);
+        source.rejectAdds = true;
+
+        migration.triggerMaintenanceForTesting();
+        assertEquals(1, metrics.getRecoveryEscalated(), "the restore is refused: still needs attention");
+        assertEquals(1, wal.loadOrphaned().size());
+
+        clock.advance(60_000L);
+        source.rejectAdds = false;
+        migration.triggerMaintenanceForTesting();
+
+        assertEquals(0, metrics.getRecoveryEscalated());
+        assertTrue(wal.loadOrphaned().isEmpty(), "ABORT resolved the orphan");
+        assertTrue(source.holds(ENTITY), "rebuilt from the WAL record, whole");
+        assertEquals(com.hellblazer.luciferase.simulation.entity.EntityType.PREDATOR,
+                     source.entities.get(ENTITY).type());
+        assertEquals(6f, source.entities.get(ENTITY).sensingRadius());
+        assertEquals(new javax.vecmath.Vector3f(0.25f, -0.5f, 4f), source.entities.get(ENTITY).velocity());
+    }
+
+    /** Each pass looks at no more than the bound, and the next pass starts where it stopped. */
+    @Test
+    void maintenancePassIsBoundedAndRotates() throws Exception {
+        startPlain();
+        migration.enableRecovery(bothStores(), 1);
+        source.entities.remove(ENTITY);
+        openTransaction(UUID.randomUUID(), "orphan-a", source.id, dest.id, true);
+        openTransaction(UUID.randomUUID(), "orphan-b", source.id, dest.id, true);
+
+        migration.triggerMaintenanceForTesting();
+        assertEquals(1, wal.loadOrphaned().size(), "one transaction per pass");
+
+        migration.triggerMaintenanceForTesting();
+        assertTrue(wal.loadOrphaned().isEmpty(), "the second pass took the other one");
+        assertTrue(source.holds("orphan-a") && source.holds("orphan-b"));
+    }
+
+    /**
+     * A transaction with a bubble outside this process is reported on every pass and never settled by guessing:
+     * the WAL is untouched, the gauge says 1, and the pass logs the line an operator looks for.
+     */
+    @Test
+    void transactionWithABubbleOutsideThisProcessIsReportedOnEveryPass() throws Exception {
+        startPlain();
+        migration.enableRecovery(bothStores(), 10);
+        source.entities.remove(ENTITY);
+        var remote = UUID.randomUUID();
+        var txn = UUID.randomUUID();
+        openTransaction(txn, ENTITY, source.id, remote, false);
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(CrossProcessMigration.class);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            for (int pass = 1; pass <= 3; pass++) {
+                migration.triggerMaintenanceForTesting();
+
+                assertEquals(1, metrics.getRecoveryEscalated(), "pass " + pass + ": the transaction is still reported");
+                assertEquals(1, wal.loadIncomplete().size(), "pass " + pass + ": the PREPARE is still open");
+                assertTrue(wal.loadResolutions().isEmpty(), "pass " + pass + ": nothing is written");
+                assertFalse(source.holds(ENTITY), "pass " + pass + ": nothing is rebuilt from a guess");
+                assertEquals(pass, appender.list.stream()
+                                                .filter(e -> e.getFormattedMessage().startsWith("Migration recovery: 1 transaction(s) need attention"))
+                                                .count(), "one operator line per pass");
+            }
+        } finally {
+            logger.detachAppender(appender);
+        }
+
+        // the bubble's store becomes available here: the next pass settles it
+        migration.enableRecovery(() -> Map.of(source.id, source, remote, dest), 10);
+        migration.triggerMaintenanceForTesting();
+        assertEquals(0, metrics.getRecoveryEscalated());
+        assertTrue(wal.loadIncomplete().isEmpty());
+    }
+
+    // ---- a start that throws ----
+
+    /** A RuntimeException after the lock was taken (here the clock) fails the migration and releases lock and gauge. */
+    @Test
+    void runtimeExceptionAfterTheLockFailsTheMigrationAndReleasesIt() throws Exception {
+        // read 1 is the request claim in migrate(); read 2 is the entity's first step under the lock
+        var reads = new AtomicInteger();
+        var throwingClock = (com.hellblazer.luciferase.common.time.Clock) () -> {
+            if (reads.incrementAndGet() == 2) {
+                throw new IllegalStateException("injected clock failure");
+            }
+            return clock.currentTimeMillis();
+        };
+        startWith(new IdempotencyStore(), () -> throwingClock);
+
+        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+
+        assertFalse(result.success());
+        assertEquals("INTERNAL_ERROR", result.reason());
+        assertEquals(0, metrics.getConcurrentMigrations(), "the gauge is back to zero");
+        assertEquals(0, migration.getActiveEntityCount());
+        assertTrue(source.holds(ENTITY), "nothing moved");
+        assertTrue(migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS).success(), "the lock was released");
+    }
+
+    /** The start itself throws (seam): the future completes exceptionally and the claim, slot and lock are free. */
+    @Test
+    void startThatThrowsCompletesTheFutureExceptionallyAndFreesEverything() throws Exception {
+        var dedup = new IdempotencyStore();
+        startWith(dedup, () -> clock);
+        migration.setEntityStarterForTesting(entity -> {
+            throw new IllegalStateException("injected start failure");
+        });
+        var id = UUID.randomUUID();
+
+        var future = migration.migrate(id, ENTITY, source, dest);
+
+        assertTrue(future.isCompletedExceptionally());
+        assertEquals(0, dedup.requestCount(), "the request id was freed");
+        assertEquals(0, migration.getActiveEntityCount(), "the active slot was freed");
+        assertEquals(0, metrics.getConcurrentMigrations());
+        assertTrue(source.holds(ENTITY), "nothing moved");
+
+        migration.setEntityStarterForTesting(entity -> entity.startMigration());
+        assertTrue(migration.migrate(id, ENTITY, source, dest).get(5, TimeUnit.SECONDS).success(),
+                   "the same id runs afterwards: the claim and the lock were free");
+    }
+
     // ---- the failure is counted once, after the restore ----
 
     @Test

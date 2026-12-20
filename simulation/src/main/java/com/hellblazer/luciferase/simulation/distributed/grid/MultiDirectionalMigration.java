@@ -234,23 +234,18 @@ public class MultiDirectionalMigration {
     /**
      * COMMIT phase: Execute migration atomically with rollback on failure.
      * <p>
-     * ATOMICITY GUARANTEE: Add-before-remove prevents entity loss.
-     * Alternative remove-before-add would risk entity loss if add fails.
+     * ATOMICITY GUARANTEE: both bubbles are locked for the whole move, and the record is held by this method
+     * between the take and the put, so a failure puts it back.
      * <p>
      * Order of operations for atomicity:
      * <ol>
-     *   <li>Add entity to target bubble (target now owns entity)</li>
-     *   <li>Add velocity to target (don't remove from source yet)</li>
-     *   <li>Remove entity from source bubble</li>
-     *   <li>Remove velocity from source (only after source removal succeeds)</li>
-     *   <li>Update metrics and cooldown</li>
+     *   <li>Take the whole record out of the source ({@code takeRecord}), under both bubbles' locks</li>
+     *   <li>Put that record into the target ({@code putRecord}); velocity, type, sensing radius and added time move</li>
+     *   <li>Update the velocity map, metrics and cooldown</li>
      * </ol>
      * <p>
-     * Rollback scenarios:
-     * <ul>
-     *   <li>Step 1 fails: no rollback needed, entity stays in source</li>
-     *   <li>Step 3 fails: rollback removes from target, velocity stays in source</li>
-     * </ul>
+     * Rollback scenarios: a refused put puts the record back into the source; a later failure takes the record out
+     * of the target and puts it back into the source. The source's record is whole either way.
      *
      * @param intent Migration intent from prepare phase
      * @param currentTick Current simulation tick
@@ -276,16 +271,27 @@ public class MultiDirectionalMigration {
                     entityId, intent.direction(),
                     "Source no longer holds entity at commit (concurrent migration); intent stale");
             }
+            // Step 1: take the whole record out of the source. It is the live record, so a velocity, type, sensing
+            // radius or added time that changed since prepare moves with it (Luciferase-zzhsv).
+            EnhancedBubble.EntityRecord taken;
             try {
-                // Step 1: Put the whole record into the target bubble (target now owns entity). The record keeps
-                // its velocity, type, sensing radius and added time: addEntity would reset them
-                // (Luciferase-zzhsv). The target refuses an id it already holds.
-                targetBubble.putRecord(new EnhancedBubble.EntityRecord(entityId, new Point3f(intent.position()),
-                                                                       intent.content(), intent.addedBucket(),
-                                                                       new javax.vecmath.Vector3f(intent.recordVelocity()),
-                                                                       intent.type(), intent.sensingRadius()));
+                taken = sourceBubble.takeRecord(entityId);
             } catch (Exception e) {
-                // Add failed - no rollback needed, entity stays in source
+                metrics.recordFailure();
+                return MigrationResult.failure(entityId, intent.direction(), "Failed to take from source: " + e.getMessage());
+            }
+            if (taken == null) {
+                metrics.recordFailure();
+                return MigrationResult.failure(entityId, intent.direction(), "Source no longer holds entity at commit");
+            }
+            var arriving = taken.withMotion(new Point3f(intent.position()), taken.velocity());
+
+            try {
+                // Step 2: put it into the target (target now owns the entity). The target refuses an id it holds.
+                targetBubble.putRecord(arriving);
+            } catch (Exception e) {
+                // Put failed: the entity goes back to the source whole
+                restoreToSource(sourceBubble, taken, e);
                 metrics.recordFailure();
                 return MigrationResult.failure(
                     entityId,
@@ -295,18 +301,12 @@ public class MultiDirectionalMigration {
             }
 
             try {
-                // Step 2: Add velocity to target (but don't remove from source yet)
+                // Step 3: the simulation's velocity entry follows the entity
                 if (intent.velocity() != null) {
                     velocities.put(entityId, intent.velocity());
                 }
 
-                // Step 3: Remove entity from source bubble
-                sourceBubble.removeEntity(entityId);
-
-                // Step 4: Now safe to remove velocity from source (source removal succeeded)
-                // Note: velocity is already in target from step 2, so this just cleans up
-
-                // Step 5: Update metrics and cooldown
+                // Step 4: Update metrics and cooldown
                 metrics.recordMigration(intent.direction());
                 migrationCooldowns.put(entityId, currentTick + MIGRATION_COOLDOWN_TICKS);
 
@@ -315,9 +315,8 @@ public class MultiDirectionalMigration {
                 return MigrationResult.success(entityId, intent.direction());
 
             } catch (Exception e) {
-                // Rollback: remove from target since it was added but migration failed
-                // Note: velocity was NOT removed from source, so it's still there
-                rollbackMigration(intent, e);
+                // Rollback: take the record back out of the target and put it back into the source
+                rollbackMigration(intent, taken, e);
                 metrics.recordFailure();
                 return MigrationResult.failure(
                     entityId,
@@ -328,30 +327,36 @@ public class MultiDirectionalMigration {
         }
     }
 
+    private void restoreToSource(EnhancedBubble sourceBubble, EnhancedBubble.EntityRecord taken, Exception cause) {
+        try {
+            sourceBubble.putRecord(taken);
+        } catch (Exception restoreError) {
+            log.error("Restore to source failed for {}: original error={}, restore error={}", taken.id(),
+                      cause.getMessage(), restoreError.getMessage());
+        }
+    }
+
     /**
-     * Rollback a failed migration by removing entity from target and restoring velocity.
-     * <p>
-     * Called when migration fails after entity was added to target but before
-     * source removal completed. Ensures entity stays in source with velocity intact.
+     * Rollback a failed migration: take the record back out of the target and put it back into the source whole.
+     * Called when the migration fails after the target took the record.
      *
      * @param intent Original migration intent
-     * @param cause Exception that caused the failure
+     * @param taken  The record as the source held it
+     * @param cause  Exception that caused the failure
      */
-    private void rollbackMigration(MigrationIntent intent, Exception cause) {
-        String entityId = intent.entityId();
+    private void rollbackMigration(MigrationIntent intent, EnhancedBubble.EntityRecord taken, Exception cause) {
+        var sourceBubble = bubbleGrid.getBubble(intent.sourceCoord());
         var targetBubble = bubbleGrid.getBubble(intent.targetCoord());
 
         try {
-            // Remove entity from target bubble
-            targetBubble.removeEntity(entityId);
-
-            // Velocity remains in source (it was never removed)
+            targetBubble.takeRecord(taken.id());
+            sourceBubble.putRecord(taken);
 
             log.warn("Rolled back migration of {} from {} to {}: {}",
-                     entityId, intent.sourceCoord(), intent.targetCoord(), cause.getMessage());
+                     taken.id(), intent.sourceCoord(), intent.targetCoord(), cause.getMessage());
         } catch (Exception rollbackError) {
             log.error("Rollback failed for {}: original error={}, rollback error={}",
-                      entityId, cause.getMessage(), rollbackError.getMessage());
+                      taken.id(), cause.getMessage(), rollbackError.getMessage());
         }
     }
 

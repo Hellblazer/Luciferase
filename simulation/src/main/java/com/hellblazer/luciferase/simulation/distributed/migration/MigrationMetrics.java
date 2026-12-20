@@ -253,6 +253,7 @@ public class MigrationMetrics {
     private final AtomicLong    rollbackFailures     = new AtomicLong(0);
     private final AtomicLong    alreadyMigrating     = new AtomicLong(0);
     private final AtomicInteger concurrentMigrations = new AtomicInteger(0);
+    private final AtomicInteger recoveryEscalated    = new AtomicInteger(0);
 
     // Latency tracking
     private final LatencyStats prepareLatency = new LatencyStats();
@@ -358,6 +359,16 @@ public class MigrationMetrics {
 
     public long getRollbackFailures() {
         return rollbackFailures.get();
+    }
+
+    /** Set by the maintenance pass: how many WAL transactions recovery could not settle on its last pass. */
+    public void setRecoveryEscalated(int count) {
+        recoveryEscalated.set(count);
+    }
+
+    /** The number of WAL transactions the last recovery pass left open or recorded as needing an operator. */
+    public int getRecoveryEscalated() {
+        return recoveryEscalated.get();
     }
 
     public long getAlreadyMigrating() {

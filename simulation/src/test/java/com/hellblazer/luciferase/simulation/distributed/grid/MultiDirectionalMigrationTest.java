@@ -108,6 +108,40 @@ class MultiDirectionalMigrationTest {
         assertEquals(7L, kept.addedBucket());
     }
 
+    /**
+     * A failure after the target took the record puts the whole record back into the source: velocity, type, sensing
+     * radius and added time as they were, and the target holds nothing (Luciferase-zzhsv).
+     */
+    @Test
+    void testRollbackPutsTheWholeRecordBackIntoTheSource() {
+        var throwing = new ConcurrentHashMap<String, Vector3f>() {
+            @Override
+            public Vector3f put(String key, Vector3f value) {
+                throw new IllegalStateException("injected velocity map failure");
+            }
+        };
+        var failing = new MultiDirectionalMigration(gridConfig, bubbleGrid, throwing);
+        var sourceCoord = new BubbleCoordinate(0, 1);
+        var sourceBubble = bubbleGrid.getBubble(sourceCoord);
+        float boundaryY = gridConfig.cellMax(sourceCoord).y;
+        var position = new Point3f(150f, boundaryY + MultiDirectionalMigration.HYSTERESIS_DISTANCE + 0.1f, 50f);
+        var record = new EnhancedBubble.EntityRecord("predator-2", position, "payload", 99L,
+                                                     new Vector3f(0.5f, 1f, -0.25f),
+                                                     com.hellblazer.luciferase.simulation.entity.EntityType.PREDATOR,
+                                                     12.5f);
+        sourceBubble.putRecord(record);
+        // putIfAbsent does not go through the overridden put(); the migration's put() then throws
+        throwing.putIfAbsent("predator-2", new Vector3f(0f, 1f, 0f));
+        var targetBubble = bubbleGrid.getBubble(new BubbleCoordinate(1, 1));
+
+        failing.checkMigrations(1);
+
+        var back = sourceBubble.takeRecord("predator-2");
+        assertNotNull(back, "the entity is back in the source");
+        assertEquals(record, back, "the whole record is back: velocity, type, radius and added time");
+        assertNull(targetBubble.takeRecord("predator-2"), "the target holds nothing");
+    }
+
     // ========== Cardinal Direction Tests ==========
 
     @Test

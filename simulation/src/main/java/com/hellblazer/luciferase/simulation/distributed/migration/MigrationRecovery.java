@@ -60,8 +60,23 @@ import java.util.function.Supplier;
  * Stores must answer {@link EntityStoreOperations#holding} truthfully; a store that does not track entity state
  * answers UNKNOWN, and recovery then leaves the transaction open.
  * <p>
- * Remote bubbles have no entity store in this process (there is no remote participant that answers
- * "do you hold this entity"), so a transaction with a remote bubble is ESCALATED until one exists.
+ * <h2>A bubble outside this process</h2>
+ * A bubble in another process has no store in this process, and nothing here can ask it whether it holds the entity.
+ * A transaction whose source or destination is such a bubble is ESCALATED on every pass and nothing is written: it
+ * stays open in the WAL, and it is never guessed. What an operator sees:
+ * <ul>
+ *   <li>a WARN line from this class for each such transaction on each pass:
+ *       {@code Recovery: transaction <txn> entity <id> left open: no entity store in this process for ... bubble
+ *       <uuid>}</li>
+ *   <li>a WARN line from {@link CrossProcessMigration}'s maintenance pass, once per pass:
+ *       {@code Migration recovery: <n> transaction(s) need attention}</li>
+ *   <li>the gauge {@link MigrationMetrics#getRecoveryEscalated()}, set to the number of transactions the last pass
+ *       could not settle (zero when none)</li>
+ * </ul>
+ * It is resolved by making the answer available: host that bubble's store in this process (the stores supplier names
+ * it), after which the next pass settles the transaction from the stores; or an operator checks the other process by
+ * hand and writes the resolution into this process's WAL with {@code MigrationLogPersistence.recordCommit} or
+ * {@code recordAbort}. The gauge returns to zero on the pass after that.
  *
  * @author hal.hildebrand
  */
@@ -115,6 +130,9 @@ public final class MigrationRecovery {
     private final MigrationLogPersistence                  wal;
     private final Supplier<Map<UUID, EntityStoreOperations>> stores;
     private final Coordinator                              coordinator;
+    // Where the next bounded pass starts, so that transactions that cannot be settled do not starve the others
+    private final java.util.concurrent.atomic.AtomicInteger openCursor     = new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.concurrent.atomic.AtomicInteger orphanedCursor = new java.util.concurrent.atomic.AtomicInteger();
 
     /**
      * @param wal         the WAL to read and to write resolution records to
@@ -136,12 +154,39 @@ public final class MigrationRecovery {
      * @throws IOException if the WAL cannot be read
      */
     public List<Resolution> recover() throws IOException {
+        return recover(Integer.MAX_VALUE);
+    }
+
+    /**
+     * Like {@link #recover()}, for at most {@code limit} transactions. The next call starts where this one stopped,
+     * so a transaction that cannot be settled does not keep the others from being looked at.
+     *
+     * @param limit the most transactions to look at
+     * @return one resolution per transaction looked at
+     * @throws IOException if the WAL cannot be read
+     */
+    public List<Resolution> recover(int limit) throws IOException {
         coordinator.retryUnresolvedWal();
         var resolutions = new ArrayList<Resolution>();
-        for (var state : wal.loadIncomplete()) {
+        for (var state : window(wal.loadIncomplete(), limit, openCursor)) {
             resolutions.add(resolveOne(state, true));
         }
         return resolutions;
+    }
+
+    private static <T> List<T> window(List<T> all, int limit, java.util.concurrent.atomic.AtomicInteger cursor) {
+        if (limit <= 0 || all.isEmpty()) {
+            return List.of();
+        }
+        if (limit >= all.size()) {
+            return all;
+        }
+        var start = Math.floorMod(cursor.getAndAdd(limit), all.size());
+        var chosen = new ArrayList<T>(limit);
+        for (int i = 0; i < limit; i++) {
+            chosen.add(all.get((start + i) % all.size()));
+        }
+        return chosen;
     }
 
     /**
@@ -153,9 +198,21 @@ public final class MigrationRecovery {
      * @throws IOException if the WAL cannot be read
      */
     public List<Resolution> retryOrphaned() throws IOException {
+        return retryOrphaned(Integer.MAX_VALUE);
+    }
+
+    /**
+     * Like {@link #retryOrphaned()}, for at most {@code limit} transactions, starting where the last bounded call
+     * stopped.
+     *
+     * @param limit the most transactions to look at
+     * @return one resolution per transaction looked at
+     * @throws IOException if the WAL cannot be read
+     */
+    public List<Resolution> retryOrphaned(int limit) throws IOException {
         coordinator.retryUnresolvedWal();
         var resolutions = new ArrayList<Resolution>();
-        for (var orphan : wal.loadOrphaned()) {
+        for (var orphan : window(wal.loadOrphaned(), limit, orphanedCursor)) {
             resolutions.add(resolveOne(orphan.state(), false));
         }
         return resolutions;

@@ -102,6 +102,10 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
     private final        Set<String>           orphanedEntityIds                                                    = ConcurrentHashMap.newKeySet();
     // Luciferase-jv5rh: resolution records the WAL refused, by transaction; their PREPARE stays open until a retry
     // writes them (before the entity migrates again, every maintenance pass, and before MigrationRecovery reads)
+    // Starts a migration entity; replaced by tests to make the start throw (Luciferase-x42ck)
+    private volatile java.util.function.Consumer<CrossProcessMigrationEntity> entityStarter = e -> e.startMigration();
+    private volatile    MigrationRecovery     recovery;
+    private volatile    int                   recoveryBatch                                                         = 0;
     private final        Map<UUID, PendingWal> pendingWal                                                           = new ConcurrentHashMap<>();
     // Phase 4.2.2: Prime-Mover controller for event-driven execution
     private final        RealTimeController    controller;
@@ -371,7 +375,7 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         // Set controller context and start entity
         Kairos.setController(controller);
         try {
-            entity.startMigration();
+            entityStarter.accept(entity);
         } catch (RuntimeException e) {
             // Nothing has started: free the claim and the active slot, and report through the future
             log.error("Migration of entity {} could not start: {}", entityId, e.getMessage(), e);
@@ -668,7 +672,63 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         } catch (RuntimeException e) {
             log.error("Retry of unresolved WAL records failed", e);
         }
+        recoveryPass();
         cleanupOrphanedEntities();
+    }
+
+    /**
+     * Put WAL recovery on the maintenance pass (Luciferase-jv5rh). Each pass then settles up to {@code maxPerPass}
+     * open transactions and retries up to {@code maxPerPass} orphaned ones, against the stores {@code stores} names,
+     * and sets {@link MigrationMetrics#getRecoveryEscalated()} to the number it could not settle. Without this call
+     * nothing runs recovery on a schedule. Needs a WAL.
+     *
+     * @param stores     every bubble store in this process, by bubble id
+     * @param maxPerPass the most transactions of each kind to look at per pass
+     */
+    public void enableRecovery(java.util.function.Supplier<Map<UUID, EntityStoreOperations>> stores, int maxPerPass) {
+        if (walPersistence == null) {
+            throw new IllegalStateException("recovery needs a WAL");
+        }
+        if (maxPerPass <= 0) {
+            throw new IllegalArgumentException("maxPerPass must be positive, got " + maxPerPass);
+        }
+        this.recoveryBatch = maxPerPass;
+        this.recovery = new MigrationRecovery(walPersistence, stores, this);
+    }
+
+    private void recoveryPass() {
+        var pass = recovery;
+        if (pass == null) {
+            return;
+        }
+        int escalated = 0;
+        try {
+            for (var r : pass.recover(recoveryBatch)) {
+                if (r.outcome() == MigrationRecovery.Outcome.ESCALATED) {
+                    escalated++;
+                }
+            }
+            for (var r : pass.retryOrphaned(recoveryBatch)) {
+                if (r.outcome() == MigrationRecovery.Outcome.ESCALATED) {
+                    escalated++;
+                }
+            }
+        } catch (IOException | RuntimeException e) {
+            log.error("Migration recovery pass failed", e);
+            return;
+        }
+        // Every transaction the pass looked at and could not settle counts, so the figure is a lower bound when
+        // there are more than maxPerPass of a kind; the rest are looked at on the following passes
+        metrics.setRecoveryEscalated(escalated);
+        if (escalated > 0) {
+            log.warn("Migration recovery: {} transaction(s) need attention (open in the WAL or recorded ORPHANED); "
+                     + "see the 'left open' and 'needs an operator' lines above", escalated);
+        }
+    }
+
+    /** Package-private seam: replace the call that starts a migration entity, to make the start throw in a test. */
+    void setEntityStarterForTesting(java.util.function.Consumer<CrossProcessMigrationEntity> starter) {
+        this.entityStarter = starter;
     }
 
     /** Package-private entry point so tests can run the maintenance pass without waiting for the scheduler. */
@@ -906,6 +966,10 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
                 } catch (Error e) {
                     settleAfterError(e);
                     throw e;
+                } catch (RuntimeException e) {
+                    // A step before PREPARE threw (a clock, a metrics sink): the phases catch their own exceptions,
+                    // so this is the lock-held, nothing-moved case. Fail the migration; do not leave the lock held.
+                    settleAfterError(e);
                 }
             } else {
                 // Lock held by another migration
@@ -958,7 +1022,7 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
          * otherwise failed. The lock is released and the future completed whatever the bookkeeping does
          * (Luciferase-jv5rh).
          */
-        private void settleAfterError(Error error) {
+        private void settleAfterError(Throwable error) {
             if (completed) {
                 return;
             }
