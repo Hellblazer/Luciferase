@@ -55,6 +55,7 @@ graph TD
     simulation --> lucien
     simulation --> render
     simulation --> grpc
+    simulation --> lucienDist
     lucienDist --> lucien
     lucienDist --> common
     lucienDist --> grpc

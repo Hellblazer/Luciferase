@@ -3,6 +3,8 @@
  */
 package com.hellblazer.luciferase.simulation.ghost;
 
+import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.ExternalBubbleTracker;
@@ -112,7 +114,7 @@ class GhostSyncVONIntegrationTest {
         );
 
         // Create integration
-        integration = new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex);
+        integration = new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, id -> true);
     }
 
     @Test
@@ -287,5 +289,277 @@ class GhostSyncVONIntegrationTest {
         integration.onGhostBatchReceived(unknownBubble);
         assertEquals(1, vonNode.neighbors().size(),
                      "Duplicate ghost should not create duplicate neighbor");
+    }
+
+    @Test
+    void testGhostArrivalsFromNonMembersAreIgnored() {
+        var members = new java.util.HashSet<UUID>();
+        var gated = new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, members::contains);
+
+        var stranger = UUID.randomUUID();
+        gated.onGhostBatchReceived(stranger);
+        assertFalse(vonNode.neighbors().contains(stranger), "an id that is not a member never becomes a neighbor");
+        assertEquals(0, vonNode.neighbors().size());
+
+        var member = UUID.randomUUID();
+        members.add(member);
+        gated.onGhostBatchReceived(member);
+        assertTrue(vonNode.neighbors().contains(member), "a member is admitted");
+    }
+
+    /**
+     * A node at a fixed position, registered in the spatial index. The test's own bubble sits at the origin; the AOI
+     * radius is 10 and the boundary buffer 2, so a node at distance 11 is a boundary neighbor.
+     */
+    private UUID boundaryNeighborAt(double x, double y, double z) {
+        var origin = vonNode.position();
+        var node = new FixedNode(UUID.randomUUID(),
+                                 new javax.vecmath.Point3d(origin.x + x, origin.y + y, origin.z + z));
+        neighborIndex.insert(node);
+        assertTrue(neighborIndex.isBoundaryNeighbor(vonNode, node), "precondition: the node is a boundary neighbor");
+        return node.id();
+    }
+
+    private static final class FixedNode implements com.hellblazer.luciferase.simulation.von.Node {
+        private final UUID id;
+        private final javax.vecmath.Point3d position;
+
+        FixedNode(UUID id, javax.vecmath.Point3d position) {
+            this.id = id;
+            this.position = position;
+        }
+
+        @Override public UUID id() { return id; }
+        @Override public javax.vecmath.Point3d position() { return position; }
+        @Override public com.hellblazer.luciferase.simulation.bubble.BubbleBounds bounds() { return null; }
+        @Override public java.util.Set<UUID> neighbors() { return java.util.Set.of(); }
+        @Override public void notifyMove(com.hellblazer.luciferase.simulation.von.Node neighbor) { }
+        @Override public void notifyLeave(com.hellblazer.luciferase.simulation.von.Node neighbor) { }
+        @Override public void notifyJoin(com.hellblazer.luciferase.simulation.von.Node neighbor) { }
+        @Override public void addNeighbor(UUID neighborId) { }
+        @Override public void removeNeighbor(UUID neighborId) { }
+    }
+
+    @Test
+    void testAMoveDoesNotAdmitANonMemberAndDoesAdmitAMember() {
+        var members = new java.util.HashSet<UUID>();
+        var gated = new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, members::contains);
+        var candidate = boundaryNeighborAt(11, 0, 0);
+        var here = new javax.vecmath.Point3d(vonNode.position());
+
+        gated.onVONMove(here);
+        assertFalse(vonNode.neighbors().contains(candidate),
+                    "a boundary neighbor that is not a member never becomes a neighbor, on the move path as on the arrival path");
+
+        members.add(candidate);
+        gated.onVONMove(here);
+        assertTrue(vonNode.neighbors().contains(candidate),
+                   "the same candidate, once it is a member, is admitted: the first result was the membership check's");
+    }
+
+    @Test
+    void testAMoveCannotGrowTheNeighborTablePastItsBound() {
+        var bounded = new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, id -> true, 1, Clock.system());
+        var first = boundaryNeighborAt(11, 0, 0);
+        var second = boundaryNeighborAt(0, 11, 0);
+        var here = new javax.vecmath.Point3d(vonNode.position());
+
+        bounded.onVONMove(here);
+
+        assertEquals(1, vonNode.neighbors().size(), "two boundary neighbors in range, a table bound of one");
+        assertTrue(vonNode.neighbors().contains(first) || vonNode.neighbors().contains(second));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static BubbleGhostManager<TestEntityID, String> mockManager() {
+        return org.mockito.Mockito.mock(BubbleGhostManager.class);
+    }
+
+    @Test
+    void testTheManagerIsNotCalledWhileTheAdmissionLockIsHeld() throws Exception {
+        var manager = mockManager();
+        var gated = new GhostSyncVONIntegration(vonNode, manager, neighborIndex, id -> true);
+        var other = UUID.randomUUID();
+        var nested = new java.util.concurrent.atomic.AtomicReference<Thread>();
+        var first = new java.util.concurrent.atomic.AtomicBoolean(true);
+        org.mockito.Mockito.doAnswer(invocation -> {
+            if (first.compareAndSet(true, false)) {
+                // the manager, called from inside an admission, admits another id from a second thread and waits for it
+                var thread = Thread.ofVirtual().start(() -> gated.onGhostBatchReceived(other));
+                nested.set(thread);
+                thread.join(5_000);
+            }
+            return null;
+        }).when(manager).onVONNeighborAdded(org.mockito.ArgumentMatchers.any());
+
+        gated.onGhostBatchReceived(UUID.randomUUID());
+
+        assertFalse(nested.get().isAlive(), "the second admission finished while the manager was running: the lock was free");
+        assertTrue(vonNode.neighbors().contains(other));
+    }
+
+    @Test
+    void testConcurrentMovesCannotExceedTheBound() throws Exception {
+        var manager = mockManager();
+        int bound = 3;
+        var bounded = new GhostSyncVONIntegration(vonNode, manager, neighborIndex, id -> true, bound, Clock.system());
+        for (int i = 0; i < 8; i++) {
+            boundaryNeighborAt(11, 0, 0);
+        }
+        var here = new javax.vecmath.Point3d(vonNode.position());
+        int threads = 8;
+        var start = new java.util.concurrent.CountDownLatch(1);
+        var done = new java.util.concurrent.CountDownLatch(threads);
+        for (int i = 0; i < threads; i++) {
+            Thread.ofVirtual().start(() -> {
+                try {
+                    start.await();
+                    bounded.onVONMove(here);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    done.countDown();
+                }
+            });
+        }
+        start.countDown();
+        assertTrue(done.await(30, java.util.concurrent.TimeUnit.SECONDS));
+
+        assertEquals(bound, vonNode.neighbors().size(), "eight candidates, eight movers, a bound of three");
+        org.mockito.Mockito.verify(manager, org.mockito.Mockito.times(bound))
+                           .onVONNeighborAdded(org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    void testALeaveWaitsForAnAdmissionInProgressAndRemovesItsNeighbor() throws Exception {
+        var manager = mockManager();
+        var member = UUID.randomUUID();
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var gated = new GhostSyncVONIntegration(vonNode, manager, neighborIndex, id -> {
+            entered.countDown();
+            try {
+                release.await(30, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return true;
+        });
+        var admission = Thread.ofVirtual().start(() -> gated.onGhostBatchReceived(member));
+        assertTrue(entered.await(30, java.util.concurrent.TimeUnit.SECONDS), "the admission is inside its lock");
+
+        var leave = Thread.ofVirtual().start(gated::onVONLeave);
+        leave.join(200);
+        assertTrue(leave.isAlive(), "the leave waits for the admission that holds the lock");
+
+        release.countDown();
+        admission.join(30_000);
+        leave.join(30_000);
+
+        assertTrue(vonNode.neighbors().isEmpty(), "the admission came wholly before the leave, so the leave removed it");
+        var order = org.mockito.Mockito.inOrder(manager);
+        order.verify(manager).onVONNeighborAdded(member);
+        order.verify(manager, org.mockito.Mockito.atLeastOnce()).onVONNeighborRemoved(member);
+    }
+
+    @Test
+    void testAMemberIsAdmittedAfterAttackersTriedToFillTheTable() {
+        var members = new java.util.HashSet<UUID>();
+        var gated = new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, members::contains, 3,
+                                                Clock.system());
+        for (int i = 0; i < 1000; i++) {
+            gated.onGhostBatchReceived(UUID.randomUUID());   // fresh ids from the network, none of them members
+        }
+        assertEquals(0, vonNode.neighbors().size(), "non-members cannot occupy the table");
+
+        var realMember = UUID.randomUUID();
+        members.add(realMember);
+        gated.onGhostBatchReceived(realMember);
+        assertTrue(vonNode.neighbors().contains(realMember), "the real neighbor is not locked out");
+    }
+
+    @Test
+    void testGhostArrivalsCannotGrowTheNeighborTablePastItsBound() {
+        // Luciferase-06ujn backstop: even members cannot grow the table past maxNeighbors
+        var bounded = new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, id -> true, 3, Clock.system());
+        var known = new ArrayList<UUID>();
+        for (int i = 0; i < 3; i++) {
+            known.add(UUID.randomUUID());
+            bounded.onGhostBatchReceived(known.get(i));
+        }
+        assertEquals(3, vonNode.neighbors().size(), "the table fills to its bound");
+
+        for (int i = 0; i < 50; i++) {
+            bounded.onGhostBatchReceived(UUID.randomUUID());
+        }
+        assertEquals(3, vonNode.neighbors().size(), "unknown senders past the bound are ignored");
+
+        bounded.onGhostBatchReceived(known.get(0));   // a known neighbor is still accepted, not an error
+        assertEquals(3, vonNode.neighbors().size());
+        assertTrue(vonNode.neighbors().containsAll(known), "the neighbors admitted first are kept");
+    }
+
+    @Test
+    void testConcurrentArrivalsCannotExceedTheBound() throws Exception {
+        var bounded = new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, id -> true, 5, Clock.system());
+        int threads = 8;
+        var start = new java.util.concurrent.CountDownLatch(1);
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(threads);
+        try {
+            var done = new ArrayList<java.util.concurrent.Future<?>>();
+            for (int t = 0; t < threads; t++) {
+                done.add(pool.submit(() -> {
+                    start.await();
+                    for (int i = 0; i < 200; i++) {
+                        bounded.onGhostBatchReceived(UUID.randomUUID());
+                    }
+                    return null;
+                }));
+            }
+            start.countDown();
+            for (var f : done) {
+                f.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        assertEquals(5, vonNode.neighbors().size(), "the check and the add are one step: never more than the bound");
+    }
+
+    @Test
+    void testFullTableIsLoggedAtMostOncePerInterval() {
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.start();
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(GhostSyncVONIntegration.class);
+        logger.addAppender(appender);
+        try {
+            var clock = new TestClock(1_000L);
+            var bounded = new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, id -> true, 1, clock);
+            bounded.onGhostBatchReceived(UUID.randomUUID());   // fills the table
+            for (int i = 0; i < 100; i++) {
+                bounded.onGhostBatchReceived(UUID.randomUUID());
+            }
+            assertEquals(1, warnings(appender), "a flood of refused arrivals logs once, not once per arrival");
+
+            clock.advance(GhostSyncVONIntegration.FULL_TABLE_LOG_INTERVAL_MILLIS);
+            bounded.onGhostBatchReceived(UUID.randomUUID());
+            assertEquals(2, warnings(appender), "the next interval logs again");
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    private static long warnings(ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> a) {
+        return a.list.stream().filter(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN).count();
+    }
+
+    @Test
+    void testNeighborBoundMustBePositive() {
+        assertThrows(IllegalArgumentException.class,
+                     () -> new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, id -> true, 0,
+                                                       Clock.system()));
+        assertThrows(IllegalArgumentException.class,
+                     () -> new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, id -> true, -1,
+                                                       Clock.system()));
     }
 }

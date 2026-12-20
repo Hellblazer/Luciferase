@@ -92,6 +92,11 @@
             <dependency>
                 <groupId>${project.groupId}</groupId>
                 <version>${project.version}</version>
+                <artifactId>lucien-distributed</artifactId>
+            </dependency>
+            <dependency>
+                <groupId>${project.groupId}</groupId>
+                <version>${project.version}</version>
                 <artifactId>sentry</artifactId>
             </dependency>
             <dependency>

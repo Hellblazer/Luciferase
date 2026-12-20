@@ -43,7 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * mTLS + peer-identity binding for GrpcBubbleNetworkChannel migration RPCs (Luciferase-l9dny, RDR-023).
+ * mTLS with peer verification for GrpcBubbleNetworkChannel migration RPCs (Luciferase-l9dny, RDR-023).
  *
  * <p>Verifies the wiring added by l9dny on the now-proven mTLS transport (RDR-023): when credentials are
  * configured via {@link GrpcBubbleNetworkChannel#setCredentials}, the server installs the {@code ServerAuth}

@@ -20,6 +20,9 @@ package com.hellblazer.luciferase.lucien.forest.ghost.grpc;
 import com.hellblazer.luciferase.common.grpc.GrpcCredentialFactory;
 import com.hellblazer.luciferase.common.grpc.GrpcServerHardening;
 import com.hellblazer.luciferase.lucien.SpatialKey;
+import com.hellblazer.luciferase.lucien.distributed.RankBounds;
+import com.hellblazer.luciferase.lucien.distributed.TlsTransport;
+import com.hellblazer.luciferase.lucien.distributed.TransportSecurity;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.lucien.forest.ghost.ContentSerializer;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostElement;
@@ -27,7 +30,6 @@ import com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer;
 import com.hellblazer.luciferase.lucien.forest.ghost.ServiceDiscovery;
 import com.hellblazer.luciferase.lucien.forest.ghost.proto.*;
 import io.grpc.ChannelCredentials;
-import io.grpc.Grpc;
 import io.grpc.Server;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -76,26 +78,6 @@ public class GhostCommunicationManager<Key extends SpatialKey<Key>, ID extends E
     private final AtomicBoolean running;
     
     /**
-     * Creates a new ghost communication manager.
-     * 
-     * @param currentRank the rank of this process
-     * @param bindAddress the address to bind the server to
-     * @param port the port to bind the server to
-     * @param contentSerializer serializer for content objects
-     * @param entityIdClass class for entity ID deserialization
-     * @param serviceDiscovery service discovery mechanism
-     */
-    public GhostCommunicationManager(int currentRank,
-                                   String bindAddress,
-                                   int port,
-                                   ContentSerializer<Content> contentSerializer,
-                                   Class<ID> entityIdClass,
-                                   ServiceDiscovery serviceDiscovery) {
-        this(currentRank, bindAddress, port, contentSerializer, entityIdClass, serviceDiscovery,
-             null, GrpcCredentialFactory.insecureChannel());
-    }
-
-    /**
      * Creates a new ghost communication manager with explicit transport credentials (RDR-005).
      *
      * @param currentRank the rank of this process
@@ -105,10 +87,12 @@ public class GhostCommunicationManager<Key extends SpatialKey<Key>, ID extends E
      * @param entityIdClass class for entity ID deserialization
      * @param serviceDiscovery service discovery mechanism
      * @param serverAuth server transport credentials + the matching {@code PeerAuthInterceptor} as one
-     *        unit (from {@code GrpcCredentialFactory.serverAuth(...)}); {@code null} for an insecure
-     *        (plaintext, no auth) server suitable for in-process/test use
+     *        unit (from {@code GrpcCredentialFactory.serverAuth(...)}), or {@code ServerAuth.insecure()} to opt
+     *        out of transport security for tests and loopback development (logged at WARN); {@code null} is
+     *        refused
      * @param channelCredentials outbound channel credentials for the embedded client —
-     *        {@code GrpcCredentialFactory.insecureChannel()} or {@code .mtlsChannel(...)}
+     *        {@code GrpcCredentialFactory.mtlsChannel(...)}, or {@code GrpcCredentialFactory.insecureChannel()}
+     *        to opt out (logged at WARN); {@code null} is refused
      */
     public GhostCommunicationManager(int currentRank,
                                    String bindAddress,
@@ -126,9 +110,9 @@ public class GhostCommunicationManager<Key extends SpatialKey<Key>, ID extends E
      * Creates a new ghost communication manager with explicit transport credentials (RDR-005) and an explicit
      * inbound message-size bound (RDR-013, Luciferase-06ujn).
      *
-     * @param serverAuth server transport credentials + matching {@code PeerAuthInterceptor}, or {@code null} for
-     *        an insecure (plaintext, no auth) server
-     * @param channelCredentials outbound channel credentials for the embedded client
+     * @param serverAuth server transport credentials + matching {@code PeerAuthInterceptor}, or
+     *        {@code ServerAuth.insecure()} (logged at WARN); {@code null} is refused
+     * @param channelCredentials outbound channel credentials for the embedded client; {@code null} is refused
      * @param maxInboundMessageBytes explicit inbound message-size limit applied to the gRPC server (DoS bound);
      *        must be positive — use {@link GrpcServerHardening#DEFAULT_MAX_INBOUND_MESSAGE_BYTES} unless a tighter
      *        bound is required on a hostile network
@@ -142,6 +126,32 @@ public class GhostCommunicationManager<Key extends SpatialKey<Key>, ID extends E
                                    GrpcCredentialFactory.ServerAuth serverAuth,
                                    ChannelCredentials channelCredentials,
                                    int maxInboundMessageBytes) {
+        this(currentRank, bindAddress, port, contentSerializer, entityIdClass, serviceDiscovery, serverAuth,
+             channelCredentials, maxInboundMessageBytes, RankBounds.DEFAULT_MAX_RANK);
+    }
+
+    /**
+     * Creates a new ghost communication manager with explicit transport credentials (RDR-005), an explicit inbound
+     * message-size bound (RDR-013) and an explicit bound on the rank a remote request may claim (Luciferase-06ujn).
+     *
+     * @param serverAuth server transport credentials + matching {@code PeerAuthInterceptor}, or
+     *        {@code ServerAuth.insecure()} (logged at WARN); {@code null} is refused
+     * @param channelCredentials outbound channel credentials for the embedded client; {@code null} is refused
+     * @param maxInboundMessageBytes explicit inbound message-size limit applied to the gRPC server; positive
+     * @param maxRank largest {@code requester_rank} a request may carry; others are rejected
+     *        {@code INVALID_ARGUMENT}
+     */
+    public GhostCommunicationManager(int currentRank,
+                                   String bindAddress,
+                                   int port,
+                                   ContentSerializer<Content> contentSerializer,
+                                   Class<ID> entityIdClass,
+                                   ServiceDiscovery serviceDiscovery,
+                                   GrpcCredentialFactory.ServerAuth serverAuth,
+                                   ChannelCredentials channelCredentials,
+                                   int maxInboundMessageBytes,
+                                   int maxRank) {
+        TransportSecurity.requireServerAuth("GhostCommunicationManager rank " + currentRank, serverAuth);
         this.currentRank = currentRank;
         this.bindAddress = bindAddress;
         this.port = port;
@@ -156,19 +166,17 @@ public class GhostCommunicationManager<Key extends SpatialKey<Key>, ID extends E
 
         // Create service implementation
         this.serviceImpl = new GhostExchangeServiceImpl<>(
-            ghostLayerProvider, contentSerializer, entityIdClass);
+            ghostLayerProvider, contentSerializer, entityIdClass, maxRank);
 
-        // Create gRPC server (RDR-005: insecure by default). When a ServerAuth is supplied, its
-        // (trust-any) mTLS credentials and a PeerAuthInterceptor are installed together, so bare creds
-        // cannot be passed without *an* interceptor. The interceptor's PeerVerifier must be a real
-        // cryptographic verifier (the deferred FirefliesPeerVerifier) for the server to actually
-        // authenticate peers — prefer GrpcCredentialFactory.serverAuth(key, cert, verifier) over
-        // hand-rolling a ServerAuth, which could pair trust-any creds with a non-verifying interceptor.
-        var serverCredentials = serverAuth == null
-            ? GrpcCredentialFactory.insecureServer() : serverAuth.credentials();
-        var serverBuilder = Grpc.newServerBuilderForPort(port, serverCredentials);
+        // Create gRPC server (RDR-005: secure by default). The ServerAuth carries its mTLS credentials and the
+        // PeerAuthInterceptor together, so trust-any credentials cannot be installed without the interceptor that
+        // verifies the peer. The interceptor's PeerVerifier must be a cryptographic one (FirefliesPeerVerifier,
+        // via FirefliesGrpcSecurity in simulation); prefer GrpcCredentialFactory.serverAuth(key, cert, verifier)
+        // over hand-rolling a ServerAuth. ServerAuth.insecure() is the logged plaintext opt-out and has no
+        // interceptor.
+        var serverBuilder = TlsTransport.serverBuilder(port, serverAuth.credentials());
         serverBuilder.addService(serviceImpl);
-        if (serverAuth != null) {
+        if (serverAuth.interceptor() != null) {
             serverBuilder.intercept(serverAuth.interceptor());
         }
         // RDR-013 / Luciferase-06ujn: explicit, tunable inbound size bound (DoS surface) instead of relying on
@@ -176,9 +184,9 @@ public class GhostCommunicationManager<Key extends SpatialKey<Key>, ID extends E
         GrpcServerHardening.applyInboundLimit(serverBuilder, maxInboundMessageBytes);
         this.server = serverBuilder.build();
 
-        // Create client with the outbound channel credentials
+        // Create client with the outbound channel credentials (checked, and warned about if plaintext, by the client)
         this.client = new GhostServiceClient<>(
-            currentRank, contentSerializer, entityIdClass, serviceDiscovery, channelCredentials);
+            currentRank, contentSerializer, entityIdClass, serviceDiscovery, channelCredentials, maxRank);
 
         log.info("GhostCommunicationManager created for rank {} on {}:{}",
                 currentRank, bindAddress, port);
@@ -193,12 +201,13 @@ public class GhostCommunicationManager<Key extends SpatialKey<Key>, ID extends E
         if (running.compareAndSet(false, true)) {
             // Start gRPC server
             server.start();
-            
-            // Register our endpoint
-            serviceDiscovery.registerEndpoint(currentRank, bindAddress + ":" + port);
-            
-            log.info("GhostCommunicationManager started for rank {} on {}:{}", 
-                    currentRank, bindAddress, port);
+
+            // Register our endpoint at the port actually bound: with a configured port of 0 the OS picks one.
+            var boundPort = server.getPort();
+            serviceDiscovery.registerEndpoint(currentRank, bindAddress + ":" + boundPort);
+
+            log.info("GhostCommunicationManager started for rank {} on {}:{}",
+                    currentRank, bindAddress, boundPort);
             
             // Add shutdown hook
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -208,6 +217,13 @@ public class GhostCommunicationManager<Key extends SpatialKey<Key>, ID extends E
         }
     }
     
+    /**
+     * Sets the clock the outbound channels' re-verification of a server runs on; call it before the first request.
+     */
+    public void setClock(com.hellblazer.luciferase.common.time.Clock clock) {
+        client.setClock(clock);
+    }
+
     /**
      * Stops the ghost communication services.
      */
@@ -440,12 +456,13 @@ public class GhostCommunicationManager<Key extends SpatialKey<Key>, ID extends E
     }
     
     /**
-     * Gets the server port.
-     * 
+     * Gets the server port: the port actually bound once started (so a configured port of 0 reports the
+     * OS-assigned one), the configured port before that.
+     *
      * @return the server port
      */
     public int getPort() {
-        return port;
+        return running.get() ? server.getPort() : port;
     }
     
     /**

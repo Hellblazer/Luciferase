@@ -17,9 +17,16 @@
 
 package com.hellblazer.luciferase.lucien.balancing.grpc;
 
+import com.hellblazer.luciferase.common.grpc.GrpcCredentialFactory;
+import com.hellblazer.luciferase.common.grpc.GrpcServerHardening;
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.lucien.distributed.RankBounds;
+import com.hellblazer.luciferase.lucien.distributed.SerialMessages;
+import com.hellblazer.luciferase.lucien.distributed.TlsTransport;
+import com.hellblazer.luciferase.lucien.distributed.TransportSecurity;
 import com.hellblazer.luciferase.lucien.balancing.proto.*;
 import com.hellblazer.luciferase.lucien.forest.ghost.proto.GhostElement;
+import io.grpc.Server;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
 import org.slf4j.Logger;
@@ -40,18 +47,47 @@ import java.util.Map;
  * in a spatial index system. It uses virtual threads for scalable concurrent
  * processing and synchronous call patterns for simplified logic.
  *
- * <p><b>Hardening contract</b> (RDR-013, Luciferase-06ujn): this is only the {@code BindableService} impl; it has
- * <b>no production server host today</b> — the only sites that stand up a gRPC server for it are tests, using
- * {@code InProcessServerBuilder}. Any future production host MUST (a) apply an explicit inbound size bound via
- * {@code GrpcServerHardening.applyInboundLimit(builder, ...)} (DoS surface) and (b) apply authentication via the
- * RDR-005 {@code GrpcCredentialFactory.ServerAuth} unit, exactly as {@code GhostCommunicationManager} does. Do not
- * ship a wire-facing Balance server without both.
+ * <p><b>Hardening contract</b> (RDR-013, RDR-005, Luciferase-06ujn, Luciferase-va5): this class is the
+ * {@code BindableService} impl. {@link #buildServer} is the wire-facing host: it takes a
+ * {@code GrpcCredentialFactory.ServerAuth} (mTLS credentials plus the {@code PeerAuthInterceptor} that verifies the
+ * peer) and applies the explicit inbound size bound, exactly as {@code GhostCommunicationManager} does. There is no
+ * default: plaintext needs {@code ServerAuth.insecure()}, which logs a warning. Tests may still bind the service
+ * to an {@code InProcessServerBuilder} directly. Every rank a request carries is range-checked and rejected with
+ * {@code INVALID_ARGUMENT} when out of range, before the request is counted or reaches the provider: the
+ * {@code requester_rank} or {@code initiator_rank} of each unary request, the {@code responder_rank} of a violation
+ * batch, the {@code source_rank} of each violation in it, and the {@code refinements_per_rank} keys of a balance
+ * update on the stream (which ends the stream). A rank is not bound to the authenticated member; see
+ * {@link RankBounds}. A rejected request is counted in {@code rejectedCount}, not in {@code requestCount} or
+ * {@code coordinationCount}.
+ * A refinement response is capped at {@code MAX_RESPONSE_ELEMENTS} ghost elements: the provider is told the cap
+ * ({@link BalanceProvider#getGhostElementsForRefinement(RefinementRequest, int)}) and a provider that stops building at
+ * the cap plus one never holds more; a provider that does not override that method builds its whole list first, and
+ * the server then refuses an over-cap answer.
+ * Each stream's messages run one at a time, in order, with gRPC flow control ({@link SerialMessages}).
  *
  * @author Hal Hildebrand
  */
 public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoordinatorImplBase {
 
     private static final Logger log = LoggerFactory.getLogger(BalanceCoordinatorServer.class);
+
+    // Luciferase-06ujn: a refinement request may name boundary keys; cap the count (the inbound message bound caps
+    // only the bytes). Rejected with INVALID_ARGUMENT before the request is counted or reaches the provider.
+    static final int MAX_BOUNDARY_KEYS = 65_536;
+
+    // Luciferase-06ujn: a violation batch is a repeated field; the 4 MiB inbound bound alone admits hundreds of
+    // thousands of tiny violations, each of which processViolations walks. Same cap as the boundary keys.
+    static final int MAX_VIOLATIONS = 65_536;
+
+    // Luciferase-06ujn: the most ghost elements one refinement response may carry. The inbound bound caps the
+    // request; the response is built from the provider's list, so it is capped here (same bound as the ghost service).
+    static final int MAX_RESPONSE_ELEMENTS = 1_000_000;
+
+    // Luciferase-06ujn: largest rank a request may claim; see RankBounds.
+    private final int maxRank;
+
+    // Largest number of ghost elements one refinement response may carry (MAX_RESPONSE_ELEMENTS unless lowered for a test)
+    private final int maxResponseElements;
 
     // Balance provider for accessing balance state
     private final BalanceProvider balanceProvider;
@@ -65,6 +101,7 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
     // Statistics tracking
     private final AtomicLong requestCount;
     private final AtomicLong coordinationCount;
+    private final AtomicLong rejectedCount;
     private final AtomicLong streamUpdateCount;
 
     // RDR-013 / Luciferase-7wzml.6: cap concurrent streaming sessions. Many cheap streams would otherwise pin
@@ -83,14 +120,64 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
      * @param balanceProvider provider for accessing balance state
      */
     public BalanceCoordinatorServer(BalanceProvider balanceProvider) {
+        this(balanceProvider, RankBounds.DEFAULT_MAX_RANK);
+    }
+
+    /**
+     * Creates a new balance coordinator service implementation with an explicit rank bound.
+     *
+     * @param balanceProvider provider for accessing balance state
+     * @param maxRank largest rank a request may claim; a request outside {@code [0, maxRank]} is rejected with
+     *        {@code INVALID_ARGUMENT} (Luciferase-06ujn)
+     */
+    public BalanceCoordinatorServer(BalanceProvider balanceProvider, int maxRank) {
+        this(balanceProvider, maxRank, MAX_RESPONSE_ELEMENTS);
+    }
+
+    BalanceCoordinatorServer(BalanceProvider balanceProvider, int maxRank, int maxResponseElements) {
+        this.maxRank = RankBounds.requireValidMaxRank(maxRank);
+        this.maxResponseElements = maxResponseElements;
         this.balanceProvider = balanceProvider;
         this.virtualExecutor = Executors.newVirtualThreadPerTaskExecutor();
         this.requestCount = new AtomicLong(0);
         this.coordinationCount = new AtomicLong(0);
+        this.rejectedCount = new AtomicLong(0);
         this.streamUpdateCount = new AtomicLong(0);
         this.activeStreams = new ConcurrentHashMap<>();
 
         log.info("BalanceCoordinatorServer initialized for rank {}", balanceProvider.getCurrentRank());
+    }
+
+    /**
+     * Builds the wire-facing gRPC server for this service: the {@code ServerAuth} credentials, its peer-verifying
+     * interceptor, and an explicit inbound message bound. The caller starts and stops the returned server.
+     *
+     * @param port the port to bind; 0 picks a free port
+     * @param serverAuth credentials and interceptor from {@code GrpcCredentialFactory.serverAuth(...)}, or
+     *        {@code ServerAuth.insecure()} for tests and loopback development, which logs a warning; null is refused
+     * @param maxInboundMessageBytes explicit inbound message bound, positive
+     */
+    public Server buildServer(int port, GrpcCredentialFactory.ServerAuth serverAuth, int maxInboundMessageBytes) {
+        TransportSecurity.requireServerAuth("BalanceCoordinatorServer", serverAuth);
+        var builder = TlsTransport.serverBuilder(port, serverAuth.credentials()).addService(this);
+        if (serverAuth.interceptor() != null) {
+            builder.intercept(serverAuth.interceptor());
+        }
+        GrpcServerHardening.applyInboundLimit(builder, maxInboundMessageBytes);
+        return builder.build();
+    }
+
+    /**
+     * Rejects the call and returns true when {@code rank} is outside {@code [0, maxRank]}.
+     */
+    private boolean rejectRank(String field, int rank, StreamObserver<?> responseObserver) {
+        if (RankBounds.inRange(rank, maxRank)) {
+            return false;
+        }
+        rejectedCount.incrementAndGet();
+        log.warn("Rejecting balance request: {} {} not in [0, {}]", field, rank, maxRank);
+        responseObserver.onError(RankBounds.invalid(field, rank, maxRank));
+        return true;
     }
 
     /**
@@ -110,6 +197,21 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
      */
     @Override
     public void requestRefinement(RefinementRequest request, StreamObserver<RefinementResponse> responseObserver) {
+        // validated before the request is counted or handed to the provider; a rejected request is counted in
+        // rejectedCount, not in requestCount
+        if (rejectRank("requester_rank", request.getRequesterRank(), responseObserver)) {
+            return;
+        }
+        if (request.getBoundaryKeysCount() > MAX_BOUNDARY_KEYS) {
+            rejectedCount.incrementAndGet();
+            log.warn("Rejecting refinement request from rank {}: {} boundary keys exceeds cap {}",
+                     request.getRequesterRank(), request.getBoundaryKeysCount(), MAX_BOUNDARY_KEYS);
+            responseObserver.onError(Status.INVALID_ARGUMENT
+                                         .withDescription("too many boundary_keys in refinement request: "
+                                                          + request.getBoundaryKeysCount() + " > " + MAX_BOUNDARY_KEYS)
+                                         .asRuntimeException());
+            return;
+        }
         requestCount.incrementAndGet();
 
         // Use virtual thread for processing to avoid blocking the gRPC thread pool
@@ -122,7 +224,17 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
                 balanceProvider.recordRefinementRequest(request);
 
                 // Get ghost elements for refinement
-                var ghostElements = balanceProvider.getGhostElementsForRefinement(request);
+                // the provider is told the cap, so one that honors it stops building at cap + 1
+                var ghostElements = balanceProvider.getGhostElementsForRefinement(request, maxResponseElements);
+                if (ghostElements.size() > maxResponseElements) {
+                    log.warn("Rejecting refinement request from rank {}: {} ghost elements exceeds cap {}",
+                             request.getRequesterRank(), ghostElements.size(), maxResponseElements);
+                    responseObserver.onError(Status.RESOURCE_EXHAUSTED
+                                                 .withDescription("refinement response would exceed element cap: "
+                                                                  + ghostElements.size() + " > " + maxResponseElements)
+                                                 .asRuntimeException());
+                    return;
+                }
 
                 // Build response
                 var responseBuilder = RefinementResponse.newBuilder()
@@ -170,6 +282,9 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
     @Override
     public void coordinateBalance(BalanceCoordinationRequest request,
                                   StreamObserver<BalanceCoordinationResponse> responseObserver) {
+        if (rejectRank("initiator_rank", request.getInitiatorRank(), responseObserver)) {
+            return;
+        }
         coordinationCount.incrementAndGet();
 
         virtualExecutor.submit(() -> {
@@ -250,10 +365,15 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
 
         log.debug("Started balance update streaming session: {}", sessionId);
 
+        // one message at a time and in order, with gRPC flow control (Luciferase-06ujn); built here because it turns
+        // auto-request off
+        var messages = new SerialMessages<BalanceStatistics>(responseObserver, virtualExecutor,
+                                                             stats -> processStreamUpdate(session, stats),
+                                                             () -> releaseStream(sessionId));
         return new StreamObserver<BalanceStatistics>() {
             @Override
             public void onNext(BalanceStatistics stats) {
-                virtualExecutor.submit(() -> processStreamUpdate(session, stats));
+                messages.offer(stats);
             }
 
             @Override
@@ -285,6 +405,30 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
      */
     @Override
     public void exchangeViolations(ViolationBatch request, StreamObserver<ViolationBatch> responseObserver) {
+        if (rejectRank("requester_rank", request.getRequesterRank(), responseObserver)) {
+            return;
+        }
+        if (request.getViolationsCount() > MAX_VIOLATIONS) {
+            rejectedCount.incrementAndGet();
+            log.warn("Rejecting violation exchange from rank {}: {} violations exceeds cap {}",
+                     request.getRequesterRank(), request.getViolationsCount(), MAX_VIOLATIONS);
+            responseObserver.onError(Status.INVALID_ARGUMENT
+                                         .withDescription("too many violations in batch: "
+                                                          + request.getViolationsCount() + " > " + MAX_VIOLATIONS)
+                                         .asRuntimeException());
+            return;
+        }
+        // Luciferase-06ujn: the batch names the responder, and each violation names the rank it came from. The count
+        // is capped above, so this loop is bounded.
+        if (rejectRank("responder_rank", request.getResponderRank(), responseObserver)) {
+            return;
+        }
+        for (int i = 0; i < request.getViolationsCount(); i++) {
+            if (rejectRank("violations[" + i + "].source_rank", request.getViolations(i).getSourceRank(),
+                           responseObserver)) {
+                return;
+            }
+        }
         virtualExecutor.submit(() -> {
             try {
                 log.debug("Processing violation exchange from rank {} in round {}: {} violations",
@@ -318,6 +462,9 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
     @Override
     public void getBalanceStatistics(BalanceCoordinationRequest request,
                                     StreamObserver<BalanceStatistics> responseObserver) {
+        if (rejectRank("initiator_rank", request.getInitiatorRank(), responseObserver)) {
+            return;
+        }
         virtualExecutor.submit(() -> {
             try {
                 var stats = balanceProvider.getStatistics();
@@ -332,11 +479,36 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
         });
     }
 
+    /** Releases a stream's session; true when this call did, so the stream was still active. */
+    private boolean releaseStream(String sessionId) {
+        if (activeStreams.remove(sessionId) != null) {
+            activeStreamCount.decrementAndGet();
+            return true;
+        }
+        return false;
+    }
+
     /**
      * Processes a streaming balance update.
      */
     private void processStreamUpdate(StreamSession session, BalanceStatistics stats) {
         try {
+            // Luciferase-06ujn: the keys of refinements_per_rank are ranks. Range-check them before any provider
+            // call; an out-of-range key ends the stream with INVALID_ARGUMENT.
+            for (var rank : stats.getRefinementsPerRankMap().keySet()) {
+                if (!RankBounds.inRange(rank, maxRank)) {
+                    log.warn("Rejecting balance stream {}: refinements_per_rank key {} not in [0, {}]",
+                             session.sessionId, rank, maxRank);
+                    // remove BEFORE onError (shutdown() must not complete an errored observer); only one of several
+                    // concurrent tasks terminates the stream
+                    if (activeStreams.remove(session.sessionId) != null) {
+                        activeStreamCount.decrementAndGet();
+                        rejectedCount.incrementAndGet();
+                        session.responseObserver.onError(RankBounds.invalid("refinements_per_rank key", rank, maxRank));
+                    }
+                    return;
+                }
+            }
             log.debug("Received balance update in session {}: {} rounds completed",
                      session.sessionId, stats.getTotalRoundsCompleted());
 
@@ -360,6 +532,7 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
             "rank", balanceProvider.getCurrentRank(),
             "requestCount", requestCount.get(),
             "coordinationCount", coordinationCount.get(),
+            "rejectedCount", rejectedCount.get(),
             "streamUpdateCount", streamUpdateCount.get(),
             "activeStreams", activeStreams.size()
         );
@@ -422,6 +595,22 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
          * @return list of ghost elements to send
          */
         List<GhostElement> getGhostElementsForRefinement(RefinementRequest request);
+
+        /**
+         * Gets ghost elements for a refinement request, told how many the server will send at most. A provider that
+         * can stop early returns no more than {@code maxElements + 1} elements: the extra one is how the server sees
+         * that the answer is over the cap, which it then refuses. The default calls
+         * {@link #getGhostElementsForRefinement(RefinementRequest)}, so it builds the whole list before it is cut to
+         * {@code maxElements + 1}; the server's memory is bounded by the provider, not by this default.
+         *
+         * @param request     the refinement request
+         * @param maxElements the most elements the server sends in one response
+         * @return list of ghost elements to send, at most {@code maxElements + 1} long
+         */
+        default List<GhostElement> getGhostElementsForRefinement(RefinementRequest request, int maxElements) {
+            var all = getGhostElementsForRefinement(request);
+            return all.size() > maxElements + 1L ? all.subList(0, maxElements + 1) : all;
+        }
 
         /**
          * Determines if a coordination request should be accepted.

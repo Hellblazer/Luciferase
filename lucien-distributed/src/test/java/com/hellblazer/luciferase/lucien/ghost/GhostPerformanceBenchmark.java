@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.lucien.ghost;
 
+import com.hellblazer.luciferase.common.grpc.GrpcCredentialFactory;
 import com.hellblazer.luciferase.common.testing.CIEnvironmentCheck;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
@@ -412,7 +413,9 @@ public class GhostPerformanceBenchmark {
         for (int rank = 0; rank < processCount; rank++) {
             var manager = new GhostCommunicationManager<MortonKey, LongEntityID, String>(
                 rank, BIND_ADDRESS, BASE_PORT + rank,
-                ContentSerializer.STRING_SERIALIZER, LongEntityID.class, serviceDiscovery
+                ContentSerializer.STRING_SERIALIZER, LongEntityID.class, serviceDiscovery,
+                GrpcCredentialFactory.ServerAuth.insecure(),   // loopback benchmark: explicit plaintext opt-out
+                GrpcCredentialFactory.insecureChannel()
             );
             managers.add(manager);
             manager.start();

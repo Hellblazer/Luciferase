@@ -28,6 +28,7 @@ import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.QualifiedBase64Identifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.luciferase.common.grpc.PeerVerifier;
+import com.hellblazer.luciferase.common.time.Clock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -35,6 +36,7 @@ import java.security.cert.CertificateExpiredException;
 import java.security.cert.CertificateNotYetValidException;
 import java.security.cert.X509Certificate;
 import java.util.Base64;
+import java.util.Date;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -69,6 +71,11 @@ import java.util.function.Predicate;
  * accompanying {@code FirefliesPeerVerifierTest} proves a forged certificate (a legitimate member's identifier carried
  * by an attacker-generated key) is rejected, as the SPI requires.
  *
+ * <p><b>What a verified identity does not say.</b> It proves the presenter is an active member holding the key the KERL
+ * commits to. It says nothing about a rank: a rank in a request is range-checked by the servers and is not bound to
+ * the verified member, so any active member may claim any rank in range. Binding a rank to an identity is part of the
+ * identity and certificate work in Luciferase-ah3.
+ *
  * <p><b>Fail-closed.</b> Any malformed DN, unparseable field, unexpected identifier shape, missing KERL key state, or
  * verification error results in rejection ({@link Optional#empty()}); this method never throws.
  *
@@ -80,6 +87,7 @@ public final class FirefliesPeerVerifier implements PeerVerifier {
 
     private final Verifiers          verifiers;
     private final Predicate<Digest>  inCurrentView;
+    private final Clock              clock;
 
     /**
      * @param kerl          the local key event receipt log — the trust anchor for members' committed keys
@@ -89,17 +97,35 @@ public final class FirefliesPeerVerifier implements PeerVerifier {
      *                      that an evicted node's still-valid certificate is rejected here.
      */
     public FirefliesPeerVerifier(KERL kerl, Predicate<Digest> inCurrentView) {
+        this(kerl, inCurrentView, Clock.system());
+    }
+
+    /**
+     * @param clock the time source the certificate's validity window is checked against; the same clock that minted
+     *              the certificate, so a test clock and its certificates agree
+     * @see #FirefliesPeerVerifier(KERL, Predicate)
+     */
+    public FirefliesPeerVerifier(KERL kerl, Predicate<Digest> inCurrentView, Clock clock) {
         this.verifiers = Verifiers.from(Objects.requireNonNull(kerl, "kerl"));
         this.inCurrentView = Objects.requireNonNull(inCurrentView, "inCurrentView");
+        this.clock = Objects.requireNonNull(clock, "clock");
     }
 
     @Override
     public Optional<String> verifiedIdentity(X509Certificate peerCertificate) {
-        // (1) temporal validity — the transport trusts any cert (no CA), so notBefore/notAfter is enforced here
+        // (1) temporal validity against the injected clock — the transport trusts any cert (no CA), so notBefore/notAfter is enforced here
+        if (peerCertificate == null) {
+            log.debug("Peer cert rejected: no certificate");
+            return Optional.empty();
+        }
         try {
-            peerCertificate.checkValidity();
+            peerCertificate.checkValidity(new Date(clock.currentTimeMillis()));
         } catch (CertificateExpiredException | CertificateNotYetValidException e) {
             log.debug("Peer cert rejected: outside validity period");
+            return Optional.empty();
+        } catch (RuntimeException e) {
+            // a certificate object that fails here (a broken implementation) is not vouched for
+            log.debug("Peer cert rejected: validity check error", e);
             return Optional.empty();
         }
 
