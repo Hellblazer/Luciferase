@@ -656,7 +656,7 @@ class TetreeGhostSyncAdapterTest {
      * The ghost test is conservative in RDG axes: a Cartesian displacement of length d moves an RDG coordinate by up
      * to d * sqrt(3/2), along (-1,1,1)/sqrt(3) for the first. These entities are 9.9 from the target's box point
      * (60,60,60), so they need a ghost there; they sit on the diagonal where the RDG separation is the largest, 12.1,
-     * which is past 10 * sqrt(3/2) = 12.25 once the target's rounded coordinate (42.43 to 42) is counted. A reach of
+     * which is just under 10 * sqrt(3/2) = 12.25 once the target's rounded coordinate (42.43 to 42) is counted. A reach of
      * R * 1 instead of R * sqrt(3/2) misses the entity, and so does a reach with either "+1" of rounding left out.
      */
     @Test

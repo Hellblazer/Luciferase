@@ -54,6 +54,14 @@ import java.util.concurrent.ConcurrentHashMap;
  *   separate from the ghost rule of RDR-024 and is used only by MultiBubbleSimulation
  * - Supports variable neighbor count (up to 70 same-level tets) instead of fixed 8
  * - Works with TetreeBubbleGrid instead of BubbleGrid
+ * <p>
+ * Cost per tick (a measurement, not a guarantee). The CPU probe of the first review of PR 390 (9 bubbles, 200
+ * entities, MultiBubbleSimulation) measured the adapter at 1.87 ms per tick on main, where it formed no ghosts, and
+ * 8.0 ms per tick on 51b5a69c, with 675 ghosts. Commit 69bd5b83 resolves each neighbour and its bounds once per
+ * bubble per tick. A single run on the fix round's head (one JVM, 9 bubbles, 200 entities, a FlockingBehavior
+ * simulation, 60 ticks of warm-up, then the adapter's {@code processBoundaryEntities} and {@code onBucketComplete}
+ * timed over 200 ticks, under laptop load) gave 2.05 ms per tick with 671 ghosts. That harness is not the first
+ * probe's, so the two figures are comparable only roughly.
  *
  * @author hal.hildebrand
  */
@@ -160,12 +168,7 @@ public class TetreeGhostSyncAdapter {
     public void processBoundaryEntities(long currentBucket) {
         // A bubble the grid gained since the last call (a split's child) has no ghost sync yet
         registerNewBubbles();
-        // One id lookup for the whole tick; the per-entity loop below does no bubble scan
-        var bubblesById = new HashMap<UUID, EnhancedBubble>();
         for (var bubble : bubbleGrid.getAllBubbles()) {
-            bubblesById.put(bubble.id(), bubble);
-        }
-        for (var bubble : bubblesById.values()) {
             processBubbleBoundaryEntities(bubble, currentBucket);
         }
     }
