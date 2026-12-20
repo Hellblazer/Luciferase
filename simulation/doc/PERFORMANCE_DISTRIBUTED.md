@@ -1,6 +1,6 @@
 # Distributed Performance Benchmarks
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
 **Status**: One measured result set (migration throughput, 2026-02-10). Other benchmarks are described but not run.
 **Owner**: Simulation module maintainers
 **Bead**: Luciferase-dugk
@@ -17,7 +17,7 @@ Checked on 2026-12-16 against the tree at HEAD:
 |-----------|------|--------|
 | Migration throughput (JMH) | `simulation/src/test/java/com/hellblazer/luciferase/simulation/benchmarks/distributed/DistributedMigrationBenchmark.java` | Present. Not run for this document. |
 | Entity capacity (JMH) | `simulation/src/test/java/com/hellblazer/luciferase/simulation/benchmarks/distributed/DistributedCapacityBenchmark.java` | Present. Not run for this document. |
-| Scaling driver | `simulation/scripts/test-migration-scaling.sh` and `simulation/scripts/test-migration-scaling-extended.sh` | Present. Writes results to `/tmp`, which is not kept. |
+| Scaling driver | `simulation/scripts/test-migration-scaling.sh` and `simulation/scripts/test-migration-scaling-extended.sh` | Present. Both drivers write results and node logs to `simulation/target/migration-scaling/` and print the table at the end, and both build with the repository's `./mvnw`. Lab command, from the repository root: `lab-remote --host hellmini -c lab-mac-m --fetch simulation/target/migration-scaling -- sh -c './mvnw -B -q install -DskipTests && bash simulation/scripts/test-migration-scaling-extended.sh'` (the install builds the upstream modules the node processes load; `--host hellmini` is explicit so the run cannot land on chas). |
 | Two-node process | `simulation/src/main/java/com/hellblazer/luciferase/simulation/examples/benchmarks/SimpleMigrationNode.java` (a copy is in the test tree under `benchmarks/distributed/`) | Present. |
 | Capacity node | `examples/benchmarks/SimpleCapacityNode.java` (main) and a copy in the test tree | Present. |
 
@@ -74,11 +74,37 @@ What the run shows:
 - Scaling efficiency fell as the count rose. Per-node throughput at 25600 is about 39% of the ideal doubling.
 - The run was not steady-state at the top counts. Its numbers say nothing about a deployed cluster.
 
+### Re-check of the 12800-entity step, 2026-12-20 (Luciferase-8znoq.64)
+
+On 2026-12-17 the extended driver printed READY at 12800 entities and then no `MIGRATION_COUNT` line for the 60 s window, which the 2026-02-10 run did not do. The 2026-12-20 check ran the same two-node pair by hand (nodes started from the worktree's own `target/classes`, one 50 s window per count), not through the driver, on a 16-CPU laptop whose load average was 65 at the start and 207 at 12800 entities. That host is not quiet, so these are not throughput figures. What they show:
+
+| Entities | READY to first `MIGRATION_COUNT` (Node1) | First count reported |
+|----------|------------------------------------------|----------------------|
+| 800 | 1 s | 800 (reaches 1561 four seconds later) |
+| 3200 | 2.5 s | 3200 |
+| 12800 | 24.6 s | 12800, with `ENTITY_COUNT: 0` |
+
+A node reports `MIGRATION_COUNT` only every 100 ticks. At 12800 entities every entity starts 5 units from the boundary moving at 25 units/s, so all of them cross within the first ticks, and each crossing is one `sendEntityDeparture` call inside the tick (it dispatches an asynchronous gRPC call with retry bookkeeping, so the tick does not wait for the reply, but it does the dispatch work for each entity). The first report ends up behind a burst of 12800 such calls, 24.6 s here at a load of 13 times the CPU count; where the time goes inside the burst was not profiled. The stall of 2026-12-17 did not reproduce: the first report arrived after 24.6 s on a host loaded more heavily than a laptop normally is, well inside a 60 s window. The load on 2026-12-17 was not recorded, so the cause of that stall is not established. Candidates the 2026-12-17 driver could not tell apart: a busier host than this one, and the driver's fixed timing (it started the 60 s window 15 s after launching `mvn process-classes exec:java`, so Maven's own start-up and the 12800-entity spawn came out of the window). `SimpleMigrationNode` has not changed since 0320554c except the channel constructor (`new GrpcBubbleNetworkChannel(true)`), and that commit is not a plausible cause. A per-send cost increase in `GrpcBubbleNetworkChannel` since February is not excluded: that needs the driver run on a quiet 4-CPU lab host, which was not available to this check.
+
+The driver now records the load average and CPU count of each step, waits for READY on both nodes instead of sleeping a fixed 15 or 30 s, and reports `STALLED` (both nodes alive, none reported 100 ticks) separately from `CRASHED`, so a loaded host is no longer read as the code failing.
+
 Limits of this result:
 
 - It is localhost only. No network latency was added.
 - It does not include the ghost layer, batching or the consensus step. The 2PC migration in `CrossProcessMigration` was not part of this run.
 - The entity counts are not per-bubble capacity figures.
+
+### The extended driver end to end on hellmini, 2026-12-20 (Luciferase-8znoq.64)
+
+`lab-remote --host hellmini -c lab-mac-m --fetch simulation/target/migration-scaling -- sh -c './mvnw -B -q install -DskipTests && bash simulation/scripts/test-migration-scaling-extended.sh'`, head 7e75ccea, a shared macOS host (the driver reported 15 CPUs; the class grants 6 cores and 10 GB, and macOS does not enforce them). The load average at the start of each step was 5.2 to 6.1, so the host was busy with other jobs. The driver ran through its steps, wrote `extended-results.txt` and the node logs to `simulation/target/migration-scaling/`, and stopped by its own rule.
+
+| Entities | Node1 | Node2 | Total in 60 s | Per second | Efficiency (driver's measure) | Status | READY after |
+|----------|-------|-------|---------------|------------|-------------------------------|--------|-------------|
+| 12800 | 30445 | 17680 | 48125 | 802 | 30% | OK | 2 s |
+| 25600 | 44766 | 19231 | 63997 | 1067 | 32% | OK | 2 s |
+| 51200 | 51200 | 0 | 51200 | 853 | -20% | OK | 2 s |
+
+What this shows: both nodes reported `MIGRATION_COUNT` in every step, including 12800 entities, so the stall seen on 2026-12-17 did not reproduce on this host at a load of 5 to 6. Its cause is still not established. At 51200 entities Node1 reports 51200 migrations and Node2 none: one departure per entity and nothing back, so the count equals the entity count and is not a throughput figure; the driver's efficiency measure compares against a hard-coded 36799 total from the 6400-entity run and says nothing about saturation of a node. The driver's stop rule ("below 20 percent") fired on that step. Whether 12800 stalls on a quiet 4-CPU host remains unmeasured.
 
 ---
 

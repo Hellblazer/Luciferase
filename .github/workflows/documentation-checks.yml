@@ -7,6 +7,9 @@ on:
   pull_request:
     paths:
       - '**.md'
+      - '.markdownlintignore'
+      - '.github/markdownlint-config.json'
+      - '.github/markdown-link-check-config.json'
       - 'scripts/validate-documentation.sh'
       - '.github/workflows/documentation-checks.yml'
   push:
@@ -16,6 +19,12 @@ on:
       - '**.md'
       - '.github/markdownlint-config.json'
       - '.markdownlintignore'
+
+# One run per ref at a time; a new push to a pull request cancels the run in flight,
+# any other run finishes (Luciferase-8znoq.54, ci-cost-discipline).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   validate-docs:

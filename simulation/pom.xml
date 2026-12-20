@@ -424,7 +424,7 @@
                         <include>**/transport/**/*Test.java</include>
                         <!-- Each test class belongs to exactly one batch (scripts/check-ci-coverage.sh fails on
                              a class that two batches include). The other integration directories are in
-                             ci-batch-4 (distributed/integration) and ci-batch-5 (consensus/committee/integration);
+                             ci-batch-4 (distributed/integration, consensus/committee/integration);
                              topology/metrics and topology/events are in ci-batch-1 (metrics, events). -->
                         <include>**/simulation/integration/**/*Test.java</include>
                         <include>**/topology/*Test.java</include>
@@ -464,17 +464,8 @@
                         <include>**/distributed/integration/**/*Test.java</include>
                         <include>**/distributed/network/**/*Test.java</include>
                         <include>**/delos/**/*Test.java</include>
-                    </includes>
-                </configuration>
-            </plugin></plugins></build>
-        </profile>
-        <profile>
-            <id>ci-batch-5</id>
-            <build><plugins><plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-surefire-plugin</artifactId>
-                <configuration>
-                    <includes>
+                        <!-- Folded in from the former ci-batch-5 (Luciferase-8znoq.85): one job instead of two,
+                             about 65 s and 76 s each of which most was job set-up. -->
                         <include>**/consensus/**/*Test.java</include>
                         <include>**/ghost/**/*Test.java</include>
                     </includes>

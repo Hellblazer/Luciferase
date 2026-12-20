@@ -33,7 +33,7 @@ Sprint A required five consecutive clean CI runs. Run sequentially, that was 2-2
 Run compile once, then run the test batches in parallel, following the Delos repository pattern:
 
 1. **One compile job** builds all modules once and saves the Maven cache under a commit-specific key.
-2. **Six test jobs** run in parallel: five simulation batches and one job for the other modules.
+2. **Five test jobs** run in parallel: four simulation batches and one job for the other modules. A fifth simulation batch (`ci-batch-5`, consensus and ghost) was folded into batch 4 on 2026-12-20 (Luciferase-8znoq.85).
 3. **One aggregator job** (`build-status`) reports the combined result. It runs with `if: always()`.
 4. **Maven Central first** in the repository list, so dependency resolution does not wait on GitHub Packages.
 
@@ -45,26 +45,24 @@ compile (saves cache luciferase-maven-${{ github.sha }})
    |-> test-batch-2  (simulation, -Pci-batch-2)
    |-> test-batch-3  (simulation, -Pci-batch-3)
    |-> test-batch-4  (simulation, -Pci-batch-4)
-   |-> test-batch-5  (simulation, -Pci-batch-5)
    `-> test-other-modules  (grpc, common, lucien, lucien-distributed, sentry, render, portal)
           |
           v
-       build-status  (needs all six; if: always())
+       build-status  (needs all five; if: always())
 ```
 
 ---
 
 ## Test distribution
 
-The five simulation batches are Maven profiles `ci-batch-1` to `ci-batch-5` in `simulation/pom.xml`. Each profile sets surefire `<include>` patterns. The batches are run with `surefire:test`, after the compile job has built the classes.
+The four simulation batches are Maven profiles `ci-batch-1` to `ci-batch-4` in `simulation/pom.xml`. Each profile sets surefire `<include>` patterns. The batches are run with `surefire:test`, after the compile job has built the classes.
 
 | Batch | Profile | Test packages (surefire includes) |
 |-------|---------|-----------------------------------|
 | 1 | `ci-batch-1` | bubble, behavior, metrics (including topology/metrics), validation, tumbler, viz, spatial, lifecycle, config, events (including topology/events), and `SingleBubble*Test` in the top-level simulation package |
 | 2 | `ci-batch-2` | von, transport, integration (the top-level simulation/integration package), topology (top-level classes only), animation, entity, persistence, scheduling, tick, examples |
 | 3 | `ci-batch-3` | causality, distributed/migration, distributed/grid |
-| 4 | `ci-batch-4` | distributed (top level), distributed/integration, distributed/network, delos |
-| 5 | `ci-batch-5` | consensus (including consensus/committee/integration), ghost |
+| 4 | `ci-batch-4` | distributed (top level), distributed/integration, distributed/network, delos, consensus (including consensus/committee/integration), ghost |
 | Other | none (module list) | grpc, common, lucien, lucien-distributed, sentry, render, portal |
 
 Timings from the first clean run (commit 94e31da, 2026-01-13): batch 1 1m07s, batch 2 8m42s, batch 3 4m31s, batch 4 8m28s, batch 5 48s, other modules 3m15s. Batches 2 and 4 set the total. As of 2026-12-16 both are still single jobs; the split proposed under Future improvements has not been made.
@@ -75,7 +73,7 @@ Timings from the first clean run (commit 94e31da, 2026-01-13): batch 1 1m07s, ba
 
 ### 1. Compile job caching
 
-The compile job saves the Maven cache under `luciferase-maven-${{ github.sha }}`. Test jobs restore that key, with `restore-keys` falling back to the same branch, then `main`, then any `luciferase-maven-` key.
+The compile job saves the Maven cache under `luciferase-maven-${{ github.sha }}`. The compile job's own `restore-keys` fall back to the same branch, then `main`, then any `luciferase-maven-` key, to speed up its build. The test jobs restore only the exact key, with `fail-on-cache-miss: true` and no `restore-keys` (changed 2026-12-20, Luciferase-8znoq.62 and .83): `surefire:test` does not compile, so a fallback entry from another commit would run that commit's classes.
 
 The cache holds `~/.m2/repository` and `**/target/`, so test jobs do not recompile.
 
@@ -136,7 +134,7 @@ Sprint A's five-run wait was estimated at 2-2.5 hours sequential against about 1
 ### Negative
 
 1. Failures are spread across six jobs, so a developer must read more than one log.
-2. A cache miss sends the test jobs back to compiling, which removes the speedup. The `restore-keys` fallback reduces the chance of this.
+2. A cache miss fails the test jobs; they do not compile. "Re-run failed jobs" fails again on a miss, and "Re-run all jobs" runs the compile job again and saves the entry.
 3. Six concurrent jobs use more runner minutes than one job.
 4. The longest batch sets the total time. Batch membership has to be reviewed as tests are added.
 
@@ -174,7 +172,7 @@ Rejected. The wait was too long for the stabilization work.
 2. SHA-specific cache keys with a fallback chain gave deterministic caching with few misses.
 3. The module list must be checked against `pom.xml`, not assumed. The first version did not match it.
 4. The Delos workflow pattern transferred with small changes for the module structure.
-5. With six parallel jobs, the slowest batch sets the total.
+5. With parallel jobs, the slowest batch sets the total.
 
 ---
 

@@ -1,7 +1,7 @@
 # Multi-Process Integration Tests
 
 **Last Updated**: 2026-12-16
-**Status**: Active source. Skipped in the push/PR workflow (each class is skipped when the `CI` environment variable is `true`, tracked as Luciferase-nz5); run weekly and on demand, gating on test failures, by `.github/workflows/weekly-integration.yml` with `CI=false`.
+**Status**: Active source. Skipped in the push/PR workflow (each class is skipped when the `CI` environment variable is `true`, listed in `simulation/doc/DISABLED_TESTS_POLICY.md`); run weekly and on demand, gating on test failures, by `.github/workflows/weekly-integration.yml` with `CI=false`.
 
 ## Overview
 
@@ -19,7 +19,7 @@ Counts as of 2026-12-16: 5 test classes, 11 `@Test` annotations, 1 node class (`
 | `NetworkPartitionTest` | Network partition and recovery |
 | `ByzantineNodeTest` | Malformed or adversarial messages from a node |
 
-Each class carries `@DisabledIfEnvironmentVariable(named = "CI", matches = "true")` with the reason "CI scheduling makes timing assertions non-deterministic. Tracked: Luciferase-nz5."
+Each class carries `@DisabledIfEnvironmentVariable(named = "CI", matches = "true")` with the reason "CI scheduling makes timing assertions non-deterministic. See simulation/doc/DISABLED_TESTS_POLICY.md."
 
 ## Running
 

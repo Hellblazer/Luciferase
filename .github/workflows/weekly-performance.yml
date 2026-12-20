@@ -1,0 +1,167 @@
+name: Weekly Performance (hellmini)
+
+# Weekly run of the @Tag("performance") tests (Luciferase-8znoq.71). The default build and
+# maven.yml exclude the tag, so the timing, throughput and resource bounds it marks are
+# unwatched except by this job. It runs ./mvnw test -Pperformance on the self-hosted pool
+# runner (labels: lab-mac-m, host hellmini, 6 cores and 10 GB, one job at a time), then
+# compares the surefire reports with the committed baseline
+# .github/perf-baseline-hellmini.json using scripts/perf_baseline_check.py.
+#
+# The baseline and every run must be on the same host and class: a bound measured on a
+# GitHub-hosted runner would produce failures that mean nothing, and the owner's rule keeps
+# this off chas. macOS does not enforce the class's limits, so a neighbour's load changes
+# the times; the job records the host load at its start (uptime, load average, memory
+# pressure) in the job summary and in the uploaded artifact, and when the one-minute load at
+# the start is above LOAD_ADVISORY_ABOVE the comparison is advisory: the summary says so and
+# a slower test does not fail the run. A new failing test, a run that executed far fewer tests
+# than the baseline (the 90 percent floor of perf_baseline_check.py), or a build that does
+# not compile fails the run whatever the load.
+#
+# SECURITY: the runner is self-hosted and the repository is public. This workflow must never
+# be triggered by pull_request, pull_request_target or push: a pull request could run its own
+# code on the pool. Only the schedule and a manual dispatch (which needs write access) start
+# it, and the job runs only in Hellblazer/Luciferase, never in a fork. GitHub runs a schedule
+# only from the default branch, so the first scheduled run is after the merge to main.
+#
+# Cost: one run a week, concurrency of one. The baseline runs took 9 minutes on hellmini after a
+# build; the job allows 60 for a first build with an empty Maven repository and a busy host.
+
+on:
+  schedule:
+    - cron: '0 12 * * 0'   # Sundays 12:00 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: weekly-performance
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  performance:
+    if: github.repository == 'Hellblazer/Luciferase'
+    runs-on: lab-mac-m
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      # The comparison is advisory above this one-minute load average at the job's start
+      # (a neighbour on the shared host). The two runs behind the baseline started at loads of
+      # 8.0 and 2.5 and their total test time differed by 0.4 percent (1128 and 1132 s), so a load
+      # of 12, twice the grant's six cores, is well past anything measured. See
+      # .github/CI_PERFORMANCE_METRICS.md.
+      LOAD_ADVISORY_ABOVE: '12'
+
+    steps:
+      # Self-hosted: the workspace outlives the job. clean removes anything a previous run
+      # left (untracked files, target/ directories), so nothing here depends on it.
+      - uses: actions/checkout@v5
+        with:
+          clean: true
+
+      - name: Remove leftovers of earlier runs
+        run: rm -rf performance-reports performance.log perf-check.txt host-start.txt m2-repo
+
+      - name: Record the host at the start
+        id: host
+        run: |
+          {
+            echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "host: $(hostname)"
+            echo "commit: $GITHUB_SHA"
+            echo "cpus: $(sysctl -n hw.ncpu)"
+            echo "uptime: $(uptime)"
+            echo "vm.loadavg: $(sysctl -n vm.loadavg)"
+            echo "--- memory_pressure"
+            memory_pressure | tail -n 4
+            echo "--- vm_stat"
+            vm_stat | head -n 6
+          } | tee host-start.txt
+          load1="$(sysctl -n vm.loadavg | awk '{print $2}')"
+          echo "load1=$load1" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Host at the start"
+            echo '```'
+            cat host-start.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # A private repository directory inside the workspace, so the job neither reads nor
+      # writes the runner user's ~/.m2/repository that other jobs on the host share. The
+      # settings file is the repository's own.
+      - name: Build
+        run: ./mvnw -batch-mode -s .github/settings.xml -Dmaven.repo.local="$PWD/m2-repo" install -DskipTests --file pom.xml
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # -Dmaven.test.failure.ignore=true so every module reports; the check step below
+      # decides. The command is the one the baseline was taken with.
+      - name: Run the performance tests
+        run: ./mvnw -batch-mode -s .github/settings.xml -Dmaven.repo.local="$PWD/m2-repo" test -Pperformance -Dtest.forks=4 -Dsurefire.rerunFailingTestsCount=0 -Dmaven.test.failure.ignore=true --file pom.xml > performance.log 2>&1 || { tail -n 80 performance.log; exit 1; }
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Collect the surefire reports
+        if: always()
+        run: |
+          mkdir -p performance-reports
+          for d in */target/surefire-reports; do
+            [ -d "$d" ] || continue
+            mkdir -p "performance-reports/$d"
+            cp "$d"/TEST-*.xml "performance-reports/$d/" 2>/dev/null || true
+          done
+          find performance-reports -name 'TEST-*.xml' | wc -l
+
+      - name: Compare with the baseline
+        id: check
+        run: |
+          load1='${{ steps.host.outputs.load1 }}'
+          advisory=$(awk -v l="$load1" -v t="$LOAD_ADVISORY_ABOVE" 'BEGIN { print (l + 0 > t + 0) ? "yes" : "no" }')
+          fail_flag="--fail"
+          if [ "$advisory" = "yes" ]; then fail_flag=""; fi
+          set +e
+          python3 -I scripts/perf_baseline_check.py --root performance-reports --baseline .github/perf-baseline-hellmini.json $fail_flag | tee perf-check.txt
+          code=${PIPESTATUS[0]}
+          set -e
+          {
+            echo "### Baseline comparison"
+            if [ "$advisory" = "yes" ]; then
+              echo "ADVISORY: the one-minute load at the start was $load1, above $LOAD_ADVISORY_ABOVE. A slower test is reported but does not fail the run."
+            else
+              echo "Load at the start: $load1 (threshold $LOAD_ADVISORY_ABOVE). Slower and new failing tests fail the run."
+            fi
+            echo '```'
+            cat perf-check.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
+
+      # Advisory runs still fail on a new failing test: perf_baseline_check.py exits 0 without
+      # --fail, so check that case here and on the executed minimum, which exits 1 always.
+      - name: Fail on a new failing test even when the comparison is advisory
+        if: ${{ always() && steps.check.outcome == 'success' }}
+        run: |
+          if grep -q 'NEW FAILING' perf-check.txt; then
+            echo "::error::a new failing performance test, see the baseline comparison"
+            exit 1
+          fi
+
+      - name: Upload the reports and the metrics
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: performance-${{ github.run_id }}
+          path: |
+            performance-reports/
+            performance.log
+            perf-check.txt
+            host-start.txt
+          retention-days: 30
+          if-no-files-found: warn

@@ -1,0 +1,36 @@
+name: Delete pull request caches
+
+# Luciferase-8znoq.62. maven.yml saves a ~200 MB cache entry per commit, under the pull request's
+# own scope (refs/pull/<n>/merge). Only that pull request can read it, and its run is over once the
+# pull request closes, so the entry is dead weight. On 2026-12-20 34 of 60 entries (6.3 GB) were
+# pull-request scoped and the repository sat at its 10 GB limit, where GitHub evicts the least
+# recently used entries, main's included.
+#
+# This workflow deletes this pull request's caches when it closes, merged or not, and nothing else:
+# no checkout, no other token scope than actions: write. A pull request from a fork gets a
+# read-only token, so it is skipped. A reopened pull request rebuilds its entry.
+
+on:
+  pull_request:
+    types: [closed]
+
+concurrency:
+  group: cache-cleanup-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete the caches of this pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_REF: refs/pull/${{ github.event.pull_request.number }}/merge
+        run: |
+          gh cache list --repo "$REPO" --ref "$PR_REF" --limit 100 || true
+          gh cache delete --all --ref "$PR_REF" --repo "$REPO" --succeed-on-no-caches
