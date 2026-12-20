@@ -70,11 +70,12 @@ class RegionStreamerSlowReaderTest {
         });
         app.start(InetAddress.getLoopbackAddress().getHostAddress(), 0);
 
-        // No small receive buffer: the send side fills without one (the kernel buffers on both ends hold a few
-        // megabytes, and the test sends frames of 1 MiB until 20 stay in flight). A receive buffer of 4 KiB, set
-        // here in an earlier version, passed on macOS and timed out on a Linux runner: on Linux loopback the
-        // segment size is 64 KiB, a window under that is reopened by delayed ACKs and window updates about every
-        // 40 ms for a few KiB, around 200 KiB/s, so draining 25 MiB took longer than the 60 s deadline.
+        // No small receive buffer. An earlier version set one of 4 KiB here; it passed on macOS and the drain
+        // timed out on a Linux CI runner (the 60 s deadline). The cause is inferred from the CI log and the
+        // mechanism, not reproduced on a Linux host: with Linux loopback segments of 64 KiB, a window under one
+        // segment would reopen only through delayed ACKs and window updates, and a drain of 25 MiB at that pace
+        // would outlast the deadline. The throughput and delay figures (about 200 KiB/s, about 40 ms) and the
+        // size of the kernel buffers are estimates and were not measured.
         peer = new Socket(InetAddress.getLoopbackAddress(), app.port());
         handshake(peer);
         await("the server registers the session", () -> !streamer.sessions.isEmpty());
@@ -105,19 +106,15 @@ class RegionStreamerSlowReaderTest {
         var session = streamer.sessions.values().iterator().next();
         var region = bigRegion();
 
-        sendUntilBackpressure(session, region);
-
-        int inFlight = session.pendingSends.get();
-        assertTrue(inFlight >= streamingConfig.maxPendingSendsPerClient(),
-                   "frames to a peer that does not read must stay in flight until the limit is reached: " + inFlight);
-        var stats = streamer.bufferPool.getStats();
-        assertEquals(inFlight, stats.borrowCount() - stats.returnCount(),
-                     "every in-flight frame still holds its pooled buffer");
+        // One snapshot: the in-flight count at the limit, with the pool's outstanding buffers equal to it, so
+        // every in-flight frame still holds its pooled buffer.
+        int inFlight = sendUntilBackpressure(session, region);
+        assertTrue(inFlight >= streamingConfig.maxPendingSendsPerClient());
 
         startDraining();
         await("every frame completes once the peer reads", () -> session.pendingSends.get() == 0);
 
-        stats = streamer.bufferPool.getStats();
+        var stats = streamer.bufferPool.getStats();
         assertEquals(stats.borrowCount(), stats.returnCount(), "every buffer came back, once");
         assertEquals(0, session.pendingSends.get(), "no slot was released twice");
     }
@@ -128,7 +125,6 @@ class RegionStreamerSlowReaderTest {
         var region = bigRegion();
 
         sendUntilBackpressure(session, region);
-        assertTrue(session.pendingSends.get() >= streamingConfig.maxPendingSendsPerClient());
 
         peer.setSoLinger(true, 0);   // reset the connection instead of a graceful close
         peer.close();
@@ -147,8 +143,11 @@ class RegionStreamerSlowReaderTest {
         return RegionCache.CachedRegion.from(built, 1L);
     }
 
-    /** Send frames to the session until its send slots are exhausted, as the streaming cycle would see it. */
-    private void sendUntilBackpressure(RegionStreamer.ClientSession session, RegionCache.CachedRegion region) {
+    /**
+     * Send frames to the session until its send slots are exhausted, as the streaming cycle would see it, and
+     * return the in-flight count of one stable snapshot (see {@link #stableInFlight}).
+     */
+    private int sendUntilBackpressure(RegionStreamer.ClientSession session, RegionCache.CachedRegion region) {
         int sent = 0;
         while (session.pendingSends.get() < streamingConfig.maxPendingSendsPerClient() && sent < MAX_FRAMES) {
             streamer.sendBinaryFrameAsync(session, region);
@@ -157,8 +156,31 @@ class RegionStreamerSlowReaderTest {
             }
             sent++;
         }
-        assertTrue(session.pendingSends.get() >= streamingConfig.maxPendingSendsPerClient(),
-                   "the socket buffers never filled after " + sent + " frames of " + FRAME_PAYLOAD_BYTES + " bytes");
+        int inFlight = stableInFlight(session);
+        assertTrue(inFlight >= streamingConfig.maxPendingSendsPerClient(),
+                   "the socket buffers never filled after " + sent + " frames of " + FRAME_PAYLOAD_BYTES
+                   + " bytes; frames in flight: " + inFlight);
+        return inFlight;
+    }
+
+    /**
+     * One reading of the in-flight count that the pool's outstanding-buffer count agrees with. The count is read
+     * before and after the pool statistics and the three must match, so a completion between the reads makes the
+     * attempt run again instead of flipping an assertion.
+     */
+    private int stableInFlight(RegionStreamer.ClientSession session) {
+        var snapshot = new int[]{-1};
+        await("the in-flight count and the pool's outstanding buffers agree", () -> {
+            int before = session.pendingSends.get();
+            var stats = streamer.bufferPool.getStats();
+            int after = session.pendingSends.get();
+            if (before == after && before == stats.borrowCount() - stats.returnCount()) {
+                snapshot[0] = before;
+                return true;
+            }
+            return false;
+        });
+        return snapshot[0];
     }
 
     private void startDraining() {

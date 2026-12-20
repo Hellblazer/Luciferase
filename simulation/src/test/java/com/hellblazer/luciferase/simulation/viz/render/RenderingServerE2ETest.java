@@ -93,8 +93,9 @@ class RenderingServerE2ETest {
      * <p>
      * The entities are injected before the client registers, so the first streaming cycle that sees the
      * region builds it from all five entities. Injecting after registration races the streaming cycle: a
-     * build that starts between two {@code updateEntity} calls is discarded as stale and nothing
-     * reschedules it until the 10 s backfill (Luciferase-8znoq.89). The
+     * build that starts between two {@code updateEntity} calls is discarded as stale and rebuilt, up to
+     * three times ({@code AdaptiveRegionManager} MAX_STALE_DISCARDS); injecting after registration still races
+     * the first cycle (Luciferase-8znoq.89). The
      * only waits are hang guards on events: the WebSocket connect, the send, and the binary frame, which
      * exists only after the region build has completed and been cached. The test asserts nothing about
      * how long the build takes.

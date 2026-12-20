@@ -41,6 +41,7 @@ import java.util.function.IntFunction;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * Where the rendering server listens (Luciferase-8znoq.67, Luciferase-8znoq.68).
@@ -131,15 +132,15 @@ class RenderingServerBindTest {
         var bound = server.boundAddress();
         assertTrue(bound.getAddress().isLoopbackAddress() && !bound.getAddress().isAnyLocalAddress(),
                    "a default listener is bound to one loopback address: " + bound);
-        // A machine address to probe exists only where the host has a non-loopback IPv4 interface.
+        // A machine address to probe exists only where the host has a non-loopback IPv4 interface. Without one the
+        // probe cannot run, and the report says skipped, not passed.
         var machine = nonLoopbackAddress();
-        if (machine != null) {
-            assertThrows(IOException.class, () -> {
-                try (var socket = new Socket()) {
-                    socket.connect(new InetSocketAddress(machine, server.port()), 2_000);
-                }
-            }, "a loopback listener must refuse a connection to " + machine + ":" + server.port());
-        }
+        assumeTrue(machine != null, "this host has no non-loopback IPv4 address to probe; only the bound address was checked");
+        assertThrows(IOException.class, () -> {
+            try (var socket = new Socket()) {
+                socket.connect(new InetSocketAddress(machine, server.port()), 2_000);
+            }
+        }, "a loopback listener must refuse a connection to " + machine + ":" + server.port());
     }
 
     @Test
