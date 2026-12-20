@@ -96,6 +96,14 @@
             border: 1px solid rgba(96, 165, 250, 0.3);
         }
 
+        #reach-toggle-label {
+            display: block;
+            margin-top: 8px;
+            font-size: 12px;
+            color: #a0a0a0;
+            cursor: pointer;
+        }
+
         #controls-panel h3 {
             margin: 0 0 12px 0;
             color: #60a5fa;
@@ -135,6 +143,7 @@
             backdrop-filter: blur(10px);
             border: 1px solid rgba(96, 165, 250, 0.3);
             min-width: 200px;
+            max-width: 260px;
         }
 
         .legend h3 {
@@ -431,6 +440,7 @@
             <span class="stat-label">FPS</span>
             <span class="stat-value" id="stat-fps">0</span>
         </div>
+        <div id="status-rows"><!-- the demo's counters, from /api/status --></div>
     </div>
 
     <div id="controls-panel">
@@ -438,6 +448,9 @@
         <button id="btn-reset-camera">Reset Camera</button>
         <button id="btn-toggle-bubbles">Toggle Bubbles</button>
         <button id="btn-toggle-grid">Toggle Grid</button>
+        <label id="reach-toggle-label" title="Reach is each box grown by R, the largest sensing radius of its entities. It covers more than the ghost set.">
+            <input type="checkbox" id="toggle-reach" autocomplete="off"> Show reach (an explanation, not the ghost set)
+        </label>
         <button id="btn-record">🔴 Record Canvas</button>
         <button id="btn-stop-record">⏹ Stop</button>
         <button id="btn-record-window">🎬 Record Window</button>
@@ -455,7 +468,7 @@
             <span>Predators (Pack Hunting)</span>
         </div>
         <div class="legend-item" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,0.1);">
-            <span style="font-size: 11px; color: #666;">Bubble boundaries show tetrahedral spatial subdivision</span>
+            <span style="font-size: 11px; color: #666;">Faint outlines: leaves. White boxes: each leaf's entity box, one tick behind the moves. Orange boxes: reach, when shown.</span>
         </div>
     </div>
 

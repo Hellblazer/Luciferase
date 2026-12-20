@@ -9,12 +9,14 @@
 package com.hellblazer.luciferase.simulation.viz;
 
 import com.hellblazer.luciferase.lucien.tetree.Tet;
+import com.hellblazer.luciferase.simulation.ghost.EntityBox;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Executors;
@@ -29,7 +31,7 @@ import java.util.concurrent.TimeUnit;
  * <pre>
  * mvn exec:java -Dexec.mainClass=com.hellblazer.luciferase.simulation.viz.PredatorPreyGridDemo
  * </pre>
- * then open {@code http://localhost:7081/predator-prey-grid.html}. The port is the first argument or the
+ * then open {@code http://localhost:7081/predator-prey-grid.html}; the counters are at {@code /api/status}. The port is the first argument or the
  * {@code predatorprey.port} system property (default 7081). {@code predatorprey.runSeconds} stops the
  * demo after that many seconds (default: run until interrupted).
  */
@@ -119,7 +121,6 @@ public final class PredatorPreyGridDemo {
         // First, so the geometry message below already carries it: the page sizes its world from it.
         server.setWorldSize(simulation.config().worldSize());
         publishGeometry(simulation, server);
-        server.publishEntityFrame();
         simulation.addTopologyListener(server.getTopologyEventStream());
         server.setDensityMonitor(simulation.densityMonitor());
         // The page shows what the demo will do with each bubble; the monitor's own states (it knows
@@ -128,9 +129,85 @@ public final class PredatorPreyGridDemo {
         // After a split or collapse the browser needs the new cell outlines. The event itself has
         // already been streamed (the executor fires it inside execute()), so the page can animate it.
         simulation.setTopologyChangeHook(() -> publishGeometry(simulation, server));
-        // One entity frame per tick, built after movement and topology changes are done, so a frame
-        // holds every entity once.
-        simulation.setTickHook(server::publishEntityFrame);
+        // One entity frame and one status per tick, built on the tick thread after movement and topology changes are done,
+        // so a frame holds every entity once and every box and counter is read between ticks. Boxes lag the apply
+        // phase by one tick, except a leaf made by this tick's topology phase, which the simulation has snapshotted.
+        var status = new Status();
+        server.publishEntityFrame(simulation.currentTick());
+        server.publishStatus(status.build(simulation));
+        simulation.setTickHook(() -> {
+            server.publishEntityFrame(simulation.currentTick());
+            server.publishStatus(status.build(simulation));
+        });
+    }
+
+    /**
+     * Builds the demo's status ({@code GET /api/status}) after each tick, on the tick thread. It remembers the refusal
+     * counts of the previous status to give the change since it, so it must be asked once per tick.
+     * <p>
+     * Per leaf: {@code ghostsHeld} and {@code ghostsSent} (of the last tick), {@code splitsRefusedByClearance} (over the
+     * leaf's life) and {@code splitsRefusedByClearanceThisTick}, {@code entities} (held now), {@code entityBoxEmpty}
+     * and {@code entityBoxVolume} (the volume of {@code entityBox()}, 0 when it is empty or flat). The box is the
+     * snapshot's, so it lags the entities by the moves of the tick's apply phase.
+     * <p>
+     * For the run: {@code tick}, {@code topologyCheckInterval}, {@code rMax}, {@code movesRefusedNonFinite},
+     * {@code slackBeyondClearance}, {@code advertsFromNonCandidates}, and {@code splitsRefusedByClearance} with its
+     * {@code total}, {@code thisTick} and {@code unit}. The unit of that count is a leaf-check, not a split: a crowded
+     * leaf that cannot split adds 1 at every topology check, so the total depends on {@code topologyCheckInterval}.
+     * The simulation's {@code splitsFailed()} leaves refusals out; {@code TopologyMetrics}' failed-split total has them in.
+     */
+    static final class Status {
+        private long totalBefore;
+        private Map<UUID, Long> perLeafBefore = Map.of();
+
+        Map<String, Object> build(PredatorPreyGridSimulation simulation) {
+            var leaves = new ArrayList<Map<String, Object>>();
+            var perLeafNow = new HashMap<UUID, Long>();
+            for (var bubble : simulation.grid().getAllBubbles()) {
+                var id = bubble.id();
+                var box = bubble.entityBox();
+                long refused = simulation.splitsRefusedByClearance(id);
+                perLeafNow.put(id, refused);
+                var leaf = new LinkedHashMap<String, Object>();
+                leaf.put("id", id.toString());
+                leaf.put("entities", bubble.entityCount());
+                leaf.put("ghostsHeld", simulation.ghostsHeld(id));
+                leaf.put("ghostsSent", simulation.ghostsSent(id));
+                leaf.put("splitsRefusedByClearance", refused);
+                leaf.put("splitsRefusedByClearanceThisTick", refused - perLeafBefore.getOrDefault(id, 0L));
+                leaf.put("entityBoxEmpty", box.empty());
+                leaf.put("entityBoxVolume", volume(box));
+                leaves.add(leaf);
+            }
+            long total = simulation.splitsRefusedByClearance();
+            var refusals = new LinkedHashMap<String, Object>();
+            refusals.put("total", total);
+            refusals.put("thisTick", total - totalBefore);
+            refusals.put("unit", "leaf-checks: one for each leaf that cannot be split, at each topology check (every "
+                                 + simulation.config().topologyCheckInterval() + " ticks)");
+            totalBefore = total;
+            perLeafBefore = perLeafNow;
+
+            var status = new LinkedHashMap<String, Object>();
+            status.put("tick", simulation.currentTick());
+            status.put("topologyCheckInterval", simulation.config().topologyCheckInterval());
+            status.put("rMax", simulation.maxSensingRadius());
+            status.put("movesRefusedNonFinite", simulation.movesRefusedNonFinite());
+            status.put("slackBeyondClearance", simulation.slackBeyondClearance());
+            status.put("advertsFromNonCandidates", simulation.advertsFromNonCandidates());
+            status.put("splitsRefusedByClearance", refusals);
+            status.put("bubbles", leaves);
+            return status;
+        }
+
+        private static double volume(EntityBox box) {
+            if (box.empty()) {
+                return 0.0;
+            }
+            var min = box.min();
+            var max = box.max();
+            return (double) (max.x - min.x) * (max.y - min.y) * (max.z - min.z);
+        }
     }
 
     /** Sends the server each leaf's tetrahedron (raw Tetree coordinates), type and inscribed-sphere data. */

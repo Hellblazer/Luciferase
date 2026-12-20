@@ -8,6 +8,7 @@
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { boxPlacement, readEntityBoxes, statusRows } from './predator-prey-grid-boxes.js';
 
 // ============================================================================
 // Constants
@@ -35,6 +36,12 @@ const ENTITY_SIZES = {
     'PREDATOR': ENTITY_SIZE * 1.5,
     'DEFAULT': ENTITY_SIZE
 };
+
+// The leaves (the partition's cells) are drawn faintly so the entity boxes, which are what the ghost rule reads,
+// stand out against them. The outline breathes by LEAF_PULSE around these.
+const LEAF_LINE_OPACITY = 0.22;
+const LEAF_GLOW_OPACITY = 0.08;
+const LEAF_PULSE = 0.05;
 
 // ============================================================================
 // Scene Setup
@@ -339,7 +346,7 @@ function createBubbleBoundary(bubble) {
         edges,
         new THREE.LineBasicMaterial({
             color: 0x00ffff,  // Bright cyan
-            opacity: 0.9,      // Much more opaque
+            opacity: LEAF_LINE_OPACITY,
             transparent: true,
             linewidth: 4       // Thicker lines
         })
@@ -350,7 +357,7 @@ function createBubbleBoundary(bubble) {
         edges.clone(),
         new THREE.LineBasicMaterial({
             color: 0x00ff00,   // Bright green glow
-            opacity: 0.6,      // Strong glow
+            opacity: LEAF_GLOW_OPACITY,
             transparent: true,
             linewidth: 8,      // Thick glow
             depthWrite: false
@@ -371,8 +378,8 @@ function createBubbleBoundary(bubble) {
     // Store animation data (higher base opacity)
     group.userData = {
         phase: Math.random() * Math.PI * 2,
-        baseOpacity: 0.9,
-        glowBaseOpacity: 0.6
+        baseOpacity: LEAF_LINE_OPACITY,
+        glowBaseOpacity: LEAF_GLOW_OPACITY
     };
 
     scene.add(group);
@@ -442,7 +449,7 @@ function createBoxBoundary(vertices, tetType) {
         edgeGeometry,
         new THREE.LineBasicMaterial({
             color: color,      // Type-specific color
-            opacity: 0.9,      // Much more opaque
+            opacity: LEAF_LINE_OPACITY,
             transparent: true,
             linewidth: 4       // Thicker lines
         })
@@ -453,7 +460,7 @@ function createBoxBoundary(vertices, tetType) {
         edgeGeometry.clone(),
         new THREE.LineBasicMaterial({
             color: color,      // Same color as main line
-            opacity: 0.4,      // Lighter glow
+            opacity: LEAF_GLOW_OPACITY,
             transparent: true,
             linewidth: 8,      // Thick glow
             depthWrite: false
@@ -468,8 +475,8 @@ function createBoxBoundary(vertices, tetType) {
     // Store animation data
     group.userData = {
         phase: Math.random() * Math.PI * 2,
-        baseOpacity: 0.9,
-        glowBaseOpacity: 0.6
+        baseOpacity: LEAF_LINE_OPACITY,
+        glowBaseOpacity: LEAF_GLOW_OPACITY
     };
 
     scene.add(group);
@@ -512,7 +519,7 @@ function createTetrahedronBoundary(vertices, tetType) {
         edgeGeometry,
         new THREE.LineBasicMaterial({
             color: color,      // Type-specific color
-            opacity: 0.9,      // Much more opaque
+            opacity: LEAF_LINE_OPACITY,
             transparent: true,
             linewidth: 4       // Thicker lines
         })
@@ -523,7 +530,7 @@ function createTetrahedronBoundary(vertices, tetType) {
         edgeGeometry.clone(),
         new THREE.LineBasicMaterial({
             color: color,      // Same color as main line
-            opacity: 0.4,      // Lighter glow
+            opacity: LEAF_GLOW_OPACITY,
             transparent: true,
             linewidth: 8,      // Thick glow
             depthWrite: false
@@ -538,8 +545,8 @@ function createTetrahedronBoundary(vertices, tetType) {
     // Store animation data (higher base opacity)
     group.userData = {
         phase: Math.random() * Math.PI * 2,
-        baseOpacity: 0.9,
-        glowBaseOpacity: 0.6
+        baseOpacity: LEAF_LINE_OPACITY,
+        glowBaseOpacity: LEAF_GLOW_OPACITY
     };
 
     scene.add(group);
@@ -705,10 +712,12 @@ function connectWebSockets() {
         if (data.entities) {
             updateEntities(data.entities);
         }
+        updateEntityBoxes(data.entityBoxes);
     };
 
     entityWs.onclose = () => {
         console.log('Entity WebSocket disconnected');
+        updateEntityBoxes(undefined);  // the boxes would otherwise stay on screen, frozen
         updateStatus(false);
         attemptReconnect();
     };
@@ -996,7 +1005,7 @@ function updateBubbleBoundaryColor(bubbleId, densityState) {
                 child.userData.isPulsing = true;
             } else {
                 child.userData.isPulsing = false;
-                child.material.opacity = child.userData.baseOpacity || 0.9;
+                child.material.opacity = child.userData.baseOpacity || LEAF_LINE_OPACITY;
             }
         }
     });
@@ -1085,6 +1094,124 @@ function updateEntities(entities) {
     document.getElementById('stat-prey').textContent = preyCount;
     document.getElementById('stat-predators').textContent = predatorCount;
 }
+
+// ============================================================================
+// Entity boxes and reach (RDR-024)
+// ============================================================================
+
+// Every entity frame carries each leaf's entity box (the tight box around the entities it owned at its last snapshot)
+// and R (the largest distance at which one of its entities senses another). The box is drawn clearly. The reach, the
+// box grown by R, is drawn only when the toggle is on: it is an explanation of where ghosts come from and it covers
+// more space than the ghost set does, because the ghost rule also looks at each receiving leaf and its entities.
+const ENTITY_BOX_COLOR = 0xffffff;
+const REACH_COLOR = 0xff7a00;  // saturated orange: clearly not the white of the entity boxes
+const MIN_BOX_EDGE_FRACTION = 0.004;  // a box around one entity or a flat group is drawn at least this fraction of the world
+const unitBoxEdges = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
+const entityBoxObjects = new Map();   // bubble id -> { box, reach }
+// The checkbox is the one source of the default (unchecked in the HTML, autocomplete off), so the script cannot disagree with it.
+let reachVisible = document.getElementById('toggle-reach').checked;
+
+function createBoxLines(color, opacity) {
+    return new THREE.LineSegments(
+        unitBoxEdges,
+        new THREE.LineBasicMaterial({ color: color, opacity: opacity, transparent: true, depthWrite: false })
+    );
+}
+
+function placeBox(object, placement) {
+    object.position.set(placement.cx, placement.cy, placement.cz);
+    object.scale.set(placement.sx, placement.sy, placement.sz);
+}
+
+function removeEntityBoxObjects(objects) {
+    for (const line of [objects.box, objects.reach]) {
+        scene.remove(line);
+        line.material.dispose();  // the geometry is shared and stays
+    }
+}
+
+// Draws the boxes of one frame. A leaf whose box is empty has none drawn, and a leaf that is not in the frame loses
+// the one it had. A frame without entityBoxes (another server) clears them all.
+function updateEntityBoxes(entityBoxes) {
+    const entries = readEntityBoxes(entityBoxes);
+    const minEdge = worldSize > 0 ? MIN_BOX_EDGE_FRACTION * worldSize : 1;
+    const live = new Set();
+    for (const entry of entries) {
+        if (entry.empty) {
+            continue;
+        }
+        live.add(entry.id);
+        let objects = entityBoxObjects.get(entry.id);
+        if (!objects) {
+            objects = { box: createBoxLines(ENTITY_BOX_COLOR, 0.95), reach: createBoxLines(REACH_COLOR, 0.9) };
+            scene.add(objects.box);
+            scene.add(objects.reach);
+            entityBoxObjects.set(entry.id, objects);
+        }
+        placeBox(objects.box, boxPlacement(entry.min, entry.max, 0, minEdge));
+        placeBox(objects.reach, boxPlacement(entry.min, entry.max, entry.r, minEdge));
+        objects.reach.visible = reachVisible;
+    }
+    for (const [id, objects] of entityBoxObjects) {
+        if (!live.has(id)) {
+            removeEntityBoxObjects(objects);
+            entityBoxObjects.delete(id);
+        }
+    }
+}
+
+document.getElementById('toggle-reach').addEventListener('change', (event) => {
+    reachVisible = event.target.checked;
+    entityBoxObjects.forEach(objects => {
+        objects.reach.visible = reachVisible;
+    });
+});
+
+// The demo's counters (GET /api/status), polled once a second: the leaves' ghosts and refused splits, and the
+// run's refusals. Rows are built by statusRows() from the JSON; a failed poll leaves the last rows as they were.
+const STATUS_POLL_MS = 1000;
+let statusPollInFlight = false;   // a poll is skipped while the previous fetch has not answered
+let statusPollFailing = false;    // a failure is logged once, until a poll succeeds again
+
+function refreshStatus() {
+    if (statusPollInFlight) {
+        return;
+    }
+    statusPollInFlight = true;
+    fetch(`${window.location.protocol}//${window.location.host}/api/status`)
+        .then(response => response.ok ? response.json() : null)
+        .then(status => {
+            statusPollFailing = false;
+            if (!status) {
+                return;
+            }
+            const container = document.getElementById('status-rows');
+            container.innerHTML = '';
+            statusRows(status).forEach(([label, text]) => {
+                const row = document.createElement('div');
+                row.className = 'stat-row';
+                const name = document.createElement('span');
+                name.className = 'stat-label';
+                name.textContent = label;
+                const value = document.createElement('span');
+                value.className = 'stat-value';
+                value.textContent = text;
+                row.appendChild(name);
+                row.appendChild(value);
+                container.appendChild(row);
+            });
+        })
+        .catch(error => {
+            if (!statusPollFailing) {
+                console.warn('Status poll failed (logged once until it recovers):', error);
+            }
+            statusPollFailing = true;
+        })
+        .finally(() => {
+            statusPollInFlight = false;
+        });
+}
+setInterval(refreshStatus, STATUS_POLL_MS);
 
 // ============================================================================
 // UI Controls
@@ -1360,7 +1487,7 @@ function animate() {
                     // Faster, more prominent pulsing for critical states
                     child.userData.pulsePhase = (child.userData.pulsePhase || 0) + deltaTime * 0.003;
                     const pulse = 0.5 + Math.sin(child.userData.pulsePhase * Math.PI * 2) * 0.4;
-                    child.material.opacity = (child.userData.baseOpacity || 0.9) * (0.6 + pulse * 0.4);
+                    child.material.opacity = (child.userData.baseOpacity || LEAF_LINE_OPACITY) * (0.6 + pulse * 0.4);
                 }
             });
             const pulse = Math.sin(time * 0.5 + phase) * 0.5 + 0.5; // 0.0 to 1.0
@@ -1370,10 +1497,10 @@ function animate() {
             const glowLine = boundary.children[1];
 
             if (line && line.material) {
-                line.material.opacity = boundary.userData.baseOpacity + pulse * 0.2;
+                line.material.opacity = boundary.userData.baseOpacity + pulse * LEAF_PULSE;
             }
             if (glowLine && glowLine.material) {
-                glowLine.material.opacity = boundary.userData.glowBaseOpacity + pulse * 0.25;
+                glowLine.material.opacity = boundary.userData.glowBaseOpacity + pulse * LEAF_PULSE;
             }
         }
     });
