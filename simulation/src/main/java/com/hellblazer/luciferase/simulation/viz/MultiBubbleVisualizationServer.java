@@ -346,10 +346,14 @@ public class MultiBubbleVisualizationServer {
      * {@link EnhancedBubble#entityBox()} is empty, with no corner numbers (the empty box has infinite corners, which
      * JSON cannot hold), and otherwise {@code {"id":bubbleId,"empty":false,"min":{x,y,z},"max":{x,y,z},"r":R}}: the
      * box's corners and R, which is {@link EnhancedBubble#sensingReach()}, the largest sensing radius of the entities
-     * the box was built from. The reach of the bubble is that box grown by R; it is not sent.
+     * the box was built from. The reach of the bubble is that box grown by R; it is not sent. An infinite R (JSON cannot
+     * hold it) is sent as {@code "rUnbounded":true} with no {@code "r"}, so it does not read as a bubble that senses nothing;
+     * the demo cannot produce one.
      * <p>
-     * <b>How current the boxes are.</b> Box and R are the ones recorded at the bubble's last snapshot, not read from
-     * the entities, so they agree with each other and with the advert the bubble sent that tick. They lag the entities
+     * <b>How current the boxes are.</b> Box and R are the ones recorded at the bubble's last snapshot, read together as one
+     * value ({@link EnhancedBubble#boxAndReach()}), not read from the entities, so they always agree with each other. They
+     * agree with the advert the bubble sent that tick when it sent one; a leaf a split or collapse made that tick sent
+     * none, and its box and R are the ones the demo recorded when it was made. They lag the entities
      * by the moves made since, and the frame shows two stale cases of an older leaf as they are: a leaf that was empty
      * at its snapshot and took entities in the apply phase is sent as {@code {"empty":true}} (its entities are in
      * {@code entities} under its {@code bubbleId}); a leaf emptied by the apply phase keeps its non-empty box and R
@@ -641,22 +645,21 @@ public class MultiBubbleVisualizationServer {
         for (int i = 0; i < bubbles.size(); i++) {
             var bubble = bubbles.get(i);
             var records = bubble.getAllEntityRecords();
-            var box = bubble.entityBox(); // one read: the entry below is this value
+            var boxAndReach = bubble.boxAndReach(); // one read: the entry below is this value, box and R together
+            var box = boxAndReach.box();
             for (var record : records) {
                 if (!firstEntity) entities.append(",");
                 firstEntity = false;
                 var type = record.content() instanceof EntityType entityType ? entityType.name() : "DEFAULT";
-                entities.append("{\"id\":\"").append(record.id()).append("\",")
+                entities.append("{\"id\":");
+                appendJsonString(entities, record.id());
+                entities.append(",")
                         .append("\"x\":").append(record.position().x).append(",")
                         .append("\"y\":").append(record.position().y).append(",")
                         .append("\"z\":").append(record.position().z).append(",")
                         .append("\"type\":\"").append(type).append("\",")
                         .append("\"bubbleId\":\"").append(bubble.id()).append("\"}");
             }
-            // R as recorded with the box. It is never negative or NaN; an infinite one is sent as 0 because JSON
-            // cannot hold it.
-            float reach = bubble.sensingReach();
-            float radius = Float.isFinite(reach) ? reach : 0f;
             if (i > 0) boxes.append(",");
             boxes.append("{\"id\":\"").append(bubble.id()).append("\",");
             if (box.empty()) {
@@ -666,8 +669,15 @@ public class MultiBubbleVisualizationServer {
                 var max = box.max();
                 boxes.append("\"empty\":false,")
                      .append("\"min\":{\"x\":").append(min.x).append(",\"y\":").append(min.y).append(",\"z\":").append(min.z).append("},")
-                     .append("\"max\":{\"x\":").append(max.x).append(",\"y\":").append(max.y).append(",\"z\":").append(max.z).append("},")
-                     .append("\"r\":").append(radius).append("}");
+                     .append("\"max\":{\"x\":").append(max.x).append(",\"y\":").append(max.y).append(",\"z\":").append(max.z).append("},");
+                // R is never negative or NaN. An infinite one is not a JSON number and must not read as "senses nothing" (0):
+                // it is sent as a marker and no "r".
+                float reach = boxAndReach.reach();
+                if (Float.isFinite(reach)) {
+                    boxes.append("\"r\":").append(reach).append("}");
+                } else {
+                    boxes.append("\"rUnbounded\":true}");
+                }
             }
         }
         var sb = new StringBuilder(entities.length() + boxes.length() + 64);
@@ -677,6 +687,31 @@ public class MultiBubbleVisualizationServer {
         }
         sb.append("\"entities\":[").append(entities).append("],\"entityBoxes\":[").append(boxes).append("]}");
         return sb.toString();
+    }
+
+    /** Appends {@code value} as a JSON string: quoted, with {@code "}, {@code \\} and control characters escaped. */
+    static void appendJsonString(StringBuilder out, String value) {
+        out.append('"');
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            switch (c) {
+                case '"' -> out.append("\\\"");
+                case '\\' -> out.append("\\\\");
+                case '\n' -> out.append("\\n");
+                case '\r' -> out.append("\\r");
+                case '\t' -> out.append("\\t");
+                case '\b' -> out.append("\\b");
+                case '\f' -> out.append("\\f");
+                default -> {
+                    if (c < 0x20) {
+                        out.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        out.append(c);
+                    }
+                }
+            }
+        }
+        out.append('"');
     }
 
     private String bubbleBoundariesToJson() {

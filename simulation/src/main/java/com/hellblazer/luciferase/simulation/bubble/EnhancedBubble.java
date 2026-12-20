@@ -89,16 +89,27 @@ public class EnhancedBubble implements AutoCloseable {
     private volatile TetreeKey<?> spatialKey;
 
     /**
-     * The entity box of the last snapshot taken of this bubble ({@link #recordSnapshot}); {@link EntityBox#EMPTY}
-     * until the first one.
+     * The entity box and R of the last snapshot taken of this bubble ({@link #recordSnapshot}), in one immutable object
+     * behind one reference, so a reader off the tick thread sees the box and the R of one snapshot and never a new box with
+     * the old R. {@link EntityBox#EMPTY} and 0 until the first snapshot.
      */
-    private volatile EntityBox entityBox = EntityBox.EMPTY;
+    private volatile BoxAndReach boxAndReach = BoxAndReach.NONE;
 
     /**
-     * R of the last snapshot taken of this bubble ({@link #recordSnapshot}): the largest sensing radius of the records
-     * the {@link #entityBox} was built from; 0 until the first snapshot and for an empty one.
+     * The entity box and R of one snapshot of a bubble: R is the largest sensing radius of the records the box was built from,
+     * 0 for an empty box.
+     *
+     * @param box   the box; never null
+     * @param reach R, zero or greater
      */
-    private volatile float sensingReach;
+    public record BoxAndReach(EntityBox box, float reach) {
+        /** What a bubble holds before its first snapshot. */
+        public static final BoxAndReach NONE = new BoxAndReach(EntityBox.EMPTY, 0f);
+
+        public BoxAndReach {
+            Objects.requireNonNull(box, "box");
+        }
+    }
 
     /**
      * Create an enhanced bubble with spatial indexing and monitoring.
@@ -245,7 +256,7 @@ public class EnhancedBubble implements AutoCloseable {
      * <b>It is the box taken at this bubble's last snapshot, and nothing newer.</b> It is computed at the snapshot,
      * from the snapshot's positions, and does not follow a move, an add, a take or a split that happens afterwards;
      * it changes only when {@link #recordSnapshot} is called with the next snapshot. The demo records a snapshot of
-     * every leaf at the start of each tick, of every leaf it has spawned into at construction, and of every leaf a
+     * every leaf at the start of each tick, of every leaf at construction (after the spawn), and of every leaf a
      * split or collapse made when the topology phase ends. After the tick's apply phase an older leaf's box therefore
      * lags its positions by one tick.
      * <p>
@@ -267,7 +278,7 @@ public class EnhancedBubble implements AutoCloseable {
      * @return the box; never null
      */
     public EntityBox entityBox() {
-        return entityBox;
+        return boxAndReach.box();
     }
 
     /**
@@ -279,7 +290,18 @@ public class EnhancedBubble implements AutoCloseable {
      * @return R, zero or greater
      */
     public float sensingReach() {
-        return sensingReach;
+        return boxAndReach.reach();
+    }
+
+    /**
+     * The box and R of this bubble's last snapshot as one value: one read of one reference. A reader that needs both
+     * (the entity frame the server sends from a thread other than the tick's) takes them here, since two calls, to
+     * {@link #entityBox()} and {@link #sensingReach()}, can straddle a {@link #recordSnapshot}.
+     *
+     * @return the box and R; never null
+     */
+    public BoxAndReach boxAndReach() {
+        return boxAndReach;
     }
 
     /**
@@ -298,8 +320,7 @@ public class EnhancedBubble implements AutoCloseable {
                                                + (snapshot.ownerId() == null ? "no bubble (a bare list of records)"
                                                                              : "bubble " + snapshot.ownerId()));
         }
-        entityBox = snapshot.entityBox();
-        sensingReach = snapshot.sensingReach();
+        boxAndReach = new BoxAndReach(snapshot.entityBox(), snapshot.sensingReach());
     }
 
     /**

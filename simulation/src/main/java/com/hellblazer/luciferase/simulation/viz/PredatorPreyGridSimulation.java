@@ -729,7 +729,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     /**
      * Records, for each of {@code bubbles}, a snapshot of the records it holds now, so its entity box is the tight box
-     * of those records. The demo does this for the leaves it has spawned into, and for the leaves a split or collapse
+     * of those records. The demo does this for every leaf at construction, after the spawn, and for the leaves a split or collapse
      * made at the end of the topology phase; every other box is taken by the next tick's snapshot phase.
      */
     private void recordSnapshots(Collection<EnhancedBubble> bubbles) {
@@ -776,12 +776,13 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         // Read once per tick: the smallest leaf present, as Clearance.require reads it for the sensing radius.
         float smallestClearance = Clearance.ofSmallestLeaf(grid);
         for (var snapshot : snapshots) {
-            var box = snapshot.bubble().entityBox();
+            var boxAndReach = snapshot.bubble().boxAndReach(); // one read: R is the one recorded with the box
+            var box = boxAndReach.box();
             if (box.empty()) {
                 continue;
             }
             var leaf = Tet.tetrahedron(snapshot.key());
-            float radius = snapshot.bubble().sensingReach(); // R, recorded with the box from the same snapshot
+            float radius = boxAndReach.reach();
             double leafSlack = 0.0;
             for (var r : snapshot.frozen().records()) {
                 // Zero for an entity inside the leaf, which every entity is unless a split gave it to its nearest child.

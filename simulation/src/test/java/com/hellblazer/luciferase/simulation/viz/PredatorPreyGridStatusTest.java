@@ -312,6 +312,15 @@ class PredatorPreyGridStatusTest {
             var boxes = get(server.port(), "/predator-prey-grid-boxes.js");
             assertEquals(200, boxes.statusCode());
             assertTrue(boxes.body().contains("export function boxPlacement"), "the pure functions are served");
+            // Source-text pins, the only kind of page test the repository has (no JavaScript runs in a test): the status poll
+            // aborts a request that never answers, and clears its timer whichever way the request ends (Luciferase-tdfpz).
+            var body = script.body();
+            assertTrue(body.contains("new AbortController()") && body.contains("{ signal: controller.signal }")
+                       && body.contains("controller.abort()"), "the status fetch carries an abort signal");
+            assertTrue(Pattern.compile("(?s)\\.finally\\(\\(\\) => \\{\\s*clearTimeout\\(timeout\\);\\s*statusPollInFlight = false;")
+                              .matcher(body).find(), "the timer is cleared and the in-flight flag released in finally");
+            assertTrue(body.contains("reachGrowth(entry, worldSize)") && boxes.body().contains("rUnbounded"),
+                       "the page reads and draws an unbounded reach");
         } finally {
             server.stop();
         }
