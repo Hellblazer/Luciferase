@@ -20,7 +20,7 @@ class ClientRateLimiterTest {
 
     @Test
     void testRateLimit_withinLimit() {
-        var clock = new TestClock();
+        var clock = new TestClock(1_000_000L);
         clock.setTime(1000L);
         var limiter = new ClientRateLimiter(3, clock);
 
@@ -37,7 +37,7 @@ class ClientRateLimiterTest {
 
     @Test
     void testRateLimit_windowReset() {
-        var clock = new TestClock();
+        var clock = new TestClock(1_000_000L);
         clock.setTime(1000L);
         var limiter = new ClientRateLimiter(3, clock);
 

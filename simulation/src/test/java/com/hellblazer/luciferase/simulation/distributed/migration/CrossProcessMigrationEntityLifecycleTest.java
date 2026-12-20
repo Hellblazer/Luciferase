@@ -17,7 +17,7 @@
 
 package com.hellblazer.luciferase.simulation.distributed.migration;
 
-import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.common.time.TestClock;
 import javax.vecmath.Point3d;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -283,7 +283,7 @@ class CrossProcessMigrationEntityLifecycleTest {
      */
     @Test
     void testOrphanCleanupCompletesFuturePromptly() throws Exception {
-        var testClock = new SimpleTestClock(1_000L);
+        var testClock = new TestClock(1_000L);
         migration.setClock(testClock);
 
         var entityId = "orphan-entity";
@@ -355,31 +355,6 @@ class CrossProcessMigrationEntityLifecycleTest {
     }
 
     // ===== Helper Classes =====
-
-    /**
-     * Minimal controllable clock for deterministic testing (local to avoid cross-module deps).
-     */
-    private static class SimpleTestClock implements Clock {
-        private volatile long millis;
-
-        SimpleTestClock(long initialMillis) {
-            this.millis = initialMillis;
-        }
-
-        void advance(long deltaMs) {
-            millis += deltaMs;
-        }
-
-        @Override
-        public long currentTimeMillis() {
-            return millis;
-        }
-
-        @Override
-        public long nanoTime() {
-            return millis * 1_000_000L;
-        }
-    }
 
     /**
      * Test bubble reference that implements TestableEntityStore.

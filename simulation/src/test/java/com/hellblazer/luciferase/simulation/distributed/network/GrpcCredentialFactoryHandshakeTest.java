@@ -9,6 +9,7 @@
 package com.hellblazer.luciferase.simulation.distributed.network;
 
 import com.hellblazer.luciferase.common.grpc.GrpcCredentialFactory;
+import com.hellblazer.luciferase.common.testing.TestCredentials;
 import com.hellblazer.luciferase.common.grpc.PeerVerifier;
 import com.hellblazer.luciferase.lucien.distributed.migration.proto.BubbleMigrationServiceGrpc;
 import com.hellblazer.luciferase.lucien.distributed.migration.proto.HealthCheckRequest;
@@ -21,14 +22,8 @@ import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.Test;
 
-import java.io.ByteArrayInputStream;
-import java.nio.charset.StandardCharsets;
-import java.security.KeyFactory;
 import java.security.PrivateKey;
-import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
-import java.security.spec.PKCS8EncodedKeySpec;
-import java.util.Base64;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
@@ -56,33 +51,13 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 class GrpcCredentialFactoryHandshakeTest {
 
-    // Throwaway EC self-signed cert (CN=luciferase-test) + PKCS8 key. Test fixtures only.
-    private static final String CERT_PEM = """
-        -----BEGIN CERTIFICATE-----
-        MIIBxTCCAWugAwIBAgIUSJNl7QU354hZbcNYf3iUuWi26HswCgYIKoZIzj0EAwIw
-        NzEYMBYGA1UEAwwPbHVjaWZlcmFzZS10ZXN0MRswGQYKCZImiZPyLGQBAQwLdGVz
-        dC1tZW1iZXIwIBcNMjYwNTI1MTU0MTU5WhgPMjEyNjA1MDExNTQxNTlaMDcxGDAW
-        BgNVBAMMD2x1Y2lmZXJhc2UtdGVzdDEbMBkGCgmSJomT8ixkAQEMC3Rlc3QtbWVt
-        YmVyMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAElsNuMitnEFzulXZDXJhkHqbC
-        kWDr/hcDRLvPtXrXSYpJOmEKB7YDBzTtZsiWxlAKP281bMzDRixltHkGNm/w7KNT
-        MFEwHQYDVR0OBBYEFENQByxeLJtrYTtNlKKWrIBhg5HkMB8GA1UdIwQYMBaAFENQ
-        ByxeLJtrYTtNlKKWrIBhg5HkMA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwID
-        SAAwRQIhALpV3QSUouQ6F5vNtCF5H7jEGwHFzmVeXQpBIfYdoFulAiAMkz16j7tV
-        rrMLPIOdjMe2d4NGkUSfnwX/S9EW1TQntw==
-        -----END CERTIFICATE-----
-        """;
-    private static final String KEY_B64 =
-        "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgsAplYmfGNfNKlgBP"
-        + "7Mo+lZNJFSrI0ydYoGs3NYyvpKmhRANCAASWw24yK2cQXO6VdkNcmGQepsKRYOv+"
-        + "FwNEu8+1etdJikk6YQoHtgMHNO1myJbGUAo/bzVszMNGLGW0eQY2b/Ds";
-
-    private static X509Certificate cert() throws Exception {
-        return (X509Certificate) CertificateFactory.getInstance("X.509")
-            .generateCertificate(new ByteArrayInputStream(CERT_PEM.getBytes(StandardCharsets.UTF_8)));
+    // The EC key pair and self-signed certificate (CN=luciferase-test) are generated once per JVM by the common
+    // test-jar's TestCredentials; none is checked in.
+    private static X509Certificate cert() {
+        return TestCredentials.certificate();
     }
-    private static PrivateKey key() throws Exception {
-        return KeyFactory.getInstance("EC").generatePrivate(
-            new PKCS8EncodedKeySpec(Base64.getDecoder().decode(KEY_B64)));
+    private static PrivateKey key() {
+        return TestCredentials.privateKey();
     }
 
     private static final class HealthImpl extends BubbleMigrationServiceGrpc.BubbleMigrationServiceImplBase {

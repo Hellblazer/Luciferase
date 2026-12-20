@@ -3,12 +3,15 @@ package com.hellblazer.luciferase.portal.mesh.util;
 
 import com.hellblazer.luciferase.portal.mesh.polyhedra.Polyhedron;
 import com.hellblazer.luciferase.portal.mesh.polyhedra.plato.Cube;
+import com.hellblazer.luciferase.portal.mesh.polyhedra.plato.Dodecahedron;
 import com.hellblazer.luciferase.portal.mesh.polyhedra.plato.Tetrahedron;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import javax.vecmath.Vector3d;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -338,6 +341,219 @@ class CanonicalizeTest {
                    "Off-origin divergence guard must fire for an off-origin massively-distorted mesh. " +
                    "v0 moved by " + delta.length() + " — guard likely disabled by origin-relative radius. " +
                    "This pins the centroid-relative fix in meanVertexRadius().");
+    }
+
+
+    // ---- Threshold-based paths: planarize(Polyhedron,double) and adjust(Polyhedron,double) (bead Luciferase-fiyuw) ----
+
+    private static Cube perturbedCube() {
+        Cube cube = new Cube(2.0);
+        List<Vector3d> perturbed = new ArrayList<>();
+        for (int i = 0; i < cube.getVertexPositions().size(); i++) {
+            var v = new Vector3d(cube.getVertexPositions().get(i));
+            if (i == 0) {
+                v.x += 0.4;
+                v.y += 0.3;
+            }
+            perturbed.add(v);
+        }
+        cube.setVertexPositions(perturbed);
+        return cube;
+    }
+
+    private static double maxDisplacement(List<Vector3d> a, List<Vector3d> b) {
+        double max = 0.0;
+        for (int i = 0; i < a.size(); i++) {
+            max = Math.max(max, VectorMath.diff(a.get(i), b.get(i)).length());
+        }
+        return max;
+    }
+
+    /**
+     * The threshold loop must measure the displacement of the iteration it just computed.  The old code compared
+     * the polyhedron's current positions against a copy of themselves, so maxChange was always 0 and the loop
+     * stopped after its first pass whatever the threshold.
+     */
+    @Test
+    @Timeout(60)
+    void planarizeThresholdKeepsIteratingWhileVerticesMove() {
+        var cube = perturbedCube();
+        var before = Struct.copyVectorList(cube.getVertexPositions());
+
+        int iterations = Canonicalize.planarize(cube, 1e-9);
+
+        assertTrue(iterations >= 1, "The first pass moves vertices by far more than 1e-9, so the loop must run on; got " + iterations);
+        assertTrue(maxDisplacement(before, cube.getVertexPositions()) > 1e-3, "Vertices must have moved");
+    }
+
+    private static Dodecahedron perturbedDodecahedron() {
+        var dodecahedron = new Dodecahedron(1.0);
+        var random = new Random(7);
+        var perturbed = new ArrayList<Vector3d>();
+        for (var position : dodecahedron.getVertexPositions()) {
+            var v = new Vector3d(position);
+            v.x += 0.4 * (random.nextDouble() - 0.5);
+            v.y += 0.4 * (random.nextDouble() - 0.5);
+            v.z += 0.4 * (random.nextDouble() - 0.5);
+            perturbed.add(v);
+        }
+        dodecahedron.setVertexPositions(perturbed);
+        return dodecahedron;
+    }
+
+    /**
+     * Once the loop stops on the threshold, one more pass must move no vertex by more than the threshold.  A
+     * perturbed dodecahedron needs several passes to converge; with the old self-comparison the loop stopped
+     * after one pass, and an extra pass then moved a vertex by about 0.06.  (A perturbed cube converges in one
+     * pass, so it cannot tell the two apart.)
+     */
+    @Test
+    @Timeout(60)
+    void planarizeThresholdStopsOnlyAtConvergence() {
+        var dodecahedron = perturbedDodecahedron();
+
+        int iterations = Canonicalize.planarize(dodecahedron, 1e-6);
+        var converged = Struct.copyVectorList(dodecahedron.getVertexPositions());
+        Canonicalize.planarize(dodecahedron, 1);
+
+        assertTrue(iterations > 1, "The perturbed dodecahedron needs several passes; got " + iterations);
+        assertTrue(maxDisplacement(converged, dodecahedron.getVertexPositions()) <= 1e-5,
+                   "A further pass moved a vertex by more than the stopping threshold allows");
+    }
+
+    /**
+     * A threshold of zero or less is never met: a settled vertex has maxChange == 0.0, and 0.0 is not below 0.0.
+     * The loop would spin, so the call is refused.  The test runs on a separate thread, so that a regression
+     * fails after the timeout instead of hanging the build.
+     */
+    @Test
+    @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void adjustRefusesAThresholdThatCannotBeMet() {
+        var dodecahedron = perturbedDodecahedron();
+
+        assertThrows(IllegalArgumentException.class, () -> Canonicalize.adjust(dodecahedron, 0.0));
+        assertThrows(IllegalArgumentException.class, () -> Canonicalize.adjust(dodecahedron, -1.0));
+        assertThrows(IllegalArgumentException.class, () -> Canonicalize.adjust(dodecahedron, Double.NaN));
+    }
+
+    @Test
+    @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void planarizeRefusesAThresholdThatCannotBeMet() {
+        var dodecahedron = perturbedDodecahedron();
+
+        assertThrows(IllegalArgumentException.class, () -> Canonicalize.planarize(dodecahedron, 0.0));
+        assertThrows(IllegalArgumentException.class, () -> Canonicalize.planarize(dodecahedron, -1.0));
+        assertThrows(IllegalArgumentException.class, () -> Canonicalize.planarize(dodecahedron, Double.NaN));
+    }
+
+    /**
+     * The iteration cap stops a loop that never reaches its threshold.  A threshold of 1e-12 is far below what the
+     * dodecahedron settles to in three passes, so the loop must run to the cap, and the return value says so.
+     */
+    @Test
+    @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void thresholdLoopStopsAtTheIterationCap() {
+        assertEquals(3, Canonicalize.canonicalize(perturbedDodecahedron(), 1e-12, false, 3),
+                     "adjust must stop at the cap");
+        assertEquals(3, Canonicalize.canonicalize(perturbedDodecahedron(), 1e-12, true, 3),
+                     "planarize must stop at the cap");
+    }
+
+    /**
+     * A NaN or infinity in any one vertex makes the displacement unusable (NaN is never below a threshold).  The
+     * loop must stop at once and must not apply the positions it computed, so the vertices are exactly what they
+     * were.  The cap here is small, so a regression ends at the cap instead of spinning for MAX_ITERATIONS passes.
+     * An infinite input becomes NaN in the same pass (face centres of infinity reflect to NaN), so the
+     * finite-displacement condition is exercised through the NaN path; no finite input overflows cheaply.
+     */
+    @Test
+    @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void thresholdLoopStopsWhenADisplacementIsNotFinite() {
+        for (double bad : new double[] { Double.NaN, Double.POSITIVE_INFINITY }) {
+            for (int badVertex = 1; badVertex < 8; badVertex++) {
+                for (boolean planarize : new boolean[] { false, true }) {
+                    var cube = new Cube(2.0);
+                    var positions = Struct.copyVectorList(cube.getVertexPositions());
+                    positions.get(badVertex).x = bad;
+                    cube.setVertexPositions(positions);
+                    var before = Struct.copyVectorList(cube.getVertexPositions());
+                    var label = "x=" + bad + " in vertex " + badVertex + " (planarize=" + planarize + ")";
+
+                    int iterations = Canonicalize.canonicalize(cube, 1e-9, planarize, 5);
+
+                    assertEquals(0, iterations, label);
+                    var after = cube.getVertexPositions();
+                    for (int i = 0; i < before.size(); i++) {
+                        assertEquals(Double.doubleToLongBits(before.get(i).x), Double.doubleToLongBits(after.get(i).x),
+                                     "vertex " + i + " x changed: " + label);
+                        assertEquals(Double.doubleToLongBits(before.get(i).y), Double.doubleToLongBits(after.get(i).y),
+                                     "vertex " + i + " y changed: " + label);
+                        assertEquals(Double.doubleToLongBits(before.get(i).z), Double.doubleToLongBits(after.get(i).z),
+                                     "vertex " + i + " z changed: " + label);
+                    }
+                }
+            }
+        }
+    }
+
+    private static Tetrahedron distortedTet(double offset) {
+        var tet = new Tetrahedron(1.0);
+        var distorted = new ArrayList<Vector3d>();
+        for (int i = 0; i < tet.getVertexPositions().size(); i++) {
+            var v = i == 0 ? new Vector3d(1000.0, 1000.0, 1000.0) : new Vector3d(tet.getVertexPositions().get(i));
+            v.x += offset;
+            v.y += offset;
+            v.z += offset;
+            distorted.add(v);
+        }
+        tet.setVertexPositions(distorted);
+        return tet;
+    }
+
+    /**
+     * The divergence guard on the threshold path: an oversized first move is refused, not applied, so the
+     * distorted vertex stays where it was.
+     */
+    @Test
+    @Timeout(60)
+    void planarizeThresholdDivergenceGuardFires() {
+        var tet = distortedTet(0.0);
+        var before = Struct.copyVectorList(tet.getVertexPositions());
+
+        int iterations = Canonicalize.planarize(tet, 1e-9);
+
+        assertEquals(0, iterations, "Guard must stop the loop on the first pass");
+        assertTrue(VectorMath.diff(tet.getVertexPositions().get(0), before.get(0)).length() < 1.0,
+                   "Oversized displacement must not be applied");
+    }
+
+    /**
+     * The guard threshold is centroid-relative, so a mesh translated off the origin is guarded the same way.
+     */
+    @Test
+    @Timeout(60)
+    void planarizeThresholdDivergenceGuardFiresOffOrigin() {
+        var tet = distortedTet(100.0);
+        var before = Struct.copyVectorList(tet.getVertexPositions());
+
+        int iterations = Canonicalize.planarize(tet, 1e-9);
+
+        assertEquals(0, iterations, "Guard must stop the loop on the first pass off-origin");
+        assertTrue(VectorMath.diff(tet.getVertexPositions().get(0), before.get(0)).length() < 1.0,
+                   "Oversized displacement must not be applied off-origin");
+    }
+
+    /**
+     * adjust(Polyhedron,double) measures real displacement too.
+     */
+    @Test
+    @Timeout(60)
+    void adjustThresholdKeepsIteratingWhileVerticesMove() {
+        var cube = perturbedCube();
+
+        int iterations = Canonicalize.adjust(cube, 1e-9);
+
+        assertTrue(iterations > 1, "A perturbed cube needs several iterations to move less than 1e-9; got " + iterations);
     }
 
 }

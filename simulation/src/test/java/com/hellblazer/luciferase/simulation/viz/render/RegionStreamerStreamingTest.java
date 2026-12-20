@@ -89,7 +89,7 @@ class RegionStreamerStreamingTest {
 
     @BeforeEach
     void setUp() {
-        testClock = new TestClock();
+        testClock = new TestClock(1_000_000L);
         testClock.setTime(1000L);
         serverConfig = RenderingServerConfig.testing();  // regionLevel=2
         streamingConfig = StreamingConfig.testing();     // LOD thresholds: {50, 150, 350}

@@ -42,15 +42,30 @@ public class Canonicalize {
     private static final double MAX_VERTEX_CHANGE_FACTOR = 3.5;
 
     /**
+     * Upper bound on the iterations of the threshold-based loops. A threshold that is never reached (a
+     * computation that oscillates, or that stalls just above the threshold) ends here instead of spinning.
+     * A loop that reaches the threshold returns fewer iterations than this, so a return value equal to
+     * {@code MAX_ITERATIONS} means the cap stopped it and the polyhedron may not have converged.
+     * <p>
+     * {@link #adjust(Polyhedron, double)} and {@link #planarize(Polyhedron, double)} pass this value to the
+     * package-private {@code canonicalize}, whose cap the tests exercise with a small number. No test pins that the
+     * two public methods pass this particular value: an input that never meets a positive threshold and does not
+     * oscillate is not cheap to build.
+     */
+    static final int MAX_ITERATIONS = 10_000;
+
+    /**
      * Canonicalizes a polyhedron by adjusting its vertices iteratively. When no vertex moves more than the given
      * threshold, the algorithm terminates.
      *
      * @param poly      The polyhedron whose vertices to adjust.
-     * @param threshold The threshold of vertex movement after an iteration.
-     * @return The number of iterations that were executed.
+     * @param threshold The threshold of vertex movement after an iteration; must be greater than zero.
+     * @return The number of iterations that were executed, at most {@link #MAX_ITERATIONS}. A value equal to
+     *         {@link #MAX_ITERATIONS} means the iteration cap stopped the loop, not convergence.
+     * @throws IllegalArgumentException if the threshold is not greater than zero (including NaN)
      */
     public static int adjust(Polyhedron poly, double threshold) {
-        return canonicalize(poly, threshold, false);
+        return canonicalize(poly, threshold, false, MAX_ITERATIONS);
     }
 
     /**
@@ -78,22 +93,33 @@ public class Canonicalize {
      * @param poly      The polyhedron to canonicalize.
      * @param threshold The threshold of vertex movement after an iteration.
      * @param planarize True if we are planarizing, false if we are adjusting.
-     * @return The number of iterations that were executed.
+     * @param maxIterations The most iterations to run; package-private so that a test can exercise the cap with a
+     *                      small value.
+     * @return The number of iterations that were executed. It equals {@code maxIterations} only when the cap
+     *         stopped the loop.
      */
-    private static int canonicalize(Polyhedron poly, double threshold, boolean planarize) {
+    static int canonicalize(Polyhedron poly, double threshold, boolean planarize, int maxIterations) {
+        // A vertex that has stopped moving has maxChange == 0.0, and 0.0 < threshold is false for a
+        // threshold of zero or less, so such a threshold can never be met.  The negated comparison also
+        // rejects NaN.
+        if (!(threshold > 0.0)) {
+            throw new IllegalArgumentException("threshold must be greater than zero: " + threshold);
+        }
         double maxVertexChange = planarize ? meanVertexRadius(poly) * MAX_VERTEX_CHANGE_FACTOR : Double.MAX_VALUE;
         Polyhedron dual = poly.dual();
         List<Vector3d> currentPositions = Struct.copyVectorList(poly.getVertexPositions());
 
         int iterations = 0;
-        while (true) {
+        while (iterations < maxIterations) {
             List<Vector3d> newDualPositions = planarize ? reciprocalVertices(poly) : reciprocalCenters(poly);
             dual.setVertexPositions(newDualPositions);
             List<Vector3d> newPositions = planarize ? reciprocalVertices(dual) : reciprocalCenters(dual);
 
+            // Displacement of this iteration: the freshly computed positions against the snapshot
+            // taken before they were applied.  poly still holds the old positions here.
             double maxChange = 0.;
             for (int i = 0; i < currentPositions.size(); i++) {
-                Vector3d newPos = poly.getVertexPositions().get(i);
+                Vector3d newPos = newPositions.get(i);
                 Vector3d diff = VectorMath.diff(newPos, currentPositions.get(i));
                 maxChange = Math.max(maxChange, diff.length());
             }
@@ -103,7 +129,10 @@ public class Canonicalize {
             // Check if the position changed by a significant amount so as to
             // be erroneous. If so, terminate immediately.
             // maxVertexChange is scale-relative (fraction of mean edge length).
-            if (VectorMath.isNaN(newPositions.get(0)) || (planarize && maxChange > maxVertexChange)) {
+            // A NaN in any vertex makes maxChange NaN, and NaN < threshold is never true. An infinite displacement
+            // is as unusable as a NaN one, so neither is applied.
+            if (VectorMath.isNaN(newPositions.get(0)) || !Double.isFinite(maxChange)
+            || (planarize && maxChange > maxVertexChange)) {
                 break;
             }
 
@@ -164,11 +193,13 @@ public class Canonicalize {
      * threshold, the algorithm terminates.
      *
      * @param poly      The polyhedron to canonicalize.
-     * @param threshold The threshold of vertex movement after an iteration.
-     * @return The number of iterations that were executed.
+     * @param threshold The threshold of vertex movement after an iteration; must be greater than zero.
+     * @return The number of iterations that were executed, at most {@link #MAX_ITERATIONS}. A value equal to
+     *         {@link #MAX_ITERATIONS} means the iteration cap stopped the loop, not convergence.
+     * @throws IllegalArgumentException if the threshold is not greater than zero (including NaN)
      */
     public static int planarize(Polyhedron poly, double threshold) {
-        return canonicalize(poly, threshold, true);
+        return canonicalize(poly, threshold, true, MAX_ITERATIONS);
     }
 
     /**

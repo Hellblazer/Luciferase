@@ -42,16 +42,6 @@ public class TestClock implements Clock {
     private final AtomicLong absoluteNanos;
 
     /**
-     * Creates a new test clock initialized to the current system time. Use {@link #TestClock(long)} when the test
-     * needs a reproducible start.
-     */
-    public TestClock() {
-        long now = System.currentTimeMillis();
-        this.absoluteTime = new AtomicLong(now);
-        this.absoluteNanos = new AtomicLong(now * 1_000_000);
-    }
-
-    /**
      * Creates a new test clock with an initial fixed time.
      *
      * @param initialTime the initial timestamp in milliseconds

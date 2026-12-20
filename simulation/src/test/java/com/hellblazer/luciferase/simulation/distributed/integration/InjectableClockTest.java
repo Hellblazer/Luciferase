@@ -47,18 +47,8 @@ class InjectableClockTest {
     }
 
     @Test
-    void testTestClockInitial() {
-        var testClock = new TestClock();
-        var systemTime = System.currentTimeMillis();
-        var clockTime = testClock.currentTimeMillis();
-
-        assertTrue(Math.abs(clockTime - systemTime) < 100,
-                   "Test clock should start near system time (within 100ms)");
-    }
-
-    @Test
     void testTestClockAdvance() {
-        var testClock = new TestClock();
+        var testClock = new TestClock(1_000_000L);
         var initialTime = testClock.currentTimeMillis();
 
         testClock.advance(1000);
@@ -69,7 +59,7 @@ class InjectableClockTest {
 
     @Test
     void testTestClockSetTime() {
-        var testClock = new TestClock();
+        var testClock = new TestClock(1_000_000L);
 
         testClock.setTime(5000);
         assertEquals(5000, testClock.currentTimeMillis());
@@ -80,8 +70,8 @@ class InjectableClockTest {
 
     @Test
     void testMultipleClocks() {
-        var clock1 = new TestClock();
-        var clock2 = new TestClock();
+        var clock1 = new TestClock(1_000_000L);
+        var clock2 = new TestClock(1_000_000L);
 
         clock1.setTime(1000);
         clock2.setTime(2000);
@@ -97,7 +87,7 @@ class InjectableClockTest {
 
     @Test
     void testClockUnderConcurrentReads() throws InterruptedException {
-        var testClock = new TestClock();
+        var testClock = new TestClock(1_000_000L);
         testClock.setTime(10000);
 
         var threadCount = 10;
@@ -124,7 +114,7 @@ class InjectableClockTest {
 
     @Test
     void testClockContinuityAfterAdvance() {
-        var testClock = new TestClock();
+        var testClock = new TestClock(1_000_000L);
 
         var time1 = testClock.currentTimeMillis();
         testClock.advance(100);

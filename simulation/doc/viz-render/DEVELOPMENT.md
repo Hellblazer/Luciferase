@@ -151,8 +151,7 @@ private static class FakeWsContext implements RegionStreamer.WsContextWrapper {
 Time-dependent components hold a `Clock` (`com.hellblazer.luciferase.common.time.Clock`) and expose `setClock(Clock)`. Tests use `TestClock` from `com.hellblazer.luciferase.common.time` (the `common` test-jar):
 
 ```java
-var testClock = new TestClock();
-testClock.setTime(1000L);
+var testClock = new TestClock(1000L);
 server.setClock(testClock);           // propagates to components
 testClock.advance(1000L);              // move time forward one second
 ```

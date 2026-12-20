@@ -32,7 +32,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * The channel stamps its health-check response and its migration response (initiateMigration) with the injected
- * clock's wall-clock milliseconds, the unit a remote reader can compare; a monotonic nanosecond reading has no meaning on another host (Luciferase-c79fg).
+ * clock's wall-clock milliseconds, the unit a remote reader can compare; a monotonic nanosecond reading has no
+ * meaning on another host (Luciferase-c79fg).
  */
 @Timeout(60)
 class GrpcBubbleNetworkChannelResponseClockTest {

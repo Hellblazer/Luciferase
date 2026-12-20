@@ -1234,7 +1234,7 @@ class LifecycleCoordinatorTest {
      */
     @Test
     void clockInjectionExposedViaNewCtor() {
-        var clock = new TestClock();
+        var clock = new TestClock(1_000_000L);
         var c = new LifecycleCoordinator(1000L, null, clock);
         var comp = new MockComponent("A", new ArrayList<>(), new ArrayList<>());
         c.register(comp);

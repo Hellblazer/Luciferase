@@ -81,6 +81,16 @@ mvn test -pl common -Dtest=FloatArrayListTest
 
 Test classes are in `common/src/test/java/com/hellblazer/luciferase/common` (four top-level test classes plus a `grpc` subpackage with `GrpcAuthTest`) and in `.../geometry` (six files: `HilbertCurveComparatorTest`, `HilbertCurveExample`, `KdTreeTest`, `Point3iTest`, `PshSmokeTest`, `TestMorton`) and `.../geometry/rd` (`RDGCoordinatesTest`).
 
+## Test support jar
+
+`common` also builds a `tests` classifier jar (`<type>test-jar</type>`). It is a published artifact and stays one (owner decision of 2026-12-20). It holds exactly three classes, listed by name in the `maven-jar-plugin` `<includes>` in `common/pom.xml`:
+
+- `com.hellblazer.luciferase.common.time.TestClock`: the one test clock; its only constructor takes the start time in milliseconds.
+- `com.hellblazer.luciferase.common.testing.CIEnvironmentCheck`
+- `com.hellblazer.luciferase.common.testing.TestCredentials`: generates an EC key pair and a self-signed certificate with `keytool` at test time, so no key material is committed.
+
+A class that is not on that list, and any nested class of a listed one, is left out of the jar. Consumers declare it with `<type>test-jar</type>` and `<scope>test</scope>`. A module built alone with `-pl` resolves it from the local Maven repository, so run `./mvnw install -DskipTests` first and again after a change to one of the three classes.
+
 ## Dependencies
 
 From `common/pom.xml`:
@@ -90,7 +100,7 @@ From `common/pom.xml`:
 - `logback-classic` (runtime logging)
 - JUnit 5 and AssertJ (test scope)
 
-`common` must stay headless. A `maven-enforcer-plugin` `bannedDependencies` rule in `common/pom.xml` (execution `ban-ui-toolkits`, bound to `validate`) fails the build if `org.openjfx:*` or `org.lwjgl:*` appears in its dependency tree, transitive dependencies included. The rule inspects only the dependency graph of `common` itself; it does not check other modules, which keep JavaFX and LWJGL out of their own graphs through their own dependency declarations and exclusions (RDR-006).
+`common` must stay headless. A `maven-enforcer-plugin` `bannedDependencies` rule in `common/pom.xml` (execution `ban-ui-toolkits`, bound to `validate`) fails the build if `org.openjfx:*` or `org.lwjgl:*` appears in its dependency tree, transitive dependencies included. The same rule runs in `lucien`, `lucien-distributed`, `sentry` and `simulation`, each on its own dependency graph. `simulation` reaches `render` and keeps both toolkits off its classpath through the exclusions on that dependency (RDR-006). `render` and `portal` carry them by design and have no rule.
 
 ## License
 

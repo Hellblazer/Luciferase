@@ -55,10 +55,11 @@
             <artifactId>resource</artifactId>
         </dependency>
         
-        <!-- JavaFX for mesh handling -->
+        <!-- JavaFX for mesh handling: render imports only javafx.scene.shape (MeshView, TriangleMesh,
+             VertexFormat), which is javafx-graphics. -->
         <dependency>
             <groupId>org.openjfx</groupId>
-            <artifactId>javafx-controls</artifactId>
+            <artifactId>javafx-graphics</artifactId>
         </dependency>
         
         <!-- LWJGL Core -->
@@ -84,14 +85,23 @@
         </dependency>
 
         <!-- LWJGL GLFW for windowing -->
+        <!-- Runtime scope: ESVTInteractiveMode loads org.lwjgl.glfw.GLFW with Class.forName, and only
+             render's tests name its classes. -->
         <dependency>
             <groupId>org.lwjgl</groupId>
             <artifactId>lwjgl-glfw</artifactId>
+            <scope>runtime</scope>
         </dependency>
         <dependency>
             <groupId>org.lwjgl</groupId>
             <artifactId>lwjgl-glfw</artifactId>
             <classifier>${lwjgl.natives}</classifier>
+        </dependency>
+
+        <!-- LWJGL OpenCL: GPUVendorDetector and five other main classes import org.lwjgl.opencl -->
+        <dependency>
+            <groupId>org.lwjgl</groupId>
+            <artifactId>lwjgl-opencl</artifactId>
         </dependency>
 
 
@@ -113,6 +123,10 @@
             <artifactId>jackson-databind</artifactId>
         </dependency>
         <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-annotations</artifactId>
+        </dependency>
+        <dependency>
             <groupId>com.fasterxml.jackson.datatype</groupId>
             <artifactId>jackson-datatype-jsr310</artifactId>
         </dependency>
@@ -127,6 +141,12 @@
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <!-- GLInitFailurePolicyTest imports org.opentest4j.TestAbortedException -->
+            <groupId>org.opentest4j</groupId>
+            <artifactId>opentest4j</artifactId>
             <scope>test</scope>
         </dependency>
         

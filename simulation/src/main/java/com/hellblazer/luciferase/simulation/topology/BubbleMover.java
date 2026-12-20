@@ -87,9 +87,9 @@ public class BubbleMover {
     /**
      * Executes a move operation on a bubble.
      * <p>
-     * <b>NOT YET IMPLEMENTED (Luciferase-0frcy.123).</b> Bubble relocation is
-     * deferred until {@code BubbleBounds} becomes mutable / the tetree grid
-     * supports re-keying a bubble to a new SFC position. {@code recalculateBounds()}
+     * <b>NOT YET IMPLEMENTED</b>, and nothing plans it. Bubble relocation needs
+     * {@code BubbleBounds} to become mutable or the tetree grid to
+     * support re-keying a bubble to a new SFC position. {@code recalculateBounds()}
      * recomputes bounds from the <em>unchanged</em> entity positions, which
      * produces the same AABB — i.e. no actual relocation occurs. Returning a
      * success result for an operation that does nothing would silently mislead
@@ -141,7 +141,7 @@ public class BubbleMover {
         float dz = newCenter.z - (float) currentCentroid.getZ();
         float moveDistance = (float) Math.sqrt(dx*dx + dy*dy + dz*dz);
 
-        // Bubble relocation is not yet implemented (Luciferase-0frcy.123). The bubble
+        // Bubble relocation is not implemented, and nothing plans it. The bubble
         // cannot actually be re-keyed to newCenter in the tetree grid, so we MUST NOT
         // report success for a no-op. Fail loudly so callers do not assume the bubble moved.
         log.warn("[{}] Move requested for bubble {} (distance {}) but BubbleMover is not yet "

@@ -71,7 +71,7 @@ class WriteAheadLogTest {
     @Test
     void testClockInjectionBasic() throws IOException {
         // Given: WAL with TestClock
-        var testClock = new TestClock();
+        var testClock = new TestClock(1_000_000L);
         testClock.setTime(1000L);  // Absolute time mode
 
         wal = new WriteAheadLog(nodeId, tempDir);
@@ -88,7 +88,7 @@ class WriteAheadLogTest {
     @Test
     void testFsyncTimingMeasurement() throws IOException {
         // Given: WAL with TestClock tracking nanoTime
-        var testClock = new TestClock();
+        var testClock = new TestClock(1_000_000L);
         var startMillis = 1_000L;
         testClock.setTime(startMillis);
 
@@ -240,7 +240,7 @@ class WriteAheadLogTest {
     @Test
     void testConcurrentAppend() throws Exception {
         // Given: WAL with TestClock
-        var testClock = new TestClock();
+        var testClock = new TestClock(1_000_000L);
         testClock.setTime(0L);
 
         wal = new WriteAheadLog(nodeId, tempDir);

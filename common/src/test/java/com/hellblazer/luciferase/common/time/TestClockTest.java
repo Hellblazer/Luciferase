@@ -47,16 +47,6 @@ class TestClockTest {
     // ---- simulation copy semantics ----
 
     @Test
-    void defaultConstructorStartsAtSystemTime() {
-        var before = System.currentTimeMillis();
-        var clock = new TestClock();
-        var after = System.currentTimeMillis();
-
-        assertThat(clock.currentTimeMillis()).isBetween(before, after);
-        assertThat(clock.nanoTime()).isEqualTo(clock.currentTimeMillis() * NANOS_PER_MS);
-    }
-
-    @Test
     void initialTimeFixesBothCounters() {
         var clock = new TestClock(1_000L);
 
@@ -174,6 +164,17 @@ class TestClockTest {
         var end = clock.nanoTime();
 
         assertThat(end - start).isZero();
+    }
+
+    @Test
+    void advanceAfterSetNanosMovesBothCountersByTheirOwnUnits() {
+        var clock = new TestClock(1_000L);
+        clock.setNanos(42L);
+
+        clock.advance(5L);
+
+        assertThat(clock.currentTimeMillis()).isEqualTo(1_005L);
+        assertThat(clock.nanoTime()).isEqualTo(42L + 5L * NANOS_PER_MS);
     }
 
     @Test

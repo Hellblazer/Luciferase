@@ -68,17 +68,6 @@ class ClockTest {
     // ==================== TestClock Basic Tests ====================
 
     @Test
-    void testTestClockStartsAtSystemTime() {
-        var before = System.currentTimeMillis();
-        var clock = new TestClock();
-        var after = System.currentTimeMillis();
-
-        var clockTime = clock.currentTimeMillis();
-        assertTrue(clockTime >= before, "Clock should start >= system time at creation");
-        assertTrue(clockTime <= after + 10, "Clock should start near system time");
-    }
-
-    @Test
     void testTestClockWithInitialTime() {
         var initialTime = 1234567890L;
         var clock = new TestClock(initialTime);
@@ -108,7 +97,7 @@ class ClockTest {
 
     @Test
     void testNegativeAdvanceThrowsException() {
-        var clock = new TestClock();
+        var clock = new TestClock(1_000_000L);
 
         var exception = assertThrows(IllegalArgumentException.class, () -> clock.advance(-100));
         assertTrue(exception.getMessage().contains("-100"));
@@ -135,7 +124,7 @@ class ClockTest {
 
     @Test
     void testSetTimeFollowedByAdvance() {
-        var clock = new TestClock();
+        var clock = new TestClock(1_000_000L);
         clock.setTime(10000L);
         clock.advance(500);
 

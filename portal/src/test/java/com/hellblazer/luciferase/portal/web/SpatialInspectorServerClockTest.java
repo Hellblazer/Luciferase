@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.portal.web;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.portal.web.dto.CreateRenderRequest;
 import com.hellblazer.luciferase.portal.web.dto.CreateRenderRequest.RenderType;
@@ -65,7 +66,7 @@ class SpatialInspectorServerClockTest {
         var session = SpatialSession.create(new TestClock(EPOCH_MS));
         assertThrows(NullPointerException.class, () -> SpatialSession.create(null));
         assertThrows(NullPointerException.class, () -> session.touch(null));
-        assertThrows(NullPointerException.class, () -> session.isExpired(1_000L, (com.hellblazer.luciferase.common.time.Clock) null));
+        assertThrows(NullPointerException.class, () -> session.isExpired(1_000L, (Clock) null));
     }
 
     @Test

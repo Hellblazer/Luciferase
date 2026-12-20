@@ -34,7 +34,7 @@ class RegionStreamerTest {
 
     @BeforeEach
     void setUp() {
-        testClock = new TestClock();
+        testClock = new TestClock(1_000_000L);
         testClock.setTime(1000L);
 
         var serverConfig = RenderingServerConfig.testing();
@@ -1189,7 +1189,7 @@ class RegionStreamerTest {
 
     /** A streamer over a real cache and region manager, with N cached regions all visible to the client. */
     private static class StreamingFixture {
-        final TestClock clock = new TestClock();
+        final TestClock clock = new TestClock(1_000_000L);
         final RegionCache cache = new RegionCache(2_000, java.time.Duration.ofMinutes(5));
         final AdaptiveRegionManager regions = new AdaptiveRegionManager(RenderingServerConfig.testing());
         final List<RegionCache.CacheKey> regionKeys = new ArrayList<>();

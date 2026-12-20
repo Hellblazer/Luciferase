@@ -56,10 +56,9 @@ public class GpuService {
     private volatile GpuInfo cachedGpuInfo;
 
     /**
-     * Clock used for render/benchmark elapsed-time measurement.
-     * Default is {@link Clock#system()} (backed by {@link System#nanoTime()}).
-     * Injecting a TestClock via {@link #setClock} lets tests control elapsed values —
-     * this is intentional per Luciferase-7wzml.221.
+     * Clock used for render/benchmark elapsed-time measurement. Set by the constructor, which is the main path
+     * ({@link #GpuService()} passes {@link Clock#system()}); {@link #setClock} replaces it, so tests can control
+     * elapsed values (Luciferase-7wzml.221).
      */
     private volatile Clock clock;
 

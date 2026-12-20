@@ -1,7 +1,7 @@
 # Disabled Tests Policy - Simulation Module
 
-**Last Updated**: 2026-12-18
-**Status**: Current. Inventory counted from `simulation/src/test` on 2026-12-18.
+**Last Updated**: 2026-12-20
+**Status**: Current. The `@Disabled` inventory was counted on 2026-12-20; the `@DisabledIfEnvironmentVariable` inventory on 2026-12-18.
 **Scope**: Simulation module. The project-wide policy is in [TEST_FRAMEWORK_GUIDE.md](../../TEST_FRAMEWORK_GUIDE.md#flaky-test-handling).
 
 ## Summary
@@ -9,7 +9,7 @@
 On 2026-12-18 the simulation test tree had:
 
 - 31 `@DisabledIfEnvironmentVariable(named = "CI", ...)` annotations in 21 test files, counted with the pattern `scripts/check_ci_coverage.py` uses (`CI_GATE`, applied to the source with comments removed). `TwoNodeExampleTest` lost its gate under Luciferase-8znoq.59. These tests run locally and are skipped in CI.
-- 3 `@Disabled` annotations, all on manual benchmarks. They run through `main()` or with JUnit's condition override.
+- `@Disabled` annotations: see [@Disabled sites](#disabled-sites).
 
 ## Policy
 
@@ -66,11 +66,27 @@ Run this to list the exact reasons:
 grep -rn -A3 "@DisabledIfEnvironmentVariable" simulation/src/test/java
 ```
 
-The three `@Disabled` benchmarks:
+## @Disabled sites
 
-- `von/SpatialNeighborIndexBaselineBenchmark.java` (JMH benchmark, run manually)
-- `von/TetreeKNearestColdCacheBenchmark.java` (JMH benchmark, run manually)
-- `animation/VolumeAnimatorBenchmark.java` (performance benchmark, run manually)
+Counted on 2026-12-20 with a pattern that matches both spellings, `@Disabled(` and the fully qualified `@org.junit.jupiter.api.Disabled(`. A grep for `@Disabled` alone misses four of the seven.
+
+```bash
+git grep -nE "@(org\.junit\.jupiter\.api\.)?Disabled\(" -- simulation/src/test/java
+```
+
+Paths are relative to `simulation/src/test/java/com/hellblazer/luciferase/simulation/`.
+
+| Site | Level | Reason on the annotation | State |
+|------|-------|--------------------------|-------|
+| `animation/VolumeAnimatorBenchmark.java` | class | Performance benchmarks, run manually | manual benchmark |
+| `bubble/MultiBubbleSimulationGhostSyncTest.java` (two tests) | method | Long-running memory test, and large-scale performance test; enable manually | manual benchmarks |
+| `von/SpatialNeighborIndexBaselineBenchmark.java` | method | JMH benchmark, run through `main()` or with `-Djunit.jupiter.conditions.deactivate=*` | manual benchmark |
+| `von/TetreeKNearestColdCacheBenchmark.java` | method | JMH benchmark, run through `main()` or with `-Djunit.jupiter.conditions.deactivate=*` | manual benchmark |
+| `topology/BubbleMergerTest.java` (`testMergeDetectsDuplicates`) | method | "EntityAccountant prevents registering same entity in multiple bubbles" | the reason is wrong: `EntityAccountant.register` accepts one entity id under two bubbles, and the test only skips registering the duplicate. The test and `BubbleMerger` belong to PR 388 |
+| `viz/render/RegionStreamerValidationTest.java` (`testValidMessage_NoError`) | method | "TODO: Investigate session state interaction between tests" | no bead named; Luciferase-8znoq.39 covers disabled reasons without an owner |
+
+The last two rows are not manual benchmarks, so each needs a decision: a `@Disabled` that names a missing feature says which, and a stale reason means the test is enabled or deleted. Luciferase-e1pb1 enabled `BubbleMoverTest.testMoveOfEmptyBubbleFailsAsNotYetImplemented`, whose disabled reason had gone stale. `topology/MoveIntegrationTest` was deleted under Luciferase-e1pb1 (owner decision 2026-12-20): relocation is not implemented and nothing plans it, so its six tests could not pass. The other modules have their own `@Disabled` sites; this list covers simulation only.
+
 ## Review
 
 Re-count the annotations when this document is updated. `grep -rn "@DisabledIfEnvironmentVariable" simulation/src/test/java | wc -l` gives 33 on 2026-12-18, because it also counts a javadoc mention (`MultiBubbleSimulationTest`) and the name inside a `disabledReason` string (`P2PGhostChannelTest`, an annotation already counted); the 31 above does not.
