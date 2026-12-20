@@ -231,7 +231,7 @@ public class BubbleSplitter {
      * On FAILURE/abort paths all 8 children are removed and the parent is preserved.
      * <p>
      * Failure modes, each reported through {@link SplitExecutionResult#success()} and a
-     * {@code recordSplitFailure} reason: {@code SOURCE_BUBBLE_NOT_FOUND}, {@code NO_GRID_KEY},
+     * {@code recordSplitFailure} reason: {@code NOT_PARTITION_GRID}, {@code SOURCE_BUBBLE_NOT_FOUND}, {@code NO_GRID_KEY},
      * {@code MAX_LEVEL_EXCEEDED}, {@code CLEARANCE_REFUSED}, {@code CHILD_KEY_COLLISION}, {@code MOVE_FAILED},
      * {@code ALL_CHILDREN_EMPTY}, {@code RECORD_REFUSED} and {@code SOURCE_NOT_DRAINED}. {@code RECORD_REFUSED}
      * means a child already held an id the split was moving into it (a duplicate id; an earlier bug, or an
@@ -266,6 +266,19 @@ public class BubbleSplitter {
             log.error("[SPLIT-{}] Source bubble {} not found", correlationId, sourceBubbleId);
             metrics.recordSplitFailure("SOURCE_BUBBLE_NOT_FOUND");
             return SplitExecutionResult.failure("Source bubble not found: " + sourceBubbleId);
+        }
+
+        // 1b. A split needs a partition grid (RDR-018): the up-walk router and the leaf-partition invariants are
+        // stated for a grid with a base level. A legacy mixed-level grid (createBubbles(int, byte, long)) routes
+        // by a coarse-to-fine scan and has none of them, so the split is refused before anything is read or
+        // changed (Luciferase-czarw).
+        if (bubbleGrid.getBaseLevel() <= 0) {
+            log.error("[SPLIT-{}] Bubble {}: the grid is not a partition grid (base level {}); a split needs one",
+                      correlationId, sourceBubbleId, bubbleGrid.getBaseLevel());
+            metrics.recordSplitFailure("NOT_PARTITION_GRID");
+            return SplitExecutionResult.failure("Split needs a partition grid (createBubbles(int, WorldBounds, long) or "
+                                                + "createOneCubeBubbles); this grid has base level "
+                                                + bubbleGrid.getBaseLevel() + "; source=" + sourceBubbleId);
         }
 
         // 2. Resolve parent Tet and check max-level guard

@@ -61,7 +61,7 @@ class BubbleSplitterStrategyIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        bubbleGrid = new TetreeBubbleGrid((byte) 2);
+        bubbleGrid = new TetreeBubbleGrid((byte) 21);
         accountant = new EntityAccountant();
         metrics = new TopologyMetrics();
     }
@@ -77,7 +77,7 @@ class BubbleSplitterStrategyIntegrationTest {
     void testDefaultConstructor_SucceedsAndConservesEntities() {
         var splitter = new BubbleSplitter(bubbleGrid, accountant, OperationTracker.NOOP, metrics);
 
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
         addEntities(bubble, 5100);
         int before = accountant.entitiesInBubble(bubble.id()).size();
@@ -105,7 +105,7 @@ class BubbleSplitterStrategyIntegrationTest {
         var xAxisStrategy = SplitPlaneStrategies.xAxis();
         var splitter = new BubbleSplitter(bubbleGrid, accountant, OperationTracker.NOOP, metrics, xAxisStrategy);
 
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
         addEntities(bubble, 5100);
 
@@ -125,7 +125,7 @@ class BubbleSplitterStrategyIntegrationTest {
     @Test
     void testDifferentStrategies_BothSucceedBeyRefinementIgnoresStrategy() {
         // Two bubbles with identical entity distribution
-        bubbleGrid.createBubbles(2, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubbleList = new java.util.ArrayList<>(bubbleGrid.getAllBubbles());
         var bubble1 = bubbleList.get(0);
         var bubble2 = bubbleList.get(1);
@@ -174,7 +174,7 @@ class BubbleSplitterStrategyIntegrationTest {
     void testCyclicStrategy_CyclesAcrossMultipleCalls() {
         var cyclicStrategy = SplitPlaneStrategies.cyclic();
 
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
         addEntities(bubble, 5100);
 
@@ -202,7 +202,7 @@ class BubbleSplitterStrategyIntegrationTest {
     void testBackwardCompatibility_ExistingConstructorWorks() {
         var splitter = new BubbleSplitter(bubbleGrid, accountant, OperationTracker.NOOP, metrics);
 
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
         addEntities(bubble, 5100);
 

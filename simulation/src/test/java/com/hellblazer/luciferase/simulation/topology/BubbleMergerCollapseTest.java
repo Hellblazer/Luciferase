@@ -308,10 +308,13 @@ class BubbleMergerCollapseTest {
     void collapse_inverseOfSplit_roundTripConservesEntities() {
         // Build a level-2 source leaf with entities at its child centroids, split it into 8, then
         // collapse the 8 back — the AC-3 split→merge composition in miniature.
-        var sourceTet = parentTetAtLevel((byte) 2);
-        var sourceKey = sourceTet.tmIndex();
-        var source = new EnhancedBubble(UUID.randomUUID(), (byte) 2, 10L);
-        bubbleGrid.addBubble(source, sourceKey);
+        // The split needs a partition grid (Luciferase-czarw): the source is a leaf of a one-cube partition.
+        bubbleGrid = new TetreeBubbleGrid((byte) 21);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
+        merger = new BubbleMerger(bubbleGrid, accountant, OperationTracker.NOOP, metrics);
+        var source = bubbleGrid.getAllBubbles().iterator().next();
+        var sourceKey = bubbleGrid.getKeyForBubble(source.id());
+        var sourceTet = Tet.tetrahedron(sourceKey);
         var splitChildren = sourceTet.geometricSubdivide();
         for (int i = 0; i < 5100; i++) {
             var here = centroid(splitChildren[i % 8]);

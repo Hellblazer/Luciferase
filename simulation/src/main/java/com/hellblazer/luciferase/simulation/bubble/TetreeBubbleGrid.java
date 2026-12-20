@@ -443,8 +443,10 @@ public class TetreeBubbleGrid {
      */
     public byte getMaxLeafLevel() {
         // Two independent reads (atomic watermark + volatile base); their max() composition is benign
-        // under the tolerated race — resolveLeafKey runs under TopologyExecutor.executionLock in
-        // production, and locating one level too shallow/deep for an in-bounds point still up-walks to
+        // under the tolerated race. resolveLeafKey does NOT run under TopologyExecutor.executionLock: its
+        // callers (TetrahedralContainmentChecker, TetrahedralMigrationRouter, PredatorPreyGridSimulation) take
+        // no such lock, so a split can add its children while a router reads. That is safe because the
+        // watermark only rises and locating one level too shallow/deep for an in-bounds point still up-walks to
         // the correct leaf. Floor at the base partition level so a partition grid never locates above L.
         int watermark = maxLeafLevel.get();
         byte base = partitionLevel;
@@ -465,9 +467,11 @@ public class TetreeBubbleGrid {
      * interior of WorldBounds is owned by exactly one leaf bubble at level {@code >= getBaseLevel()}
      * (full interior coverage, no interior overlap over the refinement forest); face-boundary ties are
      * resolved by the {@code contains12DOP} closed-simplex strict ordering, consistent with
-     * {@link com.hellblazer.luciferase.lucien.tetree.Tet#tmIndex()} key derivation. A parent leaf and its
-     * Bey children are never simultaneously present (a split removes the parent — AC-2.5), so the up-walk
-     * finds exactly one owning leaf.
+     * {@link com.hellblazer.luciferase.lucien.tetree.Tet#tmIndex()} key derivation. A split adds the 8 Bey
+     * children to the grid before it removes the parent (AC-2.5), so for the duration of a split a parent and its
+     * children are both registered; the up-walk returns the deepest registered key, so a position in the parent
+     * resolves to a child while the split runs and to the parent only before it. Once the split is done only
+     * the children remain.
      *
      * @param tetree   the spatial index to locate against
      * @param position the position to resolve

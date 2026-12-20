@@ -52,7 +52,7 @@ class BubbleSplitterTest {
 
     @BeforeEach
     void setUp() {
-        bubbleGrid = new TetreeBubbleGrid((byte) 2);
+        bubbleGrid = new TetreeBubbleGrid((byte) 21);
         accountant = new EntityAccountant();
         metrics = new TopologyMetrics();
         splitter = new BubbleSplitter(bubbleGrid, accountant, OperationTracker.NOOP, metrics);
@@ -61,7 +61,7 @@ class BubbleSplitterTest {
     @Test
     void testSplitWithSufficientEntities() {
         // Create bubble with >5000 entities placed at child centroids for guaranteed containment
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubble    = bubbleGrid.getAllBubbles().iterator().next();
         addEntitiesAtChildCentroids(bubble, 5100);
 
@@ -94,7 +94,7 @@ class BubbleSplitterTest {
         // Bey split partitions entities by contains12DOP, not a plane.
         // Place entities at the centroids of the 8 Bey children and verify each
         // lands in its correct child bubble.
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubble    = bubbleGrid.getAllBubbles().iterator().next();
         var parentKey = bubbleGrid.getKeyForBubble(bubble.id());
         var parentTet = Tet.tetrahedron(parentKey);
@@ -150,10 +150,32 @@ class BubbleSplitterTest {
         assertTrue(result.childBubbleIds().isEmpty(), "childBubbleIds must be empty on failure");
     }
 
+    /**
+     * Luciferase-czarw: a legacy grid (createBubbles(int, byte, long): no base level, coarse-to-fine router) is
+     * refused before anything is read or changed.
+     */
+    @Test
+    void testSplitOnLegacyGridIsRefusedAndChangesNothing() {
+        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        assertEquals(-1, bubbleGrid.getBaseLevel(), "the legacy grid has no base level");
+        var bubble = bubbleGrid.getAllBubbles().iterator().next();
+        addEntitiesAtChildCentroids(bubble, 200);
+
+        var result = splitter.execute(dummyProposal(bubble));
+
+        assertFalse(result.success());
+        assertTrue(result.message().contains("partition grid"), result.message());
+        assertTrue(result.stateRestored());
+        assertEquals(1, bubbleGrid.getBubbleCount(), "no child was created");
+        assertEquals(200, accountant.entitiesInBubble(bubble.id()).size());
+        assertEquals(200, bubble.entityCount());
+        assertEquals(1L, metrics.getSplitMetrics().failuresByReason().get("NOT_PARTITION_GRID"));
+    }
+
     @Test
     void testSplitFailsOnEmptyBubble() {
         // Create bubble with no entities — Bey split fails: no entities redistributed (0 moved)
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
 
         // Capture source key before split attempt
@@ -173,7 +195,7 @@ class BubbleSplitterTest {
 
     @Test
     void testSplitValidatesEntityConservation() {
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubble    = bubbleGrid.getAllBubbles().iterator().next();
         addEntitiesAtChildCentroids(bubble, 5100);
 
@@ -202,7 +224,7 @@ class BubbleSplitterTest {
      */
     @Test
     void testSplitFailsCleanlyOnMoveFailure() {
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubble    = bubbleGrid.getAllBubbles().iterator().next();
 
         // Capture expected child keys BEFORE the split attempt (FIX 4)
@@ -251,7 +273,7 @@ class BubbleSplitterTest {
      */
     @Test
     void testConservationDerivedFromSnapshotNotLiveReads() {
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
         addEntitiesAtChildCentroids(bubble, 5100);
 
@@ -305,7 +327,7 @@ class BubbleSplitterTest {
      */
     @Test
     void testRollbackMoveFailureLogsAndContinues() {
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
 
         // Capture expected child keys BEFORE the split attempt (FIX 4)

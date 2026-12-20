@@ -78,6 +78,11 @@ import java.util.function.Supplier;
  * untiled); the coverage-preserving merge is {@link CollapseProposal}, the inverse-Bey collapse of
  * a complete sibling set. Move is not yet implemented and returns a failure.
  * <p>
+ * <b>Partition grids only (Luciferase-czarw).</b> A {@link SplitProposal} on a grid that is not a partition grid
+ * ({@link TetreeBubbleGrid#getBaseLevel()} is not above 0, as after {@code createBubbles(int, byte, long)}) fails with
+ * reason {@code NOT_PARTITION_GRID} before anything changes: the router's invariants (RDR-018) are stated for a grid with a
+ * base level. Build the grid with {@code createBubbles(int, WorldBounds, long)} or {@code createOneCubeBubbles}.
+ * <p>
  * <b>Clearance (RDR-024 step 4).</b> The splitter refuses a {@link SplitProposal} whose children would have a
  * clearance at or below R_max (fixed at construction). The check is in {@link BubbleSplitter#execute}, the
  * one place a split runs, so it covers this executor and a splitter used directly. A refusal changes nothing
