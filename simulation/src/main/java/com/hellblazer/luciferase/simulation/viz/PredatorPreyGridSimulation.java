@@ -239,7 +239,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
          * the count and the thresholds are the ones the measurements of Luciferase-rfxk9.12 chose (T3 subject simulation-ghost,
          * "rdr-024-free-flocking-config-measurement-2026-12-20"). What was measured, with ghosts on, on the development
          * machine under load from other work, timing {@code tick()} only (the demo's frame and status build add 0.4 to 1 ms):
-         * in the first minute the mean tick is about 11 ms, the worst ordinary tick about 20 ms, and the first split's own tick
+         * in the first minute the mean tick is about 11 ms, the worst ordinary tick about 20 to 30 ms, and the first split's own tick
          * 41 to 49 ms. The mean rises as the flocks tighten, to a plateau of 22 to 29 ms by ten minutes, and isolated ticks of
          * 47 to 170 ms were seen after several minutes (the cause was not isolated). A world of 512 with the same 2,000 entities
          * averages 31.5 ms with a split tick of 48 to 51 ms; 512 with 1,120 entities also fits (about 12 ms at the start,
