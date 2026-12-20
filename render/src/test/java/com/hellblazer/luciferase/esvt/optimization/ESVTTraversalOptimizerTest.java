@@ -182,7 +182,11 @@ class ESVTTraversalOptimizerTest {
         for (var group : groups) {
             assertEquals(1, group.size());
         }
-        assertNotEquals(groups.get(0).getDominantTetFace(), groups.get(1).getDominantTetFace());
+        var faces = new java.util.HashSet<Integer>();
+        for (var group : groups) {
+            faces.add(group.getDominantTetFace());
+        }
+        assertEquals(java.util.Set.of(2, 4), faces, "the +Y group reports bucket 2 and the +Z group bucket 4");
     }
 
     @Test
@@ -194,6 +198,7 @@ class ESVTTraversalOptimizerTest {
 
         assertEquals(1, groups.size(), "three +Z rays at nearby origins form one group");
         assertEquals(3, groups.get(0).size());
+        assertEquals(4, groups.get(0).getDominantTetFace(), "a +Z group reports bucket 4");
     }
 
     @Test

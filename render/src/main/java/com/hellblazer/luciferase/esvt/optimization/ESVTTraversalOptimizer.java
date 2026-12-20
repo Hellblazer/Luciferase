@@ -393,7 +393,7 @@ public class ESVTTraversalOptimizer implements Optimizer<ESVTData> {
             baseSize = Math.max(16, baseSize / 2);
         }
 
-        // Adjust based on tetrahedron face coherence
+        // Adjust based on direction-bucket coherence
         if (coherence.getTetFaceCoherence() > 0.7f) {
             baseSize = Math.min(256, (int) (baseSize * 1.5f));
         }
@@ -498,14 +498,14 @@ public class ESVTTraversalOptimizer implements Optimizer<ESVTData> {
     private float calculateTetFaceCoherence(Vector3f[] directions) {
         if (directions.length < 2) return 1.0f;
 
-        // Count rays by dominant tetrahedron face
+        // Count rays by dominant direction bucket
         var faceCountsMap = new HashMap<Integer, Integer>();
         for (var direction : directions) {
             var dominantFace = classifyDominantTetFace(direction);
             faceCountsMap.merge(dominantFace, 1, Integer::sum);
         }
 
-        // Coherence is high if most rays hit same face
+        // Coherence is high if most rays fall in the same bucket
         var maxCount = faceCountsMap.values().stream().mapToInt(Integer::intValue).max().orElse(0);
         return (float) maxCount / directions.length;
     }
@@ -567,7 +567,7 @@ public class ESVTTraversalOptimizer implements Optimizer<ESVTData> {
             var directionalSimilarity = normalizedSeed.dot(normalizedCandidate);
             var directionalCoherent = directionalSimilarity > 0.8f;
 
-            // Check face coherence
+            // Check direction-bucket coherence
             var faceCoherent = seedFace == candidateFace;
 
             if ((spatialCoherent && faceCoherent) || (directionalCoherent && faceCoherent)) {
