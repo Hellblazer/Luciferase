@@ -15,11 +15,20 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * Manages entity lifecycle and spatial indexing via Tetree.
- * Notifies registered EntityChangeListeners on entity changes.
- * Thread-safe via ConcurrentHashMap and Tetree internal synchronization.
+ * Notifies registered EntityChangeListeners on entity changes; they are called with the store's mutation lock held
+ * (see {@link EntityChangeListener}).
+ * <p>
+ * Locking. Every change takes the store's mutation lock ({@link #getMutationLock}), the one a split, merge or
+ * migration holds across its steps ({@link MutationLocks}). The spatial index is also behind a read-write lock that a
+ * change holds for the length of one index operation (a move takes the entity out of the index and puts it back). The
+ * reads that go through the index ({@link #kNearestNeighbors}, {@link #queryRange}, {@link #entityCount}) share that
+ * lock with one another and wait only for an index operation in progress, never for a split or migration's whole
+ * hold of the mutation lock. {@link #getAllEntityRecords} takes the mutation lock, so it does wait for a split or
+ * migration in progress. {@link #hasEntity} and {@link #getEntities} read the id map and never wait.
  *
  * @author hal.hildebrand
  */
@@ -38,6 +47,11 @@ public class BubbleEntityStore {
     // concurrent removeEntity and leave spatialIndex out of sync with the
     // id/reverse maps (the "zombie entity" race — Luciferase-0frcy.81).
     private final ReentrantLock mutationLock = new ReentrantLock();
+    // Guards the spatial index and the id maps against readers for the length of one index change (a move takes the
+    // entity out of the index and puts it back). Readers (kNearestNeighbors, queryRange, entityCount) share it, so
+    // concurrent readers do not wait for one another; only a mutation's index window excludes them. A mutator takes
+    // mutationLock first and this one second, a reader takes only this one, and no listener runs while it is held.
+    private final ReentrantReadWriteLock indexLock = new ReentrantReadWriteLock();
 
     /**
      * Create an entity store with spatial indexing.
@@ -69,7 +83,7 @@ public class BubbleEntityStore {
      *
      * @param listener Listener to register
      */
-    public void addEntityChangeListener(EntityChangeListener listener) {
+    public void addEntityChangeListener(EntityChangeListener listener) {  // called with the mutation lock held
         listeners.add(listener);
     }
 
@@ -135,24 +149,40 @@ public class BubbleEntityStore {
             // addEntity does not check for a held id, so the entity this id already names is put back after a refusal.
             // If that restore fails as well, the index no longer holds the id, so the maps drop it and the listeners
             // are told it is gone: the store never holds an id the index lacks, at the price of losing that entity.
-            var prior = spatialIndex.getEntity(internalId);
+            RuntimeException failure = null;
+            var dropped = false;
+            indexLock.writeLock().lock();
             try {
-                spatialIndex.insert(internalId, record.position(), spatialLevel, entityData);
-            } catch (RuntimeException refused) {
-                discardFromIndex(internalId, refused);
-                if (prior != null) {
-                    try {
-                        spatialIndex.insert(internalId, prior.position, spatialLevel, prior);
-                    } catch (RuntimeException restoreFailed) {
-                        refused.addSuppressed(restoreFailed);
-                        dropAfterFailedRestore(entityId, internalId, refused);
+                var prior = spatialIndex.getEntity(internalId);
+                try {
+                    spatialIndex.insert(internalId, record.position(), spatialLevel, entityData);
+                } catch (RuntimeException refused) {
+                    discardFromIndex(internalId, refused);
+                    if (prior != null) {
+                        try {
+                            spatialIndex.insert(internalId, prior.position, spatialLevel, prior);
+                        } catch (RuntimeException restoreFailed) {
+                            refused.addSuppressed(restoreFailed);
+                            dropAfterFailedRestore(entityId, internalId, refused);
+                            dropped = true;
+                        }
                     }
+                    failure = refused;
                 }
-                throw refused;
+                if (failure == null) {
+                    // Luciferase-gn3p: Maintain both forward and reverse mappings atomically
+                    idMapping.put(entityId, internalId);
+                    reverseMapping.put(internalId, entityId);
+                }
+            } finally {
+                indexLock.writeLock().unlock();
             }
-            // Luciferase-gn3p: Maintain both forward and reverse mappings atomically
-            idMapping.put(entityId, internalId);
-            reverseMapping.put(internalId, entityId);
+            if (failure != null) {
+                if (dropped) {
+                    notifyDropped(entityId, failure);
+                }
+                throw failure;
+            }
 
             // Notify listeners
             for (var listener : listeners) {
@@ -182,13 +212,24 @@ public class BubbleEntityStore {
      * the id. Drop the id from both maps and tell the listeners, so the maps, the index, the bounds and the
      * listeners agree that the entity is gone. The caller still throws the original refusal, with the restore
      * failure suppressed on it.
+     * <p>
+     * If the index also refuses to take the id out, it keeps a record for an id the maps no longer hold: that is
+     * logged at ERROR, once per drop, and the removal failure is suppressed on the thrown refusal.
      */
     private void dropAfterFailedRestore(String entityId, StringEntityID internalId, RuntimeException refused) {
-        log.error("Entity {} was lost: the spatial index refused its new position and then its old one", entityId, refused);
+        log.error("Entity {} was lost: the spatial index refused its new position and then its old one",
+                  boundedId(entityId), refused);
         // The failed restore may itself have left a record behind in the index
-        discardFromIndex(internalId, refused);
+        if (!discardFromIndex(internalId, refused)) {
+            log.error("Entity {}: the spatial index could not remove its record, so it keeps a record the maps no longer hold",
+                      boundedId(entityId));
+        }
         idMapping.remove(entityId);
         reverseMapping.remove(internalId);
+    }
+
+    /** Tell the listeners an entity was dropped by {@link #dropAfterFailedRestore}; called with no index lock held. */
+    private void notifyDropped(String entityId, RuntimeException refused) {
         for (var listener : listeners) {
             try {
                 listener.onEntityRemoved(entityId);
@@ -202,12 +243,19 @@ public class BubbleEntityStore {
      * Take an entity the index may have half-registered out of the index after the index refused it. The index
      * records the entity before it places it, so a refused position can leave a record behind.
      */
-    private void discardFromIndex(StringEntityID internalId, RuntimeException refusal) {
+    private boolean discardFromIndex(StringEntityID internalId, RuntimeException refusal) {
         try {
             spatialIndex.removeEntity(internalId);
+            return true;
         } catch (RuntimeException cleanupFailure) {
             refusal.addSuppressed(cleanupFailure);
+            return false;
         }
+    }
+
+    /** An id as a log line shows it: at most 64 characters, so a long id cannot flood the log. */
+    private static String boundedId(String entityId) {
+        return entityId.length() <= 64 ? entityId : entityId.substring(0, 64) + "...";
     }
 
     /**
@@ -252,11 +300,16 @@ public class BubbleEntityStore {
                 // CRITICAL: Remove from spatial index FIRST
                 // This ensures getAllEntityRecords() won't return partial/inconsistent results
                 // if queried concurrently during removal
-                spatialIndex.removeEntity(internalId);
+                indexLock.writeLock().lock();
+                try {
+                    spatialIndex.removeEntity(internalId);
 
-                // Luciferase-gn3p: Remove from both mappings atomically (forward + reverse)
-                idMapping.remove(entityId);
-                reverseMapping.remove(internalId);
+                    // Luciferase-gn3p: Remove from both mappings atomically (forward + reverse)
+                    idMapping.remove(entityId);
+                    reverseMapping.remove(internalId);
+                } finally {
+                    indexLock.writeLock().unlock();
+                }
 
                 // Notify listeners
                 for (var listener : listeners) {
@@ -314,18 +367,32 @@ public class BubbleEntityStore {
 
                 // Remove old entity and re-add it; if the index refuses the new position for a reason the check above
                 // does not know (a coordinate beyond its range), put the old entry back before rethrowing
-                spatialIndex.removeEntity(internalId);
+                RuntimeException failure = null;
+                var dropped = false;
+                indexLock.writeLock().lock();
                 try {
-                    spatialIndex.insert(internalId, newPosition, spatialLevel, newData);
-                } catch (RuntimeException refused) {
-                    discardFromIndex(internalId, refused);
+                    spatialIndex.removeEntity(internalId);
                     try {
-                        spatialIndex.insert(internalId, oldData.position, spatialLevel, oldData);
-                    } catch (RuntimeException restoreFailed) {
-                        refused.addSuppressed(restoreFailed);
-                        dropAfterFailedRestore(entityId, internalId, refused);
+                        spatialIndex.insert(internalId, newPosition, spatialLevel, newData);
+                    } catch (RuntimeException refused) {
+                        discardFromIndex(internalId, refused);
+                        try {
+                            spatialIndex.insert(internalId, oldData.position, spatialLevel, oldData);
+                        } catch (RuntimeException restoreFailed) {
+                            refused.addSuppressed(restoreFailed);
+                            dropAfterFailedRestore(entityId, internalId, refused);
+                            dropped = true;
+                        }
+                        failure = refused;
                     }
-                    throw refused;
+                } finally {
+                    indexLock.writeLock().unlock();
+                }
+                if (failure != null) {
+                    if (dropped) {
+                        notifyDropped(entityId, failure);
+                    }
+                    throw failure;
                 }
 
                 // Notify listeners
@@ -354,11 +421,11 @@ public class BubbleEntityStore {
      * @return Entity count
      */
     public int entityCount() {
-        mutationLock.lock();
+        indexLock.readLock().lock();
         try {
             return spatialIndex.entityCount();
         } finally {
-            mutationLock.unlock();
+            indexLock.readLock().unlock();
         }
     }
 
@@ -419,13 +486,13 @@ public class BubbleEntityStore {
         if (radius <= 0) {
             throw new IllegalArgumentException("Radius must be positive: " + radius);
         }
-        // Under the store's lock: a refused move takes the entity out of the index and puts it back, and a reader
-        // between the two would miss it
-        mutationLock.lock();
+        // Under the index lock (shared with other readers): a refused move takes the entity out of the index and puts
+        // it back, and a reader between the two would miss it
+        indexLock.readLock().lock();
         try {
             return queryRangeLocked(center, radius);
         } finally {
-            mutationLock.unlock();
+            indexLock.readLock().unlock();
         }
     }
 
@@ -485,12 +552,12 @@ public class BubbleEntityStore {
      * @return List of k nearest entities
      */
     public List<BubbleEntityRecord> kNearestNeighbors(Point3f query, int k) {
-        // Under the store's lock, as queryRange is: no read between the take and the restore of a refused move
-        mutationLock.lock();
+        // Under the index lock, as queryRange is: no read between the take and the restore of a refused move
+        indexLock.readLock().lock();
         try {
             return kNearestNeighborsLocked(query, k);
         } finally {
-            mutationLock.unlock();
+            indexLock.readLock().unlock();
         }
     }
 

@@ -168,9 +168,19 @@ class BubbleEntityStoreRejectedPositionTest {
         private volatile boolean refuse;
         private volatile boolean partial;
         private volatile Runnable atFirstRefusal;
+        private volatile boolean failDiscard;       // after a refusal, removeEntity fails too
+        private volatile boolean removeFails;
 
         RefusingIndex() {
             super(new StringEntityIDGenerator(), 10, (byte) 10);
+        }
+
+        @Override
+        public boolean removeEntity(StringEntityID entityId) {
+            if (removeFails) {
+                throw new IllegalStateException("index refuses removal of " + entityId);
+            }
+            return super.removeEntity(entityId);
         }
 
         @Override
@@ -183,6 +193,7 @@ class BubbleEntityStoreRejectedPositionTest {
                 throw new IllegalArgumentException("index refuses the new position of " + entityId);
             }
             if (refuse) {
+                removeFails = failDiscard;
                 if (partial) {
                     super.insert(entityId, position, level, content);   // registered, then refused
                 }
@@ -251,6 +262,37 @@ class BubbleEntityStoreRejectedPositionTest {
         assertGoneAndTold(store, listener, thrown, "index refuses insert of " + new StringEntityID("e1"));
     }
 
+    /** If the index cannot take the record out either, the ERROR says so once; the id is gone from the maps. */
+    @Test
+    void anIndexThatKeepsTheRecordIsLoggedOnceAtError() {
+        var ctx = (ch.qos.logback.classic.LoggerContext) org.slf4j.LoggerFactory.getILoggerFactory();
+        var logger = ctx.getLogger(BubbleEntityStore.class);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.setContext(ctx);
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            var index = new RefusingIndex();
+            var store = new BubbleEntityStore((byte) 10, new RealTimeController(UUID.randomUUID(), "stuck-record", 100), index);
+            var longId = "e-" + "x".repeat(200);
+            store.addEntity(longId, HOME, "content");
+            index.refuse = true;
+            index.failDiscard = true;
+
+            var thrown = assertThrows(IllegalStateException.class, () -> store.updateEntityPosition(longId, new Point3f(5f, 5f, 5f)));
+
+            assertFalse(store.hasEntity(longId));
+            assertTrue(thrown.getSuppressed().length >= 2, "the restore failure and the removal failure are attached");
+            var stuck = appender.list.stream()
+                                .filter(e -> e.getFormattedMessage().contains("could not remove its record")).toList();
+            assertEquals(1, stuck.size(), "logged once");
+            assertEquals(ch.qos.logback.classic.Level.ERROR, stuck.get(0).getLevel());
+            assertTrue(stuck.get(0).getFormattedMessage().length() < 200, "the id is bounded: " + stuck.get(0).getFormattedMessage());
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
     /** A refused restore may leave a record in the index; the store takes it out, so the index and the maps agree. */
     @Test
     void aRestoreThatLeavesARecordBehindIsCleanedOut() {
@@ -270,34 +312,40 @@ class BubbleEntityStoreRejectedPositionTest {
 
     /**
      * A refused move takes the entity out of the index and puts it back. A reader that does not take the store's
-     * lock can run between the two and miss the entity. The hook runs a reader at that moment, with the entity out of
-     * the index: with the readers under the lock it waits for the move to finish and then sees the entity.
+     * lock can run between the two and miss the entity. The hook runs one reader per read (kNearestNeighbors,
+     * queryRange, entityCount), each on its own thread, at that moment, with the entity out of the index. Each must
+     * park on the lock the move holds, and after the move each sees the entity. A read that skips the lock finishes
+     * inside the hook having seen no entity, so each of the three reads is held to the lock on its own.
      */
     @Test
     void aReaderNeverSeesTheEntityAbsentDuringARefusedMove() throws Exception {
         var index = new RefusingIndex();
         var store = new BubbleEntityStore((byte) 10, new RealTimeController(UUID.randomUUID(), "reader", 100), index);
         store.addEntity("e1", HOME, "content");
-        var seen = new java.util.concurrent.atomic.AtomicReferenceArray<Integer>(3);
-        var reader = new Thread(() -> {
-            seen.set(0, store.kNearestNeighbors(HOME, 1).size());
-            seen.set(1, store.queryRange(HOME, 10f).size());
-            seen.set(2, store.entityCount());
-        }, "reader");
+        var seen = new java.util.concurrent.atomic.AtomicIntegerArray(new int[]{-1, -1, -1});
+        var readers = new Thread[]{
+            new Thread(() -> seen.set(0, store.kNearestNeighbors(HOME, 1).size()), "reader-knn"),
+            new Thread(() -> seen.set(1, store.queryRange(HOME, 10f).size()), "reader-range"),
+            new Thread(() -> seen.set(2, store.entityCount()), "reader-count")
+        };
         index.atFirstRefusal = () -> {
-            reader.start();
-            // Either the reader finishes (it did not wait for the lock: the entity is out of the index and it saw
-            // none) or it parks on the lock held by the move
-            var deadline = System.nanoTime() + 10_000_000_000L;
-            while (reader.getState() != Thread.State.WAITING && reader.isAlive() && System.nanoTime() < deadline) {
-                Thread.onSpinWait();
+            for (var reader : readers) {
+                reader.start();
+                // Either the reader finishes (it did not wait for the lock: the entity is out of the index and it saw
+                // none) or it parks on the lock held by the move
+                var deadline = System.nanoTime() + 10_000_000_000L;
+                while (reader.getState() != Thread.State.WAITING && reader.isAlive() && System.nanoTime() < deadline) {
+                    Thread.onSpinWait();
+                }
             }
         };
 
         assertThrows(IllegalArgumentException.class, () -> store.updateEntityPosition("e1", new Point3f(5f, 5f, 5f)));
-        reader.join(10_000);
+        for (var reader : readers) {
+            reader.join(10_000);
+            assertFalse(reader.isAlive(), reader.getName());
+        }
 
-        assertFalse(reader.isAlive());
         assertEquals(1, seen.get(0), "kNearestNeighbors found the entity");
         assertEquals(1, seen.get(1), "queryRange found the entity");
         assertEquals(1, seen.get(2), "entityCount counted the entity");
