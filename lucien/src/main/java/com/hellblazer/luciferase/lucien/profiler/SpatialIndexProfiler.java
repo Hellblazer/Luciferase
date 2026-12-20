@@ -63,6 +63,9 @@ public class SpatialIndexProfiler<Key extends SpatialKey<Key>, ID extends Entity
     private int samplingRate = 100; // Sample every N operations
     
     // Performance thresholds
+    /** The report keeps fractional milliseconds: operations on an index often take far less than one. */
+    private static final double NANOS_PER_MILLI = 1_000_000.0;
+
     private long slowOperationThresholdNanos = TimeUnit.MILLISECONDS.toNanos(10);
     private long memoryUsageThresholdBytes = 100 * 1024 * 1024; // 100MB
     
@@ -136,6 +139,14 @@ public class SpatialIndexProfiler<Key extends SpatialKey<Key>, ID extends Entity
         }
     }
     
+    /**
+     * Record one operation of a known duration, as {@link #profile} does after timing it. Package-private: tests use
+     * it to feed exact durations to the report.
+     */
+    void recordDuration(OperationType type, long durationNanos) {
+        operationStats.get(type).recordOperation(durationNanos);
+    }
+
     /**
      * Profile an operation without return value
      */
@@ -302,10 +313,10 @@ public class SpatialIndexProfiler<Key extends SpatialKey<Key>, ID extends Entity
             report.errors = errors.sum();
             
             if (report.count > 0) {
-                report.totalTimeMillis = TimeUnit.NANOSECONDS.toMillis(totalTimeNanos.get());
-                report.avgTimeMillis = report.totalTimeMillis / (double) report.count;
-                report.minTimeMillis = minTimeNanos.get() / 1_000_000.0;
-                report.maxTimeMillis = maxTimeNanos.get() / 1_000_000.0;
+                report.totalTimeMillis = totalTimeNanos.get() / NANOS_PER_MILLI;
+                report.avgTimeMillis = report.totalTimeMillis / report.count;
+                report.minTimeMillis = minTimeNanos.get() / NANOS_PER_MILLI;
+                report.maxTimeMillis = maxTimeNanos.get() / NANOS_PER_MILLI;
                 
                 // Copy the samples ONCE under the wrapper's monitor, then test emptiness on the copy (eu4dc).
                 // The real fix is making check+copy atomic: the prior code called !samples.isEmpty() and then, in
@@ -325,18 +336,17 @@ public class SpatialIndexProfiler<Key extends SpatialKey<Key>, ID extends Entity
                     int p95Index = (int) (sortedSamples.size() * 0.95);
                     int p99Index = (int) (sortedSamples.size() * 0.99);
                     
-                    report.p50TimeMillis = TimeUnit.NANOSECONDS.toMillis(sortedSamples.get(p50Index));
+                    report.p50TimeMillis = sortedSamples.get(p50Index) / NANOS_PER_MILLI;
                     if (p95Index < sortedSamples.size()) {
-                        report.p95TimeMillis = TimeUnit.NANOSECONDS.toMillis(sortedSamples.get(p95Index));
+                        report.p95TimeMillis = sortedSamples.get(p95Index) / NANOS_PER_MILLI;
                     }
                     if (p99Index < sortedSamples.size()) {
-                        report.p99TimeMillis = TimeUnit.NANOSECONDS.toMillis(sortedSamples.get(p99Index));
+                        report.p99TimeMillis = sortedSamples.get(p99Index) / NANOS_PER_MILLI;
                     }
                 }
                 
                 if (totalCpuTimeNanos.get() > 0) {
-                    report.avgCpuTimeMillis = TimeUnit.NANOSECONDS.toMillis(totalCpuTimeNanos.get()) 
-                                            / (double) report.count;
+                    report.avgCpuTimeMillis = totalCpuTimeNanos.get() / NANOS_PER_MILLI / report.count;
                 }
                 
                 if (totalMemoryDelta.get() != 0) {
@@ -355,7 +365,7 @@ public class SpatialIndexProfiler<Key extends SpatialKey<Key>, ID extends Entity
         public OperationType type;
         public long count;
         public long errors;
-        public long totalTimeMillis;
+        public double totalTimeMillis;
         public double avgTimeMillis;
         public double minTimeMillis;
         public double maxTimeMillis;
