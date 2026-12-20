@@ -36,10 +36,18 @@ final class PyramidNeighborFixtures {
     /** Every SFC pyramid of level 1 to {@code maxLevel} under the two root pyramid types. */
     static List<Pyramid> validPyramids(int maxLevel) {
         var out = new ArrayList<Pyramid>();
-        for (var root : new Pyramid[] { new Pyramid(0, 0, 0, (byte) 0, Pyramid.TYPE_6),
-                                        new Pyramid(0, 0, 0, (byte) 0, Pyramid.TYPE_7) }) {
-            descend(root, maxLevel, out);
-        }
+        out.addAll(validPyramids(Pyramid.TYPE_6, maxLevel));
+        out.addAll(validPyramids(Pyramid.TYPE_7, maxLevel));
+        return out;
+    }
+
+    /**
+     * The SFC pyramids of level 1 to {@code maxLevel} under one root pyramid, {@link Pyramid#TYPE_6} or
+     * {@link Pyramid#TYPE_7}. The two roots together are exactly {@link #validPyramids(int)}, in that order.
+     */
+    static List<Pyramid> validPyramids(byte rootType, int maxLevel) {
+        var out = new ArrayList<Pyramid>();
+        descend(new Pyramid(0, 0, 0, (byte) 0, rootType), maxLevel, out);
         return out;
     }
 
@@ -77,9 +85,19 @@ final class PyramidNeighborFixtures {
      * neighbor {@code nk} of {@code pk} lists {@code pk} as one of its neighbors. Catches a tree-level
      * regression (a dropped or spurious neighbor) that single-fixture tests would miss.
      */
-    static void reciprocitySweep(Function<PyramidKey, List<PyramidKey>> bucket, String label) {
+    static int reciprocitySweep(Function<PyramidKey, List<PyramidKey>> bucket, String label) {
+        return reciprocitySweep(validPyramids(5), bucket, label);
+    }
+
+    /**
+     * The same sweep over the given pyramids as the source of each pair. The neighbor {@code nk} of a source
+     * may lie under either root, so the sources of the two root halves partition the pairs of the whole sweep.
+     * Returns the number of pairs checked.
+     */
+    static int reciprocitySweep(List<Pyramid> sources, Function<PyramidKey, List<PyramidKey>> bucket,
+                                String label) {
         int checked = 0;
-        for (var p : validPyramids(5)) {
+        for (var p : sources) {
             var pk = PyramidKeyCodec.encode(p);
             if (pk == null) {
                 continue;
@@ -91,5 +109,6 @@ final class PyramidNeighborFixtures {
             }
         }
         assertTrue(checked >= 20, "expected a broad " + label + " sweep, only checked " + checked);
+        return checked;
     }
 }
