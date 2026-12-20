@@ -5,7 +5,7 @@
 # so the upstream modules must be installed first. On a lab host, from the repository root:
 #   lab-remote --host hellmini -c lab-mac-m --fetch simulation/target/migration-scaling -- sh -c \
 #     './mvnw -B -q install -DskipTests && bash simulation/scripts/test-migration-scaling-extended.sh'
-# (use test-migration-scaling.sh for 100 to 6400 entities). Results and node logs are written to
+# (this script goes on from 6400 entities; test-migration-scaling.sh does 100 to 6400). Results and node logs are written to
 # simulation/target/migration-scaling/ and the table is printed at the end.
 #
 # Run it on a quiet host. Each node ticks every 10 ms and walks all of its entities on every
@@ -152,8 +152,9 @@ for ENTITY_COUNT in 12800 25600 51200 102400; do
         NODE1_MIGRATIONS=$(grep 'MIGRATION_COUNT' "$NODE1_LOG" | tail -1 | awk '{print $3}' || true)
         NODE2_MIGRATIONS=$(grep 'MIGRATION_COUNT' "$NODE2_LOG" | tail -1 | awk '{print $3}' || true)
 
-        # Both nodes were alive for the whole window and at least one printed nothing: no node
-        # completed 100 ticks. That is a node too slow for this count on this host, not a crash.
+        # Both nodes were alive for the whole window and both printed nothing: neither node
+        # completed 100 ticks, so both are too slow for this count on this host; that is not a
+        # crash. If only one node printed nothing, the status is PARTIAL (below).
         if [ -z "$NODE1_MIGRATIONS" ] && [ -z "$NODE2_MIGRATIONS" ]; then
             STATUS=STALLED
             echo "STALLED: both nodes are alive but neither reported 100 ticks in ${DURATION}s (load average $LOAD_START at start, $LOAD_END at end, $NCPU CPUs)"

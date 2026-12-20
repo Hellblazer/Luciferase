@@ -16,9 +16,9 @@ on:
 # Every main commit is therefore inside some finished run, but a merge inside a
 # burst has no run of its own (Luciferase-8znoq.62).
 # The documentation-only skip below keeps that promise: on a push, the `changes` job
-# classifies the diff since the last commit whose compile job succeeded (the last commit
-# that was built), not since the previous push, which a replaced pending run may never
-# have built.
+# classifies the diff since the last commit whose run had both its compile and build-status
+# jobs succeed (the last commit that was built and passed), not since the previous push,
+# which a replaced pending run may never have built.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -38,7 +38,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      # gh api, to find the last run whose compile job succeeded (push events).
+      # gh api, to find the last run whose compile and build-status jobs both succeeded (push events).
       actions: read
     outputs:
       code: ${{ steps.filter.outputs.code }}

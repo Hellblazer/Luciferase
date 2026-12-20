@@ -264,7 +264,7 @@ jobs:
   # ==================== Tier 3: Vendor-Specific Tests (Full test suite per vendor) ====================
   #
   # NOTE: Tier 3 tests run the full vendor-specific test suite (16+ tests per vendor)
-  # Only triggered on schedule (nightly) and requires self-hosted runners with GPU labels
+  # Would run on workflow_dispatch only (the nightly schedule was removed, Luciferase-8znoq.62) and requires self-hosted runners with GPU labels
   #
   # Uncomment when self-hosted runners are available
 

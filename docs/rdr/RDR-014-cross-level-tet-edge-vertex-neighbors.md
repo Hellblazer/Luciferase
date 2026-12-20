@@ -178,8 +178,8 @@ primitives.
   types are `List` (`Tetree.java:374/553`) and there is no `dualEdge`/`dualVertex`. So the involution
   form does not apply.
 - The correct, already-in-repo validation is **symmetric membership**: for every neighbor `n` of `e`,
-  `e ∈ neighbors(n)`. Pattern: `PyramidNeighborParityTest.reciprocitySweep`
-  (`PyramidNeighborParityTest.java:115-144`), already applied to `findEdgeNeighbors`/`findVertexNeighbors`
+  `e ∈ neighbors(n)`. Pattern: `PyramidNeighborFixtures.reciprocitySweep`
+  (`PyramidNeighborFixtures.java`), already applied to `findEdgeNeighbors`/`findVertexNeighbors`
   for pyramids — directly adaptable to Tetree.
 - **Conclusion (Q3):** the test harness is a DFS (depth 4-5) over a refined Tetree asserting
   symmetric-membership reciprocity for all 6 edges and 4 vertices, PLUS hand-worked exact-count fixtures
@@ -233,7 +233,7 @@ t8code parity of the edge→face table is an acceptance gate (below).
 - **D3' RESOLVED:** reuse existing tables/primitives; no new connectivity tables (optional
   `VERTEX_TO_BEY_CHILDREN` cache only if profiling shows a hot path).
 - **Validation RESOLVED:** symmetric-membership reciprocity DFS + exact-count fixtures, adapting
-  `PyramidNeighborParityTest.reciprocitySweep`. Keep the 21 previously-broken live tests green.
+  `PyramidNeighborFixtures.reciprocitySweep`. Keep the 21 previously-broken live tests green.
 - **Edge→face table RESOLVED (F4):** the derived/`TetreeNeighborDetector.EDGE_FACES` mapping is
   authoritative; the `TetreeNeighborFinder` inline table (L104-110) is wrong and is corrected as part of
   this work. Promote a single canonical `EDGE_FACES` into `TetreeConnectivity`; both neighbor classes
@@ -253,7 +253,7 @@ t8code parity of the edge→face table is an acceptance gate (below).
    the geometric derivation (each edge → the two faces containing both its vertices) for the face
    convention in `FACE_CORNERS`.
 3. **Symmetric-membership reciprocity** DFS (depth 4–5 refined Tetree) over all 6 edges and 4 vertices:
-   for every neighbor `n` of `e`, `e ∈ neighbors(n)` (adapt `PyramidNeighborParityTest.reciprocitySweep`).
+   for every neighbor `n` of `e`, `e ∈ neighbors(n)` (adapt `PyramidNeighborFixtures.reciprocitySweep`).
 4. **Non-vacuous exact-count fixtures:** at least one concrete `(type, level, edge)` and one
    `(type, level, vertex)` assert the **exact** coarser+finer neighbor count (the count is now mechanically
    derivable from `CHILDREN_AT_FACE` ∩ `EDGE_FACES` for edges and the inverted

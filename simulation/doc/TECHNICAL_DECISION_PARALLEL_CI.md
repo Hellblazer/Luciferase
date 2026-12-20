@@ -75,7 +75,7 @@ Timings from the first clean run (commit 94e31da, 2026-01-13): batch 1 1m07s, ba
 
 ### 1. Compile job caching
 
-The compile job saves the Maven cache under `luciferase-maven-${{ github.sha }}`. Test jobs restore that key, with `restore-keys` falling back to the same branch, then `main`, then any `luciferase-maven-` key.
+The compile job saves the Maven cache under `luciferase-maven-${{ github.sha }}`. The compile job's own `restore-keys` fall back to the same branch, then `main`, then any `luciferase-maven-` key, to speed up its build. The test jobs restore only the exact key, with `fail-on-cache-miss: true` and no `restore-keys` (changed 2026-12-20, Luciferase-8znoq.62 and .83): `surefire:test` does not compile, so a fallback entry from another commit would run that commit's classes.
 
 The cache holds `~/.m2/repository` and `**/target/`, so test jobs do not recompile.
 
@@ -136,7 +136,7 @@ Sprint A's five-run wait was estimated at 2-2.5 hours sequential against about 1
 ### Negative
 
 1. Failures are spread across six jobs, so a developer must read more than one log.
-2. A cache miss sends the test jobs back to compiling, which removes the speedup. The `restore-keys` fallback reduces the chance of this.
+2. A cache miss fails the test jobs; they do not compile. "Re-run failed jobs" fails again on a miss, and "Re-run all jobs" runs the compile job again and saves the entry.
 3. Six concurrent jobs use more runner minutes than one job.
 4. The longest batch sets the total time. Batch membership has to be reviewed as tests are added.
 

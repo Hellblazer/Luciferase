@@ -4,8 +4,8 @@
 # Run from a worktree, on a quiet host. The nodes run from the simulation module only (-pl .),
 # so the upstream modules must be installed first. On a lab host, from the repository root:
 #   lab-remote --host hellmini -c lab-mac-m --fetch simulation/target/migration-scaling -- sh -c \
-#     './mvnw -B -q install -DskipTests && bash simulation/scripts/test-migration-scaling-extended.sh'
-# (use test-migration-scaling.sh for 100 to 6400 entities). Results and node logs are written to
+#     './mvnw -B -q install -DskipTests && bash simulation/scripts/test-migration-scaling.sh'
+# (100 to 6400 entities; test-migration-scaling-extended.sh goes on from 6400). Results and node logs are written to
 # simulation/target/migration-scaling/ and the table is printed at the end.
 
 set -e

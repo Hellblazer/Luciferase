@@ -333,7 +333,7 @@ class PyramidAddNeighboringNodesTest {
     /**
      * First in-domain shallow tet-leaf key (level 2..5) that has at least one cross-shape face neighbor.
      * Sourced from a pyramid's triangular-face neighbor — that tet is guaranteed to report the pyramid
-     * back (reciprocity), so its face-neighbor set is non-empty (mirrors PyramidNeighborParityTest).
+     * back (reciprocity), so its face-neighbor set is non-empty (mirrors PyramidNeighborFixtures.reciprocitySweep).
      */
     private PyramidKey firstCrossShapeTetLeafKey() {
         var detector = index.getNeighborDetector();

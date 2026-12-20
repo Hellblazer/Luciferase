@@ -474,12 +474,12 @@ void testFailureRecovery() { ... }
 
 ### Parallel GitHub Actions Workflow
 
-The workflow is `.github/workflows/maven.yml`. Its jobs are `compile`, five `test-batch-N` jobs, `test-other-modules` and `build-status`.
+The workflow is `.github/workflows/maven.yml`. Its jobs are `changes`, `compile`, five `test-batch-N` jobs, `test-other-modules` and `build-status`. The `changes` job (`scripts/classify-changes.sh`) skips `compile` and every test job when each changed file is documentation (`*.md`, under `.beads/`, `LICENSE` or a markdown lint config); on a push it classifies the diff since the last commit whose run had both `compile` and `build-status` succeed. `build-status` still runs and asserts that every test job was skipped.
 
 **Architecture**:
 1. **Compile job**: `./mvnw clean test-compile install -DskipTests`, with Maven Central first in the repository order (54 seconds in the 2026-01-13 run recorded in `.github/CI_PERFORMANCE_METRICS.md`)
-2. **Test jobs**: five simulation batches, each selecting a `ci-batch-N` profile in `simulation/pom.xml`, plus `test-other-modules`. The jobs run in parallel and restore the compile cache.
-3. **Aggregator job** (`build-status`): fails if any test job failed
+2. **Test jobs**: five simulation batches, each selecting a `ci-batch-N` profile in `simulation/pom.xml`, plus `test-other-modules`. The jobs run in parallel and restore the compile job's cache by its exact key (`fail-on-cache-miss`); they do not compile.
+3. **Aggregator job** (`build-status`): fails if any test job failed, and on a documentation-only change asserts that every test job was skipped (`scripts/check-build-status.sh`)
 
 **Test batches** (composition from the current workflow and `simulation/pom.xml`, checked 2026-12-18). Each simulation test class is in exactly one batch: `scripts/check-ci-coverage.sh` fails when two `ci-batch-N` profiles include the same class. It also fails when a test source's `package` statement differs from its directory: the `ci-batch` includes match the compiled class path, so a class in the wrong package is selected by no batch and never runs (`SimRemediationWave4Test`, Luciferase-8znoq.84).
 

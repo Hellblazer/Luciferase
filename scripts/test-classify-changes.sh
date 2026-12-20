@@ -116,7 +116,7 @@ pr "a name that merely contains .md" true
 new_repo pr18; git_ switch -q --detach "$(git_ commit-tree -m root "$(git_ write-tree)")"
 pr "a commit with no parent" true
 
-# --- push: the base is the last run whose compile job succeeded ---------------------------
+# --- push: the base is the last run whose compile and build-status jobs both succeeded ------
 # History A (code), B (code), C (docs only); the base is chosen by the stubbed runs.
 new_repo p1; A=$(sha HEAD)
 echo 'class B {}' > "$repo/B.java"; git_ add B.java; commit B; B=$(sha HEAD)
