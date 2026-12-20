@@ -27,16 +27,40 @@ import java.util.*;
 /**
  * Memory layout optimization for ESVT tetrahedral data.
  *
- * <p>Analyzes cache efficiency and reorders data for better memory access patterns,
- * optimized for the 8-byte ESVT node structure.
- *
- * <p>Key optimizations:
+ * <p>Reorders the sibling blocks of a tree and rewrites every child pointer, far pointer and per-leaf voxel
+ * coordinate to match, so the result casts the same rays as the input ({@link ESVTLayout} states what the format lets
+ * a reorder do). What the optimizer does under that constraint:
  * <ul>
- *   <li>Cache line alignment (8 nodes per 64-byte cache line)</li>
- *   <li>Spatial locality for tetrahedral traversal patterns</li>
- *   <li>Child grouping by tetrahedron type (S0-S5)</li>
- *   <li>Breadth-first vs depth-first layout analysis</li>
+ *   <li><b>Depth-first block order.</b> A block of children is followed by the block of its first child that has
+ *       children, then that subtree. With no line rule this is the builder's own layout: the same nodes in the same order
+ *       on the sphere and the block below, and the same lines per ray on the large tree (its far-pointer indices
+ *       differ).</li>
+ *   <li><b>No block across a 64 byte line where a later block can take its place.</b> The 8 nodes of a 64 byte line
+ *       are the unit; gaps are closed by placing a later block that fits, never by padding nodes: a padding node is
+ *       unreachable and {@code ESVTStructureValidator} would count it as a leaf. A block that no ready block can be
+ *       exchanged for is placed across the boundary; {@link #blocksSplitAcrossCacheLines} counts them (of 958 blocks
+ *       of a voxel sphere, 576 lay across a line in the builder's layout and 27 after; of 1,457 blocks of a block
+ *       scene, 875 and 121).</li>
  * </ul>
+ *
+ * <p><b>What it buys, measured.</b> The traversal reads one child per step, so a block inside one line does not save
+ * a fetch by itself. The figure that matters is the number of distinct node-array lines {@code ESVTTraversal} touches
+ * per ray ({@link ESVTLineMeasure}: 4 cameras, 48 x 48 rays each, 64 byte lines, the CPU reader):
+ * <pre>
+ * scene   nodes    builder (all rays / hit rays)   this layout (all rays / hit rays)
+ * sphere    5,511  4.115 / 7.217                   3.512 / 7.317
+ * block     8,574  3.502 / 6.804                   3.454 / 6.892
+ * large   219,406  18.235 / 32.929                 17.018 / 31.048
+ * </pre>
+ * It is fewer lines over all rays in each scene and, on the rays that hit, more lines in the two small scenes (1.4%
+ * and 1.3%) and fewer in the large one (5.7%). On the large tree the far-pointer table is read in 0.710 lines per
+ * ray against 0.822 for the builder's layout.
+ *
+ * <p>What it does not do: group nodes by tetrahedron type. A node's type follows from its parent's type and its slot,
+ * and the format requires siblings to be consecutive in slot order, so nodes of one type cannot be made adjacent;
+ * {@link MemoryLayoutProfile#getTetTypeLocality()} therefore does not improve.
+ *
+ * <p>A tree whose pointers do not form a tree (a node reached twice, a block outside the array) is returned as it is.
  *
  * @author hal.hildebrand
  */
@@ -54,236 +78,88 @@ public class ESVTMemoryOptimizer implements Optimizer<ESVTData> {
     }
 
     /**
-     * Memory layout analysis result.
+     * Memory layout analysis result: counts taken from the nodes. None of them is a measure of how a traversal reads
+     * the layout; {@link ESVTLineMeasure} is.
      */
     public static class MemoryLayoutProfile {
-        private final float cacheEfficiency;
-        private final float spatialLocality;
         private final float fragmentation;
         private final long memoryFootprint;
         private final float tetTypeLocality;
 
-        public MemoryLayoutProfile(float cacheEfficiency, float spatialLocality,
-                                   float fragmentation, long memoryFootprint,
-                                   float tetTypeLocality) {
-            this.cacheEfficiency = Math.max(0.0f, Math.min(1.0f, cacheEfficiency));
-            this.spatialLocality = Math.max(0.0f, Math.min(1.0f, spatialLocality));
+        public MemoryLayoutProfile(float fragmentation, long memoryFootprint, float tetTypeLocality) {
             this.fragmentation = Math.max(0.0f, Math.min(1.0f, fragmentation));
             this.memoryFootprint = memoryFootprint;
             this.tetTypeLocality = Math.max(0.0f, Math.min(1.0f, tetTypeLocality));
         }
 
-        public float getCacheEfficiency() { return cacheEfficiency; }
-        public float getSpatialLocality() { return spatialLocality; }
+        /** The fraction of nodes that are not valid. */
         public float getFragmentation() { return fragmentation; }
+        /** Bytes of the node array. */
         public long getMemoryFootprint() { return memoryFootprint; }
+        /** The fraction of neighbouring valid nodes in the array that have the same tetrahedron type. */
         public float getTetTypeLocality() { return tetTypeLocality; }
 
         @Override
         public String toString() {
-            return String.format("MemoryLayoutProfile{cacheEff=%.2f, spatial=%.2f, " +
-                               "frag=%.2f, tetType=%.2f, memory=%d bytes}",
-                               cacheEfficiency, spatialLocality, fragmentation,
-                               tetTypeLocality, memoryFootprint);
+            return String.format("MemoryLayoutProfile{frag=%.2f, tetType=%.2f, memory=%d bytes}",
+                               fragmentation, tetTypeLocality, memoryFootprint);
         }
     }
 
     /**
-     * Analyze memory layout for cache efficiency.
+     * Count the invalid nodes, the bytes and the neighbouring nodes of one type.
      */
     public MemoryLayoutProfile analyzeMemoryLayout(ESVTData data) {
         var nodes = data.nodes();
         if (nodes.length == 0) {
-            return new MemoryLayoutProfile(1.0f, 1.0f, 0.0f, 0, 1.0f);
+            return new MemoryLayoutProfile(0.0f, 0, 1.0f);
         }
 
-        var cacheEfficiency = calculateCacheEfficiency(nodes);
-        var spatialLocality = calculateSpatialLocality(nodes);
         var fragmentation = calculateFragmentation(data);
         var memoryFootprint = (long) nodes.length * NODE_SIZE;
         var tetTypeLocality = calculateTetTypeLocality(nodes);
 
-        return new MemoryLayoutProfile(cacheEfficiency, spatialLocality,
-                                       fragmentation, memoryFootprint, tetTypeLocality);
+        return new MemoryLayoutProfile(fragmentation, memoryFootprint, tetTypeLocality);
     }
 
     /**
-     * Optimize memory layout for better cache performance.
+     * Optimize memory layout for better cache performance: depth-first sibling blocks, none across a 64 byte line
+     * where a later block can take its place. Every child pointer, far pointer and voxel coordinate follows its
+     * node, node 0 stays first and the node count is unchanged.
      *
-     * <p>Known limit (found in the Luciferase-r8jrw review, not fixed here): the reorder groups nodes by type but does
-     * not rewrite child pointers, and a node's children must stay contiguous at {@code childPtr} from it, so the
-     * result of a tree with children cannot be traversed. Measured on a 2032-node voxel-built block, a 48 x 48 ray
-     * grid hit 944 times before and 0 times after, with 2029 nodes moved. Node 0 stays first.
+     * @return the reordered tree; {@code originalData} when it is empty or its pointers do not form a tree
      */
     public ESVTData optimizeMemoryLayout(ESVTData originalData) {
-        var nodes = originalData.nodes();
-        if (nodes.length == 0) {
+        if (originalData.nodes().length == 0) {
             return originalData;
         }
-
-        // Group nodes by type for better type-locality
-        var nodesByType = groupNodesByType(nodes);
-
-        // Reorder nodes within each type group for spatial locality
-        var optimizedNodes = new ESVTNodeUnified[nodes.length];
-        var currentIndex = 0;
-
-        // Node 0 is the root and every reader starts there, so it stays first. The cube root of a voxel-built tree
-        // has type 6, which no type group below holds, so grouping it would leave its slot empty (Luciferase-r8jrw).
-        optimizedNodes[currentIndex++] = nodes[0];
-
-        // Process types in order (S0-S5)
-        for (int type = 0; type < 6; type++) {
-            var typeNodes = nodesByType.get(type);
-            if (typeNodes != null && !typeNodes.isEmpty()) {
-                // Sort by child pointer for spatial locality
-                typeNodes.sort(Comparator.comparingInt(ESVTNodeUnified::getChildPtr));
-
-                for (var node : typeNodes) {
-                    optimizedNodes[currentIndex++] = node;
-                }
-            }
+        var optimized = ESVTLayout.relayout(originalData, ESVTLayout.Order.DEPTH_FIRST, NODES_PER_CACHE_LINE);
+        if (log.isDebugEnabled()) {
+            log.debug("Optimized memory layout: {} nodes, {} blocks across a cache line (was {})",
+                      optimized.nodeCount(), blocksSplitAcrossCacheLines(optimized),
+                      blocksSplitAcrossCacheLines(originalData));
         }
-
-        // Copy any remaining nodes (invalid type)
-        var otherNodes = nodesByType.get(-1);
-        if (otherNodes != null) {
-            for (var node : otherNodes) {
-                if (currentIndex < optimizedNodes.length) {
-                    optimizedNodes[currentIndex++] = node;
-                }
-            }
-        }
-
-        // Pad to cache line alignment if beneficial
-        padToCacheLineAlignment(optimizedNodes);
-
-        log.debug("Optimized memory layout: {} nodes, type-grouped ordering",
-                optimizedNodes.length);
-
-        return new ESVTData(
-            optimizedNodes,
-            originalData.contours(),
-            originalData.farPointers(),
-            originalData.rootType(),
-            originalData.maxDepth(),
-            originalData.leafCount(),
-            originalData.internalCount(),
-            originalData.gridResolution(),
-            originalData.leafVoxelCoords()
-        );
+        return optimized;
     }
 
     /**
-     * Optimize for breadth-first traversal pattern.
+     * The number of sibling blocks (the children of one node, read together) that lie across a 64 byte cache line
+     * boundary, with the node array taken to start on a line. 0 for data that is not a tree.
+     */
+    public int blocksSplitAcrossCacheLines(ESVTData data) {
+        return ESVTLayout.blocksStraddling(data, NODES_PER_CACHE_LINE);
+    }
+
+    /**
+     * Optimize for breadth-first traversal pattern: sibling blocks in level order, with every pointer rewritten.
+     * No cache line alignment. When the level order puts a child block more than 32767 nodes from its parent for
+     * more than 32768 distinct offsets, the far table cannot hold them and the input is returned.
      */
     public ESVTData optimizeBreadthFirst(ESVTData originalData) {
-        var nodes = originalData.nodes();
-        if (nodes.length <= 1) {
+        if (originalData.nodes().length <= 1) {
             return originalData;
         }
-
-        // Build level-order traversal
-        var levelOrder = new ArrayList<ESVTNodeUnified>();
-        var queue = new ArrayDeque<Integer>();
-        var visited = new boolean[nodes.length];
-
-        // Start from root
-        if (nodes.length > 0) {
-            queue.add(0);
-            visited[0] = true;
-        }
-
-        while (!queue.isEmpty()) {
-            var nodeIndex = queue.poll();
-            if (nodeIndex < nodes.length) {
-                var node = nodes[nodeIndex];
-                levelOrder.add(node);
-
-                // Add children to queue (node has children if childMask != 0)
-                if (node.isValid() && node.getChildMask() != 0) {
-                    var childPtr = node.getChildPtr();
-                    var childMask = node.getChildMask();
-
-                    for (int i = 0; i < 8; i++) {
-                        if ((childMask & (1 << i)) != 0) {
-                            var childIndex = childPtr + Integer.bitCount(childMask & ((1 << i) - 1));
-                            if (childIndex < nodes.length && !visited[childIndex]) {
-                                visited[childIndex] = true;
-                                queue.add(childIndex);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Add any unvisited nodes
-        for (int i = 0; i < nodes.length; i++) {
-            if (!visited[i]) {
-                levelOrder.add(nodes[i]);
-            }
-        }
-
-        return new ESVTData(
-            levelOrder.toArray(new ESVTNodeUnified[0]),
-            originalData.contours(),
-            originalData.farPointers(),
-            originalData.rootType(),
-            originalData.maxDepth(),
-            originalData.leafCount(),
-            originalData.internalCount(),
-            originalData.gridResolution(),
-            originalData.leafVoxelCoords()
-        );
-    }
-
-    private float calculateCacheEfficiency(ESVTNodeUnified[] nodes) {
-        if (nodes.length <= NODES_PER_CACHE_LINE) {
-            return 1.0f;
-        }
-
-        int cacheHits = 0;
-        int currentCacheLine = -1;
-
-        for (int i = 0; i < nodes.length; i++) {
-            int cacheLine = i / NODES_PER_CACHE_LINE;
-            if (cacheLine == currentCacheLine) {
-                cacheHits++;
-            } else {
-                currentCacheLine = cacheLine;
-            }
-        }
-
-        return (float) cacheHits / nodes.length;
-    }
-
-    private float calculateSpatialLocality(ESVTNodeUnified[] nodes) {
-        if (nodes.length <= 1) {
-            return 1.0f;
-        }
-
-        long totalDistance = 0;
-        int comparisons = 0;
-
-        for (int i = 0; i < nodes.length - 1; i++) {
-            var curr = nodes[i];
-            var next = nodes[i + 1];
-
-            if (curr.isValid() && next.isValid()) {
-                // Distance based on child pointer difference
-                int distance = Math.abs(curr.getChildPtr() - next.getChildPtr());
-                totalDistance += distance;
-                comparisons++;
-            }
-        }
-
-        if (comparisons == 0) return 1.0f;
-
-        double avgDistance = (double) totalDistance / comparisons;
-        double maxPossibleDistance = nodes.length;
-
-        return (float) Math.max(0.0, 1.0 - (avgDistance / maxPossibleDistance));
+        return ESVTLayout.relayout(originalData, ESVTLayout.Order.BREADTH_FIRST, 1);
     }
 
     private float calculateFragmentation(ESVTData data) {
@@ -327,24 +203,5 @@ public class ESVTMemoryOptimizer implements Optimizer<ESVTData> {
         if (totalTransitions == 0) return 1.0f;
 
         return (float) sameTypeTransitions / totalTransitions;
-    }
-
-    private Map<Integer, List<ESVTNodeUnified>> groupNodesByType(ESVTNodeUnified[] nodes) {
-        var grouped = new HashMap<Integer, List<ESVTNodeUnified>>();
-
-        // From node 1: node 0, the root, is not reordered
-        for (int i = 1; i < nodes.length; i++) {
-            var node = nodes[i];
-            int type = node.isValid() ? node.getTetType() : -1;
-            grouped.computeIfAbsent(type, k -> new ArrayList<>()).add(node);
-        }
-
-        return grouped;
-    }
-
-    private void padToCacheLineAlignment(ESVTNodeUnified[] nodes) {
-        // This is a placeholder - actual implementation would ensure
-        // cache line alignment for optimal performance
-        // With 8-byte nodes, 8 nodes fit per 64-byte cache line
     }
 }

@@ -240,12 +240,27 @@ public class ESVTNodeMeshRenderer {
             Integer.toHexString(root.getChildMask()), Integer.toHexString(root.getLeafMask()), root.isValid(),
             data.hasVoxelCoords());
 
-        // Track leaf index during traversal
-        int[] leafCounter = {0};  // Use array to allow mutation in lambda/inner class
+        // A leaf's voxel coordinates are indexed by its ordinal among the nodes with no children, in node-array order
+        // (ESVTData.leafVoxelCoords), not by the order this walk reaches it
+        var leafOrdinalOfNode = leafOrdinals();
         collectLeavesRecursive(0, (byte) data.rootType(), new Point3f(0, 0, 0), rootVertices(),
-                               1 << data.maxDepth(), 0, leaves, leafCounter);
+                               1 << data.maxDepth(), 0, leaves, leafOrdinalOfNode);
         log.debug("collectLeaves: Found {} leaves", leaves.size());
         return leaves;
+    }
+
+    /**
+     * The ordinal of every node with no children, counted in node-array order, and -1 for the others. This is the
+     * index {@link ESVTData#leafVoxelCoords()} uses.
+     */
+    private int[] leafOrdinals() {
+        var nodes = data.nodes();
+        var ordinal = new int[nodes.length];
+        int next = 0;
+        for (int i = 0; i < nodes.length; i++) {
+            ordinal[i] = nodes[i].getChildMask() == 0 ? next++ : -1;
+        }
+        return ordinal;
     }
 
     /**
@@ -265,7 +280,7 @@ public class ESVTNodeMeshRenderer {
      * Recursive traversal to collect leaf nodes.
      */
     private void collectLeavesRecursive(int nodeIdx, byte tetType, Point3f origin, float[] verts,
-                                         int size, int level, List<NodeRenderInfo> leaves, int[] leafCounter) {
+                                         int size, int level, List<NodeRenderInfo> leaves, int[] leafOrdinalOfNode) {
         if (nodeIdx >= data.nodes().length) {
             if (level == 0) log.debug("collectLeavesRecursive: nodeIdx {} >= nodes.length {}", nodeIdx, data.nodes().length);
             return;
@@ -301,11 +316,13 @@ public class ESVTNodeMeshRenderer {
 
                 if ((leafMask & (1 << childPos)) != 0) {
                     // This child is a leaf
-                    int leafIdx = leafCounter[0]++;
+                    int leafNodeIdx = node.getChildIndex(childPos, nodeIdx, farPointers);
+                    int leafIdx = leafNodeIdx >= 0 && leafNodeIdx < leafOrdinalOfNode.length
+                                  ? leafOrdinalOfNode[leafNodeIdx] : -1;
 
                     // Get voxel coordinates if available
                     int voxelX = 0, voxelY = 0, voxelZ = 0;
-                    if (data.hasVoxelCoords() && leafIdx < data.leafCount()) {
+                    if (data.hasVoxelCoords() && leafIdx >= 0 && 3 * leafIdx + 2 < data.leafVoxelCoords().length) {
                         voxelX = data.getLeafVoxelX(leafIdx);
                         voxelY = data.getLeafVoxelY(leafIdx);
                         voxelZ = data.getLeafVoxelZ(leafIdx);
@@ -330,7 +347,7 @@ public class ESVTNodeMeshRenderer {
                         childSize,
                         childLevel,
                         leaves,
-                        leafCounter
+                        leafOrdinalOfNode
                     );
                 }
             }
