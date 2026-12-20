@@ -16,7 +16,7 @@ This directory holds the JUnit tests for the prism spatial index (`lucien/src/ma
 | Neighbors and queries | `PrismNeighborFinderTest` (5), `PrismCrossDiagonalNeighborTest` (5), `PrismCrossDiagonalQueryTest` (4), `PrismSpatialQueriesSimpleTest` (4), `PrismRayIntersectorTest` (10), `PrismSparseKnnCompletenessTest` (4), `PrismUnsupportedQueryTest` (1) |
 | Collision, balancing, distribution | `PrismCollisionDetectorTest` (13), `PrismBalancerTest` (2), `PrismDistributedTest` (7) |
 | Comparisons and integration | `PrismVsOctreeComparisonTest` (5), `PrismVsTetreeComparisonTest` (5), `SimplePrismIntegrationTest` (10), `PrismCrossIndexCompatibilityTest` (5) |
-| Stress and edge cases | `PrismStressTest` (10), `PrismEdgeCaseTest` (12), `PrismTest` (14) |
+| Stress and edge cases | `PrismStressTest` (9 in the default run, 2 tagged `performance`), `PrismEdgeCaseTest` (12), `PrismTest` (14) |
 
 The total is 186 `@Test` matches across the 29 files.
 
