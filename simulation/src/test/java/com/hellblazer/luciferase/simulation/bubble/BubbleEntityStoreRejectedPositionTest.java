@@ -1,0 +1,219 @@
+/**
+ * Copyright (C) 2026 Hal Hildebrand. All rights reserved.
+ *
+ * This file is part of the Luciferase.
+ *
+ * This program is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General
+ * Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any
+ * later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied
+ * warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for more
+ * details.
+ *
+ * You should have received a copy of the GNU Affero General Public License along with this program. If not, see
+ * <http://www.gnu.org/licenses/>.
+ */
+
+package com.hellblazer.luciferase.simulation.bubble;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
+import java.util.ArrayList;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * A position the spatial index rejects must leave the store as it was (Luciferase-bh09s).
+ * <p>
+ * {@link BubbleEntityStore#updateEntityPosition} used to remove the entity from the Tetree and then insert it at the
+ * new position. The Tetree refuses a negative position, so a rejected move left the entity out of the index while the
+ * id maps still held it. NaN and infinity passed every check and reached the bounds tracker. Each test names one way a
+ * position can be refused and asserts that the index, the id maps, the listeners and the bounds all still describe the
+ * entity at its old position.
+ */
+@Timeout(60)
+class BubbleEntityStoreRejectedPositionTest {
+
+    private static final Point3f HOME = new Point3f(100f, 200f, 300f);
+
+    private static BubbleEntityStore newStore() {
+        return new BubbleEntityStore((byte) 10, new RealTimeController(UUID.randomUUID(), "rejected-position", 100));
+    }
+
+    private static void assertStillAtHome(BubbleEntityStore store, String id) {
+        assertTrue(store.hasEntity(id), "the id map must still hold the entity");
+        assertEquals(1, store.entityCount(), "the spatial index must still hold the entity");
+        var records = store.getAllEntityRecords();
+        assertEquals(1, records.size(), "an entity both in the id map and in the index shows in the records");
+        assertEquals(HOME, records.get(0).position());
+        var found = store.kNearestNeighbors(HOME, 1);
+        assertEquals(1, found.size(), "a query through the spatial index must still find the entity");
+        assertEquals(id, found.get(0).id());
+    }
+
+    @Test
+    void rejectedMoveToNegativePositionLeavesEntityInIndex() {
+        var store = newStore();
+        store.addEntity("e1", HOME, "content");
+
+        assertThrows(IllegalArgumentException.class, () -> store.updateEntityPosition("e1", new Point3f(-1f, 5f, 5f)));
+
+        assertStillAtHome(store, "e1");
+    }
+
+    @Test
+    void rejectedMoveKeepsVelocityTypeAndSensingRadius() {
+        var store = newStore();
+        var velocity = new Vector3f(1f, 2f, 3f);
+        store.putRecord(new BubbleEntityStore.BubbleEntityRecord("e1", HOME, "content", 7L, velocity,
+                                                                 com.hellblazer.luciferase.simulation.entity.EntityType.PREY,
+                                                                 4.5f));
+
+        assertThrows(IllegalArgumentException.class,
+                     () -> store.updateEntityPosition("e1", new Point3f(5f, -5f, 5f), new Vector3f(9f, 9f, 9f)));
+
+        var record = store.getAllEntityRecords().get(0);
+        assertEquals(HOME, record.position());
+        assertEquals(velocity, record.velocity(), "a rejected move must not change the velocity");
+        assertEquals(com.hellblazer.luciferase.simulation.entity.EntityType.PREY, record.type());
+        assertEquals(4.5f, record.sensingRadius());
+        assertEquals(7L, record.addedBucket());
+    }
+
+    @Test
+    void nanMoveIsRejectedAndLeavesEntityInIndex() {
+        var store = newStore();
+        store.addEntity("e1", HOME, "content");
+
+        assertThrows(IllegalArgumentException.class, () -> store.updateEntityPosition("e1", new Point3f(Float.NaN, 5f, 5f)));
+        assertThrows(IllegalArgumentException.class, () -> store.updateEntityPosition("e1", new Point3f(5f, 5f, Float.NaN)));
+
+        assertStillAtHome(store, "e1");
+    }
+
+    @Test
+    void infiniteMoveIsRejectedAndLeavesEntityInIndex() {
+        var store = newStore();
+        store.addEntity("e1", HOME, "content");
+
+        assertThrows(IllegalArgumentException.class,
+                     () -> store.updateEntityPosition("e1", new Point3f(Float.POSITIVE_INFINITY, 5f, 5f)));
+        assertThrows(IllegalArgumentException.class,
+                     () -> store.updateEntityPosition("e1", new Point3f(5f, Float.NEGATIVE_INFINITY, 5f)));
+
+        assertStillAtHome(store, "e1");
+    }
+
+    @Test
+    void moveBeyondTheIndexRangeIsRolledBackWhateverTheIndexSays() {
+        // A position past the Tetree's coordinate range is not caught by the up-front check (it is finite and
+        // non-negative); if the index refuses it, the entity must be put back where it was.
+        var store = newStore();
+        store.addEntity("e1", HOME, "content");
+
+        try {
+            store.updateEntityPosition("e1", new Point3f(3e9f, 5f, 5f));
+        } catch (RuntimeException refused) {
+            // The index refused it: the entity must be unchanged. If it accepted the position, the entity moved,
+            // which the assertions below tell apart.
+            assertStillAtHome(store, "e1");
+            return;
+        }
+        var record = store.getAllEntityRecords().get(0);
+        assertEquals(3e9f, record.position().x, "an accepted move must be visible in the records");
+        assertEquals(1, store.entityCount());
+    }
+
+    @Test
+    void rejectedMoveNotifiesNoListener() {
+        var store = newStore();
+        store.addEntity("e1", HOME, "content");
+        var events = new ArrayList<String>();
+        store.addEntityChangeListener(new EntityChangeListener() {
+            @Override
+            public void onEntityAdded(String entityId, Point3f position) {
+                events.add("added " + entityId);
+            }
+
+            @Override
+            public void onEntityRemoved(String entityId) {
+                events.add("removed " + entityId);
+            }
+
+            @Override
+            public void onEntityMoved(String entityId, Point3f oldPosition, Point3f newPosition) {
+                events.add("moved " + entityId);
+            }
+        });
+
+        assertThrows(IllegalArgumentException.class, () -> store.updateEntityPosition("e1", new Point3f(-1f, 5f, 5f)));
+        assertThrows(IllegalArgumentException.class, () -> store.updateEntityPosition("e1", new Point3f(Float.NaN, 5f, 5f)));
+
+        assertEquals(java.util.List.of(), events, "a refused move changes nothing, so nobody is told");
+    }
+
+    @Test
+    void acceptedMoveStillWorks() {
+        var store = newStore();
+        store.addEntity("e1", HOME, "content");
+
+        store.updateEntityPosition("e1", new Point3f(150f, 250f, 350f));
+
+        assertEquals(new Point3f(150f, 250f, 350f), store.getAllEntityRecords().get(0).position());
+        assertEquals(1, store.entityCount());
+    }
+
+    @Test
+    void rejectedAddRegistersNothing() {
+        var store = newStore();
+
+        assertThrows(IllegalArgumentException.class, () -> store.addEntity("neg", new Point3f(-1f, 1f, 1f), "c"));
+        assertThrows(IllegalArgumentException.class, () -> store.addEntity("nan", new Point3f(Float.NaN, 1f, 1f), "c"));
+        assertThrows(IllegalArgumentException.class,
+                     () -> store.addEntity("inf", new Point3f(1f, Float.POSITIVE_INFINITY, 1f), "c"));
+
+        assertEquals(0, store.entityCount());
+        assertTrue(store.getEntities().isEmpty(), "a refused add must leave no id in the maps");
+        assertFalse(store.hasEntity("neg"));
+        assertFalse(store.hasEntity("nan"));
+        assertFalse(store.hasEntity("inf"));
+        // The id is free: a valid add under the same id works.
+        store.addEntity("neg", HOME, "c");
+        assertEquals(1, store.entityCount());
+    }
+
+    @Test
+    void rejectedPutRecordRegistersNothing() {
+        var store = newStore();
+        var record = new BubbleEntityStore.BubbleEntityRecord("r1", new Point3f(-3f, 1f, 1f), "c", 0L);
+
+        assertThrows(IllegalArgumentException.class, () -> store.putRecord(record));
+
+        assertFalse(store.hasEntity("r1"));
+        assertEquals(0, store.entityCount());
+    }
+
+    @Test
+    void enhancedBubbleBoundsIgnoreARejectedMove() {
+        try (var bubble = new EnhancedBubble(UUID.randomUUID(), (byte) 10, 10)) {
+            bubble.addEntity("e1", HOME, "content");
+            var before = bubble.bounds();
+
+            assertThrows(IllegalArgumentException.class,
+                         () -> bubble.updateEntityPosition("e1", new Point3f(Float.NaN, 5f, 5f)));
+            assertThrows(IllegalArgumentException.class, () -> bubble.updateEntityPosition("e1", new Point3f(-1f, 5f, 5f)));
+
+            assertEquals(before, bubble.bounds(), "a rejected move must not reach the bounds tracker");
+            assertTrue(bubble.bounds().contains(HOME));
+            var centroid = bubble.centroid();
+            assertEquals(HOME.x, centroid.x, 1e-3);
+            assertEquals(HOME.y, centroid.y, 1e-3);
+            assertEquals(HOME.z, centroid.z, 1e-3);
+        }
+    }
+}
