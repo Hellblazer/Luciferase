@@ -446,6 +446,41 @@ class CanonicalizeTest {
         assertThrows(IllegalArgumentException.class, () -> Canonicalize.planarize(dodecahedron, Double.NaN));
     }
 
+    /**
+     * The iteration cap stops a loop that never reaches its threshold.  A threshold of 1e-12 is far below what the
+     * dodecahedron settles to in three passes, so the loop must run to the cap, and the return value says so.
+     */
+    @Test
+    @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void thresholdLoopStopsAtTheIterationCap() {
+        assertEquals(3, Canonicalize.canonicalize(perturbedDodecahedron(), 1e-12, false, 3),
+                     "adjust must stop at the cap");
+        assertEquals(3, Canonicalize.canonicalize(perturbedDodecahedron(), 1e-12, true, 3),
+                     "planarize must stop at the cap");
+    }
+
+    /**
+     * A NaN in any one vertex makes the displacement NaN, and NaN is never below a threshold.  The loop must stop at
+     * once and must not apply the positions it computed.  The cap here is small, so a regression ends at the cap
+     * instead of spinning for MAX_ITERATIONS passes.
+     */
+    @Test
+    @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void thresholdLoopStopsWhenADisplacementIsNaN() {
+        for (int nanVertex = 1; nanVertex < 8; nanVertex++) {
+            for (boolean planarize : new boolean[] { false, true }) {
+                var cube = new Cube(2.0);
+                var positions = Struct.copyVectorList(cube.getVertexPositions());
+                positions.get(nanVertex).x = Double.NaN;
+                cube.setVertexPositions(positions);
+
+                int iterations = Canonicalize.canonicalize(cube, 1e-9, planarize, 5);
+
+                assertEquals(0, iterations, "NaN in vertex " + nanVertex + " (planarize=" + planarize + ")");
+            }
+        }
+    }
+
     private static Tetrahedron distortedTet(double offset) {
         var tet = new Tetrahedron(1.0);
         var distorted = new ArrayList<Vector3d>();
