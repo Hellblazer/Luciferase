@@ -21,6 +21,9 @@ import com.hellblazer.luciferase.simulation.config.WorldBounds;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -39,6 +42,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * @author hal.hildebrand
  */
 public class EntityPhysicsManager {
+
+    private static final Logger log = LoggerFactory.getLogger(EntityPhysicsManager.class);
 
     private final Map<String, Vector3f> velocities;
     private final EntityBehavior behavior;
@@ -82,46 +87,58 @@ public class EntityPhysicsManager {
 
     /**
      * Update all entities in a bubble: compute new velocities and positions.
+     * <p>
+     * The whole update runs under the bubble's mutation lock, the one a split, merge or migration takes
+     * ({@link MutationLocks}), and the records are read after the lock is held. A writer that moves entities out of
+     * this bubble therefore waits for the update, or runs wholly before it; it cannot take an entity out between the
+     * read and the write and have the update put it back (Luciferase-pwhyp). Each entity is moved in place
+     * ({@link EnhancedBubble#updateEntityPosition(String, Point3f, Vector3f)}), which keeps its time stamp, type and
+     * sensing radius, and does nothing for an id the bubble no longer holds.
+     * <p>
+     * A new position the bubble refuses (negative, when the world bounds reach below zero) leaves that entity where
+     * it was, with its old velocity; it is logged and the rest of the bubble is still updated.
      *
      * @param bubble    Bubble containing entities to update
      * @param deltaTime Time step in seconds
      */
     public void updateBubbleEntities(EnhancedBubble bubble, float deltaTime) {
-        var entityRecords = bubble.getAllEntityRecords();
+        try (var ignored = MutationLocks.lock(bubble)) {
+            var entityRecords = bubble.getAllEntityRecords();
 
-        for (var record : entityRecords) {
-            var entityId = record.id();
-            var currentPos = record.position();
-            var currentVel = velocities.get(entityId);
+            for (var record : entityRecords) {
+                var entityId = record.id();
+                var currentPos = record.position();
+                var currentVel = velocities.get(entityId);
 
-            if (currentVel == null) {
-                continue; // Entity has no velocity (shouldn't happen)
+                if (currentVel == null) {
+                    continue; // Entity has no velocity (shouldn't happen)
+                }
+
+                // Compute new velocity based on behavior
+                var newVel = behavior.computeVelocity(entityId, currentPos, currentVel, bubble, deltaTime);
+
+                // Update position based on new velocity
+                var newPos = new Point3f(currentPos);
+                newPos.x += newVel.x * deltaTime;
+                newPos.y += newVel.y * deltaTime;
+                newPos.z += newVel.z * deltaTime;
+
+                // Clamp to world bounds
+                newPos.x = worldBounds.clamp(newPos.x);
+                newPos.y = worldBounds.clamp(newPos.y);
+                newPos.z = worldBounds.clamp(newPos.z);
+
+                // Move the entity in the bubble (this also updates bounds). Only after the bubble took the move
+                // does the velocity map follow it.
+                try {
+                    bubble.updateEntityPosition(entityId, newPos, newVel);
+                } catch (IllegalArgumentException refused) {
+                    log.warn("Entity {} stays at {}: bubble {} refused the position {}: {}", entityId, currentPos,
+                             bubble.id(), newPos, refused.getMessage());
+                    continue;
+                }
+                velocities.put(entityId, newVel);
             }
-
-            // Compute new velocity based on behavior
-            var newVel = behavior.computeVelocity(entityId, currentPos, currentVel, bubble, deltaTime);
-
-            // Update position based on new velocity
-            var newPos = new Point3f(currentPos);
-            newPos.x += newVel.x * deltaTime;
-            newPos.y += newVel.y * deltaTime;
-            newPos.z += newVel.z * deltaTime;
-
-            // Clamp to world bounds
-            newPos.x = worldBounds.clamp(newPos.x);
-            newPos.y = worldBounds.clamp(newPos.y);
-            newPos.z = worldBounds.clamp(newPos.z);
-
-            // Update velocity map
-            velocities.put(entityId, newVel);
-
-            // Update entity in bubble (this also updates bounds)
-            // Note: EnhancedBubble handles position updates internally via its Tetree
-            bubble.removeEntity(entityId);
-            bubble.addEntity(entityId, newPos, record.content());
-
-            // Note: Spatial index updates are handled by bubble's internal Tetree
-            // No need to manually update the top-level spatial index here
         }
     }
 
