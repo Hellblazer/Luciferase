@@ -22,6 +22,7 @@ import javax.vecmath.Point3i;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Neighbor finding algorithms for tetrahedral trees. Implements t8code's face neighbor finding using connectivity
@@ -80,7 +81,22 @@ public class TetreeNeighborFinder {
 
     /**
      * Find all neighbors that share a specific edge with the given tetrahedron. Each tetrahedron has 6 edges
-     * (connecting pairs of its 4 vertices).
+     * (connecting pairs of its 4 vertices, numbered by {@link TetreeConnectivity#EDGE_VERTICES}).
+     *
+     * <p>Contract (RDR-014; Luciferase-bhofo):
+     * <ul>
+     *   <li><b>Same level: complete.</b> Every level-L tet other than {@code tetIndex} that carries both endpoints
+     *       of the edge, i.e. the whole edge fan ({@link TetLatticeStar#edgeStar}, the enumeration the
+     *       {@code TetreeNeighborDetector} uses). Empty at level 0.</li>
+     *   <li><b>Level L+1: complete.</b> The children of every same-level fan member that lie along the edge (at
+     *       least two of their vertices on the edge segment). {@code tetIndex}'s own children are not reported: a
+     *       container is not an adjacency neighbor (RDR-014 contract A).</li>
+     *   <li><b>Level L-1: complete.</b> The exact inverse: every level-(L-1) tet other than the parent that has an
+     *       edge containing the whole queried edge.</li>
+     *   <li>Levels beyond +/-1 are not reported.</li>
+     * </ul>
+     * The list has no duplicates and never contains {@code tetIndex}. The coarser slice is empty at level 1 (the
+     * only level-0 tet is the parent) and the finer slice is empty at the maximum refinement level.
      *
      * @param tetIndex  The SFC index of the tetrahedron
      * @param edgeIndex The edge index (0-5)
@@ -94,40 +110,38 @@ public class TetreeNeighborFinder {
         var tet = Tet.tetrahedron(tetIndex);
         var edgeNeighbors = new ArrayList<TetreeKey<?>>();
 
-        // Each edge is bounded by exactly two faces; use the single canonical edge->face table
-        // (RDR-014 F4/AC2). The previous inline table here was geometrically WRONG (e.g. edge 0
-        // listed faces {0,2} instead of {2,3}); it is removed in favor of TetreeConnectivity.EDGE_FACES.
-        var edgeToFaces = TetreeConnectivity.EDGE_FACES;
-
-        // Check neighbors across both faces that share this edge
+        // Same level: the complete edge fan, shared with TetreeNeighborDetector (Luciferase-bhofo). The previous
+        // code took only the face neighbors across the edge's two bounding faces, about one in four of the fan.
         var uniqueNeighbors = new HashSet<TetreeKey<?>>();
-        for (var faceIndex : edgeToFaces[edgeIndex]) {
-            var neighbor = findFaceNeighbor(tet, faceIndex);
-            if (neighbor != null) {
-                uniqueNeighbors.add(neighbor.tmIndex());
-            }
+        var fan = TetLatticeStar.edgeStar(tet, edgeIndex);
+        for (var sharer : fan) {
+            uniqueNeighbors.add(sharer.tmIndex());
         }
 
         // Also need to check for neighbors at different levels that share the edge
         var level = tet.l();
 
-        // Check coarser level. CONTRACT (A) coarser neighbors are the EXACT inverse of the finer ring: a
-        // level-(L-1) tet m is a coarser edge-neighbor of tet ACROSS THIS edge iff tet lies in m's finer
-        // adjacency ring for the m-edge that geometrically coincides with tet's queried edge [pa,pb]. m must be
-        // a face-neighbor of tet's parent (so tet is a child of one of m's face-neighbors). Scoping to the
-        // coincident m-edge (not the union over all of m's edges) is required: tet may share a DIFFERENT edge
-        // with m, which must not be reported as a neighbor across THIS edge. This makes the relation reciprocal
-        // by construction per-edge (RDR-014 AC3): tet→m across [pa,pb] ⟹ m's finer ring on that edge ∋ tet ⟹ m→tet.
+        // Coarser level (L-1): every tet m other than the parent with an edge that contains the whole queried
+        // segment [pa,pb]. The parent contains the segment too. Two tets of one conforming level intersect in a
+        // common face (which may be a vertex, an edge or empty), so m and the parent meet in a face that holds
+        // the segment, hence a sub-segment of positive length of m's edge, and tets that share a sub-segment of
+        // positive length share the whole edge: the parent has that edge as well. So m is a member of the fan of
+        // a parent edge that contains [pa,pb] (the fan excludes the parent itself), and those parent edges are
+        // the only ones to look at. Reciprocal with the finer ring by construction: tet is a child of the
+        // parent, which is in m's fan, and lies along m's edge.
         if (level > 0) {
             var parent = tet.parent();
-            var pa = tet.coordinates()[TetreeConnectivity.EDGE_VERTICES[edgeIndex][0]];
-            var pb = tet.coordinates()[TetreeConnectivity.EDGE_VERTICES[edgeIndex][1]];
-            for (var face = 0; face < TetreeConnectivity.FACES_PER_TET; face++) {
-                var m = findFaceNeighbor(parent, face);
-                if (m == null || m.l() != level - 1) {
-                    continue;
+            var verts = tet.coordinates();
+            var pa = verts[TetreeConnectivity.EDGE_VERTICES[edgeIndex][0]];
+            var pb = verts[TetreeConnectivity.EDGE_VERTICES[edgeIndex][1]];
+            var parentVerts = parent.coordinates();
+            for (var ep = 0; ep < TetreeConnectivity.EDGES_PER_TET; ep++) {
+                var ma = parentVerts[TetreeConnectivity.EDGE_VERTICES[ep][0]];
+                var mb = parentVerts[TetreeConnectivity.EDGE_VERTICES[ep][1]];
+                if (!onSegment(pa, ma, mb) || !onSegment(pb, ma, mb)) {
+                    continue; // the queried edge does not lie on this parent edge
                 }
-                if (isCoarserEdgeNeighbor(m, tet.tmIndex(), pa, pb)) {
+                for (var m : TetLatticeStar.edgeStar(parent, ep)) {
                     uniqueNeighbors.add(m.tmIndex());
                 }
             }
@@ -135,7 +149,7 @@ public class TetreeNeighborFinder {
 
         // Check finer level
         if (level < Constants.getMaxRefinementLevel()) {
-            var childEdgeNeighbors = findEdgeNeighborsAtLevel(tet, edgeIndex, (byte) (level + 1));
+            var childEdgeNeighbors = findEdgeNeighborsAtLevel(tet, edgeIndex, fan, (byte) (level + 1));
             uniqueNeighbors.addAll(childEdgeNeighbors);
         }
 
@@ -270,7 +284,16 @@ public class TetreeNeighborFinder {
     }
 
     /**
-     * Find all neighbors that share a specific vertex with the given tetrahedron. Each tetrahedron has 4 vertices.
+     * Find all neighbors that share a specific vertex with the given tetrahedron. Each tetrahedron has 4 vertices,
+     * numbered as in {@link Tet#coordinates()}.
+     *
+     * <p>Contract (RDR-014; Luciferase-bhofo): the complete star at the tet's own level and at levels L+1 and L-1,
+     * and nothing at other levels (RDR-014 "vertex cross-level scope is +/-1"). Each slice is every tet of that
+     * level that carries the vertex point, except {@code tetIndex} itself, its own descendants at L+1 and its
+     * own ancestor at L-1 (a container is not an adjacency neighbor). The L-1 slice holds tets that carry the point as
+     * one of their four vertices, not tets that touch it only at an edge midpoint. The same-level slice comes from
+     * {@link TetLatticeStar#vertexStar}, shared with {@code TetreeNeighborDetector}; empty at level 0. The list
+     * has no duplicates.
      *
      * @param tetIndex    The SFC index of the tetrahedron
      * @param vertexIndex The vertex index (0-3)
@@ -284,40 +307,10 @@ public class TetreeNeighborFinder {
         var tet = Tet.tetrahedron(tetIndex);
         var vertexNeighbors = new HashSet<TetreeKey<?>>();
 
-        // Vertex-to-face mapping for tetrahedron:
-        // Vertex 0: faces 1, 2, 3
-        // Vertex 1: faces 0, 2, 3
-        // Vertex 2: faces 0, 1, 3
-        // Vertex 3: faces 0, 1, 2
-        var vertexToFaces = new int[][] { { 1, 2, 3 },  // Vertex 0
-                                          { 0, 2, 3 },  // Vertex 1
-                                          { 0, 1, 3 },  // Vertex 2
-                                          { 0, 1, 2 }   // Vertex 3
-        };
-
-        // First, find all face neighbors
-        for (var faceIndex : vertexToFaces[vertexIndex]) {
-            var neighbor = findFaceNeighbor(tet, faceIndex);
-            if (neighbor != null) {
-                vertexNeighbors.add(neighbor.tmIndex());
-            }
-        }
-
-        // Also find edge neighbors for edges containing this vertex
-        // Vertex-to-edge mapping:
-        // Vertex 0: edges 0, 1, 2
-        // Vertex 1: edges 0, 3, 4
-        // Vertex 2: edges 1, 3, 5
-        // Vertex 3: edges 2, 4, 5
-        var vertexToEdges = new int[][] { { 0, 1, 2 },  // Vertex 0
-                                          { 0, 3, 4 },  // Vertex 1
-                                          { 1, 3, 5 },  // Vertex 2
-                                          { 2, 4, 5 }   // Vertex 3
-        };
-
-        for (var edgeIndex : vertexToEdges[vertexIndex]) {
-            var edgeNeighborsList = findEdgeNeighbors(tetIndex, edgeIndex);
-            vertexNeighbors.addAll(edgeNeighborsList);
+        // Same level: the complete vertex star. The previous code took the face neighbors and the edge fans
+        // through the vertex, which reached about one in sixteen of the star.
+        for (var sharer : TetLatticeStar.vertexStar(tet, vertexIndex)) {
+            vertexNeighbors.add(sharer.tmIndex());
         }
 
         // Check different levels for vertex neighbors
@@ -337,16 +330,6 @@ public class TetreeNeighborFinder {
             var finerNeighbors = findVertexNeighborsAtFinerLevels(tet, vertexIndex, (byte) (level + 1));
             vertexNeighbors.addAll(finerNeighbors);
         }
-
-        // A cross-level (level != L) vertex neighbor must genuinely carry the shared vertex (CONTRACT A). The
-        // edge-neighbor aggregation above pulls in finer/coarser edge rings whose tets touch an edge THROUGH
-        // the vertex but need not be coincident with it; drop those so the cross-level slices equal exactly the
-        // adjacency star (RDR-014 AC4). Same-level adjacency (face/edge ring) is left untouched.
-        var vp = tet.coordinates()[vertexIndex];
-        vertexNeighbors.removeIf(k -> {
-            var other = Tet.tetrahedron(k);
-            return other.l() != level && !hasVertex(other, vp);
-        });
 
         // Remove self
         vertexNeighbors.remove(tetIndex);
@@ -402,75 +385,36 @@ public class TetreeNeighborFinder {
     }
 
     /**
-     * Cross-level EDGE neighbors under CONTRACT (A) ADJACENCY (RDR-014). Returns the level-{@code targetLevel}
-     * tets that share {@code tet}'s edge {@code edgeIndex} and are adjacent to {@code tet} via its (at most two)
-     * bounding-face neighbors — never {@code tet}'s own nested children. Scope is ±1 (RDR-014 F1): the public
-     * caller invokes this with {@code targetLevel == tet.level()} (coarser-side, passing the parent) or
-     * {@code targetLevel == tet.level()+1} (finer-side, passing the tet itself).
-     *
-     * <ul>
-     *   <li><b>Same level</b> ({@code targetLevel == tet.level()}): the bounding-face neighbors of {@code tet}
-     *       across {@code EDGE_FACES[edgeIndex]} that actually share the edge segment.</li>
-     *   <li><b>Finer</b> ({@code targetLevel > tet.level()}): the children of those bounding-face neighbors that
-     *       lie along the shared edge — the contract-(A) adjacency ring, matching the independent geometric
-     *       oracle {@code CrossLevelNeighborOracle.finerEdgeRingPlusMinus1}.</li>
-     * </ul>
+     * Finer (level L+1) EDGE ring: the children of every member of {@code tet}'s same-level edge fan
+     * ({@code fan}, from {@link TetLatticeStar#edgeStar}) that lie along the edge, meaning at least two of their
+     * vertices are on the edge segment. {@code tet}'s own children are not in it: {@code tet} is not a member of
+     * its own fan, and a parent is not an adjacency neighbor of its child (RDR-014 contract A). Every level-(L+1)
+     * tet along the edge that is not a child of {@code tet} is a child of a fan member: two tets of one conforming
+     * level intersect in a common face (a vertex, an edge or empty), and tets that share a sub-segment of positive
+     * length share the whole edge.
      */
-    private List<TetreeKey<?>> findEdgeNeighborsAtLevel(Tet tet, int edgeIndex, byte targetLevel) {
+    private List<TetreeKey<?>> findEdgeNeighborsAtLevel(Tet tet, int edgeIndex, Set<Tet> fan, byte finerLevel) {
         var neighbors = new ArrayList<TetreeKey<?>>();
-        if (targetLevel < 0 || targetLevel > Constants.getMaxRefinementLevel() || targetLevel < tet.l()) {
-            return neighbors; // ±1 scope: callers only ask same-level or finer (RDR-014 F1)
+        if (finerLevel != tet.l() + 1 || finerLevel > Constants.getMaxRefinementLevel()) {
+            return neighbors;
         }
         var verts = tet.coordinates();
         var pa = verts[TetreeConnectivity.EDGE_VERTICES[edgeIndex][0]];
         var pb = verts[TetreeConnectivity.EDGE_VERTICES[edgeIndex][1]];
-        for (var faceIndex : TetreeConnectivity.EDGE_FACES[edgeIndex]) {
-            var neighbor = findFaceNeighbor(tet, faceIndex);
-            if (neighbor == null) {
-                continue; // boundary face
-            }
-            if (targetLevel == tet.l()) {
-                if (neighbor.l() == targetLevel && sharesEdgeSegment(neighbor, pa, pb)) {
-                    neighbors.add(neighbor.tmIndex());
+        for (var member : fan) {
+            for (var c = 0; c < TetreeConnectivity.CHILDREN_PER_TET; c++) {
+                Tet child;
+                try {
+                    child = member.child(c);
+                } catch (IllegalArgumentException | IllegalStateException e) {
+                    continue; // invalid / max-level child
                 }
-            } else { // targetLevel > tet.l(): finer adjacency ring = neighbor's children along the edge
-                for (var c = 0; c < TetreeConnectivity.CHILDREN_PER_TET; c++) {
-                    Tet child;
-                    try {
-                        child = neighbor.child(c);
-                    } catch (RuntimeException e) {
-                        continue; // invalid / max-level child
-                    }
-                    if (child.l() == targetLevel && sharesEdgeSegment(child, pa, pb)) {
-                        neighbors.add(child.tmIndex());
-                    }
+                if (child.l() == finerLevel && sharesEdgeSegment(child, pa, pb)) {
+                    neighbors.add(child.tmIndex());
                 }
             }
         }
         return neighbors;
-    }
-
-    /**
-     * True iff coarser tet {@code m} is an edge-neighbor of the tet whose queried edge is the segment
-     * [{@code pa}, {@code pb}] (identified by {@code tetKey}). Scoped to the single m-edge that geometrically
-     * coincides with [pa, pb] (both query endpoints lie on it): for that m-edge, {@code tetKey} must appear in
-     * {@code m}'s finer adjacency ring. Per-edge scoping prevents reporting {@code m} across an edge the query
-     * tet does not actually share with {@code m} (RDR-014 AC3 reciprocity is then per-edge, not all-edges).
-     */
-    private boolean isCoarserEdgeNeighbor(Tet m, TetreeKey<?> tetKey, Point3i pa, Point3i pb) {
-        var finer = (byte) (m.l() + 1);
-        var mv = m.coordinates();
-        for (var em = 0; em < TetreeConnectivity.EDGES_PER_TET; em++) {
-            var ma = mv[TetreeConnectivity.EDGE_VERTICES[em][0]];
-            var mb = mv[TetreeConnectivity.EDGE_VERTICES[em][1]];
-            if (!onSegment(pa, ma, mb) || !onSegment(pb, ma, mb)) {
-                continue; // the queried edge does not lie on this m-edge
-            }
-            if (findEdgeNeighborsAtLevel(m, em, finer).contains(tetKey)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /**
