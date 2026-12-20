@@ -11,7 +11,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Disabled;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import javax.vecmath.Point3f;
 import java.util.UUID;
@@ -287,7 +286,6 @@ class VolumeAnimatorGhostTest {
      */
     @Test
     @Tag("performance")
-    @DisabledIfEnvironmentVariable(named = "CI", matches = "true", disabledReason = "Flaky performance test: Ghost animation overhead varies with CI runner performance")
     void testNoPerformanceRegression() {
         // Baseline: 100 owned entities, 0 ghosts
         for (int i = 0; i < 100; i++) {

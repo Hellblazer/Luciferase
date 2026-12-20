@@ -34,7 +34,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * @author hal.hildebrand
  */
 @Tag("integration")
-public class ProcessBuilderSpikeTest {
+public class TwoJvmGrpcTest {
 
     private final List<Process> processes = new ArrayList<>();
     private final List<Path> logFiles = new ArrayList<>();

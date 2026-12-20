@@ -27,6 +27,7 @@ public class TwoNodeExampleShutdownWatchdogTest {
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aShutdownThatHangsIsHalted() throws Exception {
         var halted = new CountDownLatch(1);
+        var inspected = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var runner = new Thread(() -> TwoNodeExample.runShutdown("T", () -> {
             try {
@@ -34,12 +35,26 @@ public class TwoNodeExampleShutdownWatchdogTest {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-        }, 50, halted::countDown));
+        }, 50, () -> {
+            halted.countDown();
+            try {
+                inspected.await(); // keeps the watchdog thread alive until the test has looked at it
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }));
         runner.setDaemon(true);
         runner.start();
 
         assertThat(halted.await(30, TimeUnit.SECONDS))
             .as("the watchdog calls onTimeout although the shutdown never returns").isTrue();
+
+        // The shutdown is still hanging here. The watchdog must not keep the JVM alive on its own.
+        var watchdog = findWatchdog();
+        assertThat(watchdog).as("the watchdog thread exists while the shutdown hangs").isNotNull();
+        assertThat(watchdog.isDaemon()).as("the watchdog is a daemon thread").isTrue();
+        assertThat(runner.isAlive()).as("the shutdown is still hanging").isTrue();
+        inspected.countDown();
 
         release.countDown();
         runner.join(TimeUnit.SECONDS.toMillis(30));

@@ -16,8 +16,8 @@
  */
 package com.hellblazer.luciferase.simulation.distributed.integration;
 
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -30,7 +30,6 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * @author hal.hildebrand
  */
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true", disabledReason = "GC pause measurements depend on GC behavior which varies in CI environments")
 class GCPauseMeasurementTest {
 
     @Test
@@ -89,7 +88,12 @@ class GCPauseMeasurementTest {
         assertDoesNotThrow(measurement::stop, "Stop without start should not throw");
     }
 
+    /**
+     * Exactly zero pauses in the window holds only while the JVM runs no collection in it: it depends on the
+     * collector and the host, so it carries the performance tag (default build and CI exclude it).
+     */
     @Test
+    @Tag("performance")
     void testGCPauseMeasurement_EmptyStats() {
         // Given: Fresh measurement without triggering GC
         var measurement = new GCPauseMeasurement();

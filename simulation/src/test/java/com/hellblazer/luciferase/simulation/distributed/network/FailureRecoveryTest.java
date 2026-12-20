@@ -11,7 +11,6 @@ import com.hellblazer.luciferase.simulation.causality.*;
 import com.hellblazer.luciferase.simulation.distributed.migration.*;
 import com.hellblazer.luciferase.simulation.events.*;
 import org.junit.jupiter.api.*;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -39,6 +38,7 @@ class FailureRecoveryTest {
     private UUID nodeA;
     private UUID nodeB;
     private UUID nodeC;
+    private FakeNetworkChannel channelActual;
     private DistributedBubbleNode nodeActual;
     private DistributedBubbleNode nodeTarget;
     private DistributedBubbleNode nodeObserver;
@@ -99,6 +99,8 @@ class FailureRecoveryTest {
         channelB.registerNode(nodeC, "localhost:10003");
         channelC.registerNode(nodeA, "localhost:10001");
         channelC.registerNode(nodeB, "localhost:10002");
+
+        channelActual = channelA;
 
         // Create distributed nodes
         nodeActual = new DistributedBubbleNode(nodeA, bubbleA, channelA, integrationA, fsmA);
@@ -189,9 +191,9 @@ class FailureRecoveryTest {
     }
 
     @Test
-    @DisabledIfEnvironmentVariable(named = "CI", matches = "true", disabledReason = "Flaky: timing-sensitive test with 40% packet loss - passes in isolation but fails under load")
     @DisplayName("Recovery from transient packet loss")
     void testTransientPacketLossRecovery() {
+        channelActual.setSeed(443L); // reproducible drop sequence
         nodeActual.setPacketLoss(0.4); // 40% loss
 
         var entityId = UUID.randomUUID();

@@ -14,7 +14,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Node process for ProcessBuilderSpikeTest.
+ * Node process for TwoJvmGrpcTest.
  *
  * This class is executed in a separate JVM to validate multi-process
  * communication via GrpcBubbleNetworkChannel.

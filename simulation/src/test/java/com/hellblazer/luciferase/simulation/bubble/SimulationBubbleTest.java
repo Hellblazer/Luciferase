@@ -17,7 +17,6 @@ import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
@@ -263,10 +262,6 @@ class SimulationBubbleTest {
     }
 
     @Test
-    @DisabledIfEnvironmentVariable(
-        named = "CI",
-        matches = "true",
-        disabledReason = "Flaky: tick-count assertion depends on wall-clock scheduling; CI runners cannot guarantee multi-tick progress in the test's polling window. Local dev coverage retained.")
     void testFlockingBehaviorIntegration() throws Exception {
         // Create bubble with more entities for flocking
         var flockBubble = TestBubbleFactory.createTestBubble(20, new Random(42));
@@ -284,19 +279,22 @@ class SimulationBubbleTest {
 
         simulation = new SimulationBubble(flockBubble, behavior);
 
-        simulation.start();
-        Thread.sleep(300);  // Let flocking behavior evolve
-        simulation.stop();
+        // Drive the ticks synchronously through step(): no timer, no sleep, no dependence on scheduling.
+        var initialPositions = capturePositions(flockBubble);
+        for (int i = 0; i < 30; i++) {
+            simulation.step(0.016f);
+        }
 
         // Verify entities moved (flocking should cause movement)
         var entities = flockBubble.getAllEntityRecords();
         assertTrue(entities.size() > 0, "Should have entities");
+        var finalPositions = capturePositions(flockBubble);
+        boolean anyMoved = initialPositions.keySet().stream()
+            .anyMatch(id -> !positionsEqual(initialPositions.get(id), finalPositions.get(id)));
+        assertTrue(anyMoved, "Flocking should move at least one entity");
 
-        // Verify tick count
-        assertTrue(simulation.getTickCount() > 10, "Should have executed multiple ticks");
-
-        System.out.println("Flocking simulation: " + simulation.getTickCount() +
-                           " ticks, " + entities.size() + " entities");
+        // Verify tick count (step() advances the metrics counter, not getTickCount())
+        assertTrue(simulation.getMetrics().getTotalTicks() >= 30, "Should have executed multiple ticks");
     }
 
     @Test
@@ -465,41 +463,40 @@ class SimulationBubbleTest {
     }
 
     @Test
-    @DisabledIfEnvironmentVariable(
-        named = "CI",
-        matches = "true",
-        disabledReason = "Long-running test (30+ seconds) to validate periodic cleanup. " +
-                         "Cleanup runs every 1800 ticks (30s at 60fps). " +
-                         "Manual validation test, not for CI."
-    )
     void testPeriodicCleanupTriggersCorrectly() throws Exception {
         var behavior = new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f, WorldBounds.DEFAULT);
         simulation = new SimulationBubble(bubble, behavior);
 
-        // Add and remove entities to create stale velocity cache entries
+        // Add entities and tick synchronously so that the velocity cache holds one entry per entity
         for (int i = 0; i < 20; i++) {
             bubble.addEntity("temp-" + i, new Point3f(100, 100, 100), null);
         }
-
-        simulation.start();
-        Thread.sleep(1000);  // Let entities be processed
+        for (int i = 0; i < 5; i++) {
+            simulation.step(0.016f);
+        }
+        var velocities = velocityCache(simulation);
+        var before = bubble.getAllEntityRecords().size();
+        assertEquals(before, velocities.size(), "one cached velocity per entity after ticking");
 
         // Remove half the entities to create stale entries
         var entities = bubble.getAllEntityRecords();
         for (int i = 0; i < entities.size() / 2; i++) {
             bubble.removeEntity(entities.get(i).id());
         }
+        var remaining = bubble.getAllEntityRecords().size();
+        assertEquals(before, velocities.size(), "removed entities leave stale cache entries until the cleanup runs");
 
-        // Wait for cleanup cycle (1800 ticks = ~28.8 seconds at 16ms/tick)
-        Thread.sleep(31000);
+        // The cleanup the timer-driven loop runs every 1800 ticks (30 s at 60 fps), called directly: waiting 30 s
+        // of wall clock proved nothing the call does not. SimulationBubbleEntity.physicsTick() is the only caller.
+        simulation.cleanupRemovedEntities();
 
-        simulation.stop();
+        assertEquals(remaining, velocities.size(), "cleanup drops exactly the entries of removed entities");
+    }
 
-        // Verify cleanup ran
-        assertTrue(simulation.getTickCount() >= 1800,
-                  "Should have run at least 1800 ticks to trigger cleanup");
-
-        System.out.println("Periodic cleanup test: " + simulation.getTickCount() +
-                          " ticks completed, cleanup cycle validated");
+    @SuppressWarnings("unchecked")
+    private static Map<String, ?> velocityCache(SimulationBubble sim) throws ReflectiveOperationException {
+        var field = SimulationBubble.class.getDeclaredField("velocities");
+        field.setAccessible(true);
+        return (Map<String, ?>) field.get(sim);
     }
 }

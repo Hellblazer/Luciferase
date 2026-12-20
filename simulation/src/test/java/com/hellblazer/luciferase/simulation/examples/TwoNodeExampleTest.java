@@ -35,7 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *   <li>Verify: no entity duplication or loss
  * </ul>
  *
- * <p>Pattern: Reuses ProcessBuilder pattern from ProcessBuilderSpikeTest.
+ * <p>Pattern: Reuses ProcessBuilder pattern from TwoJvmGrpcTest.
  *
  * <p>Every deadline below is a hang guard, not a speed bound: nothing asserts how fast the nodes run, and
  * each phase fails with the node logs dumped when its ceiling passes. The ceilings sum to less than the
