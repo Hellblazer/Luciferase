@@ -102,6 +102,60 @@ class PredatorPreyGridDuplicateIdTest {
         }
     }
 
+    /**
+     * The record is back in the source but the accountant fails when asked to follow it: the log says so, and does not say the
+     * record was dropped (it was not).
+     */
+    @Test
+    void anAccountantFailureAfterASuccessfulPutBack_isLoggedAsThatAndTheRecordIsNotDropped() {
+        var accountant = new PlantingAccountant();
+        accountant.failMoveBack = true;
+        var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(PredatorPreyGridSimulation.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try (var sim = new PredatorPreyGridSimulation(NO_TOPOLOGY, accountant)) {
+            accountant.grid = sim.grid();
+            for (int tick = 0; tick < 150 && accountant.entityId == null; tick++) {
+                sim.tick();
+            }
+            assertNotNull(accountant.entityId, "the run must include a move, or the test shows nothing");
+            var id = accountant.entityId.toString();
+            assertTrue(accountant.moveBackFailures > 0, "the accountant was asked to follow the record back");
+            var messages = appender.list.stream().filter(e -> e.getLevel() == Level.ERROR).map(ILoggingEvent::getFormattedMessage)
+                                         .toList();
+            assertTrue(messages.stream().anyMatch(m -> m.contains(id) && m.contains("is back in bubble")
+                                                       && m.contains("accountant failed")), "the accountant failure is logged: " + messages);
+            assertTrue(messages.stream().noneMatch(m -> m.contains("is dropped")), "no record was dropped: " + messages);
+            assertTrue(sim.grid().getBubbleById(accountant.from).hasEntity(id), "the record is in the source");
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    /**
+     * A refusal's log keys are forgotten when a later move of the entity succeeds, so the set does not grow for the life of
+     * the run and a new refusal of that entity logs its stack trace again.
+     */
+    @Test
+    void aSuccessfulMoveClearsTheEntitysRefusalKeys() {
+        var accountant = new PlantingAccountant();
+        try (var sim = new PredatorPreyGridSimulation(NO_TOPOLOGY, accountant)) {
+            accountant.grid = sim.grid();
+            for (int tick = 0; tick < 150 && accountant.entityId == null; tick++) {
+                sim.tick();
+            }
+            assertNotNull(accountant.entityId, "the run must include a move, or the test shows nothing");
+            assertEquals(1, sim.refusalKeysHeld(), "the refusal is held");
+            // The planted copy goes: the entity's next move to that bubble, or any bubble, is no longer refused.
+            sim.grid().getBubbleById(accountant.to).takeRecord(accountant.entityId.toString());
+            for (int tick = 0; tick < 2_000 && sim.refusalKeysHeld() > 0; tick++) {
+                sim.tick();
+            }
+            assertEquals(0, sim.refusalKeysHeld(), "the entity moved again and its keys were cleared");
+        }
+    }
+
     /** On its first move, puts a copy of the entity's record into the destination bubble, then agrees to the move. */
     private static final class PlantingAccountant extends EntityAccountant {
         TetreeBubbleGrid grid;
@@ -111,9 +165,16 @@ class PredatorPreyGridDuplicateIdTest {
         EnhancedBubble.EntityRecord before;
         /** Plants a copy in the destination on every move, wherever it lacks one. */
         boolean plantEveryMove;
+        /** Throws when asked to move the planted entity back from the destination to the source. */
+        boolean failMoveBack;
+        int moveBackFailures;
 
         @Override
         public boolean moveBetweenBubbles(UUID entity, UUID fromBubble, UUID toBubble) {
+            if (failMoveBack && entity.equals(entityId) && fromBubble.equals(to) && toBubble.equals(from)) {
+                moveBackFailures++;
+                throw new IllegalStateException("the accountant fails the move back");
+            }
             if (plantEveryMove && grid != null && grid.getBubbleById(fromBubble) != null
                 && grid.getBubbleById(toBubble) != null && !grid.getBubbleById(toBubble).getEntities().contains(entity.toString())
                 && grid.getBubbleById(fromBubble).getEntities().contains(entity.toString())) {
