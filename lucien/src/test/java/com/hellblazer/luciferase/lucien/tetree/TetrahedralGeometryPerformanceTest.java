@@ -1,5 +1,6 @@
 package com.hellblazer.luciferase.lucien.tetree;
 
+import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.Ray3D;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -24,7 +25,7 @@ public class TetrahedralGeometryPerformanceTest {
     private static final int TET_COUNT         = 100;
 
     private List<Ray3D>             testRays;
-    private List<ExtendedTetreeKey> testTetIndices;
+    private List<TetreeKey<? extends TetreeKey<?>>> testTetIndices;
     private Random                  random;
 
     @Test
@@ -127,19 +128,22 @@ public class TetrahedralGeometryPerformanceTest {
         return rays;
     }
 
-    private List<ExtendedTetreeKey> generateTestTetIndices(int count) {
-        var indices = new ArrayList<ExtendedTetreeKey>(count);
+    private List<TetreeKey<? extends TetreeKey<?>>> generateTestTetIndices(int count) {
+        var indices = new ArrayList<TetreeKey<? extends TetreeKey<?>>>(count);
 
         // Generate tetrahedra at various levels
         for (int i = 0; i < count; i++) {
-            int x = random.nextInt(1000);
-            int y = random.nextInt(1000);
-            int z = random.nextInt(1000);
             byte level = (byte) (10 + random.nextInt(5)); // Levels 10-14
+            // Tet coordinates must be multiples of the cell size at the level. The rays start in
+            // [0, 1000)^3, so the tets sit in the first four cells along each axis.
+            int cellSize = Constants.lengthAtLevel(level);
+            int x = random.nextInt(4) * cellSize;
+            int y = random.nextInt(4) * cellSize;
+            int z = random.nextInt(4) * cellSize;
             byte type = (byte) random.nextInt(6); // Types 0-5
 
             Tet tet = new Tet(x, y, z, level, type);
-            indices.add((ExtendedTetreeKey) tet.tmIndex());
+            indices.add(tet.tmIndex());
         }
 
         return indices;
@@ -180,7 +184,8 @@ public class TetrahedralGeometryPerformanceTest {
 
     private void testCacheEffectiveness() {
         // Test cache hit rate by using same tetrahedra repeatedly
-        ExtendedTetreeKey[] frequentTets = new ExtendedTetreeKey[10];
+        @SuppressWarnings("unchecked")
+        TetreeKey<? extends TetreeKey<?>>[] frequentTets = new TetreeKey[10];
         for (int i = 0; i < 10; i++) {
             frequentTets[i] = testTetIndices.get(i);
         }

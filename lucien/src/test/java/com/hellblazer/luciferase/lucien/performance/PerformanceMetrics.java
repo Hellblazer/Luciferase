@@ -28,7 +28,8 @@ public class PerformanceMetrics {
         this.entityCount = entityCount;
         this.elapsedNanos = elapsedNanos;
         this.memoryUsedBytes = memoryUsedBytes;
-        this.additionalMetrics = additionalMetrics;
+        // Callers pass null when they have nothing extra; exportToCSV reads the map unconditionally.
+        this.additionalMetrics = additionalMetrics == null ? Map.of() : additionalMetrics;
     }
 
     /**
