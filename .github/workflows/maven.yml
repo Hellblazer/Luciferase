@@ -703,30 +703,41 @@ jobs:
             render/target/hs_err*
           retention-days: 7
 
-      # Evidence for the fork-count decision (Luciferase-aubon). The 15-fork history is five
-      # main runs of 2026-12-20: lucien 4:12, 4:42, 5:33, 6:45 and 7:14 (median 5:33), summed
-      # class time 959 to 1669 s, PyramidNeighborParityTest 241 to 418 s. Rule: if the median
-      # lucien time of the next five main runs at 4 forks is above 5:33, revert -Dtest.forks=4.
+      # Evidence for the fork-count question (Luciferase-aubon). It only reports: a report file that
+      # cannot be parsed (a truncated TEST-*.xml) is counted and skipped, and the step never exits
+      # non-zero, so it cannot turn a green job red. The 15-fork history is five main runs of
+      # 2026-12-20: lucien 4:12 to 7:14, summed class time 959 to 1669 s, longest class
+      # PyramidNeighborParityTest 241 to 418 s. See the fork-count section of .github/CI_PERFORMANCE_METRICS.md.
       - name: Report lucien timing
         if: always()
         run: |
-          python3 -I - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          python3 -I - <<'PY' >> "$GITHUB_STEP_SUMMARY" || true
           import glob, os, re
           import xml.etree.ElementTree as ET
-          log_path = os.path.join(os.environ["RUNNER_TEMP"], "other-modules.log")
-          log = open(log_path, errors="replace").read() if os.path.exists(log_path) else ""
-          m = re.search(r"Lucien - Asset Stewardship[ .]+\w+ \[\s*([^\]]+?)\s*\]", log)
-          total, classes, pole = 0.0, 0, None
-          for f in glob.glob("lucien/target/surefire-reports/TEST-*.xml"):
-              suite = ET.parse(f).getroot()
-              total += float(suite.get("time", "0"))
-              classes += 1
-              if suite.get("name", "").endswith(".PyramidNeighborParityTest"):
-                  pole = float(suite.get("time", "0"))
-          print("### lucien timing at 4 forks (Luciferase-aubon)")
-          print(f"- Reactor Summary, lucien: {m.group(1) if m else 'not found in the log'} (15 forks, median of five runs: 05:33)")
-          print(f"- summed class time over {classes} classes: {total:.0f} s (15 forks: 959 to 1669 s)")
-          print(f"- PyramidNeighborParityTest: {'not run' if pole is None else f'{pole:.0f} s'} (15 forks: 241 to 418 s)")
+          try:
+              log_path = os.path.join(os.environ.get("RUNNER_TEMP", "."), "other-modules.log")
+              log = open(log_path, errors="replace").read() if os.path.exists(log_path) else ""
+              m = re.search(r"Lucien - Asset Stewardship[ .]+\w+ \[\s*([^\]]+?)\s*\]", log)
+              total, classes, slowest, unreadable = 0.0, 0, (0.0, None), 0
+              for f in glob.glob("lucien/target/surefire-reports/TEST-*.xml"):
+                  try:
+                      suite = ET.parse(f).getroot()
+                      secs = float(suite.get("time", "0"))
+                  except (ET.ParseError, OSError, ValueError):
+                      unreadable += 1
+                      continue
+                  total += secs
+                  classes += 1
+                  if secs > slowest[0]:
+                      slowest = (secs, suite.get("name", "?").rsplit(".", 1)[-1])
+              print("### lucien timing at 4 forks (Luciferase-aubon)")
+              print(f"- Reactor Summary, lucien: {m.group(1) if m else 'not found in the log'} (15 forks: 4:12 to 7:14)")
+              print(f"- summed class time over {classes} classes: {total:.0f} s (15 forks: 959 to 1669 s)")
+              print(f"- slowest class: {slowest[1] or 'none'} {slowest[0]:.0f} s (15 forks: PyramidNeighborParityTest, 241 to 418 s, before it was split)")
+              if unreadable:
+                  print(f"- {unreadable} report file(s) could not be parsed and are not counted")
+          except Exception as e:  # a report must never fail the job
+              print(f"lucien timing report failed: {e!r}")
           PY
 
       # Per-module executed-test counts for the floor check in build-status

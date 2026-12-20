@@ -9,11 +9,19 @@
 
 ### Overall Metrics
 
-| Metric | Value | Baseline | Improvement |
-|--------|-------|----------|-------------|
+Measured 2026-12-20 over the seven successful main push runs of the latest window (run ids in the
+fork-count section): compile 76 to 105 s (median 98 s); `test-other-modules` 353 to 575 s (median 436 s),
+which is the critical path: compile, then `test-other-modules`, so a run is about 9 minutes end to end. Every
+simulation batch finishes in under 4 minutes (batch 3, the longest, has a median of 186 s).
+
+The figures below are from January 2026 and are kept as history. They describe the workflow of that month,
+before the simulation batches were rebalanced and `lucien-distributed` and `render` grew:
+
+| Metric (2026-01-13) | Value | Baseline | Improvement |
+|---------------------|-------|----------|-------------|
 | **Total Runtime** | 9-12 minutes | 20-30+ minutes | **3-4x faster** |
 | **Compile Time** | 54 seconds | 10-12 minutes | **12-13x faster** |
-| **Longest Test Batch** | 8-9 minutes | N/A (sequential) | Parallelized |
+| **Longest Test Batch** | 8-9 minutes (batches 2 and 4 then) | N/A (sequential) | Parallelized |
 | **Feedback Loop** | ~12 minutes | ~25 minutes | **52% reduction** |
 
 ### Workflow Architecture
@@ -32,6 +40,8 @@
 ---
 
 ## Recent CI Runs (Commits)
+
+These two runs are from January 2026 (historical). For 2026-12-20 figures see the fork-count section.
 
 ### Run 1/5: commit 94e31da (2026-01-13)
 
@@ -103,17 +113,11 @@ build-status:        3s
 
 ### Test Batch Distribution
 
-**Longest Poles** (determine overall runtime):
-
-1. **test-batch-2**: 8m41s (von/transport integration tests)
-2. **test-batch-4**: 8m22s (distributed systems/network/Delos)
-
-**Fast Batches**:
-
-1. **test-batch-1**: 46s-1m7s (unit tests)
-2. **test-batch-5**: 48s-55s (consensus/ghost)
-
-**Optimization Opportunity**: Split batches 2 and 4 to reduce longest pole to 5-6 minutes, targeting 8-9 minute total runtime.
+January 2026 (historical): batch 2 took 8m41s and batch 4 8m22s and were the longest poles, batch 1 46 s to
+1m7s, batch 5 48 to 55 s. That is no longer the shape. On 2026-12-20 (medians of the seven main runs,
+see the fork-count section) batch 3 is the longest simulation batch at 186 s, batches 2, 1, 4 and 5 take
+72, 113, 46 and 42 s, and `test-other-modules` (436 s) is longer than all of them. The January suggestion
+to split batches 2 and 4 is obsolete.
 
 ### Cache Performance
 
@@ -158,38 +162,68 @@ author: the A/B the beads describe (about 30 runs per arm on a scratch branch) w
 **Simulation batches.** PR 357 (a70ad11f, merged 2026-12-19 15:02 UTC) added `-Dtest.forks=4` after a
 measurement on a 4-CPU lab host (qwent lab-4c8g): summed class time 357 s at 15 forks, 185 s at 6, 163 s at
 4, wall time unchanged (Luciferase-8rfa8). Job wall time in seconds, median (min-max) of seven successful
-main runs per column: the last seven before PR 357, the first seven after it, and the latest seven.
+main push runs per column (`gh run view <id> --json jobs`, completedAt minus startedAt of a successful job):
+
+- 15 forks: the seven runs before the merge push, 50469823729, 50451942051, 50451063209, 50426372868,
+  50425215497, 50420590080, 50420502442.
+- 4 forks, first seven: 50502222420 (the merge push) and the next six, 50506890117, 50508129877,
+  50511644825, 50518033252, 50533525124, 50538565600.
+- 4 forks, latest seven: 50625629329, 50617075626, 50607577463, 50603912401, 50602979733, 50602401068,
+  50585832870.
+
+The selection rule is "the successful main push runs, in order, ending at the boundary"; failed runs and
+pull request runs are not in the columns.
 
 | Job | 15 forks | 4 forks, first seven | 4 forks, latest seven |
 |-----|----------|----------------------|-----------------------|
-| test-batch-1 | 84 (79-115) | 72 (66-104) | 113 (101-130) |
-| test-batch-2 | 98 (89-106) | 82 (73-90) | 72 (66-75) |
-| test-batch-3 | 192 (188-196) | 184 (180-186) | 186 (177-194) |
-| test-batch-4 | 59 (45-70) | 57 (44-73) | 46 (44-50) |
-| test-batch-5 | 55 (46-58) | 42 (36-62) | 42 (39-52) |
+| test-batch-1 | 85 (79-115) | 72 (66-104) | 113 (101-130) |
+| test-batch-2 | 101 (95-106) | 82 (73-98) | 72 (66-75) |
+| test-batch-3 | 192 (188-203) | 186 (180-192) | 186 (177-194) |
+| test-batch-4 | 58 (45-70) | 57 (44-73) | 46 (44-50) |
+| test-batch-5 | 55 (46-74) | 53 (40-62) | 42 (39-52) |
+| test-other-modules | 448 (358-581) | 459 (413-583) | 436 (353-575) |
 
 Batch 1 was 72 s in the first seven runs at 4 forks and 113 s in the latest seven. The step is
 `PredatorPreyGridOracleTest`, added on 2026-12-20 02:34 UTC (9d1f8bd0): it took 35 to 55 s of class time in
 the three batch-1 logs read, and batch 1 had no class that long before. So the batch-1 row does not measure
-the fork count. Against 15 forks, batch 2 is 16% faster in the first seven runs and 27% in the latest seven, batch 4 is
-3% and 22% faster, batch 5 is 24% and 24% faster (their test lists also changed between the windows). Batch 3 does not change, because one class
-sets its length. No job in batches 1, 2, 4 or 5 is on the critical path (compile, about 90 s, then
-`test-other-modules`, about 430 s). Decision for 8znoq.90: keep 4. Not shown: whether 6 forks does better on
-batch 1.
+the fork count. Against 15 forks, batch 2 is 19% faster in the first seven runs and 29% in the latest seven;
+batch 5 is 4% and 24% faster. Batch 4 is within the run-to-run spread in the first seven (57 against 58 s) and
+22% faster in the latest, but the test lists of batches 4 and 5 also changed between the windows, so these
+rows are not a clean fork-count effect. Batch 3 does not change, because one class sets its length. The
+`test-other-modules` row does not change either: its three medians differ by less than the spread. No job in
+batches 1 to 5 is on the critical path (compile, about 90 s, then `test-other-modules`, about 430 s). Decision for
+8znoq.90: keep 4. Not shown: whether 6 forks does better on batch 1.
 
 Failing runs, all main and pull request runs of the workflow that completed (success or failure; cancelled
 runs are not counted). Two windows, because PR 339 (2026-12-18 22:30 UTC, bead 8znoq.88) removed the
-wall-clock assumptions of three simulation tests and so changes the failure rate by itself:
+wall-clock assumptions of three simulation tests and so changes the failure rate by itself. The post-357 counts
+are as of 2026-12-20 13:36 UTC and change with every run:
 
 | Window | Forks | Completed runs | Failed | Failing tests |
 |--------|-------|----------------|--------|---------------|
-| PR 339 to PR 357 | 15 | 38 | 3 | `PredatorPreyGridSimulationTest.defaultConfigSplitsThenCollapsesWhileConservingEntities` (60 s hang guard hit, 71 to 75 s), three times; PR 356 then cut it |
-| after PR 357 | 4 | 72 | 6 | `StreamingE2ETest.phaseCAndBFullFlow` (2, the two runs at the merge), `SingleBubbleWithEntitiesTest.testDeterminismWithSameSeed` (3, a position mismatch of 1 unit, not a timing failure), `BubbleNetworkChannelTest` packet loss (1, in the same run as one of the three), `VonWireHostileInputTest` (1, a pull request's own new test) |
+| PR 339 to the PR 357 merge | 15 | 37 | 3 | `PredatorPreyGridSimulationTest.defaultConfigSplitsThenCollapsesWhileConservingEntities` (60 s hang guard hit, 71 to 75 s), three times |
+| after the PR 357 merge, as of 2026-12-20 13:36 UTC | 4 | 80 (26 push, 46 pull request successes, 2 push and 6 pull request failures) | 8 | `StreamingE2ETest.phaseCAndBFullFlow` (2, the two runs at the merge), `SingleBubbleWithEntitiesTest.testDeterminismWithSameSeed` (3, see below), `BubbleNetworkChannelTest` packet loss (1, in the same run as one of the three), `VonWireHostileInputTest` (1, a pull request's own new test), `TileBasedDispatcherIntegrationTest` NoClassDefFound `org.lwjgl.opencl.CL` (1, a render branch's pull request run 50629318720), `RegionStreamerSlowReaderTest` 60 s timeout (1, a pull request run 50629853423 of a branch adding that test) |
+
+The 37 is the 38 completed runs between PR 339 and the merge minus PR 357's own pull request run
+(50500745392, 4 forks, which is not in the 15-fork window). The 8 failures are 8 failing runs, listed by the
+failing test; two tests failed in one run. The last two failures are tests of other branches' pull requests and have nothing to do with the fork count.
+
+`SingleBubbleWithEntitiesTest.testDeterminismWithSameSeed` was a test defect, bead Luciferase-fczya: the test
+read `initialTime` after `controller.start()`, so a tick firing before the read shifted the sequence by one
+(5044 against 5043). It failed in runs 50508109188, 50520901387 and 50558415432, and PR 370 (4028a00a,
+b4b55d22, merged as edadf71a) fixed it. It has not failed since. It is a timing race on a loaded runner, so
+it counts against neither 4 nor 15 forks as a cause, but it is a timing failure.
 
 Before PR 339 the same count is 10 failing runs of 67 (since 2026-12-17 20:00 UTC), which includes the three
-tests PR 339 fixed. These counts are small and the two windows differ in test list; they show no evidence that
-4 forks causes failures, and no proof it prevents them. The fork cap's measured effect is the lab-host
-figure above (class time down 2.2 times at equal wall time).
+tests PR 339 fixed. These counts are small and the windows differ in test list; they show no evidence that
+4 forks causes failures, and no proof it prevents them.
+
+The strongest evidence for the cap is one test. PR 356 cut `PredatorPreyGridSimulationTest` and CI at 15
+forks still took 44.96 s for it (run 50497609909). At 4 forks the same class took 2.137 s and 2.295 s (runs
+50502356809 and 50502392334). PR 356 reduced the work but did not end the cost: after it, 15 forks still
+spent 45 s on a class that takes about 2 s with four forks. That points to CPU oversubscription by 15 forks
+on 4 vCPUs; the two runs are different commits, so it is a strong indication, not a controlled A/B. The lab-host figure above (class time down 2.2 times at equal
+wall time) is the second measurement.
 
 **`test-other-modules` and lucien.** Five main runs of 2026-12-20 at 15 forks, then this change's own pull
 request run at 4 forks (lucien module time from the Reactor Summary; summed class time over lucien's 424 to
@@ -204,20 +238,33 @@ request run at 4 forks (lucien module time from the Reactor Summary; summed clas
 | 12:32 | 15 | 4:42 | 1042 s | 269 s |
 | 12:51 (PR 384) | 4 | 5:11 | 697 s | 298 s |
 
-At 15 forks lucien takes 4:12 to 7:14 (median 5:33). At 4 forks, one run: 5:11, inside that spread. One class
-sets the wall time, and its time varies by a factor of 1.7 at 15 forks and was 298 s at 4. What the cap
-changed in that run is CPU time, not wall time: summed class time 697 s against 959 to 1669 s. It does not
-make lucien faster, and the expectation of "3 to 4 minutes" given when the flag was added was wrong; the
-falsifier written with it (lucien at or above 4:12) has already fired and is withdrawn. The flag stays
-because it uses less CPU of the shared 4 vCPUs for the same wall time, which should leave the timing
-assertions of tests in the same job more room; that is not measured either. The rows fit the bead's alternative
-explanation, that the cost is one class and not CPU contention; one run at 4 forks does not prove it.
+What the numbers show. At 4 forks the summed class time is about 700 s. Spread over four forks that is a lower
+bound of 700 / 4 = 175 s for the module, against 311 s observed (the Reactor Summary's 5:11), and the longest class alone is 298 s. So the wall time of lucien is set by one class, not by the fork
+count: with that class running in one fork for 298 s, no number of forks brings the module under 298 s.
+What the cap changed is CPU time: the summed class time is about 700 s against 959 to 1669 s at 15 forks,
+which is a halving at equal wall time (5:11 inside the 4:12 to 7:14 spread of the 15-fork runs). The expectation of "3 to 4 minutes" given when the flag was
+added was wrong; its falsifier (lucien at or above 4:12) fired and is withdrawn. The flag stays because it
+uses less CPU of the shared 4 vCPUs for the same wall time, which leaves the timing assertions of tests in the
+same job more room; that is not measured.
 
-Rule from here: `test-other-modules` appends lucien's Reactor Summary time, the summed class time and the
-`PyramidNeighborParityTest` time to its job summary ("Report lucien timing" step). Read the median lucien time
-of the next five main runs; revert `-Dtest.forks=4` on that command if it is above 5:33, the 15-fork median.
-The remaining lever is the class: 240 to 420 s in one test is most of the job, and not something a fork
-count changes.
+The wall-time fix is the split of `PyramidNeighborParityTest`, in this change, into five classes
+(`PyramidNeighborFaceReciprocityTest`, `PyramidNeighborEdgeReciprocityTest`,
+`PyramidNeighborVertexReciprocityTest`, `PyramidNeighborGhostSeamTest`,
+`PyramidNeighborCrossShapeReciprocityTest`) over a shared helper, `PyramidNeighborFixtures`. Same assertions,
+same five tests, no tag. Class times from one local run (laptop, one JVM per class, 2026-12-20, not a runner): vertex 201.3 s,
+edge 29.4 s, cross-shape 1.1 s, face 0.8 s, ghost seam 0.2 s, 233 s in all, so the vertex sweep is now the longest class. The old class took about 300 s on a runner and its sweeps
+ran one after another; a laptop and a runner are not comparable, so these numbers show the proportions
+(vertex is most of the old class) and not the runner time. Why the vertex sweep is slow was not
+investigated; speeding it up would be a code change and is not done here. Effect on lucien's wall time on a
+runner: not measured yet.
+The "Report lucien timing" step prints lucien's Reactor Summary time, the summed class time and the slowest
+class in each run's job summary, so the effect of the split is read from the next main runs; no pass or
+fail threshold is attached to it.
+
+PLACEHOLDER (not run yet): the lab comparison of 15, 6 and 4 forks on a 4-CPU class, with the split in place,
+is still to be done: `lab-remote --host qwent -c lab-4c8g` (summed class time and wall time of the lucien
+module for `-Dtest.forks=15`, `6` and `4`). The coordinator of this change runs it or edits this line; until
+then the claim above is the 15-fork history of five runs and one run at 4 forks, nothing more.
 
 ### Performance-tagged tests have no scheduled run (Luciferase-8znoq.71)
 
@@ -248,7 +295,7 @@ A scheduled run waits for the owner's choice of host and cadence.
   markdown lint config; never a symlink or a submodule) skip compile and the test jobs. `build-status` still
   reports and asserts the skip. On a push the diff is taken from the last commit whose compile job
   succeeded, not from the previous push, because a replaced pending run never built its commit. The rules and
-  their 40 fixture cases are `scripts/classify-changes.sh` and `scripts/test-classify-changes.sh`; the
+  their 46 fixture cases are `scripts/classify-changes.sh` and `scripts/test-classify-changes.sh`; the
   verdict is `scripts/check-build-status.sh` with 24 cases. Both fixtures run in the compile job. A push to
   main still runs, because nothing requires a pull request to be up to date with main (no branch protection
   is set), so the merge-push is the only run of the merged tree, and it seeds the cache that pull requests
@@ -301,13 +348,14 @@ A scheduled run waits for the owner's choice of host and cadence.
 - **Long batches** (2, 4): ±20s variance (within expected range)
 - **Medium batches** (3, other-modules): ±15s variance
 
-**Total Runtime**: 11-13 minutes typical range
+**Total Runtime**: 11-13 minutes typical range (January 2026; about 9 minutes on 2026-12-20)
 
 ### Bottlenecks
 
-1. **Longest Test Batches**: Batches 2 and 4 at 8-9 minutes determine total runtime
-2. **No Current Bottlenecks**: Compile cache strategy working well
-3. **Optimization Headroom**: Can achieve 8-9 min total by splitting long batches
+As of 2026-12-20 the critical path is compile (about 90 s) and then `test-other-modules` (about 430 s), and
+inside it lucien. One lucien class, `PyramidNeighborParityTest`, took 241 to 418 s at 15 forks and sets
+lucien's wall time; it is split into five classes in this change so that they run in separate forks. The
+January statement that batches 2 and 4 were the bottleneck (8 to 9 minutes) no longer holds.
 
 ---
 
@@ -342,25 +390,9 @@ When adding new CI run data:
 
 ## Future Optimizations
 
-### Short-Term (1-2 weeks)
-
-**Target**: 8-9 minute total runtime
-
-**Actions**:
-
-1. Split test-batch-2 into:
-   - von tests (~4 min)
-   - transport/integration tests (~4 min)
-
-2. Split test-batch-4 into:
-   - distributed/network tests (~4 min)
-   - Delos integration tests (~4 min)
-
-**Expected Result**:
-
-- 8 test batches (was 6)
-- Longest pole: 5-6 minutes
-- Total runtime: 8-9 minutes
+The January 2026 plan (split batches 2 and 4) is obsolete: those batches now take about 72 and 46 s. The
+remaining lever on the critical path is `test-other-modules`: see the lucien class split and the 4-CPU
+lab comparison in the fork-count section.
 
 ### Medium-Term (1-2 months)
 
@@ -448,7 +480,7 @@ Achieve 5 consecutive clean CI runs to validate test stability.
 | 2026-01-13 | Module list fix (commit 94e31da) | First clean parallel run |
 | 2026-01-13 | TDR documentation (commit 8908d03) | Second clean parallel run |
 | 2026-12-19 | Simulation batches at 4 forks (a70ad11f, Luciferase-8rfa8) | Batches 2, 4, 5 22-27% faster |
-| 2026-12-20 | `test-other-modules` at 4 forks, documentation-only skip, exact-key test caches, pull request cache cleanup | First run: lucien 5:11 against a 15-fork median of 5:33 |
+| 2026-12-20 | `test-other-modules` at 4 forks, documentation-only skip, exact-key test caches, pull request cache cleanup | First run: lucien 5:11 against 4:12 to 7:14 at 15 forks |
 
 ---
 
