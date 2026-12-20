@@ -46,10 +46,6 @@ public class TetreeNeighborDetector implements NeighborDetector<TetreeKey<? exte
     
     private final Tetree<?, ?> tetree;
     
-    // Canonical edge/face connectivity now lives in TetreeConnectivity (RDR-014 AC2); consume it
-    // directly so both neighbor classes share one authoritative source.
-    private static final int[][] EDGE_VERTICES = TetreeConnectivity.EDGE_VERTICES;
-
     // Which edges touch each vertex
     private static final int[][] VERTEX_EDGES = {
         {0, 1, 2},    // Vertex 0: edges 0, 1, 2
@@ -57,9 +53,6 @@ public class TetreeNeighborDetector implements NeighborDetector<TetreeKey<? exte
         {1, 3, 5},    // Vertex 2: edges 1, 3, 5
         {2, 4, 5}     // Vertex 3: edges 2, 4, 5
     };
-
-    // Which faces share each edge (canonical: TetreeConnectivity.EDGE_FACES)
-    private static final int[][] EDGE_FACES = TetreeConnectivity.EDGE_FACES;
 
     // Which faces contain each vertex
     private static final int[][] VERTEX_FACES = {

@@ -140,7 +140,7 @@ primitives.
 ### F1 — Live scope is EDGE neighbors at ±1 level only (resolves D2)
 
 - The production callers of `TetreeNeighborFinder.findEdgeNeighbors` are `Tetree.findEntityNeighbors`
-  (`Tetree.java:422`, loops 6 edges) and `Tetree.addNeighboringNodes` (`Tetree.java:1382`, loops 6
+  (`Tetree.java:422`, loops 6 edges) and `Tetree.addNeighboringNodes` (loops 6
   edges); the latter is reached from collision (`CollisionEngine.java:491`) and k-NN
   (`KnnSearcher.java:487`) via `AbstractSpatialIndex` BFS. These are the live paths.
 - `findEdgeNeighbors` queries cross-level at **±1 only**: parent `level-1`
@@ -309,3 +309,21 @@ scoped to **±1 only** (level±1), for three reasons:
 
 **Decision: vertex cross-level scope is ±1**, symmetric finer/coarser, matching the oracle and F1. The
 D1' "full-depth" wording is superseded by this note.
+
+## Implementation note — same-level star and complete cross-level edge ring (2026-12-20, Luciferase-bhofo)
+
+Status and decisions above are unchanged. Two corrections to the implementation, found after the phases closed:
+
+- **Same-level edge and vertex neighbours were incomplete.** `TetreeNeighborFinder.findEdgeNeighbors` and
+  `findVertexNeighbors` built the same-level part from face neighbours. On 160 seeded tets (levels 2, 3, 5 and 15)
+  they found 607 of 9489 same-level vertex-sharing tets and 607 of 2624 edge-sharing tets. They now return the
+  complete star, from `TetLatticeStar`, the enumeration `TetreeNeighborDetector` already used (one implementation
+  for both classes).
+- **The cross-level edge ring was scoped to the two bounding-face neighbours.** Contract (A) defines the finer ring
+  as the children of `T`'s same-level edge ring; with the same-level ring now the whole edge fan, the finer ring is
+  the children of every fan member that lie along the edge, and the coarser ring is its inverse (the level-(L-1) tets
+  other than the parent with an edge containing the queried edge). Measured on the same sample against a brute-force
+  geometric oracle: finer ring 3642 of 7676 before, 7676 of 7676 after; coarser ring 446 of 914 before, 914 of 914
+  after; 0 extra either way. Vertex stars at levels L+1 and L-1 were already exact (12720 and 1405 of the same).
+  The earlier remark that the ring is intentionally limited to two bounding-face neighbours no longer holds.
+

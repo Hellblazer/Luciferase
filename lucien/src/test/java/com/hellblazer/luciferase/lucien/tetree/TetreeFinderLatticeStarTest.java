@@ -142,8 +142,8 @@ class TetreeFinderLatticeStarTest {
     }
 
     private static Set<TetreeKey<?>> oracleEdge(Tet q, int edge) {
-        var v = q.coordinates();
-        return oracle(q, v[TetreeConnectivity.EDGE_VERTICES[edge][0]], v[TetreeConnectivity.EDGE_VERTICES[edge][1]]);
+        var e = CrossLevelNeighborOracle.edgeEndpoints(q, edge);
+        return oracle(q, e[0], e[1]);
     }
 
     /** The members of {@code keys} at {@code level}. */
@@ -387,11 +387,31 @@ class TetreeFinderLatticeStarTest {
                 }
             }
         }
-        int checked = 0, ownCube = 0, missing = 0;
+        int checked = 0, ownCube = 0, missing = 0, strays = 0, enqueuedTotal = 0;
         for (var q : present) {
             var queue = new java.util.ArrayDeque<TetreeKey<? extends TetreeKey<?>>>();
             tetree.addNeighboringNodes(q.tmIndex(), queue, new HashSet<>());
             var enqueued = new HashSet<TetreeKey<?>>(queue);
+            // Extras beyond the edge neighbours are legitimate here and only of two kinds: strategy 1 enqueues the
+            // face neighbours without asking whether they are present, and strategy 3 enqueues every present tet of
+            // the 26 neighbouring cubes. So every entry must be a same-level tet (the tree has no other level) in
+            // the 3x3x3 cubes around q, and be present or a face neighbour; nothing far away or at another level.
+            var faceNeighbours = new HashSet<TetreeKey<?>>();
+            for (int f = 0; f < TetreeConnectivity.FACES_PER_TET; f++) {
+                var fn = finder.findFaceNeighbor(q, f);
+                if (fn != null) {
+                    faceNeighbours.add(fn.tmIndex());
+                }
+            }
+            for (var k : enqueued) {
+                enqueuedTotal++;
+                var n = Tet.tetrahedron(k);
+                boolean near = n.l() == level && Math.abs(n.x() - q.x()) <= h && Math.abs(n.y() - q.y()) <= h
+                && Math.abs(n.z() - q.z()) <= h;
+                if (!near || !(tetree.hasNode(k) || faceNeighbours.contains(k))) {
+                    strays++;
+                }
+            }
             for (int e = 0; e < TetreeConnectivity.EDGES_PER_TET; e++) {
                 for (var k : oracleEdge(q, e)) {
                     if (!tetree.hasNode(k)) {
@@ -411,91 +431,28 @@ class TetreeFinderLatticeStarTest {
         assertTrue(checked > 1000, "must check many neighbours, got " + checked);
         assertTrue(ownCube > 100, "must include own-cube neighbours, got " + ownCube);
         assertEquals(0, missing, missing + " present edge neighbours were not enqueued");
+        assertTrue(enqueuedTotal > checked, "the check on extras must see entries beyond the edge neighbours");
+        assertEquals(0, strays, strays + " enqueued entries are far away, at another level, or neither present nor "
+                                + "a face neighbour");
     }
 
     // ------------------------------------------------------------------------------------------------
     // Cross-level (+-1), RDR-014 contract (A): measured against a brute-force geometric oracle
     // ------------------------------------------------------------------------------------------------
 
-    /** Level-{@code level} tets with anchors in the box spanning {@code lo}..{@code hi} (padded by one cube). */
-    private static Set<TetreeKey<?>> sweep(byte level, Point3i lo, Point3i hi, java.util.function.Predicate<Tet> keep) {
-        int h = Constants.lengthAtLevel(level);
-        int rootLen = Constants.lengthAtLevel((byte) 0);
-        var out = new HashSet<TetreeKey<?>>();
-        for (long ax = Math.floorDiv(lo.x - h, h) * (long) h; ax <= hi.x; ax += h) {
-            for (long ay = Math.floorDiv(lo.y - h, h) * (long) h; ay <= hi.y; ay += h) {
-                for (long az = Math.floorDiv(lo.z - h, h) * (long) h; az <= hi.z; az += h) {
-                    if (ax < 0 || ay < 0 || az < 0 || ax >= rootLen || ay >= rootLen || az >= rootLen) {
-                        continue;
-                    }
-                    for (byte t = 0; t < TetreeConnectivity.TET_TYPES; t++) {
-                        var c = new Tet((int) ax, (int) ay, (int) az, level, t);
-                        if (keep.test(c)) {
-                            out.add(c.tmIndex());
-                        }
-                    }
-                }
-            }
-        }
-        return out;
-    }
-
-    private static boolean onEdgeOf(Tet m, Point3i pa, Point3i pb) {
-        var mv = m.coordinates();
-        for (int e = 0; e < TetreeConnectivity.EDGES_PER_TET; e++) {
-            var ma = mv[TetreeConnectivity.EDGE_VERTICES[e][0]];
-            var mb = mv[TetreeConnectivity.EDGE_VERTICES[e][1]];
-            if (onSegment(pa, ma, mb) && onSegment(pb, ma, mb)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean onSegment(Point3i v, Point3i a, Point3i b) {
-        long dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z, wx = v.x - a.x, wy = v.y - a.y, wz = v.z - a.z;
-        if (dy * wz - dz * wy != 0 || dz * wx - dx * wz != 0 || dx * wy - dy * wx != 0) {
-            return false;
-        }
-        long dot = wx * dx + wy * dy + wz * dz;
-        return dot >= 0 && dot <= dx * dx + dy * dy + dz * dz;
-    }
-
-    private static Point3i min(Point3i a, Point3i b) {
-        return new Point3i(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.min(a.z, b.z));
-    }
-
-    private static Point3i max(Point3i a, Point3i b) {
-        return new Point3i(Math.max(a.x, b.x), Math.max(a.y, b.y), Math.max(a.z, b.z));
-    }
-
     /** Level L+1 tets that carry the vertex, other than q's own children. */
     private static Set<TetreeKey<?>> finerVertexOracle(Tet q, int v) {
         var p = q.coordinates()[v];
-        return sweep((byte) (q.l() + 1), p, p, c -> CrossLevelNeighborOracle.hasVertex(c, p) && !c.parent().equals(q));
+        return CrossLevelNeighborOracle.sweep((byte) (q.l() + 1), p, p,
+                                              c -> CrossLevelNeighborOracle.hasVertex(c, p) && !c.parent().equals(q));
     }
 
     /** Level L-1 tets that carry the vertex, other than q's parent. */
     private static Set<TetreeKey<?>> coarserVertexOracle(Tet q, int v) {
         var p = q.coordinates()[v];
         var parent = q.parent();
-        return sweep((byte) (q.l() - 1), p, p, c -> CrossLevelNeighborOracle.hasVertex(c, p) && !c.equals(parent));
-    }
-
-    /** Level L+1 tets with two vertices on the edge segment, other than q's own children. */
-    private static Set<TetreeKey<?>> finerEdgeOracle(Tet q, int e) {
-        var pa = q.coordinates()[TetreeConnectivity.EDGE_VERTICES[e][0]];
-        var pb = q.coordinates()[TetreeConnectivity.EDGE_VERTICES[e][1]];
-        return sweep((byte) (q.l() + 1), min(pa, pb), max(pa, pb),
-                     c -> CrossLevelNeighborOracle.sharesEdgeSegment(c, pa, pb) && !c.parent().equals(q));
-    }
-
-    /** Level L-1 tets with an edge that contains the whole queried edge, other than q's parent. */
-    private static Set<TetreeKey<?>> coarserEdgeOracle(Tet q, int e) {
-        var pa = q.coordinates()[TetreeConnectivity.EDGE_VERTICES[e][0]];
-        var pb = q.coordinates()[TetreeConnectivity.EDGE_VERTICES[e][1]];
-        var parent = q.parent();
-        return sweep((byte) (q.l() - 1), min(pa, pb), max(pa, pb), c -> onEdgeOf(c, pa, pb) && !c.equals(parent));
+        return CrossLevelNeighborOracle.sweep((byte) (q.l() - 1), p, p,
+                                              c -> CrossLevelNeighborOracle.hasVertex(c, p) && !c.equals(parent));
     }
 
     private static Set<TetreeKey<?>> atLevel(List<? extends TetreeKey<?>> keys, int level) {
@@ -530,29 +487,104 @@ class TetreeFinderLatticeStarTest {
     }
 
     /**
-     * Cross-level EDGE rings (level +-1) are the children of the two bounding-face neighbours (finer) and their
-     * inverse (coarser), the scope RDR-014 contract (A) pinned and {@code CrossLevelNeighborOracle} documents.
-     * A tet that shares only part of the edge through a neighbour that is not one of the two face neighbours is
-     * not reported. This test pins soundness (no tet is reported that fails the geometric definition) and logs
-     * the measured gap; it does not assert that the gap is the right answer. Gap recorded in Luciferase-bhofo.
+     * Cross-level EDGE rings (level +-1) equal the geometric oracle exactly, per edge: finer = every level-(L+1)
+     * tet with two vertices on the edge segment except q's own children; coarser = every level-(L-1) tet except
+     * q's parent with an edge containing the whole queried edge (RDR-014 contract A, now over the complete
+     * same-level fan). On main the finer ring was 3642 of 7676 and the coarser 446 of 914 on this sample.
      */
     @Test
-    void finderEdgeNeighbors_crossLevelPlusMinus1_isSoundAndTheGapIsMeasured() {
+    void finderEdgeNeighbors_crossLevelPlusMinus1_equalsOracle_perEdge() {
         var finer = new Tally();
         var coarser = new Tally();
         for (var q : sample()) {
             for (int e = 0; e < TetreeConnectivity.EDGES_PER_TET; e++) {
                 var result = finder.findEdgeNeighbors(q.tmIndex(), e);
-                finer.add(label(q, "finer edge ", e), finerEdgeOracle(q, e), atLevel(result, q.l() + 1));
-                coarser.add(label(q, "coarser edge ", e), coarserEdgeOracle(q, e), atLevel(result, q.l() - 1));
+                finer.add(label(q, "finer edge ", e), CrossLevelNeighborOracle.finerEdgeOracle(q, e),
+                          atLevel(result, q.l() + 1));
+                coarser.add(label(q, "coarser edge ", e), CrossLevelNeighborOracle.coarserEdgeOracle(q, e),
+                            atLevel(result, q.l() - 1));
             }
         }
         log.info("cross-level edge: finer {}; coarser {}", finer.summary(), coarser.summary());
-        assertTrue(finer.expected > 500 && coarser.expected > 500, "oracle must find neighbours to compare");
-        assertEquals(0, finer.extra, "finer edge ring reports a tet the geometric definition rejects");
-        assertEquals(0, coarser.extra, "coarser edge ring reports a tet the geometric definition rejects");
-        assertTrue(finer.expected - finer.missing > 0 && coarser.expected - coarser.missing > 0,
-                   "the ring must report something");
+        assertEquals(960, finer.cases);
+        assertTrue(finer.expected > 5000 && coarser.expected > 500, "oracle must find neighbours to compare");
+        assertEquals(0, finer.failures.size(), "finer: " + finer.summary());
+        assertEquals(0, coarser.failures.size(), "coarser: " + coarser.summary());
+    }
+
+    /**
+     * Level 0 has no same-level neighbours (the root is the one type-0 tet) and the queries do not throw; level 21
+     * (the finest, cell edge 1) and level 1 are compared against the oracle at corners, walls and interior, every
+     * index, same level and the coarser ring.
+     */
+    @Test
+    void finder_levelBoundaries_level0IsEmptyAndLevels1And21EqualTheOracle() {
+        var root = new Tet(0, 0, 0, (byte) 0, (byte) 0);
+        for (int v = 0; v < TetreeConnectivity.VERTICES_PER_TET; v++) {
+            assertEquals(0, sameLevel(finder.findVertexNeighbors(root.tmIndex(), v), (byte) 0).size(), "root vertex " + v);
+        }
+        for (int e = 0; e < TetreeConnectivity.EDGES_PER_TET; e++) {
+            assertEquals(0, sameLevel(finder.findEdgeNeighbors(root.tmIndex(), e), (byte) 0).size(), "root edge " + e);
+        }
+
+        byte deepest = 21;
+        int cubes = 1 << deepest;
+        var rnd = new Random(SEED + 3);
+        var cases = new ArrayList<Tet>();
+        for (int corner = 0; corner < 8; corner++) { // the eight corners of the domain
+            for (byte t = 0; t < TetreeConnectivity.TET_TYPES; t++) {
+                cases.add(new Tet((corner & 1) * (cubes - 1), ((corner >> 1) & 1) * (cubes - 1),
+                                  ((corner >> 2) & 1) * (cubes - 1), deepest, t));
+            }
+        }
+        for (int i = 0; i < 24; i++) { // on a wall: one coordinate at the low or high boundary
+            int[] a = { rnd.nextInt(cubes), rnd.nextInt(cubes), rnd.nextInt(cubes) };
+            a[rnd.nextInt(3)] = rnd.nextBoolean() ? 0 : cubes - 1;
+            cases.add(new Tet(a[0], a[1], a[2], deepest, (byte) rnd.nextInt(6)));
+        }
+        for (int i = 0; i < 24; i++) { // interior
+            cases.add(new Tet(1 + rnd.nextInt(cubes - 2), 1 + rnd.nextInt(cubes - 2), 1 + rnd.nextInt(cubes - 2),
+                              deepest, (byte) rnd.nextInt(6)));
+        }
+        var vertexTally = new Tally();
+        var edgeTally = new Tally();
+        var coarserTally = new Tally();
+        for (var q : cases) {
+            var key = q.tmIndex();
+            for (int v = 0; v < TetreeConnectivity.VERTICES_PER_TET; v++) {
+                var result = finder.findVertexNeighbors(key, v);
+                vertexTally.add(label(q, "vertex ", v), oracleVertex(q, v), sameLevel(result, deepest));
+                coarserTally.add(label(q, "coarser vertex ", v), coarserVertexOracle(q, v), atLevel(result, deepest - 1));
+            }
+            for (int e = 0; e < TetreeConnectivity.EDGES_PER_TET; e++) {
+                var result = finder.findEdgeNeighbors(key, e);
+                edgeTally.add(label(q, "edge ", e), oracleEdge(q, e), sameLevel(result, deepest));
+                coarserTally.add(label(q, "coarser edge ", e), CrossLevelNeighborOracle.coarserEdgeOracle(q, e),
+                                 atLevel(result, deepest - 1));
+            }
+        }
+        assertEquals(96 * 4, vertexTally.cases);
+        assertEquals(96 * 6, edgeTally.cases);
+        assertTrue(vertexTally.expected > 1000 && edgeTally.expected > 300, "oracle must find neighbours");
+        assertEquals(0, vertexTally.failures.size(), "vertex: " + vertexTally.summary());
+        assertEquals(0, edgeTally.failures.size(), "edge: " + edgeTally.summary());
+        assertEquals(0, coarserTally.failures.size(), "coarser: " + coarserTally.summary());
+    }
+
+    /**
+     * The per-edge oracle derives edge endpoints itself (the six vertex pairs in lexicographic order). This pins
+     * the production table to that numbering, so a wrong {@code EDGE_VERTICES} row cannot hide behind an oracle
+     * that reads the same row.
+     */
+    @Test
+    void edgeVerticesTableIsTheLexicographicPairNumbering() {
+        var t = new Tet(0, 0, 0, (byte) 3, (byte) 0);
+        for (int e = 0; e < TetreeConnectivity.EDGES_PER_TET; e++) {
+            var expected = CrossLevelNeighborOracle.edgeEndpoints(t, e);
+            var v = t.coordinates();
+            assertEquals(expected[0], v[TetreeConnectivity.EDGE_VERTICES[e][0]], "edge " + e + " first endpoint");
+            assertEquals(expected[1], v[TetreeConnectivity.EDGE_VERTICES[e][1]], "edge " + e + " second endpoint");
+        }
     }
 
     // ------------------------------------------------------------------------------------------------

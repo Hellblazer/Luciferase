@@ -35,6 +35,13 @@ import java.util.Set;
  * each cube any of the six types may carry it: at most 48 candidates, independent of the level. A tet that is not
  * an element of the tree is still enumerated; callers that need only stored nodes filter afterwards.
  *
+ * <p>Cost (Luciferase-bhofo, measured): a star is at most 8 cubes x 6 types candidates, tested against a vertex
+ * offset table without building a {@link Tet} per candidate. Direct {@code Tetree.addNeighboringNodes} calls on a
+ * dense level-16 cluster (1554 calls, uniform level): 35 ms on main (before the fix, incomplete results); 249 ms
+ * and 312 ms with the first versions of the fix, which built a Tet per candidate (a reviewer's figures); 47 ms with
+ * this version. It enqueues about 9% more nodes than main (189072 to 206822) because the same-level edge fan is
+ * complete.
+ *
  * <p>The enumeration is exact. It is deliberately not a {@link Tet#faceNeighbor(int)} flood: the Bey-SFC face
  * neighbour is non-conforming (it returns geometrically adjacent tets whose type is not the tiling's type at that
  * cell), so a face flood wanders off the tiling and reports phantom neighbours.
@@ -46,6 +53,23 @@ import java.util.Set;
  * @author Hal Hildebrand
  */
 public final class TetLatticeStar {
+
+    /**
+     * Vertex offsets of each type in units of the cell edge: {@code UNIT[type][vertex]}, read from a level-21 tet
+     * (cell edge 1) at the origin, so the pattern comes from {@link Tet#coordinates()} and not from a second copy
+     * of its formula. A tet of type {@code t} anchored at {@code a} with cell edge {@code h} has vertex
+     * {@code a + h * UNIT[t][v]}; testing a candidate against that costs no allocation.
+     */
+    private static final int[][][] UNIT = new int[TetreeConnectivity.TET_TYPES][4][3];
+
+    static {
+        for (byte type = 0; type < TetreeConnectivity.TET_TYPES; type++) {
+            var coords = new Tet(0, 0, 0, Constants.getMaxRefinementLevel(), type).coordinates();
+            for (int v = 0; v < 4; v++) {
+                UNIT[type][v] = new int[] { coords[v].x, coords[v].y, coords[v].z };
+            }
+        }
+    }
 
     private TetLatticeStar() {
     }
@@ -67,8 +91,7 @@ public final class TetLatticeStar {
         }
         var coords = tet.coordinates();
         var endpoints = TetreeConnectivity.EDGE_VERTICES[edgeIndex];
-        var sharers = sharersOfPoint(coords[endpoints[0]], tet.l());
-        sharers.retainAll(sharersOfPoint(coords[endpoints[1]], tet.l()));
+        var sharers = carriers(coords[endpoints[0]], coords[endpoints[1]], tet.l());
         sharers.remove(tet);
         return sharers;
     }
@@ -79,21 +102,7 @@ public final class TetLatticeStar {
      * @return a new mutable set
      */
     public static Set<Tet> sharersOfPoint(Point3i p, byte level) {
-        var result = new HashSet<Tet>();
-        int h = Constants.lengthAtLevel(level);
-        for (int cx : cubeAnchorsHolding(p.x, h)) {
-            for (int cy : cubeAnchorsHolding(p.y, h)) {
-                for (int cz : cubeAnchorsHolding(p.z, h)) {
-                    for (byte type = 0; type < TetreeConnectivity.TET_TYPES; type++) {
-                        var t = new Tet(cx, cy, cz, level, type);
-                        if (isWithinDomain(t) && hasVertex(t, p)) {
-                            result.add(t);
-                        }
-                    }
-                }
-            }
-        }
-        return result;
+        return carriers(p, null, level);
     }
 
     /**
@@ -111,9 +120,40 @@ public final class TetLatticeStar {
         if (tet.l() == 0) {
             return new HashSet<>();
         }
-        var sharers = sharersOfPoint(tet.coordinates()[vertexIndex], tet.l());
+        var sharers = carriers(tet.coordinates()[vertexIndex], null, tet.l());
         sharers.remove(tet);
         return sharers;
+    }
+
+    /** In-domain tets at {@code level} that carry {@code p} and, when {@code q} is not null, {@code q}. */
+    private static Set<Tet> carriers(Point3i p, Point3i q, byte level) {
+        var result = new HashSet<Tet>();
+        int h = Constants.lengthAtLevel(level);
+        for (int cx : cubeAnchorsHolding(p.x, h)) {
+            for (int cy : cubeAnchorsHolding(p.y, h)) {
+                for (int cz : cubeAnchorsHolding(p.z, h)) {
+                    for (byte type = 0; type < TetreeConnectivity.TET_TYPES; type++) {
+                        if (isVertex(cx, cy, cz, h, type, p) && (q == null || isVertex(cx, cy, cz, h, type, q))) {
+                            var t = new Tet(cx, cy, cz, level, type);
+                            if (isWithinDomain(t)) {
+                                result.add(t);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    /** True iff {@code p} is a vertex of the type-{@code type} tet anchored at (cx, cy, cz) with cell edge h. */
+    private static boolean isVertex(int cx, int cy, int cz, int h, byte type, Point3i p) {
+        for (var u : UNIT[type]) {
+            if (cx + h * u[0] == p.x && cy + h * u[1] == p.y && cz + h * u[2] == p.z) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -129,16 +169,6 @@ public final class TetLatticeStar {
             return upperInDomain ? new int[] { lower - h, lower } : new int[] { lower - h };
         }
         return upperInDomain ? new int[] { lower } : new int[0];
-    }
-
-    /** True iff {@code p} is one of {@code t}'s four vertices (exact integer match). */
-    private static boolean hasVertex(Tet t, Point3i p) {
-        for (var c : t.coordinates()) {
-            if (c.x == p.x && c.y == p.y && c.z == p.z) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /** Domain-bounds check for a candidate: anchor in [0, rootLength). */
