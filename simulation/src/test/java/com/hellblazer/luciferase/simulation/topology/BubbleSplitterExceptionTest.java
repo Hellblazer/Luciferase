@@ -201,7 +201,10 @@ class BubbleSplitterExceptionTest {
         assertTrue(accountant.validate().success());
     }
 
-    /** A child the accountant will not release stays in the grid, so the entity it holds is still reachable. */
+    /**
+     * Used without an executor, a child the accountant will not release stays in the grid, so the entity it holds is
+     * still reachable. Through the executor the child is swept and its record is declared lost (see the executor test).
+     */
     @Test
     void childThatCannotBeDrained_staysInTheGrid() {
         var arrival = new UUID(rnd.nextLong(), rnd.nextLong());
@@ -323,6 +326,109 @@ class BubbleSplitterExceptionTest {
             var wholeRecord = before.stores().get(source.id()).get(victim.get()).toString();
             assertTrue(log.declaredLost(victim.get(), wholeRecord), "the whole record is logged at error");
         }
+    }
+
+    /**
+     * The source's put and the child's own put-back both throw for one record: nothing holds it. The splitter declares
+     * it lost (Luciferase-fy4fu): it logs the whole record, removes the accountant entry, and reports the id to the
+     * executor on the exception; the child is empty and goes. The executor lists the entity as unrestored and lost, and
+     * the grid is the restored source with no child of it.
+     */
+    @Test
+    void executor_sourceAndChildBothRefuseARecord_declaresItLostAndTheGridIsAPartition() {
+        var executor = new TopologyExecutor(grid, accountant, metrics);
+        var victim = new AtomicReference<String>();
+        var spySource = spyOnSource();
+        grid.spyOnChildren();
+        var stubbed = new java.util.HashSet<EnhancedBubble>();
+        accountant.onMove((n, id) -> {
+            victim.compareAndSet(null, id.toString());
+            for (var bubble : grid.getAllBubbles()) {
+                if (bubble != spySource && org.mockito.Mockito.mockingDetails(bubble).isSpy() && stubbed.add(bubble)) {
+                    doThrow(new RuntimeException("child refuses")).when(bubble)
+                        .putRecord(argThat(r -> r != null && r.id().equals(victim.get())));
+                }
+            }
+        });
+        doThrow(new RuntimeException("source refuses")).when(spySource)
+            .putRecord(argThat(r -> r != null && r.id().equals(victim.get())));
+        accountant.throwAtMove(ENTITIES / 2);
+        var baseIds = RollbackAsserts.bubbleIds(grid);
+
+        try (var log = new RollbackAsserts.ExecutorLog(BubbleSplitter.class);
+             var executorLog = new RollbackAsserts.ExecutorLog()) {
+            var result = executor.execute(splitProposal());
+
+            assertFalse(result.success());
+            var id = UUID.fromString(victim.get());
+            assertEquals(List.of(id), result.lostEntities());
+            assertEquals(List.of(id), result.unrestoredEntities());
+            assertTrue(result.message().contains("Split threw"), result.message());
+            assertEquals(ENTITIES - 1, source.entityCount(), "every other record is back in the source");
+            assertEquals(ENTITIES - 1, result.entitiesAfter());
+            assertNull(accountant.getLocationOfEntity(id), "the accountant entry is removed");
+            RollbackAsserts.assertPartition(grid, accountant, baseIds);
+            var wholeRecord = before.stores().get(source.id()).get(victim.get()).toString();
+            assertTrue(log.hasError("declared LOST", victim.get(), wholeRecord)
+                       || executorLog.hasError("declared LOST", victim.get(), wholeRecord),
+                       "the whole record is logged at error");
+        }
+    }
+
+    /**
+     * removeBubble(source) removes the source and throws, and the source cannot be put back. The children are then the
+     * only tiling: the splitter leaves them in the grid with their records (draining them into a bubble that is
+     * outside the grid would strand every record), and says so on the exception.
+     */
+    @Test
+    void sourceCannotBePutBack_theChildrenStayAsTheTilingWithTheirRecords() {
+        grid.throwAfterRemoving(source.id());
+        grid.refuseAdd(source.id());
+
+        var thrown = assertThrows(IllegalStateException.class, () -> splitter.execute(splitProposal()));
+
+        assertEquals("injected remove", thrown.getMessage());
+        assertTrue(java.util.Arrays.stream(thrown.getSuppressed()).anyMatch(t -> "injected re-add".equals(t.getMessage())),
+                   "the failed re-add is reported: " + java.util.Arrays.toString(thrown.getSuppressed()));
+        assertChildrenAreTheTiling();
+    }
+
+    @Test
+    void executor_sourceCannotBePutBack_keepsTheChildrenAndDoesNotDeclareAnythingLost() {
+        var executor = new TopologyExecutor(grid, accountant, metrics);
+        grid.throwAfterRemoving(source.id());
+        grid.refuseAdd(source.id());
+
+        var result = executor.execute(splitProposal());
+
+        assertFalse(result.success());
+        assertTrue(result.message().contains("the children stay as the tiling"), result.message());
+        assertTrue(result.unrestoredEntities().isEmpty(), "no record is outside the grid: " + result.unrestoredEntities());
+        assertTrue(result.lostEntities().isEmpty());
+        assertEquals(ENTITIES, result.entitiesAfter());
+        assertChildrenAreTheTiling();
+        RollbackAsserts.assertPartition(grid, accountant, RollbackAsserts.bubbleIds(grid));
+    }
+
+    /** The source is gone, the eight children are in the grid, and between them they hold every record once. */
+    private void assertChildrenAreTheTiling() {
+        assertNull(grid.getBubbleById(source.id()), "the source is out of the grid");
+        assertEquals(baseBubbles - 1 + 8, grid.getBubbleCount(), "the eight children replace it");
+        var held = new java.util.HashSet<String>();
+        int total = 0;
+        for (var bubble : grid.getAllBubbles()) {
+            if (bubble.id().equals(source.id())) {
+                continue;
+            }
+            for (var record : bubble.getAllEntityRecords()) {
+                held.add(record.id());
+                total++;
+            }
+        }
+        assertEquals(ENTITIES, total, "every record is in a bubble that is in the grid");
+        assertEquals(ENTITIES, held.size(), "and is held once");
+        assertEquals(0, source.entityCount(), "none is left in the bubble that is outside the grid");
+        assertTrue(accountant.validate().success());
     }
 
     /** removeBubble(source) removes the source and then throws: the source is put back at its key. */
@@ -635,6 +741,18 @@ class BubbleSplitterExceptionTest {
         private int adds;
         private UUID throwAfterRemoving;
         private Runnable beforeThrow = () -> { };
+        private UUID refuseAdd;
+        private boolean spyOnChildren;
+
+        /** addBubble of this id throws (a re-add of the source that cannot happen). */
+        void refuseAdd(UUID id) {
+            refuseAdd = id;
+        }
+
+        /** Every bubble added from now on that is not already a spy is added as a spy of itself. */
+        void spyOnChildren() {
+            spyOnChildren = true;
+        }
 
         ThrowingGrid(byte maxLevel) {
             super(maxLevel);
@@ -671,7 +789,11 @@ class BubbleSplitterExceptionTest {
                 beforeThrow.run();
                 throw new IllegalStateException("injected add");
             }
-            super.addBubble(bubble, key);
+            if (bubble.id().equals(refuseAdd)) {
+                throw new IllegalStateException("injected re-add");
+            }
+            super.addBubble(spyOnChildren && !org.mockito.Mockito.mockingDetails(bubble).isSpy()
+                            ? org.mockito.Mockito.spy(bubble) : bubble, key);
         }
     }
 }

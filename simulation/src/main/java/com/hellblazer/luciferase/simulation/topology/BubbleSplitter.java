@@ -640,6 +640,11 @@ public class BubbleSplitter {
         boolean clean() {
             return childrenLeft == 0 && failures.isEmpty();
         }
+
+        /** The entities whose records the undo declared lost. */
+        List<UUID> lost() {
+            return LostRecords.idsIn(failures);
+        }
     }
 
     /** Puts the moved records back and removes the children, collecting what fails. */
@@ -665,7 +670,7 @@ public class BubbleSplitter {
                                         message + "; the undo left " + undone.childrenLeft()
                                         + " child bubble(s) holding records in the grid and " + undone.failures().size()
                                         + " failure(s)",
-                                        List.of(childIds), 0, 0, 0, false, false);
+                                        List.of(childIds), 0, 0, 0, false, false, undone.lost());
     }
 
     /**
@@ -705,7 +710,8 @@ public class BubbleSplitter {
     /**
      * Undoes what an exception left, under the locks the split holds (Luciferase-vm9ja): re-adds the source if the
      * failing call had already removed it from the grid, puts back every record already moved, and removes the
-     * children. Every step runs whatever the earlier ones did; what fails is added to {@code failure} as
+     * children. If the source cannot be put back the children are left in the grid with their records as the
+     * tiling, and nothing is drained. Every step runs whatever the earlier ones did; what fails is added to {@code failure} as
      * suppressed exceptions. A record that was being moved when the exception struck needs no step of its own:
      * it sits in a child and in the source, and the child's drain finds the source's copy and drops the child's.
      */
@@ -722,7 +728,15 @@ public class BubbleSplitter {
                 bubbleGrid.addBubble(sourceBubble, parentKey);
             }
         } catch (RuntimeException e) {
+            // The source cannot go back, so it cannot take its records back either, and the children are the only
+            // tiling left: they stay in the grid with their records. Draining them into a bubble outside the grid
+            // would leave records nothing can find.
+            log.error("[SPLIT-{}] Source {} cannot be put back at {}; the children stay in the grid with their records "
+                      + "as the tiling", correlationId, sourceBubbleId, parentKey, e);
             failures.add(e);
+            accountant.purgeBubble(sourceBubbleId);   // empty now: the drain moved every record to a child
+            failures.forEach(failure::addSuppressed);
+            return;
         }
         var undone = undoMoves(correlationId, sourceBubble, sourceBubbleId, childBubbles, childIds, movedRecords);
         failures.addAll(undone.failures());
@@ -853,7 +867,10 @@ public class BubbleSplitter {
         }
     }
 
-    /** Puts a record back into the child it was taken from; if the child will not take it, logs the whole record. */
+    /**
+     * Puts a record back into the child it was taken from; if the child will not take it either, the record is
+     * declared lost.
+     */
     private void putBack(String correlationId, EnhancedBubble child, UUID childId, EnhancedBubble.EntityRecord record,
                          List<RuntimeException> failures) {
         try {
@@ -861,9 +878,15 @@ public class BubbleSplitter {
         } catch (IllegalStateException holdsIt) {
             // the child still holds the id: nothing was taken from it
         } catch (RuntimeException e) {
-            log.error("[SPLIT-{}] The record of entity {} is lost: neither the source nor child {} would take it; record={}",
-                      correlationId, record.id(), childId, record, e);
+            // Neither bubble takes the record: the owner's rule (Luciferase-fy4fu). It is logged in full, its accountant
+            // entry is removed (so the drain can purge the child's entry and remove the child), and the id travels to
+            // the executor in a RecordsLostException among the failures.
             failures.add(e);
+            var id = LostRecords.declare(log, accountant, "[SPLIT-" + correlationId + "]", record,
+                                         "neither the source nor child " + childId + " would take it", e);
+            if (id != null) {
+                failures.add(new RecordsLostException(List.of(id)));
+            }
         }
     }
 
@@ -887,6 +910,8 @@ public class BubbleSplitter {
      *                              after the snapshot would be reverted in the accountant but not in the stores.
      *                              False on success, and on the failure after the source was removed, which leaves
      *                              the grid changed and needs the caller's rollback.
+     * @param lostEntities          the entities whose records the splitter's own undo could not put back, declared lost
+     *                              (Luciferase-fy4fu); empty unless an aborted split met such a record
      * @param refused               true only for a refusal (the clearance, or a grid that is not a partition grid):
      *                              the split was declined before anything was read or changed, so there is nothing
      *                              to roll back and a caller can return the result as it is
@@ -899,8 +924,16 @@ public class BubbleSplitter {
         int entitiesAfter,
         int entitiesRedistributed,
         boolean stateRestored,
-        boolean refused
+        boolean refused,
+        List<UUID> lostEntities
     ) {
+        public SplitExecutionResult(boolean success, String message, List<UUID> childBubbleIds, int entitiesBefore,
+                                    int entitiesAfter, int entitiesRedistributed, boolean stateRestored,
+                                    boolean refused) {
+            this(success, message, childBubbleIds, entitiesBefore, entitiesAfter, entitiesRedistributed, stateRestored,
+                 refused, List.of());
+        }
+
         /** Failure that changed nothing, or that the splitter rolled back completely. */
         static SplitExecutionResult failure(String reason) {
             return new SplitExecutionResult(false, reason, List.of(), 0, 0, 0, true, false);

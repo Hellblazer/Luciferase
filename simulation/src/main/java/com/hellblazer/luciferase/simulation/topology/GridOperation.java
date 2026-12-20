@@ -63,8 +63,9 @@ sealed interface GridOperation permits BubbleAdded, BubbleRemoved {
 }
 
 /**
- * Records a bubble addition that can be reversed. The undo skips a bubble that still holds records; the executor's sweep then
- * declares those records lost and removes the bubble (Luciferase-fy4fu).
+ * Records a bubble addition that can be reversed. The undo skips a bubble that still holds records, so the
+ * executor's rollback can move them back first (it usually empties the bubble). A bubble that still holds records
+ * after that is swept: its records are declared lost and the bubble is removed (Luciferase-fy4fu).
  *
  * @param bubbleId the ID of the added bubble
  */

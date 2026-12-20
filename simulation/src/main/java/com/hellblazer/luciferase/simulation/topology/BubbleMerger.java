@@ -58,7 +58,9 @@ import java.util.concurrent.locks.ReentrantLock;
  * <ul>
  *   <li>Duplicate detection: Entities already in bubble1 are not moved</li>
  *   <li>Atomic transfer: EntityAccountant ensures no entity in multiple bubbles</li>
- *   <li>100% retention: Pre/post entity counts must match</li>
+ *   <li>Retention: every entity that is not a resolved duplicate is in bubble1 afterwards. A duplicate id (listed
+ *       under both bubbles) is kept once, so {@code totalAfter == totalBefore - duplicatesFound}; the executor's
+ *       count check subtracts the duplicates the result reports.</li>
  * </ul>
  * <p>
  * <b>Algorithm</b>:
@@ -72,7 +74,7 @@ import java.util.concurrent.locks.ReentrantLock;
  *       <li>Remove from bubble2</li>
  *     </ul>
  *   </li>
- *   <li>Validate conservation: totalBefore == totalAfter</li>
+ *   <li>Validate conservation: totalAfter == totalBefore - duplicatesFound (a duplicate id is kept once)</li>
  *   <li>Remove bubble2 from grid</li>
  * </ol>
  * <p>
@@ -461,9 +463,10 @@ public class BubbleMerger {
 
     /**
      * Undoes the entities already moved from bubble2 into bubble1: reverse accountant move, the record back
-     * into bubble2, and out of bubble1. Rollback is best-effort: if a rollback move itself fails, the entity is
-     * logged as an orphan but we continue reversing the rest. Full 2PC (rollback-of-rollback) is out of scope;
-     * the log.error calls make any orphan diagnosable.
+     * into bubble2, and out of bubble1 once bubble2 holds it. If bubble2 will not take a record the record stays in
+     * bubble1, which is in the grid, and the accountant is moved back to bubble1: it is logged in full and not lost.
+     * Rollback is best-effort: if a rollback move itself fails, the entity is logged as an orphan but we continue
+     * reversing the rest.
      */
     private void rollbackMergeMoves(String correlationId, List<EnhancedBubble.EntityRecord> movedRecords,
                                     EnhancedBubble bubble1, EnhancedBubble bubble2, UUID bubble1Id, UUID bubble2Id) {
@@ -476,20 +479,24 @@ public class BubbleMerger {
             }
             try {
                 bubble2.putRecord(done);
-            } catch (Exception rollbackEx) {
-                // MERGE-ROLLBACK-FAILED: bubble2.putRecord threw during rollback.
-                // Entity {} is now in bubble1's spatial index but the accountant
-                // mapping was already reversed (moveBetweenBubbles above moved it
-                // back to bubble2). Wrong-bubble misplacement: entity lives in
-                // bubble1 spatially but accountant believes it is in bubble2.
-                // DuplicateEntityDetector scans for duplicates, not misplacements,
-                // so this will NOT be auto-detected. Log at ERROR with a unique
-                // marker so it is diagnosable.
-                log.error("[{}] MERGE-ROLLBACK-FAILED entity {} may be misplaced in bubble {} "
-                          + "(putRecord to bubble2 threw during rollback; "
-                          + "accountant reverted but spatial index did not)",
-                          correlationId, done.id(), bubble1Id, rollbackEx);
-                // Continue best-effort: attempt to unwind remaining entities
+            } catch (IllegalStateException duplicate) {
+                // bubble2 holds the id again (an unlocked writer added it). The accountant names bubble2 now, so
+                // bubble2's copy stays and bubble1's copy goes, logged with both (Luciferase-onv6v).
+                DuplicateCopies.logDropped(log, "[" + correlationId + "] Merge rollback:", done.id(), bubble2Id,
+                                           DuplicateCopies.recordOf(bubble2, done.id()), bubble1Id, done, duplicate);
+                bubble1.takeRecord(done.id());
+            } catch (RuntimeException rollbackEx) {
+                // bubble2 would not take the record. It is still in bubble1, which is in the grid, so it is not
+                // lost: it stays there, the accountant entry follows it back to bubble1, and the whole record is
+                // logged. Taking it from bubble1 here would destroy the only copy.
+                log.error("[{}] MERGE-ROLLBACK-FAILED: bubble {} would not take the record of entity {} back; it stays in "
+                          + "bubble {} and the accountant names bubble {} again; record={}",
+                          correlationId, bubble2Id, done.id(), bubble1Id, bubble1Id, done, rollbackEx);
+                if (rolledBack && !accountant.moveBetweenBubbles(doneId, bubble2Id, bubble1Id)) {
+                    log.error("[{}] The accountant would not move entity {} back to bubble {}; it names bubble {}, which "
+                              + "does not hold the record", correlationId, doneId, bubble1Id, bubble2Id);
+                }
+                continue;
             }
             bubble1.takeRecord(done.id());
         }
@@ -625,11 +632,12 @@ public class BubbleMerger {
                             log.error("[COLLAPSE-{}] parent {} refused entity {} (child {} → parent; another child held the same id) "
                                       + "— aborting collapse, rolling back {} moves",
                                       correlationId, parentId, entityId, childId, movedRecords.size(), refused);
-                            rollbackCollapseMoves(correlationId, movedRecords, movedFromChild,
-                                                  parentBubble, parentId, childBubbles, childIds);
+                            var lost = rollbackCollapseMoves(correlationId, movedRecords, movedFromChild,
+                                                             parentBubble, parentId, childBubbles, childIds);
                             metrics.recordMergeFailure();
                             return CollapseExecutionResult.failure(
-                                "parent refused entity " + entityId + " (it already holds that id); collapse aborted and rolled back");
+                                "parent refused entity " + entityId + " (it already holds that id); collapse aborted and rolled back",
+                                lost);
                         }
                         boolean moved = accountant.moveBetweenBubbles(entityId, childId, parentId);
                         if (!moved) {
@@ -637,11 +645,12 @@ public class BubbleMerger {
                                       + "— aborting collapse, rolling back {} moves",
                                       correlationId, entityId, childId, parentId, movedRecords.size());
                             parentBubble.takeRecord(record.id()); // undo this entity's parent-side add
-                            rollbackCollapseMoves(correlationId, movedRecords, movedFromChild,
-                                                  parentBubble, parentId, childBubbles, childIds);
+                            var lost = rollbackCollapseMoves(correlationId, movedRecords, movedFromChild,
+                                                             parentBubble, parentId, childBubbles, childIds);
                             metrics.recordMergeFailure();
                             return CollapseExecutionResult.failure(
-                                "moveBetweenBubbles failed for entity " + entityId + "; collapse aborted and rolled back");
+                                "moveBetweenBubbles failed for entity " + entityId + "; collapse aborted and rolled back",
+                                lost);
                         }
                         childBubbles[i].takeRecord(record.id());
                         movedRecords.add(record);
@@ -656,11 +665,11 @@ public class BubbleMerger {
                 if (!validation.success()) {
                     log.error("[COLLAPSE-{}] Entity validation failed after moves: {}", correlationId, validation.details());
                     // Moves completed but accountant is inconsistent: roll the moves back before any grid change.
-                    rollbackCollapseMoves(correlationId, movedRecords, movedFromChild,
-                                          parentBubble, parentId, childBubbles, childIds);
+                    var lost = rollbackCollapseMoves(correlationId, movedRecords, movedFromChild,
+                                                     parentBubble, parentId, childBubbles, childIds);
                     metrics.recordMergeFailure();
                     return CollapseExecutionResult.failure(
-                        "Entity validation failed after collapse moves: " + validation.details().get(0));
+                        "Entity validation failed after collapse moves: " + validation.details().get(0), lost);
                 }
 
                 // Measure the post-move parent count (still under lock — authoritative snapshot) rather
@@ -733,81 +742,155 @@ public class BubbleMerger {
 
     /**
      * Rolls back partial collapse moves: for each entity already moved into the parent, move it back
-     * to its source child (accountant + bubble membership). Best-effort — a failed reverse move is
-     * logged as a potential orphan but the unwind continues. No grid structural change has occurred at
+     * to its source child (accountant + bubble membership). No grid structural change has occurred at
      * the point this is called, so only entity distribution must be restored.
+     * <p>
+     * A record that cannot be put back is declared LOST (Luciferase-fy4fu, the owner's rule): the child will not take
+     * it (an exception other than a duplicate), the accountant will not move the entry, or the child is not in the
+     * grid. It is logged in full at error, its accountant entry is removed, it leaves the parent, and its id is
+     * returned. The loop goes on with the other records, and the parent's accountant entry is purged at the end
+     * whatever happened, so the accountant never names the parent.
+     *
+     * @param missingChildren children that are not in the grid and so cannot take a record back
+     * @return the ids of the entities declared lost
      */
-    private void rollbackCollapseMoves(String correlationId,
-                                       List<EnhancedBubble.EntityRecord> moved,
-                                       List<UUID> movedFromChild,
-                                       EnhancedBubble parentBubble, UUID parentId,
-                                       EnhancedBubble[] childBubbles, UUID[] childIds) {
+    private List<UUID> rollbackCollapseMoves(String correlationId,
+                                             List<EnhancedBubble.EntityRecord> moved,
+                                             List<UUID> movedFromChild,
+                                             EnhancedBubble parentBubble, UUID parentId,
+                                             EnhancedBubble[] childBubbles, UUID[] childIds,
+                                             Set<UUID> missingChildren) {
+        var lost = new ArrayList<UUID>();
+        var site = "[COLLAPSE-" + correlationId + "] Rollback:";
         for (int j = moved.size() - 1; j >= 0; j--) {
             var record  = moved.get(j);
             var srcChild = movedFromChild.get(j);
             var entityId = UUID.fromString(record.id());
-            boolean ok = accountant.moveBetweenBubbles(entityId, parentId, srcChild);
-            if (!ok) {
-                log.error("[COLLAPSE-{}] Rollback: moveBetweenBubbles({}, parent {} → child {}) FAILED — entity may be orphaned",
-                          correlationId, entityId, parentId, srcChild);
-            }
-            // Restore child-side membership.
+            EnhancedBubble child = null;
             for (int i = 0; i < childIds.length; i++) {
                 if (childIds[i].equals(srcChild)) {
-                    try {
-                        childBubbles[i].putRecord(record);
-                    } catch (IllegalStateException refused) {
-                        // The child holds this id again (a writer that does not take the mutation lock added
-                        // it). The accountant now names the child, so the child's copy stays whatever it is, and
-                        // the parent's copy is dropped; the rollback goes on.
-                        DuplicateCopies.logDropped(log, "[COLLAPSE-" + correlationId + "] Rollback:", record.id(), srcChild,
-                                                   DuplicateCopies.recordOf(childBubbles[i], record.id()), parentId,
-                                                   record, refused);
-                    }
+                    child = childBubbles[i];
                     break;
                 }
             }
-            parentBubble.takeRecord(record.id());
+            try {
+                String cannot = null;
+                if (child == null || missingChildren.contains(srcChild)) {
+                    cannot = "child " + srcChild + " is not in the grid";
+                } else if (!accountant.moveBetweenBubbles(entityId, parentId, srcChild)
+                           && !srcChild.equals(accountant.getLocationOfEntity(entityId))) {
+                    cannot = "the accountant will not move the entry from parent " + parentId + " to child " + srcChild;
+                }
+                if (cannot != null) {
+                    var id = LostRecords.declare(log, accountant, site, record, cannot, null);
+                    if (id != null) {
+                        lost.add(id);
+                    }
+                    parentBubble.takeRecord(record.id());
+                    continue;
+                }
+                try {
+                    child.putRecord(record);
+                } catch (IllegalStateException refused) {
+                    // The child holds this id again (a writer that does not take the mutation lock added
+                    // it). The accountant now names the child, so the child's copy stays whatever it is, and
+                    // the parent's copy is dropped; the rollback goes on.
+                    DuplicateCopies.logDropped(log, "[COLLAPSE-" + correlationId + "] Rollback:", record.id(), srcChild,
+                                               DuplicateCopies.recordOf(child, record.id()), parentId, record, refused);
+                }
+                parentBubble.takeRecord(record.id());
+            } catch (RuntimeException e) {
+                // The child's put threw for a reason other than a duplicate, or the accountant threw: the record is in
+                // the parent, which is not in the grid, so it cannot stay there.
+                var id = LostRecords.declare(log, accountant, site, record,
+                                             "child " + srcChild + " would not take it (" + e + ")", e);
+                if (id != null) {
+                    lost.add(id);
+                }
+                try {
+                    parentBubble.takeRecord(record.id());
+                } catch (RuntimeException again) {
+                    log.error("{} the parent would not release the lost record of entity {}", site, record.id(), again);
+                }
+            }
         }
         // Leaves no entry behind: the parent was never in the grid, and an empty accountant entry under its id would
         // be an accountant key for a bubble that does not exist (Luciferase-fy4fu).
         accountant.purgeBubble(parentId);
+        return lost;
+    }
+
+    private List<UUID> rollbackCollapseMoves(String correlationId, List<EnhancedBubble.EntityRecord> moved,
+                                             List<UUID> movedFromChild, EnhancedBubble parentBubble, UUID parentId,
+                                             EnhancedBubble[] childBubbles, UUID[] childIds) {
+        return rollbackCollapseMoves(correlationId, moved, movedFromChild, parentBubble, parentId, childBubbles,
+                                     childIds, Set.of());
     }
 
     /**
-     * Undoes a grid re-tile that threw, under the mutation locks: the parent leaves the grid if it got in, every
-     * child that is not in the grid goes back at its key, and the records go back to the children (the same undo as
-     * for a failed move, now that the children are registered to receive them). Each step runs whatever the others
-     * did; what fails is rethrown as one exception that carries the rest as suppressed.
+     * Undoes a grid re-tile that threw, under the mutation locks. Every child that is not in the grid goes back at its
+     * key first. If all eight are back, the parent leaves the grid if it got in and the records go back to the
+     * children (the same undo as for a failed move). If a child cannot be put back and the parent is registered, the
+     * parent stays registered with its records, the children that did go back (empty) leave again, and nothing
+     * is held outside the grid. If a child cannot be put back and the parent is not registered, the records of that
+     * child cannot go anywhere in the grid: they are declared lost (Luciferase-fy4fu), and the rest go back.
+     * Each step runs whatever the others did; what fails is rethrown as one exception that carries the rest as
+     * suppressed, with the ids of the lost records in a {@link RecordsLostException}.
      */
     private void recoverRetile(String correlationId, List<EnhancedBubble.EntityRecord> moved,
                                List<UUID> movedFromChild, EnhancedBubble parentBubble, UUID parentId,
                                EnhancedBubble[] childBubbles, UUID[] childIds,
                                TetreeKey<?>[] childKeys, EnhancedBubble[] allBubbles) {
         var failures = new ArrayList<RuntimeException>();
+        var lost = new ArrayList<UUID>();
         try (var ignored = MutationLocks.lock(allBubbles)) {
-            try {
-                if (bubbleGrid.getBubbleById(parentId) != null) {
-                    bubbleGrid.removeBubble(parentId);
-                }
-            } catch (RuntimeException e) {
-                failures.add(e);
-            }
+            boolean parentIn = bubbleGrid.getBubbleById(parentId) != null;
+            var missing = new HashSet<UUID>();
+            var readded = new ArrayList<UUID>();
             for (int i = 0; i < 8; i++) {
                 try {
                     if (bubbleGrid.getBubbleById(childIds[i]) == null) {
                         bubbleGrid.addBubble(childBubbles[i], childKeys[i]);
+                        readded.add(childIds[i]);
+                    }
+                } catch (RuntimeException e) {
+                    failures.add(e);
+                    missing.add(childIds[i]);
+                }
+            }
+            if (!missing.isEmpty() && parentIn) {
+                log.error("[COLLAPSE-{}] {} child bubble(s) cannot be put back in the grid; the parent {} stays registered "
+                          + "with the records", correlationId, missing.size(), parentId);
+                for (var childId : readded) {
+                    try {
+                        bubbleGrid.removeBubble(childId);   // empty: its records are in the parent
+                    } catch (RuntimeException e) {
+                        failures.add(e);
+                    }
+                }
+            } else {
+                try {
+                    if (parentIn) {
+                        bubbleGrid.removeBubble(parentId);
                     }
                 } catch (RuntimeException e) {
                     failures.add(e);
                 }
+                try {
+                    lost.addAll(rollbackCollapseMoves(correlationId, moved, movedFromChild, parentBubble, parentId,
+                                                      childBubbles, childIds, missing));
+                } catch (RuntimeException e) {
+                    failures.add(e);
+                }
             }
-            try {
-                rollbackCollapseMoves(correlationId, moved, movedFromChild, parentBubble, parentId, childBubbles,
-                                      childIds);
-            } catch (RuntimeException e) {
-                failures.add(e);
-            }
+        }
+        rethrow(failures, lost);
+    }
+
+    /** Throws the first failure with the others suppressed, and the lost ids as one more; returns if there is none. */
+    private static void rethrow(List<RuntimeException> failures, List<UUID> lost) {
+        if (!lost.isEmpty()) {
+            failures.add(new RecordsLostException(lost));
         }
         if (!failures.isEmpty()) {
             var first = failures.get(0);
@@ -819,8 +902,9 @@ public class BubbleMerger {
     /**
      * Undoes what an exception left inside the collapse's lock body: first the record that was being moved when it
      * struck (put in the parent, perhaps not yet taken from its child, perhaps already named by the accountant),
-     * then every completed move. Each step runs whatever the others did; what fails is rethrown as one exception that
-     * carries the rest as suppressed.
+     * then every completed move. A record that cannot be put back is declared lost (Luciferase-fy4fu). Each step runs
+     * whatever the others did; what fails is rethrown as one exception that carries the rest as suppressed, with
+     * the ids of the lost records in a {@link RecordsLostException}.
      */
     private void recoverCollapseAfterException(String correlationId, List<EnhancedBubble.EntityRecord> moved,
                                                List<UUID> movedFromChild, EnhancedBubble.EntityRecord inFlight,
@@ -828,6 +912,7 @@ public class BubbleMerger {
                                                EnhancedBubble parentBubble, UUID parentId,
                                                EnhancedBubble[] childBubbles, UUID[] childIds) {
         var failures = new ArrayList<RuntimeException>();
+        var lost = new ArrayList<UUID>();
         if (inFlight != null) {
             try {
                 var inFlightId = UUID.fromString(inFlight.id());
@@ -842,18 +927,25 @@ public class BubbleMerger {
                 parentBubble.takeRecord(inFlight.id());
             } catch (RuntimeException e) {
                 failures.add(e);
+                var id = LostRecords.declare(log, accountant, "[COLLAPSE-" + correlationId + "] Recovery:", inFlight,
+                                             "child " + inFlightChildId + " would not take it (" + e + ")", e);
+                if (id != null) {
+                    lost.add(id);
+                }
+                try {
+                    parentBubble.takeRecord(inFlight.id());
+                } catch (RuntimeException again) {
+                    failures.add(again);
+                }
             }
         }
         try {
-            rollbackCollapseMoves(correlationId, moved, movedFromChild, parentBubble, parentId, childBubbles, childIds);
+            lost.addAll(rollbackCollapseMoves(correlationId, moved, movedFromChild, parentBubble, parentId, childBubbles,
+                                              childIds));
         } catch (RuntimeException e) {
             failures.add(e);
         }
-        if (!failures.isEmpty()) {
-            var first = failures.get(0);
-            failures.stream().skip(1).forEach(first::addSuppressed);
-            throw first;
-        }
+        rethrow(failures, lost);
     }
 }
 
@@ -895,6 +987,8 @@ record MergeExecutionResult(
  * @param entitiesAfter   measured entity count in the parent after the collapse moves (under lock);
  *                        equals {@code entitiesBefore} for a conserving collapse
  * @param entitiesMoved   number of entities moved from the children into the parent
+ * @param lostEntities    the entities whose records the merger's own undo could not put back and declared lost
+ *                        (Luciferase-fy4fu); empty unless a failed collapse met such a record
  */
 record CollapseExecutionResult(
     boolean success,
@@ -903,9 +997,19 @@ record CollapseExecutionResult(
     List<UUID> childBubbleIds,
     int entitiesBefore,
     int entitiesAfter,
-    int entitiesMoved
+    int entitiesMoved,
+    List<UUID> lostEntities
 ) {
+    CollapseExecutionResult(boolean success, String message, UUID parentBubbleId, List<UUID> childBubbleIds,
+                            int entitiesBefore, int entitiesAfter, int entitiesMoved) {
+        this(success, message, parentBubbleId, childBubbleIds, entitiesBefore, entitiesAfter, entitiesMoved, List.of());
+    }
+
     static CollapseExecutionResult failure(String reason) {
-        return new CollapseExecutionResult(false, reason, null, List.of(), 0, 0, 0);
+        return failure(reason, List.of());
+    }
+
+    static CollapseExecutionResult failure(String reason, List<UUID> lostEntities) {
+        return new CollapseExecutionResult(false, reason, null, List.of(), 0, 0, 0, List.copyOf(lostEntities));
     }
 }

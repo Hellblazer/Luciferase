@@ -32,6 +32,7 @@ import org.mockito.Mockito;
 
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -255,6 +256,114 @@ class BubbleMergerTest {
         for (var entry : location.entrySet()) {
             assertEquals(entry.getValue(), failing.getLocationOfEntity(entry.getKey()), "location of " + entry.getKey());
         }
+    }
+
+    /**
+     * A move fails and bubble2 will not take back the first record that moved (its put throws for a reason other than
+     * a duplicate). The record is still in bubble1, which is in the grid, so it stays there: the accountant names bubble1
+     * for it again, the whole record is logged, and nothing is taken from bubble1 (the old code took it and destroyed the
+     * only copy).
+     */
+    @Test
+    void testMergeRollback_whenBubble2WillNotTakeARecordBack_keepsItInBubble1() {
+        var victim = new java.util.concurrent.atomic.AtomicReference<String>();
+        var failing = new EntityAccountant() {
+            private int moves;
+
+            @Override
+            public boolean moveBetweenBubbles(UUID entityId, UUID fromBubble, UUID toBubble) {
+                victim.compareAndSet(null, entityId.toString());
+                return ++moves != 4 && super.moveBetweenBubbles(entityId, fromBubble, toBubble);
+            }
+        };
+        var failingMerger = new BubbleMerger(bubbleGrid, failing, OperationTracker.NOOP, metrics);
+        bubbleGrid.createBubbles(2, (byte) 1, 10);
+        var bubbles = bubbleGrid.getAllBubbles().stream().toList();
+        var bubble1 = bubbles.get(0);
+        var realBubble2 = bubbles.get(1);
+        var key2 = bubbleGrid.getKeyForBubble(realBubble2.id());
+        bubbleGrid.removeBubble(realBubble2.id());
+        var bubble2 = Mockito.spy(realBubble2);
+        bubbleGrid.addBubble(bubble2, key2);
+        for (int i = 0; i < 4; i++) {
+            var id = UUID.randomUUID();
+            bubble1.addEntity(id.toString(), new Point3f(i * 0.01f, 0.0f, 0.0f), null);
+            failing.register(bubble1.id(), id);
+        }
+        for (int i = 0; i < 6; i++) {
+            var id = UUID.randomUUID();
+            bubble2.addEntity(id.toString(), new Point3f(i * 0.01f, 0.1f, 0.0f), null);
+            failing.register(bubble2.id(), id);
+        }
+        // the forward path never puts into bubble2; only the rollback does
+        Mockito.doThrow(new RuntimeException("bubble2 refuses"))
+               .when(bubble2).putRecord(org.mockito.ArgumentMatchers.argThat(r -> r != null && r.id().equals(victim.get())));
+        var beforeRecords = new java.util.HashMap<String, EnhancedBubble.EntityRecord>();
+        for (var b : List.of(bubble1, bubble2)) {
+            b.getAllEntityRecords().forEach(r -> beforeRecords.put(r.id(), r));
+        }
+
+        try (var log = new RollbackAsserts.ExecutorLog(BubbleMerger.class)) {
+            var result = failingMerger.executeMerge(new MergeProposal(UUID.randomUUID(), bubble1.id(), bubble2.id(),
+                                                                      DigestAlgorithm.DEFAULT.getOrigin(),
+                                                                      JC1KH_CLOCK.currentTimeMillis()));
+
+            assertFalse(result.success(), result.message());
+            assertNotNull(victim.get());
+            var victimId = UUID.fromString(victim.get());
+            assertTrue(bubble1.getEntities().contains(victim.get()), "the record stays in bubble1");
+            assertFalse(bubble2.getEntities().contains(victim.get()));
+            assertEquals(bubble1.id(), failing.getLocationOfEntity(victimId), "the accountant names bubble1 for it again");
+            int held = 0;
+            for (var b : List.of(bubble1, bubble2)) {
+                held += b.entityCount();
+            }
+            assertEquals(10, held, "no record is destroyed");
+            assertEquals(5, bubble2.entityCount(), "the other moved records are back in bubble2");
+            assertTrue(failing.validate().success(), "every id is held once and named once");
+            assertTrue(log.hasError("MERGE-ROLLBACK-FAILED", victim.get(), beforeRecords.get(victim.get()).toString()),
+                       "the whole record is logged");
+        }
+    }
+
+    /**
+     * Through the executor a successful merge that resolved duplicate ids is not a count mismatch: the executor's check
+     * expects the accountant total to fall by one for each duplicate the merge reports. The public merge entry is fenced,
+     * so the test merger runs the package-private mechanism.
+     */
+    @Test
+    void testExecutor_aSuccessfulMergeThatResolvedDuplicates_isNotACountMismatch() {
+        var executor = new TopologyExecutor(bubbleGrid, accountant, metrics, 0f,
+                                            e -> new BubbleMerger(bubbleGrid, accountant, e, metrics) {
+                                                @Override
+                                                public MergeExecutionResult execute(MergeProposal proposal) {
+                                                    return executeMerge(proposal);
+                                                }
+                                            });
+        bubbleGrid.createBubbles(2, (byte) 1, 10);
+        var bubbles = bubbleGrid.getAllBubbles().stream().toList();
+        var bubble1 = bubbles.get(0);
+        var bubble2 = bubbles.get(1);
+        addEntities(bubble1, 6);
+        addEntities(bubble2, 4);
+        for (int i = 0; i < 3; i++) {
+            var id = UUID.randomUUID();
+            bubble1.addEntity(id.toString(), new Point3f(i * 0.01f, 0.2f, 0.0f), null);
+            bubble2.addEntity(id.toString(), new Point3f(i * 0.01f, 0.2f, 0.0f), null);
+            accountant.register(bubble2.id(), id);
+            accountant.register(bubble1.id(), id);
+        }
+
+        var result = executor.execute(new MergeProposal(UUID.randomUUID(), bubble1.id(), bubble2.id(),
+                                                        DigestAlgorithm.DEFAULT.getOrigin(),
+                                                        JC1KH_CLOCK.currentTimeMillis()));
+
+        assertTrue(result.success(), result.message());
+        assertEquals(16, result.entitiesBefore(), "each duplicate is listed under both bubbles");
+        assertEquals(13, result.entitiesAfter(), "and is held once afterwards");
+        assertTrue(result.unrestoredEntities().isEmpty());
+        assertNull(bubbleGrid.getBubbleById(bubble2.id()), "the merge went through: bubble2 is gone");
+        assertEquals(13, bubble1.entityCount());
     }
 
     @Test

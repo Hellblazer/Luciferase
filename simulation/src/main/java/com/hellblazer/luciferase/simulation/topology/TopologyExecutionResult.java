@@ -34,11 +34,12 @@ import java.util.UUID;
  *                        bubble the operation added (a split child, a collapse parent) that still held records when the
  *                        undo finished (lost). Where the destination already held the id, its copy stays and the other is
  *                        dropped (logged at error with both records). An entity the rollback found with no record to
- *                        move, or with no bubble object to move it between, is counted in the log only and is not listed
- *                        here. Empty when the operation succeeded or every record went back. The message names the
- *                        listed entities too.
+ *                        move, with no bubble object to move it between, or with no accountant entry is listed too: the
+ *                        accountant total and the bubble total can then differ (the only case in which they do).
+ *                        Empty when the operation succeeded or every record went back. The message names the listed
+ *                        entities too.
  * @param lostEntities    the subset of {@code unrestoredEntities} that were declared LOST (Luciferase-fy4fu): the
- *                        records a bubble added by the failed operation still held at the end of the undo (the
+ *                        records a bubble added by the failed operation still held at the end of the undo, and the records the splitter's or merger's own undo declared lost (the
  *                        restored bubble refused them, or the splitter's own put-back threw), and the records that no
  *                        bubble would take. Each record is logged in full at error and its accountant entry is
  *                        removed. A bubble that held lost records is removed from the grid and the accountant, so the

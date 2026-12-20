@@ -46,9 +46,12 @@ final class RollbackAsserts {
         }
         holder.forEach((id, bubbleId) -> assertEquals(bubbleId, accountant.getLocationOfEntity(UUID.fromString(id)),
                                                       "the accountant names the bubble that holds " + id));
-        for (var accounted : accountant.getDistribution().keySet()) {
-            assertTrue(ids.contains(accounted), "the accountant names bubble " + accounted + ", which is not in the grid");
-        }
+        accountant.getDistribution().forEach((accounted, count) -> {
+            if (count > 0) {
+                assertTrue(ids.contains(accounted), "the accountant names bubble " + accounted + " for " + count
+                                                     + " entities, and it is not in the grid");
+            }
+        });
         assertEquals(holder.size(), accountant.getDistribution().values().stream().mapToInt(Integer::intValue).sum(),
                      "the accountant holds an entity that no bubble holds, or the reverse");
         assertTrue(accountant.validate().success(), "the accountant is consistent");
@@ -56,12 +59,25 @@ final class RollbackAsserts {
 
     /** Collects the log events of {@link TopologyExecutor} until it is closed. */
     static final class ExecutorLog implements AutoCloseable {
-        private final Logger logger = (Logger) LoggerFactory.getLogger(TopologyExecutor.class);
+        private final Logger logger;
         private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
 
         ExecutorLog() {
+            this(TopologyExecutor.class);
+        }
+
+        /** Collects the events of the named class's logger (the splitter and merger declare their own losses). */
+        ExecutorLog(Class<?> source) {
+            logger = (Logger) LoggerFactory.getLogger(source);
             appender.start();
             logger.addAppender(appender);
+        }
+
+        /** True if an error event contains every one of the texts. */
+        boolean hasError(String... texts) {
+            return appender.list.stream().anyMatch(e -> e.getLevel() == Level.ERROR
+                                                        && java.util.Arrays.stream(texts)
+                                                                           .allMatch(e.getFormattedMessage()::contains));
         }
 
         /** True if an error event says the record of the entity is declared lost and carries the whole record. */
