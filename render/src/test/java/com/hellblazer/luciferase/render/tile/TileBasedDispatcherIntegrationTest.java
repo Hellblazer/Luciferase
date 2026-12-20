@@ -4,10 +4,11 @@ import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
 import com.hellblazer.luciferase.esvo.dag.DAGOctreeData;
 import com.hellblazer.luciferase.esvo.gpu.DAGOpenCLRenderer;
 import com.hellblazer.luciferase.sparse.core.PointerAddressingMode;
+import com.hellblazer.luciferase.sparse.gpu.AbstractOpenCLRenderer;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import java.util.Map;
 
@@ -19,11 +20,6 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * Phase 5a.3 - Phase 3: DAGOpenCLRenderer Integration
  */
-@DisabledIfEnvironmentVariable(
-    named = "CI",
-    matches = "true",
-    disabledReason = "GPU tests require OpenCL which may not be available in CI"
-)
 class TileBasedDispatcherIntegrationTest {
 
     private DAGOpenCLRenderer renderer;
@@ -33,6 +29,12 @@ class TileBasedDispatcherIntegrationTest {
 
     @BeforeEach
     void setUp() {
+        // Skip where no OpenCL device exists (a CI runner, a lab host without a vendor ICD), found by the
+        // probe the other GPU tests use, not by the CI variable: a developer machine with a device runs
+        // the tests, a CI host with one would too (Luciferase-nvfus).
+        Assumptions.assumeTrue(AbstractOpenCLRenderer.isOpenCLAvailable(),
+                               "no OpenCL device available: DAGOpenCLRenderer cannot initialize");
+
         // Create minimal DAG for testing
         testDAG = createTestDAG();
 
