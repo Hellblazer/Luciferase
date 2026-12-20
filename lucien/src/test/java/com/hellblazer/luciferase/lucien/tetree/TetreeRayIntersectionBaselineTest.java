@@ -24,7 +24,8 @@ import org.junit.jupiter.api.Tag;
  * This test establishes baseline metrics before implementing enhanced ray-tetrahedron intersection.
  */
 @Tag("performance")
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true")
+@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
+        disabledReason = "Timing measurement; tagged performance, which CI excludes")
 public class TetreeRayIntersectionBaselineTest {
 
     private static final int  ENTITY_COUNT      = 100_000;

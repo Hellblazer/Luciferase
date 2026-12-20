@@ -197,6 +197,12 @@
                     <!-- Exclude integration tests from normal test phase -->
                     <excludes>
                         <exclude>**/integration/multiprocess/**/*Test.java</exclude>
+                        <!-- This <excludes> replaces the root list, so the nested-class exclusion
+                             is stated again (see the root pom); check_ci_coverage.py fails when a
+                             module's effective excludes lack it. The root's filename excludes
+                             (*Benchmark*, *PerformanceTest) are left out on purpose: untagged
+                             classes such as BubbleEntityStorePerformanceTest run here. -->
+                        <exclude>**/*$*</exclude>
                     </excludes>
                 </configuration>
             </plugin>

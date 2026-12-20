@@ -128,6 +128,41 @@ def strip_java_comments(src):
     return "".join(out)
 
 
+def blank_string_literals(src):
+    """Source (already stripped of comments) with the content of every string, text-block and
+    char literal replaced by spaces, newlines kept, so that braces and keywords inside a literal
+    do not count."""
+    out, i, n = [], 0, len(src)
+    while i < n:
+        c = src[i]
+        if src.startswith('"""', i):
+            j = src.find('"""', i + 3)
+            while j > 0 and src[j - 1] == "\\":
+                j = src.find('"""', j + 1)
+            j = n if j < 0 else j + 3
+            out.append('"""' + re.sub(r"[^\n]", " ", src[i + 3:j - 3]) + '"""'); i = j
+        elif c in "\"'":
+            j = i + 1
+            while j < n and src[j] != c and src[j] != "\n":
+                j += 2 if src[j] == "\\" else 1
+            j = min(j + 1, n)
+            out.append(c + " " * max(j - i - 2, 0) + c); i = j
+        else:
+            out.append(c); i += 1
+    return "".join(out)
+
+
+def top_level_types(src):
+    """Names of the top-level classes, interfaces, enums and records a Java source declares."""
+    code = blank_string_literals(strip_java_comments(src))
+    depth, at = 0, []
+    for ch in code:
+        at.append(depth)
+        depth += (ch == "{") - (ch == "}")
+    return [m.group(1) for m in re.finditer(r"(?<![\w.@])(?:class|interface|enum|record)\s+([A-Za-z_]\w*)", code)
+            if at[m.start()] == 0]
+
+
 def _resolve(value, *prop_maps):
     """Replace ${name} by the first map that defines it; an undefined name becomes ''."""
     for _ in range(5):

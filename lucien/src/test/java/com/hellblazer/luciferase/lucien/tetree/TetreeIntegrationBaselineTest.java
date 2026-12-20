@@ -21,7 +21,8 @@ import org.junit.jupiter.api.Tag;
  * This test properly follows the established patterns and uses correct insertion levels.
  */
 @Tag("performance")
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true")
+@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
+        disabledReason = "Timing measurement; tagged performance, which CI excludes")
 public class TetreeIntegrationBaselineTest {
 
     private static final int  ENTITY_COUNT    = 100_000;

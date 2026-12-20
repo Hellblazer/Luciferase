@@ -46,8 +46,12 @@ import json
 import re
 import shlex
 import sys
-import xml.etree.ElementTree as ET
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # python3 -I does not add the script's directory
+from ci_config import (NESTED_EXCLUDE, children, top_level_types, descend, effective_surefire, glob_to_regex, local,  # noqa: E402
+                       parse_xml, pom_properties, strip_java_comments, surefire_config, text,
+                       workflow_properties)
 
 # --- Exclusion lists -----------------------------------------------------------
 # (glob relative to a simulation test source root, reason, bead id). A *Test.java
@@ -59,7 +63,7 @@ MP_REASON = ("run only by maven-failsafe-plugin in the verify phase; surefire ex
              "them and the compile/test jobs run no verify; the weekly failsafe job "
              "(PR #303) is meant to run them")
 SIMULATION_TEST_EXCLUSIONS = [
-    (f"com/hellblazer/luciferase/simulation/{MP}/{name}.java", MP_REASON, "Luciferase-8znoq.7")
+    (f"com/hellblazer/luciferase/simulation/{MP}/{name}.java", MP_REASON, "Luciferase-8znoq.54")
     for name in ("ByzantineNodeTest", "NetworkPartitionTest", "ProcessCrashTest",
                  "ThreeProcessTopologyTest", "TwoProcessMigrationTest")
 ]
@@ -102,67 +106,19 @@ UNNAMED_TEST_ALLOWLIST = [
 # removes a module, or deletes many tests, may have to change both.
 # modules in the root pom: 8; of those with test sources: 7; ci-batch profiles: 5;
 # simulation *Test.java: 419 (floor 400 leaves room for deletions); test source files
-# whose package is compared with their directory: 1302, 2026-12-19 (floor 1200). A change that
+# whose package is compared with their directory: 1302, 2026-12-19 (floor 1200); test files that carry a
+# CI gate (annotation or CI read): 86, 2026-12-20 (floor 60). A change that
 # legitimately lowers one of these (SU-4.1 merged geometry into common: modules
 # 10 to 9, with tests 9 to 8; SU-4.4 moved dyada-java to its own repository:
 # modules 9 to 8, with tests 8 to 7) lowers the floor in the same PR; raise a
 # floor when the count grows.
-FLOORS = {"modules": 8, "modules_with_tests": 7, "batches": 5, "sim_tests": 400, "pkg_files": 1200}
+FLOORS = {"modules": 8, "modules_with_tests": 7, "batches": 5, "sim_tests": 400, "pkg_files": 1200,
+          "ci_gate_files": 60}
 
-TEST_GOALS = {"surefire:test", "test", "verify", "integration-test", "install", "package"}
+FAILSAFE_GOALS = {"failsafe:integration-test", "failsafe:verify", "integration-test", "verify"}
+TEST_GOALS = {"surefire:test", "test", "verify", "integration-test", "install", "package",
+              "failsafe:integration-test", "failsafe:verify"}
 SEPARATORS = {"&&", "||", ";", "|", "&"}
-
-
-def local(tag):
-    return tag.rsplit("}", 1)[-1]
-
-
-def children(el, name):
-    return [c for c in el if local(c.tag) == name]
-
-
-def descend(el, *path):
-    cur = [el]
-    for name in path:
-        cur = [c for e in cur for c in children(e, name)]
-    return cur
-
-
-def text(el):
-    return (el.text or "").strip()
-
-
-def glob_to_regex(glob):
-    out, i = [], 0
-    while i < len(glob):
-        if glob.startswith("**/", i):
-            out.append("(?:.*/)?"); i += 3
-        elif glob.startswith("**", i):
-            out.append(".*"); i += 2
-        elif glob[i] == "*":
-            out.append("[^/]*"); i += 1
-        elif glob[i] == "?":
-            out.append("[^/]"); i += 1
-        else:
-            out.append(re.escape(glob[i])); i += 1
-    return re.compile("^" + "".join(out) + "$")
-
-
-def parse_xml(path):
-    try:
-        return ET.parse(path).getroot()
-    except (ET.ParseError, OSError) as e:
-        print(f"ERROR: cannot parse {path}: {e}", file=sys.stderr)
-        raise SystemExit(2) from None
-
-
-def surefire_config(plugins_parent):
-    """<configuration> elements of maven-surefire-plugin under a <build><plugins>."""
-    cfgs = []
-    for plugin in descend(plugins_parent, "build", "plugins", "plugin"):
-        if any(text(a) == "maven-surefire-plugin" for a in children(plugin, "artifactId")):
-            cfgs.extend(children(plugin, "configuration"))
-    return cfgs
 
 
 def sim_pom_rules(path):
@@ -208,44 +164,97 @@ def run_scripts(raw):
     return out
 
 
-def workflow_commands(path):
-    """-> list of (modules set, profiles set, runs_tests bool) per mvnw command."""
+def joined_lines(body):
+    """The lines of one run: value with comment lines dropped and backslash continuations joined."""
+    out, buf = [], ""
+    for l in body:
+        if l.lstrip().startswith("#"):
+            continue
+        if l.rstrip().endswith("\\"):
+            buf += l.rstrip()[:-1] + " "
+        else:
+            out.append(buf + l); buf = ""
+    if buf:
+        out.append(buf)
+    return out
+
+
+def mvn_commands(line):
+    """The mvnw commands of one shell line, as parse_mvn tuples."""
+    if "mvnw" not in line and "mvn " not in line:
+        return []
     try:
-        raw = Path(path).read_text()
+        toks = shlex.split(line, comments=True, posix=True)
+    except ValueError:
+        return []
+    cmds, group = [], []
+    for t in toks + [";"]:
+        if t in SEPARATORS:
+            if group:
+                c = parse_mvn(group)
+                if c:
+                    cmds.append(c)
+            group = []
+        else:
+            group.append(t)
+    return cmds
+
+
+def commands_of_text(raw):
+    """-> list of (modules set, profiles set, runs_tests bool, targeted bool) per mvnw command."""
+    return [c for body in run_scripts(raw) for line in joined_lines(body) for c in mvn_commands(line)]
+
+
+def read_workflow(path):
+    try:
+        return Path(path).read_text()
     except OSError as e:
         print(f"ERROR: cannot read {path}: {e}", file=sys.stderr)
         raise SystemExit(2) from None
-    joined = []
-    for body in run_scripts(raw):
-        buf = ""
-        for l in body:
-            if l.lstrip().startswith("#"):
-                continue
-            if l.rstrip().endswith("\\"):
-                buf += l.rstrip()[:-1] + " "
-            else:
-                joined.append(buf + l); buf = ""
-        if buf:
-            joined.append(buf)
-    cmds = []
-    for line in joined:
-        if "mvnw" not in line and "mvn " not in line:
+
+
+def workflow_commands(path):
+    """-> list of (modules set, profiles set, runs_tests bool, targeted bool) per mvnw command."""
+    return commands_of_text(read_workflow(path))
+
+
+def workflow_jobs(raw):
+    """-> {job name: its text} for the entries under the top-level `jobs:` key."""
+    jobs, cur, in_jobs = {}, None, False
+    for l in raw.splitlines():
+        if re.match(r"^jobs:\s*$", l):
+            in_jobs, cur = True, None
             continue
-        try:
-            toks = shlex.split(line, comments=True, posix=True)
-        except ValueError:
+        if in_jobs and l and not l[0].isspace() and not l.startswith("#"):
+            in_jobs, cur = False, None
+        if not in_jobs:
             continue
-        group = []
-        for t in toks + [";"]:
-            if t in SEPARATORS:
-                if group:
-                    c = parse_mvn(group)
-                    if c:
-                        cmds.append(c)
-                group = []
-            else:
-                group.append(t)
-    return cmds
+        m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", l)
+        if m:
+            cur = m.group(1); jobs[cur] = []
+        elif cur is not None:
+            jobs[cur].append(l)
+    return {j: "\n".join(ls) for j, ls in jobs.items()}
+
+
+def job_needs(job_text):
+    """Names after `needs:` of a job (inline value, flow list or block list)."""
+    lines = job_text.splitlines()
+    for i, l in enumerate(lines):
+        m = re.match(r"^    needs:\s*(.*)$", l)
+        if not m:
+            continue
+        val = m.group(1).split("#")[0]
+        if val.strip():
+            return set(re.findall(r"[A-Za-z0-9_-]+", val))
+        names = set()
+        for nxt in lines[i + 1:]:
+            mm = re.match(r"^\s+-\s+([A-Za-z0-9_-]+)", nxt)
+            if not mm:
+                break
+            names.add(mm.group(1))
+        return names
+    return set()
 
 
 def parse_mvn(toks):
@@ -275,7 +284,7 @@ def parse_mvn(toks):
             goals.add(a)
         i += 1
     runs = bool(goals & TEST_GOALS) and not skip and not targeted
-    return mods, profs, runs
+    return mods, profs, runs, bool(goals & TEST_GOALS) and not skip and targeted, goals
 
 
 # JUnit 5 annotations that make a method a test, plain or fully qualified.
@@ -316,9 +325,78 @@ def package_mismatches(module_dir):
     return examined, bad
 
 
-def strip_java_comments(src):
-    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
-    return re.sub(r"//[^\n]*", "", src)
+def class_name_mismatches(module_dir):
+    """-> (test files examined, [(path relative to module_dir, declared top-level types)]) over
+    the *.java files with a test annotation: the file's name must be one of the top-level types
+    it declares. Surefire matches the class name; checks 3 and 7 match the file name."""
+    examined, bad = 0, []
+    for sub in ("src/test/java", "src/integration-test/java"):
+        base = module_dir / sub
+        if not base.is_dir():
+            continue
+        for f in sorted(base.rglob("*.java")):
+            src = f.read_text(errors="replace")
+            if not TEST_ANNOTATION.search(strip_java_comments(src)):
+                continue
+            examined += 1
+            types = top_level_types(src)
+            if f.stem not in types:
+                bad.append((f.relative_to(module_dir).as_posix(), types))
+    return examined, bad
+
+
+DISABLED_ENV = re.compile(r'@DisabledIfEnvironmentVariable\s*\(((?:[^()"]|"(?:[^"\\]|\\.)*")*)\)')
+CI_ENV_READ = re.compile(r'getenv\(\s*(?:"(?:CI|GITHUB_ACTIONS)"|CI_ENV)\s*\)')
+REASON = re.compile(r'disabledReason\s*=\s*((?:"(?:[^"\\]|\\.)*"\s*\+\s*)*(?:"(?:[^"\\]|\\.)*"|[\w.]+))')
+
+
+def ci_gate_inventory(root, modules):
+    """-> {path relative to root: {"annotations": n, "env_reads": m, "reasons": [str], "no_reason": k}}
+    for every test source file that skips itself under CI: n @DisabledIfEnvironmentVariable(named = "CI")
+    annotations with their disabledReason texts, m reads of the CI or GITHUB_ACTIONS environment
+    variable (an assumption or an early return)."""
+    inv = {}
+    for m in modules:
+        for sub in ("src/test/java", "src/integration-test/java"):
+            base = root / m / sub
+            if not base.is_dir():
+                continue
+            for f in sorted(base.rglob("*.java")):
+                src = strip_java_comments(f.read_text(errors="replace"))
+                reasons, ann, no_reason = [], 0, 0
+                for a in DISABLED_ENV.finditer(src):
+                    if not CI_GATE.search(a.group(0)):
+                        continue
+                    ann += 1
+                    r = REASON.search(a.group(1))
+                    if not r:
+                        no_reason += 1
+                        continue
+                    lits = re.findall(r'"((?:[^"\\]|\\.)*)"', r.group(1))
+                    reasons.append("".join(lits).replace('\\"', '"').replace("\\\\", "\\") if lits else r.group(1))
+                reads = len(CI_ENV_READ.findall(src))
+                if ann or reads:
+                    inv[(root / m / sub / f.relative_to(base)).relative_to(root).as_posix()] = {
+                        "annotations": ann, "env_reads": reads, "reasons": reasons, "no_reason": no_reason}
+    return inv
+
+
+INVENTORY_ABOUT = ("Test source files that skip themselves when CI is set: a @DisabledIfEnvironmentVariable(named = "
+                   "\"CI\") annotation, with its disabledReason, or a read of the CI or GITHUB_ACTIONS environment "
+                   "variable (an assumption or an early return). Generated by `scripts/check-ci-coverage.sh "
+                   "--write-ci-gates` and verified by scripts/check_ci_coverage.py, so a new gate has to be "
+                   "recorded here in the same change. Policy: simulation/doc/DISABLED_TESTS_POLICY.md.")
+
+
+def inventory_document(inv):
+    files = {p: {"annotations": v["annotations"], "env_reads": v["env_reads"], "reasons": v["reasons"]}
+             for p, v in sorted(inv.items())}
+    return {"about": INVENTORY_ABOUT, "files": files}
+
+
+def failsafe_plugins(pom_root):
+    return [pl for pl in descend(pom_root, "build", "plugins", "plugin")
+            if any(text(a) == "maven-failsafe-plugin" for a in children(pl, "artifactId"))]
 
 
 def main(argv):
@@ -327,6 +405,8 @@ def main(argv):
     ap.add_argument("--exclusions-json", help="test hook: JSON {exclusions:[[glob,reason,bead]], "
                     "unnamed:[[path,reason]], skipped_in_ci:[[glob,reason,bead]]} replacing the "
                     "built-in lists")
+    ap.add_argument("--write-ci-gates", action="store_true",
+                    help="write .github/ci-gated-tests.json from the test sources and exit")
     for k, v in FLOORS.items():
         ap.add_argument("--min-" + k.replace("_", "-"), type=int, default=v)
     a = ap.parse_args(argv)
@@ -460,10 +540,124 @@ def main(argv):
                  f"'{expected or '(the source root)'}': surefire selects the compiled class by that package, so "
                  "no batch include may match it; fix the package statement or move the file")
 
+    # 9. a test file declares a top-level type named like the file (Luciferase-vhgu7)
+    name_examined, name_bad = 0, 0
+    for m in modules:
+        n, bad = class_name_mismatches(root / m)
+        name_examined += n
+        for path, types in bad:
+            name_bad += 1
+            fail(f"'{m}/{path}' has test methods but declares no top-level type named like the file "
+                 f"(declares {', '.join(types) or 'none'}): surefire selects the class by its own name, "
+                 "checks 3 and 7 and the include patterns match the file name; rename the class or the file")
+
+    # 10. every module's effective surefire <excludes> keeps the nested-class exclusion (Luciferase-8znoq.70)
+    wf_props = workflow_properties(root / ".github/workflows/maven.yml")
+    excl_checked = 0
+    for m in with_tests:
+        eff = effective_surefire(root, m, wf_props)
+        excl_checked += 1
+        if NESTED_EXCLUDE not in eff["excludes"]:
+            fail(f"module '{m}': the effective surefire <excludes> ({', '.join(eff['excludes']) or 'none'}; "
+                 f"{eff['excludes_source']} list) lack '{NESTED_EXCLUDE}': a configured <excludes> replaces "
+                 "surefire's default exclusion of nested classes, so a @Nested class named *Tests would run "
+                 "twice; state it in the module's <excludes>")
+
+    # 11. failsafe: -DskipTests must still skip it, and every module with integration tests is in the weekly run
+    root_el = parse_xml(root / "pom.xml")
+    root_props = pom_properties(root_el)
+    weekly_path = root / ".github/workflows/weekly-integration.yml"
+    weekly_cmds = commands_of_text(weekly_path.read_text()) if weekly_path.is_file() else []
+    weekly_mods = set().union(*[c[0] for c in weekly_cmds if c[2] and c[4] & FAILSAFE_GOALS]) if weekly_cmds else set()
+    failsafe_checked = 0
+    for m in modules:
+        pom = root / m / "pom.xml"
+        el = parse_xml(pom) if pom.is_file() else None
+        for pl in (failsafe_plugins(el) if el is not None else []):
+            failsafe_checked += 1
+            skips = [text(x) for cfg in children(pl, "configuration") for x in children(cfg, "skipTests")]
+            if "${skipTests}" not in skips:
+                fail(f"module '{m}' configures maven-failsafe-plugin without <skipTests>${{skipTests}}</skipTests>: "
+                     "since failsafe 3.6.0 -DskipTests no longer skips it, so the compile job "
+                     "(`install -DskipTests`) would run the integration tests")
+            elif "skipTests" not in root_props:
+                fail(f"module '{m}' binds failsafe's <skipTests> to ${{skipTests}} but the root pom defines no "
+                     "skipTests property")
+        has_it = any(((root / m / "src/integration-test/java").rglob("*.java"))) if \
+            (root / m / "src/integration-test/java").is_dir() else False
+        if has_it and m not in weekly_mods:
+            fail(f"module '{m}' has sources under src/integration-test/java but .github/workflows/weekly-integration.yml "
+                 "runs no failsafe goal for it: surefire never runs them")
+    if exclusions and "simulation" not in weekly_mods:
+        fail("SIMULATION_TEST_EXCLUSIONS names tests that only failsafe runs, but "
+             ".github/workflows/weekly-integration.yml " + ("has no command that runs a failsafe goal "
+             "(failsafe:integration-test, verify) with -pl simulation and no -DskipTests"
+             if weekly_path.is_file() else "does not exist") + ": those tests would run nowhere")
+
+    # 12. every job that runs tests is in the needs of build-status; a targeted run leaves no report behind
+    wf_raw = read_workflow(root / ".github/workflows/maven.yml")
+    jobs = workflow_jobs(wf_raw)
+    needed = job_needs(jobs.get("build-status", ""))
+    test_jobs = [j for j, body in sorted(jobs.items()) if any(c[2] for c in commands_of_text(body))]
+    if "build-status" not in jobs:
+        fail("maven.yml has no build-status job: nothing gates the test jobs or checks the test floors")
+    for j in test_jobs:
+        if j != "build-status" and "build-status" in jobs and j not in needed:
+            fail(f"job '{j}' runs tests but is not in the needs of build-status: a red or lost run of it "
+                 "would not fail the build or enter the per-module floors")
+    warm_checked = 0
+    for j, body in sorted(jobs.items()):
+        if "check-test-floors.sh summarize" in body:
+            continue                      # this job's own reports are summarized on purpose
+        for script in run_scripts(body):
+            lines = joined_lines(script)
+            for i, line in enumerate(lines):
+                for c in mvn_commands(line):
+                    if not c[3]:
+                        continue
+                    warm_checked += 1
+                    for mod in sorted(c[0]):
+                        if not any(re.search(r"\brm\s+-\w*\s+\S*" + re.escape(mod) + r"/target/surefire-reports\b", l)
+                                   for l in lines[i + 1:]):
+                            fail(f"job '{j}' runs a targeted test of module '{mod}' (-Dtest) without a later "
+                                 f"`rm -rf {mod}/target/surefire-reports` in the same step: the job saves "
+                                 "**/target/ for the test jobs, and their summaries would count this report")
+
+    # 13. the CI gates (skipped under CI) are recorded with their reasons (Luciferase-8znoq.61, Luciferase-8znoq.85)
+    inv = ci_gate_inventory(root, modules)
+    inv_path = root / ".github/ci-gated-tests.json"
+    if a.write_ci_gates:
+        inv_path.write_text(json.dumps(inventory_document(inv), indent=1, sort_keys=False) + "\n")
+        print(f"wrote {inv_path}: {len(inv)} files, {sum(v['annotations'] for v in inv.values())} annotations, "
+              f"{sum(v['env_reads'] for v in inv.values())} CI reads")
+        return 0
+    for path, v in sorted(inv.items()):
+        if v["no_reason"]:
+            fail(f"'{path}': {v['no_reason']} @DisabledIfEnvironmentVariable(named = \"CI\") without a disabledReason "
+                 "(the policy needs the reason: simulation/doc/DISABLED_TESTS_POLICY.md)")
+    try:
+        recorded = json.loads(inv_path.read_text())["files"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        print(f"ERROR: cannot read the CI gate inventory {inv_path}: {e} "
+              "(write it with scripts/check-ci-coverage.sh --write-ci-gates)", file=sys.stderr)
+        return 2
+    want = inventory_document(inv)["files"]
+    for path in sorted(set(want) | set(recorded)):
+        if path not in recorded:
+            fail(f"'{path}' skips itself under CI ({want[path]['annotations']} annotation(s), "
+                 f"{want[path]['env_reads']} CI read(s)) but is not in .github/ci-gated-tests.json: record it "
+                 "with scripts/check-ci-coverage.sh --write-ci-gates and say why in the disabledReason")
+        elif path not in want:
+            fail(f"'{path}' is in .github/ci-gated-tests.json but no longer skips itself under CI (stale): "
+                 "regenerate with scripts/check-ci-coverage.sh --write-ci-gates")
+        elif want[path] != recorded[path]:
+            fail(f"'{path}': the gate changed ({recorded[path]} recorded, {want[path]} in the source); "
+                 "regenerate .github/ci-gated-tests.json with scripts/check-ci-coverage.sh --write-ci-gates")
+
     # non-vacuity floors
     for key, have in (("modules", len(modules)), ("modules_with_tests", len(with_tests)),
                       ("batches", len(batches)), ("sim_tests", len(test_files)),
-                      ("pkg_files", pkg_examined)):
+                      ("pkg_files", pkg_examined), ("ci_gate_files", len(inv))):
         if have < floors[key]:
             errors.append(f"examined {have} {key.replace('_', ' ')}, floor is {floors[key]} "
                           f"(check parsing, or lower the floor in {Path(__file__).name} in a PR that says why)")
@@ -472,7 +666,11 @@ def main(argv):
           f"test-commands={sum(1 for c in cmds if c[2])} batches={len(batches)}; simulation *Test.java "
           f"examined={len(test_files)} uncovered={len(uncovered)} on-exclusion-list={excluded}; "
           f"in-two-batches={duplicated}; test files package-checked={pkg_examined} "
-          f"package-mismatches={pkg_bad}; unnamed @Test files found={unnamed_found}; skipped-in-CI entries checked={skipped_checked}")
+          f"package-mismatches={pkg_bad}; test classes name-checked={name_examined} name-mismatches={name_bad}; "
+          f"surefire configurations checked={excl_checked} failsafe plugins checked={failsafe_checked} "
+          f"test jobs={len(test_jobs)} targeted runs checked={warm_checked}; CI gates: files={len(inv)} "
+          f"annotations={sum(v['annotations'] for v in inv.values())} CI reads={sum(v['env_reads'] for v in inv.values())}; "
+          f"unnamed @Test files found={unnamed_found}; skipped-in-CI entries checked={skipped_checked}")
     for m in errors:
         print("ERROR:", m, file=sys.stderr)
     if errors:

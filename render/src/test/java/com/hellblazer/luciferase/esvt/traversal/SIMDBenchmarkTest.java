@@ -18,7 +18,8 @@ import org.junit.jupiter.api.Tag;
  * Benchmark comparing scalar vs SIMD Möller-Trumbore intersection.
  */
 @Tag("performance")
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true")
+@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
+        disabledReason = "Timing measurement; tagged performance, which CI excludes")
 public class SIMDBenchmarkTest {
 
     private MollerTrumboreIntersection scalar;

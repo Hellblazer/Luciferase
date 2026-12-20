@@ -38,7 +38,8 @@ import org.junit.jupiter.api.Tag;
  * @author hal.hildebrand
  */
 @Tag("performance")
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true")
+@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
+        disabledReason = "Timing measurement; tagged performance, which CI excludes")
 public class KNNCacheBenchmarkTest {
 
     private static final int ENTITY_COUNT = 10000;
