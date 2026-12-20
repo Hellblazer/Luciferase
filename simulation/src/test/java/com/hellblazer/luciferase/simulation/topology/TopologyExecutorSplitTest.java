@@ -131,6 +131,189 @@ class TopologyExecutorSplitTest {
         assertEquals(source.id(), event.sourceBubbleId());
     }
 
+    // ---- Luciferase-vn2qx: a proposal that passes validate(), and the cases the 400-entity test does not reach ----
+
+    /** More entities than {@link SplitProposal#validate} accepts as a split. */
+    private static final int VALID_ENTITIES = 5_100;
+
+    /**
+     * The proposal the consensus coordinator would have put to the vote: it passes {@code validate} (more than 5000
+     * entities, the plane meets the entity bounds). The executor runs it, every entity ends in exactly one child that
+     * contains it, the children's entity sets are disjoint and together are the source's, and the stores agree with
+     * the accountant. The plane is not used by the splitter; it only has to be there.
+     */
+    @Test
+    void execute_proposalThatPassesValidate_splitsAndTheChildrenAreDisjoint() {
+        var seedTet = centreCell();
+        var source = grid.getBubble(seedTet.tmIndex());
+        populate(source, seedTet, new Random(0xC0FFEEL), VALID_ENTITIES);
+        var proposal = proposalThroughTheCell(source, seedTet);
+        var validation = proposal.validate(grid);
+        assertTrue(validation.isValid(), "the proposal must pass validate(): " + validation.reason());
+
+        var result = executor.execute(proposal);
+
+        assertTrue(result.success(), result.message());
+        assertEquals(VALID_ENTITIES, result.entitiesAfter());
+        assertNull(grid.getBubbleById(source.id()));
+        var seen = new java.util.HashSet<String>();
+        for (var child : seedTet.geometricSubdivide()) {
+            var childBubble = grid.getBubble(child.tmIndex());
+            assertNotNull(childBubble);
+            for (var record : childBubble.getAllEntityRecords()) {
+                assertTrue(seen.add(record.id()), "entity " + record.id() + " is in more than one child");
+                assertTrue(child.contains12DOP(record.position().x, record.position().y, record.position().z));
+                assertEquals(childBubble.id(), accountant.getLocationOfEntity(UUID.fromString(record.id())));
+            }
+            assertEquals(childBubble.entityCount(), accountant.entitiesInBubble(childBubble.id()).size(),
+                         "the accountant holds what the child holds");
+        }
+        assertEquals(VALID_ENTITIES, seen.size(), "the children's sets together are the source's");
+        assertTrue(accountant.validate().success());
+    }
+
+    /**
+     * A cell on the world boundary (the one that contains a corner of the world): its entities include points on the
+     * faces between its children, which two or more children contain. Each lands in exactly one child, none is lost.
+     */
+    @Test
+    void execute_boundaryCellWithEntitiesOnChildFaces_putsEveryEntityInOneChild() {
+        var seedTet = grid.getSpatialIndex().locateTetrahedron(new Point3f(0.5f, 0.5f, 0.5f), grid.getBaseLevel());
+        assertNotNull(seedTet);
+        var source = grid.getBubble(seedTet.tmIndex());
+        assertNotNull(source, "the corner cell must be a registered bubble");
+        populate(source, seedTet, new Random(0xB0DL), 200);
+        // Midpoints of the parent's six edges are vertices of the Bey children: every child that has one contains it.
+        var v = seedTet.coordinates();
+        int onFaces = 0;
+        for (int a = 0; a < 4; a++) {
+            for (int b = a + 1; b < 4; b++) {
+                var id = UUID.randomUUID();
+                source.addEntity(id.toString(),
+                                 new Point3f((v[a].x + v[b].x) / 2f, (v[a].y + v[b].y) / 2f, (v[a].z + v[b].z) / 2f), null);
+                accountant.register(source.id(), id);
+                onFaces++;
+            }
+        }
+        assertEquals(6, onFaces);
+        int total = totalEntities();
+        assertEquals(206, total);
+
+        var result = executor.execute(splitProposal(source));
+
+        assertTrue(result.success(), result.message());
+        assertEquals(total, totalEntities());
+        var seen = new java.util.HashSet<String>();
+        for (var child : seedTet.geometricSubdivide()) {
+            for (var record : grid.getBubble(child.tmIndex()).getAllEntityRecords()) {
+                assertTrue(seen.add(record.id()), "entity " + record.id() + " is in more than one child");
+            }
+        }
+        assertEquals(total, seen.size());
+        assertTrue(accountant.validate().success());
+    }
+
+    /** A child of a split is a leaf like any other: splitting it again replaces it by its own 8 children. */
+    @Test
+    void execute_splitOfAChildOfASplit_replacesItByItsOwnChildren() {
+        var seedTet = centreCell();
+        var source = grid.getBubble(seedTet.tmIndex());
+        populate(source, seedTet, new Random(0x2B1L), ENTITIES);
+        assertTrue(executor.execute(splitProposal(source)).success());
+        int bubbles = grid.getBubbleCount();
+
+        // The fullest child is split again.
+        var child = seedTet.geometricSubdivide()[0];
+        for (var c : seedTet.geometricSubdivide()) {
+            if (grid.getBubble(c.tmIndex()).entityCount() > grid.getBubble(child.tmIndex()).entityCount()) {
+                child = c;
+            }
+        }
+        var childBubble = grid.getBubble(child.tmIndex());
+        int inChild = childBubble.entityCount();
+        assertTrue(inChild > 0, "the child to split holds entities");
+
+        var result = executor.execute(splitProposal(childBubble));
+
+        assertTrue(result.success(), result.message());
+        assertEquals(bubbles + 7, grid.getBubbleCount());
+        assertNull(grid.getBubbleById(childBubble.id()));
+        int inGrandchildren = 0;
+        for (var grandchild : child.geometricSubdivide()) {
+            var gb = grid.getBubble(grandchild.tmIndex());
+            assertNotNull(gb, "every grandchild is registered");
+            for (var record : gb.getAllEntityRecords()) {
+                var p = record.position();
+                assertTrue(grandchild.contains12DOP(p.x, p.y, p.z));
+            }
+            inGrandchildren += gb.entityCount();
+        }
+        assertEquals(inChild, inGrandchildren);
+        assertEquals(ENTITIES, totalEntities());
+        assertTrue(accountant.validate().success());
+        assertEquals(2L, metrics.getSplitMetrics().successfulSplits());
+    }
+
+    /**
+     * The rollback path on a partition grid: the validation after the split fails, the executor rolls back, and the grid
+     * and the stores are as they were (the source back, the children gone, every entity in the source again).
+     */
+    @Test
+    void execute_whenValidationFailsAfterTheSplit_rollsBackOnAPartitionGrid() {
+        var seedTet = centreCell();
+        var source = grid.getBubble(seedTet.tmIndex());
+        populate(source, seedTet, new Random(0x70L), ENTITIES);
+        int bubbles = grid.getBubbleCount();
+        var failing = new EntityAccountant() {
+            private boolean failed;
+
+            @Override
+            public com.hellblazer.luciferase.simulation.distributed.integration.EntityValidationResult validate() {
+                if (!failed && grid.getBubbleCount() > bubbles) {
+                    failed = true;
+                    return new com.hellblazer.luciferase.simulation.distributed.integration.EntityValidationResult(
+                        false, 1, List.of("injected"));
+                }
+                return super.validate();
+            }
+        };
+        for (var id : accountant.entitiesInBubble(source.id())) {
+            failing.register(source.id(), id);
+        }
+        var rollbackExecutor = new TopologyExecutor(grid, failing, new TopologyMetrics());
+
+        var result = rollbackExecutor.execute(splitProposal(source));
+
+        assertFalse(result.success());
+        assertEquals(bubbles, grid.getBubbleCount(), "the children are gone");
+        assertSame(source, grid.getBubbleById(source.id()), "the source is back");
+        assertEquals(ENTITIES, source.entityCount(), "every record is back in the source");
+        assertEquals(ENTITIES, failing.entitiesInBubble(source.id()).size());
+        assertTrue(result.unrestoredEntities().isEmpty());
+        assertTrue(failing.validate().success());
+    }
+
+    private Tet centreCell() {
+        float cc = WORLD.center();
+        var seedTet = grid.getSpatialIndex().locateTetrahedron(new Point3f(cc, cc, cc), grid.getBaseLevel());
+        assertNotNull(seedTet);
+        assertNotNull(grid.getBubble(seedTet.tmIndex()), "the world-centre cell must be a registered bubble");
+        return seedTet;
+    }
+
+    private SplitProposal splitProposal(com.hellblazer.luciferase.simulation.bubble.EnhancedBubble bubble) {
+        return new SplitProposal(UUID.randomUUID(), bubble.id(), new SplitPlane(new Point3f(1f, 0f, 0f), 0f),
+                                 DigestAlgorithm.DEFAULT.getOrigin(), CLOCK.currentTimeMillis());
+    }
+
+    /** A plane through the middle of the cell's entities (normal x, offset at the entities' mean x). */
+    private SplitProposal proposalThroughTheCell(com.hellblazer.luciferase.simulation.bubble.EnhancedBubble bubble, Tet cell) {
+        var v = cell.coordinates();
+        float meanX = (v[0].x + v[1].x + v[2].x + v[3].x) / 4f;
+        return new SplitProposal(UUID.randomUUID(), bubble.id(), new SplitPlane(new Point3f(1f, 0f, 0f), meanX),
+                                 DigestAlgorithm.DEFAULT.getOrigin(), CLOCK.currentTimeMillis());
+    }
+
     @Test
     void execute_mergeProposal_isStillRejected() {
         var bubble1 = grid.getAllBubbles().iterator().next();
@@ -157,8 +340,13 @@ class TopologyExecutorSplitTest {
 
     /** Seeded random points strictly inside {@code cell} (barycentric weights kept off the faces). */
     private void populate(com.hellblazer.luciferase.simulation.bubble.EnhancedBubble bubble, Tet cell, Random rnd) {
+        populate(bubble, cell, rnd, ENTITIES);
+    }
+
+    private void populate(com.hellblazer.luciferase.simulation.bubble.EnhancedBubble bubble, Tet cell, Random rnd,
+                          int count) {
         var v = cell.coordinates();
-        for (int i = 0; i < ENTITIES; i++) {
+        for (int i = 0; i < count; i++) {
             var w = new double[4];
             double sum = 0;
             for (int k = 0; k < 4; k++) {
