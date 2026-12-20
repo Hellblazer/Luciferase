@@ -561,11 +561,12 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     public int ghostsSent(UUID bubbleId) { return ghostsSent.getOrDefault(bubbleId, 0); }
 
     /**
-     * Times a bubble advertised with {@code R_max + leafSlack} at or above the clearance of the smallest leaf present in
-     * the grid, counted once per bubble per tick, over the whole run. Past that bound the candidate set (the leaves that
-     * touch the sender's) can miss a neighbour that one of the bubble's entities outside its leaf senses; see {@link Advert}.
-     * The slack is the bubble's own: the neighbour's slack is not added, so two slacks that are each below the bound and sum
-     * past it are not counted. Zero in an ordinary run. The first time for each bubble is logged at error.
+     * Times a bubble advertised while, for some candidate leaf B (a leaf that touches the bubble's own leaf A),
+     * {@code R_max + slackA + slackB} was at or above the clearance of the smaller of A and B, counted once per bubble per
+     * tick, over the whole run. Past that bound the candidate set (the leaves that touch the sender's) can miss a neighbour that
+     * one of the bubble's entities outside its leaf senses; see {@link Advert}. A candidate with no entities has slack 0. Only
+     * candidates are examined, and a bubble with no entities is not counted. Diagnostic: nothing is refused or stopped. Zero in an
+     * ordinary run. The first time for each bubble is logged at error.
      */
     public long slackBeyondClearance() { return slackBeyondClearance.get(); }
 
@@ -758,12 +759,12 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     // ---------------------------------------------------------------------------------------------
 
     /**
-     * The test the {@link #slackBeyondClearance()} counter applies: {@code rMax + leafSlack} at or past {@code clearance}.
-     * Equality counts, so a sum equal to the clearance is past the bound, as {@link Clearance#allows} refuses a radius equal
-     * to it. The caller passes the clearance of the smallest leaf present in the grid.
+     * The test the {@link #slackBeyondClearance()} counter applies to a pair of leaves A and B:
+     * {@code rMax + slackA + slackB} at or past {@code clearance}, the clearance of the smaller of the two. Equality counts,
+     * so a sum equal to the clearance is past the bound, as {@link Clearance#allows} refuses a radius equal to it.
      */
-    static boolean slackPastClearance(float rMax, double leafSlack, float clearance) {
-        return rMax + leafSlack >= clearance;
+    static boolean slackPastClearance(float rMax, double slackA, double slackB, float clearance) {
+        return rMax + slackA + slackB >= clearance;
     }
 
     /**
@@ -771,35 +772,56 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
      * entities are and how far they sense. "Not empty" is the entity box recorded from the same snapshot as the
      * entities, not a count read now. The candidate leaves are read from the grid here, so a leaf made by a split or
      * collapse of the last tick is an ordinary candidate and a removed one is not.
+     * <p>
+     * The first pass reads each advertising bubble's leaf slack and builds its advert; the second checks the slack bound and sends.
+     * A candidate that advertised has the slack its advert carries; one that did not (it is empty) has none, 0.
      */
     private void advertise(List<Snapshot> snapshots, BubbleExchange exchanged) {
-        // Read once per tick: the smallest leaf present, as Clearance.require reads it for the sensing radius.
-        float smallestClearance = Clearance.ofSmallestLeaf(grid);
+        var adverts = new ArrayList<Advert>(snapshots.size());   // null for a bubble whose box is empty
+        var slackOf = new HashMap<TetreeKey<?>, Double>();
         for (var snapshot : snapshots) {
             var boxAndReach = snapshot.bubble().boxAndReach(); // one read: R is the one recorded with the box
             var box = boxAndReach.box();
             if (box.empty()) {
+                adverts.add(null);
                 continue;
             }
             var leaf = Tet.tetrahedron(snapshot.key());
-            float radius = boxAndReach.reach();
             double leafSlack = 0.0;
             for (var r : snapshot.frozen().records()) {
                 // Zero for an entity inside the leaf, which every entity is unless a split gave it to its nearest child.
                 leafSlack = Math.max(leafSlack, TetPointDistance.distance(leaf, r.position().x, r.position().y, r.position().z));
             }
-            // The slack widens the receiver's leaf test, not the candidate set, which is sound only below the clearance.
-            if (slackPastClearance(maxSensingRadius, leafSlack, smallestClearance)) {
-                slackBeyondClearance.incrementAndGet();
-                if (slackLogged.add(snapshot.bubble().id())) {
-                    log.error("Bubble {} (leaf {}): an entity lies {} outside its leaf, and R_max {} + that slack is at or past the "
-                              + "clearance {} of the smallest leaf present; a neighbour whose leaf does not touch this one may be "
-                              + "missed (logged once for this bubble)", snapshot.bubble().id(), snapshot.key(), leafSlack,
-                              maxSensingRadius, smallestClearance);
+            slackOf.put(snapshot.key(), leafSlack);
+            adverts.add(new Advert(snapshot.key(), box, boxAndReach.reach(), leafSlack, tick));
+        }
+        for (int i = 0; i < snapshots.size(); i++) {
+            var advert = adverts.get(i);
+            if (advert == null) {
+                continue;
+            }
+            var snapshot = snapshots.get(i);
+            var candidates = grid.resolveAdjacentLeafKeys(snapshot.key());
+            // The slack widens the receiver's leaf test, not the candidate set. For this leaf A and a candidate B the candidate
+            // set is sound only while R_max + slackA + slackB is below the clearance of the smaller of the two leaves; the bubble
+            // is counted, once, for the first candidate that is not. Only candidates are examined: a leaf that does not touch
+            // A's is not a candidate and is not looked at here.
+            float clearanceA = Clearance.ofLevel((byte) snapshot.key().getLevel());
+            for (var candidate : candidates) {
+                double slackB = slackOf.getOrDefault(candidate, 0.0);
+                float clearance = Math.min(clearanceA, Clearance.ofLevel((byte) candidate.getLevel()));
+                if (slackPastClearance(maxSensingRadius, advert.leafSlack(), slackB, clearance)) {
+                    slackBeyondClearance.incrementAndGet();
+                    if (slackLogged.add(snapshot.bubble().id())) {
+                        log.error("Bubble {} (leaf {}) and its candidate leaf {}: R_max {} + slack {} (this leaf) + slack {} (that leaf) "
+                                  + "is at or past the clearance {} of the smaller of the two leaves; a neighbour whose leaf does not "
+                                  + "touch this one may be missed (logged once for this bubble)", snapshot.bubble().id(),
+                                  snapshot.key(), candidate, maxSensingRadius, advert.leafSlack(), slackB, clearance);
+                    }
+                    break;
                 }
             }
-            var advert = new Advert(snapshot.key(), box, radius, leafSlack, tick);
-            for (var candidate : grid.resolveAdjacentLeafKeys(snapshot.key())) {
+            for (var candidate : candidates) {
                 exchanged.send(candidate, advert);
             }
         }

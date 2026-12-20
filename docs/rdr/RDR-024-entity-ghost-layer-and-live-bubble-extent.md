@@ -353,8 +353,12 @@ that does not touch. The check runs when a simulation is configured and before
 a split is approved; a split that would break it is refused. With leaf slack the
 condition for two bubbles `A` and `B` is `R_max` plus both slacks below the
 clearance of the smaller of their two leaves. That is not enforced: the
-simulation counts and logs a bubble whose own slack plus `R_max` reaches its own
-leaf's clearance, a narrower test (bead `Luciferase-dfwrc`). The candidate set
+simulation counts and logs a bubble with entities when, for some candidate leaf
+`B` (a leaf that touches its own), `R_max` plus both slacks reaches the clearance
+of the smaller of the two leaves (bead `Luciferase-dfwrc`; amended 2026-12-20).
+The count is a diagnostic: nothing is refused. It looks only at candidates, and
+uses `R_max` for `R`, so it tests the condition conservatively and does not count
+missed ghosts. The candidate set
 is read from the grid at each exchange, so a split or collapse needs no
 separate notice to the ghost layer.
 
@@ -763,3 +767,4 @@ VON uses, and deleting unused ghost code.
 - 2026-12-19: Accepted by the owner. Round 3 residuals dispositioned by bead: S-A, S-B and the zero-default, record-field, move-site and tracker residuals on `Luciferase-086w7` (step 1); S-C and the world-size-reader and test-step residuals on `Luciferase-ah9fi` (step 0); the Scope Verification residual on `Luciferase-gkvo7`.
 - 2026-12-20: Amended after acceptance, on the owner's decision ("keep leafSlack, merge and amend the RDR"), to match step 3b as reviewed (PR 372, `Luciferase-rfxk9.7`): the ghost rule's leaf test adds the receiver's leaf slack, `Advert` carries the leaf slack, and the candidate-neighbour condition states the slack term and that it is not enforced (`Luciferase-dfwrc`).
 - 2026-12-20: Amended after acceptance, on the owner's decision ("amend"), to state two measured results in place of the assumptions they contradict: A5 (the snapshot grid index gave no measurable gain in sense time; step 1d, `Luciferase-rfxk9.4`) and the exchange cost (about half the tick at 1,120 entities in a world of 512; step 3c, `Luciferase-rfxk9.8`). The risk mitigation that cites A5 carries the results, including `Luciferase-ewa3t`. No design or code change. Sources: T3 `simulation-ghost`, "RDR-024 step 1d: tick cost after the snapshot" and "rdr-024-exchange-cost-measurement-2026-12-20".
+- 2026-12-20: Amended to match the code as changed for `Luciferase-dfwrc`: the slack counter now tests the pair of the bubble's leaf and each candidate leaf, `R_max` plus both slacks against the clearance of the smaller of the two (the test first compared the bubble's own slack with the clearance of its own leaf). It is still a diagnostic and still not enforced.

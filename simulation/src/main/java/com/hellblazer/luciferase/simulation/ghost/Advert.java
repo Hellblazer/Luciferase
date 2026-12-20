@@ -38,10 +38,12 @@ import java.util.Objects;
  * leaves that touch the sender's. For two leaves A and B that is sound only while
  * {@code R + slackA + slackB} is below the clearance of the smaller of the two (the cube edge over the square root of 3):
  * past it, an entity of A that sits outside its leaf can sense one in a leaf that does not touch, and no ghost goes there.
- * The demo checks a weaker form and counts a bubble at or past it: its own {@code R_max + leafSlack} against the clearance of
- * the smallest leaf present in the grid ({@code PredatorPreyGridSimulation#slackBeyondClearance()}), and logs it; it
- * does not stop. It does not add the neighbour's slack, so two slacks that are each below that bound and sum past the
- * pairwise bound are not counted.
+ * The demo checks that bound for each pair of a bubble's leaf A and a candidate leaf B, with
+ * {@code R_max} for R and the slack each advert carries (0 for a candidate that sent none, which is empty): a bubble with
+ * entities is counted, once per tick, when some candidate's pair is at or past the bound
+ * ({@code PredatorPreyGridSimulation#slackBeyondClearance()}), and it is logged; the demo does not stop. Only candidates are
+ * examined, not leaves that do not touch A's, and R_max stands for R, so the count is a conservative test of the bound,
+ * not a count of missed ghosts.
  *
  * @param leafKey   the sender's leaf key; the leaf is the tetrahedron the key names
  * @param entityBox the tight box around the sender's entities at the tick's snapshot; never empty (an empty

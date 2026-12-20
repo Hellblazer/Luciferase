@@ -128,29 +128,39 @@ class PredatorPreyGridGhostGuardTest {
 
     /**
      * The counter's test is {@code >=}: a sum equal to the clearance is past the bound, a hair (1e-9) below it is not. The
-     * clearance is a float and the slack a double, so a slack of {@code clearance - R_max} gives a sum equal to it exactly.
-     * Changing {@code >=} to {@code >} fails this test.
+     * clearance is a float and the slacks are doubles, so slacks of {@code 10} and {@code clearance - R_max - 10} give a sum equal
+     * to it exactly. Changing {@code >=} to {@code >} fails this test.
      */
     @Test
-    void aSlackThatMakesTheSumEqualTheClearanceIsPastTheBound() {
+    void aSumOfSlacksThatEqualsTheClearanceIsPastTheBound() {
         float rMax = 45f;
         for (var clearance : new float[] {Clearance.ofLevel((byte) 12), Clearance.ofLevel((byte) 13), 73.9f}) {
-            double exact = (double) clearance - rMax;
-            assertEquals((double) clearance, rMax + exact, "the case is an exact equality: " + clearance);
-            assertTrue(PredatorPreyGridSimulation.slackPastClearance(rMax, exact, clearance), "equal is past the bound");
-            assertFalse(PredatorPreyGridSimulation.slackPastClearance(rMax, exact - 1e-9, clearance),
-                        "a hair below is not");
-            assertTrue(PredatorPreyGridSimulation.slackPastClearance(rMax, exact + 1e-9, clearance), "just above is");
+            double slackA = 10.0;
+            double slackB = (double) clearance - rMax - slackA;
+            assertEquals((double) clearance, rMax + slackA + slackB, "the case is an exact equality: " + clearance);
+            assertTrue(PredatorPreyGridSimulation.slackPastClearance(rMax, slackA, slackB, clearance), "equal is past the bound");
+            assertFalse(PredatorPreyGridSimulation.slackPastClearance(rMax, slackA, slackB - 1e-9, clearance), "a hair below is not");
+            assertTrue(PredatorPreyGridSimulation.slackPastClearance(rMax, slackA, slackB + 1e-9, clearance), "a hair above is");
         }
     }
 
+    /** Each slack alone is under the bound and the two together are past it: the test adds them. */
+    @Test
+    void twoSlacksThatAreEachUnderTheBoundAndTogetherPastItArePast() {
+        float rMax = 45f;
+        float clearance = Clearance.ofEdge(128f);   // 73.9
+        assertFalse(PredatorPreyGridSimulation.slackPastClearance(rMax, 20.0, 0.0, clearance));
+        assertFalse(PredatorPreyGridSimulation.slackPastClearance(rMax, 0.0, 20.0, clearance));
+        assertTrue(PredatorPreyGridSimulation.slackPastClearance(rMax, 20.0, 20.0, clearance));
+    }
+
     /**
-     * In a grid with leaves of two levels the bound is the smallest leaf's. A slack that is below the clearance of a level-12
-     * leaf (295.6 in a world of 512) and past that of a level-13 leaf (147.8) is counted once the grid holds a level-13 leaf, though
-     * the bubble that has it sits in a level-12 leaf. With R_max 45 the slack here is 110 to 250.
+     * The bound is the clearance of the smaller leaf of the pair. A level-12 bubble B (clearance 295.6 in a world of 512) whose
+     * slack makes {@code R_max + slack} fall between 147.8 and 295.6 is counted when it has a level-13 candidate (clearance 147.8),
+     * which every level-12 leaf has once one leaf is split. With R_max 45 the slack here is 110 to 250.
      */
     @Test
-    void theBoundIsTheClearanceOfTheSmallestLeafPresent() {
+    void theBoundIsTheClearanceOfTheSmallerLeafOfThePair() {
         var config = new PredatorPreyGridSimulation.Config(1L, 512f, 0, 0, 0.05f, 0, 0, 5, 2, 10, 20, 1);
         try (var sim = new PredatorPreyGridSimulation(config)) {
             sim.bindBehavior(EntityType.PREY, new GhostWorld.Sensing(R));
@@ -190,7 +200,108 @@ class PredatorPreyGridGhostGuardTest {
             assertNotNull(far, "the world holds a point 110 to 250 from the level-12 leaf");
             GhostWorld.placeIn(sim, sim.grid().getBubble(wide), far, EntityType.PREY, R, new Vector3f());
             sim.tick();
-            assertEquals(1, sim.slackBeyondClearance(), "past the clearance of the level-13 leaf, below that of the sender's");
+            // B, and the two level-13 children that hold entities and have B as a candidate: each of those pairs is past 147.8 too.
+            assertEquals(3, sim.slackBeyondClearance(), "past the clearance of the level-13 candidate, below that of the sender's");
+        }
+    }
+
+    /**
+     * A small leaf elsewhere in the grid does not count. After two splits the grid holds level-14 leaves (clearance 73.9), but a
+     * leaf with no level-14 candidate has a pair bound of at least 147.8. With R_max 45 and a slack of 35 to 90, {@code R_max + slack}
+     * is past the smallest leaf's clearance (the rule before Luciferase-dfwrc counted it) and under the pair's: not counted.
+     */
+    @Test
+    void aSmallLeafThatIsNotACandidateDoesNotSetTheBound() {
+        var config = new PredatorPreyGridSimulation.Config(1L, 512f, 0, 0, 0.05f, 0, 0, 5, 2, 10, 20, 2);
+        try (var sim = new PredatorPreyGridSimulation(config)) {
+            sim.bindBehavior(EntityType.PREY, new GhostWorld.Sensing(R));
+            var middle = GhostWorld.centroid(GhostWorld.leafKeys(sim).get(0));
+            for (int i = 0; i < 6; i++) {
+                GhostWorld.place(sim, new Point3f(middle.x + 0.01f * i, middle.y, middle.z), EntityType.PREY, R, new Vector3f());
+            }
+            for (int t = 0; t < 20; t++) {
+                sim.tick();
+            }
+            assertEquals(2, sim.splitsSucceeded(), "the base leaf split, then its crowded child");
+            assertEquals(14, Clearance.smallestLeafLevel(sim.grid()), "the grid holds a level-14 leaf");
+            assertEquals(0, sim.slackBeyondClearance());
+
+            TetreeKey<?> chosen = null;
+            for (var key : GhostWorld.leafKeys(sim)) {
+                if (key.getLevel() > 13) {
+                    continue;
+                }
+                boolean smallNeighbour = false;
+                for (var candidate : sim.grid().resolveAdjacentLeafKeys(key)) {
+                    smallNeighbour |= candidate.getLevel() > 13;
+                }
+                if (!smallNeighbour) {
+                    chosen = key;
+                    break;
+                }
+            }
+            assertNotNull(chosen, "a leaf above level 14 has no level-14 candidate");
+            var leaf = GhostWorld.tet(chosen);
+            Point3f far = null;
+            double slack = 0.0;
+            for (int i = 1; i < 32 && far == null; i++) {
+                for (int j = 1; j < 32 && far == null; j++) {
+                    for (int k = 1; k < 32 && far == null; k++) {
+                        var p = new Point3f(i * 16f, j * 16f, k * 16f);
+                        double d = TetPointDistance.distance(leaf, p.x, p.y, p.z);
+                        if (d >= 35.0 && d <= 90.0) {
+                            far = p;
+                            slack = d;
+                        }
+                    }
+                }
+            }
+            assertNotNull(far, "the world holds a point 35 to 90 from the leaf");
+            assertTrue(45f + slack >= Clearance.ofSmallestLeaf(sim.grid()), "the smallest leaf's bound would be passed");
+            assertTrue(45f + slack < Clearance.ofLevel((byte) 13), "the pair's bound is not");
+            GhostWorld.placeIn(sim, sim.grid().getBubble(chosen), far, EntityType.PREY, R, new Vector3f());
+            sim.tick();
+            assertEquals(0, sim.slackBeyondClearance());
+        }
+    }
+
+    /**
+     * Each bubble's slack alone is under the bound and the two together are past it. World 128: clearance 73.9, R_max 45, so a
+     * slack under 28.9 alone passes; two entities 18 to 26 outside their leaves, in two leaves that touch, do not. Both bubbles
+     * are counted, once each.
+     */
+    @Test
+    void twoBubblesWhoseSlacksAreEachUnderTheBoundButSumPastItAreCounted() {
+        try (var sim = new PredatorPreyGridSimulation(WORLD_128)) {
+            sim.bindBehavior(EntityType.PREY, new GhostWorld.Sensing(R));
+            var keys = GhostWorld.leafKeys(sim);
+            double[] slacks = new double[2];
+            for (int n = 0; n < 2; n++) {
+                var bubble = sim.grid().getBubble(keys.get(n));
+                var leaf = GhostWorld.tet(keys.get(n));
+                Point3f far = null;
+                for (int i = 1; i < 16 && far == null; i++) {
+                    for (int j = 1; j < 16 && far == null; j++) {
+                        for (int k = 1; k < 16 && far == null; k++) {
+                            var p = new Point3f(i * 8f, j * 8f, k * 8f);
+                            double d = TetPointDistance.distance(leaf, p.x, p.y, p.z);
+                            if (d >= 18.0 && d <= 26.0) {
+                                far = p;
+                                slacks[n] = d;
+                            }
+                        }
+                    }
+                }
+                assertNotNull(far, "a point 18 to 26 from leaf " + n);
+                GhostWorld.placeIn(sim, bubble, far, EntityType.PREY, R, new Vector3f());
+            }
+            float clearance = Clearance.ofEdge(128f);
+            assertEquals(clearance, Clearance.ofSmallestLeaf(sim.grid()));
+            assertTrue(45f + slacks[0] < clearance && 45f + slacks[1] < clearance, "each slack alone is under the bound");
+            assertTrue(45f + slacks[0] + slacks[1] >= clearance, "the two together are past it");
+            assertTrue(sim.grid().resolveAdjacentLeafKeys(keys.get(0)).contains(keys.get(1)), "the two leaves touch");
+            sim.tick();
+            assertEquals(2, sim.slackBeyondClearance());
         }
     }
 
