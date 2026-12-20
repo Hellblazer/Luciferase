@@ -167,7 +167,6 @@
                     <forkCount>${render.forkCount}</forkCount>
                     <systemPropertyVariables>
                         <java.awt.headless>true</java.awt.headless>
-                        <lwjgl.opencl.explicitInit>true</lwjgl.opencl.explicitInit>
                         <!-- Per-fork LWJGL native extract directory (Luciferase-8znoq.77, .82): see the
                              argLine comment below. A system property variable, not a -D in the argLine,
                              so the performance profile inherits it by merge and cannot lose it;

@@ -19,6 +19,11 @@ import static org.junit.jupiter.api.Assertions.*;
  * Tests end-to-end tile-based adaptive execution.
  *
  * Phase 5a.3 - Phase 3: DAGOpenCLRenderer Integration
+ *
+ * <p>Eight placeholder tests ({@code assertTrue(true)}) were deleted (Luciferase-nvfus): under tile dispatch
+ * {@code executeKernel} throws {@code UnsupportedOperationException}, which {@code TileDispatchFailLoudTest}
+ * pins, and tile counts and edge tiles are covered by {@code TileConfigurationTest} and
+ * {@code TileCoherenceMapTest}.</p>
  */
 class TileBasedDispatcherIntegrationTest {
 
@@ -67,110 +72,6 @@ class TileBasedDispatcherIntegrationTest {
     }
 
     /**
-     * Test #2: testResultsMatchNonTiled
-     * Verify pixel-perfect correctness vs non-tiled baseline.
-     */
-    @Test
-    void testResultsMatchNonTiled() {
-        // TODO: Implement when KernelExecutor is fully functional
-        // Given: Upload test DAG
-        // When: Render frame with tile-based dispatch
-        // Then: Results match non-tiled baseline within float precision
-        assertTrue(true, "Placeholder test - implement when KernelExecutor ready");
-    }
-
-    /**
-     * Test #3: testPerformanceImprovement
-     * Verify tile-based execution faster than global BeamTree.
-     */
-    @Test
-    void testPerformanceImprovement() {
-        // TODO: Implement when KernelExecutor is fully functional
-        // Given: Mixed scene (sky + geometry)
-        // When: Measure tile-based vs non-tiled execution time
-        // Then: 1.15-1.3x speedup target met (or close)
-        assertTrue(true, "Placeholder test - implement when KernelExecutor ready");
-    }
-
-    /**
-     * Test #4: testMixedSceneOptimization
-     * Verify sky tiles batched, geometry tiles single-ray.
-     */
-    @Test
-    void testMixedSceneOptimization() {
-        // TODO: Implement when KernelExecutor is fully functional
-        // Given: Scene with high-coherence sky + low-coherence geometry
-        // When: Render frame with tile dispatch
-        // Then: DispatchMetrics shows 30-60% batch ratio
-        assertTrue(true, "Placeholder test - implement when KernelExecutor ready");
-    }
-
-    /**
-     * Test #5: testTileCoherenceCaching
-     * Verify coherence scores cached from frame 1 to frame 2.
-     */
-    @Test
-    void testTileCoherenceCaching() {
-        // TODO: Implement when KernelExecutor is fully functional
-        // Given: Static scene rendered twice
-        // When: Render frame 1, then frame 2
-        // Then: Second render uses cached coherence values
-        assertTrue(true, "Placeholder test - implement when KernelExecutor ready");
-    }
-
-    /**
-     * Test #6: testCameraMovementInvalidation
-     * Verify coherence cache invalidated when camera moves.
-     */
-    @Test
-    void testCameraMovementInvalidation() {
-        // TODO: Implement when KernelExecutor is fully functional
-        // Given: Camera moves between frames
-        // When: Render frame 2
-        // Then: Coherence cache invalidated, new scores computed
-        assertTrue(true, "Placeholder test - implement when KernelExecutor ready");
-    }
-
-    /**
-     * Test #7: testEdgeTileHandling
-     * Verify edge tiles (partial size) render correctly.
-     */
-    @Test
-    void testEdgeTileHandling() {
-        // TODO: Implement when KernelExecutor is fully functional
-        // Given: Frame size not multiple of tile size (800x600 with 16x16 tiles)
-        // When: Render frame
-        // Then: Edge tiles render correctly, results pixel-perfect
-        assertTrue(true, "Placeholder test - implement when KernelExecutor ready");
-    }
-
-    /**
-     * Test #8: testSingleTileFrame
-     * Verify single tile created and dispatched for small frames.
-     */
-    @Test
-    void testSingleTileFrame() {
-        // TODO: Implement when KernelExecutor is fully functional
-        // Given: Frame smaller than tile size (8x8 frame with 16x16 tiles)
-        // When: Render frame
-        // Then: Single tile created, all pixels rendered correctly
-        assertTrue(true, "Placeholder test - implement when KernelExecutor ready");
-    }
-
-    /**
-     * Test #9: testLargeTileCount
-     * Verify 4K frame (3840x2160) with 32,400 tiles completes successfully.
-     */
-    @Test
-    void testLargeTileCount() {
-        // TODO: Implement when KernelExecutor is fully functional
-        // Given: 4K frame (3840×2160) with 16×16 tiles = 240×135 = 32,400 tiles
-        // When: Render frame
-        // Then: Dispatch completes without memory issues, performance acceptable
-        assertTrue(true, "Placeholder test - implement when KernelExecutor ready");
-    }
-
-    /**
      * Test #10: testDisabledFallback
      * Verify renderer falls back to BeamTree when tile dispatch disabled.
      */
@@ -180,15 +81,16 @@ class TileBasedDispatcherIntegrationTest {
         System.clearProperty("ENABLE_TILE_DISPATCH");
         var fallbackRenderer = new DAGOpenCLRenderer(FRAME_WIDTH, FRAME_HEIGHT);
 
-        // When: Initialize renderer
-        fallbackRenderer.initialize();
+        try {
+            // When: Initialize renderer
+            fallbackRenderer.initialize();
 
-        // Then: Tile dispatcher not initialized
-        assertFalse(fallbackRenderer.isTileDispatchEnabled(), "Tile dispatch should be disabled");
-        assertNull(fallbackRenderer.getTileDispatcher(), "Tile dispatcher should be null");
-
-        // Cleanup
-        fallbackRenderer.dispose();
+            // Then: Tile dispatcher not initialized
+            assertFalse(fallbackRenderer.isTileDispatchEnabled(), "Tile dispatch should be disabled");
+            assertNull(fallbackRenderer.getTileDispatcher(), "Tile dispatcher should be null");
+        } finally {
+            fallbackRenderer.dispose();
+        }
     }
 
     /**
