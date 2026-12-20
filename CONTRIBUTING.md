@@ -216,8 +216,10 @@ mvn test -Pperformance-long
 # Run specific benchmark (a tagged class runs by name, with no profile)
 mvn test -pl lucien -Dtest=OctreeVsTetreeVsPrismBenchmark
 
-# Full workflow (tests + metrics extraction + doc update); known not to produce metrics (bead ro3k6)
-mvn clean verify -Pperformance-full
+# Full workflow for lucien: the performance group (failures do not stop the build), then the
+# OctreeVsTetreeVsPrismBenchmark alone, then lucien/target/performance-output/performance-data.csv.
+# It rewrites lucien/doc/PERFORMANCE_METRICS_MASTER.md only with -Dperformance.docs.skip=false.
+mvn clean verify -pl lucien -Pperformance-full
 ```
 
 ### Important Performance Notes

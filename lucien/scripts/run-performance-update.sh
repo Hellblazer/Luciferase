@@ -23,7 +23,8 @@ read -p "Enter choice (1-3): " choice
 case $choice in
     1)
         echo "Running full performance workflow..."
-        mvn clean verify -Pperformance-full
+        # performance-full does not rewrite the docs unless asked; this option asks
+        mvn clean verify -Pperformance-full -Dperformance.docs.skip=false
         ;;
     2)
         echo "Updating docs from existing results..."

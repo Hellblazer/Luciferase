@@ -41,7 +41,7 @@ public class DSOCPerformanceTest {
     /**
      * Insertion level. The scenes are 1000 wide and a level-10 cell is 2048 wide, so at level 10 every entity
      * lands in one node, each insert re-runs the subdivision check on it, and the 50000-entity scenes did not
-     * finish in 20 minutes. A level-14 cell is 128 wide (Luciferase-uudjf).
+     * finish in 20 minutes (loaded laptop, 2026-12-20). A level-14 cell is 128 wide (Luciferase-uudjf).
      */
     private static final byte SCENE_LEVEL = 14;
 

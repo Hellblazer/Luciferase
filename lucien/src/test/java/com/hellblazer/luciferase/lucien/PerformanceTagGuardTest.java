@@ -62,8 +62,9 @@ class PerformanceTagGuardTest {
     /** Simple class name to the reason it may stay untagged. Add an entry only with a written reason. */
     private static final Map<String, String> ALLOWLIST = Map.of(
         "ConcurrentKNNStressTest",
-        "Deterministic since Luciferase-wc18u: seeded Random, a fixed query count per thread, no sleeps, and a "
-        + "60-second hang guard. It asserts thread safety and result completeness, never a time or a rate.",
+        "Since Luciferase-wc18u: seeded Random, a fixed query count per thread, no sleeps, and a 60-second hang "
+        + "guard. Thread interleaving still varies between runs; the assertions hold for every interleaving. It "
+        + "asserts thread safety and result completeness, never a time or a rate.",
         "PrismStressTest",
         "Split by Luciferase-wc18u: the wall-clock and heap-delta bounds are separate @Tag(\"performance\") "
         + "methods, and the other methods are correctness checks that stay in the default run, so the class "

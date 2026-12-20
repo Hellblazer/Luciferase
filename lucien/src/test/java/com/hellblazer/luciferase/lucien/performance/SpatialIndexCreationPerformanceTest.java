@@ -32,9 +32,10 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
 
     /**
      * Insertion level. DEFAULT_BOUNDS is 1000 wide, and a level-10 cell is 2048 wide, so at level 10 every entity
-     * lands in one node: the index degenerates to a single copy-on-write list and an insert costs O(n) (217 us
-     * at n=16000, against 0.7 us at level 14, where a cell is 128 wide and 16000 entities fill about 4500
-     * nodes). The scalability bound below is for a tree, not for that list (Luciferase-uudjf).
+     * lands in one node: the index degenerates to a single copy-on-write list and an insert costs O(n). Measured on a
+     * loaded laptop on 2026-12-20, an Octree took 217 us per insert at n=16000 at level 10, against 0.7 to 1.3 us at
+     * level 14, where a cell is 128 wide (the same 16000 entities made 4518 nodes, after the default node capacity
+     * split the cells further). The scalability bound below is for a tree, not for that list (Luciferase-uudjf).
      */
     private static final byte DEFAULT_LEVEL = 14;
 
@@ -70,7 +71,10 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
             long after = usedHeap();
             java.lang.ref.Reference.reachabilityFence(index);
 
-            long memoryUsed = Math.max(0, after - before);
+            // A negative delta means the heap was read while garbage from before was still being collected
+            assertTrue(after > before, "heap after building the index must exceed the heap before: " + before
+            + " -> " + after);
+            long memoryUsed = after - before;
             var metrics = new PerformanceMetrics("memory_usage", size, 0, memoryUsed, null);
             performanceResults.add(metrics);
 

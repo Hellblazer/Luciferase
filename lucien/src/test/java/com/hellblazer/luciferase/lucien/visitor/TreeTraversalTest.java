@@ -330,6 +330,55 @@ public class TreeTraversalTest {
     }
 
     /**
+     * With two roots the breadth-first strategies queue both and drain once: the reported levels never decrease across
+     * the roots. A per-root drain visits the whole first chain before the second root and reports 0..4, 0..4.
+     */
+    @ParameterizedTest
+    @EnumSource(value = TraversalStrategy.class, names = { "BREADTH_FIRST", "LEVEL_ORDER" })
+    public void testBreadthFirstOrdersLevelsAcrossRoots(TraversalStrategy strategy) {
+        var a = new Point3f(100f, 100f, 100f);
+        var c = new Point3f(1_000_000f, 100f, 100f);
+        for (var level = ROOT_LEVEL; level <= DEEPEST; level++) {
+            octree.insert(a, level, "a" + level);
+            octree.insert(c, level, "c" + level);
+        }
+        assertEquals(10, octree.nodeCount(), "fixture must be two five-node chains");
+
+        var recorder = new Recorder();
+        octree.traverse(recorder, strategy);
+
+        assertEquals(10, recorder.order.size(), strategy + " must visit every node");
+        assertEquals(List.of(0, 0, 1, 1, 2, 2, 3, 3, 4, 4), recorder.levels,
+                     strategy + " must report the two roots, then their children, level by level");
+        assertEquals(2, recorder.parents.stream().filter(java.util.Objects::isNull).count(), "two roots");
+    }
+
+    /**
+     * Region traversal queues all the region's nodes and drains once, shallowest first, so no node is visited twice and
+     * the nodes the traversal starts from (reported with no parent) come in non-decreasing level order.
+     */
+    @ParameterizedTest
+    @EnumSource(value = TraversalStrategy.class, names = { "BREADTH_FIRST", "LEVEL_ORDER" })
+    public void testBreadthFirstRegionStartsShallowestFirst(TraversalStrategy strategy) {
+        populateTree();
+
+        var recorder = new Recorder();
+        octree.traverseRegion(recorder, new Spatial.Cube(90, 90, 90, 30), strategy);
+
+        assertFalse(recorder.order.isEmpty(), "the region holds the a-chain");
+        assertEquals(recorder.order.size(), new HashSet<>(recorder.order).size(), "a node must not be visited twice");
+        var startLevels = new ArrayList<Integer>();
+        for (var i = 0; i < recorder.order.size(); i++) {
+            if (recorder.parents.get(i) == null) {
+                startLevels.add(recorder.levels.get(i));
+            }
+        }
+        for (var i = 1; i < startLevels.size(); i++) {
+            assertTrue(startLevels.get(i) >= startLevels.get(i - 1), "start nodes out of level order: " + startLevels);
+        }
+    }
+
+    /**
      * Luciferase-lsy13: IN_ORDER is documented as carrying no distinct spatial-traversal behavior — for the
      * (non-binary) Octree/Tetree it is treated identically to PRE_ORDER. Lock that contract so the documented
      * alias can't silently drift: the node visit order under IN_ORDER must equal the order under PRE_ORDER.

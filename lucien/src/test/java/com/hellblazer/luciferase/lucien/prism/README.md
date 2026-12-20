@@ -4,7 +4,7 @@
 **Status**: Current
 **Owner**: Project Maintainers
 
-This directory holds the JUnit tests for the prism spatial index (`lucien/src/main/java/com/hellblazer/luciferase/lucien/prism`). Counts below are grep counts of `@Test` and `@Tag("performance")` in the 29 Java files, taken on 2026-12-16. A grep count can include a commented-out annotation, so treat the totals as approximate.
+This directory holds the JUnit tests for the prism spatial index (`lucien/src/main/java/com/hellblazer/luciferase/lucien/prism`). Counts below are grep counts of `@Test` and `@Tag("performance")` in the 30 Java files, taken on 2026-12-20. A grep count can include a commented-out annotation, so treat the totals as approximate.
 
 ## Test classes
 
@@ -14,15 +14,15 @@ This directory holds the JUnit tests for the prism spatial index (`lucien/src/ma
 | Triangle elements | `TriangleTest` (3), `TriangleTmSfcTest` (10), `TriangleBeyTypeTest` (12), `TriangleNeighborDeprecationTest` (1) |
 | Subdivision and coverage | `PrismSubdivisionStrategyTest` (4), `PrismSubdivisionTilingTest` (6), `PrismFullCubeCoverageTest` (6), `PrismStackBuilderBothHalvesTest` (1), `PrismPhase4CompilationTest` (2) |
 | Neighbors and queries | `PrismNeighborFinderTest` (5), `PrismCrossDiagonalNeighborTest` (5), `PrismCrossDiagonalQueryTest` (4), `PrismSpatialQueriesSimpleTest` (4), `PrismRayIntersectorTest` (10), `PrismSparseKnnCompletenessTest` (4), `PrismUnsupportedQueryTest` (1) |
-| Collision, balancing, distribution | `PrismCollisionDetectorTest` (13), `PrismBalancerTest` (2), `PrismDistributedTest` (7) |
+| Collision, balancing, distribution | `PrismCollisionDetectorTest` (14), `PrismCollisionSweepTest` (7), `PrismBalancerTest` (2), `PrismDistributedTest` (7) |
 | Comparisons and integration | `PrismVsOctreeComparisonTest` (5), `PrismVsTetreeComparisonTest` (5), `SimplePrismIntegrationTest` (10), `PrismCrossIndexCompatibilityTest` (5) |
 | Stress and edge cases | `PrismStressTest` (9 in the default run, 2 tagged `performance`), `PrismEdgeCaseTest` (12), `PrismTest` (14) |
 
-The total is 186 `@Test` matches across the 29 files.
+The total is 195 `@Test` matches across the 30 files.
 
 ## Performance tagging
 
-Six files carry `@Tag("performance")`: `PrismCollisionDetectorTest`, `PrismDistributedTest`, `PrismTest`, `PrismVsOctreeComparisonTest`, `PrismVsTetreeComparisonTest` and `SimplePrismIntegrationTest`. In `PrismTest` the tag sits on one method, not on the class. The tag marks tests that are timing-sensitive, and the default test cycle excludes them.
+Seven files carry `@Tag("performance")`: `PrismCollisionDetectorTest`, `PrismDistributedTest`, `PrismStressTest`, `PrismTest`, `PrismVsOctreeComparisonTest`, `PrismVsTetreeComparisonTest` and `SimplePrismIntegrationTest`. In `PrismTest` the tag sits on one method, and in `PrismStressTest` on two, not on the class. The tag marks tests that are timing-sensitive, and the default test cycle excludes them.
 
 The default exclusion comes from `${test.excluded.groups}`, which the root `pom.xml` sets to `performance` (line 23). The surefire block in `lucien/pom.xml` reads that property. Passing `-DexcludedGroups=performance` on the command line does not change the exclusion, because the pom sets `excludedGroups` explicitly. The exclusion is already the default, so no flag is needed.
 

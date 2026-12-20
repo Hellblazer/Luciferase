@@ -227,32 +227,27 @@ public class OctreeVsTetreeVsPrismBenchmark {
     private List<String> testMemoryUsage(List<TestEntity> entities, int entityCount) {
         System.out.println("\n--- MEMORY Usage ---");
         
-        Runtime.getRuntime().gc();
-        long baseMemOctree = getUsedMemory();
-
-        // Measure Octree memory
+        // Each index stays reachable until the end (the fence below), and the heap is read after collecting on both
+        // sides. Read with the index already out of scope, the figure counted uncollected garbage and came out
+        // negative.
+        long baseMemOctree = settledHeap();
         var octree = createOctree();
         entities.forEach(e -> octree.insert(e.id, e.position, TEST_LEVEL, e.content));
-        Runtime.getRuntime().gc();
-        long octreeMem = getUsedMemory() - baseMemOctree;
+        long octreeMem = settledHeap() - baseMemOctree;
 
-        // Measure Tetree memory
-        System.gc();
-        long baseMemTetree = getUsedMemory();
-        
+        long baseMemTetree = settledHeap();
         var tetree = createTetree();
         entities.forEach(e -> tetree.insert(e.id, e.position, TEST_LEVEL, e.content));
-        Runtime.getRuntime().gc();
-        long tetreeMem = getUsedMemory() - baseMemTetree;
+        long tetreeMem = settledHeap() - baseMemTetree;
 
-        // Measure Prism memory
-        System.gc();
-        long baseMemPrism = getUsedMemory();
-        
+        long baseMemPrism = settledHeap();
         var prism = createPrism();
         entities.forEach(e -> prism.insert(e.position, (byte) TEST_LEVEL, e.content));
-        Runtime.getRuntime().gc();
-        long prismMem = getUsedMemory() - baseMemPrism;
+        long prismMem = settledHeap() - baseMemPrism;
+
+        java.lang.ref.Reference.reachabilityFence(octree);
+        java.lang.ref.Reference.reachabilityFence(tetree);
+        java.lang.ref.Reference.reachabilityFence(prism);
 
         System.out.printf("Octree Memory: %.3f MB%n", octreeMem / (1024.0 * 1024.0));
         System.out.printf("Tetree Memory: %.3f MB%n", tetreeMem / (1024.0 * 1024.0));
@@ -450,6 +445,12 @@ public class OctreeVsTetreeVsPrismBenchmark {
         return new Point3f(x, y, z);
     }
 
+
+    private long settledHeap() {
+        System.gc();
+        System.gc();
+        return getUsedMemory();
+    }
 
     private long getUsedMemory() {
         Runtime runtime = Runtime.getRuntime();

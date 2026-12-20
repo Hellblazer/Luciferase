@@ -62,8 +62,8 @@ public interface EntityLifecycleGeometry<Key extends SpatialKey<Key>, ID extends
     float getCellSizeAtLevel(byte level);
 
     /**
-     * Hook for subclasses to handle entity spanning. Overridden by all four concrete spatial indices
-     * (Octree, Tetree, Prism, SFCArrayIndex). The default implementation falls back to a single-node insertion
+     * Hook for subclasses to handle entity spanning. Overridden by all five concrete spatial indices
+     * (Octree, Tetree, Prism, PyramidIndex, SFCArrayIndex). The default implementation falls back to a single-node insertion
      * via the entity manager's current position.
      */
     void insertWithSpanning(ID entityId, EntityBounds bounds, byte level);

@@ -680,8 +680,8 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * auto-balance check after insertion.
      *
      * <p>Package-public on purpose: the facade's default {@code insertWithSpanning} fallback (the body for the
-     * case where a subclass does not override spanning) needs to delegate here. The four concrete spatial
-     * indices (Octree/Tetree/Prism/SFCArrayIndex) all override {@code insertWithSpanning} so the fallback is
+     * case where a subclass does not override spanning) needs to delegate here. The five concrete spatial
+     * indices (Octree/Tetree/Prism/PyramidIndex/SFCArrayIndex) all override {@code insertWithSpanning} so the fallback is
      * dead-code under normal use; the call remains so a future subclass that omits the override behaves like the
      * pre-extraction facade.
      */

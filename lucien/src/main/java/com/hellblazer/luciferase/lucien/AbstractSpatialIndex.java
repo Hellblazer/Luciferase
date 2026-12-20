@@ -1366,8 +1366,16 @@ implements SpatialIndex<Key, ID, Content>,
             // Get root nodes based on implementation
             var rootNodes = getRootNodes();
 
-            for (var rootIndex : rootNodes) {
-                traverseNode(rootIndex, visitor, strategy, context, null, 0, 0);
+            if (isBreadthFirst(strategy)) {
+                // One queue for all the roots, drained once, so the levels are reported in order across roots
+                for (var rootIndex : rootNodes) {
+                    context.pushNode(rootIndex, 0, null, 0);
+                }
+                processBreadthFirstQueue(visitor, strategy, context);
+            } else {
+                for (var rootIndex : rootNodes) {
+                    traverseNode(rootIndex, visitor, strategy, context, null, 0, 0);
+                }
             }
 
             visitor.endTraversal(context.getNodesVisited(), context.getEntitiesVisited());
@@ -1412,15 +1420,26 @@ implements SpatialIndex<Key, ID, Content>,
             }
 
             // Find nodes in region
-            var nodesInRegion = spatialRangeQuery(bounds, true).map(Map.Entry::getKey).collect(Collectors.toList());
+            var nodesInRegion = new ArrayList<>(
+            spatialRangeQuery(bounds, true).map(Map.Entry::getKey).collect(Collectors.toList()));
 
             visitor.beginTraversal(nodesInRegion.size(), -1);
 
             var context = new TraversalContext<Key, ID>();
 
-            for (var nodeIndex : nodesInRegion) {
-                if (!context.isVisited(nodeIndex)) {
-                    traverseNode(nodeIndex, visitor, strategy, context, null, nodeIndex.getLevel(), nodeIndex.getLevel());
+            if (isBreadthFirst(strategy)) {
+                // One queue for all the region's nodes, shallowest first (the sort is stable), drained once
+                nodesInRegion.sort(Comparator.comparingInt(Key::getLevel));
+                for (var nodeIndex : nodesInRegion) {
+                    context.pushNode(nodeIndex, nodeIndex.getLevel(), null, nodeIndex.getLevel());
+                }
+                processBreadthFirstQueue(visitor, strategy, context);
+            } else {
+                for (var nodeIndex : nodesInRegion) {
+                    if (!context.isVisited(nodeIndex)) {
+                        traverseNode(nodeIndex, visitor, strategy, context, null, nodeIndex.getLevel(),
+                                     nodeIndex.getLevel());
+                    }
                 }
             }
 
@@ -2514,8 +2533,12 @@ implements SpatialIndex<Key, ID, Content>,
     /**
      * Process nodes in breadth-first order
      */
+    private static boolean isBreadthFirst(TraversalStrategy strategy) {
+        return strategy == TraversalStrategy.BREADTH_FIRST || strategy == TraversalStrategy.LEVEL_ORDER;
+    }
+
     private void processBreadthFirstQueue(TreeVisitor<Key, ID, Content> visitor, TraversalStrategy strategy,
-                                          TraversalContext<Key, ID> context, int startLevel) {
+                                          TraversalContext<Key, ID> context) {
         // A drain already running pops the nodes a nested visit queues, in queue order. Starting another one
         // from inside it would visit the queue depth-first and nest one call per node.
         if (context.isDraining()) {
@@ -2527,7 +2550,7 @@ implements SpatialIndex<Key, ID, Content>,
             while ((nodeIndex = context.popNode()) != null) {
                 var level = context.getNodeLevel(nodeIndex);
                 traverseNode(nodeIndex, visitor, strategy, context, context.getNodeParent(nodeIndex), level,
-                             startLevel);
+                             context.getNodeStartLevel(nodeIndex));
             }
         } finally {
             context.setDraining(false);
@@ -2616,7 +2639,7 @@ implements SpatialIndex<Key, ID, Content>,
                         childCount++;
                     }
                     case BREADTH_FIRST, LEVEL_ORDER -> {
-                        context.pushNode(childIndex, level + 1, nodeIndex);
+                        context.pushNode(childIndex, level + 1, nodeIndex, startLevel);
                         childCount++;
                     }
                     case IN_ORDER -> {
@@ -2631,8 +2654,8 @@ implements SpatialIndex<Key, ID, Content>,
             visitor.leaveNode(spatialNode, level, childCount);
 
             // Process breadth-first queue (a no-op when this call is itself inside the drain)
-            if (strategy == TraversalStrategy.BREADTH_FIRST || strategy == TraversalStrategy.LEVEL_ORDER) {
-                processBreadthFirstQueue(visitor, strategy, context, startLevel);
+            if (isBreadthFirst(strategy)) {
+                processBreadthFirstQueue(visitor, strategy, context);
             }
         }
     }

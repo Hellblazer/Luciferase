@@ -139,22 +139,27 @@ class P416PerformanceValidationTest {
         faultHandler.startMonitoring();
 
         // Measure 100 full cycles
+        long startNanos;
+        long endNanos;
         var previousLevel = silenceHandlerLog();
-        var startNanos = System.nanoTime();
-        for (int i = 0; i < 100; i++) {
-            // HEALTHY → SUSPECTED (2 barrier timeouts)
-            faultHandler.reportBarrierTimeout(partitionId);
-            faultHandler.reportBarrierTimeout(partitionId);
+        try {
+            startNanos = System.nanoTime();
+            for (int i = 0; i < 100; i++) {
+                // HEALTHY → SUSPECTED (2 barrier timeouts)
+                faultHandler.reportBarrierTimeout(partitionId);
+                faultHandler.reportBarrierTimeout(partitionId);
 
-            // SUSPECTED → FAILED (time advancement + check)
-            clock.advance(600); // Past 500ms failureConfirmationMs
-            faultHandler.checkTimeouts();
+                // SUSPECTED → FAILED (time advancement + check)
+                clock.advance(600); // Past 500ms failureConfirmationMs
+                faultHandler.checkTimeouts();
 
-            // FAILED → HEALTHY (recovery)
-            faultHandler.notifyRecoveryComplete(partitionId, true);
+                // FAILED → HEALTHY (recovery)
+                faultHandler.notifyRecoveryComplete(partitionId, true);
+            }
+            endNanos = System.nanoTime();
+        } finally {
+            restoreHandlerLog(previousLevel);
         }
-        var endNanos = System.nanoTime();
-        restoreHandlerLog(previousLevel);
 
         var cycles = 100;
         var transitionsPerCycle = 3; // SUSPECTED, FAILED, HEALTHY
@@ -422,25 +427,29 @@ class P416PerformanceValidationTest {
         clock.advance(600);
         faultHandler.checkTimeouts();
 
-        var previousLevel = silenceHandlerLog();
-
         // Measure 1000 recovery cycles
-        var startNanos = System.nanoTime();
-        for (int cycle = 0; cycle < 50; cycle++) {
-            // Recover all
-            for (var id : partitions) {
-                faultHandler.notifyRecoveryComplete(id, true);
+        long startNanos;
+        long endNanos;
+        var previousLevel = silenceHandlerLog();
+        try {
+            startNanos = System.nanoTime();
+            for (int cycle = 0; cycle < 50; cycle++) {
+                // Recover all
+                for (var id : partitions) {
+                    faultHandler.notifyRecoveryComplete(id, true);
+                }
+                // Fail all again
+                for (var id : partitions) {
+                    faultHandler.reportBarrierTimeout(id);
+                    faultHandler.reportBarrierTimeout(id);
+                }
+                clock.advance(600);
+                faultHandler.checkTimeouts();
             }
-            // Fail all again
-            for (var id : partitions) {
-                faultHandler.reportBarrierTimeout(id);
-                faultHandler.reportBarrierTimeout(id);
-            }
-            clock.advance(600);
-            faultHandler.checkTimeouts();
+            endNanos = System.nanoTime();
+        } finally {
+            restoreHandlerLog(previousLevel);
         }
-        var endNanos = System.nanoTime();
-        restoreHandlerLog(previousLevel);
 
         var totalRecoveries = 50 * 20; // 50 cycles x 20 partitions
         var elapsedSeconds = (endNanos - startNanos) / 1_000_000_000.0;
@@ -456,8 +465,9 @@ class P416PerformanceValidationTest {
 
     /**
      * The handler logs an INFO line per recovery and a WARN line per failure, and the test logback config writes
-     * them to the console and to a file. Measured with that on, the throughput loops ran at about 1,400
-     * recoveries/s and 190 us per transition: log I/O, not the handler. The bounds are on the handler, so the
+     * them to the console and to a file. Measured with that on (loaded laptop, 2026-12-20), the throughput loops ran
+     * at about 1,400 recoveries/s and 120 to 190 us per transition, and with it off at 373,000/s and 0.5 us: log I/O,
+     * not the handler. The bounds are on the handler, so the
      * measured loops switch its logger off (it logs each FAILED partition at ERROR) and put the level back
      * after (Luciferase-uudjf).
      */

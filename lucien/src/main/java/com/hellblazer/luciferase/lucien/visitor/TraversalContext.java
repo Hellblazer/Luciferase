@@ -33,6 +33,7 @@ public class TraversalContext<Key extends SpatialKey<Key>, ID extends EntityID> 
     private final Deque<Key>        nodeQueue;
     private final Map<Key, Integer> nodeLevels;
     private final Map<Key, Key>     nodeParents;
+    private final Map<Key, Integer> nodeStartLevels;
     private       boolean           draining;
     private       int               nodesVisited;
     private       int               entitiesVisited;
@@ -42,6 +43,7 @@ public class TraversalContext<Key extends SpatialKey<Key>, ID extends EntityID> 
         this.nodeQueue = new ArrayDeque<>();
         this.nodeLevels = new HashMap<>();
         this.nodeParents = new HashMap<>();
+        this.nodeStartLevels = new HashMap<>();
         this.nodesVisited = 0;
         this.entitiesVisited = 0;
     }
@@ -164,11 +166,35 @@ public class TraversalContext<Key extends SpatialKey<Key>, ID extends EntityID> 
      * @param parentIndex The node it was reached from, or null
      */
     public void pushNode(Key nodeIndex, int level, Key parentIndex) {
+        pushNode(nodeIndex, level, parentIndex, level);
+    }
+
+    /**
+     * Append a node to the traversal queue, remembering the node it was reached from and the level of the node the
+     * traversal started from (the depth limit of {@link TreeVisitor#getMaxDepth()} counts from it).
+     *
+     * @param nodeIndex   The spatial index of the node
+     * @param level       The reported level of the node (see {@link TreeVisitor})
+     * @param parentIndex The node it was reached from, or null
+     * @param startLevel  The reported level of the start node this node descends from
+     */
+    public void pushNode(Key nodeIndex, int level, Key parentIndex, int startLevel) {
         nodeQueue.addLast(nodeIndex);
         nodeLevels.put(nodeIndex, level);
+        nodeStartLevels.put(nodeIndex, startLevel);
         if (parentIndex != null) {
             nodeParents.put(nodeIndex, parentIndex);
         }
+    }
+
+    /**
+     * Get the reported level of the start node a queued node descends from.
+     *
+     * @param nodeIndex The spatial index of the node
+     * @return The start level, or -1 if the node was never queued
+     */
+    public int getNodeStartLevel(Key nodeIndex) {
+        return nodeStartLevels.getOrDefault(nodeIndex, -1);
     }
 
     /**
@@ -204,6 +230,7 @@ public class TraversalContext<Key extends SpatialKey<Key>, ID extends EntityID> 
         nodeQueue.clear();
         nodeLevels.clear();
         nodeParents.clear();
+        nodeStartLevels.clear();
         draining = false;
         nodesVisited = 0;
         entitiesVisited = 0;

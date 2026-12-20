@@ -10,7 +10,7 @@ dtet numbering; see [AABT_12DOP_EXACT_CONTAINMENT.md](AABT_12DOP_EXACT_CONTAINME
 
 ## Motivation
 
-RDR-001 demonstrated that exact tetrahedral geometry (SAT intersection) is 10-100x slower than AABB comparisons, despite achieving 50-80% candidate reduction. The per-test cost of SAT (~100 ops) swamps the savings from fewer candidates.
+RDR-001 reported that exact tetrahedral geometry (SAT intersection) is slower than AABB comparisons and that the candidate reduction did not pay for it. Its figures (a 10-100x slowdown, a 50-80% candidate reduction) were never measured; `AABTvAABBBenchmark` on 2026-12-20 measured 50% fewer candidates for a half-cell tet query and none for queries of 2 cells or more (see `PERFORMANCE_METRICS_MASTER.md`, "AABT traversal"). The per-test cost of SAT (~100 ops) is the reason to look for a cheaper test.
 
 This document explores an alternative: work in a **tetrahedral coordinate system** where bounding volumes are "axis-aligned" — meaning they reduce to simple min/max comparisons, exactly like AABBs in orthogonal coordinates.
 

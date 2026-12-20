@@ -257,8 +257,8 @@ public class TetreeCollisionPerformanceTest {
 
             long insertStartTime = System.nanoTime();
             // Level 13 (cell 256) for a 1000-wide world. At level 10 (cell 2048) every entity shares one node and
-            // findAllCollisions tests all n^2/2 pairs there (4.4 s for 1000 entities): that measures the pair
-            // test, not how the tetree scales (Luciferase-uudjf).
+            // findAllCollisions tests all n^2/2 pairs there (4.4 s for 1000 entities, loaded laptop, 2026-12-20):
+            // that measures the pair test, not how the tetree scales (Luciferase-uudjf).
             insertRandomEntities(entityCount, 1000f, (byte) 13);
             long insertTime = System.nanoTime() - insertStartTime;
 

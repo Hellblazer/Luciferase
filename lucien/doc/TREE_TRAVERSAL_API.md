@@ -40,7 +40,7 @@ those totals are not known in advance.
 - `PRE_ORDER`: the same visiting order as `DEPTH_FIRST`.
 - `POST_ORDER`: visits a node's children first, then `visitNode` for the node, then its entities, then `leaveNode`. Because the children are already visited, a `false` from `visitNode` cannot skip them. It skips only that node's entity visits and `leaveNode`.
 - `IN_ORDER`: treated as `PRE_ORDER`, because spatial trees have no left and right child.
-- `BREADTH_FIRST` and `LEVEL_ORDER`: a FIFO queue of pending nodes, drained level by level. A node's children are queued when the node is visited, so `leaveNode` runs before they are visited, and `childCount` counts the children queued. `visitNode` receives the same `parentIndex` as under the other strategies.
+- `BREADTH_FIRST` and `LEVEL_ORDER`: a FIFO queue of pending nodes. `traverse` queues every root before it drains the queue once, so the reported levels never decrease across roots. `traverseRegion` queues all the region's nodes, shallowest first, and drains once; each region node reports its own key level, and its descendants follow in queue order. `traverseFrom` queues its one start node. A node's children are queued when the node is visited, so `leaveNode` runs before they are visited, and `childCount` counts the children queued. `visitNode` receives the same `parentIndex` as under the other strategies.
 
 Under every strategy except `POST_ORDER`, `visitNode` runs before the node's children are processed, so it sees a parent
 before its children. Under `POST_ORDER` the order is reversed.
@@ -66,7 +66,10 @@ void traverseFrom(TreeVisitor<Key, ID, Content> visitor, TraversalStrategy strat
 void traverseRegion(TreeVisitor<Key, ID, Content> visitor, Spatial region, TraversalStrategy strategy);
 ```
 
-- `traverse` starts from the index's root nodes (`getRootNodes()`) and visits the whole tree.
+- `traverse` starts from the index's root nodes (`getRootNodes()`) and visits the nodes reachable from them through
+  `getChildNodes`. The roots are the minimum-level nodes, and the children of a node are the nodes one level below it. A
+  node with no ancestor chain down from a minimum-level node is not visited: for example, entities inserted at levels 10
+  and 12 in different places leave the level-12 node unreached. Use `traverseRegion` to reach every node in a region.
 - `traverseFrom` starts at one node. If the node does not exist, the visitor gets `beginTraversal(0, 0)` and
   `endTraversal(0, 0)`, and nothing else.
 - `traverseRegion` runs `spatialRangeQuery` for the region and starts a traversal at each node the query returns,

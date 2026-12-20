@@ -77,15 +77,18 @@ public class OctreeUpdateOperationTest {
 
         // Warm the update path on a second tree first: 100 updates are too few to measure from a cold JVM
         // (the first calls load and interpret the code), and the measured tree must still start from the
-        // positions above.
+        // positions above. A level-12 cell is 512 wide, so each warm-up round moves every entity by 1000 and back,
+        // which crosses cells like the measured loop below.
         Octree<LongEntityID, String> warm = new Octree<>(new SequentialLongIDGenerator());
         LongEntityID[] warmIds = new LongEntityID[entityCount];
         for (int round = 0; round < 20; round++) {
+            float shift = round % 2 == 0 ? 1000f : 0f;
             for (int i = 0; i < entityCount; i++) {
                 if (round == 0) {
                     warmIds[i] = warm.insert(positions[i], level, "Warm" + i);
                 }
-                warm.updateEntity(warmIds[i], new Point3f(positions[i].x + round, positions[i].y, positions[i].z), level);
+                warm.updateEntity(warmIds[i], new Point3f(positions[i].x + shift, positions[i].y + shift,
+                                                          positions[i].z + shift), level);
             }
         }
 

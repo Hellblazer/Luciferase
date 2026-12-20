@@ -889,11 +889,11 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
      *       {@link Tet} queries; exact 12-DOP box-vs-tet test for {@link Spatial.aabt.Box} queries).</li>
      * </ol>
      *
-     * <p>For {@link Tet} queries the 12-DOP tet-vs-tet test removes AABB false positives. The reduction
-     * depends on the query size: {@code AABTvAABBBenchmark} (2026-12-20) measured 50% fewer candidates
-     * for a query half a cell wide and none for queries two or more cells wide, so no fixed reduction
-     * can be claimed. The test is conservative, not exact: it never drops a truly intersecting node, and it may keep some disjoint ones because the
-     * edge-edge separating axes are not tested (see {@link Tet#mayIntersectTet12DOP(Tet)}). The returned
+     * <p>For {@link Tet} queries the 12-DOP tet-vs-tet test removes AABB false positives, but how many it removes has
+     * not been measured for this method: {@code AABTvAABBBenchmark} measures {@link Tet#intersectingBound}, a box-vs-tet
+     * test against the query's AABB, not this tet-vs-tet filter over tree nodes, so its figures do not apply here. The
+     * test is conservative, not exact: it never drops a truly intersecting node, and it may keep some disjoint ones
+     * because the edge-edge separating axes are not tested (see {@link Tet#mayIntersectTet12DOP(Tet)}). The returned
      * node set is therefore a superset of the nodes that truly intersect a {@link Tet} query, and the nodes
      * are not refined further here; {@link #findCollisionsInRegion(Spatial)} refines each entity exactly.</p>
      *
@@ -932,7 +932,7 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
      *
      * <p>When {@code region} is a {@link Spatial.aabt} (e.g., a {@link Tet}), this override uses
      * {@link #boundingFiltered(Spatial.aabt)} instead of plain AABB traversal to drop false-positive
-     * candidate nodes for tet-shaped queries (the reduction depends on query size, see
+     * candidate nodes for tet-shaped queries (the size of the reduction has not been measured for this method, see
      * {@link #boundingFiltered(Spatial.aabt)}); entities are then refined exactly.  For all other
      * {@link Spatial} types, it
      * delegates to the base-class AABB path.</p>
