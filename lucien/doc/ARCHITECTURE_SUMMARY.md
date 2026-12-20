@@ -13,7 +13,7 @@ how the packages are laid out. For design detail see [LUCIEN_ARCHITECTURE.md](./
 
 Counted 2026-12-16 from `lucien/src/main/java` (HEAD):
 
-- 288 Java source files in 28 packages (root package plus 27 subpackages). It was 299 before Luciferase-8znoq.27
+- 289 Java source files in 28 packages (root package plus 27 subpackages). It was 299 before Luciferase-8znoq.27
   removed 11 unreferenced classes.
 - 12 further classes under `lucien-distributed/src/main/java` (3 in `balancing/grpc`, 9 in `forest/ghost/grpc`). These are
   not part of the lucien module jar.
@@ -69,7 +69,7 @@ Counts are main-source file counts at HEAD, 2026-12-16.
 | `octree` | 5 | `Octree`, `MortonKey`, `Octant`, `OctreeBalancer`, `OctreeSubdivisionStrategy` |
 | `octree/internal` | 1 | `NodeDistance` |
 | `sfc` | 5 | `SFCArrayIndex`, `LitmaxBigmin`, `MortonTraversal`, `SFCInterval`, `SFCTraversal` |
-| `tetree` | 28 | `Tetree`, `TetreeKey` and its variants, `Tet`, `BeySubdivision`, `TetreeConnectivity`, range iterators |
+| `tetree` | 29 | `Tetree`, `TetreeKey` and its variants, `Tet`, `BeySubdivision`, `TetreeConnectivity`, range iterators |
 | `tetree/internal` | 1 | `TetDistance` |
 | `prism` | 9 | `Prism`, `PrismKey`, `Triangle`, `Line`, collision and ray helpers |
 | `pyramid` | 10 | `PyramidIndex`, `PyramidKey` and codec/serde classes, `PyramidNeighborDetector`, `Pyramid` |
