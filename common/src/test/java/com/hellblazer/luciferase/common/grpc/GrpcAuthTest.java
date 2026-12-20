@@ -46,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -112,6 +113,33 @@ class GrpcAuthTest {
         var bundle = GrpcCredentialFactory.serverAuth(testKey(), testCertificate(), acceptingVerifier("m1"));
         assertNotNull(bundle.credentials(), "bundle must carry server credentials");
         assertNotNull(bundle.interceptor(), "bundle must carry the matching interceptor");
+    }
+
+    @Test
+    void insecureOptOutIsExplicitAndHasNoInterceptor() {
+        var optOut = GrpcCredentialFactory.ServerAuth.insecure();
+        assertTrue(optOut.isInsecure(), "the opt-out is reported as insecure");
+        assertNull(optOut.interceptor(), "plaintext has no peer to authenticate, so no interceptor");
+        assertTrue(GrpcCredentialFactory.isInsecure(GrpcCredentialFactory.insecureServer()));
+        assertTrue(GrpcCredentialFactory.isInsecure(GrpcCredentialFactory.insecureChannel()));
+    }
+
+    @Test
+    void mtlsCredentialsAreNotInsecure() throws Exception {
+        var key = testKey();
+        var cert = testCertificate();
+        assertFalse(GrpcCredentialFactory.isInsecure(GrpcCredentialFactory.mtlsServer(key, cert)));
+        assertFalse(GrpcCredentialFactory.isInsecure(GrpcCredentialFactory.mtlsChannel(key, cert)));
+        assertFalse(GrpcCredentialFactory.serverAuth(key, cert, acceptingVerifier("m1")).isInsecure(),
+                    "a bundle built from a certificate and a verifier is not the opt-out");
+    }
+
+    @Test
+    void secureCredentialsWithoutInterceptorAreRefused() throws Exception {
+        // trust-any mTLS credentials with no verifier behind them would be encrypted but UNAUTHENTICATED
+        var credentials = GrpcCredentialFactory.mtlsServer(testKey(), testCertificate());
+        assertThrows(IllegalArgumentException.class, () -> new GrpcCredentialFactory.ServerAuth(credentials, null));
+        assertThrows(NullPointerException.class, () -> new GrpcCredentialFactory.ServerAuth(null, null));
     }
 
     // ---- PeerAuthInterceptor --------------------------------------------------------------------

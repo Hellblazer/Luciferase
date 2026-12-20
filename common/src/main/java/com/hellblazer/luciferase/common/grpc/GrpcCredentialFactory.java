@@ -33,6 +33,7 @@ import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.security.PrivateKey;
+import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.Objects;
 
@@ -84,9 +85,8 @@ public final class GrpcCredentialFactory {
      * enforced only at the server (the server verifies the client). The client therefore has no
      * cryptographic assurance that the endpoint it dialed is a real cluster member — it relies on the
      * endpoint address being trusted (e.g. resolved from the Fireflies view). Symmetric client-side
-     * verification is part of the RDR-005 pre-implementation spike (the {@code FirefliesPeerVerifier} work);
-     * until it lands, treat {@code mtlsChannel} as "encrypt + present my identity," not "authenticate the
-     * server."
+     * verification is {@link #mtlsChannel(PrivateKey, X509Certificate, PeerVerifier)}; use this overload only
+     * where "encrypt + present my identity" is enough, not "authenticate the server."
      */
     public static ChannelCredentials mtlsChannel(PrivateKey key, X509Certificate certificate) {
         Objects.requireNonNull(key, "key");
@@ -98,10 +98,66 @@ public final class GrpcCredentialFactory {
     }
 
     /**
+     * Channel credentials presenting {@code certificate}/{@code key} for mutual TLS that also <b>verify the server</b>:
+     * the TLS handshake fails unless {@code serverVerifier} vouches for the certificate the server presents. With a
+     * {@link PeerVerifier} that proves key-possession for a current cluster member (the Fireflies verifier), the
+     * client knows the endpoint it dialed is a member, not whatever answers at that address.
+     * <p>
+     * Prefer this over {@link #mtlsChannel(PrivateKey, X509Certificate)}, which trusts any server certificate.
+     */
+    public static ChannelCredentials mtlsChannel(PrivateKey key, X509Certificate certificate,
+                                                 PeerVerifier serverVerifier) {
+        Objects.requireNonNull(key, "key");
+        Objects.requireNonNull(certificate, "certificate");
+        Objects.requireNonNull(serverVerifier, "serverVerifier");
+        return TlsChannelCredentials.newBuilder()
+                                    .keyManager(keyManagers(key, certificate))
+                                    .trustManager(new VerifyingServerTrustManager(serverVerifier))
+                                    .build();
+    }
+
+    /**
      * The two halves of server-side mTLS auth that must always be used together: the transport
      * {@link ServerCredentials} and the {@link PeerAuthInterceptor} that actually authenticates peers.
      */
     public record ServerAuth(ServerCredentials credentials, PeerAuthInterceptor interceptor) {
+
+        /**
+         * The interceptor may be {@code null} only for {@link InsecureServerCredentials} (the explicit plaintext
+         * opt-out, {@link #insecure()}). Any other credentials without an interceptor would be an encrypted but
+         * unauthenticated server, so that combination is refused at construction.
+         */
+        public ServerAuth {
+            Objects.requireNonNull(credentials, "credentials");
+            if (interceptor == null && !GrpcCredentialFactory.isInsecure(credentials)) {
+                throw new IllegalArgumentException(
+                    "secure server credentials require a PeerAuthInterceptor; use ServerAuth.insecure() to opt out");
+            }
+        }
+
+        /**
+         * The explicit plaintext, unauthenticated opt-out for tests and loopback development. Components that
+         * receive it log a warning (RDR-005); production code must use
+         * {@link GrpcCredentialFactory#serverAuth(PrivateKey, X509Certificate, PeerVerifier)}.
+         */
+        public static ServerAuth insecure() {
+            return new ServerAuth(InsecureServerCredentials.create(), null);
+        }
+
+        /** True when this bundle is plaintext (no transport security, no peer authentication). */
+        public boolean isInsecure() {
+            return GrpcCredentialFactory.isInsecure(credentials);
+        }
+    }
+
+    /** True when {@code credentials} are plaintext. */
+    public static boolean isInsecure(ServerCredentials credentials) {
+        return credentials instanceof InsecureServerCredentials;
+    }
+
+    /** True when {@code credentials} are plaintext. */
+    public static boolean isInsecure(ChannelCredentials credentials) {
+        return credentials instanceof InsecureChannelCredentials;
     }
 
     /**
@@ -147,6 +203,65 @@ public final class GrpcCredentialFactory {
             return factory.getKeyManagers();
         } catch (GeneralSecurityException | IOException e) {
             throw new IllegalStateException("Unable to build key manager from member certificate", e);
+        }
+    }
+
+    /**
+     * Client-side trust manager that accepts a server certificate only when the injected {@link PeerVerifier}
+     * verifies it. Like {@link #ACCEPT_ANY_CERT} it is an {@link X509ExtendedTrustManager} with no endpoint
+     * identification (the dialed host is not a trust principal; the verifier decides). It is never used to accept
+     * client certificates.
+     */
+    private static final class VerifyingServerTrustManager extends X509ExtendedTrustManager {
+        private final PeerVerifier verifier;
+
+        VerifyingServerTrustManager(PeerVerifier verifier) {
+            this.verifier = verifier;
+        }
+
+        private void verify(X509Certificate[] chain) throws CertificateException {
+            if (chain == null || chain.length == 0 || verifier.verifiedIdentity(chain[0]).isEmpty()) {
+                throw new CertificateException("server certificate failed peer verification");
+            }
+        }
+
+        @Override
+        public void checkServerTrusted(X509Certificate[] chain, String authType) throws CertificateException {
+            verify(chain);
+        }
+
+        @Override
+        public void checkServerTrusted(X509Certificate[] chain, String authType, Socket socket)
+        throws CertificateException {
+            verify(chain);
+        }
+
+        @Override
+        public void checkServerTrusted(X509Certificate[] chain, String authType, SSLEngine engine)
+        throws CertificateException {
+            verify(chain);
+        }
+
+        @Override
+        public void checkClientTrusted(X509Certificate[] chain, String authType) throws CertificateException {
+            throw new CertificateException("client certificates are not accepted by a client trust manager");
+        }
+
+        @Override
+        public void checkClientTrusted(X509Certificate[] chain, String authType, Socket socket)
+        throws CertificateException {
+            throw new CertificateException("client certificates are not accepted by a client trust manager");
+        }
+
+        @Override
+        public void checkClientTrusted(X509Certificate[] chain, String authType, SSLEngine engine)
+        throws CertificateException {
+            throw new CertificateException("client certificates are not accepted by a client trust manager");
+        }
+
+        @Override
+        public X509Certificate[] getAcceptedIssuers() {
+            return new X509Certificate[0];
         }
     }
 
