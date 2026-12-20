@@ -165,8 +165,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CACHE_KEY: luciferase-maven-${{ github.sha }}
         run: |
+          # A failing gh call (a missing `actions: read`, a rate limit) fails the step at once and
+          # prints gh's message; only "no entry yet" is waited out.
           for attempt in $(seq 1 24); do
-            n=$(gh cache list --repo "$GITHUB_REPOSITORY" --key "$CACHE_KEY" --json key --jq 'length' 2> /dev/null || echo 0)
+            n=$(gh cache list --repo "$GITHUB_REPOSITORY" --key "$CACHE_KEY" --json key --jq 'length') || {
+              echo "::error::gh cache list failed (is 'actions: read' granted to this job?)"
+              exit 1
+            }
             if [ "$n" -ge 1 ]; then
               echo "cache $CACHE_KEY present after $attempt check(s)"
               exit 0

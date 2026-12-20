@@ -6,7 +6,7 @@ name: Weekly Integration (failsafe)
 # maven.yml calls surefire:test directly, and surefire excludes these classes, so
 # without this job they never run anywhere in CI. Five of them also carry
 # @DisabledIfEnvironmentVariable(CI=true) because child-JVM timing is not
-# deterministic on shared runners (Luciferase-8znoq.54). GitHub sets CI=true on every
+# deterministic on shared runners (see simulation/doc/DISABLED_TESTS_POLICY.md). GitHub sets CI=true on every
 # runner, so this job overrides it to "false"; otherwise every test would be
 # skipped and the job would pass having verified nothing.
 #

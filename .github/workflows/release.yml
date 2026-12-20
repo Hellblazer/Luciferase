@@ -10,7 +10,8 @@ on:
         description: 'Next development version (e.g., 0.2.0-SNAPSHOT)'
         required: true
 
-# Two releases never run at once, and a queued one is never cancelled.
+# Two releases never run at once, and a running release is never cancelled. With cancel-in-progress
+# false only one release can wait: a third dispatch replaces the pending second, which is cancelled.
 concurrency:
   group: release
   cancel-in-progress: false

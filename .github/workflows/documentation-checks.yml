@@ -7,6 +7,9 @@ on:
   pull_request:
     paths:
       - '**.md'
+      - '.markdownlintignore'
+      - '.github/markdownlint-config.json'
+      - '.github/markdown-link-check-config.json'
       - 'scripts/validate-documentation.sh'
       - '.github/workflows/documentation-checks.yml'
   push:
