@@ -12,6 +12,9 @@ on:
       - 'render/src/main/java/**/esvo/core/**'
       - 'render/src/main/java/**/esvt/core/**'
       - 'render/src/test/java/**/gpu/**'
+      # A dependency change in render or the root pom can break the Mesa job (Luciferase-8znoq.66).
+      - 'render/pom.xml'
+      - 'pom.xml'
       - '.github/workflows/gpu-shader-validation.yml'
   pull_request:
     branches: [main]
@@ -21,6 +24,9 @@ on:
       - 'render/src/main/java/**/esvo/core/**'
       - 'render/src/main/java/**/esvt/core/**'
       - 'render/src/test/java/**/gpu/**'
+      # A dependency change in render or the root pom can break the Mesa job (Luciferase-8znoq.66).
+      - 'render/pom.xml'
+      - 'pom.xml'
       - '.github/workflows/gpu-shader-validation.yml'
 
 jobs:
