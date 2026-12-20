@@ -464,42 +464,44 @@ class SimulationBubbleTest {
                           "5 churn cycles completed successfully");
     }
 
+    /**
+     * Cleanup drops the velocity-cache entries of entities that are gone and keeps the others. It runs directly
+     * after deterministic {@code step()} calls; the old form started the controller and slept 31 seconds for the
+     * 1800-tick cycle to come round (Luciferase-mklrp).
+     */
     @Test
-    @DisabledIfEnvironmentVariable(
-        named = "CI",
-        matches = "true",
-        disabledReason = "Long-running test (30+ seconds) to validate periodic cleanup. " +
-                         "Cleanup runs every 1800 ticks (30s at 60fps). " +
-                         "Manual validation test, not for CI."
-    )
-    void testPeriodicCleanupTriggersCorrectly() throws Exception {
+    void testCleanupDropsVelocitiesOfRemovedEntities() {
         var behavior = new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f, WorldBounds.DEFAULT);
         simulation = new SimulationBubble(bubble, behavior);
-
-        // Add and remove entities to create stale velocity cache entries
         for (int i = 0; i < 20; i++) {
             bubble.addEntity("temp-" + i, new Point3f(100, 100, 100), null);
         }
+        simulation.step(0.016f);
+        var total = bubble.entityCount();
+        assertEquals(total, simulation.velocityCacheSize(), "a step caches one velocity per entity");
 
-        simulation.start();
-        Thread.sleep(1000);  // Let entities be processed
-
-        // Remove half the entities to create stale entries
-        var entities = bubble.getAllEntityRecords();
-        for (int i = 0; i < entities.size() / 2; i++) {
-            bubble.removeEntity(entities.get(i).id());
+        var records = bubble.getAllEntityRecords();
+        var removed = records.size() / 2;
+        for (int i = 0; i < removed; i++) {
+            bubble.removeEntity(records.get(i).id());
         }
+        assertEquals(total, simulation.velocityCacheSize(), "removal alone leaves stale entries");
 
-        // Wait for cleanup cycle (1800 ticks = ~28.8 seconds at 16ms/tick)
-        Thread.sleep(31000);
+        simulation.cleanupRemovedEntities();
 
-        simulation.stop();
+        assertEquals(total - removed, bubble.entityCount());
+        assertEquals(total - removed, simulation.velocityCacheSize(),
+                     "cleanup drops exactly the removed entities' entries");
+    }
 
-        // Verify cleanup ran
-        assertTrue(simulation.getTickCount() >= 1800,
-                  "Should have run at least 1800 ticks to trigger cleanup");
-
-        System.out.println("Periodic cleanup test: " + simulation.getTickCount() +
-                          " ticks completed, cleanup cycle validated");
+    /** The periodic trigger: every 1800 ticks, never at tick 0. */
+    @Test
+    void testCleanupIsDueEvery1800Ticks() {
+        assertFalse(SimulationBubble.cleanupDue(0));
+        assertFalse(SimulationBubble.cleanupDue(1));
+        assertFalse(SimulationBubble.cleanupDue(1799));
+        assertTrue(SimulationBubble.cleanupDue(1800));
+        assertFalse(SimulationBubble.cleanupDue(1801));
+        assertTrue(SimulationBubble.cleanupDue(3600));
     }
 }

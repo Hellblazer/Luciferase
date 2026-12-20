@@ -310,6 +310,16 @@ public class SimulationBubble {
         }
     }
 
+    /** Number of entities the velocity cache holds an entry for (for tests of {@link #cleanupRemovedEntities()}). */
+    int velocityCacheSize() {
+        return velocities.size();
+    }
+
+    /** True when the periodic velocity-cache cleanup runs on this tick: every {@link #CLEANUP_INTERVAL_TICKS} ticks. */
+    static boolean cleanupDue(long tickCount) {
+        return tickCount > 0 && tickCount % CLEANUP_INTERVAL_TICKS == 0;
+    }
+
     /**
      * Advance the simulation by exactly one physics tick, synchronously.
      * <p>
@@ -454,7 +464,7 @@ public class SimulationBubble {
                 }
 
                 // Cleanup removed entities (every 30 seconds at 60fps)
-                if (tickCount % CLEANUP_INTERVAL_TICKS == 0) {
+                if (cleanupDue(tickCount)) {
                     cleanupRemovedEntities();
                 }
             }

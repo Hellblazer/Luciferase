@@ -934,16 +934,6 @@ public class EntityMigrationStateMachine {
     }
 
     /**
-     * Process timed-out migrations against this state machine's own clock (Luciferase-8znoq.72).
-     *
-     * @return Number of entities rolled back
-     * @see #processTimeouts(long)
-     */
-    public int processTimeouts() {
-        return processTimeouts(clock.currentTimeMillis());
-    }
-
-    /**
      * Check for timed-out migrations (Phase 7D.1 Part 2).
      * Only checks entities in transitional states (MIGRATING_OUT, MIGRATING_IN).
      * <p>
