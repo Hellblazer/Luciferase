@@ -44,7 +44,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * the messages. If no collapse is found inside the search window the message says so and gives the counts; widen
  * {@code SEARCH_TICKS} to look further.
  * <p>
- * The first-collapse test runs 780 ticks of 2,000 entities, which takes 8 to 25 seconds on a loaded machine. Its 180-second
+ * The first-collapse test runs 780 ticks of 2,000 entities. It took 8 to 25 seconds in the author's runs on a loaded
+ * laptop (2026-12-20), and the reviewers measured 19 to 45 seconds under heavy load. Its 180-second
  * hang guard is the one exception to the 60-second standard (see {@code TEST_FRAMEWORK_GUIDE.md}); it is not a bound
  * on the speed. The determinism test needs about 60 ticks past the first split and has the standard guard.
  */

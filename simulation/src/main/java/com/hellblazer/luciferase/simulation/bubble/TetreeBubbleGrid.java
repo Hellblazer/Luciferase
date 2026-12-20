@@ -277,6 +277,9 @@ public class TetreeBubbleGrid {
      * ({@code faceNeighbor(faceNeighbor(t,f).face()).tet() == t}), never a shared-vertex count: the
      * Bey-SFC face neighbor is non-conforming (shares 0–3 vertices — see CLAUDE.md). The in-bounds
      * level-{@code L} tet set is finite, so BFS terminates.
+     * <p>
+     * Replacing the bubbles also clears the spatial index, so no entry of a replaced bubble is left in it
+     * (Luciferase-y1llg); the clear happens when the partition is materialized.
      *
      * @param granularityHint granularity hint {@code N} driving level selection — NOT a target count. The
      *                        realized bubble count is the number of in-bounds level-{@code L} tets and

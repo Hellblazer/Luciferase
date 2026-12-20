@@ -502,9 +502,15 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
      * the bubble the rollback restored it to: the destination refused it, held a copy of the id already (its copy
      * stays and the other is dropped), the move failed, or no bubble would take it. A record that a bubble added by
      * the failed operation still held, or that no bubble would take, is declared lost: it is logged in full, its
-     * accountant entry is removed, and the bubble is removed from the grid, so the accountant total and the bubble
-     * total stay equal. After a duplicate or a failed move the accountant and the bubbles can disagree, so the probe's
-     * accountant total can differ from its bubble-side total. Zero in a healthy run.
+     * accountant entry is removed, and the bubble is removed from the grid.
+     * <p>
+     * What this means for the probe's totals: after a rollback the accountant total and the bubble-side total are
+     * equal, whatever the rollback listed, except for an entity it lists because it found no record to move (the
+     * accountant names a bubble for it and no bubble holds it: the accountant total is higher), found no bubble
+     * object to move it between, or found no accountant entry for it. So the totals differ only when this count is
+     * above zero. A declared-lost record lowers both totals by one, and a duplicate keeps one copy, so both leave
+     * the totals equal. Per-bubble counts can differ from the accountant's after a duplicate or a failed move while
+     * the totals stay equal. Zero in a healthy run.
      */
     public int entitiesUnrestored() { return unrestored.get(); }
 

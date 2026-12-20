@@ -8,7 +8,7 @@
 
 On 2026-12-18 the simulation test tree had:
 
-- 31 `@DisabledIfEnvironmentVariable(named = "CI", ...)` annotations in 21 test files, counted with the pattern `scripts/check_ci_coverage.py` uses (`CI_GATE`, applied to the source with comments removed). `TwoNodeExampleTest` lost its gate under Luciferase-8znoq.59. These tests run locally and are skipped in CI.
+- 29 `@DisabledIfEnvironmentVariable(named = "CI", ...)` annotations in 20 test files, counted with the pattern `scripts/check_ci_coverage.py` uses (`CI_GATE`, applied to the source with comments removed). `TwoNodeExampleTest` lost its gate under Luciferase-8znoq.59, and `MultiBubbleLoadTest` lost both of its gates under Luciferase-8znoq.73. These tests run locally and are skipped in CI.
 - 3 `@Disabled` annotations, all on manual benchmarks. They run through `main()` or with JUnit's condition override.
 
 ## Policy
@@ -34,7 +34,7 @@ Manual benchmarks use class- or method-level `@Disabled` with a reason that says
 
 ## Inventory
 
-The 21 files that carry `@DisabledIfEnvironmentVariable`, relative to `simulation/src/test/java/com/hellblazer/luciferase/simulation/`:
+The 20 files that carry `@DisabledIfEnvironmentVariable`, relative to `simulation/src/test/java/com/hellblazer/luciferase/simulation/`:
 
 ```
 animation/VolumeAnimatorGhostTest.java
@@ -47,7 +47,6 @@ causality/EntityMigrationStateMachineConcurrencyTest.java
 causality/EntityMigrationTimeoutIntegrationTest.java
 distributed/grid/GridMultiBubbleSimulationTest.java
 distributed/grid/MultiBubbleGhostSyncTest.java
-distributed/grid/MultiBubbleLoadTest.java
 distributed/grid/PerformanceBenchmark.java
 distributed/integration/GCPauseMeasurementTest.java
 distributed/integration/HeapMonitorTest.java
@@ -73,4 +72,4 @@ The three `@Disabled` benchmarks:
 - `animation/VolumeAnimatorBenchmark.java` (performance benchmark, run manually)
 ## Review
 
-Re-count the annotations when this document is updated. `grep -rn "@DisabledIfEnvironmentVariable" simulation/src/test/java | wc -l` gives 33 on 2026-12-18, because it also counts a javadoc mention (`MultiBubbleSimulationTest`) and the name inside a `disabledReason` string (`P2PGhostChannelTest`, an annotation already counted); the 31 above does not.
+Re-count the annotations when this document is updated. `grep -rn "@DisabledIfEnvironmentVariable" simulation/src/test/java | wc -l` gives 31 on 2026-12-20, because it also counts a javadoc mention (`MultiBubbleSimulationTest`) and the name inside a `disabledReason` string (`P2PGhostChannelTest`, an annotation already counted); the 29 above does not.

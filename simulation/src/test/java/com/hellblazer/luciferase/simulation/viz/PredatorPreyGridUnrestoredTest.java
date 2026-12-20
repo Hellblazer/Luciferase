@@ -36,13 +36,41 @@ class PredatorPreyGridUnrestoredTest {
             assertEquals(1, sim.splitsFailed(), "the split failed");
             assertEquals(1, sim.entitiesUnrestored(), "the demo counted the entity the rollback could not restore");
             assertTrue(sim.probe().accountantValid());
+            var probe = sim.probe();
+            assertEquals(probe.bubbleSideTotal(), probe.accountantTotal(),
+                         "a duplicate keeps one copy: the totals stay equal");
+        }
+    }
+
+    /**
+     * The rollback finds no record to move: the accountant names a child for an entity whose record is gone from every
+     * bubble. This is the case where the accountant's total exceeds the bubbles' total, and the demo counts it.
+     */
+    @Test
+    void aFailedSplitWhoseRollbackFindsNoRecord_isCountedAndIsTheOnlyCaseTheTotalsDiffer() {
+        var accountant = new FailingSplitAccountant();
+        accountant.mode = FailingSplitAccountant.Mode.DROP_RECORD;
+        try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL, accountant)) {
+            accountant.grid = sim.grid();
+            accountant.initial = new ArrayList<>(sim.grid().getAllBubbles());
+
+            for (int i = 0; i < 200 && sim.splitsFailed() == 0; i++) {
+                sim.tick();
+            }
+
+            assertEquals(1, accountant.plantings, "the run must reach a split, or the test shows nothing");
+            assertEquals(1, sim.splitsFailed());
+            assertEquals(1, sim.entitiesUnrestored(), "no record to move is counted");
+            var probe = sim.probe();
+            assertEquals(probe.bubbleSideTotal() + 1, probe.accountantTotal(),
+                         "the accountant names the entity, no bubble holds it");
         }
     }
 
     @Test
     void aCleanFailedSplit_isNotCounted() {
         var accountant = new FailingSplitAccountant();
-        accountant.plant = false;
+        accountant.mode = FailingSplitAccountant.Mode.NONE;
         try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL, accountant)) {
             accountant.grid = sim.grid();
             accountant.initial = new ArrayList<>(sim.grid().getAllBubbles());
@@ -55,6 +83,8 @@ class PredatorPreyGridUnrestoredTest {
             assertEquals(1, sim.splitsFailed());
             assertEquals(0, sim.entitiesUnrestored());
             assertTrue(sim.probe().accountantValid());
+            var probe = sim.probe();
+            assertEquals(probe.bubbleSideTotal(), probe.accountantTotal(), "a clean rollback: the totals are equal");
         }
     }
 
@@ -62,7 +92,9 @@ class PredatorPreyGridUnrestoredTest {
     private static final class FailingSplitAccountant extends EntityAccountant {
         TetreeBubbleGrid grid;
         List<EnhancedBubble> initial = List.of();
-        boolean plant = true;
+        enum Mode { PLANT_COPY, NONE, DROP_RECORD }
+
+        Mode mode = Mode.PLANT_COPY;
         int plantings;
         int failures;
 
@@ -72,10 +104,15 @@ class PredatorPreyGridUnrestoredTest {
                 var removed = initial.stream().filter(b -> grid.getBubbleById(b.id()) == null).findFirst().orElse(null);
                 if (removed != null) {
                     failures++;
-                    if (plant) {
+                    if (mode != Mode.NONE) {
                         for (var bubble : grid.getAllBubbles()) {
                             if (!initial.contains(bubble) && bubble.entityCount() > 0) {
-                                removed.putRecord(bubble.getAllEntityRecords().get(0));
+                                var record = bubble.getAllEntityRecords().get(0);
+                                if (mode == Mode.PLANT_COPY) {
+                                    removed.putRecord(record);   // the removed source holds a copy: a duplicate
+                                } else {
+                                    bubble.takeRecord(record.id());   // the child's record is gone: nothing to move
+                                }
                                 plantings++;
                                 break;
                             }
