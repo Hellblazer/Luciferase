@@ -35,6 +35,11 @@ import java.nio.ByteOrder;
  *   <li>Each set bit in contourMask corresponds to one contour value</li>
  * </ul>
  *
+ * <p>{@code rootType} is the type of node 0. {@link ESVTNodeUnified#CUBE_ROOT_TYPE} (6) marks a tree over the whole
+ * cube: node 0 is a cube root whose child slot k is the root tetrahedron of type k. A value of 0-5 is the older
+ * single-root form, which the readers still draw from one root tetrahedron (one sixth of the cube). Both load from
+ * the same file format.
+ *
  * @author hal.hildebrand
  */
 public record ESVTData(

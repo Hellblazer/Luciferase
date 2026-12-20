@@ -8,8 +8,15 @@
  * - Entry-face-based child ordering for front-to-back traversal
  * - Bey 8-way tetrahedral subdivision
  * - Type propagation for S0-S5 characteristic tetrahedra
+ * - A cube root at node 0 whose six child slots are the type 0-5 root tetrahedra that tile the unit cube
+ *   (Luciferase-r8jrw), and a per-level vertex stack so every node below them is the Bey subdivision of its parent
  *
  * Based on CPU implementation in ESVTTraversal.java
+ *
+ * Status: compiled by glslang (validate-shaders) and by Mesa (mesa-software-test, gating step). The best-effort step
+ * of that job runs ESVTGPUIntegrationTest, which renders a voxel-built sphere (a cube root tree) from five cameras
+ * and compares the lit pixels with the CPU reader's hits. ESVTCubeRootSourcePinTest and ESVTShaderSourcePinTest pin
+ * its text. It needs GL 4.3; macOS stops at 4.1.
  */
 
 // Local workgroup size (8x8 = 64 threads)
@@ -22,6 +29,9 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 const int CAST_STACK_DEPTH = 22;          // 21 levels + root
 const int MAX_RAYCAST_ITERATIONS = 10000;
 const float EPSILON = 1e-7;
+// Slack on the barycentric bounds of a triangle hit, the same as MollerTrumboreIntersection.BOUNDARY_TOLERANCE: a ray
+// in a plane two root tetrahedra share crosses a tetrahedron along edges, where u or v is 0 or u + v is 1
+const float BOUNDARY_TOLERANCE = 1e-5;
 
 // Number of tetrahedron types
 const int TET_TYPES = 6;
@@ -47,6 +57,24 @@ const vec3 SIMPLEX_STANDARD[6][4] = {
     { vec3(0,0,0), vec3(1,1,1), vec3(1,0,1), vec3(0,0,1) }
 };
 
+// The type of a cube root: node 0 of a tree that covers the whole unit cube. Its child slot k (the childMask bit k,
+// k = 0-5) is the root tetrahedron of type k. A tree whose node 0 has a type of 0-5 is the older single-root form:
+// one root tetrahedron from SIMPLEX_STANDARD, one sixth of the cube.
+const int CUBE_ROOT_TYPE = 6;
+
+// CUBE_ROOT_SIMPLEX[6][4]: the six root tetrahedra of the unit cube, path-ordered (vertex 0 the anchor corner,
+// vertex 3 the opposite corner, the two between them along an edge path): the order of Tet.coordinates().
+// ESVTChildGeometry.cubeRootChildVertices and esvt_ray_traversal.cl carry the same table. SIMPLEX_STANDARD above
+// lists the vertices of types 1, 3 and 5 in another order, and Bey children of it are not the lucien tetrahedra.
+const vec3 CUBE_ROOT_SIMPLEX[6][4] = {
+    { vec3(0,0,0), vec3(1,0,0), vec3(1,0,1), vec3(1,1,1) },
+    { vec3(0,0,0), vec3(1,0,0), vec3(1,1,0), vec3(1,1,1) },
+    { vec3(0,0,0), vec3(0,1,0), vec3(1,1,0), vec3(1,1,1) },
+    { vec3(0,0,0), vec3(0,1,0), vec3(0,1,1), vec3(1,1,1) },
+    { vec3(0,0,0), vec3(0,0,1), vec3(0,1,1), vec3(1,1,1) },
+    { vec3(0,0,0), vec3(0,0,1), vec3(1,0,1), vec3(1,1,1) }
+};
+
 // PARENT_TYPE_TO_CHILD_TYPE[6][8] - child type from parent type (Bey-indexed)
 // [parentType][beyIdx] -> childType. Matches esvt_ray_traversal.cl PARENT_TYPE_TO_CHILD_TYPE.
 const int PARENT_TYPE_TO_CHILD_TYPE[6][8] = {
@@ -60,7 +88,7 @@ const int PARENT_TYPE_TO_CHILD_TYPE[6][8] = {
 
 // INDEX_TO_BEY_NUMBER[6][8] - converts Morton child index to Bey child ID (Luciferase-g51tc P3 fix)
 // ESVT stores children in Morton order; Bey subdivision uses a different ordering.
-// getChildVertices and PARENT_TYPE_TO_CHILD_TYPE are both Bey-indexed.
+// getChildVerticesFromParent converts it to a Bey index for the parent type; PARENT_TYPE_TO_CHILD_TYPE is Bey-indexed.
 // hasChild/isChildLeaf/getChildIndex read Morton-ordered bitsets — use raw childIdx there.
 // Copied verbatim from esvt_ray_traversal.cl INDEX_TO_BEY_NUMBER (lines 121-128).
 // [parentType][mortonIdx] -> beyIdx
@@ -201,9 +229,10 @@ int getTetType(uvec2 node) {
     return int((node.y >> 1) & 0x7u);
 }
 
-// Check if node is valid (bit 31 of child descriptor)
+// A node is valid when it has a child or a leaf: childMask (bits 8-15) or leafMask (bits 0-7) is non-zero. Bit 31 is
+// the top bit of the child pointer (bits 17-31), not a valid flag. The Java layout and the kernel use the same rule.
 bool isValid(uvec2 node) {
-    return (node.x & 0x80000000u) != 0u;
+    return ((node.x >> 8) & 0xFFu) != 0u || (node.x & 0xFFu) != 0u;
 }
 
 // Get child mask (bits 8-15 of child descriptor)
@@ -379,14 +408,14 @@ TriangleHit intersectTriangle(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v1, vec
     vec3 s = rayOrigin - v0;
     float u = f * dot(s, h);
 
-    if (u < 0.0 || u > 1.0) {
+    if (u < -BOUNDARY_TOLERANCE || u > 1.0 + BOUNDARY_TOLERANCE) {
         return result;
     }
 
     vec3 q = cross(s, edge1);
     float v = f * dot(rayDir, q);
 
-    if (v < 0.0 || u + v > 1.0) {
+    if (v < -BOUNDARY_TOLERANCE || u + v > 1.0 + BOUNDARY_TOLERANCE) {
         return result;
     }
 
@@ -406,6 +435,26 @@ TriangleHit intersectTriangle(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v1, vec
 // RAY-TETRAHEDRON INTERSECTION (TEST ALL 4 FACES)
 // ============================================================================
 
+// True when p is inside the tetrahedron (v0..v3) or within rounding of its boundary: all four barycentric
+// coordinates are at least -1e-5. As in the kernel.
+bool pointInTetrahedron(vec3 p, vec3 v0, vec3 v1, vec3 v2, vec3 v3) {
+    vec3 a = v1 - v0;
+    vec3 b = v2 - v0;
+    vec3 c = v3 - v0;
+    vec3 d = p - v0;
+    vec3 bc = cross(b, c);
+    float det = dot(a, bc);
+    if (abs(det) < 1e-30) {
+        return false;
+    }
+    float inv = 1.0 / det;
+    float l1 = dot(d, bc) * inv;
+    float l2 = dot(a, cross(d, c)) * inv;
+    float l3 = dot(a, cross(b, d)) * inv;
+    float l0 = 1.0 - l1 - l2 - l3;
+    return l0 >= -1e-5 && l1 >= -1e-5 && l2 >= -1e-5 && l3 >= -1e-5;
+}
+
 TetrahedronHit intersectTetrahedron(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v1, vec3 v2, vec3 v3) {
     TetrahedronHit result;
     result.hit = false;
@@ -413,10 +462,12 @@ TetrahedronHit intersectTetrahedron(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v
     result.tExit = -1e30;
     result.entryFace = -1;
     result.exitFace = -1;
+    int hitCount = 0;
 
     // Face 0: opposite v0, triangle (v1, v2, v3)
     TriangleHit tri = intersectTriangle(rayOrigin, rayDir, v1, v2, v3);
     if (tri.hit) {
+        hitCount++;
         if (tri.t < result.tEntry) {
             result.tEntry = tri.t;
             result.entryFace = 0;
@@ -430,6 +481,7 @@ TetrahedronHit intersectTetrahedron(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v
     // Face 1: opposite v1, triangle (v0, v2, v3)
     tri = intersectTriangle(rayOrigin, rayDir, v0, v2, v3);
     if (tri.hit) {
+        hitCount++;
         if (tri.t < result.tEntry) {
             result.tEntry = tri.t;
             result.entryFace = 1;
@@ -443,6 +495,7 @@ TetrahedronHit intersectTetrahedron(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v
     // Face 2: opposite v2, triangle (v0, v1, v3)
     tri = intersectTriangle(rayOrigin, rayDir, v0, v1, v3);
     if (tri.hit) {
+        hitCount++;
         if (tri.t < result.tEntry) {
             result.tEntry = tri.t;
             result.entryFace = 2;
@@ -456,6 +509,7 @@ TetrahedronHit intersectTetrahedron(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v
     // Face 3: opposite v3, triangle (v0, v1, v2)
     tri = intersectTriangle(rayOrigin, rayDir, v0, v1, v2);
     if (tri.hit) {
+        hitCount++;
         if (tri.t < result.tEntry) {
             result.tEntry = tri.t;
             result.entryFace = 3;
@@ -470,11 +524,15 @@ TetrahedronHit intersectTetrahedron(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v
     if (result.entryFace >= 0 && result.exitFace >= 0 && result.tEntry < result.tExit) {
         result.hit = true;
     }
-    // Special case: ray origin inside tetrahedron
-    else if (result.entryFace < 0 && result.exitFace >= 0 && result.tExit > 0) {
+    // Origin inside the tetrahedron: the ray leaves it through one face, so there is one forward hit. One forward
+    // hit is also what a ray gives that grazes a face of a tetrahedron it does not start in (for example a ray
+    // lying in the plane two root tetrahedra share); that is a miss, so the origin must be inside. The kernel and
+    // the CPU reader apply the same rule (Luciferase-r8jrw). entryFace stays the face of the one hit, as in the
+    // kernel.
+    else if (hitCount == 1 && result.exitFace >= 0 && result.tExit > 0.0
+             && pointInTetrahedron(rayOrigin, v0, v1, v2, v3)) {
         result.hit = true;
         result.tEntry = 0.0;
-        result.entryFace = -1;
     }
 
     return result;
@@ -484,14 +542,23 @@ TetrahedronHit intersectTetrahedron(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v
 // GET CHILD VERTICES (BEY SUBDIVISION)
 // ============================================================================
 
-void getChildVertices(int parentType, int beyIdx, float scale, out vec3 cv0, out vec3 cv1, out vec3 cv2, out vec3 cv3) {
-    // Get parent vertices
-    vec3 pv0 = SIMPLEX_STANDARD[parentType][0];
-    vec3 pv1 = SIMPLEX_STANDARD[parentType][1];
-    vec3 pv2 = SIMPLEX_STANDARD[parentType][2];
-    vec3 pv3 = SIMPLEX_STANDARD[parentType][3];
+// A child's vertices from the ACTUAL vertices of its parent (the kernel's pv0..pv3 scheme): the cube root's child
+// slot k is the type-k root tetrahedron; any other child is the Bey child of the parent's vertices picked by the
+// Morton index, converted to a Bey index for the parent's type. The vertex ORDER is the Bey order of
+// ESVTChildGeometry.childVertices (corner children 1-3 put the midpoint first), because a child's own children take
+// their order from it.
+void getChildVerticesFromParent(vec3 pv0, vec3 pv1, vec3 pv2, vec3 pv3, int mortonIdx, int parentType,
+                                out vec3 cv0, out vec3 cv1, out vec3 cv2, out vec3 cv3) {
+    if (parentType == CUBE_ROOT_TYPE) {
+        cv0 = CUBE_ROOT_SIMPLEX[mortonIdx][0];
+        cv1 = CUBE_ROOT_SIMPLEX[mortonIdx][1];
+        cv2 = CUBE_ROOT_SIMPLEX[mortonIdx][2];
+        cv3 = CUBE_ROOT_SIMPLEX[mortonIdx][3];
+        return;
+    }
+    int beyIdx = INDEX_TO_BEY_NUMBER[parentType][mortonIdx];
 
-    // Edge midpoints
+    // Edge midpoints of the parent
     vec3 m01 = (pv0 + pv1) * 0.5;
     vec3 m02 = (pv0 + pv2) * 0.5;
     vec3 m03 = (pv0 + pv3) * 0.5;
@@ -499,33 +566,43 @@ void getChildVertices(int parentType, int beyIdx, float scale, out vec3 cv0, out
     vec3 m13 = (pv1 + pv3) * 0.5;
     vec3 m23 = (pv2 + pv3) * 0.5;
 
-    // Bey children vertices
     switch (beyIdx) {
-        case 0: // Corner at v0
-            cv0 = pv0 * scale; cv1 = m01 * scale; cv2 = m02 * scale; cv3 = m03 * scale;
-            break;
-        case 1: // Corner at v1
-            cv0 = pv1 * scale; cv1 = m01 * scale; cv2 = m12 * scale; cv3 = m13 * scale;
-            break;
-        case 2: // Corner at v2
-            cv0 = pv2 * scale; cv1 = m02 * scale; cv2 = m12 * scale; cv3 = m23 * scale;
-            break;
-        case 3: // Corner at v3
-            cv0 = pv3 * scale; cv1 = m03 * scale; cv2 = m13 * scale; cv3 = m23 * scale;
-            break;
-        case 4: // Octahedral region
-            cv0 = m01 * scale; cv1 = m02 * scale; cv2 = m03 * scale; cv3 = m13 * scale;
-            break;
-        case 5:
-            cv0 = m01 * scale; cv1 = m02 * scale; cv2 = m12 * scale; cv3 = m13 * scale;
-            break;
-        case 6:
-            cv0 = m02 * scale; cv1 = m03 * scale; cv2 = m13 * scale; cv3 = m23 * scale;
-            break;
-        case 7:
-            cv0 = m02 * scale; cv1 = m12 * scale; cv2 = m13 * scale; cv3 = m23 * scale;
-            break;
+        case 0: cv0 = pv0; cv1 = m01; cv2 = m02; cv3 = m03; break;
+        case 1: cv0 = m01; cv1 = pv1; cv2 = m12; cv3 = m13; break;
+        case 2: cv0 = m02; cv1 = m12; cv2 = pv2; cv3 = m23; break;
+        case 3: cv0 = m03; cv1 = m13; cv2 = m23; cv3 = pv3; break;
+        case 4: cv0 = m01; cv1 = m02; cv2 = m03; cv3 = m13; break;
+        case 5: cv0 = m01; cv1 = m02; cv2 = m12; cv3 = m13; break;
+        case 6: cv0 = m02; cv1 = m03; cv2 = m13; cv3 = m23; break;
+        default: cv0 = m02; cv1 = m12; cv2 = m13; cv3 = m23; break;
     }
+}
+
+// The tetrahedron's size: the cube edge, which every tetrahedron of the tree spans (max x minus min x). The CPU
+// reader takes it from the vertices the same way.
+float tetSize(vec3 v0, vec3 v1, vec3 v2, vec3 v3) {
+    return max(max(v0.x, v1.x), max(v2.x, v3.x)) - tetAnchor(v0, v1, v2, v3).x;
+}
+
+// Ray against the unit cube [0,1]^3 (slab method): the root-level test, as in the kernel and ESVTTraversal.
+TetrahedronHit intersectUnitCube(vec3 rayOrigin, vec3 rayDir) {
+    TetrahedronHit result;
+    result.hit = false;
+    result.tEntry = 1e30;
+    result.tExit = -1e30;
+    result.entryFace = 0;
+    result.exitFace = 0;
+    vec3 invDir = 1.0 / rayDir;
+    vec3 t1 = (vec3(0.0) - rayOrigin) * invDir;
+    vec3 t2 = (vec3(1.0) - rayOrigin) * invDir;
+    float tEntry = max(max(min(t1.x, t2.x), min(t1.y, t2.y)), min(t1.z, t2.z));
+    float tExit = min(min(max(t1.x, t2.x), max(t1.y, t2.y)), max(t1.z, t2.z));
+    if (tEntry <= tExit && tExit > 0.0) {
+        result.hit = true;
+        result.tEntry = max(tEntry, 0.0);
+        result.tExit = tExit;
+    }
+    return result;
 }
 
 // ============================================================================
@@ -648,12 +725,14 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
 
     int rootType = getTetType(rootNode);
 
-    // Get root tetrahedron vertices
-    vec3 v0, v1, v2, v3;
-    getRootVertices(rootType, v0, v1, v2, v3);
-
-    // Test ray-root intersection
-    TetrahedronHit rootHit = intersectTetrahedron(ray.origin, ray.direction, v0, v1, v2, v3);
+    // Root geometry. A cube root has no vertices of its own: its child slots are the six root tetrahedra
+    // (getChildVerticesFromParent). A single-root tree starts from the standard simplex of its root type, and only
+    // the part of the cube inside it is drawn. The root-level test is the unit cube either way, as in the kernel.
+    vec3 pv0 = vec3(0.0), pv1 = vec3(0.0), pv2 = vec3(0.0), pv3 = vec3(0.0);
+    if (rootType != CUBE_ROOT_TYPE) {
+        getRootVertices(rootType, pv0, pv1, pv2, pv3);
+    }
+    TetrahedronHit rootHit = intersectUnitCube(ray.origin, ray.direction);
     if (!rootHit.hit) {
         return;
     }
@@ -670,10 +749,16 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
     float tMin = rootHit.tEntry;
     float tMax = rootHit.tExit;
     int scale = CAST_STACK_DEPTH - 1;
-    float scaleExp2 = 1.0;
     // front-to-back: sorted position (index into the sorted visit order per level)
     int sortedPos = 0;
     int iter = 0;
+
+    // Vertex stack (private, per invocation): the parent's four vertices at each level, restored on the way back up.
+    // Shared memory is full (Luciferase-y3l06), so these stay in private memory, as the kernel's StackEntry does.
+    vec3 stackV0[CAST_STACK_DEPTH];
+    vec3 stackV1[CAST_STACK_DEPTH];
+    vec3 stackV2[CAST_STACK_DEPTH];
+    vec3 stackV3[CAST_STACK_DEPTH];
 
     // Global min-t accumulators — updated at every LOD/leaf hit, returned after stack exhaustion
     float bestT = 1e30;
@@ -696,9 +781,12 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
             tMax = stack_tmax[stackBase + scale];
             parentType = stack_type[stackBase + scale];
             entryFace = stack_entryFace[stackBase + scale];
+            pv0 = stackV0[scale];
+            pv1 = stackV1[scale];
+            pv2 = stackV2[scale];
+            pv3 = stackV3[scale];
             // Resume cursor lives in the high nibble of the packed siblingPos slot
             sortedPos = int((uint(stack_siblingPos[stackBase + scale]) >> 28) & 0xFu);
-            scaleExp2 *= 2.0;
             continue;
         }
 
@@ -724,9 +812,8 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                     continue;
                 }
                 // Convert Morton child index to Bey child index for geometry lookups.
-                int scanBeyIdx = INDEX_TO_BEY_NUMBER[parentType][childIdx];
                 vec3 sv0, sv1, sv2, sv3;
-                getChildVertices(parentType, scanBeyIdx, scaleExp2 * 0.5, sv0, sv1, sv2, sv3);
+                getChildVerticesFromParent(pv0, pv1, pv2, pv3, childIdx, parentType, sv0, sv1, sv2, sv3);
                 TetrahedronHit scanHit = intersectTetrahedron(ray.origin, ray.direction, sv0, sv1, sv2, sv3);
                 if (!scanHit.hit) {
                     continue;
@@ -775,9 +862,8 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
 
                 // Re-derive vertices and full intersection result for this child.
                 // hasChild/isChildLeaf/getChildIndex use the Morton-ordered bitset — keep childIdx there.
-                int beyIdx = INDEX_TO_BEY_NUMBER[parentType][childIdx];
                 vec3 cv0, cv1, cv2, cv3;
-                getChildVertices(parentType, beyIdx, scaleExp2 * 0.5, cv0, cv1, cv2, cv3);
+                getChildVerticesFromParent(pv0, pv1, pv2, pv3, childIdx, parentType, cv0, cv1, cv2, cv3);
                 TetrahedronHit childHit = intersectTetrahedron(ray.origin, ray.direction, cv0, cv1, cv2, cv3);
                 if (!childHit.hit) {
                     continue;
@@ -790,12 +876,12 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
 
                 // Check LOD termination
                 float raySize = childHit.tEntry * ray.dir_sz + ray.orig_sz;
-                if (raySize >= scaleExp2 * 0.5) {
+                if (raySize >= tetSize(cv0, cv1, cv2, cv3)) {
                     // LOD termination - voxel small enough
                     // Get child node for contour data
                     uint childNodeIdx = getChildIndex(node, childIdx, parentIdx);
                     uvec2 childNode = esvt.nodes[childNodeIdx];
-                    float childScale = scaleExp2 * 0.5;
+                    float childScale = tetSize(cv0, cv1, cv2, cv3);
 
                     // Apply contour refinement if available
                     ContourRefinement contourRef = refineHitWithContours(
@@ -835,7 +921,7 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                     // Leaf hit - get child node for contour data
                     uint childNodeIdx = getChildIndex(node, childIdx, parentIdx);
                     uvec2 childNode = esvt.nodes[childNodeIdx];
-                    float childScale = scaleExp2 * 0.5;
+                    float childScale = tetSize(cv0, cv1, cv2, cv3);
 
                     // Apply contour refinement if available
                     ContourRefinement contourRef = refineHitWithContours(
@@ -877,16 +963,24 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                 stack_entryFace[stackBase + scale] = entryFace;
                 // Packed slot: resume cursor (si+1) in bits 31-28, sorted order in bits 27-0
                 stack_siblingPos[stackBase + scale] = int((uint(si + 1) << 28) | uint(packedOrder));
+                stackV0[scale] = pv0;
+                stackV1[scale] = pv1;
+                stackV2[scale] = pv2;
+                stackV3[scale] = pv3;
 
-                // Move to child (getChildIndex uses Morton-ordered bitset — use childIdx)
+                // Move to child (getChildIndex uses Morton-ordered bitset — use childIdx); the child's vertices
+                // become the parent vertices, and its type is the one stored in its node (the CPU reader does the
+                // same; under the cube root it is the slot index, which the builder writes)
                 parentIdx = getChildIndex(node, childIdx, parentIdx);
-                // PARENT_TYPE_TO_CHILD_TYPE is Bey-indexed — use beyIdx, not childIdx
-                parentType = PARENT_TYPE_TO_CHILD_TYPE[parentType][beyIdx];
+                parentType = getTetType(esvt.nodes[parentIdx]);
+                pv0 = cv0;
+                pv1 = cv1;
+                pv2 = cv2;
+                pv3 = cv3;
                 entryFace = childHit.entryFace >= 0 ? childHit.entryFace : 0;
                 tMin = childHit.tEntry;
                 tMax = childHit.tExit;
                 scale--;
-                scaleExp2 *= 0.5;
                 sortedPos = 0;
                 descended = true;
                 break;
@@ -901,9 +995,8 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                 int childIdx = (packedOrder >> (21 - si * 3)) & 0x7;
 
                 // Re-derive vertices + re-intersect (resume re-intersects, no stored tEntry)
-                int beyIdx = INDEX_TO_BEY_NUMBER[parentType][childIdx];
                 vec3 cv0, cv1, cv2, cv3;
-                getChildVertices(parentType, beyIdx, scaleExp2 * 0.5, cv0, cv1, cv2, cv3);
+                getChildVerticesFromParent(pv0, pv1, pv2, pv3, childIdx, parentType, cv0, cv1, cv2, cv3);
                 TetrahedronHit childHit = intersectTetrahedron(ray.origin, ray.direction, cv0, cv1, cv2, cv3);
                 if (!childHit.hit) {
                     continue;
@@ -921,12 +1014,12 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
 
                 // Check LOD termination
                 float raySize = childHit.tEntry * ray.dir_sz + ray.orig_sz;
-                if (raySize >= scaleExp2 * 0.5) {
+                if (raySize >= tetSize(cv0, cv1, cv2, cv3)) {
                     // LOD termination - voxel small enough
                     // Get child node for contour data
                     uint childNodeIdx = getChildIndex(node, childIdx, parentIdx);
                     uvec2 childNode = esvt.nodes[childNodeIdx];
-                    float childScale = scaleExp2 * 0.5;
+                    float childScale = tetSize(cv0, cv1, cv2, cv3);
 
                     // Apply contour refinement if available
                     ContourRefinement contourRef = refineHitWithContours(
@@ -966,7 +1059,7 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                     // Leaf hit - get child node for contour data
                     uint childNodeIdx = getChildIndex(node, childIdx, parentIdx);
                     uvec2 childNode = esvt.nodes[childNodeIdx];
-                    float childScale = scaleExp2 * 0.5;
+                    float childScale = tetSize(cv0, cv1, cv2, cv3);
 
                     // Apply contour refinement if available
                     ContourRefinement contourRef = refineHitWithContours(
@@ -1008,16 +1101,24 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                 stack_entryFace[stackBase + scale] = entryFace;
                 // Packed slot: resume cursor (si+1) in bits 31-28, sorted order in bits 27-0
                 stack_siblingPos[stackBase + scale] = int((uint(si + 1) << 28) | uint(packedOrder));
+                stackV0[scale] = pv0;
+                stackV1[scale] = pv1;
+                stackV2[scale] = pv2;
+                stackV3[scale] = pv3;
 
-                // Move to child (getChildIndex uses Morton-ordered bitset — use childIdx)
+                // Move to child (getChildIndex uses Morton-ordered bitset — use childIdx); the child's vertices
+                // become the parent vertices, and its type is the one stored in its node (the CPU reader does the
+                // same; under the cube root it is the slot index, which the builder writes)
                 parentIdx = getChildIndex(node, childIdx, parentIdx);
-                // PARENT_TYPE_TO_CHILD_TYPE is Bey-indexed — use beyIdx, not childIdx
-                parentType = PARENT_TYPE_TO_CHILD_TYPE[parentType][beyIdx];
+                parentType = getTetType(esvt.nodes[parentIdx]);
+                pv0 = cv0;
+                pv1 = cv1;
+                pv2 = cv2;
+                pv3 = cv3;
                 entryFace = childHit.entryFace >= 0 ? childHit.entryFace : 0;
                 tMin = childHit.tEntry;
                 tMax = childHit.tExit;
                 scale--;
-                scaleExp2 *= 0.5;
                 sortedPos = 0;
                 descended = true;
                 break;
@@ -1031,7 +1132,6 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
             }
 
             scale++;
-            scaleExp2 *= 2.0;
 
             if (stack_nodes[stackBase + scale] == 0xFFFFFFFFu) {
                 break;
@@ -1041,6 +1141,10 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
             tMax = stack_tmax[stackBase + scale];
             parentType = stack_type[stackBase + scale];
             entryFace = stack_entryFace[stackBase + scale];
+            pv0 = stackV0[scale];
+            pv1 = stackV1[scale];
+            pv2 = stackV2[scale];
+            pv3 = stackV3[scale];
             // Resume cursor lives in the high nibble of the packed siblingPos slot
             sortedPos = int((uint(stack_siblingPos[stackBase + scale]) >> 28) & 0xFu);
         }

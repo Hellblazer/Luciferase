@@ -72,31 +72,40 @@ export function decodeMorton3D(mortonCode) {
  * Parse a childDescriptor int32 into its component fields.
  *
  * Bit layout (MSB to LSB):
- *   bit 31        : valid flag
- *   bits 30-17    : childPtr (14 bits)
+ *   bits 31-17    : childPtr (15 bits in the Java layout; the low 14 are read here)
  *   bit 16        : far (far-pointer flag)
  *   bits 15-8     : childMask (8 bits)
  *   bits 7-0      : leafMask (8 bits)
+ *
+ * There is no valid flag in the Java layout. Bit 31 is the top bit of the child pointer, and is clear in any tree
+ * whose child pointers are below 16384, so it cannot say whether a node is valid. A node is valid when it has a
+ * child or a leaf (childMask or leafMask non-zero), as in ESVTNodeUnified.isValid, the kernel and the shader
+ * (Luciferase-r8jrw). Before that, `valid` read bit 31, so a tree from the server came out with valid = 0 at node 0.
  *
  * @param {number} bits - Raw uint32 value of the childDescriptor field
  * @returns {{ valid: number, childPtr: number, far: number, childMask: number, leafMask: number }}
  */
 function parseChildDescriptor(bits) {
+    const childMask = (bits >>> 8) & 0xFF;
+    const leafMask  = bits & 0xFF;
     return {
-        valid:     (bits >>> 31) & 1,
+        valid:     (childMask | leafMask) !== 0 ? 1 : 0,
         childPtr:  (bits >>> 17) & 0x3FFF,
         far:       (bits >>> 16) & 1,
-        childMask: (bits >>> 8)  & 0xFF,
-        leafMask:   bits         & 0xFF
+        childMask,
+        leafMask
     };
 }
 
 /**
  * Parse a contourDescriptor int32 into its component fields.
  *
- * Bit layout (MSB to LSB):
+ * Bit layout (MSB to LSB), as this parser splits it:
  *   bits 31-8     : contourPtr (24 bits)
  *   bits 7-0      : contourMask (8 bits)
+ *
+ * The Java node packs more into this word: bits 1-3 are the node's tetrahedron type (0-5, or 6 for the cube root at
+ * node 0 of a voxel-built tree), so the type is (contourMask >>> 1) & 7 here.
  *
  * @param {number} bits - Raw uint32 value of the contourDescriptor field
  * @returns {{ contourPtr: number, contourMask: number }}
@@ -289,7 +298,7 @@ export function parseEsvoPayload(bytes) {
  * Expected binary layout (little-endian):
  *   Byte  0       : version (uint8)
  *   Bytes 1-4     : nodeCount (int32)
- *   Bytes 5-8     : rootType (int32)
+ *   Bytes 5-8     : rootType (int32): the type of node 0, 0-5 for a single-root tree, 6 for a cube root
  *   Bytes 9-12    : maxDepth (int32)
  *   Bytes 13-16   : leafCount (int32)
  *   Bytes 17-20   : internalCount (int32)

@@ -87,6 +87,40 @@ class SerializationUtilsTest {
         assertArrayEquals(farPointers, deserialized.farPointers());
     }
 
+    /**
+     * The wire form of a voxel-built tree: header rootType 6 and a cube root at node 0 (Luciferase-r8jrw). The browser
+     * client walks node 0's six child slots as the six root tetrahedra; it finds the type in bits 1-3 of node 0's
+     * second word (the contour descriptor), as the shader and the kernel do.
+     */
+    @Test
+    void testVoxelBuiltESVTCarriesTheCubeRootOnTheWire() {
+        var voxels = new java.util.ArrayList<com.hellblazer.luciferase.geometry.Point3i>();
+        for (int x = 8; x < 16; x++) {
+            for (int y = 8; y < 16; y++) {
+                for (int z = 8; z < 16; z++) {
+                    voxels.add(new com.hellblazer.luciferase.geometry.Point3i(x, y, z));
+                }
+            }
+        }
+        var built = new com.hellblazer.luciferase.esvt.builder.ESVTBuilder().buildFromVoxels(voxels, 4, 32);
+
+        byte[] wire = SerializationUtils.serializeESVT(built);
+        var buf = java.nio.ByteBuffer.wrap(wire).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        assertEquals(ESVTNodeUnified.CUBE_ROOT_TYPE, buf.getInt(5), "header rootType");
+        int childDescriptor = buf.getInt(33);
+        int contourDescriptor = buf.getInt(37);
+        assertEquals(ESVTNodeUnified.CUBE_ROOT_TYPE, (contourDescriptor >>> 1) & 0x7, "node 0 type, bits 1-3");
+        assertTrue(((childDescriptor >>> 8) & 0xFF) != 0, "the cube root has child slots");
+        assertEquals(0, (childDescriptor >>> 8) & 0xC0, "slots 6 and 7 of a cube root are empty");
+        // Bit 31 of the child descriptor is the top bit of the child pointer, not a valid flag; a small tree has it clear
+        assertEquals(0, childDescriptor >>> 31);
+
+        var back = SerializationUtils.deserializeESVT(wire);
+        assertEquals(ESVTNodeUnified.CUBE_ROOT_TYPE, back.rootType());
+        assertEquals(ESVTNodeUnified.CUBE_ROOT_TYPE, back.nodes()[0].getTetType());
+        assertEquals(built.nodes().length, back.nodes().length);
+    }
+
     @Test
     void testGZIPCompressionRatio() throws IOException {
         // Create compressible data (lots of zeros)

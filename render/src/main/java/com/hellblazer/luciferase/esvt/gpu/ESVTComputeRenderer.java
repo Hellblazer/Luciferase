@@ -759,11 +759,17 @@ public final class ESVTComputeRenderer {
         return new Vector3f(-viewMatrix.m02, -viewMatrix.m12, -viewMatrix.m22);
     }
 
+    /**
+     * Writes a matrix the way a std140 {@code mat4} reads it: column by column. The vecmath matrix is indexed by row
+     * ({@code m03} is row 0, column 3, where a translation sits), so writing it row by row, as this method once did,
+     * gave the shader the transpose, and the shader's {@code inverse(proj * view)} unprojected every pixel to the
+     * wrong ray (Luciferase-r8jrw).
+     */
     private void putMatrixInBuffer(Matrix4f matrix, FloatBuffer buffer) {
-        buffer.put(matrix.m00).put(matrix.m01).put(matrix.m02).put(matrix.m03);
-        buffer.put(matrix.m10).put(matrix.m11).put(matrix.m12).put(matrix.m13);
-        buffer.put(matrix.m20).put(matrix.m21).put(matrix.m22).put(matrix.m23);
-        buffer.put(matrix.m30).put(matrix.m31).put(matrix.m32).put(matrix.m33);
+        buffer.put(matrix.m00).put(matrix.m10).put(matrix.m20).put(matrix.m30);
+        buffer.put(matrix.m01).put(matrix.m11).put(matrix.m21).put(matrix.m31);
+        buffer.put(matrix.m02).put(matrix.m12).put(matrix.m22).put(matrix.m32);
+        buffer.put(matrix.m03).put(matrix.m13).put(matrix.m23).put(matrix.m33);
     }
 
     private Matrix4f createLookAtMatrix(Vector3f eye, Vector3f target, Vector3f up) {

@@ -65,8 +65,20 @@ public class ESVTNodeUnifiedTest {
     void testInvalidType() {
         var node = new ESVTNodeUnified();
         assertThrows(IllegalArgumentException.class, () -> node.setTetType((byte) -1));
-        assertThrows(IllegalArgumentException.class, () -> node.setTetType((byte) 6));
         assertThrows(IllegalArgumentException.class, () -> node.setTetType((byte) 7));
+    }
+
+    @Test
+    void testCubeRootType() {
+        // Type 6 is the cube root (Luciferase-r8jrw): a type of its own, whose child slot k is the type-k root
+        var node = new ESVTNodeUnified();
+        node.setTetType(ESVTNodeUnified.CUBE_ROOT_TYPE);
+        assertEquals(6, node.getTetType());
+        for (int slot = 0; slot < 6; slot++) {
+            assertEquals(slot, node.getChildType(slot), "slot " + slot + " holds the type-" + slot + " root");
+        }
+        assertThrows(IllegalArgumentException.class, () -> node.getChildType(6));
+        assertThrows(IllegalArgumentException.class, () -> node.getChildType(7));
     }
 
     @Test

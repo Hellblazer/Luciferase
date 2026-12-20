@@ -238,7 +238,7 @@ public class ESVTInspectMode {
             }
 
             var tetType = node.getTetType();
-            if (tetType < 0 || tetType > 5) {
+            if (tetType < 0 || tetType > 5 && !(i == 0 && tetType == ESVTNodeUnified.CUBE_ROOT_TYPE)) {
                 result.invalidTetTypes++;
                 if (config.verbose) {
                     out.println("  ! Invalid tet type at node " + i + ": " + tetType);

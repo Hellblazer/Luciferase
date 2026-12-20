@@ -137,9 +137,9 @@ class ESVTContourFramePinTest {
         assertTrue(clSource.contains("case 4: *cv0 = m01; *cv1 = m02; *cv2 = m03; *cv3 = m13; break;"));
         assertTrue(clSource.contains("case 6: *cv0 = m02; *cv1 = m03; *cv2 = m13; *cv3 = m23; break;"));
         assertTrue(clSource.contains("case 7: *cv0 = m02; *cv1 = m12; *cv2 = m13; *cv3 = m23; break;"));
-        assertTrue(compSource.contains("cv0 = m01 * scale; cv1 = m02 * scale; cv2 = m03 * scale; cv3 = m13 * scale;"));
-        assertTrue(compSource.contains("cv0 = m02 * scale; cv1 = m03 * scale; cv2 = m13 * scale; cv3 = m23 * scale;"));
-        assertTrue(compSource.contains("cv0 = m02 * scale; cv1 = m12 * scale; cv2 = m13 * scale; cv3 = m23 * scale;"));
+        assertTrue(compSource.contains("cv0 = m01; cv1 = m02; cv2 = m03; cv3 = m13;"));
+        assertTrue(compSource.contains("cv0 = m02; cv1 = m03; cv2 = m13; cv3 = m23;"));
+        assertTrue(compSource.contains("cv0 = m02; cv1 = m12; cv2 = m13; cv3 = m23;"));
     }
 
     @Test

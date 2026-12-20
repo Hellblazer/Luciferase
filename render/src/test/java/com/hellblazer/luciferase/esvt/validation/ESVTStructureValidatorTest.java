@@ -180,4 +180,45 @@ class ESVTStructureValidatorTest {
         assertNotNull(result.errors());
         assertNotNull(result.warnings());
     }
+
+    /** A voxel-built tree has a cube root; copy it so a test can corrupt node 0 without touching the original. */
+    private ESVTData cubeRootTree() {
+        var data = new ESVTBuilder(ESVTBuilder.NO_CONTOURS)
+            .buildFromVoxels(com.hellblazer.luciferase.esvt.builder.ContourFixtures.block(8, 24, 8, 24, 8, 24), 4, 32);
+        assertEquals(ESVTNodeUnified.CUBE_ROOT_TYPE, data.nodes()[0].getTetType());
+        return data;
+    }
+
+    @Test
+    void testValidCubeRootTreeReportsNothing() {
+        var data = cubeRootTree();
+        var result = validator.validate(data);
+        assertTrue(result.valid(), result.errors().toString());
+        assertEquals(0, result.typeErrors());
+        assertEquals(0, result.errors().size());
+    }
+
+    @Test
+    void testCubeRootWithChildBitsSixOrSevenIsReportedNotThrown() {
+        var data = cubeRootTree();
+        var root = data.nodes()[0];
+        // Slots 6 and 7 name no tetrahedron; getChildType throws for them. The validator reports.
+        root.setChildMask(root.getChildMask() | 0b11000000);
+        var result = assertDoesNotThrow(() -> validator.validate(data));
+        assertTrue(result.typeErrors() >= 2, "one error for each of the two bits, got " + result.typeErrors());
+        assertTrue(result.errors().stream().anyMatch(e -> e.contains("child bit 6")), result.errors().toString());
+        assertTrue(result.errors().stream().anyMatch(e -> e.contains("child bit 7")), result.errors().toString());
+    }
+
+    @Test
+    void testRootTypeMustEqualNodeZeroType() {
+        var data = cubeRootTree();
+        var wrong = new ESVTData(data.nodes(), data.contours(), data.farPointers(), 0, data.maxDepth(),
+                                 data.leafCount(), data.internalCount(), data.gridResolution(),
+                                 data.leafVoxelCoords());
+        var result = validator.validate(wrong);
+        assertEquals(1, result.typeErrors(), result.errors().toString());
+        assertTrue(result.errors().stream().anyMatch(e -> e.contains("rootType is 0 but node 0 has type 6")),
+                   result.errors().toString());
+    }
 }

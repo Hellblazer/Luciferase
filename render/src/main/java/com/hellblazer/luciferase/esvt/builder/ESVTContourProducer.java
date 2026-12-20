@@ -163,9 +163,8 @@ final class ESVTContourProducer {
      *
      * <p>Everything is measured in the leaf's own frame: from an anchor, in units of the cube edge. The voxels
      * are placed from {@code cell}, the anchor of the cell they fall in; the tetrahedron's extent comes from
-     * {@code tetVerts}, measured from its own anchor. The two coincide when the readers place the leaf in the cell
-     * its voxels are in. When they do not (see {@code ESVTBuilder}, which logs the count), the contour still
-     * describes the surface relative to the leaf's cell, wherever the readers draw that cell.
+     * {@code tetVerts}, measured from its own anchor. The builder draws every leaf as the tetrahedron its voxels are
+     * in, so the two coincide (it counts the leaves for which they do not, and that count is 0).
      *
      * @param tetVerts     the leaf tetrahedron as the readers see it: four vertices in the unit cube, as
      *                     {@code float[12]} (v0.xyz ... v3.xyz); its anchor is the componentwise minimum and its

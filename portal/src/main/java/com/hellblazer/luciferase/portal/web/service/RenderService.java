@@ -361,7 +361,7 @@ public class RenderService {
 
         var ray = new ESVTRay(ox, oy, oz, dx, dy, dz);
         var traversal = new ESVTTraversal();
-        var result = traversal.castRay(ray, esvtData.nodes(), esvtData.rootType());
+        var result = traversal.castRay(ray, esvtData.nodes(), esvtData.contours(), esvtData.farPointers(), 0);
 
         if (result != null && result.hit) {
             var normal = result.normal;

@@ -164,6 +164,11 @@ public class ESVTCoalescingOptimizer implements Optimizer<ESVTData> {
 
     /**
      * Optimize ESVT data layout for better GPU coalescing.
+     *
+     * <p>Known limit (found in the Luciferase-r8jrw review, not fixed here): the reorder groups nodes by type but does
+     * not rewrite child pointers, and a node's children must stay contiguous at {@code childPtr} from it, so the
+     * result of a tree with children cannot be traversed. Measured on a 2032-node voxel-built block, a 48 x 48 ray
+     * grid hit 944 times before and 0 times after, with 2029 nodes moved. Node 0 stays first.
      */
     public ESVTData optimizeForCoalescing(ESVTData originalData) {
         var nodes = originalData.nodes();
@@ -178,6 +183,11 @@ public class ESVTCoalescingOptimizer implements Optimizer<ESVTData> {
         var optimizedNodes = new ESVTNodeUnified[nodes.length];
         var indexMapping = new int[nodes.length]; // Original -> new index
         var currentIndex = 0;
+
+        // Node 0 is the root and every reader starts there, so it stays first. The cube root of a voxel-built tree
+        // has type 6, which no type group below holds, so grouping it would leave its slot empty (Luciferase-r8jrw).
+        optimizedNodes[currentIndex] = nodes[0];
+        indexMapping[0] = currentIndex++;
 
         // Process types in order (S0-S5) to maximize type locality
         for (int type = 0; type < 6; type++) {
@@ -423,7 +433,8 @@ public class ESVTCoalescingOptimizer implements Optimizer<ESVTData> {
     private Map<Integer, List<NodeEntry>> groupNodesByTetType(ESVTNodeUnified[] nodes) {
         var grouped = new HashMap<Integer, List<NodeEntry>>();
 
-        for (int i = 0; i < nodes.length; i++) {
+        // From node 1: node 0, the root, is not reordered
+        for (int i = 1; i < nodes.length; i++) {
             var node = nodes[i];
             int type = node.isValid() ? node.getTetType() : -1;
             grouped.computeIfAbsent(type, k -> new ArrayList<>())

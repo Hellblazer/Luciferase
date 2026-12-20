@@ -1,0 +1,186 @@
+/**
+ * Copyright (C) 2025 Hal Hildebrand. All rights reserved.
+ *
+ * This file is part of the Luciferase.
+ *
+ * This program is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General
+ * Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any
+ * later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied
+ * warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for more
+ * details.
+ *
+ * You should have received a copy of the GNU Affero General Public License along with this program. If not, see
+ * <http://www.gnu.org/licenses/>.
+ */
+package com.hellblazer.luciferase.esvt.gpu;
+
+import com.hellblazer.luciferase.esvo.gpu.ShaderResourceLoader;
+import com.hellblazer.luciferase.esvt.traversal.ESVTChildGeometry;
+import com.hellblazer.luciferase.lucien.tetree.TetreeConnectivity;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import java.util.HashMap;
+import java.util.regex.Pattern;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Source pins for the cube root in the GPU readers (Luciferase-r8jrw). Headless: no GPU, no OpenCL, no GL.
+ *
+ * <p>The OpenCL kernel runs only where there is a GPU, and the GLSL shader is compiled by glslangValidator in the
+ * "GPU Shader Validation" workflow and has not been executed on any machine for this change (this laptop has GL 4.1,
+ * and the compute shader needs 4.3). What can be checked without running either is that the text they carry means
+ * what the CPU reader means. These tests parse the cube-root table and the Bey child cases out of both sources and
+ * evaluate them against {@link ESVTChildGeometry}, and pin the structure that carries the vertices through the
+ * traversal. They fail if a source is edited back to a single root, to the scaled child formula, or to an order of
+ * the child vertices the CPU does not use. They do not show that either source compiles or computes the right
+ * numbers; the parity tests do that where a GPU is present.
+ */
+class ESVTCubeRootSourcePinTest {
+
+    private static String clSource;
+    private static String compSource;
+
+    @BeforeAll
+    static void loadSources() {
+        ShaderResourceLoader.clearCache();
+        clSource = ShaderResourceLoader.loadShader("kernels/esvt_ray_traversal.cl");
+        compSource = ShaderResourceLoader.loadShader("shaders/raycast_esvt.comp");
+        assertNotNull(clSource);
+        assertNotNull(compSource);
+    }
+
+    private static int count(String source, String needle) {
+        int count = 0;
+        for (int i = source.indexOf(needle); i >= 0; i = source.indexOf(needle, i + 1)) {
+            count++;
+        }
+        return count;
+    }
+
+    /** The numbers of the vector literals between {@code start} and the next "};", three per vertex. */
+    private static float[] table(String source, String start, String literal) {
+        int from = source.indexOf(start);
+        assertTrue(from >= 0, "table not found: " + start);
+        int to = source.indexOf("};", from);
+        var m = Pattern.compile(literal + "\\(\\s*(\\d)\\s*,\\s*(\\d)\\s*,\\s*(\\d)\\s*\\)").matcher(
+        source.substring(from, to));
+        var values = new float[24 * 3];
+        int n = 0;
+        while (m.find()) {
+            for (int g = 1; g <= 3; g++) {
+                values[n++] = Float.parseFloat(m.group(g));
+            }
+        }
+        assertEquals(24 * 3, n, "24 vertices in " + start);
+        return values;
+    }
+
+    @Test
+    void theCubeRootTablesAreTheCpuTable() {
+        var kernel = table(clSource, "CUBE_ROOT_SIMPLEX[24] = {", "\\(float3\\)");
+        var shader = table(compSource, "CUBE_ROOT_SIMPLEX[6][4] = {", "vec3");
+        for (int type = 0; type < 6; type++) {
+            var cpu = new float[12];
+            ESVTChildGeometry.cubeRootChildVertices(type, cpu);
+            for (int i = 0; i < 12; i++) {
+                assertEquals(cpu[i], kernel[type * 12 + i], 0.0f, "kernel type " + type + " coordinate " + i);
+                assertEquals(cpu[i], shader[type * 12 + i], 0.0f, "shader type " + type + " coordinate " + i);
+            }
+        }
+    }
+
+    /** Evaluate one "case N: cv0 = a; cv1 = b; cv2 = c; cv3 = d; break;" line against a parent. */
+    private static float[] evaluateCase(String source, int bey, float[] parent, boolean pointers) {
+        var names = new HashMap<String, float[]>();
+        for (int v = 0; v < 4; v++) {
+            names.put("pv" + v, new float[] { parent[3 * v], parent[3 * v + 1], parent[3 * v + 2] });
+        }
+        int[][] edges = { { 0, 1 }, { 0, 2 }, { 0, 3 }, { 1, 2 }, { 1, 3 }, { 2, 3 } };
+        for (var e : edges) {
+            var mid = new float[3];
+            for (int k = 0; k < 3; k++) {
+                mid[k] = (parent[3 * e[0] + k] + parent[3 * e[1] + k]) * 0.5f;
+            }
+            names.put("m" + e[0] + e[1], mid);
+        }
+        String star = pointers ? "\\*" : "";
+        var pattern = Pattern.compile((bey == 7 ? "(?:case 7|default)" : "case " + bey) + ":\\s*" + star + "cv0 = (\\w+);\\s*" + star
+                                      + "cv1 = (\\w+);\\s*" + star + "cv2 = (\\w+);\\s*" + star + "cv3 = (\\w+);");
+        var m = pattern.matcher(source);
+        assertTrue(m.find(), "Bey case " + bey + " not found");
+        var out = new float[12];
+        for (int v = 0; v < 4; v++) {
+            var value = names.get(m.group(v + 1));
+            assertNotNull(value, "unknown vertex " + m.group(v + 1));
+            System.arraycopy(value, 0, out, 3 * v, 3);
+        }
+        return out;
+    }
+
+    @Test
+    void theBeyChildrenAreTheCpuChildrenInTheCpuVertexOrder() {
+        // An irregular parent, so that a permuted vertex order cannot coincide with the right one
+        float[] parent = { 0.1f, 0.2f, 0.3f, 0.9f, 0.15f, 0.35f, 0.4f, 0.8f, 0.25f, 0.55f, 0.6f, 0.95f };
+        var cpu = new float[12];
+        for (int parentType = 0; parentType < 6; parentType++) {
+            for (int morton = 0; morton < 8; morton++) {
+                ESVTChildGeometry.childVertices(parent, morton, parentType, cpu);
+                int bey = TetreeConnectivity.INDEX_TO_BEY_NUMBER[parentType][morton];
+                var kernel = evaluateCase(clSource, bey, parent, true);
+                var shader = evaluateCase(compSource, bey, parent, false);
+                assertArrayEquals(cpu, kernel, 1e-6f, "kernel, parent type " + parentType + " Morton " + morton);
+                assertArrayEquals(cpu, shader, 1e-6f, "shader, parent type " + parentType + " Morton " + morton);
+            }
+        }
+    }
+
+    @Test
+    void theShaderCarriesTheVerticesOnAStackAndTakesTheTypeFromTheNode() {
+        // one push at each of the two descents, one restore at each of the two pops
+        assertEquals(2, count(compSource, "stackV0[scale] = pv0;"));
+        assertEquals(2, count(compSource, "pv0 = stackV0[scale];"));
+        for (int v = 1; v < 4; v++) {
+            assertEquals(2, count(compSource, "stackV" + v + "[scale] = pv" + v + ";"));
+            assertEquals(2, count(compSource, "pv" + v + " = stackV" + v + "[scale];"));
+        }
+        // the child's type is the type its node stores: the cube root's slot index is not a Bey index
+        assertEquals(2, count(compSource, "parentType = getTetType(esvt.nodes[parentIdx]);"));
+        assertEquals(2, count(clSource, "parentType = getTetType(nodes[parentIdx]);"));
+        assertFalse(compSource.contains("PARENT_TYPE_TO_CHILD_TYPE[parentType"));
+        assertFalse(clSource.contains("PARENT_TYPE_TO_CHILD_TYPE[parentType"));
+    }
+
+    @Test
+    void theContourSizeIsTheRealTetrahedronSize() {
+        // scaleExp2 * 0.5 took the child's edge to be half the edge of the walk's root, which holds only when the
+        // walk starts at one tetrahedron of edge 1; under a cube root the walk has one more level, so it was off by a
+        // factor of 2 and every contour plane sat at the wrong height. The size is read from the vertices.
+        assertFalse(clSource.contains("float childScale = scaleExp2"));
+        assertFalse(compSource.contains("float childScale = scaleExp2"));
+        assertEquals(2, count(clSource, "float childScale = tetSize(cv0, cv1, cv2, cv3);"));
+        // the shader visits in the collect scan and the resume loop, each with a leaf and an LOD site
+        assertEquals(4, count(compSource, "float childScale = tetSize(cv0, cv1, cv2, cv3);"));
+        assertFalse(compSource.contains("raySize >= scaleExp2"));
+    }
+
+    @Test
+    void aSingleForwardHitIsAHitOnlyFromInsideTheTetrahedron() {
+        // A ray that grazes one face of a tetrahedron it does not start in (a ray in the plane two root tetrahedra
+        // share) gives one forward hit. Taking that as "the origin is inside" made a hit at t = 0, the camera.
+        // The kernel and the shader take it as a hit only when the origin is inside, and both count the hits.
+        // MollerTrumboreIntersectionTest checks the CPU reader's rule by running it. Whitespace is collapsed so a
+        // line break or an indent change does not break the pin.
+        assertTrue(squash(clSource).contains("hitCount == 1 && maxFace >= 0 && tMax > 0.0f && pointInTetrahedron("));
+        var shader = squash(compSource);
+        assertTrue(shader.contains("hitCount == 1 && result.exitFace >= 0 && result.tExit > 0.0 && pointInTetrahedron("));
+        assertEquals(4, shader.split("hitCount\\+\\+;", -1).length - 1, "one count for each face of the tetrahedron");
+    }
+
+    private static String squash(String source) {
+        return source.replaceAll("\\s+", " ");
+    }
+}

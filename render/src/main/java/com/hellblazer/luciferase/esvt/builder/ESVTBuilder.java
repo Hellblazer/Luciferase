@@ -22,32 +22,35 @@ import com.hellblazer.luciferase.esvt.traversal.ESVTChildGeometry;
 import com.hellblazer.luciferase.geometry.Point3i;
 import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
-import com.hellblazer.luciferase.lucien.entity.LongEntityID;
-import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.tetree.Tet;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
 import com.hellblazer.luciferase.lucien.tetree.TetreeConnectivity;
-import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.*;
 
 /**
- * Builds ESVT GPU-ready data structure from a Tetree spatial index.
+ * Builds ESVT GPU-ready data structure from a Tetree spatial index or from voxels.
  *
- * <p>The builder collects all nodes with entities from the Tetree and constructs
- * the full tree hierarchy by creating virtual parent nodes. Nodes are allocated
- * in a child-contiguous depth-first order (parent, then its Morton-ordered child block, then each child's
- * subtree) so child-pointer offsets stay subtree-local and far pointers stay rare. Each node is converted to an
- * 8-byte ESVTNodeUnified with:
+ * <p><b>Tree shape (Luciferase-r8jrw).</b> The six tetrahedra of types 0-5 tile a cube, and a tetrahedron is
+ * identified by its cell, its level and its type. The tree therefore has six roots, one per type, held as the child
+ * slots of a <em>cube root</em> at node 0 (type {@link ESVTNodeUnified#CUBE_ROOT_TYPE}); slot {@code k} is the
+ * type-{@code k} tetrahedron of the whole unit cube, and below each of them the nodes are its Bey subdivision, as in
+ * the lucien Tetree. Every leaf is kept as the tetrahedron it was located in, with the type the point location gave
+ * it; a node's type is checked against the type that its parent's type and its Morton child index derive (the
+ * upward-walk tables of the Tetree), and a mismatch fails the build. The readers rebuild each node's geometry from
+ * the cube root, so a leaf is drawn as the tetrahedron its voxels are in.
+ *
+ * <p>Nodes are allocated in a child-contiguous depth-first order (parent, then its Morton-ordered child block, then
+ * each child's subtree) so child-pointer offsets stay subtree-local and far pointers stay rare. Each node is an 8-byte
+ * ESVTNodeUnified with:
  * <ul>
- *   <li>Child mask (8 bits for Bey 8-way subdivision)</li>
+ *   <li>Child mask (8 bits for Bey 8-way subdivision; 6 for the cube root)</li>
  *   <li>Leaf mask (8 bits)</li>
- *   <li>Child pointer (14 bits, relative offset)</li>
- *   <li>Tetrahedron type (3 bits, 0-5 for S0-S5)</li>
+ *   <li>Child pointer (15 bits, relative offset, or a far-pointer index)</li>
+ *   <li>Tetrahedron type (3 bits, 0-5, or 6 for the cube root)</li>
  * </ul>
  *
  * <p><b>Contours (Luciferase-r8jrw).</b> {@link #buildFromVoxels} also emits a contour for each surface leaf: a
@@ -57,11 +60,6 @@ import java.util.*;
  * four face slots of the node. Interior leaves, internal nodes and leaves whose slab trims less than
  * {@link #contourError()} get none, and {@link #build(Tetree)} emits none (a Tetree carries no voxel occupancy).
  * The geometry is documented on {@link ESVTContourProducer}.
- *
- * <p><b>Key Design Principle:</b> Type is derived directly from the TetreeKey via
- * {@code Tet.tetrahedron(key).type()}. The TetreeKey encodes 6 bits per level
- * (3 type bits + 3 coordinate bits), so type information is already available
- * in the key. No separate type propagation is needed.
  *
  * @author hal.hildebrand
  */
@@ -81,7 +79,13 @@ public class ESVTBuilder {
     /** Tetree coordinates are below 2^21; the contour pointer field holds 20 bits. */
     private static final int MAX_CONTOUR_PTR = (1 << 20) - 1;
 
+    /** Tetree coordinates are integers below 2^21; the readers see the tree in the unit cube. */
+    private static final float COORDINATE_RANGE = 1 << 21;
+
     private final float contourError;
+
+    /** Leaves of the most recent voxel build that the readers draw as another tetrahedron; see the getter. */
+    private volatile int leavesDrawnElsewhere;
 
     /** A builder with {@link #DEFAULT_CONTOUR_ERROR}. */
     public ESVTBuilder() {
@@ -106,14 +110,94 @@ public class ESVTBuilder {
     }
 
     /**
+     * For the most recent {@code buildFromVoxels} on this builder: the number of voxel-holding leaves that the
+     * readers draw as a different tetrahedron than the one the leaf is (a different cell or a different type). The
+     * readers rebuild every node from the cube root, and this counts the leaves for which that rebuild disagrees with
+     * the leaf's own cell and type; it is 0 when the tree is true to its voxels. The same number is in the build log.
+     * The value belongs to the latest build on this instance; do not read it while another thread builds with it.
+     */
+    public int leavesDrawnElsewhere() {
+        return leavesDrawnElsewhere;
+    }
+
+    /**
+     * How a voxel list maps into the unit cube the readers see: {@code unit = (voxel * scale + offset) / 2^21}, in
+     * the Tetree's integer coordinates scaled to 2^21. {@code buildFromVoxels} places each voxel at its mapped point
+     * (80 percent of the cube, centred, with the aspect ratio kept).
+     */
+    public record VoxelFrame(float scale, float offsetX, float offsetY, float offsetZ, int gridResolution) {
+
+        /** The voxel's point in the Tetree's integer coordinates, as the float arithmetic the builder uses. */
+        public float[] toTetreeCoordinates(Point3i voxel) {
+            return new float[] {voxel.x * scale + offsetX, voxel.y * scale + offsetY, voxel.z * scale + offsetZ};
+        }
+
+        /** The voxel's point in the unit cube. */
+        public float[] toUnitCube(Point3i voxel) {
+            var t = toTetreeCoordinates(voxel);
+            return new float[] {t[0] / COORDINATE_RANGE, t[1] / COORDINATE_RANGE, t[2] / COORDINATE_RANGE};
+        }
+    }
+
+    /**
+     * The frame {@code buildFromVoxels(voxels, maxDepth, gridResolution)} uses.
+     *
+     * @param voxels         the voxels (not empty)
+     * @param gridResolution full grid size, or -1 for the bounding box of the voxels
+     */
+    public static VoxelFrame voxelFrame(List<Point3i> voxels, int gridResolution) {
+        int minX, minY, minZ, maxX, maxY, maxZ;
+        int effectiveGridResolution = gridResolution;
+        if (gridResolution > 0) {
+            // Use explicit grid bounds - preserves spatial relationships
+            minX = minY = minZ = 0;
+            maxX = maxY = maxZ = gridResolution - 1;
+        } else {
+            // Compute bounding box from actual voxels (legacy behavior)
+            minX = minY = minZ = Integer.MAX_VALUE;
+            maxX = maxY = maxZ = Integer.MIN_VALUE;
+            for (var voxel : voxels) {
+                minX = Math.min(minX, voxel.x);
+                minY = Math.min(minY, voxel.y);
+                minZ = Math.min(minZ, voxel.z);
+                maxX = Math.max(maxX, voxel.x);
+                maxY = Math.max(maxY, voxel.y);
+                maxZ = Math.max(maxZ, voxel.z);
+            }
+            effectiveGridResolution = Math.max(maxX - minX, Math.max(maxY - minY, maxZ - minZ)) + 1;
+        }
+
+        float rangeX = maxX - minX + 1;
+        float rangeY = maxY - minY + 1;
+        float rangeZ = maxZ - minZ + 1;
+        float maxRange = Math.max(rangeX, Math.max(rangeY, rangeZ));
+
+        // Target range: use 80% of the coordinate space to leave margin
+        int tetreeMaxCoord = (1 << 21) - 1;
+        float targetMin = tetreeMaxCoord * 0.1f;
+        float targetMax = tetreeMaxCoord * 0.9f;
+        float targetRange = targetMax - targetMin;
+
+        float scale = targetRange / maxRange;
+        float offsetX = targetMin - minX * scale;
+        float offsetY = targetMin - minY * scale;
+        float offsetZ = targetMin - minZ * scale;
+
+        // Center smaller dimensions within the target range
+        offsetX += (targetRange - rangeX * scale) / 2.0f;
+        offsetY += (targetRange - rangeY * scale) / 2.0f;
+        offsetZ += (targetRange - rangeZ * scale) / 2.0f;
+        return new VoxelFrame(scale, offsetX, offsetY, offsetZ, effectiveGridResolution);
+    }
+
+    /**
      * Build ESVT data from a Tetree.
      *
-     * <p><b>Precondition (S0-root invariant):</b> all leaf nodes in {@code tetree} must have been
-     * inserted via {@link com.hellblazer.luciferase.lucien.tetree.Tet#locatePointS0Tree} so that
-     * the root is always tet type 0. Pyramid-rooted tetrahedra (where
-     * {@code Tet.minTetLevel() != Tet.NO_TET_ANCESTOR}) are not supported; construction is
-     * deferred to Luciferase-q3p (RDR-012 D2 shallow-only-live contract). Violation fails loud
-     * inside {@link #propagateTypesTopDown} (Luciferase-7wzml.167).
+     * <p>Every leaf of the Tetree becomes a leaf of the ESVT, as the tetrahedron its key names (cell, level and
+     * type); the nodes above it are its ancestors under the upward-walk tables, and the six level-0 tetrahedra hang
+     * from the cube root. Pyramid-rooted tetrahedra ({@code Tet.minTetLevel() != Tet.NO_TET_ANCESTOR}) are not
+     * supported; construction is deferred to Luciferase-q3p (RDR-012 D2 shallow-only-live contract) and fails loud in
+     * {@link #computeMortonChildIndex}.
      *
      * @param tetree The source Tetree spatial index
      * @param <ID> Entity ID type
@@ -122,58 +206,16 @@ public class ESVTBuilder {
      */
     public <ID extends EntityID, Content> ESVTData build(Tetree<ID, Content> tetree) {
         log.debug("Building ESVT from Tetree with {} entities", tetree.entityCount());
-
-        // Phase 1: Collect all leaf nodes and build complete tree structure
-        var allNodes = buildTreeFromLeaves(tetree);
-        if (allNodes.isEmpty()) {
-            log.warn("Empty Tetree, returning empty ESVT");
-            return new ESVTData(new ESVTNodeUnified[0], 0, 0, 0, 0);
+        var leaves = new ArrayList<Tet>();
+        for (var key : tetree.getSortedSpatialIndices()) {
+            leaves.add(Tet.tetrahedron(key));
         }
-        log.debug("After buildTreeFromLeaves: {} nodes", allNodes.size());
-
-        // Phase 2: Lay nodes out child-contiguous (parent, then its Morton-ordered child block, then recurse)
-        // so child-pointer offsets stay subtree-local — keeps far pointers rare (Luciferase-yhue6)
-        var nodeList = sortChildContiguous(allNodes);
-
-        // Phase 3: Build index map for pointer computation
-        var indexMap = buildIndexMap(nodeList);
-
-        // Phase 4: Propagate types top-down from root
-        // This is critical: types must be derived from parent's type + Morton child index,
-        // NOT from bottom-up computation which may be inconsistent
-        var correctedTypes = propagateTypesTopDown(nodeList, indexMap, allNodes);
-
-        // Phase 5: Create ESVT nodes with correct pointers and corrected types
-        var buildResult = createNodes(nodeList, correctedTypes, indexMap, allNodes);
-
-        // Phase 6: Compute statistics
-        int leafCount = 0;
-        int internalCount = 0;
-        int maxDepth = 0;
-
-        for (var entry : nodeList) {
-            int level = entry.key.getLevel();
-            maxDepth = Math.max(maxDepth, level);
-            if (entry.isLeaf) {
-                leafCount++;
-            } else {
-                internalCount++;
-            }
-        }
-
-        // Root type comes from the key
-        int rootType = nodeList.isEmpty() ? 0 : nodeList.get(0).tetType;
-
-        log.info("Built ESVT: {} nodes, depth {}, {} leaves, {} internal, {} far pointers",
-                buildResult.nodes.length, maxDepth, leafCount, internalCount, buildResult.farPointers.length);
-
-        return new ESVTData(buildResult.nodes, new int[0], buildResult.farPointers,
-                           rootType, maxDepth, leafCount, internalCount);
+        return assemble(leaves, null, null, null, 0, null);
     }
 
     /**
      * Convenience method to build ESVT data directly from voxel coordinates.
-     * Creates a Tetree internally, populates it with voxels, then builds the ESVT.
+     * Locates each voxel in the tetrahedron that holds it, then builds the ESVT from those leaves.
      *
      * <p><b>Coordinate Transformation:</b> Input voxels are automatically transformed
      * to the Tetree's coordinate space (which uses integer Morton coordinates up to 2^21).
@@ -197,12 +239,9 @@ public class ESVTBuilder {
      * [0, gridResolution-1] bounds, preserving spatial relationships. When negative,
      * coordinates are scaled to fit the actual voxel bounding box (legacy behavior).
      *
-     * <p><b>Precondition (S0-root invariant):</b> nodes are located internally via
-     * {@link com.hellblazer.luciferase.lucien.tetree.Tet#locatePointS0Tree}, guaranteeing
-     * a type-0 root. Pyramid-rooted tetrahedra ({@code Tet.minTetLevel() != Tet.NO_TET_ANCESTOR})
-     * are not supported; construction is deferred to Luciferase-q3p (RDR-012 D2
-     * shallow-only-live contract). Violation fails loud inside
-     * {@link #propagateTypesTopDown} (Luciferase-7wzml.167).
+     * <p>Each voxel is located with {@link Tet#locatePointS0Tree} at {@code maxDepth}: the tetrahedron of that level
+     * that contains the voxel's point, of whatever type (the six types tile the cell, so there is no root of one type
+     * that all voxels must be in). That tetrahedron is the leaf; it is not retyped or moved.
      *
      * @param voxels         List of voxel coordinates (Point3i with x, y, z)
      * @param maxDepth       Maximum tree depth (determines resolution)
@@ -222,11 +261,14 @@ public class ESVTBuilder {
      * entry falls back to the gradient for that voxel. A null list means gradient normals throughout.
      *
      * @param voxels         List of voxel coordinates (Point3i with x, y, z)
-     * @param maxDepth       Maximum tree depth (determines resolution)
+     * @param maxDepth       Maximum tree depth (determines resolution), at least 1: at level 0 the located
+     *                       tetrahedron is the one type-0 root for every voxel, which holds a voxel only in one sixth
+     *                       of the cube
      * @param gridResolution Full grid size, or -1 for auto
      * @param normals        One surface normal per voxel, or null
      * @return ESVTData ready for GPU transfer, with contours on its surface leaves
-     * @throws IllegalArgumentException if {@code normals} is non-null and its size differs from {@code voxels}
+     * @throws IllegalArgumentException if {@code normals} is non-null and its size differs from {@code voxels}, or
+     *                                  {@code maxDepth} is below 1
      */
     public ESVTData buildFromVoxels(List<Point3i> voxels, int maxDepth, int gridResolution,
                                     List<Vector3f> normals) {
@@ -234,6 +276,10 @@ public class ESVTBuilder {
             throw new IllegalArgumentException("normals must run parallel to voxels: " + normals.size()
                                                + " normals for " + voxels.size() + " voxels");
         }
+        if (maxDepth < 1) {
+            throw new IllegalArgumentException("maxDepth must be at least 1, got: " + maxDepth);
+        }
+        leavesDrawnElsewhere = 0;
         if (voxels == null || voxels.isEmpty()) {
             log.warn("Empty voxel list, returning empty ESVT");
             return new ESVTData(new ESVTNodeUnified[0], 0, 0, 0, 0);
@@ -242,159 +288,262 @@ public class ESVTBuilder {
         log.debug("Building ESVT from {} voxels at maxDepth {}, gridResolution {}",
                 voxels.size(), maxDepth, gridResolution);
 
-        // Determine coordinate bounds
-        int minX, minY, minZ, maxX, maxY, maxZ;
-        int effectiveGridResolution = gridResolution;
-        if (gridResolution > 0) {
-            // Use explicit grid bounds - preserves spatial relationships
-            minX = minY = minZ = 0;
-            maxX = maxY = maxZ = gridResolution - 1;
-        } else {
-            // Compute bounding box from actual voxels (legacy behavior)
-            minX = minY = minZ = Integer.MAX_VALUE;
-            maxX = maxY = maxZ = Integer.MIN_VALUE;
-            for (var voxel : voxels) {
-                minX = Math.min(minX, voxel.x);
-                minY = Math.min(minY, voxel.y);
-                minZ = Math.min(minZ, voxel.z);
-                maxX = Math.max(maxX, voxel.x);
-                maxY = Math.max(maxY, voxel.y);
-                maxZ = Math.max(maxZ, voxel.z);
-            }
-            // For legacy mode, compute effective grid resolution
-            effectiveGridResolution = Math.max(maxX - minX, Math.max(maxY - minY, maxZ - minZ)) + 1;
-        }
+        var frame = voxelFrame(voxels, gridResolution);
+        log.debug("Transforming voxels: scale={}, grid={}", frame.scale(), frame.gridResolution());
 
-        // Tetree uses coordinates up to 2^21, but we scale to fit within the usable range
-        // based on maxDepth. At level L, cell size = 2^(21-L), so we want coordinates
-        // that map cleanly to cells at the target depth.
-        float rangeX = maxX - minX + 1;
-        float rangeY = maxY - minY + 1;
-        float rangeZ = maxZ - minZ + 1;
-        float maxRange = Math.max(rangeX, Math.max(rangeY, rangeZ));
-
-        // Target range: use 80% of the coordinate space to leave margin
-        int tetreeMaxCoord = (1 << 21) - 1;
-        float targetMin = tetreeMaxCoord * 0.1f;
-        float targetMax = tetreeMaxCoord * 0.9f;
-        float targetRange = targetMax - targetMin;
-
-        float scale = targetRange / maxRange;
-        float offsetX = targetMin - minX * scale;
-        float offsetY = targetMin - minY * scale;
-        float offsetZ = targetMin - minZ * scale;
-
-        // Center smaller dimensions within the target range
-        offsetX += (targetRange - rangeX * scale) / 2.0f;
-        offsetY += (targetRange - rangeY * scale) / 2.0f;
-        offsetZ += (targetRange - rangeZ * scale) / 2.0f;
-
-        log.debug("Transforming voxels: grid=[{},{},{}]-[{},{},{}], scale={}, target=[{},{}]",
-                minX, minY, minZ, maxX, maxY, maxZ, scale, targetMin, targetMax);
-
-        // Create Tetree with appropriate configuration
-        var idGenerator = new SequentialLongIDGenerator();
-        var tetree = new Tetree<LongEntityID, String>(idGenerator, 100, (byte) maxDepth);
-
-        // Enable bulk loading for better performance with large voxel sets
-        tetree.enableBulkLoading();
-
-        // Track mapping from Tetree position (as string key) to original voxel
-        // Key is "x,y,z,level" of the Tet position in Tetree coordinates
-        var positionToVoxel = new HashMap<String, Point3i>();
-        // Every input voxel that lands in a leaf, by the same key (the contour producer reads them all)
-        var positionToVoxelIndices = new HashMap<String, List<Integer>>();
-
-        // Insert all voxels as point entities at the specified depth with transformed coordinates
+        // Each voxel is located in the tetrahedron of the target level that contains its point; the leaf is that
+        // tetrahedron as located (cell, level and type), keyed by all of them.
+        var leaves = new LinkedHashMap<NodeId, Tet>();
+        var voxelOfLeaf = new HashMap<NodeId, Point3i>();
+        var voxelIndicesOfLeaf = new HashMap<NodeId, List<Integer>>();
         byte level = (byte) maxDepth;
         int inserted = 0;
+        int unlocated = 0;
         int voxelIndex = -1;
         for (var voxel : voxels) {
             voxelIndex++;
-            // Transform voxel coordinates to Tetree coordinate space
-            float tx = voxel.x * scale + offsetX;
-            float ty = voxel.y * scale + offsetY;
-            float tz = voxel.z * scale + offsetZ;
-            var position = new Point3f(tx, ty, tz);
+            var p = frame.toTetreeCoordinates(voxel);
             try {
-                tetree.insert(position, level, "voxel_" + inserted);
-                // Get the Tet for this position to use as lookup key
-                var tet = Tet.locatePointS0Tree(tx, ty, tz, level);
-                var posKey = tet.x + "," + tet.y + "," + tet.z + "," + tet.l();
-                positionToVoxel.put(posKey, voxel);
-                positionToVoxelIndices.computeIfAbsent(posKey, k -> new ArrayList<>()).add(voxelIndex);
+                var tet = Tet.locatePointS0Tree(p[0], p[1], p[2], level);
+                var id = NodeId.of(tet);
+                leaves.putIfAbsent(id, tet);
+                voxelOfLeaf.put(id, voxel);
+                voxelIndicesOfLeaf.computeIfAbsent(id, k -> new ArrayList<>()).add(voxelIndex);
                 inserted++;
             } catch (Exception e) {
+                unlocated++;
                 log.trace("Skipping voxel at ({},{},{}) -> ({},{},{}): {}",
-                        voxel.x, voxel.y, voxel.z, tx, ty, tz, e.getMessage());
+                        voxel.x, voxel.y, voxel.z, p[0], p[1], p[2], e.getMessage());
             }
         }
+        if (unlocated > 0) {
+            log.warn("{} of {} voxels could not be located in a tetrahedron and are left out of the tree", unlocated,
+                     voxels.size());
+        }
+        log.debug("Located {} of {} voxels in {} leaf tetrahedra", inserted, voxels.size(), leaves.size());
 
-        // Finalize bulk loading
-        tetree.finalizeBulkLoading();
-
-        log.debug("Inserted {} of {} voxels into Tetree (scaled to [{},{}] range)",
-                inserted, voxels.size(), targetMin, targetMax);
-
-        // Build ESVT from the populated Tetree with voxel position tracking
         ESVTContourProducer contourProducer = null;
         if (contourError < NO_CONTOURS) {
-            contourProducer = new ESVTContourProducer(voxels, normals, contourError, scale, offsetX, offsetY, offsetZ);
+            contourProducer = new ESVTContourProducer(voxels, normals, contourError, frame.scale(),
+                                                      frame.offsetX(), frame.offsetY(), frame.offsetZ());
         }
-        return buildWithVoxelTracking(tetree, positionToVoxel, positionToVoxelIndices, contourProducer,
-                                      effectiveGridResolution);
+        return assemble(new ArrayList<>(leaves.values()), voxelOfLeaf, voxelIndicesOfLeaf, contourProducer,
+                        frame.gridResolution(), voxels);
     }
 
     /**
-     * Build ESVT with voxel position tracking.
-     * Like build() but also captures original voxel positions for leaves.
-     *
-     * @param tetree The source Tetree spatial index
-     * @param positionToVoxel Map from Tet position key to original voxel
-     * @param positionToVoxelIndices Map from Tet position key to the indices of every voxel in that leaf
-     * @param contourProducer Computes leaf contours, or null for none
-     * @param gridResolution The original voxel grid resolution
-     * @return ESVTData with voxel coordinate info
+     * Identity of a node: its cell anchor, its level and its type. A cell holds six tetrahedra, one of each type,
+     * so the type is part of the key; the cube root is the one node with level -1.
      */
-    private <ID extends EntityID, Content> ESVTData buildWithVoxelTracking(
-            Tetree<ID, Content> tetree,
-            Map<String, Point3i> positionToVoxel,
-            Map<String, List<Integer>> positionToVoxelIndices,
-            ESVTContourProducer contourProducer,
-            int gridResolution) {
+    private record NodeId(int x, int y, int z, int level, int type) {
+        static final NodeId CUBE = new NodeId(0, 0, 0, -1, ESVTNodeUnified.CUBE_ROOT_TYPE);
 
-        log.debug("Building ESVT with voxel tracking from Tetree with {} entities", tetree.entityCount());
+        static NodeId of(Tet tet) {
+            return new NodeId(tet.x, tet.y, tet.z, tet.l(), tet.type());
+        }
+    }
 
-        // Phase 1: Collect all leaf nodes and build complete tree structure
-        var allNodes = buildTreeFromLeaves(tetree);
+    /**
+     * A node while building. {@code leafTet} is the tetrahedron the node was located as, when it is a leaf of the
+     * input (null for an ancestor and for the cube root). {@code mortonIdx} is the node's slot in its parent's child
+     * mask: the Morton child index for a Bey child, the type for a child of the cube root.
+     *
+     * <p>Ancestors are known by their id alone. A level-0 tetrahedron of a type other than 0 is not a lucien
+     * {@link Tet} (lucien's level 0 is the one type-0 root), but the id of one is all the builder needs.
+     */
+    private record NodeEntry(NodeId id, Tet leafTet, byte tetType, boolean isLeaf, NodeId parentId, int mortonIdx) {}
+
+    /** The id one level up from {@code id}, by the upward-walk table {@code CID_TYPE_TO_PARENTTYPE} (level >= 1). */
+    private static NodeId parentOf(NodeId id) {
+        int cell = Constants.lengthAtLevel((byte) id.level());
+        byte parentType = TetreeConnectivity.CID_TYPE_TO_PARENTTYPE[cubeIdOf(id)][id.type()];
+        return new NodeId(id.x() & ~cell, id.y() & ~cell, id.z() & ~cell, id.level() - 1, parentType);
+    }
+
+    /** The position of the node's cell inside its parent's cell: bit {@code level} of each anchor coordinate. */
+    private static int cubeIdOf(NodeId id) {
+        int h = Constants.lengthAtLevel((byte) id.level());
+        return ((id.x() & h) != 0 ? 1 : 0) | ((id.y() & h) != 0 ? 2 : 0) | ((id.z() & h) != 0 ? 4 : 0);
+    }
+
+    /**
+     * The slot of a node in its parent's child mask. For a child of the cube root (level 0) that is its type; for
+     * any other node it is the Morton (SFC) child index, which depends on the node's own type and on where its cell
+     * sits in the parent's cell: {@code TYPE_CUBE_ID_TO_LOCAL_INDEX[type][cubeId]}.
+     */
+    private static int mortonIndexOf(NodeId id) {
+        if (id.level() == 0) {
+            return id.type();
+        }
+        return Constants.TYPE_CUBE_ID_TO_LOCAL_INDEX[id.type()][cubeIdOf(id)];
+    }
+
+    /**
+     * The slot of a tetrahedron in its parent's child mask (see {@link #mortonIndexOf}), for a pure-Tetree
+     * tetrahedron; a pyramid-rooted one fails loud.
+     */
+    // Package-private for direct unit testing of the pyramid-rooted precondition guard (Luciferase-rzn79).
+    byte computeMortonChildIndex(Tet tet) {
+        if (tet.minTetLevel() != Tet.NO_TET_ANCESTOR) {
+            // Pyramid-rooted tet: the ancestor types are undefined above the tet/pyramid boundary
+            // (deferred to Luciferase-q3p). Fail loud at the call site.
+            throw new IllegalArgumentException(
+            "ESVTBuilder.computeMortonChildIndex does not support pyramid-rooted tetrahedra: tet has "
+            + "minTetLevel=" + tet.minTetLevel() + " (!= NO_TET_ANCESTOR). Pyramid ancestor-type "
+            + "resolution is deferred to Luciferase-q3p.");
+        }
+        return (byte) mortonIndexOf(NodeId.of(tet));
+    }
+
+    /**
+     * Fail loud when a node's own type is not the type its parent derives for that child slot (the
+     * {@code TYPE_TO_TYPE_OF_CHILD_MORTON} table, or the slot index under the cube root).
+     */
+    // Package-private for direct unit testing.
+    static void checkDerivedType(int parentType, int mortonIdx, int actualType) {
+        int derived = ESVTChildGeometry.childType(parentType, mortonIdx);
+        if (derived != actualType) {
+            throw new IllegalStateException(
+                "ESVTBuilder: a node of type " + actualType + " in slot " + mortonIdx + " of a parent of type "
+                + parentType + " should have type " + derived + " by the child-type table. The tree would not match "
+                + "the tetrahedra the readers rebuild from the cube root (Luciferase-r8jrw).");
+        }
+    }
+
+    /**
+     * Build the node entries: every leaf, its ancestors up to level 0, and the cube root above the level-0
+     * tetrahedra. A tetrahedron that is a leaf and also an ancestor of another leaf is internal.
+     */
+    private Map<NodeId, NodeEntry> buildTree(Collection<Tet> leafTets) {
+        var leafOf = new LinkedHashMap<NodeId, Tet>();
+        var ids = new LinkedHashSet<NodeId>();
+        var hasChildren = new HashSet<NodeId>();
+        for (var leaf : leafTets) {
+            computeMortonChildIndex(leaf); // fails loud on a pyramid-rooted tetrahedron
+            var id = NodeId.of(leaf);
+            leafOf.putIfAbsent(id, leaf);
+            while (true) {
+                boolean seen = !ids.add(id);
+                if (id.level() == 0) {
+                    hasChildren.add(NodeId.CUBE);
+                    break;
+                }
+                var parent = parentOf(id);
+                hasChildren.add(parent);
+                if (seen) {
+                    break; // its ancestors are already in
+                }
+                id = parent;
+            }
+        }
+        var nodes = new LinkedHashMap<NodeId, NodeEntry>();
+        if (ids.isEmpty()) {
+            return nodes;
+        }
+        nodes.put(NodeId.CUBE, new NodeEntry(NodeId.CUBE, null, ESVTNodeUnified.CUBE_ROOT_TYPE, false, null, 0));
+        for (var id : ids) {
+            var parentId = id.level() == 0 ? NodeId.CUBE : parentOf(id);
+            nodes.put(id, new NodeEntry(id, leafOf.get(id), (byte) id.type(), !hasChildren.contains(id), parentId,
+                                        mortonIndexOf(id)));
+        }
+        return nodes;
+    }
+
+    /**
+     * The children of each node, sorted by slot.
+     */
+    private static Map<NodeId, List<NodeEntry>> childrenOf(Collection<NodeEntry> entries) {
+        var children = new HashMap<NodeId, List<NodeEntry>>();
+        for (var entry : entries) {
+            if (entry.parentId != null) {
+                children.computeIfAbsent(entry.parentId, k -> new ArrayList<>()).add(entry);
+            }
+        }
+        for (var list : children.values()) {
+            list.sort(Comparator.comparingInt(NodeEntry::mortonIdx));
+        }
+        return children;
+    }
+
+    /**
+     * Lay nodes out child-contiguous: a parent is immediately followed by its slot-ordered child block, then
+     * each child's subtree is emitted (depth-first). Siblings stay CONTIGUOUS in slot order (required by the
+     * childMask + childPtr addressing), while child-pointer offsets stay subtree-local, so only a handful of
+     * near-root nodes (whose earlier siblings have huge subtrees) need far pointers (Luciferase-yhue6). Parents always
+     * precede their children. The cube root is node 0.
+     */
+    private List<NodeEntry> sortChildContiguous(Map<NodeId, NodeEntry> allNodes,
+                                                Map<NodeId, List<NodeEntry>> children) {
+        var result = new ArrayList<NodeEntry>(allNodes.size());
+        var root = allNodes.get(NodeId.CUBE);
+        result.add(root);
+        var stack = new ArrayDeque<NodeEntry>();
+        stack.push(root);
+        while (!stack.isEmpty()) {
+            var parent = stack.pop();
+            var kids = children.get(parent.id);
+            if (kids == null) {
+                continue;
+            }
+            // Append this parent's children as a contiguous block, then recurse into them left-to-right (pushed in
+            // reverse so child 0's subtree is laid out first, keeping its child block closest to it).
+            result.addAll(kids);
+            for (int j = kids.size() - 1; j >= 0; j--) {
+                stack.push(kids.get(j));
+            }
+        }
+        if (result.size() != allNodes.size()) {
+            throw new IllegalStateException("Child-contiguous layout placed " + result.size() + " of "
+                                            + allNodes.size() + " nodes");
+        }
+        return result;
+    }
+
+    /**
+     * Build the data from the leaf tetrahedra.
+     *
+     * @param leafTets            the leaf tetrahedra
+     * @param voxelOfLeaf         the voxel recorded for each leaf (null when the build has no voxels)
+     * @param voxelIndicesOfLeaf  every input voxel in each leaf (null when the build has no voxels)
+     * @param contourProducer     computes leaf contours, or null for none
+     * @param gridResolution      the original voxel grid resolution (0 when not from voxels)
+     * @param voxels              the input voxels, or null
+     */
+    private ESVTData assemble(List<Tet> leafTets, Map<NodeId, Point3i> voxelOfLeaf,
+                              Map<NodeId, List<Integer>> voxelIndicesOfLeaf, ESVTContourProducer contourProducer,
+                              int gridResolution, List<Point3i> voxels) {
+        // Phase 1: the node entries
+        var allNodes = buildTree(leafTets);
         if (allNodes.isEmpty()) {
-            log.warn("Empty Tetree, returning empty ESVT");
+            log.warn("Empty tree, returning empty ESVT");
             return new ESVTData(new ESVTNodeUnified[0], 0, 0, 0, 0);
         }
-        log.debug("After buildTreeFromLeaves: {} nodes", allNodes.size());
+        log.debug("After buildTree: {} nodes", allNodes.size());
+        var children = childrenOf(allNodes.values());
 
-        // Phase 2: Lay nodes out child-contiguous (parent, then its Morton-ordered child block, then recurse)
-        // so child-pointer offsets stay subtree-local — keeps far pointers rare (Luciferase-yhue6)
-        var nodeList = sortChildContiguous(allNodes);
+        // Phase 2: lay nodes out child-contiguous
+        var nodeList = sortChildContiguous(allNodes, children);
+        var indexMap = new HashMap<NodeId, Integer>();
+        for (int i = 0; i < nodeList.size(); i++) {
+            indexMap.put(nodeList.get(i).id, i);
+        }
 
-        // Phase 3: Build index map for pointer computation
-        var indexMap = buildIndexMap(nodeList);
+        // Phase 3: types come from the tetrahedra; each is checked against what its parent derives
+        for (var entry : nodeList) {
+            if (entry.parentId != null) {
+                checkDerivedType(allNodes.get(entry.parentId).tetType, entry.mortonIdx, entry.tetType);
+            }
+        }
 
-        // Phase 4: Propagate types top-down from root
-        var correctedTypes = propagateTypesTopDown(nodeList, indexMap, allNodes);
+        // Phase 4: create ESVT nodes with pointers
+        var buildResult = createNodes(nodeList, indexMap, children);
 
-        // Phase 5: Create ESVT nodes with correct pointers and corrected types
-        var buildResult = createNodes(nodeList, correctedTypes, indexMap, allNodes);
-
-        // Phase 6: Compute statistics and collect leaf voxel positions
+        // Phase 5: statistics
         int leafCount = 0;
         int internalCount = 0;
         int maxDepth = 0;
-
-        // First pass: count leaves
         for (var entry : nodeList) {
-            int level = entry.key.getLevel();
-            maxDepth = Math.max(maxDepth, level);
+            maxDepth = Math.max(maxDepth, entry.id.level());
             if (entry.isLeaf) {
                 leafCount++;
             } else {
@@ -402,45 +551,100 @@ public class ESVTBuilder {
             }
         }
 
-        // Second pass: collect leaf voxel positions
+        if (voxelOfLeaf == null) {
+            log.info("Built ESVT: {} nodes, depth {}, {} leaves, {} internal, {} far pointers",
+                    buildResult.nodes.length, maxDepth, leafCount, internalCount, buildResult.farPointers.length);
+            return new ESVTData(buildResult.nodes, new int[0], buildResult.farPointers,
+                                ESVTNodeUnified.CUBE_ROOT_TYPE, maxDepth, leafCount, internalCount);
+        }
+
+        // Phase 6: collect leaf voxel positions
         int[] leafVoxelCoords = new int[leafCount * 3];
         int leafIdx = 0;
         for (var entry : nodeList) {
             if (entry.isLeaf) {
-                // Look up original voxel position
-                var posKey = entry.tet.x + "," + entry.tet.y + "," + entry.tet.z + "," + entry.tet.l();
-                var voxel = positionToVoxel.get(posKey);
+                var voxel = voxelOfLeaf.get(entry.id);
                 if (voxel != null) {
                     leafVoxelCoords[leafIdx * 3] = voxel.x;
                     leafVoxelCoords[leafIdx * 3 + 1] = voxel.y;
                     leafVoxelCoords[leafIdx * 3 + 2] = voxel.z;
                 } else {
-                    // Fallback: use tet position (should not happen if mapping is correct)
-                    log.warn("No voxel mapping found for leaf at {}", posKey);
-                    leafVoxelCoords[leafIdx * 3] = 0;
-                    leafVoxelCoords[leafIdx * 3 + 1] = 0;
-                    leafVoxelCoords[leafIdx * 3 + 2] = 0;
+                    log.warn("No voxel mapping found for leaf {}", entry.id);
                 }
                 leafIdx++;
             }
         }
 
-        // Phase 7: contours on surface leaves
+        // Phase 7: the geometry the readers draw for each leaf, and the contours
+        var rendered = renderedGeometry(nodeList, indexMap);
+        int voxelLeaves = 0;
+        int elsewhere = 0;
+        for (int i = 0; i < nodeList.size(); i++) {
+            var entry = nodeList.get(i);
+            if (entry.isLeaf && voxelIndicesOfLeaf.containsKey(entry.id)) {
+                voxelLeaves++;
+                if (!drawnAsOwnTetrahedron(rendered[i], entry.leafTet)) {
+                    elsewhere++;
+                }
+            }
+        }
+        leavesDrawnElsewhere = elsewhere;
         int[] contours = new int[0];
         if (contourProducer != null) {
-            contours = attachContours(nodeList, buildResult.nodes, indexMap, positionToVoxelIndices, contourProducer);
+            contours = attachContours(nodeList, buildResult.nodes, rendered, voxelIndicesOfLeaf, contourProducer,
+                                      voxelLeaves, elsewhere);
+        } else {
+            log.info("Leaves: {} hold voxels; {} of them are drawn as a different tetrahedron than the one their voxels "
+                     + "are in", voxelLeaves, elsewhere);
         }
 
-        // Root type comes from the key
-        int rootType = nodeList.isEmpty() ? 0 : nodeList.get(0).tetType;
-
-        log.info("Built ESVT with voxel tracking: {} nodes, depth {}, {} leaves, {} internal, grid={}, {} far pointers, {} contour values",
-                buildResult.nodes.length, maxDepth, leafCount, internalCount, gridResolution, buildResult.farPointers.length,
-                contours.length);
+        log.info("Built ESVT with voxel tracking: {} nodes, depth {}, {} leaves, {} internal, grid={}, {} far pointers, "
+                 + "{} contour values", buildResult.nodes.length, maxDepth, leafCount, internalCount, gridResolution,
+                 buildResult.farPointers.length, contours.length);
 
         return new ESVTData(buildResult.nodes, contours, buildResult.farPointers,
-                           rootType, maxDepth, leafCount, internalCount,
-                           gridResolution, leafVoxelCoords);
+                            ESVTNodeUnified.CUBE_ROOT_TYPE, maxDepth, leafCount, internalCount,
+                            gridResolution, leafVoxelCoords);
+    }
+
+    /**
+     * The geometry each node has for the readers, rebuilt top-down exactly as the traversal does: the six cube-root
+     * children from the standard simplices, every other node by Bey subdivision of its parent.
+     */
+    private static float[][] renderedGeometry(List<NodeEntry> nodeList, Map<NodeId, Integer> indexMap) {
+        var rendered = new float[nodeList.size()][];
+        for (int i = 0; i < nodeList.size(); i++) {
+            var entry = nodeList.get(i);
+            var verts = new float[12];
+            if (entry.parentId != null) {
+                var parentIdx = indexMap.get(entry.parentId);
+                ESVTChildGeometry.childVertices(rendered[parentIdx], entry.mortonIdx,
+                                                nodeList.get(parentIdx).tetType, verts);
+            }
+            rendered[i] = verts;
+        }
+        return rendered;
+    }
+
+    /** True when the four drawn vertices are the four vertices of the leaf's own tetrahedron (any order). */
+    private static boolean drawnAsOwnTetrahedron(float[] drawn, Tet tet) {
+        var own = tet.coordinates();
+        float tolerance = 1e-3f * tet.length() / COORDINATE_RANGE;
+        for (int v = 0; v < 4; v++) {
+            boolean found = false;
+            for (var c : own) {
+                if (Math.abs(drawn[3 * v] - c.x / COORDINATE_RANGE) <= tolerance
+                    && Math.abs(drawn[3 * v + 1] - c.y / COORDINATE_RANGE) <= tolerance
+                    && Math.abs(drawn[3 * v + 2] - c.z / COORDINATE_RANGE) <= tolerance) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -448,62 +652,30 @@ public class ESVTBuilder {
      * the same value share one block of four slots. Internal nodes, interior leaves and leaves whose contour is
      * skipped keep an empty mask.
      *
-     * <p>The contour is computed against the tetrahedron the readers will draw for the leaf: they rebuild each
-     * node's geometry from the root by Bey subdivision ({@link ESVTChildGeometry}), and the contour frame is that
-     * tetrahedron's anchor and size. Every tetrahedron drawn this way lies inside the root simplex, one sixth of
-     * the unit cube, while the voxels fill the cube; and the builder re-locates each leaf at its cell anchor, which
-     * types it differently from the cell's own tetrahedron. So for most leaves of a tree built from voxels the
-     * drawn tetrahedron is not in the cell the leaf's voxels are in. The contour is then the surface relative to
-     * the leaf's cell, drawn where the readers draw the cell. The number of such leaves is logged, with the
-     * counts of leaves skipped for the encodable range and for the trim rule.
+     * <p>The contour is computed against the tetrahedron the readers draw for the leaf, which is the leaf's own
+     * tetrahedron: the contour frame is that tetrahedron's anchor and size, and the voxels are placed from its cell.
      *
      * @return the contour array: four values per distinct contour, in the order the blocks were first used
      */
-    private int[] attachContours(List<NodeEntry> nodeList, ESVTNodeUnified[] nodes,
-                                 Map<TetreeKey<? extends TetreeKey<?>>, Integer> indexMap,
-                                 Map<String, List<Integer>> positionToVoxelIndices,
-                                 ESVTContourProducer producer) {
-        // The geometry each node has for the readers, rebuilt top-down exactly as the traversal does
-        var rendered = new float[nodeList.size()][];
-        for (int i = 0; i < nodeList.size(); i++) {
-            var entry = nodeList.get(i);
-            var verts = new float[12];
-            if (i == 0) {
-                ESVTChildGeometry.rootVertices(nodes[0].getTetType(), verts);
-            } else {
-                var parentIdx = indexMap.get(entry.parentKey);
-                ESVTChildGeometry.childVertices(rendered[parentIdx], computeMortonChildIndex(entry.tet),
-                                                nodes[parentIdx].getTetType(), verts);
-            }
-            rendered[i] = verts;
-        }
-
-        float range = (float) (1 << 21);
+    private int[] attachContours(List<NodeEntry> nodeList, ESVTNodeUnified[] nodes, float[][] rendered,
+                                 Map<NodeId, List<Integer>> voxelIndicesOfLeaf, ESVTContourProducer producer,
+                                 int voxelLeaves, int drawnElsewhere) {
         var values = new ArrayList<Integer>();
         // A contour fills four identical slots, so leaves with the same value share one block
         var blockOf = new HashMap<Integer, Integer>();
         boolean exhausted = false;
-        int voxelLeaves = 0;
-        int movedLeaves = 0;
         int contoured = 0;
         for (int i = 0; i < nodeList.size(); i++) {
             var entry = nodeList.get(i);
             if (!entry.isLeaf) {
                 continue;
             }
-            var posKey = entry.tet.x + "," + entry.tet.y + "," + entry.tet.z + "," + entry.tet.l();
-            var indices = positionToVoxelIndices.get(posKey);
+            var indices = voxelIndicesOfLeaf.get(entry.id);
             if (indices == null) {
                 continue;
             }
-            voxelLeaves++;
-            float cellX = entry.tet.x / range, cellY = entry.tet.y / range, cellZ = entry.tet.z / range;
-            float tolerance = 1e-3f * entry.tet.length() / range;
-            if (Math.abs(minCorner(rendered[i], 0) - cellX) > tolerance
-                || Math.abs(minCorner(rendered[i], 1) - cellY) > tolerance
-                || Math.abs(minCorner(rendered[i], 2) - cellZ) > tolerance) {
-                movedLeaves++;
-            }
+            float cellX = entry.id.x() / COORDINATE_RANGE, cellY = entry.id.y() / COORDINATE_RANGE,
+                  cellZ = entry.id.z() / COORDINATE_RANGE;
             int contour = producer.contourFor(rendered[i], cellX, cellY, cellZ,
                                               indices.stream().mapToInt(Integer::intValue).toArray());
             if (contour == 0) {
@@ -525,361 +697,16 @@ public class ESVTBuilder {
             nodes[i].setContourMask(0xF);
             contoured++;
         }
-        log.info("Contours: {} leaves hold voxels; {} of them are drawn in a different cell than their voxels are in "
-                 + "(their contours are relative to the cell); {} leaves got a contour, sharing {} blocks; "
+        log.info("Contours: {} leaves hold voxels; {} of them are drawn as a different tetrahedron than the one their "
+                 + "voxels are in; {} leaves got a contour, sharing {} blocks; "
                  + "{} surface leaves skipped for a plane outside +-48 normal units, {} for trimming less than "
-                 + "contourError", voxelLeaves, movedLeaves, contoured, values.size() / 4,
+                 + "contourError", voxelLeaves, drawnElsewhere, contoured, values.size() / 4,
                  producer.skippedOutOfRange(), producer.skippedByTrim());
         if (exhausted) {
             log.warn("Contour pointer space (20 bits) exhausted at {} values; later surface leaves have no contour",
                      values.size());
         }
         return values.stream().mapToInt(Integer::intValue).toArray();
-    }
-
-    /** The minimum of one coordinate (0 = x, 1 = y, 2 = z) over the four vertices in {@code verts}. */
-    private static float minCorner(float[] verts, int axis) {
-        return Math.min(Math.min(verts[axis], verts[3 + axis]), Math.min(verts[6 + axis], verts[9 + axis]));
-    }
-
-    /**
-     * Entry representing a node during building.
-     * Stores TetreeKey for unique identification (includes type).
-     */
-    private record NodeEntry(
-        TetreeKey<? extends TetreeKey<?>> key,
-        Tet tet,
-        byte tetType,
-        boolean isLeaf,
-        TetreeKey<? extends TetreeKey<?>> parentKey  // Explicit parent reference
-    ) {}
-
-    /**
-     * Build complete tree structure from leaf nodes.
-     * Uses TetreeKey (with type) for unique identification.
-     * Stores explicit parent-child relationships instead of recomputing via child().
-     *
-     * <p><b>S0 Tree Filtering:</b> Only nodes that are valid in the S0 Bey tree are included.
-     * The Tetree is defined to be rooted in S0, so any nodes with types that don't match
-     * the S0 Bey traversal are filtered out. This handles legacy data or any edge cases
-     * where non-S0 nodes might exist.
-     */
-    @SuppressWarnings("unchecked")
-    private <ID extends EntityID, Content> Map<TetreeKey<? extends TetreeKey<?>>, NodeEntry> buildTreeFromLeaves(
-            Tetree<ID, Content> tetree) {
-
-        var allNodes = new HashMap<TetreeKey<? extends TetreeKey<?>>, NodeEntry>();
-        var leafKeys = tetree.getSortedSpatialIndices();
-        // Track children for each parent: parentKey -> list of child keys
-        var parentToChildren = new HashMap<TetreeKey<? extends TetreeKey<?>>, List<TetreeKey<? extends TetreeKey<?>>>>();
-
-        log.debug("Building tree from {} leaf nodes", leafKeys.size());
-
-        // First pass: add all leaf nodes, using S0 tree canonical form
-        // We use Tet.locatePointS0Tree to get the canonical S0 representation
-        // This deduplicates nodes that have same (x,y,z,level) but different stored types
-        var seenPositions = new HashSet<String>();
-        int skipped = 0;
-
-        for (var leafKey : leafKeys) {
-            var tet = Tet.tetrahedron(leafKey);
-
-            // Get the canonical S0 tree representation for this position
-            var s0Tet = Tet.locatePointS0Tree((float) tet.x, (float) tet.y, (float) tet.z, tet.l());
-
-            // Deduplicate by position (x,y,z,level) - only keep first occurrence
-            var posKey = s0Tet.x + "," + s0Tet.y + "," + s0Tet.z + "," + s0Tet.l();
-            if (seenPositions.contains(posKey)) {
-                skipped++;
-                continue;
-            }
-            seenPositions.add(posKey);
-
-            // Use the S0 canonical tet and its key
-            var s0Key = (TetreeKey<? extends TetreeKey<?>>) s0Tet.tmIndex();
-            allNodes.put(s0Key, new NodeEntry(s0Key, s0Tet, s0Tet.type(), true, null));
-        }
-
-        if (skipped > 0) {
-            log.debug("Filtered out {} duplicate/non-S0 tree nodes", skipped);
-        }
-
-        // Second pass: trace up from each included leaf to create parent nodes
-        // Store explicit parent-child relationships
-        // Only trace from leaves that were included (exist in allNodes)
-        for (var entry : new ArrayList<>(allNodes.values())) {
-            var current = entry.tet;
-            var currentKey = entry.key;
-
-            while (current.l() > 0) {
-                var parent = current.parent();
-                var parentKey = (TetreeKey<? extends TetreeKey<?>>) parent.tmIndex();
-
-                // Register this child with its parent
-                parentToChildren.computeIfAbsent(parentKey, k -> new ArrayList<>()).add(currentKey);
-
-                // Update current node's parent reference
-                var existing = allNodes.get(currentKey);
-                if (existing != null && existing.parentKey == null) {
-                    allNodes.put(currentKey, new NodeEntry(
-                        existing.key, existing.tet, existing.tetType, existing.isLeaf, parentKey));
-                }
-
-                // Create parent node if it doesn't exist
-                if (!allNodes.containsKey(parentKey)) {
-                    allNodes.put(parentKey, new NodeEntry(parentKey, parent, parent.type(), false, null));
-                }
-
-                current = parent;
-                currentKey = parentKey;
-            }
-        }
-
-        // Third pass: update leaf status based on whether node has children
-        var finalNodes = new HashMap<TetreeKey<? extends TetreeKey<?>>, NodeEntry>();
-        for (var entry : allNodes.entrySet()) {
-            var key = entry.getKey();
-            var nodeEntry = entry.getValue();
-            boolean hasChildren = parentToChildren.containsKey(key);
-            finalNodes.put(key, new NodeEntry(
-                nodeEntry.key, nodeEntry.tet, nodeEntry.tetType, !hasChildren, nodeEntry.parentKey));
-        }
-
-        return finalNodes;
-    }
-
-    /**
-     * Check if a tet has any children in the node map.
-     * Uses TetreeKey for lookup.
-     */
-    @SuppressWarnings("unchecked")
-    private boolean hasChildrenInMap(Tet tet, Map<TetreeKey<? extends TetreeKey<?>>, NodeEntry> nodeMap) {
-        for (int childIdx = 0; childIdx < 8; childIdx++) {
-            try {
-                var childTet = tet.child(childIdx);
-                var childKey = (TetreeKey<? extends TetreeKey<?>>) childTet.tmIndex();
-                if (nodeMap.containsKey(childKey)) {
-                    return true;
-                }
-            } catch (Exception e) {
-                // Child doesn't exist
-            }
-        }
-        return false;
-    }
-
-    /**
-     * Lay nodes out child-contiguous: a parent is immediately followed by its Morton-ordered child block, then
-     * each child's subtree is emitted (depth-first). Siblings stay CONTIGUOUS in Morton order (required by the
-     * childMask + childPtr addressing), while child-pointer offsets stay subtree-local — so only a handful of
-     * near-root nodes (whose earlier siblings have huge subtrees) need far pointers, instead of nearly every
-     * internal node as in the old breadth-first layout (Luciferase-yhue6). Parents always precede their children,
-     * so the downstream top-down type propagation remains valid.
-     *
-     * <p>Uses explicit parent-child relationships from tree building, not recomputed via child(). Children are
-     * sorted by their Morton child index within the parent.</p>
-     */
-    @SuppressWarnings("unchecked")
-    private List<NodeEntry> sortChildContiguous(Map<TetreeKey<? extends TetreeKey<?>>, NodeEntry> allNodes) {
-        if (allNodes.isEmpty()) {
-            return new ArrayList<>();
-        }
-
-        // Build parent -> children map from explicit parentKey references
-        var parentToChildren = new HashMap<TetreeKey<? extends TetreeKey<?>>, List<NodeEntry>>();
-        for (var entry : allNodes.values()) {
-            if (entry.parentKey != null) {
-                parentToChildren.computeIfAbsent(entry.parentKey, k -> new ArrayList<>()).add(entry);
-            }
-        }
-
-        // Sort each parent's children by Morton index
-        for (var children : parentToChildren.values()) {
-            children.sort(Comparator.comparingInt(e -> computeMortonChildIndex(e.tet)));
-        }
-
-        // Find root (level 0)
-        NodeEntry root = null;
-        for (var entry : allNodes.values()) {
-            if (entry.key.getLevel() == 0) {
-                root = entry;
-                break;
-            }
-        }
-
-        if (root == null) {
-            log.warn("No root node found, falling back to simple sort");
-            var list = new ArrayList<>(allNodes.values());
-            list.sort(Comparator.comparingInt(e -> e.key.getLevel()));
-            return list;
-        }
-
-        // Child-contiguous depth-first layout: emit each node's children as one Morton-ordered block, then recurse
-        // into each child's subtree. An explicit stack avoids recursion depth concerns on deep trees.
-        var result = new ArrayList<NodeEntry>(allNodes.size());
-        var processed = new HashSet<TetreeKey<?>>();
-
-        result.add(root);
-        processed.add(root.key);
-
-        var stack = new ArrayDeque<NodeEntry>();
-        stack.push(root);
-        while (!stack.isEmpty()) {
-            var parent = stack.pop();
-            var children = parentToChildren.get(parent.key);
-            if (children == null) {
-                continue;
-            }
-            // Append this parent's children as a contiguous block (already Morton-sorted above).
-            var freshChildren = new ArrayList<NodeEntry>(children.size());
-            for (var child : children) {
-                if (processed.add(child.key)) {
-                    result.add(child);
-                    freshChildren.add(child);
-                }
-            }
-            // Recurse into the children left-to-right: push in reverse so child 0's subtree is laid out first,
-            // keeping its child block closest to it (smallest offset).
-            for (int j = freshChildren.size() - 1; j >= 0; j--) {
-                stack.push(freshChildren.get(j));
-            }
-        }
-
-        // Verify all nodes were placed
-        if (result.size() != allNodes.size()) {
-            log.warn("Child-contiguous layout placed {} of {} nodes - {} orphaned nodes not connected to root",
-                result.size(), allNodes.size(), allNodes.size() - result.size());
-            for (var entry : allNodes.values()) {
-                if (!processed.contains(entry.key)) {
-                    result.add(entry);
-                }
-            }
-        }
-
-        return result;
-    }
-
-    /**
-     * Compute the Morton child index of a Tet within its parent.
-     * Uses cubeId and parent type only - NOT child type (which would create circular dependency).
-     *
-     * <p>The mapping is:
-     * <ol>
-     *   <li>cubeId + parentType → beyId (via TYPE_CID_TO_BEYID)</li>
-     *   <li>beyId + parentType → Morton index (via BEY_NUMBER_TO_INDEX)</li>
-     * </ol>
-     */
-    // Package-private for direct unit testing of the pyramid-rooted precondition guard (Luciferase-rzn79).
-    byte computeMortonChildIndex(Tet tet) {
-        if (tet.l() == 0) {
-            return 0; // Root has no parent, return 0
-        }
-        if (tet.minTetLevel() != Tet.NO_TET_ANCESTOR) {
-            // Pyramid-rooted tet: computeType's ancestor walk is undefined above the tet/pyramid
-            // boundary (deferred to Luciferase-q3p). Fail loud at the call site rather than let a
-            // deep, unattributed IllegalStateException surface from Tet.computeType.
-            throw new IllegalArgumentException(
-            "ESVTBuilder.computeMortonChildIndex does not support pyramid-rooted tetrahedra: tet has "
-            + "minTetLevel=" + tet.minTetLevel() + " (!= NO_TET_ANCESTOR). Pyramid ancestor-type "
-            + "resolution is deferred to Luciferase-q3p.");
-        }
-        byte childCubeId = tet.cubeId(tet.l());
-        byte parentType = tet.computeType((byte) (tet.l() - 1));
-        // Get Bey child ID from cubeId and parent type
-        byte beyId = TetreeConnectivity.TYPE_CID_TO_BEYID[parentType][childCubeId];
-        // Convert Bey to Morton
-        return TetreeConnectivity.BEY_NUMBER_TO_INDEX[parentType][beyId];
-    }
-
-    /**
-     * Build a map from TetreeKey to node index.
-     */
-    private Map<TetreeKey<? extends TetreeKey<?>>, Integer> buildIndexMap(List<NodeEntry> nodeList) {
-        var map = new HashMap<TetreeKey<? extends TetreeKey<?>>, Integer>();
-        for (int i = 0; i < nodeList.size(); i++) {
-            map.put(nodeList.get(i).key, i);
-        }
-        return map;
-    }
-
-    /**
-     * Propagate types top-down from root.
-     *
-     * <p>Uses explicit parent-child relationships. Children's types are derived from
-     * parent type + Morton child index via TYPE_TO_TYPE_OF_CHILD_MORTON.</p>
-     *
-     * @return Array of corrected types indexed by node position in nodeList
-     */
-    private byte[] propagateTypesTopDown(
-            List<NodeEntry> nodeList,
-            Map<TetreeKey<? extends TetreeKey<?>>, Integer> indexMap,
-            Map<TetreeKey<? extends TetreeKey<?>>, NodeEntry> nodeMap) {
-
-        byte[] types = new byte[nodeList.size()];
-
-        // Build parent -> children map from explicit parentKey references
-        var parentToChildren = new HashMap<TetreeKey<? extends TetreeKey<?>>, List<NodeEntry>>();
-        for (var entry : nodeList) {
-            if (entry.parentKey != null) {
-                parentToChildren.computeIfAbsent(entry.parentKey, k -> new ArrayList<>()).add(entry);
-            }
-        }
-
-        // Seed the root type from the actual key-derived tet type (same source build() and
-        // buildWithVoxelTracking use at lines 112 and 331).  All current callers insert only
-        // S0-canonical tets via Tet.locatePointS0Tree, so the root is invariably type 0 —
-        // but fail loud if that invariant is ever violated rather than silently corrupting
-        // every descendant type.  (RDR-012 D2: the S0-root invariant is the shallow-only-live
-        // contract enforced by PyramidBoundaryPinningTest; Luciferase-7wzml.167.)
-        if (!nodeList.isEmpty()) {
-            byte rootTetType = nodeList.get(0).tetType;
-            if (rootTetType != 0) {
-                throw new IllegalStateException(
-                    "ESVTBuilder.propagateTypesTopDown: root node has tet type " + rootTetType
-                    + " but the S0-root invariant requires type 0. All nodes must be inserted via "
-                    + "Tet.locatePointS0Tree to guarantee a type-0 root. (Luciferase-7wzml.167)");
-            }
-            types[0] = rootTetType; // always 0 by the invariant asserted above; assigned for clarity / future non-S0 root support
-        }
-
-        // Debug: show first 15 nodes with their levels
-        for (int i = 0; i < Math.min(15, nodeList.size()); i++) {
-            var e = nodeList.get(i);
-            log.debug("Sorted nodeList[{}]: level={}, type={}, key.level={}",
-                i, e.tet.l(), e.tet.type(), e.key.getLevel());
-        }
-
-        // Process nodes parent-first: the child-contiguous layout guarantees parents precede their children,
-        // so types[i] is set before any child reads it.
-        for (int i = 0; i < nodeList.size(); i++) {
-            var entry = nodeList.get(i);
-            byte parentType = types[i];
-
-            if (i == 0) {
-                log.debug("Root entry.tet: x={}, y={}, z={}, level={}, type={}, parentType from types[0]={}",
-                    entry.tet.x, entry.tet.y, entry.tet.z, entry.tet.l(), entry.tet.type(), parentType);
-            }
-
-            // Get children for this node from explicit relationships
-            var children = parentToChildren.get(entry.key);
-            if (children != null) {
-                for (var child : children) {
-                    var childIdxInArray = indexMap.get(child.key);
-                    if (childIdxInArray != null) {
-                        // Compute Morton index for this child
-                        int mortonIdx = computeMortonChildIndex(child.tet);
-                        byte derivedType = Constants.TYPE_TO_TYPE_OF_CHILD_MORTON[parentType][mortonIdx];
-                        types[childIdxInArray] = derivedType;
-                        if (i == 0) {
-                            log.debug("Root child Morton {}: parentType={}, derived type={}, storing at index {}",
-                                mortonIdx, parentType, derivedType, childIdxInArray);
-                        }
-                    }
-                }
-            }
-        }
-
-        return types;
     }
 
     /** Maximum child pointer value that fits in 15 bits */
@@ -891,74 +718,39 @@ public class ESVTBuilder {
     /**
      * Create ESVT nodes from collected entries.
      *
-     * <p>Uses explicit parent-child relationships for finding children.
-     * Children are stored contiguously in Morton order.</p>
+     * <p>Children are stored contiguously in slot order.</p>
      *
      * <p>When child pointers exceed 15 bits (32767), far pointers are used:
      * the actual pointer is stored in a separate array and the node's childPtr
      * becomes an index into that array with the far flag set.</p>
      *
      * @param nodeList List of node entries in child-contiguous order (parents precede their children)
-     * @param correctedTypes Array of types corrected via top-down propagation
-     * @param indexMap Map from TetreeKey to node index
-     * @param nodeMap Map from TetreeKey to NodeEntry
-     * @return NodeBuildResult containing nodes and any far pointers
+     * @param indexMap Map from node id to node index
+     * @param childrenOf Children of each node, sorted by slot
+     * @return NodeBuildResult containing nodes and any far pointers needed
      */
-    private NodeBuildResult createNodes(
-            List<NodeEntry> nodeList,
-            byte[] correctedTypes,
-            Map<TetreeKey<? extends TetreeKey<?>>, Integer> indexMap,
-            Map<TetreeKey<? extends TetreeKey<?>>, NodeEntry> nodeMap) {
-
-        // Build parent -> children map from explicit parentKey references
-        var parentToChildren = new HashMap<TetreeKey<? extends TetreeKey<?>>, List<NodeEntry>>();
-        for (var entry : nodeList) {
-            if (entry.parentKey != null) {
-                parentToChildren.computeIfAbsent(entry.parentKey, k -> new ArrayList<>()).add(entry);
-            }
-        }
-
-        // Sort each parent's children by Morton index
-        for (var children : parentToChildren.values()) {
-            children.sort(Comparator.comparingInt(e -> computeMortonChildIndex(e.tet)));
-        }
-
+    private NodeBuildResult createNodes(List<NodeEntry> nodeList, Map<NodeId, Integer> indexMap,
+                                        Map<NodeId, List<NodeEntry>> childrenOf) {
         var nodes = new ESVTNodeUnified[nodeList.size()];
         var farPointersList = new ArrayList<Integer>();
 
         for (int i = 0; i < nodeList.size(); i++) {
             var entry = nodeList.get(i);
-            var node = new ESVTNodeUnified(correctedTypes[i]);
+            var node = new ESVTNodeUnified(entry.tetType);
 
             if (!entry.isLeaf) {
                 int childMask = 0;
                 int leafMask = 0;
                 int minChildIdx = Integer.MAX_VALUE;
 
-                // Get children from explicit relationships
-                var children = parentToChildren.get(entry.key);
-
-                if (i == 0) {
-                    log.debug("createNodes root: entry.key={}, entry.isLeaf={}, children found={}",
-                        entry.key, entry.isLeaf, children != null ? children.size() : "null");
-                }
-
-                if (children != null) {
-                    for (var child : children) {
-                        var childIdxInArray = indexMap.get(child.key);
-                        if (childIdxInArray != null) {
-                            int mortonIdx = computeMortonChildIndex(child.tet);
-                            childMask |= (1 << mortonIdx);
-                            minChildIdx = Math.min(minChildIdx, childIdxInArray);
-
-                            if (i == 0) {
-                                log.debug("createNodes root child Morton {}: found at index {}",
-                                    mortonIdx, childIdxInArray);
-                            }
-
-                            if (child.isLeaf) {
-                                leafMask |= (1 << mortonIdx);
-                            }
+                var kids = childrenOf.get(entry.id);
+                if (kids != null) {
+                    for (var child : kids) {
+                        int childIdxInArray = indexMap.get(child.id);
+                        childMask |= (1 << child.mortonIdx);
+                        minChildIdx = Math.min(minChildIdx, childIdxInArray);
+                        if (child.isLeaf) {
+                            leafMask |= (1 << child.mortonIdx);
                         }
                     }
                 }
@@ -966,18 +758,12 @@ public class ESVTBuilder {
                 node.setChildMask(childMask);
                 node.setLeafMask(leafMask);
 
-                if (i == 0) {
-                    log.debug("createNodes root: final childMask=0x{}, leafMask=0x{}, minChildIdx={}",
-                        Integer.toHexString(childMask), Integer.toHexString(leafMask), minChildIdx);
-                }
-
                 if (minChildIdx != Integer.MAX_VALUE) {
                     // Relative offset from the current node index. The child-contiguous layout keeps children
                     // after their parent, so this is always >= 1 and stays subtree-local (Luciferase-yhue6).
                     int relativeOffset = minChildIdx - i;
 
                     if (relativeOffset <= MAX_CHILD_PTR) {
-                        // Relative offset fits in 15 bits (the common case under the child-contiguous layout)
                         node.setChildPtr(relativeOffset);
                     } else {
                         // Far pointer: the actual offset goes in a side array; the node stores the far-array INDEX
@@ -1007,7 +793,6 @@ public class ESVTBuilder {
             nodes[i] = node;
         }
 
-        // Convert far pointers list to array
         int[] farPointers = farPointersList.stream().mapToInt(Integer::intValue).toArray();
         if (farPointers.length > 0) {
             log.info("Created {} far pointers for large tree", farPointers.length);

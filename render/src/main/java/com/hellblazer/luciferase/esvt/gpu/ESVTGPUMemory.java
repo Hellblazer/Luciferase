@@ -72,14 +72,14 @@ public final class ESVTGPUMemory implements AutoCloseable {
      * Create GPU memory for ESVT nodes
      *
      * @param nodeCount Number of ESVT nodes to allocate
-     * @param rootType Root tetrahedron type (0-5)
+     * @param rootType Root type: 0-5 for a single root tetrahedron, 6 for a cube root (six roots, one per type)
      */
     public ESVTGPUMemory(int nodeCount, int rootType) {
         if (nodeCount <= 0) {
             throw new IllegalArgumentException("Node count must be positive");
         }
-        if (rootType < 0 || rootType > 5) {
-            throw new IllegalArgumentException("Root type must be 0-5");
+        if (rootType < 0 || rootType > ESVTNodeUnified.CUBE_ROOT_TYPE) {
+            throw new IllegalArgumentException("Root type must be 0-" + ESVTNodeUnified.CUBE_ROOT_TYPE);
         }
 
         this.nodeCount = nodeCount;

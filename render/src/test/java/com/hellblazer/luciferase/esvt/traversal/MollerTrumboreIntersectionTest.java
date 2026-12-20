@@ -1,0 +1,112 @@
+/**
+ * Copyright (C) 2025 Hal Hildebrand. All rights reserved.
+ *
+ * This file is part of the Luciferase.
+ *
+ * This program is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General
+ * Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any
+ * later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied
+ * warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for more
+ * details.
+ *
+ * You should have received a copy of the GNU Affero General Public License along with this program. If not, see
+ * <http://www.gnu.org/licenses/>.
+ */
+package com.hellblazer.luciferase.esvt.traversal;
+
+import org.junit.jupiter.api.Test;
+
+import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
+import java.util.Random;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * The ray-tetrahedron test's rule for a ray that starts inside the tetrahedron (Luciferase-r8jrw). Such a ray crosses
+ * one face going forward. One forward hit is also what a ray gives that grazes a face of a tetrahedron it does not
+ * start in, so the origin must be tested. The OpenCL kernel and the GLSL shader apply the same rule.
+ *
+ * @author hal.hildebrand
+ */
+class MollerTrumboreIntersectionTest {
+
+    private static final Point3f V0 = new Point3f(0, 0, 0);
+    private static final Point3f V1 = new Point3f(1, 0, 0);
+    private static final Point3f V2 = new Point3f(0, 1, 0);
+    private static final Point3f V3 = new Point3f(0, 0, 1);
+
+    private static MollerTrumboreIntersection.TetrahedronResult cast(Point3f origin, Vector3f direction) {
+        var result = new MollerTrumboreIntersection.TetrahedronResult();
+        MollerTrumboreIntersection.testTetrahedron(origin, direction, V0, V1, V2, V3, result);
+        return result;
+    }
+
+    @Test
+    void aRayFromInsideLeavesThroughOneFaceAndHitsAtTZero() {
+        // From (0.1,0.1,0.1) along +x the ray leaves through the slanted face x + y + z = 1, at x = 0.8
+        var result = cast(new Point3f(0.1f, 0.1f, 0.1f), new Vector3f(1, 0, 0));
+        assertTrue(result.hit, "the origin is inside the tetrahedron");
+        assertEquals(0.0f, result.tEntry, "the ray starts inside");
+        assertEquals(0.7f, result.tExit, 1e-5f);
+        assertEquals(0, result.exitFace, "the slanted face is opposite v0");
+    }
+
+    @Test
+    void aRayFromInsideHitsInEveryDirection() {
+        var random = new Random(7);
+        int checked = 0;
+        for (int i = 0; i < 2000; i++) {
+            var origin = new Point3f(0.05f + 0.25f * random.nextFloat(), 0.05f + 0.25f * random.nextFloat(),
+                                     0.05f + 0.25f * random.nextFloat());
+            var d = new Vector3f(random.nextFloat() - 0.5f, random.nextFloat() - 0.5f, random.nextFloat() - 0.5f);
+            if (d.lengthSquared() < 1e-6f) {
+                continue;
+            }
+            d.normalize();
+            var result = cast(origin, d);
+            assertTrue(result.hit, "origin " + origin + " direction " + d + " starts inside");
+            assertEquals(0.0f, result.tEntry);
+            assertTrue(result.tExit > 0.0f);
+            checked++;
+        }
+        assertTrue(checked > 1900);
+    }
+
+    @Test
+    void aRayFromOutsideNeverHitsAtTZero() {
+        // Origins outside the tetrahedron, rays aimed at it, among them rays that lie in the planes x = y, y = z and
+        // x = z and in the face planes, which graze it. Whatever the reader reports, a hit starts at t > 0: a hit at
+        // t = 0 from an outside origin was the camera drawn as a hit.
+        var random = new Random(11);
+        int hits = 0, grazing = 0;
+        for (int i = 0; i < 20000; i++) {
+            var origin = new Point3f(-0.5f + 2f * random.nextFloat(), -0.5f + 2f * random.nextFloat(),
+                                     -0.5f + 2f * random.nextFloat());
+            var target = new Point3f(0.3f * random.nextFloat(), 0.3f * random.nextFloat(), 0.3f * random.nextFloat());
+            var d = new Vector3f(target.x - origin.x, target.y - origin.y, target.z - origin.z);
+            // Every fourth ray is snapped into a plane that two root tetrahedra share
+            switch (i % 4) {
+                case 1 -> { origin.y = origin.x; d.y = d.x; grazing++; }
+                case 2 -> { origin.z = origin.y; d.z = d.y; grazing++; }
+                case 3 -> { origin.z = origin.x; d.z = d.x; grazing++; }
+                default -> { }
+            }
+            // Only origins outside, with a margin for the boundary: snapping into a plane can move an origin in
+            if (d.lengthSquared() < 1e-6f || (origin.x > -1e-3f && origin.y > -1e-3f && origin.z > -1e-3f
+                                              && origin.x + origin.y + origin.z < 1.001f)) {
+                continue;
+            }
+            d.normalize();
+            var result = cast(origin, d);
+            if (result.hit) {
+                hits++;
+                assertTrue(result.tEntry > 0.0f, "origin " + origin + " is outside; hit at t = " + result.tEntry);
+            }
+        }
+        assertTrue(hits > 1000, "the rays reach the tetrahedron often enough to mean something: " + hits);
+        assertTrue(grazing > 4000);
+    }
+}

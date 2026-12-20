@@ -17,9 +17,13 @@
 package com.hellblazer.luciferase.esvt.gpu;
 
 import com.hellblazer.luciferase.esvt.core.ESVTData;
+import com.hellblazer.luciferase.esvt.builder.ContourFixtures;
+import com.hellblazer.luciferase.esvt.builder.ESVTBuilder;
 import com.hellblazer.luciferase.esvt.core.ESVTNodeUnified;
 import com.hellblazer.luciferase.esvt.io.ESVTDeserializer;
 import com.hellblazer.luciferase.esvt.io.ESVTSerializer;
+import com.hellblazer.luciferase.esvt.traversal.ESVTRay;
+import com.hellblazer.luciferase.esvt.traversal.ESVTTraversal;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -32,6 +36,7 @@ import javax.vecmath.Vector3f;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
+import java.util.ArrayList;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.lwjgl.glfw.GLFW.*;
@@ -303,6 +308,172 @@ class ESVTGPUIntegrationTest {
                 errorCallback.free();
             }
         }
+    }
+
+    /**
+     * Runs the GLSL ray caster on a voxel-built sphere (a cube root tree, Luciferase-r8jrw) and compares which pixels
+     * it lights with which pixels the CPU reader hits for the same camera. Before this test nothing executed the
+     * shader's cube-root descent, its vertex stack or its isValid test on a builder tree.
+     *
+     * <p>A pixel is lit when its colour is not the background. The CPU rays pass through the pixel centres of a
+     * look-at camera built here from the camera position, the target and the field of view, independently of the
+     * renderer's matrices. The shader agrees when it lights at least 98 percent of the pixels the CPU hits and lights
+     * at most 2 percent more than that (the thresholds of the OpenCL parity test). The cameras sit off every symmetry
+     * plane of the cube, one of them on the -x side, which the old single type-0 root did not cover, and one inside the
+     * sphere, where every ray starts inside a leaf tetrahedron. The test fails
+     * when fewer than 300 pixels are hit, so that a blank picture cannot agree with a blank mask.
+     *
+     * <p>Needs a GL 4.3 context: the mesa-software-test job (llvmpipe, GL 4.5) runs it in its best-effort step; macOS
+     * (GL 4.1) skips it.
+     */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
+    void testCubeRootShaderLitPixelsMatchTheCpuReader() {
+        final int size = 128;
+        var errorCallback = GLFWErrorCallback.createPrint(System.err);
+        glfwSetErrorCallback(errorCallback);
+        boolean glfwInitialized = false;
+        long window = NULL;
+        ESVTGPUMemory memory = null;
+        ESVTComputeRenderer renderer = null;
+        try {
+            if (!glfwInit()) {
+                Assumptions.assumeTrue(false, "GLFW initialization failed");
+                return;
+            }
+            glfwInitialized = true;
+            glfwDefaultWindowHints();
+            glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+            glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+            if (Platform.get() == Platform.MACOSX) {
+                glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
+            }
+            window = glfwCreateWindow(size, size, "ESVT shader parity", NULL, NULL);
+            if (window == NULL) {
+                Assumptions.assumeTrue(false, "no OpenGL 4.3 context (macOS stops at 4.1)");
+                return;
+            }
+            glfwMakeContextCurrent(window);
+            GL.createCapabilities();
+            System.out.println("SHADER_PARITY context: " + glGetString(GL_RENDERER) + ", " + glGetString(GL_VERSION));
+
+            var builder = new ESVTBuilder(ESVTBuilder.NO_CONTOURS);
+            var data = builder.buildFromVoxels(ContourFixtures.sphere(32, 32, 32, 14f), 5, 64);
+            assertEquals(0, builder.leavesDrawnElsewhere());
+            assertEquals(ESVTNodeUnified.CUBE_ROOT_TYPE, data.nodes()[0].getTetType(), "a builder tree has a cube root");
+
+            memory = new ESVTGPUMemory(data);
+            memory.uploadToGPU();
+            renderer = new ESVTComputeRenderer(size, size);
+            renderer.initialize();
+
+            var lookAt = new Vector3f(0.5f, 0.5f, 0.5f);
+            float fov = 40.0f;
+            // The (2,2,2) camera puts its centre column of rays in the plane x = z that two root tetrahedra share. The
+            // last camera sits inside the sphere: every ray starts inside a leaf tetrahedron, so every pixel is a
+            // hit at t = 0 in all three readers (the origin-inside rule of Luciferase-r8jrw)
+            var cameras = new Vector3f[] { new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(-0.8f, 0.45f, 0.9f),
+                                           new Vector3f(0.55f, -0.8f, 0.35f), new Vector3f(2.0f, 2.0f, 2.0f),
+                                           new Vector3f(0.47f, 0.52f, 0.40f) };
+            var cpu = new ESVTTraversal();
+            var failures = new ArrayList<String>();
+            for (int cam = 0; cam < cameras.length; cam++) {
+                renderer.renderFrame(memory, cameras[cam], lookAt, fov);
+                var lit = readLitPixels(renderer.getOutputTexture(), size);
+                var rays = lookAtRays(cameras[cam], lookAt, fov, size);
+                int cpuHits = 0, agreed = 0, shaderOnly = 0, litTotal = 0;
+                var shown = new ArrayList<String>();
+                for (int i = 0; i < size * size; i++) {
+                    boolean cpuHit = cpu.castRay(rays[i], data.nodes(), data.contours(), data.farPointers(), 0).hit;
+                    if (cpuHit) {
+                        cpuHits++;
+                    }
+                    if (lit[i]) {
+                        litTotal++;
+                    }
+                    if (cpuHit && lit[i]) {
+                        agreed++;
+                    } else if (lit[i]) {
+                        shaderOnly++;
+                    }
+                    if (cpuHit != lit[i] && shown.size() < 8) {
+                        shown.add("pixel (" + (i % size) + "," + (i / size) + ") cpu " + cpuHit + " shader " + lit[i]);
+                    }
+                }
+                System.out.printf("SHADER_PARITY camera %d: CPU hits %d, shader lit %d, agreed %d (%.2f%% of CPU hits), "
+                                  + "shader-only %d (%.2f%%)%n", cam, cpuHits, litTotal, agreed,
+                                  cpuHits == 0 ? 0.0 : 100.0 * agreed / cpuHits, shaderOnly,
+                                  cpuHits == 0 ? 0.0 : 100.0 * shaderOnly / cpuHits);
+                shown.forEach(m -> System.out.println("   " + m));
+                if (cpuHits < 300) {
+                    failures.add("camera " + cam + ": only " + cpuHits + " CPU hits, the view shows too little");
+                }
+                if (agreed < 0.98 * cpuHits) {
+                    failures.add("camera " + cam + ": the shader lights " + agreed + " of " + cpuHits + " CPU hits");
+                }
+                if (shaderOnly > 0.02 * cpuHits) {
+                    failures.add("camera " + cam + ": the shader lights " + shaderOnly + " pixels the CPU misses");
+                }
+            }
+            assertTrue(failures.isEmpty(), String.join("; ", failures));
+        } finally {
+            if (renderer != null) {
+                renderer.dispose();
+            }
+            if (memory != null) {
+                memory.dispose();
+            }
+            if (window != NULL) {
+                glfwDestroyWindow(window);
+            }
+            if (glfwInitialized) {
+                glfwTerminate();
+            }
+            glfwSetErrorCallback(null);
+            errorCallback.free();
+        }
+    }
+
+    /** Pixels of the renderer's RGBA8 output texture that are not the shader's background colour, row 0 first. */
+    private static boolean[] readLitPixels(int texture, int size) {
+        var pixels = ByteBuffer.allocateDirect(size * size * 4);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        assertEquals(GL_NO_ERROR, glGetError(), "reading the output texture back");
+        var lit = new boolean[size * size];
+        for (int i = 0; i < lit.length; i++) {
+            int r = pixels.get(i * 4) & 0xFF, g = pixels.get(i * 4 + 1) & 0xFF, b = pixels.get(i * 4 + 2) & 0xFF;
+            // The shader writes (0.1, 0.1, 0.15) for a miss; a hit colour is a unit normal mapped to 0..1
+            lit[i] = Math.abs(r - 26) > 3 || Math.abs(g - 26) > 3 || Math.abs(b - 38) > 3;
+        }
+        return lit;
+    }
+
+    /** One ray per pixel centre of a size x size look-at camera (up = +y), pixel row 0 at the bottom, as the shader. */
+    private static ESVTRay[] lookAtRays(Vector3f eye, Vector3f target, float fovDegrees, int size) {
+        var forward = new Vector3f(target.x - eye.x, target.y - eye.y, target.z - eye.z);
+        forward.normalize();
+        var right = new Vector3f();
+        right.cross(forward, new Vector3f(0, 1, 0));
+        right.normalize();
+        var up = new Vector3f();
+        up.cross(right, forward);
+        float tanHalf = (float) Math.tan(Math.toRadians(fovDegrees) / 2.0);
+        var rays = new ESVTRay[size * size];
+        for (int y = 0; y < size; y++) {
+            for (int x = 0; x < size; x++) {
+                float ndcX = (x + 0.5f) / size * 2.0f - 1.0f;
+                float ndcY = (y + 0.5f) / size * 2.0f - 1.0f;
+                var d = new Vector3f(forward);
+                d.scaleAdd(ndcX * tanHalf, right, d);
+                d.scaleAdd(ndcY * tanHalf, up, d);
+                d.normalize();
+                rays[y * size + x] = new ESVTRay(eye.x, eye.y, eye.z, d.x, d.y, d.z);
+            }
+        }
+        return rays;
     }
 
     /**

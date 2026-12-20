@@ -44,6 +44,15 @@ public final class MollerTrumboreIntersection {
     private static final float EPSILON = 1e-7f;
 
     /**
+     * Slack on the barycentric bounds of a triangle hit. A ray that lies in a plane two root tetrahedra share crosses
+     * a tetrahedron only along edges, where u or v is 0 or u + v is 1, and the CPU reader, the OpenCL kernel and the
+     * GLSL shader round those values differently: the exact bounds let the kernel miss where the CPU hit (up to 13 of
+     * 140 hits on a voxel sphere seen from (1.7, 2.2, 1.7)). The same constant is in the kernel and the shader
+     * (Luciferase-r8jrw).
+     */
+    static final float BOUNDARY_TOLERANCE = 1e-5f;
+
+    /**
      * Result of a single triangle intersection test.
      */
     public static final class TriangleResult {
@@ -146,7 +155,7 @@ public final class MollerTrumboreIntersection {
 
         // u = f * (s · h)
         float u = f * s.dot(h);
-        if (u < 0.0f || u > 1.0f) {
+        if (u < -BOUNDARY_TOLERANCE || u > 1.0f + BOUNDARY_TOLERANCE) {
             return false;
         }
 
@@ -155,7 +164,7 @@ public final class MollerTrumboreIntersection {
 
         // v = f * (rayDir · q)
         float v = f * rayDir.dot(q);
-        if (v < 0.0f || u + v > 1.0f) {
+        if (v < -BOUNDARY_TOLERANCE || u + v > 1.0f + BOUNDARY_TOLERANCE) {
             return false;
         }
 
@@ -172,6 +181,32 @@ public final class MollerTrumboreIntersection {
         }
 
         return false;
+    }
+
+    /**
+     * True when {@code p} is inside the tetrahedron (v0..v3) or within rounding of its boundary: all four
+     * barycentric coordinates are at least -1e-5. The same test as the kernel's and the shader's
+     * {@code pointInTetrahedron}.
+     */
+    static boolean containsPoint(Point3f p, Point3f v0, Point3f v1, Point3f v2, Point3f v3) {
+        float ax = v1.x - v0.x, ay = v1.y - v0.y, az = v1.z - v0.z;
+        float bx = v2.x - v0.x, by = v2.y - v0.y, bz = v2.z - v0.z;
+        float cx = v3.x - v0.x, cy = v3.y - v0.y, cz = v3.z - v0.z;
+        float dx = p.x - v0.x, dy = p.y - v0.y, dz = p.z - v0.z;
+        // bc = b x c
+        float bcx = by * cz - bz * cy, bcy = bz * cx - bx * cz, bcz = bx * cy - by * cx;
+        float det = ax * bcx + ay * bcy + az * bcz;
+        if (det > -1e-30f && det < 1e-30f) {
+            return false;
+        }
+        float inv = 1.0f / det;
+        float l1 = (dx * bcx + dy * bcy + dz * bcz) * inv;
+        // a . (d x c)
+        float l2 = (ax * (dy * cz - dz * cy) + ay * (dz * cx - dx * cz) + az * (dx * cy - dy * cx)) * inv;
+        // a . (b x d)
+        float l3 = (ax * (by * dz - bz * dy) + ay * (bz * dx - bx * dz) + az * (bx * dy - by * dx)) * inv;
+        float l0 = 1.0f - l1 - l2 - l3;
+        return l0 >= -1e-5f && l1 >= -1e-5f && l2 >= -1e-5f && l3 >= -1e-5f;
     }
 
     /**
@@ -197,9 +232,11 @@ public final class MollerTrumboreIntersection {
         int entryFace = -1;
         int exitFace = -1;
         float entryU = 0, entryV = 0;
+        int hitCount = 0;
 
         // Face 0: opposite v0, triangle (v1, v2, v3)
         if (intersectTriangle(rayOrigin, rayDir, v1, v2, v3, triResult)) {
+            hitCount++;
             if (triResult.t < minT) {
                 minT = triResult.t;
                 entryFace = 0;
@@ -214,6 +251,7 @@ public final class MollerTrumboreIntersection {
 
         // Face 1: opposite v1, triangle (v0, v2, v3)
         if (intersectTriangle(rayOrigin, rayDir, v0, v2, v3, triResult)) {
+            hitCount++;
             if (triResult.t < minT) {
                 minT = triResult.t;
                 entryFace = 1;
@@ -228,6 +266,7 @@ public final class MollerTrumboreIntersection {
 
         // Face 2: opposite v2, triangle (v0, v1, v3)
         if (intersectTriangle(rayOrigin, rayDir, v0, v1, v3, triResult)) {
+            hitCount++;
             if (triResult.t < minT) {
                 minT = triResult.t;
                 entryFace = 2;
@@ -242,6 +281,7 @@ public final class MollerTrumboreIntersection {
 
         // Face 3: opposite v3, triangle (v0, v1, v2)
         if (intersectTriangle(rayOrigin, rayDir, v0, v1, v2, triResult)) {
+            hitCount++;
             if (triResult.t < minT) {
                 minT = triResult.t;
                 entryFace = 3;
@@ -266,14 +306,18 @@ public final class MollerTrumboreIntersection {
             return true;
         }
 
-        // Special case: ray origin inside tetrahedron
-        // Only exit intersection, no entry
-        if (entryFace < 0 && exitFace >= 0 && maxT > 0) {
+        // Origin inside the tetrahedron: the ray leaves it through one face, so there is one forward hit. One
+        // forward hit is also what a ray gives that grazes a face of a tetrahedron it does not start in (for
+        // example a ray lying in the plane two root tetrahedra share); that is a miss, so the origin must be
+        // inside. The OpenCL kernel and the GLSL shader apply the same rule (Luciferase-r8jrw).
+        if (hitCount == 1 && exitFace >= 0 && maxT > 0 && containsPoint(rayOrigin, v0, v1, v2, v3)) {
             result.hit = true;
-            result.tEntry = 0; // Ray starts inside
+            result.tEntry = 0;
             result.tExit = maxT;
-            result.entryFace = -1; // No entry face (inside)
+            result.entryFace = exitFace;
             result.exitFace = exitFace;
+            result.entryU = entryU;
+            result.entryV = entryV;
             return true;
         }
 
@@ -322,9 +366,9 @@ public final class MollerTrumboreIntersection {
     // RAY-AABB (UNIT CUBE) INTERSECTION
     // ============================================================================
     //
-    // Used for the root-level test: it admits any ray that crosses the unit cube. The
-    // readers then descend by Bey subdivision from the root simplex (1/6 of the cube),
-    // so only the part of the cube inside that simplex is drawn.
+    // Used for the root-level test: it admits any ray that crosses the unit cube. The readers
+    // then descend from the cube root (six root tetrahedra that tile the cube); a single-root file
+    // (node 0 of type 0-5) covers only that simplex, 1/6 of the cube.
 
     /**
      * Result of ray-AABB intersection test.

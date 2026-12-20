@@ -197,6 +197,76 @@ class ESVTGPUCPUParityTest {
     }
 
     /**
+     * The voxel-built sphere and block, plain and contoured, from eight cameras: the OpenCL kernel against the CPU
+     * reader, compared by the rays that hit and not by the rays in the frame (Luciferase-r8jrw). A frame is mostly
+     * background that both readers miss, so an accuracy over all rays stays high even when the kernel hits little;
+     * the figure that matters is how many of the CPU's hits the kernel reproduces at the same point. Each camera
+     * must see a floor of CPU hits (300; 100 for the three far views in the plane x = z), and the kernel must
+     * reproduce 98% of them and report no more than 2% extra. The cameras include views from below and from the -x
+     * side, onto parts of the cube outside the old type-0 root, views whose centre rays lie in the plane x = z, and
+     * one from inside the solid. Not run in CI (no GPU).
+     */
+    @Test
+    @DisplayName("GPU/CPU parity - voxel-built sphere and block, plain and contoured, by hits")
+    void testVoxelBuiltSphereAndBlockParityByHits() {
+        Assumptions.assumeTrue(openclAvailable, "OpenCL not available");
+
+        var lookAt = new Vector3f(0.5f, 0.5f, 0.5f);
+        float fov = 40.0f;
+        // The first four sit on no symmetry plane of the cube (x = y, y = z, x = z). The next three put the centre
+        // columns of rays exactly in the plane x = z that two root tetrahedra share: before the barycentric bounds
+        // got a shared tolerance (MollerTrumboreIntersection.BOUNDARY_TOLERANCE) the kernel missed 2 to 13 of the
+        // 116 to 236 hits there, and in some views hit a different tetrahedron than the CPU reader did. They are far
+        // away, so they have few hits (the floor is lower). The last is inside the sphere: every ray starts inside a
+        // leaf tetrahedron, and all three readers take that as a hit at t = 0.
+        Vector3f[] cameras = { new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(-0.8f, 0.45f, 0.9f),
+                               new Vector3f(0.55f, -0.8f, 0.35f), new Vector3f(0.3f, 0.7f, -0.9f),
+                               new Vector3f(2.0f, 2.0f, 2.0f), new Vector3f(2.0f, 1.3f, 2.0f),
+                               new Vector3f(1.7f, 2.2f, 1.7f), new Vector3f(0.47f, 0.52f, 0.40f) };
+        int[] minHits = { 300, 300, 300, 300, 100, 100, 100, 300 };
+        var scenes = new java.util.LinkedHashMap<String, java.util.List<com.hellblazer.luciferase.geometry.Point3i>>();
+        scenes.put("sphere", ContourFixtures.sphere(32, 32, 32, 14f));
+        scenes.put("block", ContourFixtures.block(16, 48, 16, 48, 12, 30));
+
+        var failures = new ArrayList<String>();
+        for (var scene : scenes.entrySet()) {
+            for (boolean contoured : new boolean[] { false, true }) {
+                var builder = contoured ? new ESVTBuilder() : new ESVTBuilder(ESVTBuilder.NO_CONTOURS);
+                var data = builder.buildFromVoxels(scene.getValue(), 5, 64);
+                assertEquals(0, builder.leavesDrawnElsewhere());
+                assertEquals(contoured, data.hasContours(), "contours present exactly when asked for");
+                for (int cam = 0; cam < cameras.length; cam++) {
+                    var r = runParityTest(data, cameras[cam], lookAt, fov);
+                    double reproduced = r.cpuHits == 0 ? 0 : (double) r.agreedHits / r.cpuHits;
+                    int extra = r.gpuHits - r.agreedHits;
+                    System.out.printf("PARITY %s %s camera %d: CPU hits %d, kernel hits %d, agreed %d (%.2f%% of CPU hits), "
+                                      + "kernel-only %d; all-ray agreement %.2f%%%n", scene.getKey(),
+                                      contoured ? "contoured" : "plain", cam, r.cpuHits, r.gpuHits, r.agreedHits,
+                                      reproduced * 100, extra, r.accuracy * 100);
+                    for (int m = 0; m < Math.min(6, r.mismatchDetails.size()); m++) {
+                        System.out.println("   " + r.mismatchDetails.get(m));
+                    }
+                    var label = scene.getKey() + (contoured ? " contoured" : " plain") + " camera " + cam;
+                    if (r.cpuHits < minHits[cam]) {
+                        failures.add(label + ": only " + r.cpuHits + " CPU hits, the view shows too little");
+                    }
+                    if (cam == cameras.length - 1 && r.cpuHits < 0.98 * r.totalRays) {
+                        failures.add(label + ": inside the sphere only " + r.cpuHits + " of " + r.totalRays
+                                     + " CPU rays hit");
+                    }
+                    if (reproduced < 0.98) {
+                        failures.add(label + ": kernel reproduces " + r.agreedHits + " of " + r.cpuHits + " CPU hits");
+                    }
+                    if (extra > Math.max(1, r.cpuHits / 50)) {
+                        failures.add(label + ": " + extra + " hits only the kernel reports");
+                    }
+                }
+            }
+        }
+        assertTrue(failures.isEmpty(), String.join("; ", failures));
+    }
+
+    /**
      * Every Morton child of a type-0 root as a one-leaf structure (Luciferase-r8jrw), plain and with an oblique
      * contour plane (normal (1,2,3)) through the leaf's centroid, from a camera on each side of the plane. The
      * leaf's geometry is exact, so the contour moves many rays, and the eight leaves have anchors that differ on
@@ -343,8 +413,17 @@ class ESVTGPUCPUParityTest {
                 boolean matches = compareResults(gpuHit, gpuX, gpuY, gpuZ, gpuDist,
                         cpuResult, result, i, ray);
 
+                if (cpuResult.hit) {
+                    result.cpuHits++;
+                }
+                if (gpuHit) {
+                    result.gpuHits++;
+                }
                 if (matches) {
                     result.matches++;
+                    if (cpuResult.hit) {
+                        result.agreedHits++;
+                    }
                 }
             }
 
@@ -719,6 +798,10 @@ class ESVTGPUCPUParityTest {
         int hitMismatches;
         int positionMismatches;
         int distanceMismatches;
+        int cpuHits;
+        int gpuHits;
+        /** Rays that both readers hit, at the same point and distance within the tolerance. */
+        int agreedHits;
         double accuracy;
         ArrayList<String> mismatchDetails = new ArrayList<>();
 

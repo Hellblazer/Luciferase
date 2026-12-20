@@ -77,11 +77,15 @@ class ESVTFrontToBackBenchmarkTest {
     // -------------------------------------------------------------------------
     /**
      * Mean iterations per hitting ray with the exhaustive (pre-P2) traversal.
-     * Captured 2026-06-11: hitCount=1, totalIterations=13, mean=13.000000.
+     *
+     * <p>Re-captured 2026-12-20 (Luciferase-r8jrw). The tree is now drawn over the whole cube (a cube root of six
+     * root tetrahedra); before, only the one sixth under a type-0 root was, and this scene had one hitting ray
+     * (mean 13.0). The exhaustive figure was measured again with the two prune breaks of {@code ESVTTraversal}
+     * switched off: hitCount=11, totalIterations=359, mean=32.636364.
      * Scene: Random(42), depth 6, 2000 sphere samples, radius 0.3.
      * Rays: 64×64 grid, camera (2,2,2) lookAt (0.5,0.5,0.5) fov 60.
      */
-    static final double BASELINE_MEAN_ITERATIONS_EXHAUSTIVE = 13.0;
+    static final double BASELINE_MEAN_ITERATIONS_EXHAUSTIVE = 32.636364;
 
     // -------------------------------------------------------------------------
     // P2 constants (captured 2026-06-11 after CPU rewrite):
@@ -103,18 +107,18 @@ class ESVTFrontToBackBenchmarkTest {
     //   FRONTTOBACK_MEAN_ITERATIONS pins the deterministic result.
     // -------------------------------------------------------------------------
     /**
-     * Regression guard for the 1-hit depth-6 scene: at most 1% overhead vs exhaustive.
-     * Pruning never fires on this scene (single hit). The real perf gate is
-     * {@code DENSE_PRUNE_MARGIN} in {@code testDenseScenePruning}.
+     * Regression guard for the depth-6 scene: at most 1% overhead vs exhaustive. The scene now has 11 hitting rays
+     * and pruning fires (ratio 0.69). The real perf gate is {@code DENSE_PRUNE_MARGIN} in
+     * {@code testDenseScenePruning}.
      */
     static final double PRUNE_MARGIN = 1.01;
 
     /**
      * Exact mean iterations per hit after P2 rewrite.
-     * Captured 2026-06-11: hitCount=1, totalIterations=13, mean=13.000000.
-     * Same as baseline — pruning does not trigger on a 1-hit scene.
+     * Re-captured 2026-12-20 (Luciferase-r8jrw): hitCount=11, totalIterations=249, mean=22.636364 (was 13.0 on the
+     * one-hit scene of the one-sixth tree).
      */
-    static final double FRONTTOBACK_MEAN_ITERATIONS = 13.0;
+    static final double FRONTTOBACK_MEAN_ITERATIONS = 22.636364;
 
     // -------------------------------------------------------------------------
     // Dense scene constants (depth-3 sphere, same Random(42), same camera).
@@ -124,20 +128,21 @@ class ESVTFrontToBackBenchmarkTest {
     /**
      * Minimum number of hitting rays in the depth-3 scene.
      * Guards against silent scene degeneration to a near-zero-hit case.
-     * Observed (2026-06-11, exhaustive): hitCount=44 from a depth-3 sphere with 64×64 rays.
-     * Floor set to 40 (10% below observed) to catch scene degeneration while tolerating
-     * minor floating-point-path variation across JVMs.
+     * Observed (2026-12-20, Luciferase-r8jrw, whole-cube tree): hitCount=140 from a depth-3 sphere with 64×64 rays
+     * (44 on the one-sixth tree before). Floor 40 stays, as the guard against degeneration; the scene is not
+     * near it.
      */
     static final int DENSE_HIT_COUNT_FLOOR = 40;
 
     /**
      * Mean iterations per hit in the depth-3 scene with the exhaustive traversal.
-     * Captured 2026-06-11 via git stash procedure (exhaustive code):
-     * hitCount=44, totalIterations=488, mean=11.090909.
+     * Re-captured 2026-12-20 (Luciferase-r8jrw) with the prune breaks of {@code ESVTTraversal} switched off, on the
+     * whole-cube tree: hitCount=140, totalIterations=2548, mean=18.200000. (The 2026-06-11 figure, 11.090909 over
+     * 44 hits, was for the one-sixth tree.)
      * Scene: Random(42), depth 3, 2000 sphere samples, radius 0.3.
      * Rays: 64×64 grid, camera (2,2,2) lookAt (0.5,0.5,0.5) fov 60.
      */
-    static final double DENSE_BASELINE_MEAN_ITERATIONS_EXHAUSTIVE = 11.090909;
+    static final double DENSE_BASELINE_MEAN_ITERATIONS_EXHAUSTIVE = 18.2;
 
     /**
      * Required prune fraction for the dense scene. Front-to-back must visit at most
@@ -148,11 +153,10 @@ class ESVTFrontToBackBenchmarkTest {
 
     /**
      * Exact mean iterations per hit after P2 rewrite on the dense (depth-3) scene.
-     * Captured 2026-06-11 via git stash pop procedure (front-to-back code):
-     * hitCount=44, totalIterations=296, mean=6.727273.
-     * Ratio vs exhaustive: 6.727273 / 11.090909 = 0.606 (beats DENSE_PRUNE_MARGIN=0.70).
+     * Re-captured 2026-12-20 (Luciferase-r8jrw): hitCount=140, totalIterations=1514, mean=10.814286.
+     * Ratio vs exhaustive: 10.814286 / 18.2 = 0.594 (beats DENSE_PRUNE_MARGIN=0.70).
      */
-    static final double DENSE_FRONTTOBACK_MEAN_ITERATIONS = 6.727273;
+    static final double DENSE_FRONTTOBACK_MEAN_ITERATIONS = 10.814286;
 
     /** Tolerance for double mean comparison (means of integers; effectively exact). */
     private static final double MEAN_EPSILON = 1e-3;
@@ -202,16 +206,12 @@ class ESVTFrontToBackBenchmarkTest {
                           hitCount, totalIterations, mean);
         System.out.printf("[P1-baseline] *** BASELINE_MEAN_ITERATIONS_EXHAUSTIVE = %.6f ***%n", mean);
 
-        if (BASELINE_MEAN_ITERATIONS_EXHAUSTIVE >= 0.0) {
-            // Baseline pinned: assert exact equality (deterministic CPU-side)
-            assertTrue(Math.abs(mean - BASELINE_MEAN_ITERATIONS_EXHAUSTIVE) < MEAN_EPSILON,
-                       String.format("Baseline changed! expected=%.6f actual=%.6f delta=%.6f",
-                                     BASELINE_MEAN_ITERATIONS_EXHAUSTIVE, mean,
-                                     Math.abs(mean - BASELINE_MEAN_ITERATIONS_EXHAUSTIVE)));
-        }
-        // else: first run — just print; caller reads console and sets the constant.
+        // The exhaustive baseline is a recorded figure; the traversal no longer runs exhaustively, so it cannot be
+        // asserted equal to the current mean. Before Luciferase-r8jrw the scene had one hit, pruning never fired,
+        // and the current mean happened to equal the baseline (13.0); the figures below pin the pruned mean and
+        // require it to beat the baseline.
 
-        // P2 ratio assertion (active only after BASELINE is set and P2 rewrite is done)
+        // P2 ratio assertion
         if (BASELINE_MEAN_ITERATIONS_EXHAUSTIVE >= 0.0 && FRONTTOBACK_MEAN_ITERATIONS >= 0.0) {
             // After P2: assert mean beat the baseline by the required margin
             assertTrue(mean < BASELINE_MEAN_ITERATIONS_EXHAUSTIVE * PRUNE_MARGIN,

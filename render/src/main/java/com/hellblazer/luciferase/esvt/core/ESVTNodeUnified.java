@@ -38,10 +38,19 @@ import java.nio.ByteBuffer;
  *
  * contourDescriptor (32 bits):
  *   Bits 0:     reserved (1 bit) - padding
- *   Bits 1-3:   tetType (3 bits) - tetrahedron type (0-5 for S0-S5)
+ *   Bits 1-3:   tetType (3 bits) - tetrahedron type (0-5 for S0-S5), or {@link #CUBE_ROOT_TYPE} (6) for the
+ *               cube root of a tree built over the whole unit cube (see below)
  *   Bits 4-7:   contourMask (4 bits) - which faces have contours (4 tet faces)
  *   Bits 8-11:  normalMask (4 bits) - which faces have custom normals
  *   Bits 12-31: contourPtr (20 bits) - contour data pointer
+ *
+ * Cube root (Luciferase-r8jrw): the six tetrahedra of types 0-5 tile the unit cube, so a tree that covers the cube
+ *   has six roots, one per type, not one. Node 0 of such a tree has type {@link #CUBE_ROOT_TYPE}; it is not a
+ *   tetrahedron but the cube, and its child slot {@code k} (k = 0-5; the childMask bit {@code k}) is the root
+ *   tetrahedron of type {@code k}, the standard simplex of that type (path-ordered, see
+ *   {@code ESVTChildGeometry#cubeRootChildVertices}). Below those six roots the tree is the Bey subdivision of
+ *   each, as before. A tree whose node 0 has a type of 0-5 is the older single-root form: it covers the one
+ *   sixth of the cube inside that root and still loads and reads as before.
  *
  * Contours (contourMask, contourPtr, and the {@code contours} array of {@link ESVTData}):
  *   A contour is a slab {@code n . u in [pos - thickness/2, pos + thickness/2]} with {@code u} the point
@@ -73,6 +82,12 @@ public final class ESVTNodeUnified implements SparseVoxelNode {
 
     // Node size in bytes
     public static final int SIZE_BYTES = 8;
+
+    /**
+     * The type of the cube root: node 0 of a tree that covers the whole unit cube with six root tetrahedra, one per
+     * type. Its child slot {@code k} holds the root tetrahedron of type {@code k}.
+     */
+    public static final byte CUBE_ROOT_TYPE = 6;
 
     // === Node data (8 bytes total) ===
     private int childDescriptor;    // First 32 bits
@@ -126,18 +141,18 @@ public final class ESVTNodeUnified implements SparseVoxelNode {
     // === Tetrahedron Type Operations (ESVT-specific) ===
 
     /**
-     * Get the tetrahedron type (0-5 for S0-S5)
+     * Get the tetrahedron type (0-5 for S0-S5), or {@link #CUBE_ROOT_TYPE} for a cube root
      */
     public byte getTetType() {
         return (byte) ((contourDescriptor & TET_TYPE_MASK) >> TET_TYPE_SHIFT);
     }
 
     /**
-     * Set the tetrahedron type (0-5 for S0-S5)
+     * Set the tetrahedron type (0-5 for S0-S5, or {@link #CUBE_ROOT_TYPE} for a cube root)
      */
     public void setTetType(byte type) {
-        if (type < 0 || type > 5) {
-            throw new IllegalArgumentException("Tet type must be 0-5, got: " + type);
+        if (type < 0 || type > CUBE_ROOT_TYPE) {
+            throw new IllegalArgumentException("Tet type must be 0-" + CUBE_ROOT_TYPE + ", got: " + type);
         }
         contourDescriptor = (contourDescriptor & ~TET_TYPE_MASK) |
                            ((type & 0x7) << TET_TYPE_SHIFT);
@@ -151,12 +166,20 @@ public final class ESVTNodeUnified implements SparseVoxelNode {
      * This matches how children are stored in the tree (Morton order) and how
      * ESVTTraversal accesses them via BEY_NUMBER_TO_INDEX conversion.</p>
      *
-     * @param childIdx The child index (0-7, Morton order)
+     * <p>For a cube root the child in slot {@code k} is the root tetrahedron of type {@code k}.</p>
+     *
+     * @param childIdx The child index (0-7, Morton order; 0-5 for a cube root)
      * @return The child's tetrahedron type (0-5)
      */
     public byte getChildType(int childIdx) {
         if (childIdx < 0 || childIdx > 7) {
             throw new IllegalArgumentException("Child index must be 0-7, got: " + childIdx);
+        }
+        if (getTetType() == CUBE_ROOT_TYPE) {
+            if (childIdx > 5) {
+                throw new IllegalArgumentException("A cube root has child slots 0-5, got: " + childIdx);
+            }
+            return (byte) childIdx;
         }
         // Use Morton-indexed table (from t8code t8_dtet_type_of_child_morton)
         return Constants.TYPE_TO_TYPE_OF_CHILD_MORTON[getTetType()][childIdx];
