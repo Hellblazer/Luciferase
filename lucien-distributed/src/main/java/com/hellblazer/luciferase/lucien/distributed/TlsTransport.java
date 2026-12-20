@@ -17,8 +17,13 @@
 
 package com.hellblazer.luciferase.lucien.distributed;
 
+import com.hellblazer.luciferase.common.grpc.GrpcCredentialFactory;
+import com.hellblazer.luciferase.common.grpc.ServerReverifyingInterceptor;
+import com.hellblazer.luciferase.common.time.Clock;
 import io.grpc.ChannelCredentials;
+import io.grpc.ForwardingChannelBuilder2;
 import io.grpc.Grpc;
+import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.ServerBuilder;
 import io.grpc.ServerCredentials;
@@ -52,18 +57,34 @@ import java.util.concurrent.TimeUnit;
  * bytes or key managers, never both (setting one clears the other), plus trust managers or root certificates and, for a
  * server, the client-auth mode. This class reads exactly the key managers, trust managers and client-auth mode, so
  * nothing the credentials carry is dropped on this path. They carry no protocol or cipher settings, so this class sets
- * them: protocols are fixed at {@code TLSv1.3} and {@code TLSv1.2}, with gRPC's HTTP/2 cipher suites. Credentials that
- * hold PEM bytes, or no key manager and trust manager, take the standard gRPC path unchanged, without the protocol pin
- * and the connection age below; the credentials of {@code GrpcCredentialFactory} never take that path.
+ * them: protocols are fixed at {@code TLSv1.3} and {@code TLSv1.2}, with gRPC's HTTP/2 cipher suites. The pin
+ * matters when a JVM is configured to enable older protocols; on a default JDK it names what the JDK already offers.
  *
- * <p><b>Re-handshake.</b> A client checks the server's certificate only when a connection is made. A server built
- * here therefore closes each connection after {@link #DEFAULT_MAX_CONNECTION_AGE}, with a grace period for calls in
- * flight, so the next call dials again and the client verifies the server again. The client keeps its TLS sessions for
- * one second only: JDK session resumption skips the trust manager, and a resumed connection would otherwise carry the
- * first verification for as long as the session cache keeps it (a day by default). A server whose member has left the
- * view or whose certificate has expired is dropped within about the connection age instead of staying pinned for as long as
- * keepalives hold the connection open. Server-side verification of the client is not affected: the interceptor runs
- * on every call.
+ * <p><b>Revocation, and how long a departed server stays trusted.</b> There is no revocation except leaving the
+ * active view, and a member's certificate stays valid until the {@code validFor} it was minted with ends, for as long as
+ * the member is active. What a departed member can still do depends on the side.
+ * <ul>
+ *   <li><b>Server side, immediate.</b> The interceptor runs on every call, so a server rejects a departed client's
+ *       next call at once.</li>
+ *   <li><b>Client side, the next call.</b> A channel built here re-runs the client's verifier over the certificate of
+ *       the server that last answered ({@link ServerReverifyingInterceptor}) before each call is sent. A server that
+ *       left the view is refused with {@code UNAVAILABLE} and nothing is sent to it, whether or not that server closes
+ *       the connection; the channel is then put to idle and every call is refused for two seconds, so the following
+ *       dial is past the TLS session timeout and its handshake verifies whatever answers. An open stream is rechecked on its messages once per second. The bound does not
+ *       rely on the server's cooperation. The first call on a new connection has no remembered certificate; that
+ *       connection was verified at its handshake.</li>
+ *   <li><b>Connection age, as well.</b> A server built here closes each connection after
+ *       {@link #DEFAULT_MAX_CONNECTION_AGE} (five minutes, with about 10% jitter added by gRPC), then allows
+ *       {@link #DEFAULT_MAX_CONNECTION_AGE_GRACE} (30 seconds) for calls in flight. A stream therefore ends with
+ *       {@code UNAVAILABLE} after at most about 5.5 minutes plus jitter, and the caller must restart it; nothing in
+ *       this module reconnects a stream.</li>
+ *   <li><b>Cost of the one-second client session timeout.</b> JDK session resumption skips the trust manager, so a
+ *       client keeps its TLS sessions for one second only (the shortest the JDK takes). Every reconnect more than a
+ *       second after the last pays a full Ed25519 handshake and one verifier call.</li>
+ * </ul>
+ * Credentials that hold PEM bytes, or no key manager and trust manager, take the standard gRPC path, without the
+ * protocol pin and the connection age; the credentials of {@code GrpcCredentialFactory} never take that path. A
+ * channel gets the re-verifying interceptor whenever its credentials carry a server verifier, on either path.
  *
  * <p>Unmeasured: the throughput of the JDK's {@code SSLEngine} against BoringSSL on the larger sync messages (up to
  * the 4 MiB inbound bound).
@@ -77,6 +98,9 @@ public final class TlsTransport {
 
     /** How long a connection past its age may finish the calls already in flight. */
     public static final Duration DEFAULT_MAX_CONNECTION_AGE_GRACE = Duration.ofSeconds(30);
+
+    /** How long a client keeps a TLS session: the shortest the JDK takes (0 means unlimited). */
+    static final int SESSION_TIMEOUT_SECONDS = 1;
 
     /** The only protocol versions either side offers. */
     static final String[] PROTOCOLS = { "TLSv1.3", "TLSv1.2" };
@@ -133,12 +157,51 @@ public final class TlsTransport {
                                        .endpointIdentificationAlgorithm(null)
                                        // A resumed session skips the trust manager, so a client that redials a server
                                        // would not verify it again. One second is the shortest lifetime the JDK takes.
-                                       .sessionTimeout(1);
-            return NettyChannelBuilder.forTarget(target)
-                                      .sslContext(build(GrpcSslContexts.configure(ssl, SslProvider.JDK)
-                                                                       .protocols(PROTOCOLS)));
+                                       .sessionTimeout(SESSION_TIMEOUT_SECONDS);
+            return reverifying(NettyChannelBuilder.forTarget(target)
+                                                  .sslContext(build(GrpcSslContexts.configure(ssl, SslProvider.JDK)
+                                                                                   .protocols(PROTOCOLS))),
+                               credentials);
         }
-        return Grpc.newChannelBuilder(target, credentials);
+        return reverifying(Grpc.newChannelBuilder(target, credentials), credentials);
+    }
+
+    /**
+     * Installs the interceptor that re-verifies the server before each call when the credentials verify the server,
+     * and hands it the channel when the builder builds one.
+     */
+    private static ManagedChannelBuilder<?> reverifying(ManagedChannelBuilder<?> builder, ChannelCredentials credentials) {
+        var verifier = GrpcCredentialFactory.serverVerifier(credentials);
+        if (verifier.isEmpty()) {
+            return builder;
+        }
+        var interceptor = new ServerReverifyingInterceptor(verifier.get(), Clock.system(),
+                                                           ServerReverifyingInterceptor.DEFAULT_STREAM_RECHECK_NANOS,
+                                                           Duration.ofSeconds(SESSION_TIMEOUT_SECONDS + 1).toNanos());
+        return new BindingBuilder(builder.intercept(interceptor), interceptor);
+    }
+
+    /** A channel builder that gives the channel it builds to the interceptor, so the interceptor can drop connections. */
+    private static final class BindingBuilder extends ForwardingChannelBuilder2<BindingBuilder> {
+        private final ManagedChannelBuilder<?>      delegate;
+        private final ServerReverifyingInterceptor  interceptor;
+
+        BindingBuilder(ManagedChannelBuilder<?> delegate, ServerReverifyingInterceptor interceptor) {
+            this.delegate = delegate;
+            this.interceptor = interceptor;
+        }
+
+        @Override
+        protected ManagedChannelBuilder<?> delegate() {
+            return delegate;
+        }
+
+        @Override
+        public ManagedChannel build() {
+            var channel = delegate.build();
+            interceptor.bind(channel);
+            return channel;
+        }
     }
 
     private static ClientAuth clientAuth(TlsServerCredentials.ClientAuth clientAuth) {

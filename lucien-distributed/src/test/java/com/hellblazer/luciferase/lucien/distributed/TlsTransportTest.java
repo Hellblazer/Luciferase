@@ -59,9 +59,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -73,8 +75,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@link TlsTransport} on Ed25519 member certificates, the algorithm Delos uses (RDR-005, Luciferase-va5): the canary
- * for the premise that justifies the class, the negotiated protocol, the re-handshake that lets a client notice a
- * server that has left the view, every RPC of both services behind the verifier, and the shape of the credentials the
+ * for the premise that justifies the class, the negotiated protocol, the client's refusal of a server that has
+ * left the view and the server's connection age, every RPC of both services behind the verifier, and the shape of the credentials the
  * factory hands over. Certificates are generated at test time; ports are OS-assigned.
  *
  * @author hal.hildebrand
@@ -177,8 +179,14 @@ class TlsTransportTest {
         assertNotNull(working.getGhostStats(stats()));
     }
 
+    /**
+     * What it proves: on the JDK in use, a connection through {@code TlsTransport} negotiates TLS 1.3. What it does
+     * not prove: that the protocol pin ({@code TlsTransport.PROTOCOLS}) is in place. On a default JDK the pin names
+     * the protocols the JDK already offers, so removing it changes nothing a test can observe; it matters when a JVM
+     * is configured to enable older protocols.
+     */
     @Test
-    void connectionsNegotiateTls13() throws Exception {
+    void connectionsNegotiateTls13OnTheDefaultJdk() throws Exception {
         var protocol = new AtomicReference<String>();
         ServerInterceptor capture = new ServerInterceptor() {
             @Override
@@ -198,41 +206,111 @@ class TlsTransportTest {
             "localhost:" + server.getPort(),
             GrpcCredentialFactory.mtlsChannel(trustedPeer.key(), trustedPeer.certificate(), ACCEPT_ANY_SERVER))));
         assertNotNull(stub.getGhostStats(stats()));
-        assertEquals("TLSv1.3", protocol.get(), "both ends offer TLS 1.3 and 1.2 only, and negotiate the newer");
-        assertEquals(List.of("TLSv1.3", "TLSv1.2"), List.of(TlsTransport.PROTOCOLS));
+        assertEquals("TLSv1.3", protocol.get(), "both ends offer TLS 1.3 and 1.2, and negotiate the newer");
     }
 
+    /**
+     * The client's own check, with a server that does not cooperate: the server keeps its connection open (the
+     * default five-minute age is far past this test) and leaves the view. The client refuses it on its next call
+     * without sending anything, and dials again after that.
+     */
     @Test
-    void aClientNoticesAServerThatLeavesTheViewWhenTheConnectionAgesOut() throws Exception {
+    void aClientRefusesAServerThatLeftTheViewOnItsNextCallWhileTheServerKeepsTheConnection() throws Exception {
         var serverIsMember = new AtomicBoolean(true);
         PeerVerifier serverVerifier = cert -> serverIsMember.get() ? Optional.of("server") : Optional.empty();
+        var service = new StatsService();
+        var remotes = new CopyOnWriteArrayList<Object>();
+        ServerInterceptor capture = new ServerInterceptor() {
+            @Override
+            public <Q, R> ServerCall.Listener<Q> interceptCall(ServerCall<Q, R> call, Metadata headers,
+                                                               ServerCallHandler<Q, R> next) {
+                remotes.add(call.getAttributes().get(Grpc.TRANSPORT_ATTR_REMOTE_ADDR));
+                return next.startCall(call, headers);
+            }
+        };
         var server = TlsTransport.serverBuilder(0, GrpcCredentialFactory.mtlsServer(serverIdentity.key(),
-                                                                                    serverIdentity.certificate()),
-                                                Duration.ofMillis(300), Duration.ofMillis(100))
-                                 .addService(new StatsService())
+                                                                                    serverIdentity.certificate()))
+                                 .addService(service)
+                                 .intercept(capture)
                                  .build().start();
         servers.add(server);
         var stub = GhostExchangeGrpc.newBlockingStub(channel(TlsTransport.channelBuilder(
             "localhost:" + server.getPort(),
             GrpcCredentialFactory.mtlsChannel(trustedPeer.key(), trustedPeer.certificate(), serverVerifier))));
         assertNotNull(stub.getGhostStats(stats()), "precondition: the server is served while it is a member");
+        assertNotNull(stub.getGhostStats(stats()), "and again on the same connection");
+        assertEquals(2, service.calls.get());
+        assertEquals(remotes.get(0), remotes.get(1), "precondition: the two calls share one connection");
 
         serverIsMember.set(false);
 
-        // The open connection predates the change and is not re-verified; once it ages out the next call dials
-        // again and the client's verifier refuses the server. Poll with a long deadline, never a fixed sleep.
+        var refused = assertThrows(StatusRuntimeException.class, () -> stub.getGhostStats(stats()),
+                                   "the very next call, not a later one, is refused");
+        assertEquals(Status.Code.UNAVAILABLE, refused.getStatus().getCode());
+        assertTrue(refused.getStatus().getDescription().contains("no longer verified"),
+                   "it is the client's check that refused it: " + refused.getStatus());
+        assertEquals(2, service.calls.get(), "nothing was sent to the server that left the view");
+
+        // The client then holds every call off for longer than its one-second TLS session timeout, so the redial
+        // cannot resume the session it had (resumption skips the verifier) and send the departed server a call. Poll
+        // with a long deadline until a call fails for a different reason: the full handshake refusing the server.
         var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        Status.Code last = Status.Code.OK;
-        while (System.nanoTime() < deadline && last == Status.Code.OK) {
-            try {
-                stub.getGhostStats(stats());
-                Thread.onSpinWait();
-            } catch (StatusRuntimeException e) {
-                last = e.getStatus().getCode();
-            }
+        String reason = refused.getStatus().getDescription();
+        while (System.nanoTime() < deadline && reason.contains("no longer verified")) {
+            Thread.sleep(100);
+            var next = assertThrows(StatusRuntimeException.class, () -> stub.getGhostStats(stats()),
+                                    "every call fails while the server is not a member");
+            assertEquals(Status.Code.UNAVAILABLE, next.getStatus().getCode());
+            reason = String.valueOf(next.getStatus().getDescription());
         }
-        assertEquals(Status.Code.UNAVAILABLE, last,
-                     "a client that dials again must refuse a server its verifier no longer vouches for");
+        assertTrue(!reason.contains("no longer verified"),
+                   "after the hold a new handshake, not the client's cached verdict, refused the server: " + reason);
+        assertEquals(2, service.calls.get(), "nothing was ever sent to the server that left the view");
+
+        serverIsMember.set(true);
+        // the failed handshake left the channel in backoff; wait-for-ready rides it out instead of failing fast
+        assertNotNull(stub.withWaitForReady().withDeadlineAfter(30, TimeUnit.SECONDS).getGhostStats(stats()),
+                      "a server back in the view is served again");
+        assertEquals(3, service.calls.get());
+        assertNotEquals(remotes.get(0), remotes.get(2), "on a new connection, not the one the client dropped");
+    }
+
+    /**
+     * The server side of the connection age: a server built with a short age closes its connection, so the client's
+     * next call arrives from a new connection (and so, in production, a new verifying handshake).
+     */
+    @Test
+    void aServerClosesAConnectionWhenItReachesItsAge() throws Exception {
+        var remotes = new CopyOnWriteArrayList<Object>();
+        ServerInterceptor capture = new ServerInterceptor() {
+            @Override
+            public <Q, R> ServerCall.Listener<Q> interceptCall(ServerCall<Q, R> call, Metadata headers,
+                                                               ServerCallHandler<Q, R> next) {
+                remotes.add(call.getAttributes().get(Grpc.TRANSPORT_ATTR_REMOTE_ADDR));
+                return next.startCall(call, headers);
+            }
+        };
+        var server = TlsTransport.serverBuilder(0, GrpcCredentialFactory.mtlsServer(serverIdentity.key(),
+                                                                                    serverIdentity.certificate()),
+                                                Duration.ofMillis(300), Duration.ofMillis(100))
+                                 .addService(new StatsService())
+                                 .intercept(capture)
+                                 .build().start();
+        servers.add(server);
+        var stub = GhostExchangeGrpc.newBlockingStub(channel(TlsTransport.channelBuilder(
+            "localhost:" + server.getPort(),
+            GrpcCredentialFactory.mtlsChannel(trustedPeer.key(), trustedPeer.certificate(), ACCEPT_ANY_SERVER))));
+        assertNotNull(stub.getGhostStats(stats()));
+        var first = remotes.get(0);
+
+        // Poll with a long deadline, never a fixed sleep: the age is the server's, with jitter.
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (System.nanoTime() < deadline && remotes.get(remotes.size() - 1).equals(first)) {
+            assertNotNull(stub.getGhostStats(stats()));
+            Thread.sleep(25);
+        }
+        assertNotEquals(first, remotes.get(remotes.size() - 1),
+                        "the server closed the connection at its age, so a later call came from a new one");
     }
 
     @Test
@@ -337,8 +415,11 @@ class TlsTransportTest {
     }
 
     private static final class StatsService extends GhostExchangeGrpc.GhostExchangeImplBase {
+        final AtomicInteger calls = new AtomicInteger();
+
         @Override
         public void getGhostStats(StatsRequest request, StreamObserver<StatsResponse> responseObserver) {
+            calls.incrementAndGet();
             responseObserver.onNext(StatsResponse.getDefaultInstance());
             responseObserver.onCompleted();
         }

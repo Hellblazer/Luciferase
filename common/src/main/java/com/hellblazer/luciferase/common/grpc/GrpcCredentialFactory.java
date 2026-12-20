@@ -36,6 +36,7 @@ import java.security.PrivateKey;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Builds gRPC transport credentials for the distributed control plane (RDR-005).
@@ -109,6 +110,11 @@ public final class GrpcCredentialFactory {
      * client knows the endpoint it dialed is a member, not whatever answers at that address.
      * <p>
      * Prefer this over {@link #mtlsChannel(PrivateKey, X509Certificate)}, which trusts any server certificate.
+     * <p>
+     * The verifier runs at each handshake. Carried by these credentials alone it does not run again while a connection
+     * stays open; a channel built by {@code TlsTransport.channelBuilder} also re-verifies the server before each call
+     * ({@link ServerReverifyingInterceptor}). A client built from these credentials on a plain gRPC builder is checked
+     * at the handshake only.
      */
     public static ChannelCredentials mtlsChannel(PrivateKey key, X509Certificate certificate,
                                                  PeerVerifier serverVerifier) {
@@ -119,6 +125,23 @@ public final class GrpcCredentialFactory {
                                     .keyManager(keyManagers(key, certificate))
                                     .trustManager(new VerifyingServerTrustManager(serverVerifier))
                                     .build();
+    }
+
+    /**
+     * The verifier that {@link #mtlsChannel(PrivateKey, X509Certificate, PeerVerifier)} put behind a channel's trust
+     * manager, or empty for credentials that do not verify the server (plaintext, or the deprecated trust-any
+     * overload). The transport builder uses it to re-verify the server on each call
+     * ({@link ServerReverifyingInterceptor}).
+     */
+    public static Optional<PeerVerifier> serverVerifier(ChannelCredentials credentials) {
+        if (credentials instanceof TlsChannelCredentials tls) {
+            for (var trustManager : tls.getTrustManagers()) {
+                if (trustManager instanceof VerifyingServerTrustManager verifying) {
+                    return Optional.of(verifying.verifier);
+                }
+            }
+        }
+        return Optional.empty();
     }
 
     /**
