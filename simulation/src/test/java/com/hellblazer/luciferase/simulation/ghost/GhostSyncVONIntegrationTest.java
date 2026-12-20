@@ -288,4 +288,33 @@ class GhostSyncVONIntegrationTest {
         assertEquals(1, vonNode.neighbors().size(),
                      "Duplicate ghost should not create duplicate neighbor");
     }
+
+    @Test
+    void testGhostArrivalsCannotGrowTheNeighborTablePastItsBound() {
+        // Luciferase-06ujn: a remote peer sending batches under fresh ids must not grow the table without limit
+        var bounded = new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, 3);
+        var known = new ArrayList<UUID>();
+        for (int i = 0; i < 3; i++) {
+            known.add(UUID.randomUUID());
+            bounded.onGhostBatchReceived(known.get(i));
+        }
+        assertEquals(3, vonNode.neighbors().size(), "the table fills to its bound");
+
+        for (int i = 0; i < 50; i++) {
+            bounded.onGhostBatchReceived(UUID.randomUUID());
+        }
+        assertEquals(3, vonNode.neighbors().size(), "unknown senders past the bound are ignored");
+
+        bounded.onGhostBatchReceived(known.get(0));   // a known neighbor is still accepted, not an error
+        assertEquals(3, vonNode.neighbors().size());
+        assertTrue(vonNode.neighbors().containsAll(known), "the neighbors admitted first are kept");
+    }
+
+    @Test
+    void testNeighborBoundMustBePositive() {
+        assertThrows(IllegalArgumentException.class,
+                     () -> new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, 0));
+        assertThrows(IllegalArgumentException.class,
+                     () -> new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, -1));
+    }
 }

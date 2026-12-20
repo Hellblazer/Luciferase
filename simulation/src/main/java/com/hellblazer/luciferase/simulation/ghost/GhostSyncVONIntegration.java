@@ -90,7 +90,18 @@ public class GhostSyncVONIntegration {
     private final SpatialNeighborIndex neighborIndex;
 
     /**
-     * Create VON integration with all dependencies.
+     * Default bound on the neighbor table that ghost arrivals may grow (Luciferase-06ujn). A bubble in a 3D VON
+     * network has a few dozen neighbors; this is far above that and far below memory exhaustion.
+     */
+    public static final int DEFAULT_MAX_NEIGHBORS = 1024;
+
+    /**
+     * Bound on the neighbor table that {@link #onGhostBatchReceived(UUID)} may grow
+     */
+    private final int maxNeighbors;
+
+    /**
+     * Create VON integration with all dependencies and the {@link #DEFAULT_MAX_NEIGHBORS default neighbor bound}.
      *
      * @param vonNode       VON node for this bubble
      * @param ghostManager  Ghost manager for cross-server sync
@@ -101,6 +112,27 @@ public class GhostSyncVONIntegration {
         BubbleGhostManager<?, ?> ghostManager,
         SpatialNeighborIndex neighborIndex
     ) {
+        this(vonNode, ghostManager, neighborIndex, DEFAULT_MAX_NEIGHBORS);
+    }
+
+    /**
+     * Create VON integration with all dependencies and an explicit neighbor bound.
+     *
+     * @param vonNode       VON node for this bubble
+     * @param ghostManager  Ghost manager for cross-server sync
+     * @param neighborIndex Spatial index for neighbor discovery
+     * @param maxNeighbors  largest neighbor table a ghost arrival may grow; positive
+     */
+    public GhostSyncVONIntegration(
+        Node vonNode,
+        BubbleGhostManager<?, ?> ghostManager,
+        SpatialNeighborIndex neighborIndex,
+        int maxNeighbors
+    ) {
+        if (maxNeighbors <= 0) {
+            throw new IllegalArgumentException("maxNeighbors must be positive, got " + maxNeighbors);
+        }
+        this.maxNeighbors = maxNeighbors;
         this.vonNode = Objects.requireNonNull(vonNode, "vonNode must not be null");
         this.ghostManager = Objects.requireNonNull(ghostManager, "ghostManager must not be null");
         this.neighborIndex = Objects.requireNonNull(neighborIndex, "neighborIndex must not be null");
@@ -190,6 +222,10 @@ public class GhostSyncVONIntegration {
      * </ol>
      * <p>
      * The "watchmen" pattern: ghosts inform bubbles about each other without requiring a global registry.
+     * <p>
+     * The id is taken from the network, so the neighbor table is bounded: once it holds {@code maxNeighbors}
+     * entries a batch from an unknown sender is ignored (logged at WARN), and batches from known neighbors are still
+     * accepted.
      *
      * @param fromBubbleId ID of the bubble that sent the ghost batch
      */
@@ -198,6 +234,13 @@ public class GhostSyncVONIntegration {
 
         // Check if this is a new neighbor (ghost-based discovery)
         if (!vonNode.neighbors().contains(fromBubbleId)) {
+            // Luciferase-06ujn: the sender id arrives from the network. Without a bound a remote peer can grow the
+            // neighbor table, and the ghost manager state behind it, without limit by sending batches under fresh ids.
+            if (vonNode.neighbors().size() >= maxNeighbors) {
+                log.warn("Ignoring ghost batch from unknown bubble {}: neighbor table is at its bound of {}",
+                         fromBubbleId, maxNeighbors);
+                return;
+            }
             log.debug("Discovered new neighbor {} via ghost arrival", fromBubbleId);
             vonNode.addNeighbor(fromBubbleId);
             ghostManager.onVONNeighborAdded(fromBubbleId);
