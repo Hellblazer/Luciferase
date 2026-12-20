@@ -93,9 +93,10 @@ public final class GhostRule {
      * B's positions. {@code leafSlack} is zero when every entity of B is inside its leaf.
      * <p>
      * <b>Bound.</b> The slack widens this test only. The caller decides which bubbles B's entities can reach by the
-     * leaves that touch B's, and that is sound only while {@code R + leafSlack} is below the clearance of B's leaf;
-     * a slack at or past that bound can need a ghost from a leaf that is not a candidate, which this method cannot
-     * supply.
+     * leaves that touch B's, and for two leaves A and B that is sound only while {@code R + slackA + slackB} is below the
+     * clearance of the smaller of the two; a slack at or past that bound can need a ghost from a leaf that is not a
+     * candidate, which this method cannot supply. The demo counts a bubble whose pair with some candidate is at or past that
+     * bound (see {@link Advert}).
      *
      * @param leafSlack the largest distance from any entity B owns to B's leaf; zero or more
      * @throws IllegalArgumentException as the other overloads, and if {@code leafSlack} is negative or NaN

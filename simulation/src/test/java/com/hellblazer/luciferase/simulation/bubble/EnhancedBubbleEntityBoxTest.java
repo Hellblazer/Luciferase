@@ -52,6 +52,28 @@ class EnhancedBubbleEntityBoxTest {
         return snapshot;
     }
 
+    /** Box and R are one value: the pair read together is the pair of one snapshot, and each accessor reads the same value. */
+    @Test
+    void boxAndReachAreOneValueOfOneSnapshot() {
+        try (var b = bubble()) {
+            assertSame(EnhancedBubble.BoxAndReach.NONE, b.boxAndReach(), "before the first snapshot");
+            b.putRecord(record("a", 1f, 2f, 3f));
+            snapshot(b);
+            var first = b.boxAndReach();
+            assertSame(first.box(), b.entityBox());
+            assertEquals(first.reach(), b.sensingReach());
+            assertEquals(42f, first.reach());
+            assertSame(first, b.boxAndReach(), "the same value until the next snapshot");
+
+            b.putRecord(new EntityRecord("b", new Point3f(9f, 9f, 9f), EntityType.PREDATOR, 0L, new Vector3f(), EntityType.PREDATOR, 45f));
+            snapshot(b);
+            var second = b.boxAndReach();
+            assertEquals(45f, second.reach());
+            assertEquals(EntityBox.of(new Point3f(1f, 2f, 3f), new Point3f(9f, 9f, 9f)), second.box());
+            assertEquals(42f, first.reach(), "a value already read does not change");
+        }
+    }
+
     @Test
     void aBubbleThatHasNotBeenSnapshottedHasTheEmptyBoxAndNothingThrows() {
         try (var b = bubble()) {

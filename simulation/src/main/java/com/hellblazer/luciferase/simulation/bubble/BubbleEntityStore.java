@@ -248,6 +248,16 @@ public class BubbleEntityStore {
     }
 
     /**
+     * Whether this store holds {@code entityId}: the answer {@code getEntities().contains(entityId)} gives, without copying the set.
+     *
+     * @param entityId the entity id
+     * @return true when the store holds the id
+     */
+    public boolean hasEntity(String entityId) {
+        return idMapping.containsKey(entityId);
+    }
+
+    /**
      * Get all entity IDs in this store.
      *
      * @return Set of entity IDs

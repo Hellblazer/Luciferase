@@ -11,8 +11,10 @@ const isPoint = (p) => p !== null && typeof p === 'object' && isNumber(p.x) && i
 
 /**
  * Reads the entityBoxes of an entity frame. An entry is {id, empty:true} for a leaf whose box is empty, which has no
- * corners, or {id, empty:false, min, max, r}. An entry that is neither (a missing or non-finite corner or R) is left
- * out, so one bad entry does not stop the others from being drawn. Anything but an array gives no entries.
+ * corners, or {id, empty:false, min, max, r}, or {id, empty:false, min, max, rUnbounded:true} for a leaf whose R is
+ * infinite (JSON cannot hold it; the demo never sends one). The entry returned has `r` (a number) and `unbounded`
+ * (false), or `r: null` and `unbounded: true`. An entry that is none of these (a missing or non-finite corner or R) is
+ * left out, so one bad entry does not stop the others from being drawn. Anything but an array gives no entries.
  */
 export function readEntityBoxes(entityBoxes) {
     if (!Array.isArray(entityBoxes)) {
@@ -25,11 +27,23 @@ export function readEntityBoxes(entityBoxes) {
         }
         if (entry.empty === true) {
             entries.push({ id: entry.id, empty: true });
-        } else if (entry.empty === false && isPoint(entry.min) && isPoint(entry.max) && isNumber(entry.r)) {
-            entries.push({ id: entry.id, empty: false, min: entry.min, max: entry.max, r: entry.r });
+        } else if (entry.empty === false && isPoint(entry.min) && isPoint(entry.max)) {
+            if (entry.rUnbounded === true) {
+                entries.push({ id: entry.id, empty: false, min: entry.min, max: entry.max, r: null, unbounded: true });
+            } else if (isNumber(entry.r)) {
+                entries.push({ id: entry.id, empty: false, min: entry.min, max: entry.max, r: entry.r, unbounded: false });
+            }
         }
     }
     return entries;
+}
+
+/**
+ * How far to grow a box to draw its reach: the entry's R, or, for an unbounded R, `worldSize` (the reach then covers the
+ * whole world; at least 1 so a page that does not know the world yet still grows it).
+ */
+export function reachGrowth(entry, worldSize) {
+    return entry.unbounded ? Math.max(worldSize, 1) : entry.r;
 }
 
 /**

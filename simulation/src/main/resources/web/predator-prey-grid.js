@@ -8,7 +8,7 @@
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { boxPlacement, readEntityBoxes, statusRows } from './predator-prey-grid-boxes.js';
+import { boxPlacement, reachGrowth, readEntityBoxes, statusRows } from './predator-prey-grid-boxes.js';
 
 // ============================================================================
 // Constants
@@ -1149,7 +1149,7 @@ function updateEntityBoxes(entityBoxes) {
             entityBoxObjects.set(entry.id, objects);
         }
         placeBox(objects.box, boxPlacement(entry.min, entry.max, 0, minEdge));
-        placeBox(objects.reach, boxPlacement(entry.min, entry.max, entry.r, minEdge));
+        placeBox(objects.reach, boxPlacement(entry.min, entry.max, reachGrowth(entry, worldSize), minEdge));
         objects.reach.visible = reachVisible;
     }
     for (const [id, objects] of entityBoxObjects) {
@@ -1172,13 +1172,18 @@ document.getElementById('toggle-reach').addEventListener('change', (event) => {
 const STATUS_POLL_MS = 1000;
 let statusPollInFlight = false;   // a poll is skipped while the previous fetch has not answered
 let statusPollFailing = false;    // a failure is logged once, until a poll succeeds again
+// A request that never answers is aborted after this long, so the in-flight flag is cleared and polling goes on. It is
+// longer than the poll interval: a slow answer is still taken, a missing one is given up on.
+const STATUS_FETCH_TIMEOUT_MS = 5000;
 
 function refreshStatus() {
     if (statusPollInFlight) {
         return;
     }
     statusPollInFlight = true;
-    fetch(`${window.location.protocol}//${window.location.host}/api/status`)
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), STATUS_FETCH_TIMEOUT_MS);
+    fetch(`${window.location.protocol}//${window.location.host}/api/status`, { signal: controller.signal })
         .then(response => response.ok ? response.json() : null)
         .then(status => {
             statusPollFailing = false;
@@ -1208,6 +1213,7 @@ function refreshStatus() {
             statusPollFailing = true;
         })
         .finally(() => {
+            clearTimeout(timeout);
             statusPollInFlight = false;
         });
 }

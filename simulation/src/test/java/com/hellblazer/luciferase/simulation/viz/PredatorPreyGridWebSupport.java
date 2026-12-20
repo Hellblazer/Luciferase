@@ -80,6 +80,48 @@ final class PredatorPreyGridWebSupport {
         }
     }
 
+    /**
+     * One connection to {@code /ws/entities} kept open for a whole test, for a test that needs a frame after each of many ticks:
+     * {@link #awaitFrame} opens a connection for each frame, and a test that opens dozens in a row can fail in the handshake
+     * under load. Frames are read in the order they arrive; each {@link #await} polls to a 10 s deadline.
+     */
+    static final class FrameStream implements AutoCloseable {
+        private final Collector collector = new Collector();
+        private final WebSocket socket;
+        private final java.util.List<String> read = new java.util.ArrayList<>();
+        private int scanned;
+
+        FrameStream(int port) throws Exception {
+            socket = HTTP.newWebSocketBuilder()
+                         .buildAsync(URI.create("ws://localhost:" + port + "/ws/entities"), collector)
+                         .get(10, TimeUnit.SECONDS);
+        }
+
+        /** The first frame not yet scanned, or later, that {@code wanted} accepts. */
+        String await(Predicate<JsonNode> wanted) throws Exception {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (System.nanoTime() < deadline) {
+                String message;
+                while ((message = collector.messages.poll()) != null) {
+                    read.add(message);
+                }
+                while (scanned < read.size()) {
+                    var candidate = read.get(scanned++);
+                    if (wanted.test(JSON.readTree(candidate))) {
+                        return candidate;
+                    }
+                }
+                Thread.sleep(2); // polling to a long deadline, not a fixed wait
+            }
+            throw new AssertionError("no wanted frame in 10 s; got " + read.size() + " messages");
+        }
+
+        @Override
+        public void close() {
+            socket.abort();
+        }
+    }
+
     /** A GET of {@code path} on the server on {@code port}. */
     static HttpResponse<String> get(int port, String path) throws Exception {
         return HTTP.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + path)).GET().build(),

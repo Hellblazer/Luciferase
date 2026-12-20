@@ -122,7 +122,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(PredatorPreyGridSimulation.class);
 
-    /** Keys of the refusals whose stack trace has been logged already (once per entity id). */
+    /** Keys of the refusals whose stack trace has been logged already (once per entity id); cleared by a later successful move. */
     private final java.util.Set<String> refusalsLogged = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     /** Ids of the entities whose non-finite move has been logged already (once per entity). */
@@ -561,9 +561,11 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     public int ghostsSent(UUID bubbleId) { return ghostsSent.getOrDefault(bubbleId, 0); }
 
     /**
-     * Times a bubble advertised with {@code R_max + leafSlack} at or above the clearance of its leaf, counted once per
-     * bubble per tick, over the whole run. Past that bound the candidate set (the leaves that touch the sender's) can
-     * miss a neighbour that one of the bubble's entities outside its leaf senses; see {@link Advert}. Zero in an
+     * Times a bubble advertised while, for some candidate leaf B (a leaf that touches the bubble's own leaf A),
+     * {@code R_max + slackA + slackB} was at or above the clearance of the smaller of A and B, counted once per bubble per
+     * tick, over the whole run. Past that bound the candidate set (the leaves that touch the sender's) can miss a neighbour that
+     * one of the bubble's entities outside its leaf senses; see {@link Advert}. A candidate with no entities has slack 0. Only
+     * candidates are examined, and a bubble with no entities is not counted. Diagnostic: nothing is refused or stopped. Zero in an
      * ordinary run. The first time for each bubble is logged at error.
      */
     public long slackBeyondClearance() { return slackBeyondClearance.get(); }
@@ -728,7 +730,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     /**
      * Records, for each of {@code bubbles}, a snapshot of the records it holds now, so its entity box is the tight box
-     * of those records. The demo does this for the leaves it has spawned into, and for the leaves a split or collapse
+     * of those records. The demo does this for every leaf at construction, after the spawn, and for the leaves a split or collapse
      * made at the end of the topology phase; every other box is taken by the next tick's snapshot phase.
      */
     private void recordSnapshots(Collection<EnhancedBubble> bubbles) {
@@ -757,36 +759,69 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     // ---------------------------------------------------------------------------------------------
 
     /**
+     * The test the {@link #slackBeyondClearance()} counter applies to a pair of leaves A and B:
+     * {@code rMax + slackA + slackB} at or past {@code clearance}, the clearance of the smaller of the two. Equality counts,
+     * so a sum equal to the clearance is past the bound, as {@link Clearance#allows} refuses a radius equal to it.
+     */
+    static boolean slackPastClearance(float rMax, double slackA, double slackB, float clearance) {
+        return rMax + slackA + slackB >= clearance;
+    }
+
+    /**
      * The advertise phase: every bubble whose entity box is not empty tells each leaf that touches its own where its
      * entities are and how far they sense. "Not empty" is the entity box recorded from the same snapshot as the
      * entities, not a count read now. The candidate leaves are read from the grid here, so a leaf made by a split or
      * collapse of the last tick is an ordinary candidate and a removed one is not.
+     * <p>
+     * The first pass reads each advertising bubble's leaf slack and builds its advert; the second checks the slack bound and sends.
+     * A candidate that advertised has the slack its advert carries; one that did not (it is empty) has none, 0.
      */
     private void advertise(List<Snapshot> snapshots, BubbleExchange exchanged) {
+        var adverts = new ArrayList<Advert>(snapshots.size());   // null for a bubble whose box is empty
+        var slackOf = new HashMap<TetreeKey<?>, Double>();
         for (var snapshot : snapshots) {
-            var box = snapshot.bubble().entityBox();
+            var boxAndReach = snapshot.bubble().boxAndReach(); // one read: R is the one recorded with the box
+            var box = boxAndReach.box();
             if (box.empty()) {
+                adverts.add(null);
                 continue;
             }
             var leaf = Tet.tetrahedron(snapshot.key());
-            float radius = snapshot.bubble().sensingReach(); // R, recorded with the box from the same snapshot
             double leafSlack = 0.0;
             for (var r : snapshot.frozen().records()) {
                 // Zero for an entity inside the leaf, which every entity is unless a split gave it to its nearest child.
                 leafSlack = Math.max(leafSlack, TetPointDistance.distance(leaf, r.position().x, r.position().y, r.position().z));
             }
-            // The slack widens the receiver's leaf test, not the candidate set, which is sound only below the clearance.
-            float clearance = Clearance.ofLevel(leaf.l());
-            if (maxSensingRadius + leafSlack >= clearance) {
-                slackBeyondClearance.incrementAndGet();
-                if (slackLogged.add(snapshot.bubble().id())) {
-                    log.error("Bubble {} (leaf {}): an entity lies {} outside its leaf, and R_max {} + that slack is at or past the "
-                              + "leaf's clearance {}; a neighbour whose leaf does not touch this one may be missed (logged once for "
-                              + "this bubble)", snapshot.bubble().id(), snapshot.key(), leafSlack, maxSensingRadius, clearance);
+            slackOf.put(snapshot.key(), leafSlack);
+            adverts.add(new Advert(snapshot.key(), box, boxAndReach.reach(), leafSlack, tick));
+        }
+        for (int i = 0; i < snapshots.size(); i++) {
+            var advert = adverts.get(i);
+            if (advert == null) {
+                continue;
+            }
+            var snapshot = snapshots.get(i);
+            var candidates = grid.resolveAdjacentLeafKeys(snapshot.key());
+            // The slack widens the receiver's leaf test, not the candidate set. For this leaf A and a candidate B the candidate
+            // set is sound only while R_max + slackA + slackB is below the clearance of the smaller of the two leaves; the bubble
+            // is counted, once, for the first candidate that is not. Only candidates are examined: a leaf that does not touch
+            // A's is not a candidate and is not looked at here.
+            float clearanceA = Clearance.ofLevel((byte) snapshot.key().getLevel());
+            for (var candidate : candidates) {
+                double slackB = slackOf.getOrDefault(candidate, 0.0);
+                float clearance = Math.min(clearanceA, Clearance.ofLevel((byte) candidate.getLevel()));
+                if (slackPastClearance(maxSensingRadius, advert.leafSlack(), slackB, clearance)) {
+                    slackBeyondClearance.incrementAndGet();
+                    if (slackLogged.add(snapshot.bubble().id())) {
+                        log.error("Bubble {} (leaf {}) and its candidate leaf {}: R_max {} + slack {} (this leaf) + slack {} (that leaf) "
+                                  + "is at or past the clearance {} of the smaller of the two leaves; a neighbour whose leaf does not "
+                                  + "touch this one may be missed (logged once for this bubble)", snapshot.bubble().id(),
+                                  snapshot.key(), candidate, maxSensingRadius, advert.leafSlack(), slackB, clearance);
+                    }
+                    break;
                 }
             }
-            var advert = new Advert(snapshot.key(), box, radius, leafSlack, tick);
-            for (var candidate : grid.resolveAdjacentLeafKeys(snapshot.key())) {
+            for (var candidate : candidates) {
                 exchanged.send(candidate, advert);
             }
         }
@@ -835,9 +870,9 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
             var store = snapshot.bubble().ghostStore();
             // A ghost of an id this bubble owns is left out as the batch is stored (a state only a duplicate id causes).
             var bubble = snapshot.bubble();
-            var owned = bubble.getEntities();
+            // hasEntity reads the store's id map: no copy of the id set per bubble per tick (getEntities() made one).
             for (var batch : exchanged.batches(snapshot.key())) {
-                int skipped = store.accept(batch, owned::contains);
+                int skipped = store.accept(batch, bubble::hasEntity);
                 if (skipped > 0) {
                     log.error("Bubble {} refused {} ghost(s) of ids it owns from leaf {}: one id is held by two bubbles",
                               bubble.id(), skipped, batch.leafKey());
@@ -938,6 +973,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
             var arriving = (taken != null ? taken : record).withMotion(newPosition, newVelocity);
             try {
                 owner.putRecord(arriving);
+                clearRefusals(id);
             } catch (IllegalStateException refused) {
                 // The owner already holds this id, which only an earlier bug can cause. The move is undone:
                 // the record goes back into the source as it was taken, and the accountant follows it, so the
@@ -947,21 +983,51 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
                 var original = taken != null ? taken : record;
                 try {
                     bubble.putRecord(original);
+                } catch (RuntimeException putBack) {
+                    putBack.addSuppressed(refused);
+                    if (owner.hasEntity(id)) {
+                        // The source would not take its own record back, so the record is gone from it. The owner
+                        // holds a copy of the id, and the accountant names the owner: it stays that way, so the
+                        // accountant agrees with the one record that is left. The dropped record is logged in full.
+                        logRefusal("putback:" + id, "Bubble {} would not take back entity {} after bubble {} refused it; "
+                                                    + "the record {} is dropped and the accountant keeps naming {}",
+                                   putBack, bubble.id(), id, owner.id(), original, owner.id());
+                        return;
+                    }
+                    // The owner refused for some other reason and holds no copy, and the source will not take the record back:
+                    // the record is held by no bubble and the accountant names the owner. Dropping it here would hide that.
+                    log.error("Entity {} is held by no bubble: bubble {} refused it and bubble {} would not take it back; the "
+                              + "accountant names {}, the record is {}", id, owner.id(), bubble.id(), owner.id(), original);
+                    throw putBack;
+                }
+                // The record is back in the source. Only the accountant call can fail from here, and the record is not dropped.
+                try {
                     if (!accountant.moveBetweenBubbles(UUID.fromString(id), owner.id(), bubble.id())) {
                         log.error("Accountant would not move entity {} back from {} to {}; it still names {}",
                                   id, owner.id(), bubble.id(), owner.id());
                     }
-                } catch (RuntimeException putBack) {
-                    // The source would not take its own record back, so the record is gone from it. The owner
-                    // holds a copy of the id, and the accountant names the owner: it stays that way, so the
-                    // accountant agrees with the one record that is left. The dropped record is logged in full.
-                    logRefusal("putback:" + id, "Bubble {} would not take back entity {} after bubble {} refused it; "
-                                                + "the record {} is dropped and the accountant keeps naming {}",
-                               putBack, bubble.id(), id, owner.id(), original, owner.id());
+                } catch (RuntimeException accountantFailed) {
+                    log.error("Entity {} is back in bubble {}, but the accountant failed moving it back from {} and still names {}",
+                              id, bubble.id(), owner.id(), owner.id(), accountantFailed);
                 }
             }
         } else {
             log.warn("Accountant refused to move entity {} from {} to {}", id, bubble.id(), owner.id());
+        }
+    }
+
+    /** How many refusal keys are held (a test reads it): zero when no entity's last move was refused. */
+    int refusalKeysHeld() { return refusalsLogged.size(); }
+
+    /**
+     * Forgets that a refusal of {@code id} was logged, once a move of it has succeeded. The set then holds keys only for
+     * entities whose last move was refused, at most two for each, so it does not grow for the life of the run; an entity that
+     * is refused again after a success logs its stack trace again.
+     */
+    private void clearRefusals(String id) {
+        if (!refusalsLogged.isEmpty()) {
+            refusalsLogged.remove("refused:" + id);
+            refusalsLogged.remove("putback:" + id);
         }
     }
 

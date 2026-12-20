@@ -127,7 +127,8 @@ class PredatorPreyGridFrameTest {
             var atSnapshot = new AtSnapshot(sim);
             sim.setPhaseListener(atSnapshot);
             server.start();
-            try {
+            // One connection for the whole test: a connection per tick (45) can fail in the handshake under load.
+            try (var stream = new PredatorPreyGridWebSupport.FrameStream(server.port())) {
                 var previousLeaves = new HashSet<UUID>();
                 for (var bubble : sim.grid().getAllBubbles()) {
                     previousLeaves.add(bubble.id());
@@ -138,7 +139,7 @@ class PredatorPreyGridFrameTest {
                 for (int t = 1; t <= 45; t++) {
                     sim.tick();
                     long tick = sim.currentTick();
-                    var text = awaitFrame(server.port(), f -> f.path("tick").asLong(-1) == tick);
+                    var text = stream.await(f -> f.path("tick").asLong(-1) == tick);
                     assertNoNonFiniteNumbers(text);
                     var frame = JSON.readTree(text);
 
@@ -261,7 +262,7 @@ class PredatorPreyGridFrameTest {
         }
     }
 
-    /** A bubble whose box differs on every read, as a snapshot taken by another thread would make it. */
+    /** A bubble whose box differs on every read, as a snapshot taken by another thread would make it. R pairs with the box. */
     private static final class ChangingBox extends EnhancedBubble {
         private final AtomicInteger reads = new AtomicInteger();
 
@@ -270,11 +271,26 @@ class PredatorPreyGridFrameTest {
         }
 
         @Override
-        public EntityBox entityBox() {
-            // EMPTY first, then a box: a frame built from two reads would mark the leaf empty and send the box's
-            // corners, or send corners it never read.
-            return reads.getAndIncrement() % 2 == 0 ? EntityBox.EMPTY
-                                                     : EntityBox.of(new Point3f(1f, 2f, 3f), new Point3f(4f, 5f, 6f));
+        public BoxAndReach boxAndReach() {
+            // EMPTY first, then a box with its R: a frame built from two reads would mark the leaf empty and send the box's
+            // corners, or send corners it never read, or pair a box with another read's R.
+            return reads.getAndIncrement() % 2 == 0 ? BoxAndReach.NONE
+                                                     : new BoxAndReach(EntityBox.of(new Point3f(1f, 2f, 3f), new Point3f(4f, 5f, 6f)), 7f);
+        }
+    }
+
+    /** A bubble whose snapshot has a given R, as the bubble would hold one. */
+    private static final class FixedReach extends EnhancedBubble {
+        private final BoxAndReach value;
+
+        FixedReach(UUID id, float reach) {
+            super(id, (byte) 10, 10L);
+            this.value = new BoxAndReach(EntityBox.of(new Point3f(1f, 2f, 3f), new Point3f(4f, 5f, 6f)), reach);
+        }
+
+        @Override
+        public BoxAndReach boxAndReach() {
+            return value;
         }
     }
 
@@ -298,9 +314,77 @@ class PredatorPreyGridFrameTest {
                     } else {
                         assertEquals(new Point3f(1f, 2f, 3f), point(entry.get("min")), "tick " + tick);
                         assertEquals(new Point3f(4f, 5f, 6f), point(entry.get("max")), "tick " + tick);
+                        assertEquals(7f, (float) entry.get("r").asDouble(), 0f, "R is the one read with the box, tick " + tick);
                     }
                 }
                 assertEquals(4, bubble.reads.get(), "one read per frame");
+            } finally {
+                server.stop();
+            }
+        }
+    }
+
+    /**
+     * An infinite R is not sent as 0, which reads as "senses nothing": the entry has {@code "rUnbounded":true} and no
+     * {@code "r"}. A finite R, zero included, is sent as {@code "r"} with no marker. A NaN or negative-infinite R is sent with
+     * neither. Luciferase-tdfpz.
+     */
+    @Test
+    void anInfiniteReachIsSentAsAMarkerAndNotAsZeroAndANaNIsNotUnbounded() throws Exception {
+        var server = new MultiBubbleVisualizationServer(0);
+        try (var unbounded = new FixedReach(UUID.randomUUID(), Float.POSITIVE_INFINITY);
+             var none = new FixedReach(UUID.randomUUID(), 0f);
+             var finite = new FixedReach(UUID.randomUUID(), 42f);
+             var notANumber = new FixedReach(UUID.randomUUID(), Float.NaN);
+             var negativeInfinity = new FixedReach(UUID.randomUUID(), Float.NEGATIVE_INFINITY)) {
+            server.publishTopology(List.of(unbounded, none, finite, notANumber, negativeInfinity), Map.of(), Map.of(), Map.of());
+            server.start();
+            try {
+                server.publishEntityFrame(1L);
+                var text = awaitFrame(server.port(), f -> f.path("tick").asLong(-1) == 1L);
+                assertNoNonFiniteNumbers(text);
+                var u = entryOf(text, unbounded);
+                assertTrue(u.get("rUnbounded").asBoolean());
+                assertFalse(u.has("r"), "no r that could read as 0: " + u);
+                var z = entryOf(text, none);
+                assertEquals(0f, (float) z.get("r").asDouble(), 0f, "a real zero is still sent as r");
+                assertFalse(z.has("rUnbounded"));
+                var f = entryOf(text, finite);
+                assertEquals(42f, (float) f.get("r").asDouble(), 0f);
+                assertFalse(f.has("rUnbounded"));
+                // A NaN or negative-infinite R is not a reach, and not "unbounded": the entry has its box and neither field.
+                for (var bad : List.of(notANumber, negativeInfinity)) {
+                    var e = entryOf(text, bad);
+                    assertFalse(e.get("empty").asBoolean());
+                    assertTrue(e.has("min") && e.has("max"), "the box is sent: " + e);
+                    assertFalse(e.has("r") || e.has("rUnbounded"), "neither r nor the marker: " + e);
+                }
+            } finally {
+                server.stop();
+            }
+        }
+    }
+
+    /** An id with a quote, a backslash or a control character is written as a JSON string, and the frame parses back to it. */
+    @Test
+    void entityIdsAreEscapedAsJsonStrings() throws Exception {
+        var ids = List.of("quote\"id", "back\\slash", "line\nbreak\ttab", "ctrl\u0001char", "plain-id", "unicode-\u00e9-\u4e2d");
+        var server = new MultiBubbleVisualizationServer(0);
+        try (var bubble = new EnhancedBubble(UUID.randomUUID(), (byte) 10, 10L)) {
+            for (int i = 0; i < ids.size(); i++) {
+                bubble.addEntity(ids.get(i), new Point3f(1f + i, 2f, 3f), "PREY");
+            }
+            server.publishTopology(List.of(bubble), Map.of(), Map.of(), Map.of());
+            server.start();
+            try {
+                server.publishEntityFrame(1L);
+                var text = awaitFrame(server.port(), f -> f.path("tick").asLong(-1) == 1L);
+                var read = new java.util.TreeSet<String>();
+                for (var entity : JSON.readTree(text).get("entities")) {
+                    read.add(entity.get("id").asText());
+                }
+                assertEquals(new java.util.TreeSet<>(ids), read, "every id comes back as it was");
+                assertFalse(text.contains("\n"), "no raw line break in the frame");
             } finally {
                 server.stop();
             }
