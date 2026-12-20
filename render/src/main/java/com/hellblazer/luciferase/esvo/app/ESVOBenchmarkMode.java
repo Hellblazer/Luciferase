@@ -1,5 +1,6 @@
 package com.hellblazer.luciferase.esvo.app;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvo.core.ESVONode;
 import com.hellblazer.luciferase.esvo.core.ESVORay;
 import com.hellblazer.luciferase.esvo.core.ESVOTraversal;
@@ -36,6 +37,13 @@ public class ESVOBenchmarkMode {
     private static final float RAY_EPSILON = 1e-6f;
     
     public static void runBenchmark(ESVOCommandLine.Config config) {
+        runBenchmark(config, Clock.system());
+    }
+
+    /**
+     * Runs the benchmark with frame traversal timed by the given clock.
+     */
+    public static void runBenchmark(ESVOCommandLine.Config config, Clock clock) {
         System.out.println("=== ESVO Benchmark Mode ===");
         System.out.println("Input file: " + config.inputFile);
         System.out.println("Frame size: " + config.frameWidth + "x" + config.frameHeight);
@@ -61,7 +69,7 @@ public class ESVOBenchmarkMode {
             
             // Phase 3: Initialize benchmark framework
             System.out.println("\nPhase 3: Initializing benchmark framework...");
-            var benchmark = new BenchmarkFramework(config, octreeNodes);
+            var benchmark = new BenchmarkFramework(config, octreeNodes, clock);
             
             // Phase 4: Warmup phase
             System.out.println("\nPhase 4: Warmup phase...");
@@ -606,17 +614,19 @@ public class ESVOBenchmarkMode {
     private static class BenchmarkFramework {
         private final ESVOCommandLine.Config config;
         private final ESVONode[] nodes;
+        private final Clock clock;
         
-        BenchmarkFramework(ESVOCommandLine.Config config, ESVONode[] nodes) {
+        BenchmarkFramework(ESVOCommandLine.Config config, ESVONode[] nodes, Clock clock) {
             this.config = config;
             this.nodes = nodes;
+            this.clock = clock;
         }
         
         FrameMetrics renderFrame(CameraPosition position, int width, int height) {
             var metrics = new FrameMetrics();
             metrics.raysCast = width * height;
             
-            long startTime = System.nanoTime();
+            long startTime = clock.nanoTime();
             int hits = 0;
             
             // Generate rays for each pixel and perform traversal
@@ -634,7 +644,7 @@ public class ESVOBenchmarkMode {
                 }
             }
             
-            metrics.traversalTime = System.nanoTime() - startTime;
+            metrics.traversalTime = clock.nanoTime() - startTime;
             metrics.hits = hits;
             
             return metrics;

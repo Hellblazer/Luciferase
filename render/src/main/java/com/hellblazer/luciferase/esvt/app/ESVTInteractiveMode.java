@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.esvt.app;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvt.core.ESVTData;
 import com.hellblazer.luciferase.esvt.io.ESVTDeserializer;
 import com.hellblazer.luciferase.esvt.traversal.ESVTTraversal;
@@ -54,6 +55,7 @@ public class ESVTInteractiveMode {
 
     private final ESVTCommandLine.Config config;
     private final PrintStream out;
+    private final Clock clock;
 
     private ESVTData data;
     private ESVTTraversal traversal;
@@ -80,8 +82,13 @@ public class ESVTInteractiveMode {
     }
 
     public ESVTInteractiveMode(ESVTCommandLine.Config config, PrintStream out) {
+        this(config, out, Clock.system());
+    }
+
+    public ESVTInteractiveMode(ESVTCommandLine.Config config, PrintStream out, Clock clock) {
         this.config = config;
         this.out = out;
+        this.clock = clock;
     }
 
     /**
@@ -129,10 +136,10 @@ public class ESVTInteractiveMode {
             var inputPath = Path.of(config.inputFile);
             progress("Loading: " + inputPath);
 
-            var startTime = System.nanoTime();
+            var startTime = clock.nanoTime();
             var deserializer = new ESVTDeserializer();
             data = deserializer.deserialize(inputPath);
-            var loadTimeMs = (System.nanoTime() - startTime) / 1_000_000.0;
+            var loadTimeMs = (clock.nanoTime() - startTime) / 1_000_000.0;
 
             progress("Nodes: " + data.nodeCount());
             progress("Leaves: " + data.leafCount());
@@ -362,7 +369,7 @@ public class ESVTInteractiveMode {
         // Do a quick benchmark
         var rays = 10000;
         var hits = 0;
-        var startTime = System.nanoTime();
+        var startTime = clock.nanoTime();
 
         for (int i = 0; i < rays; i++) {
             var u = (float) Math.random();
@@ -373,7 +380,7 @@ public class ESVTInteractiveMode {
             }
         }
 
-        var elapsed = (System.nanoTime() - startTime) / 1_000_000.0;
+        var elapsed = (clock.nanoTime() - startTime) / 1_000_000.0;
         var raysPerSec = rays / (elapsed / 1000.0);
 
         out.println("  Quick Benchmark:");

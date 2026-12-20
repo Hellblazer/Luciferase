@@ -1,5 +1,7 @@
 package com.hellblazer.luciferase.esvo.app;
 
+import com.hellblazer.luciferase.common.time.Clock;
+
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -8,10 +10,12 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public class ESVOPerformanceMonitor {
     
+    private final Clock clock;
+
     // Frame timing
     private final AtomicLong frameCount = new AtomicLong(0);
     private final AtomicLong totalFrameTime = new AtomicLong(0);
-    private long lastFrameTime = System.nanoTime();
+    private long lastFrameTime;
     private double currentFPS = 0.0;
     
     // Traversal statistics
@@ -31,10 +35,18 @@ public class ESVOPerformanceMonitor {
     private boolean frameTimeBufferFull = false;
     
     // Update tracking
-    private long lastUpdateTime = System.nanoTime();
+    private long lastUpdateTime;
     private static final long UPDATE_INTERVAL_NS = 1_000_000_000; // 1 second
     
     public ESVOPerformanceMonitor() {
+        this(Clock.system());
+    }
+
+    /**
+     * Creates a monitor whose frame timing reads the given clock.
+     */
+    public ESVOPerformanceMonitor(Clock clock) {
+        this.clock = clock;
         reset();
     }
     
@@ -42,7 +54,7 @@ public class ESVOPerformanceMonitor {
      * Record start of a new frame
      */
     public void startFrame() {
-        var currentTime = System.nanoTime();
+        var currentTime = clock.nanoTime();
         var frameDuration = currentTime - lastFrameTime;
         
         // Update frame statistics
@@ -213,7 +225,7 @@ public class ESVOPerformanceMonitor {
         totalNodesVisited.set(0);
         totalVoxelsHit.set(0);
         
-        lastFrameTime = System.nanoTime();
+        lastFrameTime = clock.nanoTime();
         lastUpdateTime = lastFrameTime;
         currentFPS = 0.0;
         

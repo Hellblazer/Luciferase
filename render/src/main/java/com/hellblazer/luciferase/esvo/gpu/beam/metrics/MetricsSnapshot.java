@@ -1,5 +1,7 @@
 package com.hellblazer.luciferase.esvo.gpu.beam.metrics;
 
+import com.hellblazer.luciferase.common.time.Clock;
+
 import java.util.Objects;
 
 /**
@@ -76,12 +78,21 @@ public record MetricsSnapshot(
      * Timestamp is set to current system time.
      */
     public static MetricsSnapshot empty() {
+        return empty(Clock.system());
+    }
+
+    /**
+     * Creates an empty metrics snapshot stamped with the given clock's nanosecond time.
+     *
+     * @param clock source of the timestamp
+     */
+    public static MetricsSnapshot empty(Clock clock) {
         return new MetricsSnapshot(
             0.0, 0.0, 0.0, 0.0,
             CoherenceSnapshot.empty(),
             DispatchMetrics.empty(),
             0, 0,
-            System.nanoTime()
+            clock.nanoTime()
         );
     }
 

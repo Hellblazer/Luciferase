@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.esvt.app;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvt.core.ESVTData;
 import com.hellblazer.luciferase.esvt.io.ESVTDeserializer;
 import com.hellblazer.luciferase.esvt.traversal.ESVTRay;
@@ -60,13 +61,22 @@ public class ESVTApplication {
 
     // Configuration
     private final ESVTCommandLine.Config config;
+    private final Clock clock;
 
     /**
      * Create application with configuration.
      */
     public ESVTApplication(ESVTCommandLine.Config config) {
+        this(config, Clock.system());
+    }
+
+    /**
+     * Create application with configuration and the clock that times data loading and performance counters.
+     */
+    public ESVTApplication(ESVTCommandLine.Config config, Clock clock) {
         this.config = config;
-        this.performanceMonitor = new PerformanceMonitor();
+        this.clock = clock;
+        this.performanceMonitor = new PerformanceMonitor(clock);
     }
 
     /**
@@ -104,11 +114,11 @@ public class ESVTApplication {
     public void loadESVTData(Path path) throws IOException {
         log.info("Loading ESVT data from: {}", path);
 
-        var startTime = System.nanoTime();
+        var startTime = clock.nanoTime();
         var deserializer = new ESVTDeserializer();
         esvtData = deserializer.deserialize(path);
 
-        var loadTimeMs = (System.nanoTime() - startTime) / 1_000_000.0;
+        var loadTimeMs = (clock.nanoTime() - startTime) / 1_000_000.0;
 
         log.info("Loaded ESVT data: {} nodes, {} leaves, depth={}, load time={} ms",
                 esvtData.nodeCount(), esvtData.leafCount(), esvtData.maxDepth(),
@@ -255,6 +265,7 @@ public class ESVTApplication {
      * Performance monitoring utility.
      */
     public static class PerformanceMonitor {
+        private final Clock clock;
         private long frameCount = 0;
         private long totalFrameTimeNanos = 0;
         private long minFrameTimeNanos = Long.MAX_VALUE;
@@ -265,7 +276,16 @@ public class ESVTApplication {
         private long rayHits = 0;
         private long rayMisses = 0;
 
-        private long lastResetTime = System.nanoTime();
+        private long lastResetTime;
+
+        public PerformanceMonitor() {
+            this(Clock.system());
+        }
+
+        public PerformanceMonitor(Clock clock) {
+            this.clock = clock;
+            this.lastResetTime = clock.nanoTime();
+        }
 
         public void recordFrame(long frameTimeNanos) {
             frameCount++;
@@ -313,7 +333,7 @@ public class ESVTApplication {
         }
 
         public double getRaysPerSecond() {
-            var elapsedSeconds = (System.nanoTime() - lastResetTime) / 1_000_000_000.0;
+            var elapsedSeconds = (clock.nanoTime() - lastResetTime) / 1_000_000_000.0;
             return elapsedSeconds > 0 ? rayCount / elapsedSeconds : 0.0;
         }
 
@@ -347,7 +367,7 @@ public class ESVTApplication {
             totalRayTimeNanos = 0;
             rayHits = 0;
             rayMisses = 0;
-            lastResetTime = System.nanoTime();
+            lastResetTime = clock.nanoTime();
         }
 
         public String getSummary() {

@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.esvt.io;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvt.core.ESVTData;
 import com.hellblazer.luciferase.esvt.core.ESVTNodeUnified;
 import org.slf4j.Logger;
@@ -44,6 +45,18 @@ public class ESVTCompressedSerializer implements AutoCloseable {
     public static final int COMPRESSED_MAGIC = 0x43545645;
 
     private boolean closed = false;
+    private final Clock clock;
+
+    public ESVTCompressedSerializer() {
+        this(Clock.system());
+    }
+
+    /**
+     * Creates a serializer whose log line reports elapsed time measured by the given clock.
+     */
+    public ESVTCompressedSerializer(Clock clock) {
+        this.clock = clock;
+    }
 
     /**
      * Serialize ESVT data with GZIP compression.
@@ -67,7 +80,7 @@ public class ESVTCompressedSerializer implements AutoCloseable {
     public void serialize(ESVTData data, ESVTMetadata metadata, Path outputFile) throws IOException {
         ensureNotClosed();
 
-        long startTime = System.nanoTime();
+        long startTime = clock.nanoTime();
 
         try (var fos = new BufferedOutputStream(Files.newOutputStream(outputFile));
              var dos = new DataOutputStream(fos)) {
@@ -85,7 +98,7 @@ public class ESVTCompressedSerializer implements AutoCloseable {
             }
         }
 
-        long elapsed = (System.nanoTime() - startTime) / 1_000_000;
+        long elapsed = (clock.nanoTime() - startTime) / 1_000_000;
         long fileSize = Files.size(outputFile);
         long uncompressed = estimateUncompressedSize(data);
         double ratio = (1.0 - (double) fileSize / uncompressed) * 100;

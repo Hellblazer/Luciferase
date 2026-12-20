@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.render.tile;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvo.dag.DAGOctreeData;
 import com.hellblazer.luciferase.esvo.gpu.beam.BeamTree;
 import com.hellblazer.luciferase.esvo.gpu.beam.Ray;
@@ -108,6 +109,7 @@ public class HybridTileDispatcher {
     private final CoherenceAnalyzer coherenceAnalyzer;
     private final BeamTreeFactory beamTreeFactory;
     private final TileCoherenceMap coherenceMap;
+    private final Clock clock;
 
     /**
      * Creates a hybrid dispatcher with default configuration.
@@ -125,6 +127,20 @@ public class HybridTileDispatcher {
                                  HybridConfig hybridConfig,
                                  CoherenceAnalyzer coherenceAnalyzer,
                                  BeamTreeFactory beamTreeFactory) {
+        this(tileConfig, hybridConfig, coherenceAnalyzer, beamTreeFactory, Clock.system());
+    }
+
+    /**
+     * Creates a hybrid dispatcher whose phase timings are measured by the given clock.
+     */
+    public HybridTileDispatcher(TileConfiguration tileConfig,
+                                 HybridConfig hybridConfig,
+                                 CoherenceAnalyzer coherenceAnalyzer,
+                                 BeamTreeFactory beamTreeFactory,
+                                 Clock clock) {
+        if (clock == null) {
+            throw new IllegalArgumentException("Clock cannot be null");
+        }
         if (tileConfig == null) {
             throw new IllegalArgumentException("Tile config cannot be null");
         }
@@ -142,6 +158,7 @@ public class HybridTileDispatcher {
         this.hybridConfig = hybridConfig;
         this.coherenceAnalyzer = coherenceAnalyzer;
         this.beamTreeFactory = beamTreeFactory;
+        this.clock = clock;
         this.coherenceMap = new TileCoherenceMap(tileConfig, 0.5);
     }
 
@@ -152,7 +169,7 @@ public class HybridTileDispatcher {
      * All three phases execute sequentially on the calling thread.
      * The returned {@link HybridDispatchMetrics#gpuTimeNs()} and
      * {@link HybridDispatchMetrics#cpuTimeNs()} are sequential wall-clock spans
-     * (measured with {@code System.nanoTime()}); they represent time spent in each
+     * (measured with the dispatcher's {@link Clock}); they represent time spent in each
      * phase, not concurrent utilization.
      *
      * @param rays        global ray array
@@ -164,7 +181,7 @@ public class HybridTileDispatcher {
      */
     public HybridDispatchMetrics dispatchFrame(Ray[] rays, int frameWidth, int frameHeight,
                                                 DAGOctreeData dag, HybridKernelExecutor executor) {
-        long startTime = System.nanoTime();
+        long startTime = clock.nanoTime();
         long gpuTimeStart = 0, gpuTimeEnd = 0;
         long cpuTimeStart = 0, cpuTimeEnd = 0;
 
@@ -210,25 +227,25 @@ public class HybridTileDispatcher {
 
         // Phase A: Execute GPU tiles sequentially (batch, then single).
         // gpuTimeNs in the returned metrics is the wall-clock span of this phase only.
-        gpuTimeStart = System.nanoTime();
+        gpuTimeStart = clock.nanoTime();
         for (var tile : gpuBatchTiles) {
             executeTileGPUBatch(tile, rays, frameWidth, frameHeight, dag, executor);
         }
         for (var tile : gpuSingleTiles) {
             executeTileGPUSingle(tile, rays, frameWidth, frameHeight, executor);
         }
-        gpuTimeEnd = System.nanoTime();
+        gpuTimeEnd = clock.nanoTime();
 
         // Phase B: Execute CPU tiles sequentially (after GPU phase completes).
         // cpuTimeNs in the returned metrics is the wall-clock span of this phase only.
         // These two spans are sequential — no CPU/GPU overlap occurs.
-        cpuTimeStart = System.nanoTime();
+        cpuTimeStart = clock.nanoTime();
         for (var tile : cpuTiles) {
             executeTileCPU(tile, rays, frameWidth, frameHeight, executor);
         }
-        cpuTimeEnd = System.nanoTime();
+        cpuTimeEnd = clock.nanoTime();
 
-        long endTime = System.nanoTime();
+        long endTime = clock.nanoTime();
 
         // Calculate metrics
         int totalTiles = tiles.size();

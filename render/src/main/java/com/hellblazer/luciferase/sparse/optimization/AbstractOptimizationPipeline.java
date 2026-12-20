@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.sparse.optimization;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.sparse.core.SparseVoxelData;
 import com.hellblazer.luciferase.sparse.core.SparseVoxelNode;
 import org.slf4j.Logger;
@@ -49,6 +50,16 @@ public abstract class AbstractOptimizationPipeline<D extends SparseVoxelData<? e
     protected final AtomicLong totalOptimizationTimeNs = new AtomicLong(0);
     protected final Map<String, OptimizerStats> optimizerStats = new HashMap<>();
     protected volatile boolean parallelExecution = false;
+    protected volatile Clock clock = Clock.system();
+
+    /**
+     * Inject the clock that times the pipeline and its steps.
+     *
+     * @param clock the clock to use
+     */
+    public void setClock(Clock clock) {
+        this.clock = clock;
+    }
 
     /**
      * Add an optimizer to the pipeline.
@@ -95,7 +106,7 @@ public abstract class AbstractOptimizationPipeline<D extends SparseVoxelData<? e
      * @return optimization result containing optimized data and report
      */
     public OptimizationResult<D> optimize(D inputData) {
-        var startTime = System.nanoTime();
+        var startTime = clock.nanoTime();
 
         var steps = new ArrayList<OptimizationStep>();
         var currentData = inputData;
@@ -130,7 +141,7 @@ public abstract class AbstractOptimizationPipeline<D extends SparseVoxelData<? e
             }
         }
 
-        var totalTimeNs = System.nanoTime() - startTime;
+        var totalTimeNs = clock.nanoTime() - startTime;
         var totalTimeMs = totalTimeNs / 1_000_000.0f;
         totalOptimizationTimeNs.addAndGet(totalTimeNs);
 

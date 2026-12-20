@@ -1,5 +1,6 @@
 package com.hellblazer.luciferase.render.tile;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvo.dag.DAGOctreeData;
 import com.hellblazer.luciferase.esvo.gpu.beam.BeamTree;
 import com.hellblazer.luciferase.esvo.gpu.beam.BeamTreeBuilder;
@@ -44,6 +45,7 @@ public class TileBasedDispatcher {
     private final double coherenceThreshold;
     private final CoherenceAnalyzer coherenceAnalyzer;
     private final BeamTreeFactory beamTreeFactory;
+    private final Clock clock;
 
     /**
      * Creates a dispatcher with the given configuration and threshold.
@@ -56,6 +58,24 @@ public class TileBasedDispatcher {
     public TileBasedDispatcher(TileConfiguration config, double coherenceThreshold,
                                 CoherenceAnalyzer coherenceAnalyzer,
                                 BeamTreeFactory beamTreeFactory) {
+        this(config, coherenceThreshold, coherenceAnalyzer, beamTreeFactory, Clock.system());
+    }
+
+    /**
+     * Creates a dispatcher whose dispatch time is measured by the given clock.
+     *
+     * @param config             tile configuration
+     * @param coherenceThreshold threshold for high/low coherence classification
+     * @param coherenceAnalyzer  analyzer for measuring ray coherence
+     * @param beamTreeFactory    factory for building beam trees
+     * @param clock              clock that times {@link #dispatchFrame}
+     */
+    public TileBasedDispatcher(TileConfiguration config, double coherenceThreshold,
+                                CoherenceAnalyzer coherenceAnalyzer,
+                                BeamTreeFactory beamTreeFactory, Clock clock) {
+        if (clock == null) {
+            throw new IllegalArgumentException("Clock cannot be null");
+        }
         if (config == null) {
             throw new IllegalArgumentException("Config cannot be null");
         }
@@ -73,6 +93,7 @@ public class TileBasedDispatcher {
         this.coherenceThreshold = coherenceThreshold;
         this.coherenceAnalyzer = coherenceAnalyzer;
         this.beamTreeFactory = beamTreeFactory;
+        this.clock = clock;
         this.coherenceMap = new TileCoherenceMap(config, 0.5); // Default coherence 0.5
     }
 
@@ -88,7 +109,7 @@ public class TileBasedDispatcher {
      */
     public DispatchMetrics dispatchFrame(Ray[] rays, int frameWidth, int frameHeight,
                                           DAGOctreeData dag, KernelExecutor executor) {
-        long startTime = System.nanoTime();
+        long startTime = clock.nanoTime();
 
         // Phase 1: Partition into tiles
         var tiles = partitionIntoTiles(rays, frameWidth, frameHeight);
@@ -112,7 +133,7 @@ public class TileBasedDispatcher {
             executeTile(tile, rays, frameWidth, frameHeight, executor);
         }
 
-        long endTime = System.nanoTime();
+        long endTime = clock.nanoTime();
 
         // Calculate metrics
         int totalTiles = tiles.size();

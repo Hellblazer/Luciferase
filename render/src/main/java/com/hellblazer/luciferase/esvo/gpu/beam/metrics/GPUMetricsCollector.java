@@ -1,17 +1,20 @@
 package com.hellblazer.luciferase.esvo.gpu.beam.metrics;
 
+import com.hellblazer.luciferase.common.time.Clock;
+
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Collects GPU rendering metrics using CPU-side System.nanoTime() timing.
+ * Collects GPU rendering metrics using CPU-side Clock.nanoTime() timing (the system clock unless a Clock is injected).
  * No OpenCL dependency - pure Java implementation.
  * Thread-safe for concurrent metric recording and snapshot retrieval.
  */
 public class GPUMetricsCollector {
 
     private final MetricsAggregator aggregator;
+    private final Clock clock;
 
     // Frame-level tracking (per-frame state) - using atomics for thread safety
     private final AtomicLong frameStartNanos = new AtomicLong(0);
@@ -32,7 +35,18 @@ public class GPUMetricsCollector {
      * @param windowSize Number of frames to track in rolling window
      */
     public GPUMetricsCollector(int windowSize) {
-        this.aggregator = new MetricsAggregator(windowSize);
+        this(windowSize, Clock.system());
+    }
+
+    /**
+     * Creates collector with specified window size and clock.
+     *
+     * @param windowSize Number of frames to track in rolling window
+     * @param clock      Clock that times frames and stamps snapshots
+     */
+    public GPUMetricsCollector(int windowSize, Clock clock) {
+        this.clock = clock;
+        this.aggregator = new MetricsAggregator(windowSize, clock);
     }
 
     /**
@@ -40,7 +54,7 @@ public class GPUMetricsCollector {
      * Resets per-frame metrics.
      */
     public void beginFrame() {
-        frameStartNanos.set(System.nanoTime());
+        frameStartNanos.set(clock.nanoTime());
         currentCoherence.set(CoherenceSnapshot.empty());
         frameBatchDispatches.set(0);
         frameSingleRayDispatches.set(0);
@@ -57,7 +71,7 @@ public class GPUMetricsCollector {
             return;
         }
 
-        var frameEndNanos = System.nanoTime();
+        var frameEndNanos = clock.nanoTime();
         var frameTimeNanos = frameEndNanos - startNanos;
 
         // Build dispatch metrics from accumulated frame data
