@@ -45,15 +45,21 @@ Exit 1 when
      .github/ci-gated-tests.json, field for field. A file is one when it has any of:
      @DisabledIfEnvironmentVariable(named = "CI"), a read of the CI or GITHUB_ACTIONS
      variable (System.getenv or CIEnvironmentCheck.isRunningInCI()), @Disabled,
-     @EnabledIfEnvironmentVariable, @RequiresJavaFX, or an Assumptions.assumeTrue/assumeFalse
-     on a hardware probe (a first argument naming OpenCL, GPU, GLFW, a GL availability check,
-     headless, a display or the GPU vendor, or assumeTrue(false, ...) with such a message).
+     @EnabledIfEnvironmentVariable, @RequiresJavaFX, a platform or version condition
+     (@DisabledOnOs, @EnabledOnOs, the Jre, system-property, native-image and @EnabledIf or
+     @DisabledIf forms; the `conditions` count), or an Assumptions.assumeTrue/assumeFalse/
+     assumingThat/abort on a hardware probe (a first argument naming OpenCL, GPU, GLFW, a GL
+     availability check, headless, a display or the GPU vendor, or assumeTrue(false, ...) with
+     such a message; an abort is always counted).
      A CI read that chooses between failing and skipping, in a test that runs in CI, carries
-     a `// ci-policy-read: <reason>` comment on its line or the line above; it is counted
-     and not recorded. A marker with no reason, with no CI read on its line or the next, or
-     on a line that also assumes, is a failure. Compared per file: the counts of every kind
-     (annotations, env_reads, disabled, enabled_if_env, requires_javafx, assumes) and the
-     reason texts; the entry also needs a decision that starts "proposed: " and says why (the file records the author's proposal; keeping a test out of CI is the owner's call, and merging does not accept it).
+     a `// ci-policy-read: <reason>` line comment on its line or the line above; it is counted
+     and not recorded. The reason names the method that holds each read. The marker is refused
+     when it has no reason, when no CI read sits on its line or the next, when the method that
+     holds a read is not named, when that method (or a method of the same file that calls it)
+     contains assumeTrue, assumeFalse, assumingThat, abort or a bare `return;`, or when the
+     `//` is inside a string. A skip reached through two calls, or in another file, is not
+     seen. Compared per file: the counts of every kind (annotations, env_reads, disabled,
+     enabled_if_env, requires_javafx, assumes, conditions) and the reason texts; the entry also needs a decision that starts "proposed: " and says why (the file records the author's proposal; keeping a test out of CI is the owner's call, and merging does not accept it).
      A @DisabledIfEnvironmentVariable(named = "CI") without a disabledReason fails.
      --write-ci-gates regenerates the file and keeps each decision (Luciferase-8znoq.61,
      Luciferase-8znoq.85). Assumptions on a file, a property or a Java feature are not
