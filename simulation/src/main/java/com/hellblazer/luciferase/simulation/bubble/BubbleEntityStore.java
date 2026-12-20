@@ -6,6 +6,9 @@ import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.simulation.entity.StringEntityID;
 import com.hellblazer.luciferase.simulation.entity.StringEntityIDGenerator;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.*;
@@ -21,6 +24,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * @author hal.hildebrand
  */
 public class BubbleEntityStore {
+
+    private static final Logger log = LoggerFactory.getLogger(BubbleEntityStore.class);
 
     private final Map<String, StringEntityID> idMapping;  // Forward: String -> StringEntityID
     private final Map<StringEntityID, String> reverseMapping;  // Luciferase-gn3p: Reverse: StringEntityID -> String (O(1) lookup)
@@ -41,11 +46,21 @@ public class BubbleEntityStore {
      * @param realTimeController Real-time controller for simulation time
      */
     public BubbleEntityStore(byte spatialLevel, RealTimeController realTimeController) {
+        this(spatialLevel, realTimeController, new Tetree<>(new StringEntityIDGenerator(), 10, spatialLevel));
+    }
+
+    /**
+     * Create an entity store over a given spatial index. For tests that need an index which refuses an insert the
+     * real one would take (the restore of an entity after a refused move); the index must be empty and built for
+     * {@code spatialLevel}.
+     */
+    BubbleEntityStore(byte spatialLevel, RealTimeController realTimeController,
+                      Tetree<StringEntityID, BubbleEntityData> spatialIndex) {
         this.spatialLevel = spatialLevel;
         this.realTimeController = realTimeController;
         this.idMapping = new ConcurrentHashMap<>();
         this.reverseMapping = new ConcurrentHashMap<>();  // Luciferase-gn3p: Bidirectional mapping
-        this.spatialIndex = new Tetree<>(new StringEntityIDGenerator(), 10, spatialLevel);
+        this.spatialIndex = spatialIndex;
         this.listeners = new CopyOnWriteArrayList<>();
     }
 
@@ -113,9 +128,10 @@ public class BubbleEntityStore {
 
             var entityData = new BubbleEntityData(record.position(), record.content(), record.addedBucket(),
                                                   record.velocity(), record.type(), record.sensingRadius());
-            // The index goes first: if it refuses the position, the id maps were never written, so the store never
-            // holds an id the index lacks. Luciferase-bh09s.
-            // addEntity does not check for a held id, so the entity this id already names must survive a refusal.
+            // The index goes first: if it refuses the position, the id maps are not written for a new id. Luciferase-bh09s.
+            // addEntity does not check for a held id, so the entity this id already names is put back after a refusal.
+            // If that restore fails as well, the index no longer holds the id, so the maps drop it and the listeners
+            // are told it is gone: the store never holds an id the index lacks, at the price of losing that entity.
             var prior = spatialIndex.getEntity(internalId);
             try {
                 spatialIndex.insert(internalId, record.position(), spatialLevel, entityData);
@@ -126,6 +142,7 @@ public class BubbleEntityStore {
                         spatialIndex.insert(internalId, prior.position, spatialLevel, prior);
                     } catch (RuntimeException restoreFailed) {
                         refused.addSuppressed(restoreFailed);
+                        dropAfterFailedRestore(entityId, internalId, refused);
                     }
                 }
                 throw refused;
@@ -161,6 +178,25 @@ public class BubbleEntityStore {
      * Take an entity the index may have half-registered out of the index after the index refused it. The index
      * records the entity before it places it, so a refused position can leave a record behind.
      */
+    /**
+     * The index refused an entity's new position and then refused to take the old entry back: it no longer holds
+     * the id. Drop the id from both maps and tell the listeners, so the maps, the index, the bounds and the
+     * listeners agree that the entity is gone. The caller still throws the original refusal, with the restore
+     * failure suppressed on it.
+     */
+    private void dropAfterFailedRestore(String entityId, StringEntityID internalId, RuntimeException refused) {
+        log.error("Entity {} was lost: the spatial index refused its new position and then its old one", entityId, refused);
+        idMapping.remove(entityId);
+        reverseMapping.remove(internalId);
+        for (var listener : listeners) {
+            try {
+                listener.onEntityRemoved(entityId);
+            } catch (RuntimeException listenerFailed) {
+                refused.addSuppressed(listenerFailed);
+            }
+        }
+    }
+
     private void discardFromIndex(StringEntityID internalId, RuntimeException refusal) {
         try {
             spatialIndex.removeEntity(internalId);
@@ -280,6 +316,7 @@ public class BubbleEntityStore {
                         spatialIndex.insert(internalId, oldData.position, spatialLevel, oldData);
                     } catch (RuntimeException restoreFailed) {
                         refused.addSuppressed(restoreFailed);
+                        dropAfterFailedRestore(entityId, internalId, refused);
                     }
                     throw refused;
                 }
@@ -476,7 +513,7 @@ public class BubbleEntityStore {
      * position and velocity so later mutation of the originals cannot corrupt stored state
      * (Luciferase-7wzml.189).
      */
-    private record BubbleEntityData(Point3f position, Object content, long addedBucket, Vector3f velocity,
+    record BubbleEntityData(Point3f position, Object content, long addedBucket, Vector3f velocity,
                                     EntityType type, float sensingRadius) {
         BubbleEntityData {
             // Defensive copy on store — prevents caller aliasing/mutation hazard.

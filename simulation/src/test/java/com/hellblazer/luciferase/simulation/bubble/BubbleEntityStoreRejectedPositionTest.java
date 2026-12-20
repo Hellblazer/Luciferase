@@ -17,6 +17,9 @@
 
 package com.hellblazer.luciferase.simulation.bubble;
 
+import com.hellblazer.luciferase.lucien.tetree.Tetree;
+import com.hellblazer.luciferase.simulation.entity.StringEntityID;
+import com.hellblazer.luciferase.simulation.entity.StringEntityIDGenerator;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -154,6 +157,83 @@ class BubbleEntityStoreRejectedPositionTest {
         assertEquals(velocity, record.velocity());
         assertEquals(com.hellblazer.luciferase.simulation.entity.EntityType.PREY, record.type());
         assertEquals(4.5f, record.sensingRadius());
+    }
+
+    /** An index that takes inserts until told to refuse them all: the second insert of a refused move, the restore. */
+    private static final class RefusingIndex extends Tetree<StringEntityID, BubbleEntityStore.BubbleEntityData> {
+        private volatile boolean refuse;
+
+        RefusingIndex() {
+            super(new StringEntityIDGenerator(), 10, (byte) 10);
+        }
+
+        @Override
+        public void insert(StringEntityID entityId, Point3f position, byte level,
+                           BubbleEntityStore.BubbleEntityData content) {
+            if (refuse) {
+                throw new IllegalStateException("index refuses insert of " + entityId);
+            }
+            super.insert(entityId, position, level, content);
+        }
+    }
+
+    private static final class Events implements EntityChangeListener {
+        final ArrayList<String> events = new ArrayList<>();
+
+        @Override
+        public void onEntityAdded(String entityId, Point3f position) {
+            events.add("added " + entityId);
+        }
+
+        @Override
+        public void onEntityRemoved(String entityId) {
+            events.add("removed " + entityId);
+        }
+
+        @Override
+        public void onEntityMoved(String entityId, Point3f oldPosition, Point3f newPosition) {
+            events.add("moved " + entityId);
+        }
+    }
+
+    private static void assertGoneAndTold(BubbleEntityStore store, Events listener, RuntimeException thrown,
+                                          String refusalMessage) {
+        assertFalse(store.hasEntity("e1"), "the id map must not hold an id the index lost");
+        assertEquals(0, store.entityCount(), "the index no longer holds it");
+        assertTrue(store.getAllEntityRecords().isEmpty());
+        assertEquals(java.util.List.of("added e1", "removed e1"), listener.events, "the listener is told it is gone");
+        assertEquals(refusalMessage, thrown.getMessage(), "the original refusal is what is thrown");
+        assertEquals(1, thrown.getSuppressed().length, "with the restore failure attached");
+        assertTrue(thrown.getSuppressed()[0].getMessage().startsWith("index refuses insert"));
+    }
+
+    @Test
+    void aMoveWhoseRestoreFailsLeavesNoIdTheIndexLacks() {
+        var index = new RefusingIndex();
+        var store = new BubbleEntityStore((byte) 10, new RealTimeController(UUID.randomUUID(), "restore-fails", 100), index);
+        var listener = new Events();
+        store.addEntityChangeListener(listener);
+        store.addEntity("e1", HOME, "content");
+        index.refuse = true;
+
+        // The Tetree has no reason to refuse this position; the index does, both times
+        var thrown = assertThrows(IllegalStateException.class, () -> store.updateEntityPosition("e1", new Point3f(5f, 5f, 5f)));
+
+        assertGoneAndTold(store, listener, thrown, "index refuses insert of " + new StringEntityID("e1"));
+    }
+
+    @Test
+    void anAddOfAHeldIdWhoseRestoreFailsLeavesNoIdTheIndexLacks() {
+        var index = new RefusingIndex();
+        var store = new BubbleEntityStore((byte) 10, new RealTimeController(UUID.randomUUID(), "restore-fails", 100), index);
+        var listener = new Events();
+        store.addEntityChangeListener(listener);
+        store.addEntity("e1", HOME, "content");
+        index.refuse = true;
+
+        var thrown = assertThrows(IllegalStateException.class, () -> store.addEntity("e1", new Point3f(5f, 5f, 5f), "other"));
+
+        assertGoneAndTold(store, listener, thrown, "index refuses insert of " + new StringEntityID("e1"));
     }
 
     @Test
