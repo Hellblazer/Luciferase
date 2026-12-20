@@ -42,8 +42,8 @@ import java.util.Objects;
  * {@code R_max} for R and the slack each advert carries (0 for a candidate that sent none, which is empty): a bubble with
  * entities is counted, once per tick, when some candidate's pair is at or past the bound
  * ({@code PredatorPreyGridSimulation#slackBeyondClearance()}), and it is logged; the demo does not stop. Only candidates are
- * examined, not leaves that do not touch A's, and R_max stands for R, so the count is a conservative test of the bound,
- * not a count of missed ghosts.
+ * examined, not leaves that do not touch A's, and R_max stands for R, so the count is an approximation and not a count of
+ * missed ghosts: it can read 0 while two leaves that do not touch, each with a large slack, break the bound.
  *
  * @param leafKey   the sender's leaf key; the leaf is the tetrahedron the key names
  * @param entityBox the tight box around the sender's entities at the tick's snapshot; never empty (an empty

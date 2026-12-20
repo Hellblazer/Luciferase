@@ -357,8 +357,9 @@ simulation counts and logs a bubble with entities when, for some candidate leaf
 `B` (a leaf that touches its own), `R_max` plus both slacks reaches the clearance
 of the smaller of the two leaves (bead `Luciferase-dfwrc`; amended 2026-12-20).
 The count is a diagnostic: nothing is refused. It looks only at candidates, and
-uses `R_max` for `R`, so it tests the condition conservatively and does not count
-missed ghosts. The candidate set
+uses `R_max` for `R`, so it approximates the condition and does not count missed
+ghosts: it can read 0 while two leaves that do not touch, each with a large
+slack, break it. The candidate set
 is read from the grid at each exchange, so a split or collapse needs no
 separate notice to the ghost layer.
 
