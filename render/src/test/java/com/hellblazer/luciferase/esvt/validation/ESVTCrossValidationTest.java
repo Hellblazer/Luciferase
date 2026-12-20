@@ -271,7 +271,9 @@ public class ESVTCrossValidationTest {
         var nodes = esvtData.nodes();
         int outOfRangeCount = 0;
 
-        for (int i = 0; i < nodes.length; i++) {
+        // Node 0 is the cube root (type 6, Luciferase-r8jrw); every other node is a tetrahedron of type 0-5
+        assertEquals(ESVTNodeUnified.CUBE_ROOT_TYPE, nodes[0].getTetType(), "node 0 is the cube root");
+        for (int i = 1; i < nodes.length; i++) {
             int type = nodes[i].getTetType();
             if (type < 0 || type > 5) {
                 outOfRangeCount++;
@@ -334,8 +336,26 @@ public class ESVTCrossValidationTest {
     void testNodeCountMatchesTetree() {
         buildTestStructure();
 
-        assertEquals(bfsOrder.size(), esvtData.nodeCount(),
-            "ESVT node count should match Tetree node count");
+        // The ESVT holds every distinct (cell, level, type) on the way from the root to a leaf, plus the cube root
+        // above the six level-0 tetrahedra (Luciferase-r8jrw). bfsOrder keys nodes by cell and level only, so it
+        // cannot count two types in one cell; count them here from lucien's own parent chain instead.
+        var distinct = new HashSet<String>();
+        distinct.add("cube");
+        for (var leafKey : tetree.getSortedSpatialIndices()) {
+            var tet = Tet.tetrahedron(leafKey);
+            while (tet.l() > 0) {
+                distinct.add(tet.x + "," + tet.y + "," + tet.z + "," + tet.l() + "," + tet.type());
+                if (tet.l() == 1) {
+                    // the level-0 tetrahedron: its type comes from the upward-walk table
+                    byte rootType = TetreeConnectivity.CID_TYPE_TO_PARENTTYPE[tet.cubeId((byte) 1)][tet.type()];
+                    distinct.add("0,0,0,0," + rootType);
+                    break;
+                }
+                tet = tet.parent();
+            }
+        }
+        assertEquals(distinct.size(), esvtData.nodeCount(),
+            "ESVT node count should equal the distinct tetrahedra on the paths to the leaves, plus the cube root");
     }
 
     @Test
@@ -380,9 +400,9 @@ public class ESVTCrossValidationTest {
         var nodes = esvtData.nodes();
         int invalidTypes = 0;
 
-        // Verify all node types are valid S0-S5 types
-        for (var node : nodes) {
-            byte type = node.getTetType();
+        // Verify all node types below the root are valid S0-S5 types
+        for (int i = 1; i < nodes.length; i++) {
+            byte type = nodes[i].getTetType();
             if (type < 0 || type > 5) {
                 invalidTypes++;
             }
@@ -391,9 +411,9 @@ public class ESVTCrossValidationTest {
         assertEquals(0, invalidTypes,
             "All ESVT node types should be 0-5, found " + invalidTypes + " invalid");
 
-        // Root should always be type 0 (S0 tree is rooted in S0)
+        // The root is the cube root, type 6, whose slot k holds the type-k root tetrahedron (Luciferase-r8jrw)
         if (nodes.length > 0) {
-            assertEquals(0, nodes[0].getTetType(), "Root should be type 0 in S0 tree");
+            assertEquals(ESVTNodeUnified.CUBE_ROOT_TYPE, nodes[0].getTetType(), "Root should be the cube root");
         }
     }
 
@@ -506,6 +526,15 @@ public class ESVTCrossValidationTest {
         for (int i = 0; i < nodes.length; i++) {
             var node = nodes[i];
             int parentType = node.getTetType();
+            if (parentType == ESVTNodeUnified.CUBE_ROOT_TYPE) {
+                // Slot k of the cube root holds the type-k root (no Bey table is involved)
+                for (int slot = 0; slot < 6; slot++) {
+                    if (node.getChildType(slot) != slot) {
+                        mismatchCount++;
+                    }
+                }
+                continue;
+            }
 
             for (int mortonIdx = 0; mortonIdx < 8; mortonIdx++) {
                 // Convert Morton to Bey, then look up expected type
@@ -680,16 +709,16 @@ public class ESVTCrossValidationTest {
             if (node.isValid()) passedChecks++;
         }
 
-        // Check 2: All types in valid range (0-5)
-        for (var node : nodes) {
+        // Check 2: All types in valid range (0-5; the cube root at node 0 is type 6)
+        for (int i = 1; i < nodes.length; i++) {
             totalChecks++;
-            if (node.getTetType() >= 0 && node.getTetType() <= 5) passedChecks++;
+            if (nodes[i].getTetType() >= 0 && nodes[i].getTetType() <= 5) passedChecks++;
         }
 
-        // Check 3: Root is type 0 (S0 tree)
+        // Check 3: Root is the cube root (Luciferase-r8jrw)
         if (nodes.length > 0) {
             totalChecks++;
-            if (nodes[0].getTetType() == 0) passedChecks++;
+            if (nodes[0].getTetType() == ESVTNodeUnified.CUBE_ROOT_TYPE) passedChecks++;
         }
 
         // Check 4: Pointer bounds - child pointers within array
@@ -703,7 +732,8 @@ public class ESVTCrossValidationTest {
         }
 
         // Check 5: Child type derivation (Morton → Bey → child type)
-        for (var node : nodes) {
+        for (int i = 1; i < nodes.length; i++) {
+            var node = nodes[i];
             int parentType = node.getTetType();
             for (int mortonIdx = 0; mortonIdx < 8; mortonIdx++) {
                 totalChecks++;

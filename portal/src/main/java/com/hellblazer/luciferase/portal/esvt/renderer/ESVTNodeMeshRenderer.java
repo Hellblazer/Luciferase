@@ -289,9 +289,13 @@ public class ESVTNodeMeshRenderer {
         // Check each child position
         for (int childPos = 0; childPos < 8; childPos++) {
             if ((childMask & (1 << childPos)) != 0) {
-                int childSize = size / 2;
-                var childOrigin = computeChildOrigin(origin, childPos, childSize, tetType);
-                byte childType = TetreeConnectivity.getChildType(tetType, childPos);
+                // Under a cube root (Luciferase-r8jrw) slot k holds the whole-cube root tetrahedron of type k; below
+                // that, children are Bey children
+                boolean cubeRoot = tetType == ESVTNodeUnified.CUBE_ROOT_TYPE;
+                int childSize = cubeRoot ? size : size / 2;
+                var childOrigin = cubeRoot ? origin : computeChildOrigin(origin, childPos, childSize, tetType);
+                byte childType = cubeRoot ? (byte) childPos : TetreeConnectivity.getChildType(tetType, childPos);
+                int childLevel = cubeRoot ? level : level + 1;
 
                 if ((leafMask & (1 << childPos)) != 0) {
                     // This child is a leaf
@@ -310,7 +314,7 @@ public class ESVTNodeMeshRenderer {
                         childType,
                         childOrigin,
                         childSize,
-                        level + 1,
+                        childLevel,
                         leafIdx,
                         voxelX, voxelY, voxelZ
                     ));
@@ -321,7 +325,7 @@ public class ESVTNodeMeshRenderer {
                         childType,
                         childOrigin,
                         childSize,
-                        level + 1,
+                        childLevel,
                         leaves,
                         leafCounter
                     );
@@ -356,9 +360,13 @@ public class ESVTNodeMeshRenderer {
         // Recurse into children
         for (int childPos = 0; childPos < 8; childPos++) {
             if ((childMask & (1 << childPos)) != 0) {
-                int childSize = size / 2;
-                var childOrigin = computeChildOrigin(origin, childPos, childSize, tetType);
-                byte childType = TetreeConnectivity.getChildType(tetType, childPos);
+                // Under a cube root (Luciferase-r8jrw) slot k holds the whole-cube root tetrahedron of type k; below
+                // that, children are Bey children
+                boolean cubeRoot = tetType == ESVTNodeUnified.CUBE_ROOT_TYPE;
+                int childSize = cubeRoot ? size : size / 2;
+                var childOrigin = cubeRoot ? origin : computeChildOrigin(origin, childPos, childSize, tetType);
+                byte childType = cubeRoot ? (byte) childPos : TetreeConnectivity.getChildType(tetType, childPos);
+                int childLevel = cubeRoot ? level : level + 1;
 
                 // Don't recurse into leaf children (they have no further structure)
                 if ((leafMask & (1 << childPos)) == 0) {
@@ -367,19 +375,19 @@ public class ESVTNodeMeshRenderer {
                         childType,
                         childOrigin,
                         childSize,
-                        level + 1,
+                        childLevel,
                         minLevel,
                         maxLevel,
                         nodes
                     );
-                } else if (level + 1 >= minLevel && level + 1 <= maxLevel) {
+                } else if (childLevel >= minLevel && childLevel <= maxLevel) {
                     // Add leaf child if in range (relative pointer + current node index)
                     nodes.add(new NodeRenderInfo(
                         node.getChildIndex(childPos, nodeIdx, farPointers),
                         childType,
                         childOrigin,
                         childSize,
-                        level + 1
+                        childLevel
                     ));
                 }
             }

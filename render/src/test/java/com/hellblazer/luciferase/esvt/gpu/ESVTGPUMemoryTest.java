@@ -130,7 +130,8 @@ class ESVTGPUMemoryTest {
         assertThrows(IllegalArgumentException.class, () -> new ESVTGPUMemory(0, 0));
         assertThrows(IllegalArgumentException.class, () -> new ESVTGPUMemory(-1, 0));
         assertThrows(IllegalArgumentException.class, () -> new ESVTGPUMemory(1, -1));
-        assertThrows(IllegalArgumentException.class, () -> new ESVTGPUMemory(1, 6));
+        // 6 is the cube root type (Luciferase-r8jrw) and is valid; 7 is not a type
+        assertThrows(IllegalArgumentException.class, () -> new ESVTGPUMemory(1, 7));
     }
 
     @Test

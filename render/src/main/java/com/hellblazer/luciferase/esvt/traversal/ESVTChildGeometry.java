@@ -16,26 +16,77 @@
  */
 package com.hellblazer.luciferase.esvt.traversal;
 
+import com.hellblazer.luciferase.esvt.core.ESVTNodeUnified;
 import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.tetree.TetreeConnectivity;
 
 /**
- * The tetrahedron geometry the ESVT readers reconstruct while they descend the tree: the root tetrahedron is the
- * standard simplex of the root type, and each child is a Bey child of its parent, picked by the child's Morton
- * index. {@link ESVTTraversal} uses this to place each node, and the contour producer uses it to see each leaf where
- * the readers will see it (Luciferase-r8jrw). The OpenCL kernel carries the same arithmetic (its Bey children 4, 6 and 7 matched this class only from Luciferase-r8jrw). The GLSL shader
- * takes its vertices from the standard simplex times a scale at every depth; it keeps no vertex stack, so for a node below the root it does
- * not reproduce this geometry.
+ * The tetrahedron geometry the ESVT readers reconstruct while they descend the tree. A tree covers the unit cube
+ * with six root tetrahedra, one per type, held as the child slots of a cube root (node type
+ * {@link ESVTNodeUnified#CUBE_ROOT_TYPE}); slot {@code k} is the type-{@code k} root, whose vertices are
+ * {@link #cubeRootChildVertices}. Every other child is a Bey child of its parent, picked by the child's Morton
+ * index. {@link ESVTTraversal} uses this to place each node, the contour producer uses it to see each leaf where the
+ * readers will see it, and the builder checks each leaf against it (Luciferase-r8jrw).
+ *
+ * <p>The six roots are path-ordered: vertex 0 is the cube's anchor corner, vertex 3 the opposite corner, and the
+ * two between them follow an edge path from one to the other, the order of {@code Tet.coordinates()}. The Bey
+ * children below take their vertex order from the parent's, so only a path-ordered root gives children and
+ * descendants equal to the lucien tetrahedra of the same cell and type. {@code Constants.SIMPLEX_STANDARD} lists
+ * the vertices of types 1, 3 and 5 in a different order and does not; it is still what {@link #rootVertices} returns
+ * for the older single-root form.
+ *
+ * <p>The OpenCL kernel and the GLSL shader carry the same arithmetic: the cube-root slots, the Bey vertex order,
+ * and a vertex stack that restores a parent's vertices on the way back up.
  *
  * <p>A vertex array holds four vertices as {@code float[12]}: v0.xyz, v1.xyz, v2.xyz, v3.xyz.
  */
 public final class ESVTChildGeometry {
 
+    /** The type of a cube root: node 0 of a tree covering the whole unit cube. */
+    public static final int CUBE_ROOT = ESVTNodeUnified.CUBE_ROOT_TYPE;
+
+    /**
+     * The six root tetrahedra of the unit cube, path-ordered (the order of {@code Tet.coordinates()} for the level-0
+     * tetrahedron of each type): indexed by type, then v0.xyz ... v3.xyz.
+     */
+    private static final float[][] CUBE_ROOT_SIMPLEX = {
+        {0, 0, 0, 1, 0, 0, 1, 0, 1, 1, 1, 1},
+        {0, 0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 1},
+        {0, 0, 0, 0, 1, 0, 1, 1, 0, 1, 1, 1},
+        {0, 0, 0, 0, 1, 0, 0, 1, 1, 1, 1, 1},
+        {0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1},
+        {0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1}};
+
     private ESVTChildGeometry() {
     }
 
     /**
-     * The vertices of the root tetrahedron of {@code rootType}, in the unit cube.
+     * The vertices of the root tetrahedron of {@code type} as a child of the cube root, path-ordered.
+     *
+     * @param type the root tetrahedron's type, 0-5 (the cube root's child slot)
+     * @param out  receives the 12 coordinates
+     */
+    public static void cubeRootChildVertices(int type, float[] out) {
+        if (type < 0 || type > 5) {
+            throw new IllegalArgumentException("A cube root has child slots 0-5, got: " + type);
+        }
+        System.arraycopy(CUBE_ROOT_SIMPLEX[type], 0, out, 0, 12);
+    }
+
+    /**
+     * The type of a child: for a cube root the slot index (slot {@code k} is the type-{@code k} root), otherwise the
+     * Morton-indexed child type of the parent's type.
+     */
+    public static int childType(int parentType, int mortonIdx) {
+        if (parentType == CUBE_ROOT) {
+            return mortonIdx;
+        }
+        return Constants.TYPE_TO_TYPE_OF_CHILD_MORTON[parentType][mortonIdx];
+    }
+
+    /**
+     * The vertices of the root tetrahedron of {@code rootType} in the older single-root form, in the unit cube:
+     * {@code Constants.SIMPLEX_STANDARD} (not path-ordered for types 1, 3 and 5; see the class comment).
      *
      * @param out receives the 12 coordinates
      */
@@ -54,12 +105,19 @@ public final class ESVTChildGeometry {
      * <p>Child indices in the tree are Morton-ordered, but the vertex computation is Bey-ordered, so the Morton
      * index is converted with {@link TetreeConnectivity#INDEX_TO_BEY_NUMBER} for the parent's type.
      *
+     * <p>When {@code parentType} is {@link #CUBE_ROOT} the "parent" is the cube and the child is the root tetrahedron
+     * of type {@code mortonIdx} (the slot index); {@code parentVerts} is not read.
+     *
      * @param parentVerts the parent's vertices
-     * @param mortonIdx   Morton-ordered child index, 0-7
-     * @param parentType  type of the parent tetrahedron, 0-5
+     * @param mortonIdx   Morton-ordered child index, 0-7 (0-5 for a cube root)
+     * @param parentType  type of the parent tetrahedron, 0-5, or {@link #CUBE_ROOT}
      * @param childVerts  receives the child's 12 coordinates; may not alias {@code parentVerts}
      */
     public static void childVertices(float[] parentVerts, int mortonIdx, int parentType, float[] childVerts) {
+        if (parentType == CUBE_ROOT) {
+            cubeRootChildVertices(mortonIdx, childVerts);
+            return;
+        }
         int beyIdx = TetreeConnectivity.INDEX_TO_BEY_NUMBER[parentType][mortonIdx];
 
         float p0x = parentVerts[0], p0y = parentVerts[1], p0z = parentVerts[2];

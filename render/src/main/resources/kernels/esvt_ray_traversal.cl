@@ -100,6 +100,31 @@ constant float3 SIMPLEX_STANDARD[24] = {
     (float3)(0,0,0), (float3)(1,1,1), (float3)(1,0,1), (float3)(0,0,1)
 };
 
+// The type of a cube root: node 0 of a tree that covers the whole unit cube. Its child slot k (the childMask
+// bit k, k = 0-5) is the root tetrahedron of type k (Luciferase-r8jrw). Below the six roots a node is the Bey
+// subdivision of its parent. A tree whose node 0 has a type of 0-5 is the older single-root form: one root
+// tetrahedron from SIMPLEX_STANDARD, one sixth of the cube.
+#define CUBE_ROOT_TYPE 6
+
+// CUBE_ROOT_SIMPLEX[6][4]: the six root tetrahedra of the unit cube, path-ordered (vertex 0 the anchor corner,
+// vertex 3 the opposite corner, the two between them along an edge path), the order of Tet.coordinates().
+// ESVTChildGeometry.cubeRootChildVertices carries the same table. SIMPLEX_STANDARD above lists the vertices of
+// types 1, 3 and 5 in another order, and Bey children of it are not the lucien tetrahedra.
+constant float3 CUBE_ROOT_SIMPLEX[24] = {
+    // Type 0
+    (float3)(0,0,0), (float3)(1,0,0), (float3)(1,0,1), (float3)(1,1,1),
+    // Type 1
+    (float3)(0,0,0), (float3)(1,0,0), (float3)(1,1,0), (float3)(1,1,1),
+    // Type 2
+    (float3)(0,0,0), (float3)(0,1,0), (float3)(1,1,0), (float3)(1,1,1),
+    // Type 3
+    (float3)(0,0,0), (float3)(0,1,0), (float3)(0,1,1), (float3)(1,1,1),
+    // Type 4
+    (float3)(0,0,0), (float3)(0,0,1), (float3)(0,1,1), (float3)(1,1,1),
+    // Type 5
+    (float3)(0,0,0), (float3)(0,0,1), (float3)(1,0,1), (float3)(1,1,1)
+};
+
 // PARENT_TYPE_TO_CHILD_TYPE[6][8]
 constant int PARENT_TYPE_TO_CHILD_TYPE[48] = {
     0, 0, 0, 0, 4, 5, 2, 1,  // Parent type 0
@@ -226,6 +251,15 @@ float3 tetAnchor(float3 v0, float3 v1, float3 v2, float3 v3) {
     return (float3)((x01 < x23) ? x01 : x23, (y01 < y23) ? y01 : y23, (z01 < z23) ? z01 : z23);
 }
 
+// The tetrahedron's size: the cube edge, which every tetrahedron of the tree spans (max x minus min x). The CPU
+// reader takes it from the vertices the same way; a halving counter would be off by two under the cube root.
+float tetSize(float3 v0, float3 v1, float3 v2, float3 v3) {
+    float x01 = (v0.x > v1.x) ? v0.x : v1.x;
+    float x23 = (v2.x > v3.x) ? v2.x : v3.x;
+    float xmax = (x01 > x23) ? x01 : x23;
+    return xmax - tetAnchor(v0, v1, v2, v3).x;
+}
+
 // Refine a leaf hit with its contour: the hit moves to the contour plane when the plane crossing lies inside the
 // tetrahedron's span [tEntry, tExit], and otherwise stays at tEntry. A contour never removes a hit: a ray parallel
 // to the plane keeps the entry hit as well. rayOrigin is relative to the anchor; tetScale is the tetrahedron's size.
@@ -327,6 +361,26 @@ TriangleHit intersectTriangle(float3 rayOrigin, float3 rayDir,
 
 // INTEGER-BASED tetrahedron intersection (avoids macOS OpenCL crash patterns)
 // Uses face index comparison instead of float equality to detect edge/inside cases
+// True when p is inside the tetrahedron (v0..v3) or within rounding of its boundary: all four barycentric
+// coordinates are at least -1e-5.
+bool pointInTetrahedron(float3 p, float3 v0, float3 v1, float3 v2, float3 v3) {
+    float3 a = v1 - v0;
+    float3 b = v2 - v0;
+    float3 c = v3 - v0;
+    float3 d = p - v0;
+    float3 bc = cross(b, c);
+    float det = dot(a, bc);
+    if (det > -1e-30f && det < 1e-30f) {
+        return false;
+    }
+    float inv = 1.0f / det;
+    float l1 = dot(d, bc) * inv;
+    float l2 = dot(a, cross(d, c)) * inv;
+    float l3 = dot(a, cross(b, d)) * inv;
+    float l0 = 1.0f - l1 - l2 - l3;
+    return l0 >= -1e-5f && l1 >= -1e-5f && l2 >= -1e-5f && l3 >= -1e-5f;
+}
+
 void intersectTetrahedronInplace(float3 rayOrigin, float3 rayDir,
                                  float3 v0, float3 v1, float3 v2, float3 v3,
                                  bool* hitOut, float* tEntryOut, float* tExitOut,
@@ -372,7 +426,9 @@ void intersectTetrahedronInplace(float3 rayOrigin, float3 rayDir,
     // Integer-based hit determination (avoids float == comparison crash on macOS)
     // Cases:
     //   hitCount >= 2 with minFace != maxFace: Valid intersection (normal or edge hit)
-    //   hitCount == 1 with positive t: Ray starts inside tetrahedron
+    //   hitCount == 1 with positive t: Ray starts inside tetrahedron, when the origin is inside it. A ray that
+    //     grazes one face of a tetrahedron it does not start in (for example a ray lying in the plane that two
+    //     root tetrahedra share) also gives one forward hit; it is a miss, not a hit at t = 0 (Luciferase-r8jrw).
     //   Otherwise: Miss
     bool hit = false;
     if (hitCount >= 2) {
@@ -382,7 +438,7 @@ void intersectTetrahedronInplace(float3 rayOrigin, float3 rayDir,
                 tMin = 0.0f;  // Ray starts inside
             }
         }
-    } else if (hitCount == 1 && maxFace >= 0 && tMax > 0.0f) {
+    } else if (hitCount == 1 && maxFace >= 0 && tMax > 0.0f && pointInTetrahedron(rayOrigin, v0, v1, v2, v3)) {
         hit = true;
         tMin = 0.0f;  // Ray starts inside
     }
@@ -409,8 +465,9 @@ TetrahedronHit intersectTetrahedron(float3 rayOrigin, float3 rayDir,
 // ============================================================================
 //
 // This is the root-level test: it admits any ray that crosses the unit cube. The kernel
-// then descends by Bey subdivision from the root simplex (SIMPLEX_STANDARD[rootType], 1/6 of
-// the cube), so only the part of the cube inside that simplex is drawn.
+// then descends from the cube root's six root tetrahedra (which tile the cube) by Bey
+// subdivision. A single-root tree (node 0 of type 0-5) starts from SIMPLEX_STANDARD[rootType]
+// instead, one sixth of the cube, and only that part is drawn.
 
 typedef struct {
     bool hit;
@@ -478,34 +535,6 @@ void intersectUnitCubeInplace(float3 rayOrigin, float3 rayDir,
     *entryFaceOut = entryFace;
 }
 
-// Compute which of the 6 S0-S5 tetrahedra contains a point in [0,1]^3
-// This determines the root type for traversal when entering the cube
-int computeTetTypeAtPoint(float3 p) {
-    // The 6 tetrahedra partition the cube. Each point is in exactly one.
-    // We use the same logic as Tetree's locatePointS0Tree but simplified for unit cube.
-    //
-    // Key: All 6 types share vertices c0=(0,0,0) and c7=(1,1,1).
-    // The type is determined by which octant region the point is in relative to
-    // the body diagonal from c0 to c7.
-    //
-    // For simplicity, we map the point to an octant and use a lookup:
-    int octant = 0;
-    if (p.x >= 0.5f) octant |= 1;
-    if (p.y >= 0.5f) octant |= 2;
-    if (p.z >= 0.5f) octant |= 4;
-
-    // Map octant to dominant tetrahedron type (simplified - each octant touches multiple types)
-    // This is an approximation; the exact type depends on fine position within octant.
-    // For traversal, starting with any type that covers the entry point is sufficient.
-    // Types 0-5 cover: 0=(c0,c1,c5,c7), 1=(c0,c7,c3,c1), 2=(c0,c2,c3,c7),
-    //                  3=(c0,c7,c6,c2), 4=(c0,c4,c6,c7), 5=(c0,c7,c5,c4)
-    //
-    // Actually, for CORRECT traversal we need to start from type 0 (S0) always,
-    // as that's how the tree is rooted. The tree uses CUBIC subdivision internally
-    // with type propagation - we don't need to find which geometric tet contains the point.
-    return 0;  // Always start from S0 root - the tree handles type propagation
-}
-
 // ============================================================================
 // CHILD VERTICES (BEY SUBDIVISION)
 // ============================================================================
@@ -521,6 +550,15 @@ int computeTetTypeAtPoint(float3 p) {
 void getChildVerticesFromParent(float3 pv0, float3 pv1, float3 pv2, float3 pv3,
                                 int mortonIdx, int parentType,
                                 float3* cv0, float3* cv1, float3* cv2, float3* cv3) {
+    // The cube root: child slot k is the type-k root tetrahedron; the parent's vertices are not read
+    if (parentType == CUBE_ROOT_TYPE) {
+        *cv0 = CUBE_ROOT_SIMPLEX[mortonIdx * 4 + 0];
+        *cv1 = CUBE_ROOT_SIMPLEX[mortonIdx * 4 + 1];
+        *cv2 = CUBE_ROOT_SIMPLEX[mortonIdx * 4 + 2];
+        *cv3 = CUBE_ROOT_SIMPLEX[mortonIdx * 4 + 3];
+        return;
+    }
+
     // Convert Morton index to Bey index
     int beyIdx = INDEX_TO_BEY_NUMBER[parentType * 8 + mortonIdx];
 
@@ -534,11 +572,13 @@ void getChildVerticesFromParent(float3 pv0, float3 pv1, float3 pv2, float3 pv3,
 
     // Corner children (Bey 0-3): one parent vertex + three edge midpoints from that vertex
     // Interior children (Bey 4-7): four edge midpoints (octahedral region subdivided)
+    // The vertex ORDER is the Bey order of ESVTChildGeometry.childVertices (corner children 1-3 put the midpoint
+    // first), because a child's own children take their order from it.
     switch (beyIdx) {
         case 0: *cv0 = pv0; *cv1 = m01; *cv2 = m02; *cv3 = m03; break;
-        case 1: *cv0 = pv1; *cv1 = m01; *cv2 = m12; *cv3 = m13; break;
-        case 2: *cv0 = pv2; *cv1 = m02; *cv2 = m12; *cv3 = m23; break;
-        case 3: *cv0 = pv3; *cv1 = m03; *cv2 = m13; *cv3 = m23; break;
+        case 1: *cv0 = m01; *cv1 = pv1; *cv2 = m12; *cv3 = m13; break;
+        case 2: *cv0 = m02; *cv1 = m12; *cv2 = pv2; *cv3 = m23; break;
+        case 3: *cv0 = m03; *cv1 = m13; *cv2 = m23; *cv3 = pv3; break;
         case 4: *cv0 = m01; *cv1 = m02; *cv2 = m03; *cv3 = m13; break;
         case 5: *cv0 = m01; *cv1 = m02; *cv2 = m12; *cv3 = m13; break;
         case 6: *cv0 = m02; *cv1 = m03; *cv2 = m13; *cv3 = m23; break;
@@ -635,17 +675,24 @@ __kernel void traverseESVT(
     // Get root tetrahedron vertices from canonical positions (for Bey child subdivision)
     // NOTE: These are used for CHILD vertex computation, NOT for root bounds testing.
     // The Tetree uses CUBIC subdivision internally, so root bounds are the full [0,1]^3 cube.
-    float3 pv0 = SIMPLEX_STANDARD[rootType * 4 + 0];
-    float3 pv1 = SIMPLEX_STANDARD[rootType * 4 + 1];
-    float3 pv2 = SIMPLEX_STANDARD[rootType * 4 + 2];
-    float3 pv3 = SIMPLEX_STANDARD[rootType * 4 + 3];
+    // A cube root (type 6) has no vertices of its own: its child slots are the six root tetrahedra, taken from
+    // CUBE_ROOT_SIMPLEX by getChildVerticesFromParent. A single-root tree starts from its simplex.
+    float3 pv0 = (float3)(0.0f);
+    float3 pv1 = (float3)(0.0f);
+    float3 pv2 = (float3)(0.0f);
+    float3 pv3 = (float3)(0.0f);
+    if (rootType != CUBE_ROOT_TYPE) {
+        pv0 = SIMPLEX_STANDARD[rootType * 4 + 0];
+        pv1 = SIMPLEX_STANDARD[rootType * 4 + 1];
+        pv2 = SIMPLEX_STANDARD[rootType * 4 + 2];
+        pv3 = SIMPLEX_STANDARD[rootType * 4 + 3];
+    }
 
     // =========================================================================
-    // ROOT INTERSECTION: Use UNIT CUBE, not tetrahedron!
+    // ROOT INTERSECTION: the unit cube
     // =========================================================================
-    // This test admits any ray that crosses the unit cube. The descent below starts
-    // from the root simplex (1/6 of the cube) and takes Bey children of it, so only
-    // the part of the cube inside that simplex is drawn.
+    // This test admits any ray that crosses the unit cube. A cube root covers all of it with its six children; a
+    // single-root tree draws only the part inside its root simplex (one sixth of the cube).
 
     // Test ray-root intersection using CUBE bounds [0,1]^3
     float rootHit_tEntry = 1e30f;
@@ -793,7 +840,7 @@ __kernel void traverseESVT(
                     if (isChildLeaf(node, childIdx)) {
                         uint childNodeIdx = getChildIndex(farPointers, node, childIdx, parentIdx);
                         ESVTNode childNode = nodes[childNodeIdx];
-                        float childScale = scaleExp2 * 0.5f;
+                        float childScale = tetSize(cv0, cv1, cv2, cv3);
 
                         // Use inplace version to avoid struct return
                         float contourT;
@@ -848,9 +895,9 @@ __kernel void traverseESVT(
 
                     // Update state for child - child vertices become new parent vertices
                     parentIdx = getChildIndex(farPointers, node, childIdx, parentIdx);
-                    // childIdx is Morton index; convert to Bey index for type lookup
-                    int beyIdx = INDEX_TO_BEY_NUMBER[parentType * 8 + childIdx];
-                    parentType = PARENT_TYPE_TO_CHILD_TYPE[parentType * 8 + beyIdx];
+                    // The child's type is stored in its node (the CPU reader reads it the same way); under the
+                    // cube root it is the slot index, which the builder writes
+                    parentType = getTetType(nodes[parentIdx]);
                     entryFace = (childHit_entryFace >= 0) ? childHit_entryFace : 0;
                     tMinLocal = childHit_tEntry;
                     tMaxLocal = childHit_tExit;
@@ -895,7 +942,7 @@ __kernel void traverseESVT(
                     if (isChildLeaf(node, childIdx)) {
                         uint childNodeIdx = getChildIndex(farPointers, node, childIdx, parentIdx);
                         ESVTNode childNode = nodes[childNodeIdx];
-                        float childScale = scaleExp2 * 0.5f;
+                        float childScale = tetSize(cv0, cv1, cv2, cv3);
 
                         // Use inplace version to avoid struct return
                         float contourT;
@@ -950,9 +997,9 @@ __kernel void traverseESVT(
 
                     // Update state for child - child vertices become new parent vertices
                     parentIdx = getChildIndex(farPointers, node, childIdx, parentIdx);
-                    // childIdx is Morton index; convert to Bey index for type lookup
-                    int beyIdx = INDEX_TO_BEY_NUMBER[parentType * 8 + childIdx];
-                    parentType = PARENT_TYPE_TO_CHILD_TYPE[parentType * 8 + beyIdx];
+                    // The child's type is stored in its node (the CPU reader reads it the same way); under the
+                    // cube root it is the slot index, which the builder writes
+                    parentType = getTetType(nodes[parentIdx]);
                     entryFace = (childHit_entryFace >= 0) ? childHit_entryFace : 0;
                     tMinLocal = childHit_tEntry;
                     tMaxLocal = childHit_tExit;

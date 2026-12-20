@@ -106,7 +106,7 @@ public final class ContourFixtures {
         return new float[] { tet.x / COORDINATE_RANGE, tet.y / COORDINATE_RANGE, tet.z / COORDINATE_RANGE };
     }
 
-    /** Voxel indices grouped by the leaf tetrahedron they fall in; the key is "x,y,z,level". */
+    /** Voxel indices grouped by the leaf tetrahedron they fall in; the key is "x,y,z,level,type". */
     public Map<String, List<Integer>> groupByLeaf(List<Point3i> voxels, int level) {
         var groups = new HashMap<String, List<Integer>>();
         for (int i = 0; i < voxels.size(); i++) {
@@ -117,7 +117,7 @@ public final class ContourFixtures {
     }
 
     public static String key(Tet tet) {
-        return tet.x + "," + tet.y + "," + tet.z + "," + tet.l();
+        return tet.x + "," + tet.y + "," + tet.z + "," + tet.l() + "," + tet.type();
     }
 
     /** All voxels of the box [x0,x1) x [y0,y1) x [z0,z1). */

@@ -38,7 +38,8 @@ import javax.vecmath.Vector3f;
  *
  * <p><b>Algorithm:</b>
  * <ol>
- *   <li>Test ray against root tetrahedron</li>
+ *   <li>Test ray against the unit cube; node 0 is the cube root, whose six child slots are the type 0-5 root
+ *       tetrahedra that tile the cube (an older single-root tree has one root tetrahedron, one sixth of the cube)</li>
  *   <li>If hit, identify entry face</li>
  *   <li>Get children at entry face in front-to-back order</li>
  *   <li>For each child that exists and ray intersects:</li>
@@ -148,18 +149,21 @@ public final class ESVTTraversal {
         }
         byte rootType = rootNode.getTetType();
 
-        // Get root tetrahedron vertices (unit [0,1] space)
-        // NOTE: These are used for CHILD vertex computation (Bey subdivision),
-        // NOT for root bounds testing: the root test below uses the unit cube.
-        ESVTChildGeometry.rootVertices(rootType, currentVerts);
+        // Root geometry. A cube root (type 6) has six child slots, one per tetrahedron type, and the children's
+        // vertices come from ESVTChildGeometry.cubeRootChildVertices; its own vertices are never read. An older
+        // single-root tree starts from the standard simplex of its root type, and only Bey descendants of that
+        // simplex (one sixth of the cube) are ever drawn.
+        if (rootType == ESVTChildGeometry.CUBE_ROOT) {
+            java.util.Arrays.fill(currentVerts, 0.0f);
+        } else {
+            ESVTChildGeometry.rootVertices(rootType, currentVerts);
+        }
 
         // =========================================================================
-        // ROOT INTERSECTION: Use UNIT CUBE [0,1]³, not tetrahedron!
+        // ROOT INTERSECTION: the unit cube [0,1]^3
         // =========================================================================
-        // This test admits any ray that crosses the unit cube. The descent below, though,
-        // starts from the root simplex (SIMPLEX_STANDARD[rootType], 1/6 of the cube) and
-        // takes Bey children of it, so only the part of the cube inside that simplex is
-        // ever drawn.
+        // The test admits any ray that crosses the unit cube. A cube root covers all of it with its six
+        // children; a single-root tree draws only the part inside its root simplex.
         if (!intersector.intersectUnitCube(rayOrigin, rayDir, aabbResult)) {
             return result;
         }

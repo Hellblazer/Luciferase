@@ -145,10 +145,11 @@ public class ESVTStructureValidator {
                 }
             }
 
-            // Check type range (S0-S5)
+            // Check type range (S0-S5; the cube root of a tree over the whole cube is type 6, at node 0 only)
             if (config.validateTypes) {
                 int type = node.getTetType();
-                if (type < 0 || type > 5) {
+                boolean cubeRoot = i == 0 && type == ESVTNodeUnified.CUBE_ROOT_TYPE;
+                if (type < 0 || (type > 5 && !cubeRoot)) {
                     typeErrors++;
                     if (errors.size() < config.maxErrorsToReport) {
                         errors.add(String.format("Node %d has invalid type %d (expected 0-5)", i, type));
@@ -257,9 +258,11 @@ public class ESVTStructureValidator {
         // Phase 4: Root node validation
         if (nodes.length > 0) {
             var root = nodes[0];
-            // Root should be type 0 in S0 tree
-            if (root.getTetType() != 0) {
-                warnings.add(String.format("Root node has type %d, expected 0 for S0 tree", root.getTetType()));
+            // Root is the cube root (type 6, six child slots, one per tetrahedron type) or, in the older single-root
+            // form, a tetrahedron of type 0
+            if (root.getTetType() != 0 && root.getTetType() != ESVTNodeUnified.CUBE_ROOT_TYPE) {
+                warnings.add(String.format("Root node has type %d, expected 6 (cube root) or 0 (single S0 root)",
+                                           root.getTetType()));
             }
         }
 
@@ -365,7 +368,7 @@ public class ESVTStructureValidator {
                 return false;
             }
             int type = node.getTetType();
-            if (type < 0 || type > 5) {
+            if (type < 0 || type > ESVTNodeUnified.CUBE_ROOT_TYPE) {
                 return false;
             }
         }
@@ -389,8 +392,8 @@ public class ESVTStructureValidator {
         }
 
         int type = node.getTetType();
-        if (type < 0 || type > 5) {
-            errors.add(String.format("Invalid type %d (expected 0-5)", type));
+        if (type < 0 || type > ESVTNodeUnified.CUBE_ROOT_TYPE) {
+            errors.add(String.format("Invalid type %d (expected 0-6)", type));
         }
 
         int childMask = node.getChildMask();
