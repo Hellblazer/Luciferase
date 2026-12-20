@@ -970,6 +970,21 @@ public class RenderingServer implements AutoCloseable {
             metrics.put("builder", builderMetrics);
         }
 
+        // Backfill and build-retry metrics (Luciferase-n4pik)
+        var backfillMetrics = new java.util.HashMap<String, Object>();
+        backfillMetrics.put("runs", regionManager.backfillRuns());
+        backfillMetrics.put("buildsScheduled", regionManager.backfillBuildsScheduled());
+        backfillMetrics.put("lastRunBuildsScheduled", regionManager.lastBackfillScheduled());
+        backfillMetrics.put("regionsSkipped", regionManager.backfillRegionsSkipped());
+        metrics.put("backfill", backfillMetrics);
+        var streamer = regionStreamer;
+        if (streamer != null) {
+            var streamingMetrics = new java.util.HashMap<String, Object>();
+            streamingMetrics.put("buildRetriesExhausted", streamer.buildRetriesExhaustedCount());
+            streamingMetrics.put("backpressureSkips", streamer.backpressureSkipCount());
+            metrics.put("streaming", streamingMetrics);
+        }
+
         // Cache metrics
         if (regionCache != null) {
             var cacheStats = regionCache.getStats();

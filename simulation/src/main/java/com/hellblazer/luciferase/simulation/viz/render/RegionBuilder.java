@@ -400,6 +400,11 @@ public class RegionBuilder implements AutoCloseable {
      * Build and serialize ESVO octree.
      */
     private byte[] buildAndSerializeESVO(List<Point3i> voxels) throws IOException {
+        if (voxels.isEmpty()) {
+            // A region that emptied is built as an empty octree so its clients drop what they show
+            // (Luciferase-7qreh); no need to run the builder, which would log a warning for it.
+            return SerializationUtils.serializeESVO(new com.hellblazer.luciferase.esvo.core.ESVOOctreeData(1024));
+        }
         // Use try-with-resources for OctreeBuilder
         try (var builder = new OctreeBuilder(maxDepth)) {
             var octreeData = builder.buildFromVoxels(voxels, maxDepth);
