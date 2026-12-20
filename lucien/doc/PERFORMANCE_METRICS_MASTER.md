@@ -166,9 +166,12 @@ The operation counts were recounted from `Tet.java` on 2026-12-16. A count is co
 
 ### AABT traversal
 
-Undated and unverified: candidate reduction of 50-80% for tet-shaped queries, and a wall-clock ratio of 0.10-0.20x
-against AABB for small spans. The bottleneck is `tmIndex` at O(level). Allocation-free `intersects12DOPStatic` and a
-table-based `tmIndex` were applied.
+Measured 2026-12-20 with `AABTvAABBBenchmark` (tree level 10, one run on a loaded laptop): candidate reduction for
+tet queries was 50% (48 to 24 cells) for a query half a cell wide and 0% for queries of 2, 8 and 32 cells, so the
+earlier 50-80% figure does not hold in general. The AABT path was slower than the AABB path in every row (0.00x to
+0.36x; the timings are one loaded-machine run and show only the direction). The earlier 0.10-0.20x ratio is
+undated. The bottleneck is `tmIndex` at O(level). Allocation-free `intersects12DOPStatic` and a table-based
+`tmIndex` were applied.
 
 See `AABT_12DOP_EXACT_CONTAINMENT.md` and `12DOP_SLAB_RANGES.md`.
 

@@ -889,15 +889,18 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
      *       {@link Tet} queries; exact 12-DOP box-vs-tet test for {@link Spatial.aabt.Box} queries).</li>
      * </ol>
      *
-     * <p>For {@link Tet} queries the 12-DOP tet-vs-tet test removes most AABB false positives —
-     * benchmarks showed 50-80% candidate reduction for tet-shaped queries — but it is conservative, not
-     * exact: it never drops a truly intersecting node, and it may keep some disjoint ones because the
+     * <p>For {@link Tet} queries the 12-DOP tet-vs-tet test removes AABB false positives. The reduction
+     * depends on the query size: {@code AABTvAABBBenchmark} (2026-12-20) measured 50% fewer candidates
+     * for a query half a cell wide and none for queries two or more cells wide, so no fixed reduction
+     * can be claimed. The test is conservative, not exact: it never drops a truly intersecting node, and it may keep some disjoint ones because the
      * edge-edge separating axes are not tested (see {@link Tet#mayIntersectTet12DOP(Tet)}). The returned
      * node set is therefore a superset of the nodes that truly intersect a {@link Tet} query, and the nodes
      * are not refined further here; {@link #findCollisionsInRegion(Spatial)} refines each entity exactly.</p>
      *
      * <p>This method does NOT replace the existing AABB traversal — it is an opt-in path for
-     * callers that hold a {@code Spatial.aabt} query bound and want tighter filtering.</p>
+     * callers that hold a {@code Spatial.aabt} query bound and want tighter filtering. Its only main-source
+     * caller is {@link #findCollisionsInRegion(Spatial)}, which refines per entity; a caller that needs an
+     * exact node set has to refine the nodes itself.</p>
      *
      * @param queryBound the query volume; may be a {@link Spatial.aabt.Box} or a {@link Tet}
      * @return stream of nodes that pass the AABB candidate scan and the AABT intersection test
@@ -928,8 +931,10 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
      * Find collisions between entities within the given region.
      *
      * <p>When {@code region} is a {@link Spatial.aabt} (e.g., a {@link Tet}), this override uses
-     * {@link #boundingFiltered(Spatial.aabt)} instead of plain AABB traversal to reduce false-positive
-     * candidate nodes by 50-80% for tet-shaped queries.  For all other {@link Spatial} types, it
+     * {@link #boundingFiltered(Spatial.aabt)} instead of plain AABB traversal to drop false-positive
+     * candidate nodes for tet-shaped queries (the reduction depends on query size, see
+     * {@link #boundingFiltered(Spatial.aabt)}); entities are then refined exactly.  For all other
+     * {@link Spatial} types, it
      * delegates to the base-class AABB path.</p>
      *
      * @param region the spatial volume to search within
