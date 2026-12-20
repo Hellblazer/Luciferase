@@ -17,6 +17,7 @@ import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import javax.vecmath.Point3f;
@@ -45,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * @author hal.hildebrand
  */
+@Timeout(60)
 class SimulationBubbleTest {
 
     private EnhancedBubble bubble;
@@ -167,6 +169,59 @@ class SimulationBubbleTest {
             assertEquals(new Point3f(125f, 100f, 100f), positions.get("inner"), "the other entity still moves");
             assertEquals(1, simulation.getMetrics().getTotalTicks(), "the tick completed");
         } finally {
+            simulation.shutdown();
+            simulation = null;
+            small.close();
+        }
+    }
+
+    /** An entity whose move is refused every tick is logged on the first refusal and then every 100th, naming it. */
+    @Test
+    void aRepeatedlyRefusedPositionIsLoggedFirstAndThenEveryHundredth() throws Exception {
+        var pushLeft = new EntityBehavior() {
+            @Override
+            public javax.vecmath.Vector3f computeVelocity(String entityId, Point3f position,
+                                                          javax.vecmath.Vector3f velocity, EnhancedBubble b,
+                                                          float deltaTime) {
+                return new javax.vecmath.Vector3f(-50f, 0f, 0f);
+            }
+
+            @Override
+            public float getAoiRadius() {
+                return 10f;
+            }
+
+            @Override
+            public float getMaxSpeed() {
+                return 50f;
+            }
+        };
+        var ctx = (ch.qos.logback.classic.LoggerContext) org.slf4j.LoggerFactory.getILoggerFactory();
+        var logger = ctx.getLogger(SimulationBubble.class);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.setContext(ctx);
+        appender.start();
+        logger.addAppender(appender);
+        var small = new EnhancedBubble(java.util.UUID.randomUUID(), (byte) 10, 16L);
+        try {
+            small.addEntity("stuck", new Point3f(5f, 100f, 100f), null);
+            simulation = new SimulationBubble(small, pushLeft, 16, new WorldBounds(-100.0f, 300.0f));
+
+            for (int i = 0; i < 250; i++) {
+                simulation.step(0.5f);       // to x = -20 every time: refused every time
+            }
+
+            assertEquals(250, simulation.refusedPositionCount());
+            var warnings = appender.list.stream()
+                                   .filter(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN)
+                                   .filter(e -> e.getFormattedMessage().contains("refused"))
+                                   .toList();
+            assertEquals(3, warnings.size(), "refusals 1, 100 and 200 of 250 are logged");
+            assertTrue(warnings.get(0).getFormattedMessage().contains("Entity stuck"), "the entity is named");
+            assertTrue(warnings.get(2).getFormattedMessage().contains("200 refusals so far"));
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
             simulation.shutdown();
             simulation = null;
             small.close();
