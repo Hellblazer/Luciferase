@@ -140,19 +140,31 @@ class EdgeFaceTableParityTest {
                 }
             }
 
-            // This test validates the same-level edge->face mapping. Since RDR-014 Phase 2, findEdgeNeighbors
-            // also returns the ±1 cross-level adjacency ring; restrict to the same-level slice so the assertion
-            // still pins exactly the edge->face table (the cross-level ring is covered by TetreeEdgeNeighborTest).
+            // Since RDR-014 Phase 2 findEdgeNeighbors also returns the +-1 cross-level adjacency ring, and since
+            // Luciferase-bhofo its same-level slice is the complete edge fan (every same-level tet carrying both
+            // endpoints), of which the face neighbors across the two bounding faces are a subset. Restrict to the
+            // same-level slice; the fan's exact contents are pinned by TetreeFinderLatticeStarTest.
             Set<Object> actual = new HashSet<>();
             for (var k : finder.findEdgeNeighbors(tet.tmIndex(), e)) {
                 if (Tet.tetrahedron(k).l() == tet.l()) {
                     actual.add(k);
                 }
             }
-            assertEquals(expected, actual,
-                         "findEdgeNeighbors(edge " + e + ", v" + va + "-v" + vb + ") same-level slice must equal "
-                         + "the face neighbors across the geometrically-derived bounding faces; a mismatch means "
-                         + "the live path is using a wrong edge->face mapping");
+            // Pins the edge->face table: the neighbors across the geometrically-derived bounding faces are in the
+            // fan. A wrong table (edge 0 on faces {0,2}) names a face neighbor that does not carry the edge.
+            assertTrue(actual.containsAll(expected),
+                       "findEdgeNeighbors(edge " + e + ", v" + va + "-v" + vb + ") same-level slice must contain "
+                       + "the face neighbors across the geometrically-derived bounding faces; a mismatch means "
+                       + "the edge->face mapping is wrong");
+            // Every member of the fan carries both endpoints of the edge.
+            var pa = tet.coordinates()[va];
+            var pb = tet.coordinates()[vb];
+            for (var k : actual) {
+                var member = Tet.tetrahedron((TetreeKey<?>) k);
+                assertTrue(CrossLevelNeighborOracle.hasVertex(member, pa)
+                           && CrossLevelNeighborOracle.hasVertex(member, pb),
+                           "edge " + e + " neighbor " + k + " does not carry both endpoints of the edge");
+            }
             anyNonEmpty |= !actual.isEmpty();
         }
         assertTrue(anyNonEmpty,

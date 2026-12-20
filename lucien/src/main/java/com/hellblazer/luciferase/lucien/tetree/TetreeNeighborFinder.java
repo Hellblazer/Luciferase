@@ -80,7 +80,20 @@ public class TetreeNeighborFinder {
 
     /**
      * Find all neighbors that share a specific edge with the given tetrahedron. Each tetrahedron has 6 edges
-     * (connecting pairs of its 4 vertices).
+     * (connecting pairs of its 4 vertices, numbered by {@link TetreeConnectivity#EDGE_VERTICES}).
+     *
+     * <p>Contract (RDR-014; Luciferase-bhofo):
+     * <ul>
+     *   <li><b>Same level: complete.</b> Every level-L tet other than {@code tetIndex} that carries both endpoints
+     *       of the edge, i.e. the whole edge fan ({@link TetLatticeStar#edgeStar}, the enumeration the
+     *       {@code TetreeNeighborDetector} uses). Empty at level 0.</li>
+     *   <li><b>Level L+1 and L-1 only, scoped to the two bounding faces.</b> Finer: the children of the two
+     *       bounding-face neighbors that lie along the edge. Coarser: the exact inverse of that ring. This is the
+     *       contract-(A) ring RDR-014 pinned; it is sound but does not reach every level-(L+/-1) tet along the
+     *       edge (measured gap in {@code TetreeFinderLatticeStarTest}).</li>
+     *   <li>Levels beyond +/-1 are not reported.</li>
+     * </ul>
+     * The list has no duplicates and never contains {@code tetIndex}.
      *
      * @param tetIndex  The SFC index of the tetrahedron
      * @param edgeIndex The edge index (0-5)
@@ -94,18 +107,11 @@ public class TetreeNeighborFinder {
         var tet = Tet.tetrahedron(tetIndex);
         var edgeNeighbors = new ArrayList<TetreeKey<?>>();
 
-        // Each edge is bounded by exactly two faces; use the single canonical edge->face table
-        // (RDR-014 F4/AC2). The previous inline table here was geometrically WRONG (e.g. edge 0
-        // listed faces {0,2} instead of {2,3}); it is removed in favor of TetreeConnectivity.EDGE_FACES.
-        var edgeToFaces = TetreeConnectivity.EDGE_FACES;
-
-        // Check neighbors across both faces that share this edge
+        // Same level: the complete edge fan, shared with TetreeNeighborDetector (Luciferase-bhofo). The previous
+        // code took only the face neighbors across the edge's two bounding faces, about one in four of the fan.
         var uniqueNeighbors = new HashSet<TetreeKey<?>>();
-        for (var faceIndex : edgeToFaces[edgeIndex]) {
-            var neighbor = findFaceNeighbor(tet, faceIndex);
-            if (neighbor != null) {
-                uniqueNeighbors.add(neighbor.tmIndex());
-            }
+        for (var sharer : TetLatticeStar.edgeStar(tet, edgeIndex)) {
+            uniqueNeighbors.add(sharer.tmIndex());
         }
 
         // Also need to check for neighbors at different levels that share the edge
@@ -270,7 +276,15 @@ public class TetreeNeighborFinder {
     }
 
     /**
-     * Find all neighbors that share a specific vertex with the given tetrahedron. Each tetrahedron has 4 vertices.
+     * Find all neighbors that share a specific vertex with the given tetrahedron. Each tetrahedron has 4 vertices,
+     * numbered as in {@link Tet#coordinates()}.
+     *
+     * <p>Contract (RDR-014; Luciferase-bhofo): the complete star at the tet's own level and at levels L+1 and L-1,
+     * and nothing at other levels (RDR-014 "vertex cross-level scope is +/-1"). Each slice is every tet of that
+     * level that carries the vertex point, except {@code tetIndex} itself, its own descendants at L+1 and its
+     * own ancestor at L-1 (a container is not an adjacency neighbor). The same-level slice comes from
+     * {@link TetLatticeStar#vertexStar}, shared with {@code TetreeNeighborDetector}; empty at level 0. The list
+     * has no duplicates.
      *
      * @param tetIndex    The SFC index of the tetrahedron
      * @param vertexIndex The vertex index (0-3)
@@ -284,40 +298,10 @@ public class TetreeNeighborFinder {
         var tet = Tet.tetrahedron(tetIndex);
         var vertexNeighbors = new HashSet<TetreeKey<?>>();
 
-        // Vertex-to-face mapping for tetrahedron:
-        // Vertex 0: faces 1, 2, 3
-        // Vertex 1: faces 0, 2, 3
-        // Vertex 2: faces 0, 1, 3
-        // Vertex 3: faces 0, 1, 2
-        var vertexToFaces = new int[][] { { 1, 2, 3 },  // Vertex 0
-                                          { 0, 2, 3 },  // Vertex 1
-                                          { 0, 1, 3 },  // Vertex 2
-                                          { 0, 1, 2 }   // Vertex 3
-        };
-
-        // First, find all face neighbors
-        for (var faceIndex : vertexToFaces[vertexIndex]) {
-            var neighbor = findFaceNeighbor(tet, faceIndex);
-            if (neighbor != null) {
-                vertexNeighbors.add(neighbor.tmIndex());
-            }
-        }
-
-        // Also find edge neighbors for edges containing this vertex
-        // Vertex-to-edge mapping:
-        // Vertex 0: edges 0, 1, 2
-        // Vertex 1: edges 0, 3, 4
-        // Vertex 2: edges 1, 3, 5
-        // Vertex 3: edges 2, 4, 5
-        var vertexToEdges = new int[][] { { 0, 1, 2 },  // Vertex 0
-                                          { 0, 3, 4 },  // Vertex 1
-                                          { 1, 3, 5 },  // Vertex 2
-                                          { 2, 4, 5 }   // Vertex 3
-        };
-
-        for (var edgeIndex : vertexToEdges[vertexIndex]) {
-            var edgeNeighborsList = findEdgeNeighbors(tetIndex, edgeIndex);
-            vertexNeighbors.addAll(edgeNeighborsList);
+        // Same level: the complete vertex star. The previous code took the face neighbors and the edge fans
+        // through the vertex, which reached about one in sixteen of the star.
+        for (var sharer : TetLatticeStar.vertexStar(tet, vertexIndex)) {
+            vertexNeighbors.add(sharer.tmIndex());
         }
 
         // Check different levels for vertex neighbors
@@ -337,16 +321,6 @@ public class TetreeNeighborFinder {
             var finerNeighbors = findVertexNeighborsAtFinerLevels(tet, vertexIndex, (byte) (level + 1));
             vertexNeighbors.addAll(finerNeighbors);
         }
-
-        // A cross-level (level != L) vertex neighbor must genuinely carry the shared vertex (CONTRACT A). The
-        // edge-neighbor aggregation above pulls in finer/coarser edge rings whose tets touch an edge THROUGH
-        // the vertex but need not be coincident with it; drop those so the cross-level slices equal exactly the
-        // adjacency star (RDR-014 AC4). Same-level adjacency (face/edge ring) is left untouched.
-        var vp = tet.coordinates()[vertexIndex];
-        vertexNeighbors.removeIf(k -> {
-            var other = Tet.tetrahedron(k);
-            return other.l() != level && !hasVertex(other, vp);
-        });
 
         // Remove self
         vertexNeighbors.remove(tetIndex);

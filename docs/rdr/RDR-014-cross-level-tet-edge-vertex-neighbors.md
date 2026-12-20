@@ -140,13 +140,13 @@ primitives.
 ### F1 — Live scope is EDGE neighbors at ±1 level only (resolves D2)
 
 - The production callers of `TetreeNeighborFinder.findEdgeNeighbors` are `Tetree.findEntityNeighbors`
-  (`Tetree.java:422`, loops 6 edges) and `Tetree.addNeighboringNodes` (`Tetree.java:1390`, loops 6
+  (`Tetree.java:422`, loops 6 edges) and `Tetree.addNeighboringNodes` (`Tetree.java:1382`, loops 6
   edges); the latter is reached from collision (`CollisionEngine.java:491`) and k-NN
   (`KnnSearcher.java:487`) via `AbstractSpatialIndex` BFS. These are the live paths.
 - `findEdgeNeighbors` queries cross-level at **±1 only**: parent `level-1`
   (`TetreeNeighborFinder.java:127`, guard `level > 0` L125) and child `level+1` (L133, guard
   `level < getMaxRefinementLevel()` L132). **Not arbitrary depth.**
-- `findVertexNeighbors` (`TetreeNeighborFinder.java:274`) is **test-only in production** —
+- `findVertexNeighbors` (`TetreeNeighborFinder.java:293`) is **test-only in production** —
   `addNeighboringNodes` calls only `findEdgeNeighbors`. Its cross-level traversal spans full depth
   (coarser loop `level-1..0` L324-329; finer `level+1` L334), but no live caller exercises it.
 - Max refinement level = 21 (`MortonCurve.java:14`); pure-Tetree entities (`minTetLevel = -1`) can sit
