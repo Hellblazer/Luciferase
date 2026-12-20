@@ -30,26 +30,20 @@ import java.util.*;
 public class TraversalContext<Key extends SpatialKey<Key>, ID extends EntityID> {
 
     private final Set<Key>          visitedNodes;
-    private final Stack<Key>        nodeStack;
+    private final Deque<Key>        nodeQueue;
     private final Map<Key, Integer> nodeLevels;
+    private final Map<Key, Key>     nodeParents;
+    private       boolean           draining;
     private       int               nodesVisited;
     private       int               entitiesVisited;
-    private       boolean           cancelled;
 
     public TraversalContext() {
         this.visitedNodes = new HashSet<>();
-        this.nodeStack = new Stack<>();
+        this.nodeQueue = new ArrayDeque<>();
         this.nodeLevels = new HashMap<>();
+        this.nodeParents = new HashMap<>();
         this.nodesVisited = 0;
         this.entitiesVisited = 0;
-        this.cancelled = false;
-    }
-
-    /**
-     * Cancel the traversal.
-     */
-    public void cancel() {
-        cancelled = true;
     }
 
     /**
@@ -109,14 +103,6 @@ public class TraversalContext<Key extends SpatialKey<Key>, ID extends EntityID> 
         entitiesVisited++;
     }
 
-    /**
-     * Check if traversal has been cancelled.
-     *
-     * @return true if cancelled
-     */
-    public boolean isCancelled() {
-        return cancelled;
-    }
 
     /**
      * Check if a node has been visited.
@@ -143,32 +129,71 @@ public class TraversalContext<Key extends SpatialKey<Key>, ID extends EntityID> 
     }
 
     /**
-     * Peek at the top node on the stack without removing it.
+     * Peek at the next queued node without removing it.
      *
-     * @return The spatial index of the top node, or null if stack is empty
+     * @return The spatial index of the head of the queue, or null if the queue is empty
      */
     public Key peekNode() {
-        return nodeStack.isEmpty() ? null : nodeStack.peek();
+        return nodeQueue.peekFirst();
     }
 
     /**
-     * Pop a node from the traversal stack.
+     * Take the next node from the traversal queue (first in, first out).
      *
-     * @return The spatial index of the popped node, or null if stack is empty
+     * @return The spatial index of the head of the queue, or null if the queue is empty
      */
     public Key popNode() {
-        return nodeStack.isEmpty() ? null : nodeStack.pop();
+        return nodeQueue.pollFirst();
     }
 
     /**
-     * Push a node onto the traversal stack.
+     * Append a node to the traversal queue.
      *
      * @param nodeIndex The spatial index of the node
      * @param level     The reported level of the node (see {@link TreeVisitor})
      */
     public void pushNode(Key nodeIndex, int level) {
-        nodeStack.push(nodeIndex);
+        pushNode(nodeIndex, level, null);
+    }
+
+    /**
+     * Append a node to the traversal queue, remembering the node it was reached from.
+     *
+     * @param nodeIndex   The spatial index of the node
+     * @param level       The reported level of the node (see {@link TreeVisitor})
+     * @param parentIndex The node it was reached from, or null
+     */
+    public void pushNode(Key nodeIndex, int level, Key parentIndex) {
+        nodeQueue.addLast(nodeIndex);
         nodeLevels.put(nodeIndex, level);
+        if (parentIndex != null) {
+            nodeParents.put(nodeIndex, parentIndex);
+        }
+    }
+
+    /**
+     * Get the node a queued node was reached from, as given to {@link #pushNode(SpatialKey, int, SpatialKey)}.
+     *
+     * @param nodeIndex The spatial index of the node
+     * @return The parent, or null if none was recorded
+     */
+    public Key getNodeParent(Key nodeIndex) {
+        return nodeParents.get(nodeIndex);
+    }
+
+    /**
+     * Whether the queue is being drained by an enclosing call. A drain that is already running pops the nodes a nested
+     * visit queues, so the nested visit must not start another one.
+     */
+    public boolean isDraining() {
+        return draining;
+    }
+
+    /**
+     * Set whether the queue is being drained.
+     */
+    public void setDraining(boolean draining) {
+        this.draining = draining;
     }
 
     /**
@@ -176,10 +201,11 @@ public class TraversalContext<Key extends SpatialKey<Key>, ID extends EntityID> 
      */
     public void reset() {
         visitedNodes.clear();
-        nodeStack.clear();
+        nodeQueue.clear();
         nodeLevels.clear();
+        nodeParents.clear();
+        draining = false;
         nodesVisited = 0;
         entitiesVisited = 0;
-        cancelled = false;
     }
 }

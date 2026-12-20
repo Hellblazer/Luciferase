@@ -72,7 +72,9 @@ public interface TreeVisitor<Key extends SpatialKey<Key>, ID extends EntityID, C
     }
 
     /**
-     * Called when leaving a node after all children have been visited. Only called if visitNode returned true.
+     * Called when leaving a node after all children have been visited. Only called if visitNode returned true. Under
+     * {@link TraversalStrategy#BREADTH_FIRST} and {@link TraversalStrategy#LEVEL_ORDER} the children are queued, not yet
+     * visited, when this is called.
      *
      * @param node       The spatial node being left
      * @param level      The reported level of this node (see the class comment)

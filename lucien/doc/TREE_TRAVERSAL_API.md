@@ -20,7 +20,7 @@ and the entry points are on `SpatialIndex` and implemented by `AbstractSpatialIn
 | ------ | -------- | ------- | ------- |
 | `boolean visitNode(SpatialIndex.SpatialNode<Key, ID> node, int level, Key parentIndex)` | yes | none | Called for each node. Under `POST_ORDER` it is called after the node's children. Under the other strategies it is called before them. Return `false` to skip the node's entities and children (other strategies), or only its entities and `leaveNode` (`POST_ORDER`). |
 | `void visitEntity(ID entityId, Content content, Key nodeIndex, int level)` | no | no-op | Called for each entity in a visited node. |
-| `void leaveNode(SpatialIndex.SpatialNode<Key, ID> node, int level, int childCount)` | no | no-op | Called after a node's children are processed. Not called when `visitNode` returned `false`. |
+| `void leaveNode(SpatialIndex.SpatialNode<Key, ID> node, int level, int childCount)` | no | no-op | Called after a node's children are processed (under `BREADTH_FIRST` and `LEVEL_ORDER`: once its children are queued, before they are visited). Not called when `visitNode` returned `false`. |
 | `void beginTraversal(int totalNodes, int totalEntities)` | no | no-op | Called once at the start. |
 | `void endTraversal(int nodesVisited, int entitiesVisited)` | no | no-op | Called once at the end. |
 | `boolean shouldVisitEntities()` | no | `true` | Return `false` to skip `visitEntity`. |
@@ -40,7 +40,7 @@ those totals are not known in advance.
 - `PRE_ORDER`: the same visiting order as `DEPTH_FIRST`.
 - `POST_ORDER`: visits a node's children first, then `visitNode` for the node, then its entities, then `leaveNode`. Because the children are already visited, a `false` from `visitNode` cannot skip them. It skips only that node's entity visits and `leaveNode`.
 - `IN_ORDER`: treated as `PRE_ORDER`, because spatial trees have no left and right child.
-- `BREADTH_FIRST` and `LEVEL_ORDER`: a FIFO queue of pending nodes, drained level by level.
+- `BREADTH_FIRST` and `LEVEL_ORDER`: a FIFO queue of pending nodes, drained level by level. A node's children are queued when the node is visited, so `leaveNode` runs before they are visited, and `childCount` counts the children queued. `visitNode` receives the same `parentIndex` as under the other strategies.
 
 Under every strategy except `POST_ORDER`, `visitNode` runs before the node's children are processed, so it sees a parent
 before its children. Under `POST_ORDER` the order is reversed.
@@ -51,7 +51,6 @@ before its children. Under `POST_ORDER` the order is reversed.
 
 - the set of visited node keys, which prevents a node from being visited twice;
 - the FIFO queue used by the breadth-first strategies;
-- `cancel()` and `isCancelled()`, which stop the traversal at the next node;
 - counters for nodes and entities visited.
 
 Callers do not create a context. The index does, and the context is not part of the public traversal API.
