@@ -198,11 +198,11 @@ class TwoNodeDistributedMigrationTest {
     }
 
     @Test
-    @DisplayName("Entity migration with network latency")
-    void testMigrationWithLatency() {
+    @DisplayName("A departure event is held for the network latency and delivered by the node tick that finds it due")
+    void testDepartureEventHeldForLatencyThenDeliveredByTick() {
         // The channel's delivery time comes from its injected clock; the real scheduler fires only after the
         // configured latency in wall time. A latency far above the test's run time keeps the scheduler out of the
-        // way, so the test delivers by advancing the clock and calling flushPendingMessages().
+        // way, so the test delivers by advancing the clock and running the node's tick.
         var latencyMs = 60_000L;
         var clock = new com.hellblazer.luciferase.common.time.TestClock(1_000L);
         channel1.setClock(clock);
@@ -230,21 +230,15 @@ class TwoNodeDistributedMigrationTest {
 
         // One millisecond short of the latency: still in flight
         clock.advance(latencyMs - 1);
-        channel1.flushPendingMessages();
+        node1.processTick();
         assertEquals(1, node1.getPendingMessageCount(), "Message must still be in flight 1 ms before delivery time");
         assertTrue(delivered.isEmpty(), "Message must not be delivered 1 ms early");
 
         // At the latency: delivered to node 2 and no longer pending
         clock.advance(1);
-        channel1.flushPendingMessages();
+        node1.processTick();
         assertEquals(0, node1.getPendingMessageCount(), "Message must be gone once delivered");
         assertEquals(java.util.List.of(entityId), delivered, "Node 2 must receive exactly the departure event");
-
-        // Complete migration
-        migrator2.queueDeferredUpdate(entityId,
-            new float[]{1.1f, 2.1f, 3.1f}, new float[]{0.1f, 0.2f, 0.3f});
-        migrator2.flushDeferredUpdates(entityId);
-        assertEquals(0, migrator2.getPendingDeferredCount(), "Target deferred updates must be flushed");
 
         log.info("✓ Migration with latency: {} → {}", bubbleId1, bubbleId2);
     }

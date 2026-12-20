@@ -85,7 +85,7 @@ class FourBubbleGridMigrationTest {
 
         // All integrations process with synchronized view monitor
         for (var integration : integrations) {
-            integration.processMigrations(System.currentTimeMillis());
+            integration.processMigrations();
         }
 
         log.info("View stability synchronized across grid");

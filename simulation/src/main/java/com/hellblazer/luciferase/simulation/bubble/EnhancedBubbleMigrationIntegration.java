@@ -145,12 +145,12 @@ public class EnhancedBubbleMigrationIntegration implements MigrationStateListene
 
     /**
      * Execute migration phase of bubble tick.
-     * Called from bubble's main simulation loop (tick method).
+     * Called once per tick by {@link com.hellblazer.luciferase.simulation.distributed.network.DistributedBubbleNode#processTick()}.
      * Coordinates boundary detection, migration initiation, state transitions, and rollback.
-     *
-     * @param simulationTime Current simulation time
+     * Timeouts are judged on the migration state machine's own clock, the one that stamped the migrations
+     * (Luciferase-8znoq.72); the caller supplies no time.
      */
-    public void processMigrations(long simulationTime) {
+    public void processMigrations() {
         // Phase 1: Detect boundary crossings
         detectAndInitiateMigrations();
 
@@ -158,7 +158,7 @@ public class EnhancedBubbleMigrationIntegration implements MigrationStateListene
         processPendingMigrations();
 
         // Phase 3: Process timeouts for stuck migrations
-        processTimeouts(simulationTime);
+        processTimeouts();
     }
 
     /**
@@ -324,10 +324,8 @@ public class EnhancedBubbleMigrationIntegration implements MigrationStateListene
     /**
      * Process timed-out migrations (default 8 seconds).
      * Called each tick to check for migrations stuck in MIGRATING_OUT/MIGRATING_IN states.
-     *
-     * @param simulationTime Current simulation time
      */
-    private void processTimeouts(long simulationTime) {
+    private void processTimeouts() {
         try {
             // checkTimeouts() reports the timed-out entities WITHOUT mutating FSM state.
             // Drive the FSM rollback once per timed-out entity via an explicit per-entity
@@ -335,7 +333,7 @@ public class EnhancedBubbleMigrationIntegration implements MigrationStateListene
             // checkTimeouts() internally and reprocess ALL timed-out entities once per
             // iteration — N+1 processing per tick, triggering spurious rollbacks. See
             // Luciferase-0frcy.13.)
-            var timedOutEntities = migrationFsm.checkTimeouts(simulationTime);
+            var timedOutEntities = migrationFsm.checkTimeouts();
 
             for (var entityId : timedOutEntities) {
                 if (entityId instanceof UUID uuid) {

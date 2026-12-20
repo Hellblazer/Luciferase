@@ -14,7 +14,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Testable in-memory network channel implementation.
+ * Testable in-memory network channel implementation (test code since Luciferase-8znoq.75).
  * Simulates network latency and packet loss for testing distributed scenarios.
  */
 public class FakeNetworkChannel implements BubbleNetworkChannel {
@@ -225,18 +225,11 @@ public class FakeNetworkChannel implements BubbleNetworkChannel {
     }
 
     /**
-     * Shutdown this network channel and clean up resources.
+     * Shutdown this network channel and clean up resources. Delayed deliveries still queued are cancelled:
+     * a graceful shutdown would wait for each of them to come due in wall time (Luciferase-uxsji).
      */
     public void shutdown() {
-        scheduler.shutdown();
-        try {
-            if (!scheduler.awaitTermination(5, TimeUnit.SECONDS)) {
-                scheduler.shutdownNow();
-            }
-        } catch (InterruptedException e) {
-            scheduler.shutdownNow();
-            Thread.currentThread().interrupt();
-        }
+        scheduler.shutdownNow();
         NETWORK.remove(nodeId);
         log.debug("Network channel shut down: {}", nodeId);
     }
@@ -262,6 +255,15 @@ public class FakeNetworkChannel implements BubbleNetworkChannel {
                 iterator.remove();
             }
         }
+    }
+
+    /**
+     * Deliver the messages whose delivery time the clock has reached; called by
+     * {@code DistributedBubbleNode.processTick()} through {@link BubbleNetworkChannel#deliverPending()}.
+     */
+    @Override
+    public void deliverPending() {
+        flushPendingMessages();
     }
 
     private void scheduleDelivery(PendingMessage message) {

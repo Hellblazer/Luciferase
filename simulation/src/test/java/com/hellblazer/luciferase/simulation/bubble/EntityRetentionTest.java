@@ -130,7 +130,7 @@ class EntityRetentionTest {
 
         // All bubbles process migrations
         for (var integration : integrations) {
-            integration.processMigrations(System.currentTimeMillis());
+            integration.processMigrations();
         }
 
         // Flush all

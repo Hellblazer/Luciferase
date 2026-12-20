@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.simulation.bubble;
 
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.simulation.causality.*;
 import com.hellblazer.luciferase.simulation.distributed.migration.*;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubbleMigrationIntegration;
@@ -121,7 +122,7 @@ class EnhancedBubbleMigrationIntegrationTest {
         // We verify that our integration properly uses the FSM
 
         // The integration should handle migrations via processMigrations()
-        integration.processMigrations(System.currentTimeMillis());
+        integration.processMigrations();
 
         // Verify integration metrics are tracked
         var metrics = integration.getMetrics();
@@ -138,7 +139,7 @@ class EnhancedBubbleMigrationIntegrationTest {
         // This happens when a target bubble receives an entity arrival notification
 
         // Simulate the integration coordinating migrations
-        integration.processMigrations(System.currentTimeMillis());
+        integration.processMigrations();
 
         // The integration manages FSM transitions internally
         // We verify the system is operational
@@ -242,7 +243,7 @@ class EnhancedBubbleMigrationIntegrationTest {
     @Test
     @DisplayName("Integration metrics track all operations")
     void testIntegrationMetrics() {
-        integration.processMigrations(System.currentTimeMillis());
+        integration.processMigrations();
 
         var metrics = integration.getMetrics();
 
@@ -284,22 +285,35 @@ class EnhancedBubbleMigrationIntegrationTest {
     }
 
     @Test
-    @DisplayName("Timeout processing triggers rollback")
+    @DisplayName("A stalled migration times out on the state machine's clock when the tick runs (Luciferase-8znoq.72)")
     void testTimeoutProcessing() {
-        var currentTime = System.currentTimeMillis();
+        var clock = new TestClock(1_000_000L);
+        var fsm = new EntityMigrationStateMachine(viewMonitor, EntityMigrationStateMachine.Configuration.defaultConfig(), clock);
+        var timeoutIntegration = new EnhancedBubbleMigrationIntegration(
+            bubble, fsm, migrationOracle, optimisticMigrator, viewMonitor, 3);
 
-        // Entity in MIGRATING_OUT for extended period
-        migrationFsm.transition(entityId, EntityMigrationState.OWNED);
-        migrationFsm.transition(entityId, EntityMigrationState.MIGRATING_OUT);
+        fsm.initializeOwned(entityId);
+        assertTrue(fsm.transition(entityId, EntityMigrationState.MIGRATING_OUT).success);
+        optimisticMigrator.initiateOptimisticMigration(entityId, targetBubbleId);
+        optimisticMigrator.queueDeferredUpdate(entityId, new float[]{1f, 2f, 3f}, new float[]{0f, 0f, 0f});
+        var timeoutMs = fsm.getMigrationContext(entityId).timeoutMs - fsm.getMigrationContext(entityId).startTimeMs;
 
-        // Simulate timeout by processing
-        integration.processMigrations(currentTime);
+        // Just inside the deadline: the tick leaves the migration alone
+        clock.advance(timeoutMs - 1);
+        timeoutIntegration.processMigrations();
+        assertEquals(EntityMigrationState.MIGRATING_OUT, fsm.getState(entityId),
+                     "A migration inside its deadline must not be rolled back");
+        assertEquals(1, optimisticMigrator.getDeferredQueueSize(entityId));
 
-        // In real scenario, would check for timeout
-        // This test validates the integration point exists
-        assertNotNull(migrationFsm);
-
-        log.info("Timeout processing integration validated");
+        // Past the deadline: the tick rolls it back, with no time passed in by the caller
+        clock.advance(1);
+        timeoutIntegration.processMigrations();
+        assertEquals(EntityMigrationState.ROLLBACK_OWNED, fsm.getState(entityId),
+                     "A stalled migration must be rolled back by the tick once its deadline has passed");
+        assertEquals(0, optimisticMigrator.getDeferredQueueSize(entityId),
+                     "The optimistic migration must be rolled back with the FSM");
+        assertTrue(timeoutIntegration.getMetrics().contains("timeouts=1"),
+                   "The timeout must be counted: " + timeoutIntegration.getMetrics());
     }
 
     @Test
@@ -415,7 +429,7 @@ class EnhancedBubbleMigrationIntegrationTest {
 
         var before = integration.getTotalMigrationsInitiated();
 
-        integration.processMigrations(System.currentTimeMillis());
+        integration.processMigrations();
 
         // Migration was actually initiated, not just counted.
         assertEquals(before + 1, integration.getTotalMigrationsInitiated(),
@@ -472,10 +486,8 @@ class EnhancedBubbleMigrationIntegrationTest {
         // Drive processMigrations with deterministic, monotonic simulation time. Each stable
         // tick increments the entity's stability counter; after viewStabilityTicks (3) the
         // integration commits MIGRATING_IN -> OWNED.
-        long simTime = 1_000L;
         for (int i = 0; i < 5 && migrationFsm.getState(id) == EntityMigrationState.MIGRATING_IN; i++) {
-            integration.processMigrations(simTime);
-            simTime += 100L;
+            integration.processMigrations();
         }
 
         assertEquals(EntityMigrationState.OWNED, migrationFsm.getState(id),
@@ -511,7 +523,7 @@ class EnhancedBubbleMigrationIntegrationTest {
     @DisplayName("No crossing entities means no migration initiated")
     void testNoCrossingNoMigration() {
         var before = integration.getTotalMigrationsInitiated();
-        integration.processMigrations(System.currentTimeMillis());
+        integration.processMigrations();
         assertEquals(before, integration.getTotalMigrationsInitiated(),
             "With no crossing entities, no migration must be initiated");
         assertNull(integration.getLastDepartureEvent(),

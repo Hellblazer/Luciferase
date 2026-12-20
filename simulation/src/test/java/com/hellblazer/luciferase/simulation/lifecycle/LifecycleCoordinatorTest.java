@@ -1074,78 +1074,69 @@ class LifecycleCoordinatorTest {
     }
 
     /**
-     * Test 30: Validate Luciferase-bo26 fix - synchronized unregister prevents state-change race.
+     * Test 30: Luciferase-bo26 - unregister's check-and-remove is atomic with the coordinator's own view.
      * <p>
-     * FIX Luciferase-vrd0: Rewritten to actually test the synchronized fix.
-     * <p>
-     * Original race (before fix):
-     * T0: Thread A calls unregister('test') on STOPPED component
-     * T1: Thread A reads state=STOPPED, passes check
-     * T2: Thread B calls component.start() → state=RUNNING
-     * T3: Thread A removes component from maps
-     * Result: Component RUNNING but removed from coordinator
-     * <p>
-     * Fix: Synchronize on component during unregister to prevent state changes
-     * during the check-and-remove operation.
-     * <p>
-     * This test creates the actual race condition:
-     * - Component starts in STOPPED state (not started by coordinator)
-     * - Thread A tries to unregister (checks state=STOPPED)
-     * - Thread B actually changes state by calling component.start()
-     * - With synchronized fix, one thread wins atomically
+     * The component is started directly, not through the coordinator, so the coordinator cannot order that
+     * start against {@code unregister}: a start that lands after a successful unregister legitimately leaves
+     * a RUNNING component the coordinator no longer holds. What the coordinator does guarantee, in every
+     * interleaving, is that its answer to the caller matches its books: an {@code unregister} that threw
+     * (it saw the component running) left the component registered, and one that returned removed it
+     * (Luciferase-uxsji: the earlier assertion, "RUNNING implies registered", asked for more than that).
      */
     @Test
-    @org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable(
-        named = "CI",
-        matches = "true",
-        disabledReason = "Flaky: Race condition test with 100ms timing window. Under CI load, the synchronized fix doesn't prevent the race - component reaches RUNNING but is removed from coordinator. Test passes locally but fails with different CI timing."
-    )
     void testUnregisterRaceWithStart_synchronized() throws Exception {
-        var startOrder = Collections.synchronizedList(new ArrayList<String>());
-        var stopOrder = Collections.synchronizedList(new ArrayList<String>());
-        var component = new MockComponent("test", startOrder, stopOrder);
+        for (int round = 0; round < 50; round++) {
+            var startOrder = Collections.synchronizedList(new ArrayList<String>());
+            var stopOrder = Collections.synchronizedList(new ArrayList<String>());
+            var component = new MockComponent("test", startOrder, stopOrder);
+            var roundCoordinator = new LifecycleCoordinator();
 
-        // Register but DO NOT START - component is in STOPPED state
-        coordinator.register(component);
-        // Component state is STOPPED/CREATED - this is critical for the test
+            // Register but DO NOT START - component is in CREATED state
+            roundCoordinator.register(component);
 
-        var executor = Executors.newFixedThreadPool(2);
-        var latch = new CountDownLatch(2);
-
-        // Thread A: unregister (will check state=STOPPED)
-        var unregisterFuture = executor.submit(() -> {
-            latch.countDown();
+            var executor = Executors.newFixedThreadPool(2);
             try {
-                latch.await(100, TimeUnit.MILLISECONDS);
-                coordinator.unregister("test");
-            } catch (Exception e) {
-                // May throw if state changed - expected
+                var ready = new CountDownLatch(2);
+                var go = new CountDownLatch(1);
+                var unregisterThrew = new java.util.concurrent.atomic.AtomicBoolean();
+
+                // Thread A: unregister, reporting whether it refused
+                var unregisterFuture = executor.submit(() -> {
+                    ready.countDown();
+                    go.await();
+                    try {
+                        roundCoordinator.unregister("test");
+                    } catch (LifecycleException e) {
+                        unregisterThrew.set(true);
+                    }
+                    return null;
+                });
+
+                // Thread B: start the component behind the coordinator's back
+                var startFuture = executor.submit(() -> {
+                    ready.countDown();
+                    go.await();
+                    component.start().join();
+                    return null;
+                });
+
+                assertTrue(ready.await(10, TimeUnit.SECONDS), "both threads must be ready");
+                go.countDown();
+                unregisterFuture.get(30, TimeUnit.SECONDS);
+                startFuture.get(30, TimeUnit.SECONDS);
+
+                if (unregisterThrew.get()) {
+                    assertNotNull(roundCoordinator.getState("test"),
+                        "unregister refused the component but dropped it from the coordinator");
+                } else {
+                    assertNull(roundCoordinator.getState("test"),
+                        "unregister returned but the component is still registered");
+                }
+            } finally {
+                executor.shutdownNow();
+                assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
             }
-        });
-
-        // Thread B: start component (actually changes STOPPED→RUNNING)
-        var startFuture = executor.submit(() -> {
-            latch.countDown();
-            try {
-                latch.await(100, TimeUnit.MILLISECONDS);
-                component.start().join();  // Actually change state!
-            } catch (Exception e) {
-                // Ignore
-            }
-        });
-
-        unregisterFuture.get(1, TimeUnit.SECONDS);
-        startFuture.get(1, TimeUnit.SECONDS);
-
-        // Verify: Component either RUNNING (start won) or unregistered (unregister won)
-        // NEVER: Component RUNNING but removed from coordinator
-        if (component.getState() == LifecycleState.RUNNING) {
-            assertNotNull(coordinator.getState("test"),
-                "Component RUNNING but removed from coordinator - synchronized fix failed!");
         }
-
-        executor.shutdown();
-        assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
     }
 
     /**

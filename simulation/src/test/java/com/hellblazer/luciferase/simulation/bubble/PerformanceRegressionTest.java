@@ -174,7 +174,7 @@ class PerformanceRegressionTest {
         }
 
         // Listener coordination test - queue operations
-        integration.processMigrations(System.currentTimeMillis());
+        integration.processMigrations();
 
         // Deferred queue should still be operational
         assertEquals(3, migrator.getDeferredQueueSize(entity));
@@ -217,7 +217,7 @@ class PerformanceRegressionTest {
 
         // All integrations process
         for (var integration : integrations) {
-            integration.processMigrations(System.currentTimeMillis());
+            integration.processMigrations();
         }
 
         // Flush all
