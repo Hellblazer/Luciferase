@@ -81,6 +81,7 @@ public class AdaptiveRegionManager {
     // Test seams (each fires once, on the thread that completes a build)
     volatile Runnable beforeStaleCheckHook;   // before the finished build's staleness check
     volatile Runnable beforeDirtyClearHook;   // between the staleness check and the dirty clear
+    volatile Runnable betweenCountAndDirtyHook;   // in markModified, after the count goes up and before the dirty mark
 
     // Phase 2 components (setter injection)
     private volatile RegionBuilder builder;
@@ -219,7 +220,14 @@ public class AdaptiveRegionManager {
         try {
             builder.build(request).whenComplete((builtRegion, error) -> {
                 if (error != null) {
-                    log.error("Build failed for region {}: {}", region, error.getMessage());
+                    var cause = error instanceof java.util.concurrent.CompletionException && error.getCause() != null
+                                ? error.getCause() : error;
+                    if (cause instanceof RegionBuilder.BuildQueueFullException) {
+                        // An invisible build evicted to make room for a visible one: expected under load.
+                        log.debug("Build for region {} evicted: {}", region, cause.getMessage());
+                    } else {
+                        log.error("Build failed for region {}: {}", region, cause.getMessage());
+                    }
                     buildNotCompleted(region, visible, true);
                 } else {
                     // Check if region was modified during the build. If so, the result is stale: do not
@@ -483,12 +491,29 @@ public class AdaptiveRegionManager {
     }
 
     /**
+     * Mark a region dirty without changing its entities, so the next backfill rebuilds it. Used when on-demand
+     * builds of a clean region keep failing: the backfill builds only dirty regions.
+     *
+     * @param region Region to rebuild on the next backfill; ignored if the region has no state
+     */
+    public void markDirty(RegionId region) {
+        var state = regions.get(region);
+        if (state != null) {
+            state.dirty.set(true);
+        }
+    }
+
+    /**
      * Record that a region's entities changed. The modification count goes up before the dirty mark is
      * set: a build that finishes in between then sees the changed count and puts the mark back, so a change
      * is never left clean (compare-and-clear in {@link #scheduleBuild}).
      */
     private void markModified(RegionState state) {
         state.modificationCount.incrementAndGet();
+        var hook = betweenCountAndDirtyHook;
+        if (hook != null) {
+            hook.run();
+        }
         state.dirty.set(true);
         state.lastModifiedMs = clock.currentTimeMillis();
     }

@@ -751,4 +751,129 @@ class RegionBuilderTest {
             assertEquals(key, result.key());
         }
     }
+
+    // ===== Review follow-ups (Luciferase-8znoq.94, 1gh0v): queue leak, closed pool, running build, Error, close =====
+
+    private static RegionBuilder.BuildRequest request(long id, boolean visible, long timestamp) {
+        return new RegionBuilder.BuildRequest(new RegionId(id, 0), List.of(new Point3f(0.5f, 0.5f, 0.5f)),
+                                              new RegionBounds(0, 0, 0, 1, 1, 1), 0, visible,
+                                              RegionBuilder.BuildType.ESVO, timestamp);
+    }
+
+    /** A finished build used to stay in the priority queue for good: nothing polled it, and the worker never removed it. */
+    @Test
+    void testFinishedBuilds_leaveNoTicketBehind() throws Exception {
+        var held = new HeldExecutor();
+        try (var builder = new RegionBuilder(1, 5, 10, 64, 60_000L, 3, held)) {
+            for (int i = 0; i < 5; i++) {
+                builder.build(request(i, false, i));
+            }
+            var visible = builder.build(request(100, true, 100));   // evicts one invisible build
+            assertEquals(5, builder.queuedTicketCount(), "the evicted ticket left the queue, the other five wait");
+
+            held.runAll();
+
+            assertNotNull(visible.get());
+            assertEquals(0, builder.getQueueDepth());
+            assertEquals(0, builder.queuedTicketCount(), "every finished or evicted build is gone from the queue");
+        }
+    }
+
+    /** The pool refuses the task (it shut down between the closed check and the submit): the ticket is taken back. */
+    @Test
+    void testBuildWhenThePoolRefuses_rollsTheTicketBack() {
+        var held = new HeldExecutor();
+        try (var builder = new RegionBuilder(1, 5, 10, 64, 60_000L, 3, held)) {
+            held.rejectNewTasks();
+
+            var thrown = assertThrows(IllegalStateException.class, () -> builder.build(request(1, false, 1)));
+
+            assertTrue(thrown.getMessage().contains("closed"), thrown.getMessage());
+            assertEquals(0, builder.getQueueDepth(), "the count of the refused build is taken back");
+            assertEquals(0, builder.queuedTicketCount(), "and so is its ticket");
+        }
+    }
+
+    /**
+     * An eviction must pass over a build a worker has already started: counting it out would count it out again
+     * when the worker finishes, and failing its future would fail a build that is running.
+     */
+    @Test
+    void testEviction_skipsABuildThatIsAlreadyRunning() throws Exception {
+        var held = new HeldExecutor();
+        try (var builder = new RegionBuilder(1, 5, 10, 64, 60_000L, 3, held)) {
+            var started = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            builder.afterClaimHook = () -> {
+                started.countDown();
+                try {
+                    release.await(60, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            };
+            var invisible = new ArrayList<CompletableFuture<RegionBuilder.BuiltRegion>>();
+            for (int i = 0; i < 5; i++) {
+                invisible.add(builder.build(request(i, false, i)));   // build 0 is the first eviction candidate
+            }
+            var worker = new Thread(held::runOne);   // claims build 0 and blocks inside the hook
+            worker.start();
+            assertTrue(started.await(60, TimeUnit.SECONDS));
+            builder.afterClaimHook = null;
+
+            var visible = builder.build(request(100, true, 100));   // must evict build 1, not the running build 0
+
+            assertFalse(invisible.get(0).isDone(), "the running build was not touched");
+            var failure = assertThrows(ExecutionException.class, () -> invisible.get(1).get());
+            assertInstanceOf(RegionBuilder.BuildQueueFullException.class, failure.getCause());
+            assertEquals(5, builder.getQueueDepth(), "the running build still counts: 5 - 1 evicted + 1 visible");
+
+            release.countDown();
+            worker.join(60_000);
+            held.runAll();
+
+            assertNotNull(invisible.get(0).get(), "the running build finished normally");
+            assertNotNull(visible.get());
+            assertEquals(0, builder.getQueueDepth(), "each of the five admitted builds left the count exactly once");
+            assertEquals(0, builder.queuedTicketCount());
+        }
+    }
+
+    /** An Error in a worker (NoClassDefFoundError, OutOfMemoryError) must still complete the future its callers wait on. */
+    @Test
+    void testErrorInAWorker_completesTheFuture_andLeavesTheQueueClean() throws Exception {
+        var held = new HeldExecutor();
+        try (var builder = new RegionBuilder(1, 5, 10, 64, 60_000L, 3, held)) {
+            builder.afterClaimHook = () -> { throw new NoClassDefFoundError("scripted"); };
+            var future = builder.build(request(1, true, 1));
+
+            assertTrue(held.runOne());
+
+            assertTrue(future.isCompletedExceptionally(), "the caller's pending mark clears");
+            var failure = assertThrows(ExecutionException.class, future::get);
+            assertInstanceOf(NoClassDefFoundError.class, failure.getCause());
+            assertEquals(0, builder.getQueueDepth());
+            assertEquals(0, builder.queuedTicketCount());
+        }
+    }
+
+    /** close() drops the tasks the pool never ran; the callers waiting on them must be told. */
+    @Test
+    void testClose_failsTheFuturesOfBuildsThatNeverRan() throws Exception {
+        var held = new HeldExecutor();
+        var builder = new RegionBuilder(1, 5, 10, 64, 60_000L, 3, held);
+        var first = builder.build(request(1, true, 1));
+        var second = builder.build(request(2, false, 2));
+
+        builder.close();   // nothing has run: the held tasks are dropped
+
+        assertTrue(first.isCompletedExceptionally());
+        assertTrue(second.isCompletedExceptionally());
+        var failure = assertThrows(ExecutionException.class, first::get);
+        assertInstanceOf(IllegalStateException.class, failure.getCause());
+        assertEquals(0, builder.getQueueDepth());
+        assertEquals(0, builder.queuedTicketCount());
+        held.runAll();   // a dropped task that runs late finds its ticket claimed and does nothing
+        assertEquals(0, builder.getTotalBuilds());
+    }
 }

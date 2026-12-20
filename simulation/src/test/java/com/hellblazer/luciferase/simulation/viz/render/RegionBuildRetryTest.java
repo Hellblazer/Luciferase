@@ -164,6 +164,16 @@ class RegionBuildRetryTest {
                 """);
         }
 
+        /** The client turns its camera back to the region. */
+        void lookBack() {
+            streamer.onMessageInternal(ctx, """
+                {"type": "UPDATE_VIEWPORT", "clientId": "retry-client",
+                 "viewport": {"eye": {"x": 128, "y": 128, "z": 90}, "lookAt": {"x": 128, "y": 128, "z": 128},
+                              "up": {"x": 0, "y": 1, "z": 0}, "fovY": 1.5, "aspectRatio": 1.0,
+                              "nearPlane": 1.0, "farPlane": 2000.0}}
+                """);
+        }
+
         /** A second client that sees the same region. */
         RegionStreamerStreamingTest.FakeWsContext connectSecondClient() {
             var second = new RegionStreamerStreamingTest.FakeWsContext("retry-session-2");
@@ -347,6 +357,86 @@ class RegionBuildRetryTest {
         assertEquals(1L, rig.streamer.buildRetriesExhaustedCount(), "the first run was counted once");
     }
 
+    /**
+     * The backfill builds only dirty regions. A region that is clean (built, then its cache entry evicted) and
+     * whose on-demand builds all fail would be stranded once the retries run out, so exhaustion marks it dirty.
+     */
+    @Test
+    void exhaustedRetries_markTheRegionDirty_soTheBackfillBuildsIt() {
+        rig = new Rig(held -> new ScriptedBuilder(held));
+        assertTrue(rig.stepUntilDelivered());
+        assertFalse(rig.manager.getRegionState(rig.region).dirty().get(), "control: built, so clean");
+        cache.invalidate(rig.key());   // evicted
+        scripted().failure = ScriptedBuilder.Failure.QUEUE_FULL;
+        scripted().failures = Integer.MAX_VALUE;
+        rig.lookAway();                // the viewport diff reports a region once: the client must see it anew
+        rig.cycleAfter(60L);
+        rig.lookBack();
+
+        for (int cycle = 0; cycle < 2 * RegionStreamer.MAX_BUILD_RETRIES + 5; cycle++) {
+            rig.cycleAfter(RegionStreamer.BUILD_RETRY_MAX_MS + 1);
+        }
+
+        assertEquals(1L, rig.streamer.buildRetriesExhaustedCount());
+        assertTrue(rig.manager.getRegionState(rig.region).dirty().get(), "left to the backfill, which sees only dirty regions");
+        scripted().failures = 0;
+        rig.manager.backfillDirtyRegions();
+        rig.held.runAll();
+        assertTrue(cache.get(rig.key()).isPresent(), "the backfill rebuilt the stranded region");
+    }
+
+    /** Once out of retries the streamer stops asking, even if the builder would now succeed. */
+    @Test
+    void exhaustedRegion_isNotAskedAgain_evenWhenTheBuilderWouldNowSucceed() {
+        rigWithScriptedBuilder(ScriptedBuilder.Failure.QUEUE_FULL, Integer.MAX_VALUE);
+        for (int cycle = 0; cycle < 2 * RegionStreamer.MAX_BUILD_RETRIES + 5; cycle++) {
+            rig.cycleAfter(RegionStreamer.BUILD_RETRY_MAX_MS + 1);
+        }
+        int calls = scripted().calls.get();
+        scripted().failures = 0;   // the builder would build now
+
+        for (int cycle = 0; cycle < 5; cycle++) {
+            rig.cycleAfter(RegionStreamer.BUILD_RETRY_MAX_MS + 1);
+            rig.held.runAll();
+        }
+
+        assertEquals(calls, scripted().calls.get(), "an exhausted region is not requested again by the streaming cycle");
+        assertTrue(rig.ctx.sentBinaryFrames.isEmpty());
+    }
+
+    /** Retry state of a region nobody sees is dropped; a new viewer starts a fresh run anyway. */
+    @Test
+    void retryState_ofARegionNobodyViews_isSweptAway() {
+        rigWithScriptedBuilder(ScriptedBuilder.Failure.QUEUE_FULL, Integer.MAX_VALUE);
+        rig.cycleAfter(60L);
+        assertEquals(1, rig.streamer.buildRetryStateCount(), "control: the failed request left retry state");
+
+        rig.lookAway();
+        rig.cycleAfter(60L);
+
+        assertEquals(0, rig.streamer.buildRetryStateCount(), "nobody sees the region, so its retry state is gone");
+    }
+
+    /**
+     * A retry is deferred from a callback thread. If the client turns away and a streaming cycle drains between the
+     * pin and the deferred entry, the entry must still release the pin on its next drain.
+     */
+    @Test
+    void retryDeferredWhileTheClientTurnsAway_doesNotLeakItsPin() {
+        rig = new Rig(held -> new RegionBuilder(1, 5, 10, 64, 60_000L, 3, held));
+        assertTrue(rig.stepUntilDelivered());
+        assertEquals(1, cache.getStats().pinnedCount(), "control: the delivered region is pinned");
+
+        rig.streamer.betweenPinAndDeferHook = () -> {
+            rig.lookAway();
+            rig.streamer.streamingCycle();   // the cycle that drains and unpins runs inside the window
+        };
+        rig.streamer.onBuildNotCompleted(rig.region, true);
+        rig.cycleAfter(60L);                 // the entry published after the window is drained here
+
+        assertEquals(0, cache.getStats().pinnedCount(), "no pin is left for a region the client no longer sees");
+    }
+
     /** Luciferase-n4pik: a failed backfill build is not the streamer's request and must not touch its state. */
     @Test
     void failedBackfillBuild_doesNotClearTheStreamersPendingRequest() {
@@ -374,6 +464,9 @@ class RegionBuildRetryTest {
         cache.put(rig.key(), RegionCache.CachedRegion.from(built, 1000L));   // finished before the request was scheduled
         rig.manager.getRegionState(rig.region).dirty().set(false);
         rig.manager.scheduleBuild(rig.region, true);   // skipped: cached and current
+        // The build held from the first cycle never runs, so the cached frame can reach the client only through the
+        // retry the skipped request asked for. Without the retry the client would wait for a build nobody will do.
+        rig.held.discardAll();
 
         assertTrue(rig.stepUntilDelivered(), "the client must be offered the cached frame it was waiting for");
     }
@@ -402,6 +495,21 @@ class RegionBuildRetryTest {
         assertFalse(rig.manager.getRegionState(rig.region).dirty().get());
         rig.step();
         assertTrue(rig.ctx.sentBinaryFrames.size() > framesBefore, "the client receives the empty frame");
+    }
+
+    /** The last entity of a built region moves to another region: the region is emptied, and its viewers are told. */
+    @Test
+    void entityMovingOutOfASingleEntityRegion_rebuildsTheEmptiedRegionForItsViewers() throws Exception {
+        rig = new Rig(held -> new RegionBuilder(1, 5, 10, 64, 60_000L, 3, held));
+        assertTrue(rig.stepUntilDelivered());
+        assertTrue(nodeCount(cache.get(rig.key()).orElseThrow().builtRegion()) > 0);
+
+        rig.manager.updateEntity("entity-1", 700f, 700f, 700f, "PREY");   // crosses into another region
+
+        assertEquals(1, rig.held.heldCount(), "the emptied region is rebuilt now, not at the backfill");
+        rig.held.runAll();
+        assertEquals(0, nodeCount(cache.get(rig.key()).orElseThrow().builtRegion()),
+                     "the cached frame of the region the entity left has no voxels");
     }
 
     @Test

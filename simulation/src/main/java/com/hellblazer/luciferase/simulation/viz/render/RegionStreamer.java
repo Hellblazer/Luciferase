@@ -74,10 +74,15 @@ public class RegionStreamer implements AutoCloseable {
      * circuit open, build error), counted from the last success or the last new viewer
      * (Luciferase-8znoq.89, Luciferase-n4pik). The wait before each ask grows from
      * {@link #BUILD_RETRY_BASE_MS} (one default streaming interval) and doubles up to
-     * {@link #BUILD_RETRY_MAX_MS}, so the twelve asks span a little over a minute: longer than the 60 s
-     * a circuit breaker stays open by default, and not one build request per cycle for a region that keeps
-     * failing. After the last ask the region is left to the periodic backfill and counted in
-     * {@link #buildRetriesExhaustedCount()}.
+     * {@link #BUILD_RETRY_MAX_MS}, so the twelve asks span 62.7 s (100 ms doubling to the cap: 12.7 s for
+     * the first seven asks, 10 s each for the other five). That is a little longer than the 60 s a circuit
+     * breaker stays open by default, and not one build request per cycle for a region that keeps failing.
+     * The cap equals the period of the backfill, which asks for dirty regions at that rate anyway.
+     * <p>
+     * The schedule is not derived from {@code BuildConfig}: a deployment that raises the breaker's timeout
+     * above about 62 s exhausts the retries before the breaker closes. The region is then marked dirty and the
+     * periodic backfill builds it once the breaker allows, so the region is late, not lost. After the last
+     * ask the region is counted in {@link #buildRetriesExhaustedCount()}.
      */
     static final int MAX_BUILD_RETRIES = 12;
 
@@ -580,6 +585,9 @@ public class RegionStreamer implements AutoCloseable {
     void streamingCycle() {
         var now = clock.currentTimeMillis();
 
+        // Retry state for a region nobody sees any more is dead weight: a new viewer starts a fresh run anyway.
+        buildRetries.keySet().removeIf(id -> !viewedByAnyClient(id));
+
         for (var session : sessions.values()) {
             if (session.state != ClientSessionState.STREAMING) {
                 continue;
@@ -724,6 +732,11 @@ public class RegionStreamer implements AutoCloseable {
         }
     }
 
+    /** Regions with retry state: ones whose builds failed and that someone still views (test and metrics seam). */
+    int buildRetryStateCount() {
+        return buildRetries.size();
+    }
+
     /** Whether any streaming client currently sees the region in its viewport. */
     private boolean viewedByAnyClient(RegionId regionId) {
         for (var session : sessions.values()) {
@@ -763,10 +776,17 @@ public class RegionStreamer implements AutoCloseable {
 
     /** Retry the region for this session on the next streaming cycle, before any newly visible region. */
     private void deferForRetry(ClientSession session, VisibleRegion region) {
-        session.deferred.put(region.regionId(), region);
+        // Pin first, then publish the deferred entry. The streaming thread drains an entry for a region that has
+        // left the view and releases its viewer: published first, a drain between the two lines would find no
+        // viewer to release and the pin added next would be held until the session closed.
         // Still in view, so still protected from eviction until the retry sends it.
         addViewer(session, region.regionId());
+        runOnce(betweenPinAndDeferHook, h -> betweenPinAndDeferHook = null);
+        session.deferred.put(region.regionId(), region);
     }
+
+    /** Test seam: runs once in {@link #deferForRetry} after the viewer is added and before the entry is published. */
+    volatile Runnable betweenPinAndDeferHook;
 
     /**
      * Number of sends deferred so far because a client was at its pending-send limit.
@@ -1055,6 +1075,9 @@ public class RegionStreamer implements AutoCloseable {
                 buildRetriesExhausted.incrementAndGet();
                 log.warn("Region {} build request failed {} times in a row, leaving it to the backfill",
                          regionId, MAX_BUILD_RETRIES + 1);
+                // The backfill rebuilds only dirty regions; a clean region whose cache entry is gone would
+                // otherwise stay empty until a viewer looked away and back.
+                regionManager.markDirty(regionId);
             }
             return;
         }

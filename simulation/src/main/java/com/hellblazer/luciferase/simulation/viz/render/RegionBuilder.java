@@ -280,10 +280,20 @@ public class RegionBuilder implements AutoCloseable {
                     return; // evicted: the evictor already counted it out and failed its future
                 }
                 try {
+                    var claimed = afterClaimHook;
+                    if (claimed != null) {
+                        claimed.run();
+                    }
                     var result = doBuild(request);
                     ticket.future.complete(result);
-                } catch (Exception e) {
-                    ticket.future.completeExceptionally(e);
+                } catch (Throwable t) {
+                    // An Error (NoClassDefFoundError, OutOfMemoryError) must still settle the future: its
+                    // callers' pending marks clear only when it completes. The pool submit() wraps the task in a
+                    // FutureTask that is never read, so an Error rethrown here would vanish: log it instead.
+                    if (t instanceof Error) {
+                        log.error("Build for region {} failed with an Error", request.regionId(), t);
+                    }
+                    ticket.future.completeExceptionally(t);
                 } finally {
                     queueSize.decrementAndGet();
                     buildQueue.remove(ticket);
@@ -486,6 +496,35 @@ public class RegionBuilder implements AutoCloseable {
         return builder.buildFromVoxels(voxels, maxDepth, gridResolution);
     }
 
+    /**
+     * Fail every build the pool dropped without running (shutdownNow after a timeout, or a task that never
+     * started), so no caller waits on a future that will never complete. A build a worker is running is left to
+     * the worker.
+     */
+    private void failQueuedBuilds() {
+        QueuedBuild queued;
+        while ((queued = buildQueue.poll()) != null) {
+            if (queued.state.compareAndSet(QueuedBuild.QUEUED, QueuedBuild.EVICTED)) {
+                queueSize.decrementAndGet();
+                invisibleBuilds.remove(queued);
+                queued.future.completeExceptionally(new IllegalStateException(
+                        "RegionBuilder closed before the build for region " + queued.request.regionId() + " ran"));
+            }
+        }
+    }
+
+    /**
+     * Test seam: runs in the worker after it has claimed a build (QUEUED to RUNNING) and before it builds. A hook
+     * that blocks keeps the build RUNNING, so an eviction can be tried against it; one that throws drives the
+     * worker's failure handling. Null in production.
+     */
+    volatile Runnable afterClaimHook;
+
+    /** Builds still held in the priority queue, finished ones removed (test seam for the queue-leak check). */
+    int queuedTicketCount() {
+        return buildQueue.size();
+    }
+
     @Override
     public void close() {
         if (!closed) {
@@ -499,6 +538,7 @@ public class RegionBuilder implements AutoCloseable {
                 buildPool.shutdownNow();
                 Thread.currentThread().interrupt();
             }
+            failQueuedBuilds();
             log.info("RegionBuilder closed");
         }
     }

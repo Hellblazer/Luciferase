@@ -423,4 +423,50 @@ class AdaptiveRegionManagerTest {
         assertDoesNotThrow(() -> testManager.updateEntity("entity1000", 500f, 500f, 500f, "test"),
                 "Should allow adding entity to different region");
     }
+
+    /**
+     * A change must raise the modification count before it sets the dirty mark. A build that finishes between the
+     * two steps compares the count to the one it started with: with the count already up it keeps the mark; with the
+     * mark set first it would see no change, clear the mark, and the change would be left clean.
+     */
+    @Test
+    void testMarkModified_raisesTheCountBeforeItSetsTheDirtyMark() {
+        var manager = new AdaptiveRegionManager(RenderingServerConfig.testing());
+        manager.updateEntity("e1", 40f, 40f, 40f, "PREY");
+        var region = manager.regionForPosition(40f, 40f, 40f);
+        var state = manager.getRegionState(region);
+        state.dirty().set(false);   // as after a build
+        long before = state.modificationCount().get();
+        var countSeenInTheGap = new java.util.concurrent.atomic.AtomicLong(-1);
+        var dirtySeenInTheGap = new java.util.concurrent.atomic.AtomicBoolean(true);
+        manager.betweenCountAndDirtyHook = () -> {
+            countSeenInTheGap.set(state.modificationCount().get());
+            dirtySeenInTheGap.set(state.dirty().get());
+        };
+
+        manager.updateEntity("e1", 41f, 40f, 40f, "PREY");
+
+        assertEquals(before + 1, countSeenInTheGap.get(), "the count is already up when the mark is still unset");
+        assertFalse(dirtySeenInTheGap.get(), "the dirty mark is not set before the count goes up");
+        assertTrue(state.dirty().get(), "and it is set afterwards");
+    }
+
+    /** An unknown region is ignored and a known one is marked dirty without a change to its entities. */
+    @Test
+    void testMarkDirty_marksARegionWithoutChangingItsEntities() {
+        var manager = new AdaptiveRegionManager(RenderingServerConfig.testing());
+        manager.updateEntity("e1", 40f, 40f, 40f, "PREY");
+        var region = manager.regionForPosition(40f, 40f, 40f);
+        var state = manager.getRegionState(region);
+        state.dirty().set(false);
+        long count = state.modificationCount().get();
+
+        manager.markDirty(new RegionId(999_999L, 2));   // no state: ignored
+        assertFalse(state.dirty().get());
+        manager.markDirty(region);
+
+        assertTrue(state.dirty().get());
+        assertEquals(count, state.modificationCount().get(), "no entity changed, so a build in flight is not stale");
+        assertEquals(1, state.entities().size());
+    }
 }
