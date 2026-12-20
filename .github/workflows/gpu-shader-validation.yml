@@ -1,8 +1,11 @@
 name: GPU Shader Validation
 
+# Pull requests are the gate. A push to a feature branch is not a trigger: the pull request
+# run tests the same tree, and both ran on every push (Luciferase-8znoq.54, cost discipline).
+# Main still runs after a merge, because nothing requires a pull request to be up to date.
 on:
   push:
-    branches: [main, 'feature/**']
+    branches: [main]
     paths:
       - 'render/src/main/resources/shaders/**'
       # GL compute renderers + their tests run under the Mesa software-GL job (Luciferase-ai9tw),
@@ -28,6 +31,12 @@ on:
       - 'render/pom.xml'
       - 'pom.xml'
       - '.github/workflows/gpu-shader-validation.yml'
+
+# One run per ref at a time; a new push to a pull request cancels the run in flight,
+# a run on main is never cancelled (Luciferase-8znoq.54).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   validate-shaders:
@@ -93,6 +102,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      # gh cache list, to wait for maven.yml's compile job to save its cache (below).
+      actions: read
     env:
       MESA_GL_VERSION_OVERRIDE: 4.5
       LIBGL_ALWAYS_SOFTWARE: 1
@@ -140,13 +151,52 @@ jobs:
       - name: Maven wrapper distribution
         uses: ./.github/actions/maven-wrapper
 
-      - name: Cache Maven packages
-        uses: actions/cache@v5
+      # Luciferase-8znoq.83. This job used to keep its own cache keyed on the poms. After a pom
+      # change it restored a stale entry and downloaded the changed artifacts from Maven
+      # Central (3 artifacts on one run, 60 after a plugin bump; one run failed on a 429).
+      # maven.yml's compile job resolves them once per commit and saves
+      # luciferase-maven-<sha>; both workflows run on the same github.sha for one event, so
+      # this job restores that entry. actions/cache versions an entry by its path list, so the
+      # path list below is identical to maven.yml's.
+      # Restore only: a save here under the same key would win the race against maven.yml's
+      # compile job, and the test jobs would then restore this job's partial ~/.m2.
+      # maven.yml needs about two minutes to save, and this job reaches the step in about one,
+      # so wait for the entry (bounded). maven.yml runs on pull requests and on main only; on
+      # a push to any other branch there is no entry to wait for. When the wait times out the
+      # restore falls back to the newest entry (restore-keys) and only what changed is
+      # downloaded, as before.
+      - name: Wait for the Maven cache that maven.yml saves for this commit
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_KEY: luciferase-maven-${{ github.sha }}
+        run: |
+          # A failing gh call (a missing `actions: read`, a rate limit) fails the step at once and
+          # prints gh's message; only "no entry yet" is waited out.
+          for attempt in $(seq 1 24); do
+            n=$(gh cache list --repo "$GITHUB_REPOSITORY" --key "$CACHE_KEY" --json key --jq 'length') || {
+              echo "::error::gh cache list failed (is 'actions: read' granted to this job?)"
+              exit 1
+            }
+            if [ "$n" -ge 1 ]; then
+              echo "cache $CACHE_KEY present after $attempt check(s)"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::warning::cache $CACHE_KEY not saved within 4 minutes (maven.yml compile failed or is slow); restoring the newest entry instead"
+
+      - name: Restore Maven cache saved by maven.yml
+        uses: actions/cache/restore@v5
         with:
-          path: ~/.m2/repository
-          key: ${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          path: |
+            ~/.m2/repository
+            **/target/
+          key: luciferase-maven-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-maven-
+            luciferase-maven-${{ github.ref }}-
+            luciferase-maven-refs/heads/main-
+            luciferase-maven-
 
       - name: Configure Maven for GitHub Packages
         run: |
@@ -183,7 +233,9 @@ jobs:
           # its own SharedLibraryExtractPath, Luciferase-8znoq.77); what remains is a GLFW init
           # failure seen when two forks share one display (Luciferase-8znoq.82, cause not yet
           # confirmed). Revisit this flag once that cause is known.
-          RUN_GPU_TESTS=true ./mvnw test -pl render -am -Dgroups=gl-software -Drender.forkCount=1
+          # clean: the restored **/target/ may hold another commit's classes (restore-keys
+          # fallback), and this job compiles from source as it did before the shared cache.
+          RUN_GPU_TESTS=true ./mvnw clean test -pl render -am -Dgroups=gl-software -Drender.forkCount=1
 
           # Gate-integrity guard (Luciferase-ai9tw): Surefire returns BUILD SUCCESS for 0 tests
           # (no @Tag match) AND counts an Assumptions-skip as run-but-skipped, so a missing Mesa
@@ -216,7 +268,12 @@ jobs:
           if ! pgrep -x Xvfb >/dev/null; then Xvfb :99 -screen 0 1024x768x24 & fi
           sleep 2
 
-          RUN_GPU_TESTS=true ./mvnw test -pl render -am -Dtest=ESVTGPUIntegrationTest -q
+          # -am puts common and the other upstream modules in the reactor first; none of them has
+          # a class named like -Dtest, and surefire fails such a module with "No tests matching
+          # pattern" before it reaches render. That is why this step failed on every run before
+          # 2026-12-20 and never ran the test (Luciferase-8znoq.54). failIfNoSpecifiedTests=false
+          # lets those modules pass; the next step requires that the test actually executed.
+          RUN_GPU_TESTS=true ./mvnw test -pl render -am -Dtest=ESVTGPUIntegrationTest -Dsurefire.failIfNoSpecifiedTests=false -q
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -227,7 +284,21 @@ jobs:
         run: |
           case "$ESVT_OUTCOME" in
             success)
-              echo "ESVTGPUIntegrationTest (best-effort, non-gating): PASSED" >> "$GITHUB_STEP_SUMMARY" ;;
+              # A pass over nothing is not a pass: count what the report says executed.
+              tests=0; skipped=0
+              shopt -s nullglob
+              for f in render/target/surefire-reports/TEST-*ESVTGPUIntegrationTest.xml; do
+                t=$(grep -oP 'tests="\K[0-9]+' "$f" | head -1)
+                k=$(grep -oP 'skipped="\K[0-9]+' "$f" | head -1)
+                tests=$((tests + ${t:-0})); skipped=$((skipped + ${k:-0}))
+              done
+              executed=$((tests - skipped))
+              if [ "$executed" -ge 1 ]; then
+                echo "ESVTGPUIntegrationTest (best-effort, non-gating): PASSED ($executed executed, $skipped skipped)" >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo "ESVTGPUIntegrationTest (best-effort, non-gating): the step succeeded but no test executed (tests=$tests skipped=$skipped). Nothing was learned about this test." >> "$GITHUB_STEP_SUMMARY"
+                echo "::warning::ESVTGPUIntegrationTest executed no test (tests=$tests skipped=$skipped)"
+              fi ;;
             failure)
               echo "ESVTGPUIntegrationTest (best-effort, non-gating): FAILED. Software-GL output varies; this does not fail the job." >> "$GITHUB_STEP_SUMMARY"
               echo "::warning::ESVTGPUIntegrationTest failed (non-gating); see job summary" ;;

@@ -5,7 +5,11 @@ name: Multi-Vendor GPU Testing
 # 3-Tier Testing Strategy:
 # - Tier 1 (CI): Kernel compilation tests (no GPU needed) - runs on every push
 # - Tier 2 (Local): GPU execution tests (conditional on RUN_GPU_TESTS=true)
-# - Tier 3 (Nightly): Vendor-specific tests (conditional on GPU_VENDOR env var)
+# - Tier 3 (self-hosted GPU runners): Vendor-specific tests (conditional on GPU_VENDOR env var).
+#   The jobs are commented out below. The nightly cron was removed (Luciferase-8znoq.62): its only
+#   live job, Tier 1, re-tested an unchanged tree every day, and the path-filtered push and pull
+#   request triggers already cover every change. Restore a `schedule:` trigger together with the
+#   Tier 2/3 jobs, which are what a schedule would be for.
 #
 # Target: >90% consistency across NVIDIA, AMD, Intel, Apple GPUs
 
@@ -23,9 +27,6 @@ on:
       - 'render/src/main/java/com/hellblazer/luciferase/esvo/gpu/**'
       - 'render/src/test/java/com/hellblazer/luciferase/esvo/gpu/**'
       - 'render/src/main/resources/kernels/**'
-  schedule:
-    # Run nightly at 2 AM UTC (Tier 3 tests on self-hosted runners)
-    - cron: '0 2 * * *'
   workflow_dispatch:
     inputs:
       run_gpu_tests:
@@ -36,6 +37,12 @@ on:
         options:
           - 'true'
           - 'false'
+
+# One run per ref at a time; a new push to a pull request cancels the run in flight,
+# any other run finishes (Luciferase-8znoq.54, ci-cost-discipline).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # ==================== Tier 1: CI Compilation Tests (Always runs, no GPU needed) ====================
@@ -254,10 +261,10 @@ jobs:
   #         name: tier2-apple-results
   #         path: render/target/surefire-reports/
 
-  # ==================== Tier 3: Nightly Vendor-Specific Tests (Full test suite per vendor) ====================
+  # ==================== Tier 3: Vendor-Specific Tests (Full test suite per vendor) ====================
   #
   # NOTE: Tier 3 tests run the full vendor-specific test suite (16+ tests per vendor)
-  # Only triggered on schedule (nightly) and requires self-hosted runners with GPU labels
+  # Would run on workflow_dispatch only (the nightly schedule was removed, Luciferase-8znoq.62) and requires self-hosted runners with GPU labels
   #
   # Uncomment when self-hosted runners are available
 

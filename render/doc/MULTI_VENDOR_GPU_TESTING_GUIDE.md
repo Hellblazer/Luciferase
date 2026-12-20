@@ -48,7 +48,7 @@ Do not run GPU tests inside the sandbox.
 
 - A CI job on `ubuntu-latest` runs the Tier 1 compile tests and `GPUVendorDetectorTest`, `MultiVendorConsistencyTest`, and `MultiVendorConsistencyReportTest`.
 - Per-vendor GPU jobs are commented out. They need self-hosted runners labelled `gpu-nvidia`, `gpu-amd`, `gpu-intel`, and `gpu-apple`.
-- A nightly schedule and a `workflow_dispatch` input are present in the file.
+- Path-filtered push and pull request triggers and a `workflow_dispatch` input are present in the file. The nightly schedule was removed on 2026-12-20 (Luciferase-8znoq.62): it re-tested an unchanged tree every day.
 
 ## Vendor detection
 

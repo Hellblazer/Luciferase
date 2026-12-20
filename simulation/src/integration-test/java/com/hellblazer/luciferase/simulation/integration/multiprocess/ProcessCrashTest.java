@@ -41,7 +41,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @Tag("integration")
 @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-    disabledReason = "Multi-process integration test: spawns child JVMs and forces crashes; CI scheduling makes timing assertions non-deterministic. Tracked: Luciferase-nz5.")
+    disabledReason = "Multi-process integration test: spawns child JVMs and forces crashes; CI scheduling makes timing assertions non-deterministic. See simulation/doc/DISABLED_TESTS_POLICY.md.")
 public class ProcessCrashTest {
 
     private final List<Process> processes = new ArrayList<>();

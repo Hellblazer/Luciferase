@@ -1,0 +1,4 @@
+# actionlint configuration: labels of the self-hosted runner pool (host hellmini)
+self-hosted-runner:
+  labels:
+    - lab-mac-m

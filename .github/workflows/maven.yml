@@ -6,16 +6,66 @@ on:
   pull_request:
     branches: [main]
 
-# Cancel in-flight runs on the same ref when a new commit lands. Saves CI
-# minutes on rapid PR pushes; main branch runs are not cancelled
-# (cancel-in-progress only applies within a single concurrency group, and
-# each main push starts its own group via the SHA in the ref).
+# One run per ref at a time (concurrency.group below is workflow + ref).
+# Pull requests: a new push cancels the run in flight for that PR, which saves
+# minutes on rapid pushes. Main: a running run is never cancelled, because
+# cancel-in-progress is false there. Main runs queue behind it instead, and GitHub
+# keeps only the newest pending run: a burst of merges (three on 2026-12-16, #299,
+# #306 and #310) is covered by the run of the last one, a tree that contains every
+# earlier merge, and the runs of the earlier merges are cancelled while pending.
+# Every main commit is therefore inside some finished run, but a merge inside a
+# burst has no run of its own (Luciferase-8znoq.62).
+# The documentation-only skip below keeps that promise: on a push, the `changes` job
+# classifies the diff since the last commit whose run had both its compile and build-status
+# jobs succeed (the last commit that was built and passed), not since the previous push,
+# which a replaced pending run may never have built.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Documentation-only changes need no build (Luciferase-8znoq.62): a pull request or a
+  # push whose every changed file is documentation skips compile and the five test jobs.
+  # The skip is a job-level `if`, not a workflow-level paths-ignore, so build-status
+  # still runs and reports: if branch protection ever requires build-status, a
+  # documentation-only pull request still gets a result instead of a check that never
+  # reports. build-status asserts that every test job was skipped in that case, and
+  # that none was skipped when code changed.
+  # The rules, the choice of base and their fixtures are in scripts/classify-changes.sh and
+  # scripts/test-classify-changes.sh. Anything that cannot be established counts as code.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # gh api, to find the last run whose compile and build-status jobs both succeeded (push events).
+      actions: read
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+
+    steps:
+      # Depth 2: on a pull request the merge commit and its first parent (the base branch
+      # tip). On a push the last built commit is fetched by sha when it is needed.
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Classify the changed files
+        id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          out=$(scripts/classify-changes.sh --event "$EVENT" 2> "$RUNNER_TEMP/why.txt") || out=code=true
+          cat "$RUNNER_TEMP/why.txt"
+          case "$out" in code=true | code=false) ;; *) out=code=true ;; esac
+          echo "$out" >> "$GITHUB_OUTPUT"
+          echo "changes: $out ($(tail -n 1 "$RUNNER_TEMP/why.txt"))" >> "$GITHUB_STEP_SUMMARY"
+
   compile:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -34,6 +84,11 @@ jobs:
           scripts/test-check-test-floors.sh
           scripts/test-weekly-report-summary.sh
           scripts/test-refcheck.sh
+          scripts/test-classify-changes.sh
+          scripts/test-check-build-status.sh
+          scripts/test-perf-baseline-check.sh
+          scripts/test-check-selfhosted-workflows.sh
+          python3 -I scripts/check_selfhosted_workflows.py --expect-selfhosted 1
           scripts/check-ci-coverage.sh
 
       - uses: graalvm/setup-graalvm@v1
@@ -134,6 +189,10 @@ jobs:
       - name: Maven wrapper distribution
         uses: ./.github/actions/maven-wrapper
 
+      # Exact key only, and a miss fails the job. surefire:test does not compile, so a
+      # fallback entry from another commit (restore-keys) would silently run that commit's
+      # classes against this commit's sources. After the entry is evicted, "Re-run failed
+      # jobs" fails here on the cache miss; "Re-run all jobs" rebuilds it and is the remedy.
       - name: Restore Maven cache from compile job
         uses: actions/cache@v5
         with:
@@ -141,11 +200,7 @@ jobs:
             ~/.m2/repository
             **/target/
           key: luciferase-maven-${{ github.sha }}
-          restore-keys: |
-            luciferase-maven-${{ github.ref }}-
-            luciferase-maven-refs/heads/main-
-            luciferase-maven-
-          fail-on-cache-miss: false
+          fail-on-cache-miss: true
 
       - name: Configure Maven for GitHub Packages
         run: |
@@ -183,7 +238,7 @@ jobs:
           export DISPLAY=:99.0
           # -Pci-batch-1 sets surefire <includes> for this batch's packages.
           # Unlike -Dtest, <includes> composes with excludedGroups so
-          # @Tag("performance") tests are correctly skipped. See Luciferase-nz5.
+          # @Tag("performance") tests are correctly skipped. Tracker: Luciferase-8znoq.54. History: Luciferase-nz5 (closed).
           xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-1 -Dtest.forks=4 --file pom.xml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -222,6 +277,10 @@ jobs:
       - name: Maven wrapper distribution
         uses: ./.github/actions/maven-wrapper
 
+      # Exact key only, and a miss fails the job. surefire:test does not compile, so a
+      # fallback entry from another commit (restore-keys) would silently run that commit's
+      # classes against this commit's sources. After the entry is evicted, "Re-run failed
+      # jobs" fails here on the cache miss; "Re-run all jobs" rebuilds it and is the remedy.
       - name: Restore Maven cache from compile job
         uses: actions/cache@v5
         with:
@@ -229,11 +288,7 @@ jobs:
             ~/.m2/repository
             **/target/
           key: luciferase-maven-${{ github.sha }}
-          restore-keys: |
-            luciferase-maven-${{ github.ref }}-
-            luciferase-maven-refs/heads/main-
-            luciferase-maven-
-          fail-on-cache-miss: false
+          fail-on-cache-miss: true
 
       - name: Configure Maven for GitHub Packages
         run: |
@@ -271,7 +326,7 @@ jobs:
           export DISPLAY=:99.0
           # -Pci-batch-2: surefire <includes> compose with excludedGroups,
           # and the module's <excludes> still drops multiprocess integration
-          # tests; weekly-integration.yml runs them. See Luciferase-nz5.
+          # tests; weekly-integration.yml runs them. Tracker: Luciferase-8znoq.54. History: Luciferase-nz5 (closed).
           xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-2 -Dtest.forks=4 --file pom.xml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -310,6 +365,10 @@ jobs:
       - name: Maven wrapper distribution
         uses: ./.github/actions/maven-wrapper
 
+      # Exact key only, and a miss fails the job. surefire:test does not compile, so a
+      # fallback entry from another commit (restore-keys) would silently run that commit's
+      # classes against this commit's sources. After the entry is evicted, "Re-run failed
+      # jobs" fails here on the cache miss; "Re-run all jobs" rebuilds it and is the remedy.
       - name: Restore Maven cache from compile job
         uses: actions/cache@v5
         with:
@@ -317,11 +376,7 @@ jobs:
             ~/.m2/repository
             **/target/
           key: luciferase-maven-${{ github.sha }}
-          restore-keys: |
-            luciferase-maven-${{ github.ref }}-
-            luciferase-maven-refs/heads/main-
-            luciferase-maven-
-          fail-on-cache-miss: false
+          fail-on-cache-miss: true
 
       - name: Configure Maven for GitHub Packages
         run: |
@@ -357,7 +412,7 @@ jobs:
       - name: Test Batch 3 (Causality + migration + grid coordination)
         run: |
           export DISPLAY=:99.0
-          # -Pci-batch-3. See Luciferase-nz5.
+          # -Pci-batch-3. Tracker: Luciferase-8znoq.54. History: Luciferase-nz5 (closed).
           xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-3 -Dtest.forks=4 --file pom.xml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -396,6 +451,10 @@ jobs:
       - name: Maven wrapper distribution
         uses: ./.github/actions/maven-wrapper
 
+      # Exact key only, and a miss fails the job. surefire:test does not compile, so a
+      # fallback entry from another commit (restore-keys) would silently run that commit's
+      # classes against this commit's sources. After the entry is evicted, "Re-run failed
+      # jobs" fails here on the cache miss; "Re-run all jobs" rebuilds it and is the remedy.
       - name: Restore Maven cache from compile job
         uses: actions/cache@v5
         with:
@@ -403,11 +462,7 @@ jobs:
             ~/.m2/repository
             **/target/
           key: luciferase-maven-${{ github.sha }}
-          restore-keys: |
-            luciferase-maven-${{ github.ref }}-
-            luciferase-maven-refs/heads/main-
-            luciferase-maven-
-          fail-on-cache-miss: false
+          fail-on-cache-miss: true
 
       - name: Configure Maven for GitHub Packages
         run: |
@@ -440,97 +495,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y xvfb libgl1 libgl1-mesa-dri libglu1-mesa libxrandr2 libxcursor1 libxinerama1 libxi6 libxxf86vm1
 
-      - name: Test Batch 4 (Distributed systems + network + Delos integration)
+      - name: Test Batch 4 (Distributed systems + network + Delos integration + consensus committee + ghost layer)
         run: |
           export DISPLAY=:99.0
-          # -Pci-batch-4. See Luciferase-nz5.
+          # -Pci-batch-4. Tracker: Luciferase-8znoq.54. History: Luciferase-nz5 (closed).
           xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-4 -Dtest.forks=4 --file pom.xml
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
-
-      # Per-module executed-test counts for the floor check in build-status
-      # (scripts/check_test_floors.py). Runs even when the tests failed; the job
-      # result is judged by build-status, a missing or empty report set by the floor check.
-      - name: Summarize surefire reports
-        id: summary
-        if: always()
-        run: scripts/check-test-floors.sh summarize --job ${{ github.job }} --github-output >> "$GITHUB_OUTPUT"
-
-  test-batch-5:
-    needs: compile
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    outputs:
-      summary: ${{ steps.summary.outputs.summary }}
-    permissions:
-      contents: read
-    env:
-      CI: true
-
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-
-      - uses: graalvm/setup-graalvm@v1
-        with:
-          java-version: '25'
-          distribution: 'graalvm'
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Maven wrapper distribution
-        uses: ./.github/actions/maven-wrapper
-
-      - name: Restore Maven cache from compile job
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/.m2/repository
-            **/target/
-          key: luciferase-maven-${{ github.sha }}
-          restore-keys: |
-            luciferase-maven-${{ github.ref }}-
-            luciferase-maven-refs/heads/main-
-            luciferase-maven-
-          fail-on-cache-miss: false
-
-      - name: Configure Maven for GitHub Packages
-        run: |
-          mkdir -p ~/.m2
-          cat > ~/.m2/settings.xml <<EOF
-          <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"
-                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-                    xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0
-                                        https://maven.apache.org/xsd/settings-1.0.0.xsd">
-            <servers>
-              <server>
-                <id>github</id>
-                <username>\${env.GITHUB_ACTOR}</username>
-                <password>\${env.GITHUB_TOKEN}</password>
-              </server>
-              <server>
-                <id>github-prime-mover</id>
-                <username>\${env.GITHUB_ACTOR}</username>
-                <password>\${env.PACKAGES_TOKEN}</password>
-              </server>
-            </servers>
-          </settings>
-          EOF
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
-
-      - name: Install native dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y xvfb libgl1 libgl1-mesa-dri libglu1-mesa libxrandr2 libxcursor1 libxinerama1 libxi6 libxxf86vm1
-
-      - name: Test Batch 5 (Consensus committee + demo + ghost layer)
-        run: |
-          export DISPLAY=:99.0
-          # -Pci-batch-5. See Luciferase-nz5.
-          xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-5 -Dtest.forks=4 --file pom.xml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
@@ -568,6 +537,10 @@ jobs:
       - name: Maven wrapper distribution
         uses: ./.github/actions/maven-wrapper
 
+      # Exact key only, and a miss fails the job. surefire:test does not compile, so a
+      # fallback entry from another commit (restore-keys) would silently run that commit's
+      # classes against this commit's sources. After the entry is evicted, "Re-run failed
+      # jobs" fails here on the cache miss; "Re-run all jobs" rebuilds it and is the remedy.
       - name: Restore Maven cache from compile job
         uses: actions/cache@v5
         with:
@@ -575,11 +548,7 @@ jobs:
             ~/.m2/repository
             **/target/
           key: luciferase-maven-${{ github.sha }}
-          restore-keys: |
-            luciferase-maven-${{ github.ref }}-
-            luciferase-maven-refs/heads/main-
-            luciferase-maven-
-          fail-on-cache-miss: false
+          fail-on-cache-miss: true
 
       - name: Configure Maven for GitHub Packages
         run: |
@@ -625,7 +594,13 @@ jobs:
           # GLFW_PLATFORM_UNAVAILABLE fit that (the mechanism itself is not shown). Two JVMs looping glfwInit/window/glfwTerminate on one
           # xvfb-run -a display failed 24 times in 3200 iterations by default and 0 times in 3200 with
           # -noreset (scratch/8znoq.82-xvfb-noreset, run 50330651555).
-          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" ./mvnw -batch-mode surefire:test -pl grpc,common,lucien,lucien-distributed,sentry,render,portal "-Drender.excludedGroups= | memory-intensive" "-Dportal.excludedGroups= | javafx" --file pom.xml
+          # -Dtest.forks=4 (Luciferase-aubon): the root pom's 15 forks over-commit a 4-vCPU runner.
+          # It reaches grpc, common, lucien, lucien-distributed, sentry and portal; render
+          # sets its own render.forkCount (2) and ignores test.forks. See the fork-count
+          # section of .github/CI_PERFORMANCE_METRICS.md for what was measured.
+          # tee keeps the Maven log for the timing step below; pipefail keeps Maven's exit code.
+          set -o pipefail
+          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" ./mvnw -batch-mode surefire:test -pl grpc,common,lucien,lucien-distributed,sentry,render,portal -Dtest.forks=4 "-Drender.excludedGroups= | memory-intensive" "-Dportal.excludedGroups= | javafx" --file pom.xml 2>&1 | tee "$RUNNER_TEMP/other-modules.log"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
@@ -644,6 +619,43 @@ jobs:
             render/target/hs_err*
           retention-days: 7
 
+      # Evidence for the fork-count question (Luciferase-aubon). It only reports: a report file that
+      # cannot be parsed (a truncated TEST-*.xml) is counted and skipped, and the step never exits
+      # non-zero, so it cannot turn a green job red. The 15-fork history is five main runs of
+      # 2026-12-20: lucien 4:12 to 7:14, summed class time 959 to 1669 s, longest class
+      # PyramidNeighborParityTest 241 to 418 s. See the fork-count section of .github/CI_PERFORMANCE_METRICS.md.
+      - name: Report lucien timing
+        if: always()
+        run: |
+          python3 -I - <<'PY' >> "$GITHUB_STEP_SUMMARY" || true
+          import glob, os, re
+          import xml.etree.ElementTree as ET
+          try:
+              log_path = os.path.join(os.environ.get("RUNNER_TEMP", "."), "other-modules.log")
+              log = open(log_path, errors="replace").read() if os.path.exists(log_path) else ""
+              m = re.search(r"Lucien - Asset Stewardship[ .]+\w+ \[\s*([^\]]+?)\s*\]", log)
+              total, classes, slowest, unreadable = 0.0, 0, (0.0, None), 0
+              for f in glob.glob("lucien/target/surefire-reports/TEST-*.xml"):
+                  try:
+                      suite = ET.parse(f).getroot()
+                      secs = float(suite.get("time", "0"))
+                  except (ET.ParseError, OSError, ValueError):
+                      unreadable += 1
+                      continue
+                  total += secs
+                  classes += 1
+                  if secs > slowest[0]:
+                      slowest = (secs, suite.get("name", "?").rsplit(".", 1)[-1])
+              print("### lucien timing at 4 forks (Luciferase-aubon)")
+              print(f"- Reactor Summary, lucien: {m.group(1) if m else 'not found in the log'} (15 forks: 4:12 to 7:14)")
+              print(f"- summed class time over {classes} classes: {total:.0f} s (15 forks: 959 to 1669 s)")
+              print(f"- slowest class: {slowest[1] or 'none'} {slowest[0]:.0f} s (15 forks: PyramidNeighborParityTest, 241 to 418 s, before it was split)")
+              if unreadable:
+                  print(f"- {unreadable} report file(s) could not be parsed and are not counted")
+          except Exception as e:  # a report must never fail the job
+              print(f"lucien timing report failed: {e!r}")
+          PY
+
       # Per-module executed-test counts for the floor check in build-status
       # (scripts/check_test_floors.py). Runs even when the tests failed; the job
       # result is judged by build-status, a missing or empty report set by the floor check.
@@ -653,7 +665,7 @@ jobs:
         run: scripts/check-test-floors.sh summarize --job ${{ github.job }} --github-output >> "$GITHUB_OUTPUT"
 
   build-status:
-    needs: [test-batch-1, test-batch-2, test-batch-3, test-batch-4, test-batch-5, test-other-modules]
+    needs: [changes, test-batch-1, test-batch-2, test-batch-3, test-batch-4, test-other-modules]
     runs-on: ubuntu-latest
     if: always()
     permissions:
@@ -667,40 +679,31 @@ jobs:
         with:
           fetch-depth: 2
 
+      # The verdict, with its fixtures, is scripts/check-build-status.sh.
       - name: Check Test Results
-        run: |
-          if [ "${{ needs.test-batch-1.result }}" != "success" ] || \
-             [ "${{ needs.test-batch-2.result }}" != "success" ] || \
-             [ "${{ needs.test-batch-3.result }}" != "success" ] || \
-             [ "${{ needs.test-batch-4.result }}" != "success" ] || \
-             [ "${{ needs.test-batch-5.result }}" != "success" ] || \
-             [ "${{ needs.test-other-modules.result }}" != "success" ]; then
-            echo "❌ Build FAILED: One or more test jobs failed"
-            echo "  test-batch-1 (bubble/behavior/metrics/lifecycle): ${{ needs.test-batch-1.result }}"
-            echo "  test-batch-2 (von/transport/topology): ${{ needs.test-batch-2.result }}"
-            echo "  test-batch-3 (causality/migration): ${{ needs.test-batch-3.result }}"
-            echo "  test-batch-4 (distributed): ${{ needs.test-batch-4.result }}"
-            echo "  test-batch-5 (consensus/ghost): ${{ needs.test-batch-5.result }}"
-            echo "  test-other-modules: ${{ needs.test-other-modules.result }}"
-            exit 1
-          fi
-          echo "✅ Build GREEN: All tests passed successfully"
-          echo "  test-batch-1: ✅"
-          echo "  test-batch-2: ✅"
-          echo "  test-batch-3: ✅"
-          echo "  test-batch-4: ✅"
-          echo "  test-batch-5: ✅"
-          echo "  test-other-modules: ✅"
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          BATCH1: ${{ needs.test-batch-1.result }}
+          BATCH2: ${{ needs.test-batch-2.result }}
+          BATCH3: ${{ needs.test-batch-3.result }}
+          BATCH4: ${{ needs.test-batch-4.result }}
+          OTHER: ${{ needs.test-other-modules.result }}
+        run: scripts/check-build-status.sh
 
       # Executed tests (tests minus skipped) per module, summed over the test jobs,
       # against .github/test-floors.json. Catches tests lost by selection (tag,
       # excludedGroups, module excludes, rename, @Disabled) that check-ci-coverage
       # cannot see (Luciferase-8znoq.52). Fails when a job's reports are missing or empty.
+      # Not run for a documentation-only change: no test job ran, so there are no
+      # reports to count, and check-test-floors would fail on every job. The `changes`
+      # entry is dropped from needs because it publishes no test summary.
       - name: Check per-module test floors
+        if: needs.changes.outputs.code == 'true'
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
-          printf '%s' "$NEEDS_JSON" > "$RUNNER_TEMP/needs.json"
+          printf '%s' "$NEEDS_JSON" | jq 'del(.changes)' > "$RUNNER_TEMP/needs.json"
           args=()
           if [ "${{ github.event_name }}" = pull_request ]; then
             # What the PR changed among test sources, poms and this workflow: a count above
