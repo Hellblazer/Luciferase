@@ -28,6 +28,11 @@ import java.util.List;
  * @param performance          Performance tuning configuration (timeouts, buffer sizes, cache parameters)
  * @param worldMin             Minimum world coordinate on each axis (default 0.0)
  * @param worldMax             Maximum world coordinate on each axis (default 1024.0)
+ * @param bindHost             Address the HTTP and WebSocket listener binds to; null or blank means loopback
+ *                             ({@value #DEFAULT_BIND_HOST}), so the server is reachable from this machine only.
+ *                             Set it to a host or interface address to expose the server, or to
+ *                             {@value #WILDCARD_BIND_HOST} to listen on every interface. Behind a non-loopback
+ *                             bind, enable TLS and an API key ({@link #validate()}).
  * @author hal.hildebrand
  */
 public record RenderingServerConfig(
@@ -41,8 +46,59 @@ public record RenderingServerConfig(
     StreamingConfig streaming,
     PerformanceConfig performance,
     float worldMin,
-    float worldMax
+    float worldMax,
+    String bindHost
 ) {
+    /** Bind address used when {@code bindHost} is not set: loopback, as for the VON socket transport. */
+    public static final String DEFAULT_BIND_HOST = "127.0.0.1";
+
+    /** Bind address that listens on every interface. Never the default; it must be configured. */
+    public static final String WILDCARD_BIND_HOST = "0.0.0.0";
+
+    /**
+     * Same as the canonical constructor with no bind host, so the server binds loopback.
+     */
+    public RenderingServerConfig(int port, List<UpstreamConfig> upstreams, int regionLevel, SecurityConfig security,
+                                 CacheConfig cache, BuildConfig build, int maxEntitiesPerRegion,
+                                 StreamingConfig streaming, PerformanceConfig performance,
+                                 float worldMin, float worldMax) {
+        this(port, upstreams, regionLevel, security, cache, build, maxEntitiesPerRegion, streaming,
+             performance, worldMin, worldMax, null);
+    }
+
+    public RenderingServerConfig {
+        if (bindHost != null && bindHost.isBlank()) {
+            bindHost = null;
+        }
+    }
+
+    /**
+     * The address the listener binds to: the configured {@code bindHost}, or loopback when none is set.
+     */
+    public String effectiveBindHost() {
+        return bindHost != null ? bindHost : DEFAULT_BIND_HOST;
+    }
+
+    /**
+     * Whether the listener accepts connections from other machines: true unless the effective bind host
+     * is a loopback address.
+     */
+    public boolean exposedBeyondLoopback() {
+        try {
+            return !java.net.InetAddress.getByName(effectiveBindHost()).isLoopbackAddress();
+        } catch (java.net.UnknownHostException e) {
+            return true;   // an unresolvable name is not known to be loopback
+        }
+    }
+
+    /**
+     * Copy of this configuration that binds to {@code host}; null or blank restores the loopback default.
+     */
+    public RenderingServerConfig withBindHost(String host) {
+        return new RenderingServerConfig(port, upstreams, regionLevel, security, cache, build,
+                                         maxEntitiesPerRegion, streaming, performance, worldMin, worldMax, host);
+    }
+
     /**
      * Validate configuration for cross-field consistency.
      * <p>

@@ -5,7 +5,7 @@
 
 ## Overview
 
-`RenderingServerConfig` is an immutable record. It holds the listen port, the upstream list, the region level, and five sub-records: `SecurityConfig`, `CacheConfig`, `BuildConfig`, `StreamingConfig` and `PerformanceConfig`. The record also has `maxEntitiesPerRegion`, `worldMin` and `worldMax`. Sub-records have no `with*` methods. To change one value, construct a new record.
+`RenderingServerConfig` is an immutable record. It holds the listen port, the upstream list, the region level, and five sub-records: `SecurityConfig`, `CacheConfig`, `BuildConfig`, `StreamingConfig` and `PerformanceConfig`. The record also has `maxEntitiesPerRegion`, `worldMin`, `worldMax` and `bindHost`. Sub-records have no `with*` methods. To change one value, construct a new record.
 
 ## Factory methods
 
@@ -31,9 +31,12 @@ public record RenderingServerConfig(
     StreamingConfig streaming,
     PerformanceConfig performance,
     float worldMin,                  // world bounds, applied to all axes
-    float worldMax
+    float worldMax,
+    String bindHost                  // listen address; null or blank = loopback (127.0.0.1)
 )
 ```
+
+The constructor without `bindHost` (the first eleven components) is still available and means loopback.
 
 | Field | `secureDefaults` | `testing` | Enforced |
 |-------|------------------|-----------|----------|
@@ -41,6 +44,15 @@ public record RenderingServerConfig(
 | `regionLevel` | 4 (16 per axis) | 2 (4 per axis) | Yes. No range check in code. |
 | `maxEntitiesPerRegion` | 10,000 | 1,000 | Yes. Enforced by `AdaptiveRegionManager.updateEntity`. |
 | `worldMin` / `worldMax` | 0.0 / 1024.0 | 0.0 / 1024.0 | Yes |
+| `bindHost` | null (loopback) | null (loopback) | Yes. See Bind address. |
+
+### Bind address
+
+The HTTP and WebSocket listener binds `bindHost`. When it is null or blank the server binds loopback (`127.0.0.1`), so only processes on the same machine can connect. That is the same default the VON socket transport uses. The factory methods do not set it.
+
+To accept connections from other machines, set it: `config.withBindHost("0.0.0.0")` listens on every interface, and an interface address such as `10.0.0.5` listens on that one. Set an API key and TLS at the same time (see [SECURITY.md](SECURITY.md)); `start()` logs a warning when the listener is not loopback and an API key is set without TLS. A TLS listener binds the same host and port as a plain one. `RenderingServerConfig.effectiveBindHost()` returns the address that will be used and `exposedBeyondLoopback()` says whether it accepts other machines.
+
+A loopback bind also keeps another local process from answering in the server's place: on macOS a process holding `127.0.0.1:P` shadows a wildcard listener on `P`, but cannot hold a port the server has already bound on `127.0.0.1`.
 
 ### Region grid
 

@@ -191,7 +191,7 @@ public class RenderingServer implements AutoCloseable {
         }
         startTimeMs = clock.currentTimeMillis();
 
-        log.info("RenderingServer started on port {}", port());
+        log.info("RenderingServer started on {}:{}", config.effectiveBindHost(), port());
     }
 
     /**
@@ -350,6 +350,11 @@ public class RenderingServer implements AutoCloseable {
                         new org.eclipse.jetty.server.SslConnectionFactory(sslContextFactory, "http/1.1"),
                         new org.eclipse.jetty.server.HttpConnectionFactory(httpsConfig)
                     );
+                    // Javalin adds its own connector, the one carrying start(host, port), only when the
+                    // server has none, so the replacement connector must carry the port and the bind host
+                    // itself or it listens on a random port on every interface (Luciferase-8znoq.68).
+                    httpsConnector.setPort(config.port());
+                    httpsConnector.setHost(config.effectiveBindHost());
 
                     // Replace HTTP connector with HTTPS connector
                     server.setConnectors(new org.eclipse.jetty.server.Connector[]{httpsConnector});
@@ -506,7 +511,11 @@ public class RenderingServer implements AutoCloseable {
         // Start Phase 3 streaming
         regionStreamer.start();
 
-        app.start(config.port());
+        if (config.exposedBeyondLoopback() && (config.security().apiKey() != null && !config.security().tlsEnabled())) {
+            log.warn("RenderingServer listens on {} without TLS and carries an API key: the key travels in clear text",
+                     config.effectiveBindHost());
+        }
+        app.start(config.effectiveBindHost(), config.port());
     }
 
     /**
@@ -616,6 +625,28 @@ public class RenderingServer implements AutoCloseable {
      */
     public int port() {
         return app != null ? app.port() : -1;
+    }
+
+    /**
+     * The socket address the listener is actually bound to, read from the open server socket rather than
+     * from the configuration, or null when the server is not started. A wildcard bind reports an address
+     * for which {@link java.net.InetAddress#isAnyLocalAddress()} is true.
+     */
+    InetSocketAddress boundAddress() {
+        var current = app;
+        if (current == null) {
+            return null;
+        }
+        for (var connector : current.jettyServer().server().getConnectors()) {
+            if (connector instanceof ServerConnector sc && sc.getTransport() instanceof java.nio.channels.ServerSocketChannel ch) {
+                try {
+                    return (InetSocketAddress) ch.getLocalAddress();
+                } catch (java.io.IOException e) {
+                    return null;
+                }
+            }
+        }
+        return null;
     }
 
     /**

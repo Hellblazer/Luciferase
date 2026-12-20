@@ -11,10 +11,7 @@ package com.hellblazer.luciferase.simulation.viz.render;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
-import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -43,9 +40,6 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class RenderingServerAuthTest {
 
-    private static final Logger log = LoggerFactory.getLogger(RenderingServerAuthTest.class);
-
-    private static final int MAX_START_ATTEMPTS = 10;
     private static final String API_KEY = "test-secret-key-12345";
     private static final String WRONG_API_KEY = "wrong-key-67890";
 
@@ -69,60 +63,20 @@ class RenderingServerAuthTest {
             1024.0f
         );
 
-        server = startOnOwnedPort(config, s -> { });
+        server = startServer(config, s -> { });
         port = server.port();
     }
 
     /**
-     * Start a server on a dynamic port that provably belongs to it.
-     * <p>
-     * Jetty binds the wildcard address, and macOS lets another process hold a listener on the same port
-     * at 127.0.0.1. The tests connect to {@code localhost}, which resolves to that other process, so
-     * a handshake or REST call can come back 404 from a server that is not ours (Luciferase-8znoq.65).
-     * Only that signature, a 404 from the server's own authenticated health endpoint, stops the server and
-     * starts a new one on a new port. Any other status, or a failed probe, fails at once as itself: an auth
-     * or health regression must not be reported as a port problem.
+     * Start a server on a dynamic port. The server binds loopback unless a bind host is configured, so no
+     * other process can hold the same port on 127.0.0.1 and answer the tests' requests in its place
+     * (Luciferase-8znoq.67).
      */
-    private static RenderingServer startOnOwnedPort(RenderingServerConfig config, Consumer<RenderingServer> beforeStart) {
-        int lastStatus = -1;
-        for (int attempt = 1; attempt <= MAX_START_ATTEMPTS; attempt++) {
-            var candidate = new RenderingServer(config);
-            beforeStart.accept(candidate);
-            candidate.start();
-            int status;
-            try {
-                status = probeHealth(candidate.port());
-            } catch (IOException | InterruptedException | RuntimeException e) {
-                candidate.stop();
-                if (e instanceof InterruptedException) {
-                    Thread.currentThread().interrupt();
-                }
-                throw new AssertionError("health probe on port " + candidate.port() + " failed: " + e, e);
-            }
-            if (status == 200) {
-                return candidate;
-            }
-            candidate.stop();
-            if (status != 404) {
-                throw new AssertionError("health probe returned " + status + ", expected 200 (port " + candidate.port() + ")");
-            }
-            lastStatus = status;
-            log.warn("Port {} is shared with another listener (probe status {}, attempt {}/{}); restarting on a new port",
-                     candidate.port(), status, attempt, MAX_START_ATTEMPTS);
-        }
-        throw new AssertionError("No dynamic port owned by the server after " + MAX_START_ATTEMPTS
-                                 + " attempts; last probe status " + lastStatus);
-    }
-
-    private static int probeHealth(int port) throws IOException, InterruptedException {
-        try (var client = HttpClient.newHttpClient()) {
-            var request = HttpRequest.newBuilder()
-                .uri(URI.create("http://localhost:" + port + "/api/health"))
-                .header("Authorization", "Bearer " + API_KEY)
-                .timeout(java.time.Duration.ofSeconds(5))
-                .GET().build();
-            return client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
-        }
+    private static RenderingServer startServer(RenderingServerConfig config, Consumer<RenderingServer> beforeStart) {
+        var server = new RenderingServer(config);
+        beforeStart.accept(server);
+        server.start();
+        return server;
     }
 
     @AfterEach
@@ -895,7 +849,7 @@ class RenderingServerAuthTest {
             1_000, StreamingConfig.testing(), PerformanceConfig.testing(),
             0.0f, 1024.0f
         );
-        server = startOnOwnedPort(config, s -> s.setClock(testClock));
+        server = startServer(config, s -> s.setClock(testClock));
         port = server.port();
 
         var client = java.net.http.HttpClient.newHttpClient();
@@ -930,7 +884,7 @@ class RenderingServerAuthTest {
         }
 
         var permissiveConfig = RenderingServerConfig.testing();  // Uses SecurityConfig.permissive()
-        server = startOnOwnedPort(permissiveConfig, s -> { });
+        server = startServer(permissiveConfig, s -> { });
         port = server.port();
 
         // When: Client connects with no Authorization header

@@ -893,7 +893,8 @@ class RenderingServerTest {
         // Reserve a port, then try to start the RenderingServer on the same port.
         // app.start(port) will throw because the port is already bound.
         int reservedPort;
-        try (var blocker = new ServerSocket(0)) {
+        // The server binds loopback, so the port is blocked on loopback (Luciferase-8znoq.67)
+        try (var blocker = new ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
             reservedPort = blocker.getLocalPort();
 
             var config = new RenderingServerConfig(
@@ -943,7 +944,8 @@ class RenderingServerTest {
     @Test
     void testSecondStartAfterFailedStartThrowsIllegalStateException() throws Exception {
         int reservedPort;
-        try (var blocker = new java.net.ServerSocket(0)) {
+        // The server binds loopback, so the port is blocked on loopback (Luciferase-8znoq.67)
+        try (var blocker = new java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
             reservedPort = blocker.getLocalPort();
 
             var config = new RenderingServerConfig(
@@ -1033,7 +1035,8 @@ class RenderingServerTest {
      */
     @Test
     void testFailedStartReleasesBackfillExecutor() throws Exception {
-        try (var blocker = new ServerSocket(0)) {
+        // The server binds loopback, so the port is blocked on loopback (Luciferase-8znoq.67)
+        try (var blocker = new ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
             var config = new RenderingServerConfig(
                 blocker.getLocalPort(), List.of(), 2, SecurityConfig.permissive(), CacheConfig.testing(),
                 BuildConfig.testing(), 1_000, StreamingConfig.testing(), PerformanceConfig.testing(),

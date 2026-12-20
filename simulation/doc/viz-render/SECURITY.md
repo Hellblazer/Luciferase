@@ -10,6 +10,10 @@ The rendering server has five groups of controls: TLS, API key authentication, t
 
 The defaults that matter most are set by `RenderingServerConfig.secureDefaults(apiKey)`. The `defaults()` and `testing()` factories have no authentication, no TLS, and no rate limits.
 
+## Network exposure
+
+The listener binds loopback (`127.0.0.1`) unless `RenderingServerConfig.bindHost` is set, so a server started with the default configuration cannot be reached from another machine. Exposing it is a deliberate step: set `bindHost` to an interface address, or to `0.0.0.0` for every interface, and turn on TLS and an API key. `start()` logs a warning when the listener is not loopback and an API key is set without TLS, because the key then travels in clear text. See `CONFIGURATION.md`, "Bind address".
+
 ## Layer 1: TLS
 
 ### What the code does
