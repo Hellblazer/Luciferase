@@ -164,34 +164,38 @@ measurement on a 4-CPU lab host (qwent lab-4c8g): summed class time 357 s at 15 
 4, wall time unchanged (Luciferase-8rfa8). Job wall time in seconds, median (min-max) of seven successful
 main push runs per column (`gh run view <id> --json jobs`, completedAt minus startedAt of a successful job):
 
-- 15 forks: the seven runs before the merge push, 50469823729, 50451942051, 50451063209, 50426372868,
-  50425215497, 50420590080, 50420502442.
-- 4 forks, first seven: 50502222420 (the merge push) and the next six, 50506890117, 50508129877,
-  50511644825, 50518033252, 50533525124, 50538565600.
+- 15 forks: 50502222420 and the six successful main push runs before it, 50469823729, 50451942051,
+  50451063209, 50426372868, 50425215497, 50420590080. Run 50502222420 (created 15:01:23 UTC) was pushed before
+  PR 357 merged (15:02:40 UTC), so it ran at 15 forks.
+- 4 forks, first seven: the first seven successful main push runs after the merge, 50506890117,
+  50508129877, 50511644825, 50518033252, 50533525124, 50538565600, 50540757875. The merge push itself,
+  50502356809, failed (`StreamingE2ETest`) and is excluded.
 - 4 forks, latest seven: 50625629329, 50617075626, 50607577463, 50603912401, 50602979733, 50602401068,
   50585832870.
 
-The selection rule is "the successful main push runs, in order, ending at the boundary"; failed runs and
-pull request runs are not in the columns.
+The selection rule is "the successful main push runs, in order, around the boundary"; failed runs and pull
+request runs are not in the columns. Job durations are `completed_at` minus `started_at` from
+`gh api repos/Hellblazer/Luciferase/actions/runs/<id>/jobs`.
 
 | Job | 15 forks | 4 forks, first seven | 4 forks, latest seven |
 |-----|----------|----------------------|-----------------------|
+| compile | 95 (72-113) | 80 (73-101) | 98 (76-105) |
 | test-batch-1 | 85 (79-115) | 72 (66-104) | 113 (101-130) |
-| test-batch-2 | 101 (95-106) | 82 (73-98) | 72 (66-75) |
-| test-batch-3 | 192 (188-203) | 186 (180-192) | 186 (177-194) |
-| test-batch-4 | 58 (45-70) | 57 (44-73) | 46 (44-50) |
-| test-batch-5 | 55 (46-74) | 53 (40-62) | 42 (39-52) |
-| test-other-modules | 448 (358-581) | 459 (413-583) | 436 (353-575) |
+| test-batch-2 | 98 (95-106) | 82 (73-90) | 72 (66-75) |
+| test-batch-3 | 192 (188-196) | 184 (180-186) | 186 (177-194) |
+| test-batch-4 | 63 (45-70) | 57 (44-73) | 46 (44-50) |
+| test-batch-5 | 55 (46-61) | 42 (36-62) | 42 (39-52) |
+| test-other-modules | 453 (358-581) | 453 (413-583) | 436 (353-575) |
 
 Batch 1 was 72 s in the first seven runs at 4 forks and 113 s in the latest seven. The step is
 `PredatorPreyGridOracleTest`, added on 2026-12-20 02:34 UTC (9d1f8bd0): it took 35 to 55 s of class time in
 the three batch-1 logs read, and batch 1 had no class that long before. So the batch-1 row does not measure
-the fork count. Against 15 forks, batch 2 is 19% faster in the first seven runs and 29% in the latest seven;
-batch 5 is 4% and 24% faster. Batch 4 is within the run-to-run spread in the first seven (57 against 58 s) and
-22% faster in the latest, but the test lists of batches 4 and 5 also changed between the windows, so these
-rows are not a clean fork-count effect. Batch 3 does not change, because one class sets its length. The
-`test-other-modules` row does not change either: its three medians differ by less than the spread. No job in
-batches 1 to 5 is on the critical path (compile, about 90 s, then `test-other-modules`, about 430 s). Decision for
+the fork count. Against the 15-fork median, batch 2 is 16% lower in the first seven runs and 27% lower in
+the latest seven; batch 4 is 10% and 27% lower; batch 5 is 24% lower in both. The test lists of batches 4 and
+5 also changed between the windows, so these rows are not a clean fork-count effect. Batch 3 does not
+change (192, 184, 186 s), because one class sets its length. `test-other-modules` does not change either:
+453, 453 and 436 s, inside the spread of each column. No job in batches 1 to 5 is on the critical path:
+compile (median 80 to 98 s, about 100 s) and then `test-other-modules` (about 440 to 450 s). Decision for
 8znoq.90: keep 4. Not shown: whether 6 forks does better on batch 1.
 
 Failing runs, all main and pull request runs of the workflow that completed (success or failure; cancelled
@@ -226,45 +230,54 @@ on 4 vCPUs; the two runs are different commits, so it is a strong indication, no
 wall time) is the second measurement.
 
 **`test-other-modules` and lucien.** Five main runs of 2026-12-20 at 15 forks, then this change's own pull
-request run at 4 forks (lucien module time from the Reactor Summary; summed class time over lucien's 424 to
+request runs at 4 forks (`ParityTest` is `PyramidNeighborParityTest`) (lucien module time from the Reactor Summary; summed class time over lucien's 424 to
 433 classes, `lucien.distributed` excluded; the longest class):
 
-| Run (UTC) | Forks | lucien | summed class time | PyramidNeighborParityTest |
-|-----------|-------|--------|-------------------|---------------------------|
-| 05:25 | 15 | 5:33 | 1302 s | 319 s |
-| 08:33 | 15 | 7:14 | 1669 s | 418 s |
-| 09:27 | 15 | 4:12 | 959 s | 241 s |
-| 11:06 | 15 | 6:45 | 1499 s | 389 s |
-| 12:32 | 15 | 4:42 | 1042 s | 269 s |
-| 12:51 (PR 384) | 4 | 5:11 | 697 s | 298 s |
+| Run (UTC) | Forks | lucien | summed class time | longest class |
+|-----------|-------|--------|-------------------|---------------|
+| 05:25 | 15 | 5:33 | 1302 s | ParityTest 319 s |
+| 08:33 | 15 | 7:14 | 1669 s | ParityTest 418 s |
+| 09:27 | 15 | 4:12 | 959 s | ParityTest 241 s |
+| 11:06 | 15 | 6:45 | 1499 s | ParityTest 389 s |
+| 12:32 | 15 | 4:42 | 1042 s | ParityTest 269 s |
+| 12:51 (PR 384) | 4 | 5:11 | 697 s | ParityTest 298 s |
+| 13:42 (PR 384, five-class split, run 50632698058) | 4 | 5:02 | 708 s | VertexReciprocityTest 275.6 s |
 
 What the numbers show. At 4 forks the summed class time is about 700 s. Spread over four forks that is a lower
 bound of 700 / 4 = 175 s for the module, against 311 s observed (the Reactor Summary's 5:11), and the longest class alone is 298 s. So the wall time of lucien is set by one class, not by the fork
 count: with that class running in one fork for 298 s, no number of forks brings the module under 298 s.
 What the cap changed is CPU time: the summed class time is about 700 s against 959 to 1669 s at 15 forks,
-which is a halving at equal wall time (5:11 inside the 4:12 to 7:14 spread of the 15-fork runs). The expectation of "3 to 4 minutes" given when the flag was
+which is 26 to 58% lower (46% against the 15-fork median of 1302 s) at equal wall time (5:11 inside the 4:12 to 7:14 spread of the 15-fork runs). The expectation of "3 to 4 minutes" given when the flag was
 added was wrong; its falsifier (lucien at or above 4:12) fired and is withdrawn. The flag stays because it
 uses less CPU of the shared 4 vCPUs for the same wall time, which leaves the timing assertions of tests in the
 same job more room; that is not measured.
 
-The wall-time fix is the split of `PyramidNeighborParityTest`, in this change, into five classes
-(`PyramidNeighborFaceReciprocityTest`, `PyramidNeighborEdgeReciprocityTest`,
-`PyramidNeighborVertexReciprocityTest`, `PyramidNeighborGhostSeamTest`,
-`PyramidNeighborCrossShapeReciprocityTest`) over a shared helper, `PyramidNeighborFixtures`. Same assertions,
-same five tests, no tag. Class times from one local run (laptop, one JVM per class, 2026-12-20, not a runner): vertex 201.3 s,
-edge 29.4 s, cross-shape 1.1 s, face 0.8 s, ghost seam 0.2 s, 233 s in all, so the vertex sweep is now the longest class. The old class took about 300 s on a runner and its sweeps
-ran one after another; a laptop and a runner are not comparable, so these numbers show the proportions
-(vertex is most of the old class) and not the runner time. Why the vertex sweep is slow was not
-investigated; speeding it up would be a code change and is not done here. Effect on lucien's wall time on a
-runner: not measured yet.
-The "Report lucien timing" step prints lucien's Reactor Summary time, the summed class time and the slowest
-class in each run's job summary, so the effect of the split is read from the next main runs; no pass or
-fail threshold is attached to it.
+`PyramidNeighborParityTest` is split in this change into classes over a shared helper,
+`PyramidNeighborFixtures`: `PyramidNeighborFaceReciprocityTest`, `PyramidNeighborEdgeReciprocityTest`,
+`PyramidNeighborGhostSeamTest`, `PyramidNeighborCrossShapeReciprocityTest` and the vertex sweep. Same
+assertions, no tag. Pull request run 50632698058 (4 forks, 2026-12-20, the first run with the five-class
+split, `test-other-modules` job 156235584508) measured it: lucien 5:02 against 5:11 before, summed class time
+708 s over 422 classes, `PyramidNeighborVertexReciprocityTest` 275.6 s, `PyramidNeighborEdgeReciprocityTest`
+36.0 s, and face, cross-shape and ghost seam about 1 s together. The vertex sweep is about 92% of the old
+298 s class and is the longest class, so the first split removed at most about 35 s and did not move lucien's
+wall time. A local run on a laptop had shown the same proportions (vertex 201 s, edge 29 s).
 
-PLACEHOLDER (not run yet): the lab comparison of 15, 6 and 4 forks on a 4-CPU class, with the split in place,
-is still to be done: `lab-remote --host qwent -c lab-4c8g` (summed class time and wall time of the lucien
-module for `-Dtest.forks=15`, `6` and `4`). The coordinator of this change runs it or edits this line; until
-then the claim above is the 15-fork history of five runs and one run at 4 forks, nothing more.
+The vertex sweep is therefore split again, by root pyramid type: `PyramidNeighborVertexReciprocityType6Test`
+and `PyramidNeighborVertexReciprocityType7Test` each sweep the pairs whose source pyramid lies under the
+`TYPE_6` or the `TYPE_7` root (`PyramidNeighborFixtures.validPyramids(rootType, 5)`), with the same
+reciprocity and non-vacuity assertions as the unsplit sweep. A pair is determined by its source pyramid, and
+the neighbor may lie under either root, so the two halves partition the pairs of the whole sweep;
+`PyramidNeighborRootSplitTest` asserts, without running the detector, that the two source lists are the whole
+list, in order, so no source pyramid and so no pair is lost. That adds two tests to lucien: the vertex sweep
+becomes two tests (+1) and the split test is new (+1), lucien 3212 to 3214. One local run (laptop, 2026-12-20): the two vertex halves took 73.6 s and 74.4 s, edge 13.4 s, face, cross-shape and ghost seam under 0.3 s each, the root-split test 0.002 s, all 9 `PyramidNeighbor*` classes green. The runner figures are in the next paragraph.
+The "Report lucien timing" step prints lucien's Reactor Summary time, the summed class time and the slowest
+class in each run's job summary; no pass or fail threshold is attached to it.
+
+Not run: the lab comparison of 15, 6 and 4 forks on a 4-CPU class (summed class time and wall time of the
+lucien module for `-Dtest.forks=15`, `6` and `4`, with the vertex split in place). The command is
+`lab-remote --host qwent -c lab-4c8g -- ./mvnw -B -pl lucien -am test -Dtest.forks=<N>` once per count, run
+by hand. Until it is run, what is known is the 15-fork history of five runs and the 4-fork runs of the pull
+request's own CI, nothing more, and bead Luciferase-aubon stays open.
 
 ### Performance-tagged tests have no scheduled run (Luciferase-8znoq.71)
 
@@ -285,7 +298,7 @@ lab-remote --host hellmini -c lab-mac-m --fetch performance-reports -- sh -c './
 
 `--host hellmini` is explicit on purpose: with `--host` left off the run can land on chas.
 
-`scripts/perf_baseline_check.py` reads the reports of such a run (`--root performance-reports`) and compares each test's time with a committed baseline taken on the same host. It is report-only by default; `--fail` makes a new failing test or a slower test exit 1. It exits 1 whatever the flag when fewer than `--min-executed` tests executed, so a run that selected nothing cannot pass. `--write-baseline FILE` writes the baseline from a run. Fixtures: `scripts/test-perf-baseline-check.sh` (25 cases). No baseline is committed yet: it needs one run on the chosen host.
+`scripts/perf_baseline_check.py` reads the reports of such a run (`--root performance-reports`) and compares each test's time with a committed baseline taken on the same host. It is report-only by default; `--fail` makes a new failing test or a slower test exit 1. It exits 1 whatever the flag when fewer than `--min-executed` tests executed. With `--baseline` the default minimum is 90% of the baseline's test count (rounded up), so a run of 1 test against a baseline of 500 fails; without a baseline it is 1, and an explicit `--min-executed` overrides both. `--write-baseline FILE` writes the baseline from a run. Fixtures: `scripts/test-perf-baseline-check.sh` (33 cases). No baseline is committed yet: it needs one run on the chosen host.
 
 A scheduled run waits for the owner's choice of host and cadence.
 
@@ -293,8 +306,8 @@ A scheduled run waits for the owner's choice of host and cadence.
 
 - `maven.yml`: documentation-only changes (every changed file `*.md`, under `.beads/`, `LICENSE` or a
   markdown lint config; never a symlink or a submodule) skip compile and the test jobs. `build-status` still
-  reports and asserts the skip. On a push the diff is taken from the last commit whose compile job
-  succeeded, not from the previous push, because a replaced pending run never built its commit. The rules and
+  reports and asserts the skip. On a push the diff is taken from the last commit whose run had both its
+  compile and build-status jobs succeed, not from the previous push, because a replaced pending run never built its commit. The rules and
   their 46 fixture cases are `scripts/classify-changes.sh` and `scripts/test-classify-changes.sh`; the
   verdict is `scripts/check-build-status.sh` with 24 cases. Both fixtures run in the compile job. A push to
   main still runs, because nothing requires a pull request to be up to date with main (no branch protection
@@ -337,10 +350,7 @@ A scheduled run waits for the owner's choice of host and cadence.
 
 ### Consistency
 
-**Compile Time**: Highly consistent at 54s (±5s variance)
-
-- Indicates stable dependency resolution
-- Maven Central reordering eliminated timeout variability
+**Compile Time**: 54 s with ±5 s variance in January 2026, after the Maven Central reordering. On 2026-12-20 it is 72 to 113 s (medians 95, 80 and 98 s over the three windows in the fork-count section): the module count and the dependency set grew.
 
 **Test Batch Variance**:
 
@@ -352,9 +362,10 @@ A scheduled run waits for the owner's choice of host and cadence.
 
 ### Bottlenecks
 
-As of 2026-12-20 the critical path is compile (about 90 s) and then `test-other-modules` (about 430 s), and
-inside it lucien. One lucien class, `PyramidNeighborParityTest`, took 241 to 418 s at 15 forks and sets
-lucien's wall time; it is split into five classes in this change so that they run in separate forks. The
+As of 2026-12-20 the critical path is compile (about 100 s, medians 80 to 98 s) and then `test-other-modules`
+(about 440 s), and inside it lucien. One lucien class, `PyramidNeighborParityTest`, took 241 to 418 s at 15 forks
+and set lucien's wall time. Splitting it into five classes left the vertex sweep at 275.6 s (run 50632698058,
+lucien 5:02), so the sweep is now split by root pyramid type; see the fork-count section for the result. The
 January statement that batches 2 and 4 were the bottleneck (8 to 9 minutes) no longer holds.
 
 ---
@@ -366,7 +377,7 @@ January statement that batches 2 and 4 were the bottleneck (8 to 9 minutes) no l
 When adding new CI run data:
 
 1. **Record commit SHA and title**
-2. **Capture all 7 job runtimes** from `gh run view <run-id>`
+2. **Capture all 9 job runtimes** from `gh run view <run-id>`
 3. **Note longest pole** (determines total runtime)
 4. **Document any anomalies** (cache misses, flaky tests, timeouts)
 5. **Update trends section** if patterns change
