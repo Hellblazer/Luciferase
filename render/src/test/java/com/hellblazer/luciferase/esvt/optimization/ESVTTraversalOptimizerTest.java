@@ -26,13 +26,13 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Tests for ESVTTraversalOptimizer.classifyDominantTetFace — verifies that all 6
- * axis-sign directions map to distinct, non-aliased face IDs (Luciferase-7wzml.166).
+ * axis-sign directions map to distinct, non-aliased bucket IDs (Luciferase-7wzml.166, Luciferase-mdd2y).
  *
- * <p>Face assignment convention (axis-sign → face id):
+ * <p>Bucket assignment convention (axis-sign → bucket id):
  * <ul>
  *   <li>+X → 0,  -X → 1  (X-dominant)</li>
  *   <li>+Y → 2,  -Y → 3  (Y-dominant)</li>
- *   <li>+Z → 2,  -Z → 3  (Z-dominant; shares Y faces deliberately, never aliases onto face 0)</li>
+ *   <li>+Z → 4,  -Z → 5  (Z-dominant)</li>
  * </ul>
  *
  * @author hal.hildebrand
@@ -80,7 +80,7 @@ class ESVTTraversalOptimizerTest {
         int face = classify(0.0f, 0.0f, 1.0f);
         assertNotEquals(0, face, "+Z must NOT alias onto face 0 (+X bucket)");
         assertNotEquals(1, face, "+Z must NOT alias onto face 1 (-X bucket)");
-        assertEquals(2, face, "+Z must map to face 2");
+        assertEquals(4, face, "+Z must map to bucket 4");
     }
 
     @Test
@@ -88,7 +88,7 @@ class ESVTTraversalOptimizerTest {
         int face = classify(0.0f, 0.0f, -1.0f);
         assertNotEquals(0, face, "-Z must NOT alias onto face 0 (+X bucket)");
         assertNotEquals(1, face, "-Z must NOT alias onto face 1 (-X bucket)");
-        assertEquals(3, face, "-Z must map to face 3");
+        assertEquals(5, face, "-Z must map to bucket 5");
     }
 
     // --- Key constraint: +Z and -Z are distinct from the +X bucket ---
@@ -103,7 +103,7 @@ class ESVTTraversalOptimizerTest {
         assertNotEquals(plusX, minusZ, "-Z must not alias onto +X face (" + plusX + ")");
     }
 
-    // --- All 6 directions must be total (valid face 0-3) ---
+    // --- All 6 directions must be total (valid bucket 0-5) ---
 
     @Test
     void testAllSixDirectionsReturnValidFace() throws Exception {
@@ -118,8 +118,8 @@ class ESVTTraversalOptimizerTest {
 
         for (float[] dir : axisDirections) {
             int face = classify(dir[0], dir[1], dir[2]);
-            assertTrue(face >= 0 && face <= 3,
-                "Direction (" + dir[0] + "," + dir[1] + "," + dir[2] + ") returned out-of-range face: " + face);
+            assertTrue(face >= 0 && face <= 5,
+                "Direction (" + dir[0] + "," + dir[1] + "," + dir[2] + ") returned out-of-range bucket: " + face);
         }
     }
 
@@ -154,5 +154,62 @@ class ESVTTraversalOptimizerTest {
         // z > x, z > y → Z dominant
         int face = classify(0.3f, 0.2f, 0.9f);
         assertNotEquals(0, face, "Diagonal Z-dominant direction must not return face 0 (+X bucket)");
+    }
+
+    // --- Y and Z must not share a bucket (Luciferase-mdd2y) ---
+
+    @Test
+    void testAllSixAxisDirectionsGetDistinctBuckets() throws Exception {
+        var faces = new java.util.HashSet<Integer>();
+        faces.add(classify(1, 0, 0));
+        faces.add(classify(-1, 0, 0));
+        faces.add(classify(0, 1, 0));
+        faces.add(classify(0, -1, 0));
+        faces.add(classify(0, 0, 1));
+        faces.add(classify(0, 0, -1));
+        assertEquals(6, faces.size(), "the six axis-sign directions must fall in six distinct buckets: " + faces);
+    }
+
+    @Test
+    void testZRayIsNotGroupedWithYSeedAtOneOrigin() {
+        // Same origin, so spatially coherent; the only thing that can keep them apart is the bucket.
+        var origins = new Vector3f[]{new Vector3f(0, 0, 0), new Vector3f(0, 0, 0)};
+        var directions = new Vector3f[]{new Vector3f(0, 1, 0), new Vector3f(0, 0, 1)};
+
+        var groups = optimizer.optimizeRayGrouping(origins, directions);
+
+        assertEquals(2, groups.size(), "a +Y ray and a +Z ray must not share a group");
+        for (var group : groups) {
+            assertEquals(1, group.size());
+        }
+        var faces = new java.util.HashSet<Integer>();
+        for (var group : groups) {
+            faces.add(group.getDominantTetFace());
+        }
+        assertEquals(java.util.Set.of(2, 4), faces, "the +Y group reports bucket 2 and the +Z group bucket 4");
+    }
+
+    @Test
+    void testSameBucketRaysStillGroup() {
+        var origins = new Vector3f[]{new Vector3f(0, 0, 0), new Vector3f(0.01f, 0, 0), new Vector3f(0, 0.01f, 0)};
+        var directions = new Vector3f[]{new Vector3f(0, 0, 1), new Vector3f(0.01f, 0, 1), new Vector3f(0, 0.01f, 1)};
+
+        var groups = optimizer.optimizeRayGrouping(origins, directions);
+
+        assertEquals(1, groups.size(), "three +Z rays at nearby origins form one group");
+        assertEquals(3, groups.get(0).size());
+        assertEquals(4, groups.get(0).getDominantTetFace(), "a +Z group reports bucket 4");
+    }
+
+    @Test
+    void testMixedYAndZRaySetHasLowTetFaceCoherence() {
+        var origins = new Vector3f[]{new Vector3f(0, 0, 0), new Vector3f(0, 0, 0), new Vector3f(0, 0, 0), new Vector3f(0, 0, 0)};
+        var directions = new Vector3f[]{
+            new Vector3f(0, 1, 0), new Vector3f(0, 1, 0), new Vector3f(0, 0, 1), new Vector3f(0, 0, 1)};
+
+        var coherence = optimizer.analyzeRayCoherence(origins, directions);
+
+        assertEquals(0.5f, coherence.getTetFaceCoherence(), 1e-6f,
+                     "half +Y and half +Z rays share no bucket, so the largest bucket holds half of them");
     }
 }
