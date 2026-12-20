@@ -40,14 +40,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@link Clock}. The test reads the module list of the root {@code pom.xml}, scans {@code src/main/java} of every
  * module, and counts each read of the wall clock or the monotonic clock that does not go through a {@code Clock}:
  * <ul>
- * <li>{@code System.currentTimeMillis}, {@code System.nanoTime}, as a call or a method reference, and a static
+ * <li>{@code System.currentTimeMillis} and {@code System.nanoTime}, as a call or a method reference, and a static
  * import of either or of {@code java.lang.System.*};</li>
  * <li>{@code now(...)} of {@code Instant}, {@code LocalDateTime}, {@code LocalDate}, {@code LocalTime},
  * {@code ZonedDateTime}, {@code OffsetDateTime}, {@code OffsetTime}, {@code Year}, {@code YearMonth} and
- * {@code MonthDay}, called with no argument or with a zone, or referenced as {@code Type::now}, or imported
- * statically; only {@code now(clock)} with a clock the class was given is not counted;</li>
- * <li>{@code new Date()}, {@code Calendar.getInstance(...)}, and {@code Clock.systemUTC},
- * {@code systemDefaultZone} and {@code java.time.Clock.system}, called or referenced.</li>
+ * {@code MonthDay}, called with no argument or any argument other than a variable whose name contains
+ * {@code clock}, referenced as {@code Type::now}, or imported statically ({@code import static java.time.Type.now}
+ * or {@code Type.*});</li>
+ * <li>{@code import static java.time.Clock.*};</li>
+ * <li>{@code new Date()}, {@code Calendar.getInstance(...)} and {@code GregorianCalendar};</li>
+ * <li>{@code Clock.systemUTC} and {@code Clock.systemDefaultZone}, called or referenced; {@code java.time.Clock.system}
+ * and {@code java.time.Clock.tick*} spelled out; and, unqualified, {@code Clock.system(zone)} with an argument and
+ * {@code Clock.tick*} (common's {@code Clock.system()} takes no argument and is not matched);</li>
+ * <li>{@code getRuntimeMXBean().getUptime()} and {@code getStartTime()}, {@code RuntimeMXBean::getUptime} and
+ * {@code ::getStartTime}, and {@code startInstant}. A runtime bean held in a variable is not matched, nor is
+ * reflection.</li>
  * </ul>
  * Comments, string literals, text blocks and char literals are skipped.
  *
@@ -113,8 +120,16 @@ class NoRawSystemTimeGuardTest {
     // Clock.systemUTC / systemDefaultZone, called or referenced (common's Clock has neither)
     Pattern.compile("\\bClock\\s*(?:\\.|::)\\s*(?:systemUTC|systemDefaultZone)\\b"),
     // java.time.Clock.system(zone), called or referenced, spelled out
-    Pattern.compile("\\bjava\\s*\\.\\s*time\\s*\\.\\s*Clock\\s*(?:\\.|::)\\s*system(?!UTC\\b|DefaultZone\\b)"),
-    Pattern.compile("\\bCalendar\\s*\\.\\s*getInstance\\s*\\("));
+    Pattern.compile("\\bjava\\s*\\.\\s*time\\s*\\.\\s*Clock\\s*(?:\\.|::)\\s*(?:system(?!UTC\\b|DefaultZone\\b)|tick)"),
+    Pattern.compile("\\bCalendar\\s*\\.\\s*getInstance\\s*\\("),
+    Pattern.compile("\\bGregorianCalendar\\b"),
+    // java.time.Clock.system(zone) with an argument (common's Clock.system() takes none) and the tick factories
+    Pattern.compile("(?<![\\w.])Clock\\s*\\.\\s*system\\s*\\((?!\\s*\\))"),
+    Pattern.compile("(?<![\\w.])Clock\\s*(?:\\.|::)\\s*tick\\w*\\b"),
+    // JVM start time and uptime, read from the runtime bean or the process handle
+    Pattern.compile("\\bgetRuntimeMXBean\\s*\\(\\s*\\)\\s*\\.\\s*get(?:Uptime|StartTime)\\b"),
+    Pattern.compile("\\bRuntimeMXBean\\s*::\\s*get(?:Uptime|StartTime)\\b"),
+    Pattern.compile("\\bstartInstant\\b"));
 
     @Test
     void everyModuleReadsTimeOnlyThroughAClockWithinItsAllowance() throws IOException, URISyntaxException {
@@ -201,12 +216,25 @@ class NoRawSystemTimeGuardTest {
             Object n = LocalDate.now(zone);
             Object o = new Date(0L);
             Object p = clock.nanoTime();
+            Object r1 = new GregorianCalendar();
+            Object r2 = Clock.system(zone);
+            Object r3 = Clock.tickMillis(zone);
+            Object r4 = Clock.tick(base, step);
+            java.util.function.Supplier<Object> r5 = Clock::tickSeconds;
+            long r6 = ManagementFactory.getRuntimeMXBean().getUptime();
+            long r7 = ManagementFactory.getRuntimeMXBean().getStartTime();
+            java.util.function.ToLongFunction<RuntimeMXBean> r8 = RuntimeMXBean::getUptime;
+            Object r9 = ProcessHandle.current().info().startInstant();
+            Object r11 = java.time.Clock.tickSeconds(zone);
+            Object r10 = ManagementFactory.getRuntimeMXBean().getName();
         }
         """;
         // five imports, five System reads, three no-arg now(), two Dates, systemUTC, systemDefaultZone, Calendar,
-        // java.time.Clock.system(zone), four method references, now(ZoneId.of(..)) and now(zone); not counted: the
-        // injectable Clock.system(), now(clock), now(this.clock) and now(injectedClock)
-        assertEquals(5 + 5 + 3 + 2 + 3 + 1 + 4 + 1 + 1, rawReads(code));
+        // java.time.Clock.system(zone), four method references, now(ZoneId.of(..)) and now(zone), then ten more:
+        // GregorianCalendar, Clock.system(zone), four tick factories (one a method reference, one qualified), the runtime bean's
+        // uptime and start time (one a method reference) and startInstant; not counted: the injectable
+        // Clock.system(), now(clock), now(this.clock), now(injectedClock) and getRuntimeMXBean().getName()
+        assertEquals(5 + 5 + 3 + 2 + 3 + 1 + 4 + 1 + 1 + 10, rawReads(code));
         assertEquals(0, rawReads("long x = clock.nanoTime(); // System.nanoTime()"));
     }
 
