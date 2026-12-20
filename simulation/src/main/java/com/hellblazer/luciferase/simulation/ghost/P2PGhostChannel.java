@@ -408,6 +408,11 @@ public class P2PGhostChannel<ID extends EntityID, Content> implements GhostChann
                  + LogText.bounded(cause.getMessage()) + ")";
     }
 
+    /**
+     * Send every pending ghost, one neighbor at a time. Each queue is drained before its batch is sent, so ghosts
+     * whose batch then fails to send are lost, not requeued (a WARN is logged). A ghost that cannot be converted
+     * for the wire is dropped and the rest of its batch is sent; {@link #sendBatch} fails loudly instead.
+     */
     @Override
     public void flush(long bucket) {
         this.currentBucket = bucket;

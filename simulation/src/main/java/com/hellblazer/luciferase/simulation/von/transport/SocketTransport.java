@@ -333,7 +333,7 @@ public final class SocketTransport implements NetworkTransport {
      * @param transportMsg Message decoded from a socket frame
      */
     private void handleIncomingMessage(TransportVonMessage transportMsg) {
-        log.debug("Received TransportVonMessage type={}", transportMsg.type());
+        log.debug("Received TransportVonMessage type={}", LogText.bounded(transportMsg.type()));
 
         // Convert to Message
         var vonMsg = MessageConverter.fromTransport(transportMsg);
