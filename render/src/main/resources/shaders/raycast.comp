@@ -47,7 +47,6 @@ struct Ray {
     float orig_sz;    // Screen-space size at ray origin
     float dir_sz;     // Screen-space size change per unit distance
     float tmin;
-    float tmax;
 };
 
 /**
@@ -94,7 +93,6 @@ Ray generateRay(ivec2 pixel) {
     ray.dir_sz = farSize - nearSize;
 
     ray.tmin = 0.0;
-    ray.tmax = 1.0;
     return ray;
 }
 
@@ -133,7 +131,7 @@ bool castRay(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal) {
     // Initialize t-span for octree box [0, 1]
     float t_min = max(max(1.0 * tx_coef - tx_bias, 1.0 * ty_coef - ty_bias), 1.0 * tz_coef - tz_bias);
     // The span ends where the ray leaves the box [0,1]: the exit is at coordinate 0 in the mirrored frame (the
-    // coefficients are negative), as in ESVOTraversal.castRay and StackBasedRayTraversal.traverseEnhanced. This line
+    // coefficients are negative), as in ESVOTraversal.castRay. This line
     // used the entry expression of t_min, so t_max == t_min and the span was empty for every ray.
     float t_max = min(min(0.0 * tx_coef - tx_bias, 0.0 * ty_coef - ty_bias), 0.0 * tz_coef - tz_bias);
     float h = t_max;  // Push optimization tracker

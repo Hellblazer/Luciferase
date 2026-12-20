@@ -9,6 +9,7 @@ public class ESVOResult {
     public boolean hit;          // Whether ray hit something
     public float t;             // Hit distance along ray
     public float x, y, z;       // Hit position in world coordinates
+    public float nx, ny, nz;    // Unit normal of the face of the hit voxel the hit point is nearest to; 0 on a miss
     
     // Node information
     public int nodeIndex;       // Index of hit node
@@ -57,6 +58,9 @@ public class ESVOResult {
         this.x = 0.0f;
         this.y = 0.0f;
         this.z = 0.0f;
+        this.nx = 0.0f;
+        this.ny = 0.0f;
+        this.nz = 0.0f;
         this.nodeIndex = -1;
         this.childIndex = -1;
         this.iterations = 0;

@@ -155,9 +155,13 @@ class MollerTrumboreIntersectionTest {
 
     @Test
     void theOriginInsideSlackIsOneTolerance() {
-        // In the corner tetrahedron V0..V3 the barycentric coordinates of (x, y, z) are x, y, z and 1 - x - y - z
+        // In the corner tetrahedron V0..V3 the barycentric coordinates of (x, y, z) are x, y, z and 1 - x - y - z; each of the four is tested (the last by a sum of 1 + slack)
         assertTrue(MollerTrumboreIntersection.containsPoint(new Point3f(-INSIDE, 0.2f, 0.2f), V0, V1, V2, V3));
         assertFalse(MollerTrumboreIntersection.containsPoint(new Point3f(-OUTSIDE, 0.2f, 0.2f), V0, V1, V2, V3));
+        assertTrue(MollerTrumboreIntersection.containsPoint(new Point3f(0.2f, -INSIDE, 0.2f), V0, V1, V2, V3));
+        assertFalse(MollerTrumboreIntersection.containsPoint(new Point3f(0.2f, -OUTSIDE, 0.2f), V0, V1, V2, V3));
+        assertTrue(MollerTrumboreIntersection.containsPoint(new Point3f(0.2f, 0.2f, -INSIDE), V0, V1, V2, V3));
+        assertFalse(MollerTrumboreIntersection.containsPoint(new Point3f(0.2f, 0.2f, -OUTSIDE), V0, V1, V2, V3));
         assertTrue(MollerTrumboreIntersection.containsPoint(new Point3f(0.4f, 0.3f, 0.3f + INSIDE), V0, V1, V2, V3));
         assertFalse(MollerTrumboreIntersection.containsPoint(new Point3f(0.4f, 0.3f, 0.3f + OUTSIDE), V0, V1, V2, V3));
         assertTrue(MollerTrumboreIntersection.containsPoint(new Point3f(0.2f, 0.2f, 0.2f), V0, V1, V2, V3));

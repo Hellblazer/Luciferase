@@ -203,6 +203,11 @@ public final class ComputeShaderRenderer {
         }
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, FAR_POINTER_BUFFER_BINDING, farPointerSSBO.getOpenGLId());
 
+        // Bind the camera block. Binding 2 is global GL state: another renderer's initialize() binds its own block
+        // there, so a block bound once at initialize() is read by the shader of a renderer made earlier as the
+        // later renderer's camera (Luciferase-r8jrw).
+        glBindBufferBase(GL_UNIFORM_BUFFER, CAMERA_UBO_BINDING, cameraUBO.getOpenGLId());
+
         // Update camera uniforms
         updateCameraUniforms(viewMatrix, projMatrix, objectToWorld, octreeToObject);
 
