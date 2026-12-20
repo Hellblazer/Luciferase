@@ -1,6 +1,12 @@
 #!/bin/bash
 # Extended migration scaling test - continue from 6400 to find saturation
 # Usage: simulation/scripts/test-migration-scaling-extended.sh (from any directory)
+# Run from a worktree, on a quiet host. The nodes run from the simulation module only (-pl .),
+# so the upstream modules must be installed first. On a lab host, from the repository root:
+#   lab-remote --host hellmini -c lab-mac-m --fetch simulation/target/migration-scaling -- sh -c \
+#     './mvnw -B -q install -DskipTests && bash simulation/scripts/test-migration-scaling-extended.sh'
+# (use test-migration-scaling.sh for 100 to 6400 entities). Results and node logs are written to
+# simulation/target/migration-scaling/ and the table is printed at the end.
 #
 # Run it on a quiet host. Each node ticks every 10 ms and walks all of its entities on every
 # tick, so the time per tick grows with the entity count and with the load on the machine;
@@ -14,6 +20,9 @@ set -e
 
 # The simulation module directory, whatever the caller's working directory is.
 SIM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# The repository's Maven wrapper, so the build is the one the repository pins.
+MVNW="$SIM_DIR/../mvnw"
 
 # Results and node logs go under the worktree, not /tmp, so `lab-remote --fetch
 # simulation/target/migration-scaling` brings them back from a lab host. The table is also
@@ -87,7 +96,7 @@ for ENTITY_COUNT in 12800 25600 51200 102400; do
 
     # Start Node2 (receiver)
     cd "$SIM_DIR"
-    mvn process-classes exec:java -pl . \
+    "$MVNW" -B -q process-classes exec:java -pl . \
       -Dexec.mainClass="com.hellblazer.luciferase.simulation.examples.benchmarks.SimpleMigrationNode" \
       -Dexec.args="Node2 9001 9000 0" \
       > "$NODE2_LOG" 2>&1 &
@@ -102,7 +111,7 @@ for ENTITY_COUNT in 12800 25600 51200 102400; do
 
     # Start Node1 (sender with entities)
     echo "Starting Node1 with $ENTITY_COUNT entities (this may take time to spawn)..."
-    mvn process-classes exec:java -pl . \
+    "$MVNW" -B -q process-classes exec:java -pl . \
       -Dexec.mainClass="com.hellblazer.luciferase.simulation.examples.benchmarks.SimpleMigrationNode" \
       -Dexec.args="Node1 9000 9001 $ENTITY_COUNT" \
       > "$NODE1_LOG" 2>&1 &
