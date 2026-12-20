@@ -272,7 +272,7 @@
              — a test must match the include AND not carry an excluded tag. Each
              batch profile only adds <includes>; the excludedGroups and the
              multiprocess <excludes> come from the module's base surefire config.
-             See Luciferase-nz5. -->
+             History: Luciferase-nz5 (closed). -->
         <profile>
             <id>ci-batch-1</id>
             <build><plugins><plugin>

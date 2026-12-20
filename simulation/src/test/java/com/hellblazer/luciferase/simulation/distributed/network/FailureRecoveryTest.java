@@ -193,14 +193,16 @@ class FailureRecoveryTest {
     @Test
     @DisplayName("Recovery from transient packet loss")
     void testTransientPacketLossRecovery() {
-        channelActual.setSeed(443L); // reproducible drop sequence
+        // Seed 4103 draws 0.098, 0.295, 0.410 for the first three sends: at 40% loss the first two are
+        // dropped and the third gets through (seed 443 drew 0.763 first and never dropped a packet).
+        channelActual.setSeed(4103L);
         nodeActual.setPacketLoss(0.4); // 40% loss
 
         var entityId = UUID.randomUUID();
         int attempts = 0;
+        int dropped = 0;
         boolean success = false;
 
-        // 10 attempts at 40% loss: P(all fail) = 0.4^10 ≈ 0.01% (was 5 attempts = 1%)
         while (attempts < 10 && !success) {
             attempts++;
             migratorA.initiateOptimisticMigration(entityId, nodeB);
@@ -217,10 +219,14 @@ class FailureRecoveryTest {
                     new float[]{1.1f, 2.1f, 3.1f}, new float[]{0.1f, 0.2f, 0.3f});
                 migratorB.flushDeferredUpdates(entityId);
                 migratorA.flushDeferredUpdates(entityId);
+            } else {
+                dropped++;
             }
         }
 
         assertTrue(success, "Should eventually succeed despite packet loss");
+        assertEquals(2, dropped, "seed 4103 drops the first two sends at 40% loss");
+        assertEquals(3, attempts, "the third send gets through, after two retries");
         log.info("✓ Transient packet loss recovery: succeeded after {} attempts", attempts);
     }
 

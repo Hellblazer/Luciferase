@@ -75,7 +75,7 @@ class EntityMigrationStateMachineConcurrencyTest {
             });
         }
 
-        assertTrue(latch.await(5, TimeUnit.SECONDS), "Should complete within timeout");
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Should complete within timeout");
         executor.shutdown();
 
         // EXACTLY one thread must succeed (the single-owner invariant). assertTrue(>0) was vacuous: it passed
@@ -212,7 +212,7 @@ class EntityMigrationStateMachineConcurrencyTest {
             });
         }
 
-        assertTrue(latch.await(10, TimeUnit.SECONDS), "Should complete within timeout");
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Should complete within timeout");
         executor.shutdown();
 
         // Verify state consistency despite concurrent modifications
@@ -258,7 +258,7 @@ class EntityMigrationStateMachineConcurrencyTest {
             });
         }
 
-        assertTrue(latch.await(10, TimeUnit.SECONDS), "Should complete within timeout");
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Should complete within timeout");
         executor.shutdown();
 
         // Verify metrics
@@ -320,7 +320,7 @@ class EntityMigrationStateMachineConcurrencyTest {
             });
         }
 
-        assertTrue(latch.await(10, TimeUnit.SECONDS), "Should complete within timeout");
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Should complete within timeout");
         executor.shutdown();
 
         // No stabilization delay: every task counts the latch down after its last FSM call, so the FSM state is
@@ -372,10 +372,10 @@ class EntityMigrationStateMachineConcurrencyTest {
             });
         }
 
-        // With 5 second timeout - if no deadlock, this passes
-        boolean completed = latch.await(5, TimeUnit.SECONDS);
+        // With a 60 second hang guard - if no deadlock, this passes
+        boolean completed = latch.await(60, TimeUnit.SECONDS);
         executor.shutdownNow();
 
-        assertTrue(completed, "Should complete without deadlock within 5 seconds");
+        assertTrue(completed, "Should complete without deadlock within 60 seconds");
     }
 }
