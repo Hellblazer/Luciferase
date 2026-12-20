@@ -199,8 +199,10 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
                 return available;
             }
             return true;
-        } catch (Exception e) {
-            log.debug("OpenCL not available: {}", e.getMessage());
+        } catch (Exception | LinkageError e) {
+            // No OpenCL loader makes LWJGL throw UnsatisfiedLinkError, ExceptionInInitializerError or
+            // NoClassDefFoundError (all LinkageErrors), not an Exception (Luciferase-nvfus).
+            log.debug("OpenCL not available: {}", e.toString());
             return false;
         }
     }
