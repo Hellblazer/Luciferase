@@ -11,6 +11,8 @@ records of that run; the tables are not re-measured.
 **At HEAD (checked 2026-12-16)**: `SpatialNeighborIndex.findKNearest`, `findClosestTo`
 and `findWithinRadius` all scan the flat `ConcurrentHashMap`. The Tetree k-NN cache path
 in the "Dual-store F" tables below is historical and is not used by these methods.
+The write-only Tetree mirror that `insert`, `remove` and `updatePosition` kept beside the map was removed
+(Luciferase-ilong, 2026-12-20): the index is now the map alone, and a node may sit at a negative coordinate.
 Code references in this file to `AbstractSpatialIndex.java` line numbers are from the
 2026-05-23 tree. The file is 3198 lines at HEAD, so line 5096 is out of range and the
 other line numbers may point at different code. Use the method names instead.
