@@ -43,7 +43,10 @@ Counts for a Java subject X.java
 
   Excluded from every count: the subject's own file and its own test class. For
   Foo.java the own test is FooTest.java in the same module (the same top-level
-  directory). A FooTest.java in another module is a reference. FooTests.java,
+  directory). A FooTest.java in another top-level directory is a reference. The rule is per
+  top-level directory, not per module: in a nested layout (parent/child-module/...) a sibling
+  module's FooTest.java under the same top-level directory is hidden as an own test, so the
+  count can be one low there; --verbose lists every excluded path. FooTests.java,
   FooIT.java, FooTestCase.java and TestFoo.java are not own tests either; their hits
   count as test refs. --verbose lists the excluded paths.
 
@@ -53,6 +56,8 @@ Resource or other non-Java subject (a path that does not end in .java): step 4.
   Hits are split into the same main, test and non-Java columns; FQN refs is "-".
   When there is no literal hit the verdict is not-checked, because a name built at
   run time (String.format("/tuning/%s-profile.json", v)) is invisible to a text search.
+  The same caveat is written into the verdict cell whenever there is no main hit
+  (test-text-refs, or text-refs from a non-Java file only), for the same reason.
   Whether any code lists the containing directory is out of scope:
   directory listing: not checked.
 
@@ -92,7 +97,8 @@ Exit status (the highest wins when several apply)
   1  usage error, including an unknown revision and a method or nested-class subject
   2  a subject does not exist in the tree (nothing on stdout for it, message on stderr)
   3  a simple name matched several files and --all was not given
-  4  not in a git work tree, or git printed an error (for example an unreadable file)
+  4  not in a git work tree, a sparse checkout without --at (files outside it are not
+     searched), or git printed an error (for example an unreadable file)
 EOF
 }
 
@@ -129,10 +135,20 @@ if [ -n "$at" ]; then
   rev="$(git -C "$root" rev-parse --verify --quiet "${at}^{commit}")" || die_usage "unknown revision: $at"
 fi
 
+# A sparse checkout leaves files outside the cone out of the work tree, and git grep does not
+# read them: the working-tree counts would be low, and no-text-refs could be printed for a
+# referenced class. ls-files -v tags those entries S (s when also assume-unchanged).
+if [ -z "$rev" ] && git -C "$root" ls-files -v 2>/dev/null | grep -q '^[Ss] '; then
+  echo "refcheck: this work tree is a sparse checkout: files outside it are not searched, so the counts" >&2
+  echo "refcheck: would be low. Search a commit instead (--at HEAD) or disable the sparse checkout." >&2
+  exit 4
+fi
+
 ERRF="$(mktemp)" || { echo "refcheck: cannot create a temporary file" >&2; exit 4; }
 trap 'rm -f "$ERRF"' EXIT
 
 NL=$'\n'
+SEP=$'\001'    # field separator inside hit lines
 status=0
 tail_out=""          # notes and hit listings, printed after the rows
 raise() { [ "$1" -gt "$status" ] && status="$1"; return 0; }
@@ -155,27 +171,27 @@ if [ "$header" = 1 ]; then
   [ ${#subjects[@]} -eq 0 ] && exit 0
 fi
 
-# run_grep KIND GIT-GREP-OPTS... : sets HITS. KIND is "code" (everything but
-# markdown) or "md". Any stderr output or an exit status above 1 is fatal (exit 4).
+# run_grep KIND GIT-GREP-OPTS... : sets HITS, one hit per line as path SOH line SOH text (git grep
+# -z, so a colon in a path is not a separator; the pipeline turns the NUL bytes git prints
+# into SOH). KIND is "code" (everything but markdown) or "md". Any stderr output or an exit
+# status above 1 is fatal (exit 4).
 run_grep() {
-  local kind="$1" rc; shift
+  local kind="$1" rc why; shift
   local -a spec
   if [ "$kind" = md ]; then spec=('*.md'); else spec=(. ':!*.md'); fi
   if [ -n "$rev" ]; then
-    HITS="$(git -C "$root" grep --no-color "$@" "$rev" -- "${spec[@]}" 2>"$ERRF")"; rc=$?
+    HITS="$(git -C "$root" grep --no-color -z "$@" "$rev" -- "${spec[@]}" 2>"$ERRF" | tr '\0' "$SEP")"; rc=${PIPESTATUS[0]}
   else
-    HITS="$(git -C "$root" grep --no-color "$@" -- "${spec[@]}" 2>"$ERRF")"; rc=$?
+    HITS="$(git -C "$root" grep --no-color -z "$@" -- "${spec[@]}" 2>"$ERRF" | tr '\0' "$SEP")"; rc=${PIPESTATUS[0]}
   fi
   if [ -s "$ERRF" ] || [ "$rc" -gt 1 ]; then
-    echo "refcheck: git grep failed (exit $rc): $(head -3 "$ERRF" | tr '\n' ' ')" >&2
+    if [ "$rc" -gt 1 ]; then why="exit $rc"; else why="stderr output, exit $rc"; fi
+    echo "refcheck: git grep failed ($why): $(head -3 "$ERRF" | tr '\n' ' ')" >&2
     exit 4
   fi
   if [ -n "$HITS" ]; then
-    if [ -n "$rev" ]; then
-      HITS="$(printf '%s\n' "$HITS" | sed -e 's/^Binary file \(.*\) matches$/\1:0:(binary file matches)/' -e "s/^$rev://")"
-    else
-      HITS="$(printf '%s\n' "$HITS" | sed -e 's/^Binary file \(.*\) matches$/\1:0:(binary file matches)/')"
-    fi
+    HITS="$(printf '%s\n' "$HITS" | sed -e "s/^Binary file \(.*\) matches\$/\1${SEP}0${SEP}(binary file matches)/")"
+    if [ -n "$rev" ]; then HITS="$(printf '%s\n' "$HITS" | sed -e "s/^$rev://")"; fi
   fi
   return 0
 }
@@ -183,7 +199,7 @@ run_grep() {
 # filter HITS : drop hit lines from the subject's own file and own test class
 # (RC_OWN, RC_OWNTEST, RC_OWNTOP in the environment; hit lines are path:line:text).
 filter() {
-  printf '%s\n' "$1" | awk -F: '
+  printf '%s\n' "$1" | awk -F"$SEP" '
     BEGIN { own = ENVIRON["RC_OWN"]; ot = ENVIRON["RC_OWNTEST"]; ownTop = ENVIRON["RC_OWNTOP"] }
     $0 == "" { next }
     { n = split($1, a, "/"); top = (n > 1) ? a[1] : ""
@@ -193,7 +209,7 @@ filter() {
 
 # classify HITS : "main test nonjava"
 classify() {
-  printf '%s\n' "$1" | awk -F: '
+  printf '%s\n' "$1" | awk -F"$SEP" '
     $0 == "" { next }
     $1 ~ /\.java$/ { if ($1 ~ /(^|\/)src\/test\//) t++; else m++; next }
     { n++ }
@@ -202,20 +218,20 @@ classify() {
 
 # labelled MODE HITS : verbose lines; MODE "split" labels main/test/non-java by path.
 labelled() {
-  printf '%s\n' "$2" | awk -F: -v mode="$1" '
+  printf '%s\n' "$2" | awk -F"$SEP" -v mode="$1" '
     $0 == "" { next }
     {
       l = mode
       if (mode == "split") {
         if ($1 ~ /\.java$/) l = ($1 ~ /(^|\/)src\/test\//) ? "test" : "main"; else l = "non-java"
       }
-      s = $0; if (length(s) > 160) s = substr(s, 1, 157) "..."
+      s = $1 ":" $2 ":" substr($0, length($1) + length($2) + 3); if (length(s) > 160) s = substr(s, 1, 157) "..."
       printf "  %-9s %s\n", l, s
     }'
 }
 
 count() { if [ -z "$1" ]; then echo 0; else printf '%s\n' "$1" | grep -c ''; fi; }
-count_files() { if [ -z "$1" ]; then echo 0; else printf '%s\n' "$1" | awk -F: 'NF { print $1 }' | sort -u | grep -c ''; fi; }
+count_files() { if [ -z "$1" ]; then echo 0; else printf '%s\n' "$1" | awk -F"$SEP" 'NF { print $1 }' | sort -u | grep -c ''; fi; }
 
 # tree_files : every tracked path, at REV or in the working tree.
 tree_files() {
@@ -266,12 +282,16 @@ unsupported() {
 
 # verdict MAIN TEST NONJAVA FQN KIND DOCS : the verdict cell.
 verdict() {
-  local f="$4" v reason="" parts=""
+  local f="$4" v parts=""
   [ "$f" = "-" ] && f=0
   if [ "$1" -gt 0 ] || [ "$3" -gt 0 ] || { [ "$f" -gt 0 ] && [ "$2" -eq 0 ]; }; then v=text-refs
   elif [ "$2" -gt 0 ]; then v=test-text-refs
   elif [ "$5" = resource ]; then v=not-checked; parts="resource has no literal hit; names built at run time are invisible"
   else v=no-text-refs; fi
+  # a resource that no main code names literally may still be loaded by a name built at run time
+  if [ "$5" = resource ] && [ "$1" -eq 0 ] && [ "$v" != not-checked ]; then
+    parts="no literal hit in main code; names built at run time are invisible"
+  fi
   if [ "$6" -gt 0 ]; then
     if [ -n "$parts" ]; then parts="$parts; docs: $6"; else parts="docs: $6"; fi
   fi

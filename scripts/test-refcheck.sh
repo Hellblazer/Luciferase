@@ -89,6 +89,12 @@ put other/src/test/java/a/b/ModalTest.java 'package a.b; class ModalTest { Modal
 # Present at the first commit, removed afterwards (--at).
 put $M/Gone.java        'package a.b; public class Gone { }'
 put $M/GoneUser.java    'package a.b; class GoneUser { Gone g; }'
+# A resource named only by a test; a class in a directory whose name holds a colon (it mentions
+# its own name); a markdown file that exists only at the first commit.
+put mod/src/test/resources/only-test.json '{}'
+put $T/OnlyTestUser.java 'package a.b; class OnlyTestUser { String s = "only-test.json"; }'
+put mod/src/main/java/q:r/Colo.java 'package q.r; public class Colo { }'
+put docs/old-note.md    'Gone was documented here.'
 # Unreadable file, added last and used only by the final case.
 put mod/src/main/resources/secret.txt 'Secrety'
 
@@ -214,6 +220,11 @@ git -C "$R" config color.grep always; git -C "$R" config color.ui always
 expect_row "color.grep=always does not change the counts" "1 0 0 0 0 text-refs" Live
 git -C "$R" config --unset color.grep; git -C "$R" config --unset color.ui
 
+# ---- a resource that only a test names, and a path with a colon ----------------------------------
+expect_row "a resource named only by a test is test-text-refs and carries the run-time-name caveat" "0 1 0 - 0 test-text-refs (no literal hit in main code; names built at run time are invisible)" mod/src/test/resources/only-test.json
+expect_row "a class in a directory whose name holds a colon is not its own reference" "0 0 0 0 0 no-text-refs" mod/src/main/java/q:r/Colo.java
+expect_row "a colon in a path does not change a plain row" "1 0 0 0 0 text-refs" Live
+
 # ---- blocker 3: resources named at run time ---------------------------------------
 expect_row "a resource loaded by a formatted name is not-checked, never no-refs" "0 0 0 - 0 not-checked*" mod/src/main/resources/tuning/amd-profile.json
 case "$OUT" in *'names built at run time are invisible'*) ok "the not-checked reason is inside the row";; *) fail "not-checked reason in the row" "$OUT";; esac
@@ -257,8 +268,11 @@ git -C "$R" rm -q -f "$M/Gone.java" "$M/GoneUser.java"
 put $M/Newer.java 'package a.b; public class Newer { }'; git -C "$R" add "$M/Newer.java"
 run Gone
 if [ "$RC" = 2 ]; then ok "a class removed from the working tree exits 2"; else fail "Gone in the working tree" "exit $RC" "$OUT"; fi
-expect_row "--at finds the class at the earlier commit with its references" "1 0 0 0 0 text-refs" --at "$C1" Gone
-expect_row "--at accepts a symbolic revision and a path subject" "1 0 0 0 0 text-refs" --at HEAD "$M/Gone.java"
+git -C "$R" rm -q -f docs/old-note.md
+expect_row "--at finds the class at the earlier commit with its references" "1 0 0 0 1 text-refs (docs: 1)" --at "$C1" Gone
+expect_row "--at accepts a symbolic revision and a path subject" "1 0 0 0 1 text-refs (docs: 1)" --at HEAD "$M/Gone.java"
+expect_row "--at: a markdown file that exists only at the revision is counted (and not in the working tree)" "1 0 0 0 1 text-refs (docs: 1)" --at "$C1" Gone
+expect_row "--at: a tracked binary file that contains the name counts as a non-Java ref" "0 0 1 0 0 text-refs" --at "$C1" Binned
 run --at HEAD Newer
 if [ "$RC" = 2 ] && [ -z "$OUT" ] && printf '%s\n' "$ERR" | grep -q 'at HEAD'; then ok "--at: a subject that does not exist at the revision exits 2"; else fail "--at missing subject" "exit $RC" "$OUT $ERR"; fi
 run --at no-such-rev Live
@@ -278,10 +292,22 @@ else
   chmod 000 "$R/mod/src/main/resources/secret.txt"
   run Live
   chmod 644 "$R/mod/src/main/resources/secret.txt"
-  if [ "$RC" = 4 ] && [ -z "$OUT" ] && printf '%s\n' "$ERR" | grep -q 'git grep failed'; then ok "an unreadable tracked file is exit 4 with the git message, not a zero count"; else fail "unreadable file" "exit $RC" "$OUT" "$ERR"; fi
+  if [ "$RC" = 4 ] && [ -z "$OUT" ] && printf '%s\n' "$ERR" | grep -q 'git grep failed' && ! printf '%s\n' "$ERR" | grep -q 'git grep failed (exit [01])'; then ok "an unreadable tracked file is exit 4 with the git message (not '(exit 0)'), not a zero count"; else fail "unreadable file" "exit $RC" "$OUT" "$ERR"; fi
   run Live
   if [ "$RC" = 0 ]; then ok "readable again, the same query succeeds"; else fail "readable again" "exit $RC" "$ERR"; fi
 fi
+
+# ---- a sparse checkout is refused (exit 4) unless --at names a commit --------------------------------
+SP="$TMP/sparse"; mkdir -p "$SP"; git -C "$SP" init -q . 2>/dev/null
+printf 'public class Kept { }\n' > "$SP/Kept.java"; printf 'class Away { Kept k; }\n' > "$SP/Away.java"
+git -C "$SP" add Kept.java Away.java; git -C "$SP" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m s
+git -C "$SP" update-index --skip-worktree Away.java; rm -f "$SP/Away.java"
+OUT="$(cd "$SP" && bash "$TOOL" Kept 2>"$TMP/err")"; RC=$?; ERR="$(cat "$TMP/err")"
+if [ "$RC" = 4 ] && [ -z "$OUT" ] && printf '%s\n' "$ERR" | grep -q 'sparse checkout'; then ok "a sparse work tree exits 4 instead of printing a low count"; else fail "sparse checkout" "exit $RC" "$OUT" "$ERR"; fi
+OUT="$(cd "$SP" && bash "$TOOL" --at HEAD Kept 2>&1)"; RC=$?
+if [ "$RC" = 0 ] && printf '%s\n' "$OUT" | grep -q '^| Kept | Kept.java | 1 | 0 | 0 | - | 0 | text-refs |$'; then ok "--at HEAD searches the whole commit in a sparse checkout"; else fail "sparse --at" "exit $RC" "$OUT"; fi
+run --help
+if printf '%s\n' "$OUT" | grep -q 'nested layout'; then ok "--help says the own-test exclusion is per top-level directory"; else fail "--help nested layout"; fi
 
 echo "$pass passed, $bad failed"
 [ "$bad" = 0 ]
