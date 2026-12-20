@@ -417,11 +417,7 @@ ownership of an entity drops any ghost it holds of that id, so no bubble holds
 an entity as both owned and ghost at any point in the tick.
 
 **Live entity box.** `EnhancedBubble` gains `entityBox()`, computed at the
-snapshot. `bounds()` is the box of the entities. It no longer starts at the level's root cell, so a bubble with no entity has none, and a bubble that was never moved no longer includes the root cell (Luciferase-59ui2); it has readers in topology and VON code
-(VON: the Voronoi overlay network that finds neighbouring bubbles). Its
-root-cell starting value was removed by bead `Luciferase-59ui2`: a bubble with
-no entity has no bounds.
-`BubbleBoundsTracker` changes only in when it computes: a move marks its box
+snapshot. `bounds()` is the box of the entities. It no longer starts at the level's root cell, so a bubble with no entity has none, and a bubble that was never moved no longer includes the root cell (bead `Luciferase-59ui2`). It has readers in topology and VON code (VON: the Voronoi overlay network that finds neighbouring bubbles). Apart from that starting value, `BubbleBoundsTracker` changes only in when it computes: a move marks its box
 stale and the next read rebuilds it, where before step 1a every move rebuilt
 it from every position (bead `Luciferase-1510l`). The visualization server sends each
 bubble's entity box and `R` with each entity frame. The page draws leaves
@@ -471,7 +467,7 @@ exchange between hosts, mobile bubbles, and lucien's element ghost layer.
 | Moving an entity between bubbles | `BubbleSplitter`, `BubbleMerger`, `TetrahedralMigration`, the demo's `moveEntity` | Change: move the whole record, rollback paths included |
 | Box for topology and VON code | `bounds()`, `BubbleBoundsTracker` | The box of the entities. It no longer starts at the level's root cell, so a bubble with no entity has none, and a bubble that was never moved no longer includes the root cell (Luciferase-59ui2); rebuilt on read, not on every move |
 | Earlier ghost code | `GhostChannel`, `InMemoryGhostChannel`, `P2PGhostChannel`, `GhostStateManager`, `GhostLifecycleStateMachine`, `BubbleGhostCoordinator`, `SimulationGhostEntity`, `GhostBoundarySync`, `BubbleGhostManager`, `GhostSyncVONIntegration`, `SameServerOptimizer`, `ServerRegistry`, `GridGhostSyncAdapter`, `GridBoundaryDetector`, `GridMultiBubbleSimulation`, `MultiBubbleSimulation`, `BubbleDynamicsManager` | Not used by this RDR's ghost layer, not changed by this RDR |
-| Adapter of the non-demo grid | `TetreeGhostSyncAdapter` | A separate older layer, used only by `MultiBubbleSimulation`. Bead `Luciferase-pq144` changed it: it registers its bubbles (a split's children too) and sends an entity within the constant margin 10 of a neighbour's box, so the non-demo grid now forms ghosts. It writes them to a private store that no behaviour reads, and its margin is not tied to any sensing radius. This RDR's ghost rule does not use it |
+| Adapter of the non-demo grid | `TetreeGhostSyncAdapter` | A separate older layer, used only by `MultiBubbleSimulation`. Bead `Luciferase-pq144` changed it: it registers its bubbles (a split's children too) and sends an entity within the constant margin 10 of a neighbour's box, so the non-demo grid now forms ghosts. It writes them to a private store that no behaviour reads (`MultiBubbleSimulation.getAllEntities` and `getGhostCount` do report them), and its margin is not tied to any sensing radius. This RDR's ghost rule does not use it |
 
 Whether to delete the unused ghost code is a separate decision for the owner
 and is not part of this plan.
@@ -734,7 +730,7 @@ edge 512: 0.8 before a split, 2.6 after.
 
 The ghost rule uses `R(B)` and the clearance check uses `R_max`, the largest `R(B)`.
 Ownership (the leaf) and sensing (the perception) are kept apart: `queryRange`,
-`kNearestNeighbors` and `getEntities` keep their meaning, `bounds()` keeps it (none for a bubble with no entity, bead `Luciferase-59ui2`), and
+`kNearestNeighbors` and `getEntities` keep their meaning, `bounds()` keeps its meaning, the box of the entities, except that a bubble with no entity has none (bead `Luciferase-59ui2`), and
 ghosts are visible only through the perception. `GhostChannel` is neither used
 nor changed. RDR-018's decisions on leaves, split and collapse are unchanged.
 

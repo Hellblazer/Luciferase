@@ -55,13 +55,14 @@ import java.util.concurrent.ConcurrentHashMap;
  * - Supports variable neighbor count (up to 70 same-level tets) instead of fixed 8
  * - Works with TetreeBubbleGrid instead of BubbleGrid
  * <p>
- * Cost per tick (a measurement, not a guarantee). The CPU probe of the first review of PR 390 (9 bubbles, 200
- * entities, MultiBubbleSimulation) measured the adapter at 1.87 ms per tick on main, where it formed no ghosts, and
- * 8.0 ms per tick on 51b5a69c, with 675 ghosts. Commit 69bd5b83 resolves each neighbour and its bounds once per
- * bubble per tick. A single run on the fix round's head (one JVM, 9 bubbles, 200 entities, a FlockingBehavior
- * simulation, 60 ticks of warm-up, then the adapter's {@code processBoundaryEntities} and {@code onBucketComplete}
- * timed over 200 ticks, under laptop load) gave 2.05 ms per tick with 671 ghosts. That harness is not the first
- * probe's, so the two figures are comparable only roughly.
+ * Cost per tick (a measurement, not a guarantee, and no speedup is claimed). The first review's CPU probe of PR 390
+ * (9 bubbles, 200 entities, MultiBubbleSimulation) reported 1.87 ms per tick on main (no ghosts) and 8.0 ms per tick
+ * on 51b5a69c (675 ghosts). What it timed is not recorded: on main the adapter returned at once for every bubble, so
+ * the 1.87 ms was not the adapter's and the probe most likely timed the whole tick. Commit 69bd5b83 resolves each
+ * neighbour and its bounds once per bubble per tick. A single run on the fix round's head timed the adapter alone
+ * ({@code processBoundaryEntities} and {@code onBucketComplete}; one JVM, 9 bubbles, 200 entities, a FlockingBehavior
+ * simulation, 60 ticks of warm-up, 200 timed ticks, under laptop load) and gave 2.05 ms per tick with 671 ghosts.
+ * The two measurements time different things.
  *
  * @author hal.hildebrand
  */

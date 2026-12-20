@@ -8,7 +8,7 @@ JMH native JSON output captured at a known code state, intended to be compared
 against by later phases. The measurements were taken on 2026-05-23. They are kept as
 records of that run; the tables are not re-measured.
 
-**At HEAD (checked 2026-12-16)**: `SpatialNeighborIndex.findKNearest`, `findClosestTo`
+**At HEAD (checked 2026-12-16; mirror note 2026-12-20)**: `SpatialNeighborIndex.findKNearest`, `findClosestTo`
 and `findWithinRadius` all scan the flat `ConcurrentHashMap`. The Tetree k-NN cache path
 in the "Dual-store F" tables below is historical and is not used by these methods.
 The write-only Tetree mirror that `insert`, `remove` and `updatePosition` kept beside the map was removed
