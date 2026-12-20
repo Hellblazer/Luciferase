@@ -58,11 +58,11 @@ Test classes sit next to the main classes in the same package. Examples:
 ```
 topology/
   DynamicTopologyDemo.java          demo scenarios (@Test methods, printed narrative)
-  TopologyEvolutionTest.java        split, merge and move scenarios
+  TopologyEvolutionTest.java        split and merge scenarios; the move scenario asserts the move fails as not implemented
   ByzantineTopologyTest.java        invalid proposal rejection
   BubbleSplitterTest.java           split execution
   BubbleMergerTest.java             merge execution
-  BubbleMoverTest.java              move execution
+  BubbleMoverTest.java              asserts that a move fails as not implemented
   TopologyExecutorTest.java         orchestration
   metrics/DensityMonitorTest.java   density state machine
   metrics/ClusteringDetectorTest.java

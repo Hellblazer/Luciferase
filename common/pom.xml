@@ -50,8 +50,8 @@
                     <!-- SU-4.1 (D2): common is the headless leaf. The RD coordinate kernel now lives
                          here instead of in a JavaFX-free geometry module (RDR-006). This rule fails
                          the build if common's own dependency graph, transitive dependencies
-                         included, contains org.openjfx or org.lwjgl artifacts. It checks only
-                         common; other modules are not covered by it. -->
+                         included, contains org.openjfx or org.lwjgl artifacts. The same rule runs in
+                         lucien, lucien-distributed, sentry and simulation, each on its own graph. -->
                     <execution>
                         <id>ban-ui-toolkits</id>
                         <goals>
