@@ -1,11 +1,12 @@
 package com.hellblazer.luciferase.esvo.app;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvo.core.ESVONode;
 
+import java.util.Objects;
 import java.io.File;
 import java.io.IOException;
 import java.time.Duration;
-import java.time.Instant;
 
 /**
  * ESVO Build Mode - Build octree from mesh input file.
@@ -26,6 +27,14 @@ import java.time.Instant;
 public class ESVOBuildMode {
     
     public static void runBuild(ESVOCommandLine.Config config) {
+        runBuild(config, Clock.system());
+    }
+
+    /**
+     * Runs the build with its elapsed time measured by the given clock.
+     */
+    public static void runBuild(ESVOCommandLine.Config config, Clock clock) {
+        Objects.requireNonNull(clock, "clock cannot be null");
         System.out.println("=== ESVO Build Mode ===");
         System.out.println("Input file: " + config.inputFile);
         System.out.println("Output file: " + config.outputFile);
@@ -53,12 +62,12 @@ public class ESVOBuildMode {
             
             // Phase 3: Build octree
             System.out.println("\nPhase 3: Building octree...");
-            var startTime = Instant.now();
+            var startTime = clock.nanoTime();
             
             // Build octree from mesh geometry
             var octreeNodes = buildOctree(mesh, builderParams);
             
-            var buildTime = Duration.between(startTime, Instant.now());
+            var buildTime = Duration.ofNanos(clock.nanoTime() - startTime);
             System.out.printf("Build completed in %d.%03ds%n", 
                 buildTime.toSeconds(), buildTime.toMillis() % 1000);
             

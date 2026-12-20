@@ -111,7 +111,7 @@ Most index logic (storage, k-NN, range queries, ray intersection, culling) lives
 
 - `ConcurrentSkipListMap` holds the spatial node storage in `AbstractSpatialIndex`.
 - `CopyOnWriteArrayList` holds entity lists, which are iterated while other threads write.
-- `volatile` fields with a setter give visibility for injected collaborators such as `Clock`.
+- An injected `Clock` goes in a `final` field set by a constructor overload (see Deterministic Testing Infrastructure); a `volatile` field with a setter is the exception there.
 - `synchronized` is still used in production code. A grep on 2026-12-16 found 166 lines in `src/main` across all modules that contain the keyword, excluding comment-only lines. The concurrent collections above are preferred where they fit, but this is not a ban.
 
 ### 3. Memory
@@ -220,16 +220,20 @@ Application code that wants them must construct them itself. `simulation/doc/ARC
 
 The `Clock` interface is described under Key Design Principles, section 4. The H3 determinism epic, `simulation/doc/H3_DETERMINISM_EPIC.md`, records the design. Its own phase counts predate the recount below.
 
-Raw time calls: on 2026-12-16, `src/main` contains 175 direct `System.currentTimeMillis()` or `System.nanoTime()` calls outside `Clock.java`, excluding comment lines. They are 48 in lucien, 104 in render, 19 in portal, and 4 in simulation. All four simulation calls are under `simulation/src/main/.../examples/`, so none are in simulation's runtime classes. The other modules have none.
+Raw time reads: on 2026-12-20, after bead `Luciferase-c79fg`, `src/main` outside `Clock.java` holds 57 raw reads of the wall or monotonic clock, all in 18 lucien files: 49 of `System.currentTimeMillis()` or `System.nanoTime()` and 8 of a no-argument `Instant.now()`, `LocalDateTime.now()` or similar. Render, portal, simulation, common, sentry, lucien-distributed and grpc have none. `NoRawSystemTimeGuardTest` in `common` scans every module in the root pom, comments and string literals excluded, and fails on a read that matches its patterns and is not in its allowance. The patterns are listed in the Javadoc of `NoRawSystemTimeGuardTest`, which is the one list; reflection and a runtime bean held in a variable are not matched. The allowance is a map from file to the exact count it may keep (`Clock.java` 3, and the lucien files for `Luciferase-mt7hi`). The allowance can only shrink: a file whose count drops below its entry fails the test until the entry is lowered.
 
-Pattern (standard Clock injection):
+Pattern (standard Clock injection for new code): a constructor overload that delegates with `Clock.system()`, and a `final` field.
 
 ```java
 public class MyService {
-    private volatile Clock clock = Clock.system();
+    private final Clock clock;
 
-    public void setClock(Clock clock) {
-        this.clock = clock;
+    public MyService() {
+        this(Clock.system());
+    }
+
+    public MyService(Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     public void doWork() {
@@ -237,6 +241,8 @@ public class MyService {
     }
 }
 ```
+
+A `volatile Clock` field with a `setClock` method is the form only where a class hierarchy cannot take the clock in a constructor (`AbstractOptimizationPipeline`); `DAGBuilder.withClock` is the builder form. Existing setter-style classes keep their setter.
 
 #### Network Simulation
 

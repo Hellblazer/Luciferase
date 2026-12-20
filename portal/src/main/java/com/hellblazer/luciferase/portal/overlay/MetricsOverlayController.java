@@ -38,7 +38,8 @@ public class MetricsOverlayController {
     private final Supplier<MetricsSnapshot> metricsSource;
     private AnimationTimer updateTimer;
     private Consumer<MetricsSnapshot> updateCallback;
-    private long lastUpdate = 0;
+    private long lastUpdate;
+    private boolean baselined;
 
     /**
      * Creates a new metrics overlay controller.
@@ -75,17 +76,33 @@ public class MetricsOverlayController {
         updateTimer = new AnimationTimer() {
             @Override
             public void handle(long now) {
-                // Update at fixed interval
-                if (now - lastUpdate >= UPDATE_INTERVAL_NS) {
-                    updateMetrics();
-                    lastUpdate = now;
-                }
+                onPulse(now);
             }
         };
 
         // Start timer
+        baselined = false;
         updateTimer.start();
-        lastUpdate = System.nanoTime();
+    }
+
+    /**
+     * Handles one animation pulse. The first pulse after {@link #start()} sets the baseline; later pulses update
+     * the metrics when at least {@code UPDATE_INTERVAL_NS} has passed since the last update. The pulse time is
+     * the animation timer's own nanosecond value, so every figure here is on one timebase.
+     *
+     * @param now pulse time in nanoseconds
+     */
+    void onPulse(long now) {
+        if (!baselined) {
+            lastUpdate = now;
+            baselined = true;
+            return;
+        }
+        // Update at fixed interval
+        if (now - lastUpdate >= UPDATE_INTERVAL_NS) {
+            updateMetrics();
+            lastUpdate = now;
+        }
     }
 
     /**

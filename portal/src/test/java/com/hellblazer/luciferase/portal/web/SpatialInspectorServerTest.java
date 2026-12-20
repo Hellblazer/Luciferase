@@ -452,8 +452,7 @@ class SpatialInspectorServerTest {
             var sessionId = extractSessionId(client.post("/api/session/create").body().string());
             assertNotNull(sessionId);
 
-            // Advance clock well past timeout. Use 2h to absorb any sub-second skew between
-            // TestClock construction and Instant.now() in SpatialSession.create().
+            // Advance the clock well past the timeout; 2h is far beyond it, so the exact start does not matter.
             clock.advance(2 * 60 * 60 * 1_000);
 
             // Any endpoint that calls validateSession must reject with 404

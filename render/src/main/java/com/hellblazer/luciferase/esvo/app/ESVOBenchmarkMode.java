@@ -1,14 +1,15 @@
 package com.hellblazer.luciferase.esvo.app;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvo.core.ESVONode;
 import com.hellblazer.luciferase.esvo.core.ESVORay;
 import com.hellblazer.luciferase.esvo.core.ESVOTraversal;
 import com.hellblazer.luciferase.esvo.core.ESVOResult;
 
+import java.util.Objects;
 import java.io.File;
 import java.io.IOException;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
@@ -36,6 +37,14 @@ public class ESVOBenchmarkMode {
     private static final float RAY_EPSILON = 1e-6f;
     
     public static void runBenchmark(ESVOCommandLine.Config config) {
+        runBenchmark(config, Clock.system());
+    }
+
+    /**
+     * Runs the benchmark with every interval timed by the given clock.
+     */
+    public static void runBenchmark(ESVOCommandLine.Config config, Clock clock) {
+        Objects.requireNonNull(clock, "clock cannot be null");
         System.out.println("=== ESVO Benchmark Mode ===");
         System.out.println("Input file: " + config.inputFile);
         System.out.println("Frame size: " + config.frameWidth + "x" + config.frameHeight);
@@ -61,19 +70,19 @@ public class ESVOBenchmarkMode {
             
             // Phase 3: Initialize benchmark framework
             System.out.println("\nPhase 3: Initializing benchmark framework...");
-            var benchmark = new BenchmarkFramework(config, octreeNodes);
+            var benchmark = new BenchmarkFramework(config, octreeNodes, clock);
             
             // Phase 4: Warmup phase
             System.out.println("\nPhase 4: Warmup phase...");
-            executeWarmup(benchmark, cameraPaths, config);
+            executeWarmup(benchmark, cameraPaths, config, clock);
             
             // Phase 5: Primary benchmark
             System.out.println("\nPhase 5: Primary benchmark...");
-            var primaryResults = executePrimaryBenchmark(benchmark, cameraPaths, config);
+            var primaryResults = executePrimaryBenchmark(benchmark, cameraPaths, config, clock);
             
             // Phase 6: Stress tests
             System.out.println("\nPhase 6: Stress tests...");
-            var stressResults = executeStressTests(benchmark, octreeNodes, config);
+            var stressResults = executeStressTests(benchmark, octreeNodes, config, clock);
             
             // Phase 7: Performance analysis
             System.out.println("\nPhase 7: Performance analysis...");
@@ -175,10 +184,10 @@ public class ESVOBenchmarkMode {
     }
     
     private static void executeWarmup(BenchmarkFramework benchmark, List<CameraPath> cameraPaths, 
-                                    ESVOCommandLine.Config config) {
+                                    ESVOCommandLine.Config config, Clock clock) {
         System.out.printf("Executing %d warmup launches...%n", config.warmupLaunches);
         
-        var startTime = Instant.now();
+        var startTime = clock.nanoTime();
         
         for (int launch = 0; launch < config.warmupLaunches; launch++) {
             System.out.printf("  Warmup launch %d/%d%n", launch + 1, config.warmupLaunches);
@@ -192,18 +201,18 @@ public class ESVOBenchmarkMode {
             }
         }
         
-        var warmupTime = Duration.between(startTime, Instant.now());
+        var warmupTime = Duration.ofNanos(clock.nanoTime() - startTime);
         System.out.printf("Warmup completed in %d.%03ds%n", 
             warmupTime.toSeconds(), warmupTime.toMillis() % 1000);
     }
     
     private static BenchmarkResults executePrimaryBenchmark(BenchmarkFramework benchmark, 
                                                           List<CameraPath> cameraPaths, 
-                                                          ESVOCommandLine.Config config) {
+                                                          ESVOCommandLine.Config config, Clock clock) {
         System.out.printf("Executing primary benchmark (%d measurement frames)...%n", config.measureFrames);
         
         var results = new BenchmarkResults();
-        var startTime = Instant.now();
+        var startTime = clock.nanoTime();
         
         int framesRendered = 0;
         int totalRays = 0;
@@ -216,9 +225,9 @@ public class ESVOBenchmarkMode {
                 for (var position : cameraPath.positions) {
                     if (framesRendered >= config.measureFrames) break;
                     
-                    var frameStartTime = Instant.now();
+                    var frameStartTime = clock.nanoTime();
                     var frameMetrics = benchmark.renderFrame(position, config.frameWidth, config.frameHeight);
-                    var frameTime = Duration.between(frameStartTime, Instant.now());
+                    var frameTime = Duration.ofNanos(clock.nanoTime() - frameStartTime);
                     
                     // Accumulate statistics
                     framesRendered++;
@@ -236,7 +245,7 @@ public class ESVOBenchmarkMode {
             }
         }
         
-        var totalTime = Duration.between(startTime, Instant.now());
+        var totalTime = Duration.ofNanos(clock.nanoTime() - startTime);
         
         // Calculate summary statistics
         results.totalFrames = framesRendered;
@@ -255,31 +264,31 @@ public class ESVOBenchmarkMode {
     }
     
     private static StressTestResults executeStressTests(BenchmarkFramework benchmark, ESVONode[] octreeNodes, 
-                                                      ESVOCommandLine.Config config) {
+                                                      ESVOCommandLine.Config config, Clock clock) {
         var results = new StressTestResults();
         
         // Test 1: Random ray stress test
         System.out.println("  Test 1: Random ray stress test...");
-        results.randomRayTest = executeRandomRayTest(octreeNodes, 100000);
+        results.randomRayTest = executeRandomRayTest(octreeNodes, 100000, clock);
         
         // Test 2: Coherent ray stress test
         System.out.println("  Test 2: Coherent ray stress test...");
-        results.coherentRayTest = executeCoherentRayTest(octreeNodes, 100000);
+        results.coherentRayTest = executeCoherentRayTest(octreeNodes, 100000, clock);
         
         // Test 3: Worst-case ray test
         System.out.println("  Test 3: Worst-case ray test...");
-        results.worstCaseTest = executeWorstCaseTest(octreeNodes, 50000);
+        results.worstCaseTest = executeWorstCaseTest(octreeNodes, 50000, clock);
         
         // Test 4: Memory bandwidth test
         System.out.println("  Test 4: Memory bandwidth test...");
-        results.memoryBandwidthTest = executeMemoryBandwidthTest(octreeNodes);
+        results.memoryBandwidthTest = executeMemoryBandwidthTest(octreeNodes, clock);
         
         return results;
     }
     
-    private static StressTestResult executeRandomRayTest(ESVONode[] octreeNodes, int numRays) {
+    private static StressTestResult executeRandomRayTest(ESVONode[] octreeNodes, int numRays, Clock clock) {
         var random = ThreadLocalRandom.current();
-        var startTime = Instant.now();
+        var startTime = clock.nanoTime();
         
         int hits = 0;
         long totalIterations = 0;
@@ -302,7 +311,7 @@ public class ESVOBenchmarkMode {
             totalIterations += result.iterations;
         }
         
-        var duration = Duration.between(startTime, Instant.now());
+        var duration = Duration.ofNanos(clock.nanoTime() - startTime);
         
         return new StressTestResult(
             "Random Ray Test",
@@ -314,8 +323,8 @@ public class ESVOBenchmarkMode {
         );
     }
     
-    private static StressTestResult executeCoherentRayTest(ESVONode[] octreeNodes, int numRays) {
-        var startTime = Instant.now();
+    private static StressTestResult executeCoherentRayTest(ESVONode[] octreeNodes, int numRays, Clock clock) {
+        var startTime = clock.nanoTime();
         
         int hits = 0;
         long totalIterations = 0;
@@ -345,7 +354,7 @@ public class ESVOBenchmarkMode {
             }
         }
         
-        var duration = Duration.between(startTime, Instant.now());
+        var duration = Duration.ofNanos(clock.nanoTime() - startTime);
         
         return new StressTestResult(
             "Coherent Ray Test",
@@ -357,8 +366,8 @@ public class ESVOBenchmarkMode {
         );
     }
     
-    private static StressTestResult executeWorstCaseTest(ESVONode[] octreeNodes, int numRays) {
-        var startTime = Instant.now();
+    private static StressTestResult executeWorstCaseTest(ESVONode[] octreeNodes, int numRays, Clock clock) {
+        var startTime = clock.nanoTime();
         
         int hits = 0;
         long totalIterations = 0;
@@ -377,7 +386,7 @@ public class ESVOBenchmarkMode {
             totalIterations += result.iterations;
         }
         
-        var duration = Duration.between(startTime, Instant.now());
+        var duration = Duration.ofNanos(clock.nanoTime() - startTime);
         
         return new StressTestResult(
             "Worst Case Test",
@@ -389,8 +398,8 @@ public class ESVOBenchmarkMode {
         );
     }
     
-    private static StressTestResult executeMemoryBandwidthTest(ESVONode[] octreeNodes) {
-        var startTime = Instant.now();
+    private static StressTestResult executeMemoryBandwidthTest(ESVONode[] octreeNodes, Clock clock) {
+        var startTime = clock.nanoTime();
         
         long totalReads = 0;
         
@@ -405,7 +414,7 @@ public class ESVOBenchmarkMode {
             }
         }
         
-        var duration = Duration.between(startTime, Instant.now());
+        var duration = Duration.ofNanos(clock.nanoTime() - startTime);
         double bandwidth = (totalReads * 4.0) / (1024.0 * 1024.0) / (duration.toMillis() / 1000.0); // MB/s
         
         return new StressTestResult(
@@ -606,17 +615,19 @@ public class ESVOBenchmarkMode {
     private static class BenchmarkFramework {
         private final ESVOCommandLine.Config config;
         private final ESVONode[] nodes;
+        private final Clock clock;
         
-        BenchmarkFramework(ESVOCommandLine.Config config, ESVONode[] nodes) {
+        BenchmarkFramework(ESVOCommandLine.Config config, ESVONode[] nodes, Clock clock) {
             this.config = config;
             this.nodes = nodes;
+            this.clock = Objects.requireNonNull(clock, "clock cannot be null");
         }
         
         FrameMetrics renderFrame(CameraPosition position, int width, int height) {
             var metrics = new FrameMetrics();
             metrics.raysCast = width * height;
             
-            long startTime = System.nanoTime();
+            long startTime = clock.nanoTime();
             int hits = 0;
             
             // Generate rays for each pixel and perform traversal
@@ -634,7 +645,7 @@ public class ESVOBenchmarkMode {
                 }
             }
             
-            metrics.traversalTime = System.nanoTime() - startTime;
+            metrics.traversalTime = clock.nanoTime() - startTime;
             metrics.hits = hits;
             
             return metrics;

@@ -67,6 +67,7 @@ public class TwoNodeExample {
     private static final Logger log = LoggerFactory.getLogger(TwoNodeExample.class);
 
     private static final long TICK_INTERVAL_NS = 50_000_000; // 50ms = 20 TPS
+    private static final Clock CLOCK = Clock.system();
     private static final int ENTITY_COUNT = 50;
     private static final Random RANDOM = new Random(42);
     private static final CountDownLatch shutdownLatch = new CountDownLatch(1);
@@ -491,7 +492,7 @@ public class TwoNodeExample {
                 bubble.id(),
                 peerNodeId,
                 com.hellblazer.luciferase.simulation.causality.EntityMigrationState.MIGRATING_OUT,
-                System.nanoTime()
+                CLOCK.nanoTime()
             );
 
             // Send via network

@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.render.benchmark;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvo.gpu.beam.BeamTree;
 import com.hellblazer.luciferase.esvo.gpu.beam.BeamTreeBuilder;
 import com.hellblazer.luciferase.esvo.gpu.beam.Ray;
@@ -38,12 +39,18 @@ import java.util.*;
 public class Phase5a5BenchmarkRunner {
 
     private final BenchmarkConfig config;
+    private final Clock clock;
     private final NodeReductionComparator comparator;
     private final SimpleRayCoherenceAnalyzer coherenceAnalyzer;
     private final List<BenchmarkResult> results = new ArrayList<>();
 
     public Phase5a5BenchmarkRunner(BenchmarkConfig config) {
+        this(config, Clock.system());
+    }
+
+    public Phase5a5BenchmarkRunner(BenchmarkConfig config, Clock clock) {
         this.config = config;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
         this.coherenceAnalyzer = new SimpleRayCoherenceAnalyzer();
         this.comparator = new NodeReductionComparator(coherenceAnalyzer);
     }
@@ -87,7 +94,7 @@ public class Phase5a5BenchmarkRunner {
         }
 
         // Measure
-        var startTime = System.nanoTime();
+        var startTime = clock.nanoTime();
         long totalGlobalNodes = 0;
         long totalTiledNodes = 0;
         int totalBatchTiles = 0;
@@ -105,7 +112,7 @@ public class Phase5a5BenchmarkRunner {
             totalCoherence += coherenceAnalyzer.analyzeCoherence(frameRays, null);
             measuredFrames++;
         }
-        var endTime = System.nanoTime();
+        var endTime = clock.nanoTime();
 
         double execTimeMs = (endTime - startTime) / 1_000_000.0;
         int avgGlobalNodes = measuredFrames > 0 ? (int) (totalGlobalNodes / measuredFrames) : 0;
@@ -195,7 +202,7 @@ public class Phase5a5BenchmarkRunner {
         }
 
         // Measure
-        var startTime = System.nanoTime();
+        var startTime = clock.nanoTime();
         int globalNodes = 0;
         int tiledNodes = 0;
         int batchTiles = 0;
@@ -213,7 +220,7 @@ public class Phase5a5BenchmarkRunner {
             }
         }
 
-        var endTime = System.nanoTime();
+        var endTime = clock.nanoTime();
         double execTimeMs = (endTime - startTime) / 1_000_000.0;
         double reductionRatio = globalNodes > 0 ? 1.0 - ((double) tiledNodes / globalNodes) : 0.0;
         double avgCoherence = coherenceAnalyzer.analyzeCoherence(rays, null);

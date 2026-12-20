@@ -16,11 +16,11 @@
  */
 package com.hellblazer.luciferase.esvo.dag;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
 import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
 
 import java.time.Duration;
-import java.time.Instant;
 import java.util.*;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -62,6 +62,7 @@ public final class DAGBuilder {
     private CompressionStrategy strategy = CompressionStrategy.BALANCED;
     private Consumer<BuildProgress> progressCallback = null;
     private boolean validateResult = true;
+    private Clock clock = Clock.system();
     // Package-private: test injection point to override hasher creation (e.g. collision-forcing stubs).
     Supplier<Hasher> hasherFactory = null;
 
@@ -138,6 +139,17 @@ public final class DAGBuilder {
     }
 
     /**
+     * Set the clock used to time the build (default: the system clock).
+     *
+     * @param clock clock to read the build duration from (must not be null)
+     * @return this builder for chaining
+     */
+    public DAGBuilder withClock(Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
+        return this;
+    }
+
+    /**
      * Package-private test hook: override the hasher factory used for subtree hashing.
      * Allows tests to inject deterministic or collision-forcing hashers without modifying
      * production {@link HashAlgorithm} or {@link Hasher} implementations.
@@ -161,7 +173,7 @@ public final class DAGBuilder {
      * @throws DAGBuildException.ValidationFailedException if validation fails
      */
     public DAGOctreeData build() {
-        var startTime = Instant.now();
+        var startTime = clock.nanoTime();
 
         // Validate input
         if (source.getNodeCount() == 0) {
@@ -191,7 +203,7 @@ public final class DAGBuilder {
         }
 
         // Build metadata
-        var buildTime = Duration.between(startTime, Instant.now());
+        var buildTime = Duration.ofNanos(clock.nanoTime() - startTime);
         var metadata = buildMetadata(dagResult.nodes(), dagResult.childPointers(), buildTime);
 
         // Complete

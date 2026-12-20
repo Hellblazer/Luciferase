@@ -18,6 +18,7 @@
 package com.hellblazer.luciferase.esvo.traversal;
 
 import javax.vecmath.Vector3f;
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvo.core.CoordinateSpace;
 import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
 import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
@@ -470,7 +471,15 @@ public class StackBasedRayTraversal {
      * Performance measurement for Phase 2 validation
      */
     public static double measureDeepTraversalPerformance(MultiLevelOctree octree, int rayCount) {
-        var startTime = System.nanoTime();
+        return measureDeepTraversalPerformance(octree, rayCount, Clock.system());
+    }
+
+    /**
+     * Performance measurement timed by the given clock
+     */
+    public static double measureDeepTraversalPerformance(MultiLevelOctree octree, int rayCount, Clock clock) {
+        java.util.Objects.requireNonNull(clock, "clock cannot be null");
+        var startTime = clock.nanoTime();
 
         // Camera outside [0,1] octree looking in along -Z
         var camera = new Vector3f(0.5f, 0.5f, 2.0f);
@@ -483,7 +492,7 @@ public class StackBasedRayTraversal {
             traverse(ray, octree);
         }
         
-        var endTime = System.nanoTime();
+        var endTime = clock.nanoTime();
         var elapsedSeconds = (endTime - startTime) / 1_000_000_000.0;
         
         return rayCount / elapsedSeconds;

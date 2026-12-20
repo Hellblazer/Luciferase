@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.esvt.validation;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvt.core.ESVTData;
 import com.hellblazer.luciferase.esvt.traversal.ESVTTraversal;
 import com.hellblazer.luciferase.esvt.traversal.ESVTRay;
@@ -145,13 +146,19 @@ public class ESVTPerformanceBenchmark {
 
     private final ESVTTraversal traversal;
     private final BenchmarkConfig config;
+    private final Clock clock;
 
     public ESVTPerformanceBenchmark() {
         this(BenchmarkConfig.defaultConfig());
     }
 
     public ESVTPerformanceBenchmark(BenchmarkConfig config) {
+        this(config, Clock.system());
+    }
+
+    public ESVTPerformanceBenchmark(BenchmarkConfig config, Clock clock) {
         this.config = config;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
         this.traversal = new ESVTTraversal();
     }
 
@@ -194,9 +201,9 @@ public class ESVTPerformanceBenchmark {
         long totalRays = 0;
 
         for (int i = 0; i < config.measurementIterations; i++) {
-            long startNs = System.nanoTime();
+            long startNs = clock.nanoTime();
             int hits = runSingleIteration(data, rays);
-            long endNs = System.nanoTime();
+            long endNs = clock.nanoTime();
 
             long iterationTime = endNs - startNs;
             latencies.add(iterationTime);
@@ -265,11 +272,11 @@ public class ESVTPerformanceBenchmark {
         }
 
         // Measure
-        long startNs = System.nanoTime();
+        long startNs = clock.nanoTime();
         for (int i = 0; i < 100; i++) {
             runSingleIteration(data, rays);
         }
-        long elapsedNs = System.nanoTime() - startNs;
+        long elapsedNs = clock.nanoTime() - startNs;
 
         long totalRays = 100L * numRays;
         return totalRays * 1_000_000_000.0 / elapsedNs;
@@ -290,9 +297,9 @@ public class ESVTPerformanceBenchmark {
         // Measure individual ray latencies
         for (int i = 0; i < numSamples; i++) {
             var ray = rays.get(0);
-            long startNs = System.nanoTime();
+            long startNs = clock.nanoTime();
             traversal.castRay(ray, data.nodes(), data.contours(), data.farPointers(), 0);
-            latencies[i] = System.nanoTime() - startNs;
+            latencies[i] = clock.nanoTime() - startNs;
         }
 
         // Sort for percentiles
@@ -338,12 +345,12 @@ public class ESVTPerformanceBenchmark {
         var rays = generateRays(config.raysPerIteration, config.randomSeed);
         var rpsHistory = new ArrayList<Double>();
 
-        long startTime = System.currentTimeMillis();
+        long startTime = clock.currentTimeMillis();
         long totalRays = 0;
         int errors = 0;
 
-        while (System.currentTimeMillis() - startTime < durationMs) {
-            long iterStart = System.nanoTime();
+        while (clock.currentTimeMillis() - startTime < durationMs) {
+            long iterStart = clock.nanoTime();
 
             try {
                 runSingleIteration(data, rays);
@@ -353,12 +360,12 @@ public class ESVTPerformanceBenchmark {
                 log.warn("Stress test error: {}", e.getMessage());
             }
 
-            long iterTime = System.nanoTime() - iterStart;
+            long iterTime = clock.nanoTime() - iterStart;
             double iterRps = rays.size() * 1_000_000_000.0 / iterTime;
             rpsHistory.add(iterRps);
         }
 
-        long actualDuration = System.currentTimeMillis() - startTime;
+        long actualDuration = clock.currentTimeMillis() - startTime;
         double avgRps = rpsHistory.stream().mapToDouble(d -> d).average().orElse(0);
         double minRps = rpsHistory.stream().mapToDouble(d -> d).min().orElse(0);
         double maxRps = rpsHistory.stream().mapToDouble(d -> d).max().orElse(0);
@@ -410,17 +417,17 @@ public class ESVTPerformanceBenchmark {
 
     private ScalabilityMetrics measureScalability(ESVTData data, List<ESVTRay> rays) {
         // Single-threaded baseline
-        long startSingle = System.nanoTime();
+        long startSingle = clock.nanoTime();
         for (int i = 0; i < 100; i++) {
             runSingleIteration(data, rays);
         }
-        long singleTime = System.nanoTime() - startSingle;
+        long singleTime = clock.nanoTime() - startSingle;
         double singleRps = 100L * rays.size() * 1_000_000_000.0 / singleTime;
 
         // Multi-threaded
         var executor = Executors.newFixedThreadPool(config.parallelThreads);
         try {
-            long startMulti = System.nanoTime();
+            long startMulti = clock.nanoTime();
             var futures = new ArrayList<Future<?>>();
 
             for (int t = 0; t < config.parallelThreads; t++) {
@@ -439,7 +446,7 @@ public class ESVTPerformanceBenchmark {
                 }
             }
 
-            long multiTime = System.nanoTime() - startMulti;
+            long multiTime = clock.nanoTime() - startMulti;
             double multiRps = 100L * rays.size() * 1_000_000_000.0 / multiTime;
 
             double speedup = multiRps / singleRps;

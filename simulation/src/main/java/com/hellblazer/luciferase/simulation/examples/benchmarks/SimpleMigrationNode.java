@@ -5,6 +5,7 @@
 
 package com.hellblazer.luciferase.simulation.examples.benchmarks;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.behavior.PreyBehavior;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.causality.EntityMigrationState;
@@ -31,6 +32,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class SimpleMigrationNode {
 
     private static final long TICK_INTERVAL_NS = 10_000_000; // 10ms = 100 TPS
+    private static final Clock CLOCK = Clock.system();
     private static final Random RANDOM = new Random(42);
     private static final AtomicInteger migrationsOut = new AtomicInteger(0);
     private static final AtomicInteger migrationsIn = new AtomicInteger(0);
@@ -88,7 +90,7 @@ public class SimpleMigrationNode {
                         bubble.id(),
                         peerNodeId,
                         EntityMigrationState.MIGRATING_OUT,
-                        System.nanoTime()
+                        CLOCK.nanoTime()
                     );
                     networkChannel.sendEntityDeparture(peerNodeId, departureEvent);
                     bubble.removeEntity(entityId);
