@@ -33,6 +33,7 @@ import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.luciferase.common.grpc.GrpcCredentialFactory;
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.lucien.balancing.grpc.BalanceCoordinatorServer;
 import com.hellblazer.luciferase.lucien.balancing.proto.BalanceCoordinationRequest;
 import com.hellblazer.luciferase.lucien.balancing.proto.BalanceCoordinatorGrpc;
@@ -231,7 +232,39 @@ class FirefliesGrpcSecurityTest {
                      "a failed handshake, not an application answer (which would be UNIMPLEMENTED)");
     }
 
-    // ---- balance server ---------------------------------------------------------------------------------------
+    @Test
+    void certificatesMintedAtATestClockTimeAreServedInsideTheirWindow() throws Exception {
+        var clock = new TestClock(System.currentTimeMillis());
+        var server = FirefliesGrpcSecurity.forMember(serverMember, kerl, view, clock, VALID_FOR);
+        var peer = FirefliesGrpcSecurity.forMember(peerMember, kerl, view, clock, VALID_FOR);
+        var manager = startGhostServer(server);
+
+        clock.advance(VALID_FOR.minusMinutes(1).toMillis());   // still inside the window
+        var stub = ghostStub(manager.getPort(), peer.channelCredentials());
+        assertNotNull(stub.getGhostStats(statsRequest()),
+                      "the verifier judges validity by the injected clock, so a test clock's certificates are accepted");
+    }
+
+    @Test
+    void aCertificateIsRejectedOnTheWireOnceTheServersClockPassesItsWindow() throws Exception {
+        // two clocks over the same instant: the peer's own clock (used when it checks the server's certificate)
+        // stays put, the server's clock moves, so the rejection is the server's, not the client's handshake
+        var serverClock = new TestClock(System.currentTimeMillis());
+        var peerClock = new TestClock(serverClock.currentTimeMillis());
+        var server = FirefliesGrpcSecurity.forMember(serverMember, kerl, view, serverClock, VALID_FOR);
+        var peer = FirefliesGrpcSecurity.forMember(peerMember, kerl, view, peerClock, VALID_FOR);
+        var manager = startGhostServer(server);
+        var stub = ghostStub(manager.getPort(), peer.channelCredentials());
+        assertNotNull(stub.getGhostStats(statsRequest()), "precondition: served while the certificate is valid");
+
+        serverClock.advance(VALID_FOR.plus(FirefliesGrpcSecurity.CLOCK_SKEW_ALLOWANCE).plusSeconds(1).toMillis());
+
+        var ex = assertThrows(StatusRuntimeException.class, () -> stub.getGhostStats(statsRequest()),
+                              "validity is rechecked on every call against the server's clock");
+        assertEquals(Status.Code.UNAUTHENTICATED, ex.getStatus().getCode());
+    }
+
+    // ---- balance server -----------------------------------------------------------------------------------------
 
     @Test
     void balanceServerServesAMemberAndRejectsAForgery() throws Exception {
@@ -254,6 +287,11 @@ class FirefliesGrpcSecurityTest {
     // ---- helpers ----------------------------------------------------------------------------------------------
 
     private GhostCommunicationManager<MortonKey, LongEntityID, String> startGhostServer() throws Exception {
+        return startGhostServer(serverTransport);
+    }
+
+    private GhostCommunicationManager<MortonKey, LongEntityID, String> startGhostServer(
+    FirefliesGrpcSecurity.MemberTransport serverTransport) throws Exception {
         var manager = new GhostCommunicationManager<MortonKey, LongEntityID, String>(
             0, "localhost", 0, SERIALIZER, LongEntityID.class, new MapDiscovery(), serverTransport.serverAuth(),
             serverTransport.channelCredentials());

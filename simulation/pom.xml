@@ -42,11 +42,11 @@
             <artifactId>lucien</artifactId>
         </dependency>
         <dependency>
-            <!-- The gRPC ghost and balance servers that FirefliesGrpcSecurityTest runs the real Fireflies credentials
-                 against (RDR-005, Luciferase-va5). Test scope: simulation's own code does not use them. -->
+            <!-- TlsTransport, which GrpcBubbleNetworkChannel builds its server and channels with (RDR-005,
+                 Luciferase-va5), and the gRPC ghost and balance servers that FirefliesGrpcSecurityTest runs the real
+                 Fireflies credentials against. lucien-distributed does not depend on simulation, so there is no cycle. -->
             <groupId>${project.groupId}</groupId>
             <artifactId>lucien-distributed</artifactId>
-            <scope>test</scope>
         </dependency>
         <!-- simulation.viz.render uses ONLY render's pure-data ESVT types
              (esvt.core.ESVTData/ESVTNodeUnified, esvt.builder.ESVTBuilder — none of which import

@@ -80,7 +80,8 @@ public final class FirefliesGrpcSecurity {
      * @param kerl     the key event log that anchors every member's committed key
      * @param view     the membership view over that {@code View}; only its <em>active</em> members are admitted, so an
      *                 evicted node's still-valid certificate is rejected
-     * @param clock    the time source for the certificate's validity window
+     * @param clock    the time source for the certificate's validity window, and for the verifier that checks every
+     *                 peer certificate (this process's own and its peers') against that window
      * @param validFor how long the certificate is valid, counted from now
      */
     public static MemberTransport forMember(ControlledIdentifierMember member, KERL kerl,
@@ -97,7 +98,7 @@ public final class FirefliesGrpcSecurity {
         var certificate = provisioned.getX509Certificate();
         var key = provisioned.getPrivateKey();
 
-        var verifier = new FirefliesPeerVerifier(kerl, digest -> isActive(view, digest));
+        var verifier = new FirefliesPeerVerifier(kerl, digest -> isActive(view, digest), clock);
         return new MemberTransport(GrpcCredentialFactory.serverAuth(key, certificate, verifier),
                                    GrpcCredentialFactory.mtlsChannel(key, certificate, verifier), certificate);
     }

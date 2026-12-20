@@ -51,6 +51,7 @@ import java.util.function.Predicate;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 
@@ -156,7 +157,7 @@ class FirefliesPeerVerifierTest {
         // expired cert only arises from time passing after issuance. Simulate that condition deterministically: a
         // cert whose checkValidity() reports expiry must be rejected on the validity gate, before any DN/crypto work.
         var expired = mock(X509Certificate.class);
-        doThrow(new CertificateExpiredException("expired")).when(expired).checkValidity();
+        doThrow(new CertificateExpiredException("expired")).when(expired).checkValidity(any(java.util.Date.class));
         var verifier = new FirefliesPeerVerifier(kerl, memberInView);
         assertFalse(verifier.verifiedIdentity(expired).isPresent(), "expired member cert must be REJECTED");
     }

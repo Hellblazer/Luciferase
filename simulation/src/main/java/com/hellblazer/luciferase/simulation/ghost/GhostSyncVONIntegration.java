@@ -5,6 +5,7 @@ package com.hellblazer.luciferase.simulation.ghost;
 
 import com.hellblazer.luciferase.simulation.bubble.*;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.von.Node;
 import com.hellblazer.luciferase.simulation.von.SpatialNeighborIndex;
 import javax.vecmath.Point3d;
@@ -14,6 +15,7 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 /**
  * Wires ghost synchronization into VON (Virtual Organization Network) protocols.
@@ -53,7 +55,7 @@ import java.util.UUID;
  * <p>
  * <strong>Usage Example:</strong>
  * <pre>
- * var integration = new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex);
+ * var integration = new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, membershipView::isMember);
  *
  * // Bubble joins VON network
  * integration.onVONJoin();
@@ -96,9 +98,30 @@ public class GhostSyncVONIntegration {
     public static final int DEFAULT_MAX_NEIGHBORS = 1024;
 
     /**
+     * Shortest time between two warnings that the neighbor table is full; arrivals in between are counted, not logged.
+     */
+    static final long FULL_TABLE_LOG_INTERVAL_MILLIS = 60_000L;
+
+    /**
      * Bound on the neighbor table that {@link #onGhostBatchReceived(UUID)} may grow
      */
     private final int maxNeighbors;
+
+    /**
+     * Whether a sender id belongs to a current member of the cluster; ids that do not are never admitted
+     */
+    private final Predicate<UUID> isMember;
+
+    private final Clock clock;
+
+    /**
+     * Serializes the check-then-add of {@link #onGhostBatchReceived(UUID)}, so concurrent arrivals cannot all see room
+     * for one more neighbor
+     */
+    private final Object admission = new Object();
+
+    private long lastFullTableLogMillis = Long.MIN_VALUE;
+    private long ignoredSinceLastLog;
 
     /**
      * Create VON integration with all dependencies and the {@link #DEFAULT_MAX_NEIGHBORS default neighbor bound}.
@@ -106,28 +129,37 @@ public class GhostSyncVONIntegration {
      * @param vonNode       VON node for this bubble
      * @param ghostManager  Ghost manager for cross-server sync
      * @param neighborIndex Spatial index for neighbor discovery
-     */
-    public GhostSyncVONIntegration(
-        Node vonNode,
-        BubbleGhostManager<?, ?> ghostManager,
-        SpatialNeighborIndex neighborIndex
-    ) {
-        this(vonNode, ghostManager, neighborIndex, DEFAULT_MAX_NEIGHBORS);
-    }
-
-    /**
-     * Create VON integration with all dependencies and an explicit neighbor bound.
-     *
-     * @param vonNode       VON node for this bubble
-     * @param ghostManager  Ghost manager for cross-server sync
-     * @param neighborIndex Spatial index for neighbor discovery
-     * @param maxNeighbors  largest neighbor table a ghost arrival may grow; positive
+     * @param isMember      whether a sender id belongs to a current member of the cluster (for example the
+     *                      active-member view); a ghost batch from an id that is neither a neighbor nor a member is
+     *                      ignored, so the sender id, which arrives from the network, cannot make a neighbor
      */
     public GhostSyncVONIntegration(
         Node vonNode,
         BubbleGhostManager<?, ?> ghostManager,
         SpatialNeighborIndex neighborIndex,
-        int maxNeighbors
+        Predicate<UUID> isMember
+    ) {
+        this(vonNode, ghostManager, neighborIndex, isMember, DEFAULT_MAX_NEIGHBORS, Clock.system());
+    }
+
+    /**
+     * Create VON integration with all dependencies, an explicit neighbor bound and a clock.
+     *
+     * @param vonNode       VON node for this bubble
+     * @param ghostManager  Ghost manager for cross-server sync
+     * @param neighborIndex Spatial index for neighbor discovery
+     * @param isMember      see {@link #GhostSyncVONIntegration(Node, BubbleGhostManager, SpatialNeighborIndex, Predicate)}
+     * @param maxNeighbors  largest neighbor table a ghost arrival may grow; positive. A backstop: the membership check
+     *                      is the gate, and a member that is a neighbor already is never refused
+     * @param clock         time source for the interval between full-table warnings
+     */
+    public GhostSyncVONIntegration(
+        Node vonNode,
+        BubbleGhostManager<?, ?> ghostManager,
+        SpatialNeighborIndex neighborIndex,
+        Predicate<UUID> isMember,
+        int maxNeighbors,
+        Clock clock
     ) {
         if (maxNeighbors <= 0) {
             throw new IllegalArgumentException("maxNeighbors must be positive, got " + maxNeighbors);
@@ -136,6 +168,8 @@ public class GhostSyncVONIntegration {
         this.vonNode = Objects.requireNonNull(vonNode, "vonNode must not be null");
         this.ghostManager = Objects.requireNonNull(ghostManager, "ghostManager must not be null");
         this.neighborIndex = Objects.requireNonNull(neighborIndex, "neighborIndex must not be null");
+        this.isMember = Objects.requireNonNull(isMember, "isMember must not be null");
+        this.clock = Objects.requireNonNull(clock, "clock must not be null");
     }
 
     /**
@@ -223,29 +257,46 @@ public class GhostSyncVONIntegration {
      * <p>
      * The "watchmen" pattern: ghosts inform bubbles about each other without requiring a global registry.
      * <p>
-     * The id is taken from the network, so the neighbor table is bounded: once it holds {@code maxNeighbors}
-     * entries a batch from an unknown sender is ignored (logged at WARN), and batches from known neighbors are still
-     * accepted.
+     * The id is taken from the network, so it is not trusted: an id that is not already a neighbor is admitted only
+     * when {@code isMember} accepts it (otherwise the batch is ignored, logged at debug). The table also has a hard
+     * bound as a backstop: once it holds {@code maxNeighbors} entries a member that is not yet a neighbor is ignored,
+     * logged at WARN at most once per {@link #FULL_TABLE_LOG_INTERVAL_MILLIS}. Batches from known neighbors are always
+     * accepted. The check and the add run under one lock, so concurrent arrivals cannot exceed the bound.
      *
      * @param fromBubbleId ID of the bubble that sent the ghost batch
      */
     public void onGhostBatchReceived(UUID fromBubbleId) {
         Objects.requireNonNull(fromBubbleId, "fromBubbleId must not be null");
 
-        // Check if this is a new neighbor (ghost-based discovery)
-        if (!vonNode.neighbors().contains(fromBubbleId)) {
-            // Luciferase-06ujn: the sender id arrives from the network. Without a bound a remote peer can grow the
-            // neighbor table, and the ghost manager state behind it, without limit by sending batches under fresh ids.
+        synchronized (admission) {
+            if (vonNode.neighbors().contains(fromBubbleId)) {
+                log.trace("Received ghost from known neighbor {}", fromBubbleId);
+                return;
+            }
+            // Luciferase-06ujn: the sender id arrives from the network; only a current member can become a neighbor
+            if (!isMember.test(fromBubbleId)) {
+                log.debug("Ignoring ghost batch from {}: not a member", fromBubbleId);
+                return;
+            }
             if (vonNode.neighbors().size() >= maxNeighbors) {
-                log.warn("Ignoring ghost batch from unknown bubble {}: neighbor table is at its bound of {}",
-                         fromBubbleId, maxNeighbors);
+                warnTableFull(fromBubbleId);
                 return;
             }
             log.debug("Discovered new neighbor {} via ghost arrival", fromBubbleId);
             vonNode.addNeighbor(fromBubbleId);
             ghostManager.onVONNeighborAdded(fromBubbleId);
-        } else {
-            log.trace("Received ghost from known neighbor {}", fromBubbleId);
+        }
+    }
+
+    // called with the admission lock held
+    private void warnTableFull(UUID fromBubbleId) {
+        ignoredSinceLastLog++;
+        long now = clock.currentTimeMillis();
+        if (lastFullTableLogMillis == Long.MIN_VALUE || now - lastFullTableLogMillis >= FULL_TABLE_LOG_INTERVAL_MILLIS) {
+            log.warn("Ignoring ghost batch from member {}: neighbor table is at its bound of {} ({} ignored since the "
+                     + "last warning)", fromBubbleId, maxNeighbors, ignoredSinceLastLog);
+            lastFullTableLogMillis = now;
+            ignoredSinceLastLog = 0;
         }
     }
 

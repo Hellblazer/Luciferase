@@ -3,6 +3,8 @@
  */
 package com.hellblazer.luciferase.simulation.ghost;
 
+import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.ExternalBubbleTracker;
@@ -112,7 +114,7 @@ class GhostSyncVONIntegrationTest {
         );
 
         // Create integration
-        integration = new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex);
+        integration = new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, id -> true);
     }
 
     @Test
@@ -290,9 +292,41 @@ class GhostSyncVONIntegrationTest {
     }
 
     @Test
+    void testGhostArrivalsFromNonMembersAreIgnored() {
+        var members = new java.util.HashSet<UUID>();
+        var gated = new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, members::contains);
+
+        var stranger = UUID.randomUUID();
+        gated.onGhostBatchReceived(stranger);
+        assertFalse(vonNode.neighbors().contains(stranger), "an id that is not a member never becomes a neighbor");
+        assertEquals(0, vonNode.neighbors().size());
+
+        var member = UUID.randomUUID();
+        members.add(member);
+        gated.onGhostBatchReceived(member);
+        assertTrue(vonNode.neighbors().contains(member), "a member is admitted");
+    }
+
+    @Test
+    void testAMemberIsAdmittedAfterAttackersTriedToFillTheTable() {
+        var members = new java.util.HashSet<UUID>();
+        var gated = new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, members::contains, 3,
+                                                Clock.system());
+        for (int i = 0; i < 1000; i++) {
+            gated.onGhostBatchReceived(UUID.randomUUID());   // fresh ids from the network, none of them members
+        }
+        assertEquals(0, vonNode.neighbors().size(), "non-members cannot occupy the table");
+
+        var realMember = UUID.randomUUID();
+        members.add(realMember);
+        gated.onGhostBatchReceived(realMember);
+        assertTrue(vonNode.neighbors().contains(realMember), "the real neighbor is not locked out");
+    }
+
+    @Test
     void testGhostArrivalsCannotGrowTheNeighborTablePastItsBound() {
-        // Luciferase-06ujn: a remote peer sending batches under fresh ids must not grow the table without limit
-        var bounded = new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, 3);
+        // Luciferase-06ujn backstop: even members cannot grow the table past maxNeighbors
+        var bounded = new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, id -> true, 3, Clock.system());
         var known = new ArrayList<UUID>();
         for (int i = 0; i < 3; i++) {
             known.add(UUID.randomUUID());
@@ -311,10 +345,66 @@ class GhostSyncVONIntegrationTest {
     }
 
     @Test
+    void testConcurrentArrivalsCannotExceedTheBound() throws Exception {
+        var bounded = new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, id -> true, 5, Clock.system());
+        int threads = 8;
+        var start = new java.util.concurrent.CountDownLatch(1);
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(threads);
+        try {
+            var done = new ArrayList<java.util.concurrent.Future<?>>();
+            for (int t = 0; t < threads; t++) {
+                done.add(pool.submit(() -> {
+                    start.await();
+                    for (int i = 0; i < 200; i++) {
+                        bounded.onGhostBatchReceived(UUID.randomUUID());
+                    }
+                    return null;
+                }));
+            }
+            start.countDown();
+            for (var f : done) {
+                f.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        assertEquals(5, vonNode.neighbors().size(), "the check and the add are one step: never more than the bound");
+    }
+
+    @Test
+    void testFullTableIsLoggedAtMostOncePerInterval() {
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.start();
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(GhostSyncVONIntegration.class);
+        logger.addAppender(appender);
+        try {
+            var clock = new TestClock(1_000L);
+            var bounded = new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, id -> true, 1, clock);
+            bounded.onGhostBatchReceived(UUID.randomUUID());   // fills the table
+            for (int i = 0; i < 100; i++) {
+                bounded.onGhostBatchReceived(UUID.randomUUID());
+            }
+            assertEquals(1, warnings(appender), "a flood of refused arrivals logs once, not once per arrival");
+
+            clock.advance(GhostSyncVONIntegration.FULL_TABLE_LOG_INTERVAL_MILLIS);
+            bounded.onGhostBatchReceived(UUID.randomUUID());
+            assertEquals(2, warnings(appender), "the next interval logs again");
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    private static long warnings(ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> a) {
+        return a.list.stream().filter(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN).count();
+    }
+
+    @Test
     void testNeighborBoundMustBePositive() {
         assertThrows(IllegalArgumentException.class,
-                     () -> new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, 0));
+                     () -> new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, id -> true, 0,
+                                                       Clock.system()));
         assertThrows(IllegalArgumentException.class,
-                     () -> new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, -1));
+                     () -> new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, id -> true, -1,
+                                                       Clock.system()));
     }
 }

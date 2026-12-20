@@ -16,13 +16,14 @@ import com.hellblazer.luciferase.simulation.causality.EntityMigrationState;
 import com.hellblazer.luciferase.common.grpc.GrpcCredentialFactory;
 import com.hellblazer.luciferase.common.grpc.GrpcServerHardening;
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.lucien.distributed.TlsTransport;
+import com.hellblazer.luciferase.lucien.distributed.TransportSecurity;
 import com.hellblazer.luciferase.simulation.events.EntityDepartureEvent;
 import com.hellblazer.luciferase.simulation.events.EntityRollbackEvent;
 import com.hellblazer.luciferase.simulation.events.ViewSynchronyAck;
 
 // gRPC
 import io.grpc.ChannelCredentials;
-import io.grpc.Grpc;
 import io.grpc.ManagedChannel;
 import io.grpc.Server;
 import io.grpc.ServerBuilder;
@@ -202,10 +203,16 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
             ServerBuilder<?> bubbleServerBuilder;
             var auth = this.serverAuth;
             if (auth != null) {
-                bubbleServerBuilder = Grpc.newServerBuilderForPort(port, auth.credentials())
+                // TlsTransport, not Grpc.newServerBuilderForPort: Delos member certificates are Ed25519, which the
+                // standard builder's BoringSSL cannot present (RDR-005, Luciferase-va5). ServerAuth.insecure() has
+                // no interceptor and logs its plaintext warning here.
+                TransportSecurity.requireServerAuth("GrpcBubbleNetworkChannel", auth);
+                bubbleServerBuilder = TlsTransport.serverBuilder(port, auth.credentials())
                     .addService(new BubbleMigrationServiceImpl())
-                    .executor(executorService)
-                    .intercept(auth.interceptor());
+                    .executor(executorService);
+                if (auth.interceptor() != null) {
+                    bubbleServerBuilder.intercept(auth.interceptor());
+                }
             } else {
                 // Server-side plaintext gate (Luciferase-7wzml.200 I1). Mirror the client-side gate in
                 // getOrCreateChannel(): both directions must opt in. Passing this gate is an explicit
@@ -554,7 +561,8 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
             var creds = this.channelCredentials;
             if (creds != null) {
                 log.debug("Creating mTLS gRPC channel to {}:{}", host, port);
-                return Grpc.newChannelBuilderForAddress(host, port, creds)
+                TransportSecurity.requireChannelCredentials("GrpcBubbleNetworkChannel", creds);
+                return TlsTransport.channelBuilder(host + ":" + port, creds)
                     .executor(executorService)
                     .build();
             }
