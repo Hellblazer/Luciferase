@@ -134,16 +134,13 @@ that commit's classes. The Mesa job in `gpu-shader-validation.yml` restores the 
 (restore-only, same path list), after waiting up to four minutes for the compile job to save it.
 
 **Cache Hit Rate**: ~100% (test jobs restore from compile job)
-**Cache size** (`gh cache list`, 2026-12-20): 197 MB per `luciferase-maven-<sha>` entry, 60 entries,
-10.3 GB in use against the 10 GB repository limit, so GitHub evicts the least recently used entries
-continuously. Entries saved under `refs/pull/<n>/merge` are readable only by that pull request, so
-after its run each is dead weight that pushes out entries main can still use. Not changed here:
-shrinking them means dropping `**/target/` or the installed own-module jars, which the test jobs need
-(they run `surefire:test -pl ...` without `-am`).
-**Cache Contents**:
-
-- `~/.m2/repository` (Maven dependencies)
-- `**/target/` (compiled classes and test classes)
+**Cache size** (`gh cache list` and the cache usage API, read twice on 2026-12-20): about 172 to 206 MB per
+`luciferase-maven-<sha>` entry, 59 to 63 entries, 9.9 to 10.9 GB in use against the 10 GB repository limit,
+so GitHub evicts the least recently used entries continuously. 34 to 38 of the entries (6.3 to 6.5 GB) are
+saved under `refs/pull/<n>/merge`. Only that pull request can read them, and they are dead once its run is
+over, yet they push out entries main can still use. `.github/workflows/cache-cleanup.yml` now deletes a pull
+request's caches when it closes. Shrinking an entry is not possible without dropping `**/target/` or the
+installed own-module jars, which the test jobs need (they run `surefire:test -pl ...` without `-am`).
 
 **Benefits**:
 
@@ -154,54 +151,73 @@ shrinking them means dropping `**/target/` or the installed own-module jars, whi
 ### Fork count on the 4-vCPU runner (Luciferase-8znoq.90, Luciferase-aubon)
 
 The root pom sets `test.forks=15`; a GitHub `ubuntu-latest` runner on a public repository has 4 vCPUs.
-Render caps itself at `render.forkCount=2`. Everything below is from job logs of `maven.yml` runs on
-main (`gh run view <id> --json jobs`, `--log`), 2026-12-19 and 2026-12-20. Nothing was measured on a
-runner by the person who wrote this section: the A/B the beads describe (about 30 runs per arm on a
-scratch branch) was not run.
+Render caps itself at `render.forkCount=2`. Everything below is read from job logs of `maven.yml` runs
+(`gh run view <id> --json jobs`, `--log`), 2026-12-19 and 2026-12-20. Nothing was run on a runner by the
+author: the A/B the beads describe (about 30 runs per arm on a scratch branch) was not done.
 
-**Simulation batches.** PR 357 (a70ad11f, 2026-12-19 15:02 UTC) added `-Dtest.forks=4` after a
-measurement on a 4-CPU lab host (qwent lab-4c8g): summed class time 357 s at 15 forks, 185 s at 6,
-163 s at 4, wall time unchanged (Luciferase-8rfa8). Job wall times, seven successful main runs
-before and seven after (median, min-max, seconds):
+**Simulation batches.** PR 357 (a70ad11f, merged 2026-12-19 15:02 UTC) added `-Dtest.forks=4` after a
+measurement on a 4-CPU lab host (qwent lab-4c8g): summed class time 357 s at 15 forks, 185 s at 6, 163 s at
+4, wall time unchanged (Luciferase-8rfa8). Job wall time in seconds, median (min-max) of seven successful
+main runs per column: the last seven before PR 357, the first seven after it, and the latest seven.
 
-| Job | 15 forks | 4 forks |
-|-----|----------|---------|
-| test-batch-1 | 84 (79-115) | 117 (101-142) |
-| test-batch-2 | 98 (89-106) | 72 (66-81) |
-| test-batch-3 | 192 (188-196) | 186 (177-194) |
-| test-batch-4 | 59 (45-70) | 46 (44-50) |
-| test-batch-5 | 55 (46-58) | 42 (39-52) |
+| Job | 15 forks | 4 forks, first seven | 4 forks, latest seven |
+|-----|----------|----------------------|-----------------------|
+| test-batch-1 | 84 (79-115) | 72 (66-104) | 113 (101-130) |
+| test-batch-2 | 98 (89-106) | 82 (73-90) | 72 (66-75) |
+| test-batch-3 | 192 (188-196) | 184 (180-186) | 186 (177-194) |
+| test-batch-4 | 59 (45-70) | 57 (44-73) | 46 (44-50) |
+| test-batch-5 | 55 (46-58) | 42 (36-62) | 42 (39-52) |
 
-Batches 2, 4 and 5 are 22-27% faster. Batch 1 is 33 s slower at the median. Batch 3 is the same,
-because one class sets its length. The runs on each side are not the same test set (tests were added
-and cut between 2026-12-19 and 2026-12-20), so the batch-1 difference is not isolated to the fork
-count. No job in batches 1, 2, 4 or 5 is on the critical path (the critical path is compile, about
-90 s, then `test-other-modules`, about 430 s), so a few tens of seconds in batch 1 do not change the
-run's wall time. Decision for 8znoq.90: keep 4. Not shown: whether 6 forks does better on batch 1,
-and whether the 2026-12-18 stalls stop at 4 forks (the three timing-dependent failures of bead
-8znoq.88 have not recurred in the 14 runs read here, but 14 runs cannot show absence of a 1-in-N
-flake).
+Batch 1 was 72 s in the first seven runs at 4 forks and 113 s in the latest seven. The step is
+`PredatorPreyGridOracleTest`, added on 2026-12-20 02:34 UTC (9d1f8bd0): it took 35 to 55 s of class time in
+the three batch-1 logs read, and batch 1 had no class that long before. So the batch-1 row does not measure
+the fork count. Against 15 forks, batch 2 is 16% faster in the first seven runs and 27% in the latest seven, batch 4 is
+3% and 22% faster, batch 5 is 24% and 24% faster (their test lists also changed between the windows). Batch 3 does not change, because one class
+sets its length. No job in batches 1, 2, 4 or 5 is on the critical path (compile, about 90 s, then
+`test-other-modules`, about 430 s). Decision for 8znoq.90: keep 4. Not shown: whether 6 forks does better on
+batch 1.
 
-**`test-other-modules` and lucien.** Before this change the job ran 15 forks. Three main runs
-(2026-12-20 at 05:25, 09:27 and 11:06 UTC) show the lucien module at 5:33, 4:12 and 6:45 of Maven's
-total 7:03, 5:25 and 8:30. Over those runs the summed `Time elapsed` of lucien's 424-430 classes is 959-1499 s
-for 259-412 s of wall time, which is 3.6 to 3.9 cores busy on a 4-vCPU runner: the runner is saturated. One
-class sets the wall time: `PyramidNeighborParityTest` took 241 s, 319 s and 389 s on the same code
-(`DecompositionCoverageTest` 99-184 s, `TetreeVertexNeighborTest` 56-93 s, `ConcurrentKNNStressTest`
-48-77 s). A 60% spread for one class on identical code is what CPU sharing among 15 JVMs on 4 cores
-looks like, and it is the same pattern as the simulation batches. Change: `-Dtest.forks=4` on the
-`test-other-modules` command (reaches grpc, common, lucien, lucien-distributed, sentry and portal;
-render keeps its 2).
+Failing runs, all main and pull request runs of the workflow that completed (success or failure; cancelled
+runs are not counted). Two windows, because PR 339 (2026-12-18 22:30 UTC, bead 8znoq.88) removed the
+wall-clock assumptions of three simulation tests and so changes the failure rate by itself:
 
-What is inference here: that at 4 forks the pole class runs closer to its uncontended time and the
-module's wall time drops. The lab-host figures for simulation (class time down 2.2x at equal wall)
-are the only measurement of the effect, and they are for a different module. Expectation: lucien
-about 3 to 4 minutes instead of 4:12-6:45. What would show it wrong: the first main runs after this
-lands report a Reactor Summary line for lucien at or above 4:12, or `test-other-modules` above its
-7:00 median. Read `Lucien - Asset Stewardship ... SUCCESS [mm:ss min]` in that job's log. If lucien
-gets slower, revert the flag (one token) and run lucien at 15, 6 and 4 forks on a 4-CPU lab host as
-bead aubon first proposed. The bead's alternative explanation (cost is I/O or memory, not CPU) is
-not excluded by these logs.
+| Window | Forks | Completed runs | Failed | Failing tests |
+|--------|-------|----------------|--------|---------------|
+| PR 339 to PR 357 | 15 | 38 | 3 | `PredatorPreyGridSimulationTest.defaultConfigSplitsThenCollapsesWhileConservingEntities` (60 s hang guard hit, 71 to 75 s), three times; PR 356 then cut it |
+| after PR 357 | 4 | 72 | 6 | `StreamingE2ETest.phaseCAndBFullFlow` (2, the two runs at the merge), `SingleBubbleWithEntitiesTest.testDeterminismWithSameSeed` (3, a position mismatch of 1 unit, not a timing failure), `BubbleNetworkChannelTest` packet loss (1, in the same run as one of the three), `VonWireHostileInputTest` (1, a pull request's own new test) |
+
+Before PR 339 the same count is 10 failing runs of 67 (since 2026-12-17 20:00 UTC), which includes the three
+tests PR 339 fixed. These counts are small and the two windows differ in test list; they show no evidence that
+4 forks causes failures, and no proof it prevents them. The fork cap's measured effect is the lab-host
+figure above (class time down 2.2 times at equal wall time).
+
+**`test-other-modules` and lucien.** Five main runs of 2026-12-20 at 15 forks, then this change's own pull
+request run at 4 forks (lucien module time from the Reactor Summary; summed class time over lucien's 424 to
+433 classes, `lucien.distributed` excluded; the longest class):
+
+| Run (UTC) | Forks | lucien | summed class time | PyramidNeighborParityTest |
+|-----------|-------|--------|-------------------|---------------------------|
+| 05:25 | 15 | 5:33 | 1302 s | 319 s |
+| 08:33 | 15 | 7:14 | 1669 s | 418 s |
+| 09:27 | 15 | 4:12 | 959 s | 241 s |
+| 11:06 | 15 | 6:45 | 1499 s | 389 s |
+| 12:32 | 15 | 4:42 | 1042 s | 269 s |
+| 12:51 (PR 384) | 4 | 5:11 | 697 s | 298 s |
+
+At 15 forks lucien takes 4:12 to 7:14 (median 5:33). At 4 forks, one run: 5:11, inside that spread. One class
+sets the wall time, and its time varies by a factor of 1.7 at 15 forks and was 298 s at 4. What the cap
+changed in that run is CPU time, not wall time: summed class time 697 s against 959 to 1669 s. It does not
+make lucien faster, and the expectation of "3 to 4 minutes" given when the flag was added was wrong; the
+falsifier written with it (lucien at or above 4:12) has already fired and is withdrawn. The flag stays
+because it uses less CPU of the shared 4 vCPUs for the same wall time, which should leave the timing
+assertions of tests in the same job more room; that is not measured either. The rows fit the bead's alternative
+explanation, that the cost is one class and not CPU contention; one run at 4 forks does not prove it.
+
+Rule from here: `test-other-modules` appends lucien's Reactor Summary time, the summed class time and the
+`PyramidNeighborParityTest` time to its job summary ("Report lucien timing" step). Read the median lucien time
+of the next five main runs; revert `-Dtest.forks=4` on that command if it is above 5:33, the 15-fork median.
+The remaining lever is the class: 240 to 420 s in one test is most of the job, and not something a fork
+count changes.
 
 ### Performance-tagged tests have no scheduled run (Luciferase-8znoq.71)
 
@@ -217,27 +233,38 @@ nothing, and the owner's rule keeps this off chas. Until that decision, run the 
 host with the wrapper, from a worktree, and diff the failure list against the previous run:
 
 ```
-lab-remote -c lab-m --fetch performance.log -- sh -c './mvnw -batch-mode test -Pperformance -Dsurefire.rerunFailingTestsCount=0 -Dmaven.test.failure.ignore=true > performance.log 2>&1'
+lab-remote --host hellmini -c lab-mac-m --fetch performance-reports -- sh -c './mvnw -batch-mode test -Pperformance -Dsurefire.rerunFailingTestsCount=0 -Dmaven.test.failure.ignore=true > performance.log 2>&1; mkdir -p performance-reports && for d in */target/surefire-reports; do mkdir -p performance-reports/$d && cp $d/TEST-*.xml performance-reports/$d/; done'
 ```
 
-When a scheduled run exists, it should be report-only at first, diff its failures against a committed
-baseline taken on that host, and carry a minimum-executed-tests guard so a run that selected nothing
-cannot pass.
+`--host hellmini` is explicit on purpose: with `--host` left off the run can land on chas.
+
+`scripts/perf_baseline_check.py` reads the reports of such a run (`--root performance-reports`) and compares each test's time with a committed baseline taken on the same host. It is report-only by default; `--fail` makes a new failing test or a slower test exit 1. It exits 1 whatever the flag when fewer than `--min-executed` tests executed, so a run that selected nothing cannot pass. `--write-baseline FILE` writes the baseline from a run. Fixtures: `scripts/test-perf-baseline-check.sh` (25 cases). No baseline is committed yet: it needs one run on the chosen host.
+
+A scheduled run waits for the owner's choice of host and cadence.
 
 ### Workflow changes of 2026-12-20
 
-- `maven.yml`: documentation-only changes (every changed file `*.md`, under `.beads/`, `LICENSE` or
-  a markdown lint config) skip compile and the test jobs; `build-status` still reports and asserts the
-  skip. A push to main still runs, because nothing requires a pull request to be up to date with main
-  (no branch protection is set), so the merge-push is the only run of the merged tree, and it seeds
-  the cache that pull requests restore from.
-- `gpu-shader-validation.yml`: no run on pushes to feature branches (the pull request run tests the
-  same tree); concurrency group; the best-effort ESVT step failed with "No tests matching pattern" in module
-  `common` in each of the four runs read (2026-12-18 and 19), so those runs never executed the test; it now passes
-  `-Dsurefire.failIfNoSpecifiedTests=false` and its report requires an executed test.
+- `maven.yml`: documentation-only changes (every changed file `*.md`, under `.beads/`, `LICENSE` or a
+  markdown lint config; never a symlink or a submodule) skip compile and the test jobs. `build-status` still
+  reports and asserts the skip. On a push the diff is taken from the last commit whose compile job
+  succeeded, not from the previous push, because a replaced pending run never built its commit. The rules and
+  their 40 fixture cases are `scripts/classify-changes.sh` and `scripts/test-classify-changes.sh`; the
+  verdict is `scripts/check-build-status.sh` with 24 cases. Both fixtures run in the compile job. A push to
+  main still runs, because nothing requires a pull request to be up to date with main (no branch protection
+  is set), so the merge-push is the only run of the merged tree, and it seeds the cache that pull requests
+  restore from.
+- `cache-cleanup.yml`: deletes a pull request's caches when it closes (`actions: write`, nothing else).
+- `gpu-shader-validation.yml`: no run on pushes to feature branches (the pull request run tests the same
+  tree); concurrency group; the best-effort ESVT step failed with "No tests matching pattern" in module
+  `common` in each of the four runs read (2026-12-18 and 19), so those runs never executed the test; it now
+  passes `-Dsurefire.failIfNoSpecifiedTests=false` and its report requires an executed test. Its cache wait
+  fails at once when `gh` fails.
 - `weekly-integration.yml`: failsafe reruns a failed test once and the job summary lists the flaky
   passes. Cost: unchanged (one scheduled run a week; a rerun happens only for a failed test).
-- `documentation-checks.yml`, `gpu-vendor-tests.yml`, `release.yml`: concurrency groups added.
+- `gpu-vendor-tests.yml`: the nightly cron is removed. Its only live job (Tier 1 kernel compilation tests)
+  re-tested an unchanged tree every day, and the path-filtered push and pull request triggers cover changes.
+- `documentation-checks.yml`: the markdownlint configuration files are pull request paths.
+- `documentation-checks.yml`, `gpu-vendor-tests.yml`, `release.yml`: concurrency groups.
 
 ---
 
@@ -421,7 +448,7 @@ Achieve 5 consecutive clean CI runs to validate test stability.
 | 2026-01-13 | Module list fix (commit 94e31da) | First clean parallel run |
 | 2026-01-13 | TDR documentation (commit 8908d03) | Second clean parallel run |
 | 2026-12-19 | Simulation batches at 4 forks (a70ad11f, Luciferase-8rfa8) | Batches 2, 4, 5 22-27% faster |
-| 2026-12-20 | `test-other-modules` at 4 forks, documentation-only skip, exact-key test caches | Not yet measured in CI |
+| 2026-12-20 | `test-other-modules` at 4 forks, documentation-only skip, exact-key test caches, pull request cache cleanup | First run: lucien 5:11 against a 15-fork median of 5:33 |
 
 ---
 
