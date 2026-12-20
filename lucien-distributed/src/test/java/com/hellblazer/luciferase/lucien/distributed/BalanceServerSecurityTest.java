@@ -399,7 +399,7 @@ class BalanceServerSecurityTest {
     }
 
     /** Accepts every coordination, serves no ghost elements, echoes empty violation batches. */
-    static final class StubProvider implements BalanceCoordinatorServer.BalanceProvider {
+    static class StubProvider implements BalanceCoordinatorServer.BalanceProvider {
         @Override public int getCurrentRank() { return 0; }
         @Override public List<GhostElement> getGhostElementsForRefinement(RefinementRequest request) { return List.of(); }
         @Override public boolean acceptCoordination(BalanceCoordinationRequest request) { return true; }

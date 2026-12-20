@@ -186,7 +186,7 @@ public class GhostCommunicationManager<Key extends SpatialKey<Key>, ID extends E
 
         // Create client with the outbound channel credentials (checked, and warned about if plaintext, by the client)
         this.client = new GhostServiceClient<>(
-            currentRank, contentSerializer, entityIdClass, serviceDiscovery, channelCredentials);
+            currentRank, contentSerializer, entityIdClass, serviceDiscovery, channelCredentials, maxRank);
 
         log.info("GhostCommunicationManager created for rank {} on {}:{}",
                 currentRank, bindAddress, port);

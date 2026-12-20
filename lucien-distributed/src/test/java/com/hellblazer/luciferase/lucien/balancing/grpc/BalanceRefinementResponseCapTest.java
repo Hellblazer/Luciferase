@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -62,8 +63,70 @@ class BalanceRefinementResponseCapTest {
     }
 
     @Test
-    void theProductionCapIsOneMillionElements() {
-        assertEquals(1_000_000, BalanceCoordinatorServer.MAX_RESPONSE_ELEMENTS);
+    void aServerBuiltThroughTheProductionConstructorAppliesAMillionElementCap() throws Exception {
+        // the public constructor, the one production code calls, with no cap argument
+        var asked = new AtomicInteger(-1);
+        var provider = new BaseProvider() {
+            @Override public List<GhostElement> getGhostElementsForRefinement(RefinementRequest request, int maxElements) {
+                asked.set(maxElements);
+                // a million and one references to one shared instance: over the cap, and cheap to build
+                return Collections.nCopies(1_000_001, GhostElement.getDefaultInstance());
+            }
+        };
+        service = new BalanceCoordinatorServer(provider);
+        var name = "balance-production-cap-" + System.nanoTime();
+        server = InProcessServerBuilder.forName(name).directExecutor().addService(service).build().start();
+        channel = InProcessChannelBuilder.forName(name).directExecutor().build();
+        var request = RefinementRequest.newBuilder().setRequesterRank(1).setRequesterTreeId(1L).setRoundNumber(1).build();
+
+        var ex = assertThrows(StatusRuntimeException.class,
+                              () -> BalanceCoordinatorGrpc.newBlockingStub(channel).requestRefinement(request));
+
+        assertEquals(Status.Code.RESOURCE_EXHAUSTED, ex.getStatus().getCode(),
+                     "a million and one elements are refused by a server built the way production builds it");
+        assertEquals(1_000_000, asked.get(), "and the provider was told the cap");
+    }
+
+    @Test
+    void aProviderThatHonorsTheCapIsNotAskedForTheWholeList() throws Exception {
+        var wholeListCalls = new AtomicInteger();
+        var asked = new AtomicInteger(-1);
+        var provider = new BaseProvider() {
+            @Override public List<GhostElement> getGhostElementsForRefinement(RefinementRequest request) {
+                wholeListCalls.incrementAndGet();
+                return List.of();
+            }
+            @Override public List<GhostElement> getGhostElementsForRefinement(RefinementRequest request, int maxElements) {
+                asked.set(maxElements);
+                // stops at the cap plus one, however many it has
+                return Collections.nCopies(maxElements + 1, GhostElement.getDefaultInstance());
+            }
+        };
+        service = new BalanceCoordinatorServer(provider, 10, CAP);
+        var name = "balance-honored-cap-" + System.nanoTime();
+        server = InProcessServerBuilder.forName(name).directExecutor().addService(service).build().start();
+        channel = InProcessChannelBuilder.forName(name).directExecutor().build();
+        var request = RefinementRequest.newBuilder().setRequesterRank(1).setRequesterTreeId(1L).setRoundNumber(1).build();
+
+        var ex = assertThrows(StatusRuntimeException.class,
+                              () -> BalanceCoordinatorGrpc.newBlockingStub(channel).requestRefinement(request));
+
+        assertEquals(Status.Code.RESOURCE_EXHAUSTED, ex.getStatus().getCode());
+        assertEquals(CAP, asked.get());
+        assertEquals(0, wholeListCalls.get(), "the server never asks for the unbounded list");
+    }
+
+    @Test
+    void theDefaultOverloadCutsTheListToTheCapPlusOne() {
+        var whole = Collections.nCopies(10, GhostElement.getDefaultInstance());
+        var provider = new BaseProvider() {
+            @Override public List<GhostElement> getGhostElementsForRefinement(RefinementRequest request) { return whole; }
+        };
+        var request = RefinementRequest.getDefaultInstance();
+
+        assertEquals(4, provider.getGhostElementsForRefinement(request, 3).size(), "over the cap: cap plus one");
+        assertEquals(10, provider.getGhostElementsForRefinement(request, 10).size(), "at the cap: untouched");
+        assertEquals(10, provider.getGhostElementsForRefinement(request, 20).size(), "under the cap: untouched");
     }
 
     @Test
@@ -102,5 +165,17 @@ class BalanceRefinementResponseCapTest {
         assertEquals(Status.Code.RESOURCE_EXHAUSTED, ex.getStatus().getCode(),
                      "a response past the cap is refused, not sent");
         assertEquals(CAP, applied.get(), "refinements are not recorded as applied for a refused response");
+    }
+
+    /** Accepts every coordination and serves nothing; a test overrides what it examines. */
+    static class BaseProvider implements BalanceCoordinatorServer.BalanceProvider {
+        @Override public int getCurrentRank() { return 0; }
+        @Override public List<GhostElement> getGhostElementsForRefinement(RefinementRequest request) { return List.of(); }
+        @Override public boolean acceptCoordination(BalanceCoordinationRequest request) { return true; }
+        @Override public int assignRound(BalanceCoordinationRequest request) { return 1; }
+        @Override public BalanceStatistics getStatistics() { return BalanceStatistics.getDefaultInstance(); }
+        @Override public void recordRefinementRequest(RefinementRequest request) { }
+        @Override public void recordRefinementApplied(int rank, int count) { }
+        @Override public ViolationBatch processViolations(ViolationBatch batch) { return ViolationBatch.getDefaultInstance(); }
     }
 }

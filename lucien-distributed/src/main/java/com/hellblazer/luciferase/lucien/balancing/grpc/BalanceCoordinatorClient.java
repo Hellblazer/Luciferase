@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.lucien.balancing.grpc;
 
+import com.hellblazer.luciferase.lucien.distributed.RankBounds;
 import com.hellblazer.luciferase.lucien.distributed.TlsTransport;
 import com.hellblazer.luciferase.lucien.distributed.TransportSecurity;
 import com.hellblazer.luciferase.common.time.Clock;
@@ -24,6 +25,7 @@ import com.hellblazer.luciferase.lucien.balancing.proto.*;
 import com.hellblazer.luciferase.lucien.forest.ghost.proto.SpatialKey;
 import io.grpc.ChannelCredentials;
 import io.grpc.ManagedChannel;
+import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
 import org.slf4j.Logger;
@@ -60,6 +62,7 @@ public class BalanceCoordinatorClient {
     private final int batchSize;
     private final long batchTimeoutMillis;
     private final ChannelCredentials channelCredentials;
+    private final int maxRank;
 
     // Virtual thread executor for concurrent operations
     private final ExecutorService virtualExecutor;
@@ -98,6 +101,22 @@ public class BalanceCoordinatorClient {
     public BalanceCoordinatorClient(int currentRank, ServiceDiscovery serviceDiscovery,
                                    int batchSize, long batchTimeoutMillis,
                                    ChannelCredentials channelCredentials) {
+        this(currentRank, serviceDiscovery, batchSize, batchTimeoutMillis, channelCredentials,
+             RankBounds.DEFAULT_MAX_RANK);
+    }
+
+    /**
+     * Creates a new balance coordinator client that rejects a response carrying a rank above {@code maxRank}.
+     *
+     * @param maxRank largest rank a response may carry (a {@code requester_rank}, {@code responder_rank},
+     *        {@code owner_rank}, {@code source_rank}, or a key of {@code refinements_per_rank}); a response with a
+     *        rank outside {@code [0, maxRank]} is rejected whole, before any element of it is converted or returned
+     * @see #BalanceCoordinatorClient(int, ServiceDiscovery, int, long, ChannelCredentials)
+     */
+    public BalanceCoordinatorClient(int currentRank, ServiceDiscovery serviceDiscovery,
+                                   int batchSize, long batchTimeoutMillis,
+                                   ChannelCredentials channelCredentials, int maxRank) {
+        this.maxRank = RankBounds.requireValidMaxRank(maxRank);
         this.currentRank = currentRank;
         this.serviceDiscovery = serviceDiscovery;
         this.batchSize = batchSize;
@@ -170,6 +189,9 @@ public class BalanceCoordinatorClient {
 
             var request = requestBuilder.build();
             var response = stub.requestRefinement(request);
+            if (rejectRanks("refinement response", targetRank, RankBounds.badRank(response, maxRank))) {
+                return null;
+            }
 
             log.debug("Received {} ghost elements from rank {} for refinement",
                      response.getGhostElementsCount(), targetRank);
@@ -181,6 +203,16 @@ public class BalanceCoordinatorClient {
             failureCount.incrementAndGet();
             return null;
         }
+    }
+
+    /** True, and counted as a failure, when the response carries a rank outside {@code [0, maxRank]}. */
+    private boolean rejectRanks(String what, int targetRank, String bad) {
+        if (bad == null) {
+            return false;
+        }
+        log.error("Rejecting {} from rank {}: {} is not in [0, {}]", what, targetRank, bad, maxRank);
+        failureCount.incrementAndGet();
+        return true;
     }
 
     /**
@@ -201,6 +233,12 @@ public class BalanceCoordinatorClient {
             }
 
             var responseBatch = stub.exchangeViolations(batch);
+            var bad = RankBounds.badRank(responseBatch, maxRank);
+            if (bad != null) {
+                log.error("Rejecting violation batch from rank {}: {} is not in [0, {}]", targetRank, bad, maxRank);
+                throw Status.INTERNAL.withDescription("violation response rejected: " + bad + " is not in [0, "
+                                                      + maxRank + "]").asRuntimeException();
+            }
 
             log.debug("Exchanged {} violations with rank {} in round {}, received {} violations back",
                      batch.getViolationsCount(), targetRank, batch.getRoundNumber(),
@@ -337,7 +375,11 @@ public class BalanceCoordinatorClient {
                 .setRefinementThreshold(0.2f)
                 .build();
 
-            return stub.getBalanceStatistics(request);
+            var statistics = stub.getBalanceStatistics(request);
+            if (rejectRanks("statistics response", targetRank, RankBounds.badRank(statistics, maxRank))) {
+                return null;
+            }
+            return statistics;
 
         } catch (StatusRuntimeException e) {
             log.error("Failed to get stats from rank {}: {}", targetRank, e.getStatus());
@@ -374,6 +416,14 @@ public class BalanceCoordinatorClient {
                 var responseObserver = new StreamObserver<BalanceStatistics>() {
                     @Override
                     public void onNext(BalanceStatistics stats) {
+                        var bad = RankBounds.badRank(stats, maxRank);
+                        if (bad != null) {
+                            log.error("Dropping statistics from rank {}: {} is not in [0, {}]", targetRank, bad,
+                                      maxRank);
+                            failureCount.incrementAndGet();
+                            errorHandler.accept(new IllegalStateException("statistics rejected: " + bad));
+                            return;
+                        }
                         updateHandler.accept(stats);
                     }
 
@@ -649,6 +699,15 @@ public class BalanceCoordinatorClient {
                         }
 
                         var response = stub.requestRefinement(batchedReq.request);
+                        var bad = RankBounds.badRank(response, maxRank);
+                        if (bad != null) {
+                            log.error("Rejecting refinement response from rank {}: {} is not in [0, {}]", targetRank,
+                                      bad, maxRank);
+                            failureCount.incrementAndGet();
+                            batchedReq.future.completeExceptionally(
+                                new IllegalStateException("refinement response rejected: " + bad));
+                            continue;
+                        }
                         batchedReq.future.complete(response);
                     } catch (Exception e) {
                         batchedReq.future.completeExceptionally(e);

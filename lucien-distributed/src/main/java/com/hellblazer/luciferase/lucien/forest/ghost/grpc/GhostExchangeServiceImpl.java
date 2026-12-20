@@ -19,6 +19,7 @@ package com.hellblazer.luciferase.lucien.forest.ghost.grpc;
 
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.distributed.RankBounds;
+import com.hellblazer.luciferase.lucien.distributed.SerialMessages;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.lucien.forest.ghost.ContentSerializer;
@@ -73,7 +74,7 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
     // Luciferase-onzvy: SyncGhosts is unary — a small SyncRequest listing many tree_ids makes the server build a
     // correspondingly large SyncResponse before sending. The inbound message bound caps the REQUEST, not the
     // OUTBOUND response, so an unbounded tree_id list is a response-amplification DoS vector. Cap the count and
-    // reject an oversized request with INVALID_ARGUMENT before doing any work.
+    // reject an oversized request with INVALID_ARGUMENT before it is counted or reaches the provider.
     private static final int MAX_SYNC_TREE_IDS = 4096;
 
     // Luciferase-onzvy: capping the tree_id COUNT bounds fan-out but NOT per-tree size — a single tree_id whose
@@ -87,7 +88,7 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
 
     // Luciferase-06ujn: a RequestGhosts call may name specific boundary keys. The inbound message bound caps the
     // request bytes, but each key can select many ghost elements, so the key COUNT is capped as well and an
-    // oversized list is rejected with INVALID_ARGUMENT before any work. Generous: a boundary-key request names the
+    // oversized list is rejected with INVALID_ARGUMENT before it is counted or reaches the provider. Generous: a boundary-key request names the
     // keys on one partition face.
     static final int MAX_BOUNDARY_KEYS = 65_536;
 
@@ -104,6 +105,7 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
     private final AtomicLong requestCount;
     private final AtomicLong streamUpdateCount;
     private final AtomicLong syncRequestCount;
+    private final AtomicLong rejectedCount;
 
     // Clock for deterministic time — injectable for testing (Luciferase-7wzml.86)
     private volatile Clock clock = Clock.system();
@@ -166,6 +168,7 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
         this.requestCount = new AtomicLong(0);
         this.streamUpdateCount = new AtomicLong(0);
         this.syncRequestCount = new AtomicLong(0);
+        this.rejectedCount = new AtomicLong(0);
         this.activeStreams = new ConcurrentHashMap<>();
         
         log.info("GhostExchangeService initialized with content type: {}",
@@ -190,15 +193,16 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
      */
     @Override
     public void requestGhosts(GhostRequest request, StreamObserver<GhostBatch> responseObserver) {
-        requestCount.incrementAndGet();
-
-        // Luciferase-06ujn: validate the claimed rank and the key count synchronously, before any task or lookup.
+        // Luciferase-06ujn: validate the claimed rank and the key count synchronously, before the request is counted,
+        // handed to a task or looked up. A rejected request is counted in rejectedCount, not in requestCount.
         if (!RankBounds.inRange(request.getRequesterRank(), maxRank)) {
+            rejectedCount.incrementAndGet();
             log.warn("Rejecting ghost request: requester_rank {} not in [0, {}]", request.getRequesterRank(), maxRank);
             responseObserver.onError(RankBounds.invalid("requester_rank", request.getRequesterRank(), maxRank));
             return;
         }
         if (request.getBoundaryKeysCount() > MAX_BOUNDARY_KEYS) {
+            rejectedCount.incrementAndGet();
             log.warn("Rejecting ghost request from rank {}: {} boundary keys exceeds cap {}",
                      request.getRequesterRank(), request.getBoundaryKeysCount(), MAX_BOUNDARY_KEYS);
             responseObserver.onError(Status.INVALID_ARGUMENT
@@ -207,6 +211,7 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
                                          .asRuntimeException());
             return;
         }
+        requestCount.incrementAndGet();
 
         // Use virtual thread for processing to avoid blocking the gRPC thread pool
         virtualExecutor.submit(() -> {
@@ -299,10 +304,14 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
 
         log.debug("Started streaming session: {}", sessionId);
 
+        // one message at a time and in order, with gRPC flow control (Luciferase-06ujn); built here because it turns
+        // auto-request off
+        var messages = new SerialMessages<GhostUpdate>(responseObserver, virtualExecutor,
+                                                       update -> processStreamUpdate(session, update));
         return new StreamObserver<GhostUpdate>() {
             @Override
             public void onNext(GhostUpdate update) {
-                virtualExecutor.submit(() -> processStreamUpdate(session, update));
+                messages.offer(update);
             }
 
             @Override
@@ -332,10 +341,9 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
      */
     @Override
     public void syncGhosts(SyncRequest request, StreamObserver<SyncResponse> responseObserver) {
-        syncRequestCount.incrementAndGet();
-
-        // Luciferase-06ujn: validate the claimed rank synchronously, before any task or lookup.
+        // Luciferase-06ujn: validate the claimed rank synchronously, before the request is counted or any task runs.
         if (!RankBounds.inRange(request.getRequesterRank(), maxRank)) {
+            rejectedCount.incrementAndGet();
             log.warn("Rejecting sync request: requester_rank {} not in [0, {}]", request.getRequesterRank(), maxRank);
             responseObserver.onError(RankBounds.invalid("requester_rank", request.getRequesterRank(), maxRank));
             return;
@@ -345,6 +353,7 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
         // response — bounding outbound response amplification (the inbound limit only caps the request).
         int treeIdCount = request.getTreeIdsCount();
         if (treeIdCount > MAX_SYNC_TREE_IDS) {
+            rejectedCount.incrementAndGet();
             log.warn("Rejecting sync request from rank {}: {} tree_ids exceeds cap {}",
                      request.getRequesterRank(), treeIdCount, MAX_SYNC_TREE_IDS);
             responseObserver.onError(Status.INVALID_ARGUMENT
@@ -353,6 +362,7 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
                                          .asRuntimeException());
             return;
         }
+        syncRequestCount.incrementAndGet();
 
         virtualExecutor.submit(() -> {
             try {
@@ -425,6 +435,7 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
     @Override
     public void getGhostStats(StatsRequest request, StreamObserver<StatsResponse> responseObserver) {
         if (!RankBounds.inRange(request.getRequesterRank(), maxRank)) {
+            rejectedCount.incrementAndGet();
             log.warn("Rejecting stats request: requester_rank {} not in [0, {}]", request.getRequesterRank(), maxRank);
             responseObserver.onError(RankBounds.invalid("requester_rank", request.getRequesterRank(), maxRank));
             return;
@@ -602,6 +613,7 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
             "requestCount", requestCount.get(),
             "streamUpdateCount", streamUpdateCount.get(),
             "syncRequestCount", syncRequestCount.get(),
+            "rejectedCount", rejectedCount.get(),
             "activeStreams", activeStreams.size(),
             "contentType", contentSerializer.getContentType()
         );

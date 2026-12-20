@@ -25,7 +25,9 @@ import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.forest.ghost.ContentSerializer;
 import com.hellblazer.luciferase.lucien.forest.ghost.ServiceDiscovery;
 import com.hellblazer.luciferase.lucien.forest.ghost.grpc.GhostCommunicationManager;
+import com.hellblazer.luciferase.lucien.forest.ghost.proto.GhostAck;
 import com.hellblazer.luciferase.lucien.forest.ghost.proto.GhostExchangeGrpc;
+import com.hellblazer.luciferase.lucien.forest.ghost.proto.GhostUpdate;
 import com.hellblazer.luciferase.lucien.forest.ghost.proto.StatsRequest;
 import com.hellblazer.luciferase.lucien.forest.ghost.proto.StatsResponse;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
@@ -67,6 +69,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -276,6 +279,112 @@ class TlsTransportTest {
     }
 
     /**
+     * A stream that is open and idle when its server leaves the view is cancelled by the client's own timed recheck:
+     * no call is made, no message moves on it, and the server keeps its end open throughout.
+     */
+    @Test
+    void anIdleOpenStreamIsCancelledWhenItsServerLeavesTheView() throws Exception {
+        var serverIsMember = new AtomicBoolean(true);
+        var service = new StatsService();
+        var channel = channel(streamingChannel(service, serverIsMember));
+        var stream = openStream(channel);
+        assertNotNull(stream.opened.get(30, TimeUnit.SECONDS), "precondition: the server accepted the stream");
+        assertNull(stream.closed.getNow(null), "precondition: the stream is open");
+
+        serverIsMember.set(false);
+
+        var error = assertInstanceOf(StatusRuntimeException.class, stream.closed.get(30, TimeUnit.SECONDS),
+                                     "the stream is cancelled with nothing sent on it");
+        assertEquals(Status.Code.UNAVAILABLE, error.getStatus().getCode());
+        assertTrue(error.getStatus().getDescription().contains("no longer verified"), error.getStatus().toString());
+        assertEquals(0, service.stats.get(), "no unary call was involved");
+        assertEquals(1, service.streams.get(), "the server saw one stream, and never closed it itself");
+    }
+
+    /** One refusal reaches every open call on the channel, not only the call that noticed it. */
+    @Test
+    void everyOpenStreamOnTheChannelIsCancelledAndACallDuringTheRefusalIsRefused() throws Exception {
+        var serverIsMember = new AtomicBoolean(true);
+        var service = new StatsService();
+        var channel = channel(streamingChannel(service, serverIsMember));
+        var one = openStream(channel);
+        var two = openStream(channel);
+        assertNotNull(one.opened.get(30, TimeUnit.SECONDS));
+        assertNotNull(two.opened.get(30, TimeUnit.SECONDS));
+
+        serverIsMember.set(false);
+
+        assertEquals(Status.Code.UNAVAILABLE, assertInstanceOf(StatusRuntimeException.class,
+                         one.closed.get(30, TimeUnit.SECONDS)).getStatus().getCode());
+        assertEquals(Status.Code.UNAVAILABLE, assertInstanceOf(StatusRuntimeException.class,
+                         two.closed.get(30, TimeUnit.SECONDS)).getStatus().getCode(),
+                     "the second open stream is cancelled by the first one's refusal");
+        var during = assertThrows(StatusRuntimeException.class,
+                                  () -> GhostExchangeGrpc.newBlockingStub(channel).getGhostStats(stats()),
+                                  "a call made while the refusal holds is refused");
+        assertTrue(during.getStatus().getDescription().contains("no longer verified"), during.getStatus().toString());
+        assertEquals(0, service.stats.get(), "nothing was sent to the departed server");
+    }
+
+    /**
+     * A server that answers every call Trailers-Only (here: a server with no service, so {@code UNIMPLEMENTED}) never
+     * sends response headers. The client still took its certificate when the stream was created, so it refuses the
+     * server once it leaves the view.
+     */
+    @Test
+    void aServerThatOnlyAnswersTrailersOnlyIsRememberedAndRefusedWhenItLeavesTheView() throws Exception {
+        var serverIsMember = new AtomicBoolean(true);
+        PeerVerifier serverVerifier = cert -> serverIsMember.get() ? Optional.of("server") : Optional.empty();
+        var server = TlsTransport.serverBuilder(0, GrpcCredentialFactory.mtlsServer(serverIdentity.key(),
+                                                                                    serverIdentity.certificate()))
+                                 .build().start();
+        servers.add(server);
+        var stub = GhostExchangeGrpc.newBlockingStub(channel(TlsTransport.channelBuilder(
+            "localhost:" + server.getPort(),
+            GrpcCredentialFactory.mtlsChannel(trustedPeer.key(), trustedPeer.certificate(), serverVerifier))));
+        var unimplemented = assertThrows(StatusRuntimeException.class, () -> stub.getGhostStats(stats()));
+        assertEquals(Status.Code.UNIMPLEMENTED, unimplemented.getStatus().getCode(),
+                     "precondition: the server answers, with no headers and no message");
+
+        serverIsMember.set(false);
+
+        var refused = assertThrows(StatusRuntimeException.class, () -> stub.getGhostStats(stats()));
+        assertEquals(Status.Code.UNAVAILABLE, refused.getStatus().getCode());
+        assertTrue(refused.getStatus().getDescription().contains("no longer verified"),
+                   "the client's check refused it, not the handshake or the server: " + refused.getStatus());
+    }
+
+    /**
+     * Session resumption skips the trust manager, so a refusal empties the client's session cache: no session of the
+     * departed server is left to resume.
+     */
+    @Test
+    void aRefusalLeavesNoTlsSessionInTheClientCache() throws Exception {
+        var serverIsMember = new AtomicBoolean(true);
+        PeerVerifier serverVerifier = cert -> serverIsMember.get() ? Optional.of("server") : Optional.empty();
+        var server = TlsTransport.serverBuilder(0, GrpcCredentialFactory.mtlsServer(serverIdentity.key(),
+                                                                                    serverIdentity.certificate()))
+                                 .addService(new StatsService())
+                                 .build().start();
+        servers.add(server);
+        var builder = TlsTransport.channelBuilder("localhost:" + server.getPort(), GrpcCredentialFactory.mtlsChannel(
+            trustedPeer.key(), trustedPeer.certificate(), serverVerifier));
+        var stub = GhostExchangeGrpc.newBlockingStub(channel(builder));
+        assertNotNull(stub.getGhostStats(stats()));
+        // a session lives one second (the client's session timeout), so look for it at once, with a short deadline
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (TlsTransport.cachedSessions(builder) == 0 && System.nanoTime() < deadline) {
+            Thread.sleep(2);
+        }
+        assertTrue(TlsTransport.cachedSessions(builder) > 0, "precondition: the client cached a session");
+
+        serverIsMember.set(false);
+        assertThrows(StatusRuntimeException.class, () -> stub.getGhostStats(stats()));
+
+        assertEquals(0, TlsTransport.cachedSessions(builder), "the refusal invalidated every cached session");
+    }
+
+    /**
      * The server side of the connection age: a server built with a short age closes its connection, so the client's
      * next call arrives from a new connection (and so, in production, a new verifying handshake).
      */
@@ -415,14 +524,57 @@ class TlsTransportTest {
     }
 
     private static final class StatsService extends GhostExchangeGrpc.GhostExchangeImplBase {
-        final AtomicInteger calls = new AtomicInteger();
+        final AtomicInteger calls   = new AtomicInteger();
+        final AtomicInteger stats   = new AtomicInteger();
+        final AtomicInteger streams = new AtomicInteger();
 
         @Override
         public void getGhostStats(StatsRequest request, StreamObserver<StatsResponse> responseObserver) {
             calls.incrementAndGet();
+            stats.incrementAndGet();
             responseObserver.onNext(StatsResponse.getDefaultInstance());
             responseObserver.onCompleted();
         }
+
+        /** Accepts the stream, acknowledges it with a first message, and then keeps it open and silent. */
+        @Override
+        public StreamObserver<GhostUpdate> streamGhostUpdates(StreamObserver<GhostAck> responseObserver) {
+            streams.incrementAndGet();
+            responseObserver.onNext(GhostAck.getDefaultInstance());
+            return new StreamObserver<>() {
+                @Override public void onNext(GhostUpdate update) { }
+                @Override public void onError(Throwable t) { }
+                @Override public void onCompleted() { }
+            };
+        }
+    }
+
+    private static final class OpenStream {
+        final CompletableFuture<GhostAck>  opened = new CompletableFuture<>();
+        final CompletableFuture<Throwable> closed = new CompletableFuture<>();
+    }
+
+    private static OpenStream openStream(ManagedChannel channel) {
+        var stream = new OpenStream();
+        GhostExchangeGrpc.newStub(channel).streamGhostUpdates(new StreamObserver<GhostAck>() {
+            @Override public void onNext(GhostAck ack) { stream.opened.complete(ack); }
+            @Override public void onError(Throwable t) { stream.closed.complete(t); }
+            @Override public void onCompleted() { stream.closed.complete(new IllegalStateException("completed")); }
+        });
+        return stream;
+    }
+
+    /** A server with the service, and a channel to it whose server verifier follows {@code serverIsMember}. */
+    private io.grpc.ManagedChannelBuilder<?> streamingChannel(StatsService service, AtomicBoolean serverIsMember)
+    throws Exception {
+        PeerVerifier serverVerifier = cert -> serverIsMember.get() ? Optional.of("server") : Optional.empty();
+        var server = TlsTransport.serverBuilder(0, GrpcCredentialFactory.mtlsServer(serverIdentity.key(),
+                                                                                    serverIdentity.certificate()))
+                                 .addService(service)
+                                 .build().start();
+        servers.add(server);
+        return TlsTransport.channelBuilder("localhost:" + server.getPort(), GrpcCredentialFactory.mtlsChannel(
+            trustedPeer.key(), trustedPeer.certificate(), serverVerifier));
     }
 
     private static final class MapDiscovery implements ServiceDiscovery {

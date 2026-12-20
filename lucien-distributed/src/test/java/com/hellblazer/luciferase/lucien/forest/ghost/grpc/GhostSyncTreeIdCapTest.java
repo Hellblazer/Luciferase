@@ -38,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
  * number of {@code tree_ids} makes the server build a correspondingly large {@code SyncResponse} before sending.
  * The server INBOUND message bound caps the request, not the outbound response, so an unbounded tree_id list is a
  * response-amplification DoS vector. The fix caps the tree_id count and rejects an oversized request with
- * {@code INVALID_ARGUMENT} BEFORE doing any work.
+ * {@code INVALID_ARGUMENT} BEFORE the request is counted or reaches the provider.
  *
  * @author hal.hildebrand
  */

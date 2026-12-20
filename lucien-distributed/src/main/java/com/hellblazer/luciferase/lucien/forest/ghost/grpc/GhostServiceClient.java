@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.lucien.forest.ghost.grpc;
 
+import com.hellblazer.luciferase.lucien.distributed.RankBounds;
 import com.hellblazer.luciferase.lucien.distributed.TlsTransport;
 import com.hellblazer.luciferase.lucien.distributed.TransportSecurity;
 import com.hellblazer.luciferase.common.grpc.GrpcServerHardening;
@@ -78,6 +79,7 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
     private final Class<ID> entityIdClass;
     private final ServiceDiscovery serviceDiscovery;
     private final ChannelCredentials channelCredentials;
+    private final int maxRank;
 
     // Virtual thread executor for concurrent operations
     private final ExecutorService virtualExecutor;
@@ -108,6 +110,25 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
                              Class<ID> entityIdClass,
                              ServiceDiscovery serviceDiscovery,
                              ChannelCredentials channelCredentials) {
+        this(currentRank, contentSerializer, entityIdClass, serviceDiscovery, channelCredentials,
+             RankBounds.DEFAULT_MAX_RANK);
+    }
+
+    /**
+     * Creates a new ghost service client that rejects a response carrying a rank above {@code maxRank}.
+     *
+     * @param maxRank largest rank a response may carry (an {@code owner_rank}, a {@code source_rank}, or a key of a
+     *        per-rank map); a response with a rank outside {@code [0, maxRank]} is rejected whole, before any element
+     *        of it is converted or returned
+     * @see #GhostServiceClient(int, ContentSerializer, Class, ServiceDiscovery, ChannelCredentials)
+     */
+    public GhostServiceClient(int currentRank,
+                             ContentSerializer<Content> contentSerializer,
+                             Class<ID> entityIdClass,
+                             ServiceDiscovery serviceDiscovery,
+                             ChannelCredentials channelCredentials,
+                             int maxRank) {
+        this.maxRank = RankBounds.requireValidMaxRank(maxRank);
         this.currentRank = currentRank;
         this.contentSerializer = contentSerializer;
         this.entityIdClass = entityIdClass;
@@ -163,6 +184,9 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
             
             var request = requestBuilder.build();
             var response = stub.requestGhosts(request);
+            if (rejectRanks("ghost batch", targetRank, RankBounds.badRank(response, maxRank))) {
+                return null;
+            }
             
             log.debug("Received {} ghost elements from rank {}", 
                      response.getElementsCount(), targetRank);
@@ -176,6 +200,16 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
         }
     }
     
+    /** True, and counted as a failure, when the response carries a rank outside {@code [0, maxRank]}. */
+    private boolean rejectRanks(String what, int targetRank, String bad) {
+        if (bad == null) {
+            return false;
+        }
+        log.error("Rejecting {} from rank {}: {} is not in [0, {}]", what, targetRank, bad, maxRank);
+        failureCount.incrementAndGet();
+        return true;
+    }
+
     /**
      * Requests ghost elements from a remote process, returning domain objects.
      *
@@ -274,6 +308,9 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
                 .build();
             
             var response = stub.syncGhosts(request);
+            if (rejectRanks("sync response", targetRank, RankBounds.badRank(response, maxRank))) {
+                return null;
+            }
             
             log.debug("Synchronized {} total elements from rank {} across {} trees", 
                      response.getTotalElements(), targetRank, treeIds.size());
@@ -409,7 +446,11 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
                 .setRequesterRank(currentRank)
                 .build();
             
-            return stub.getGhostStats(request);
+            var response = stub.getGhostStats(request);
+            if (rejectRanks("stats response", targetRank, RankBounds.badRank(response, maxRank))) {
+                return null;
+            }
+            return response;
             
         } catch (StatusRuntimeException e) {
             log.error("Failed to get stats from rank {}: {}", targetRank, e.getStatus());

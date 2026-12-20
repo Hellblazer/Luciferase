@@ -167,6 +167,22 @@ class FirefliesPeerVerifierTest {
     }
 
     @Test
+    void rejectsANullCertificateWithoutThrowing() {
+        var verifier = new FirefliesPeerVerifier(kerl, memberInView);
+        assertFalse(verifier.verifiedIdentity(null).isPresent(), "no certificate is not a member");
+    }
+
+    @Test
+    void rejectsACertificateWhoseValidityCheckThrowsWithoutThrowing() throws Exception {
+        var broken = org.mockito.Mockito.mock(X509Certificate.class);
+        org.mockito.Mockito.doThrow(new IllegalStateException("broken certificate")).when(broken)
+                           .checkValidity(org.mockito.ArgumentMatchers.any(java.util.Date.class));
+        var verifier = new FirefliesPeerVerifier(kerl, d -> true);
+        assertFalse(verifier.verifiedIdentity(broken).isPresent(),
+                    "the verifier never throws: an unchecked failure in the validity check is a rejection");
+    }
+
+    @Test
     void rejectsCertNotYetValid() {
         var clock = new TestClock(VALID_FROM.minusSeconds(1).toEpochMilli());
         var verifier = new FirefliesPeerVerifier(kerl, memberInView, clock);

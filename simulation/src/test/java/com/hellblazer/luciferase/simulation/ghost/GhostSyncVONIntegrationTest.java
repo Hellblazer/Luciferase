@@ -307,6 +307,69 @@ class GhostSyncVONIntegrationTest {
         assertTrue(vonNode.neighbors().contains(member), "a member is admitted");
     }
 
+    /**
+     * A node at a fixed position, registered in the spatial index. The test's own bubble sits at the origin; the AOI
+     * radius is 10 and the boundary buffer 2, so a node at distance 11 is a boundary neighbor.
+     */
+    private UUID boundaryNeighborAt(double x, double y, double z) {
+        var origin = vonNode.position();
+        var node = new FixedNode(UUID.randomUUID(),
+                                 new javax.vecmath.Point3d(origin.x + x, origin.y + y, origin.z + z));
+        neighborIndex.insert(node);
+        assertTrue(neighborIndex.isBoundaryNeighbor(vonNode, node), "precondition: the node is a boundary neighbor");
+        return node.id();
+    }
+
+    private static final class FixedNode implements com.hellblazer.luciferase.simulation.von.Node {
+        private final UUID id;
+        private final javax.vecmath.Point3d position;
+
+        FixedNode(UUID id, javax.vecmath.Point3d position) {
+            this.id = id;
+            this.position = position;
+        }
+
+        @Override public UUID id() { return id; }
+        @Override public javax.vecmath.Point3d position() { return position; }
+        @Override public com.hellblazer.luciferase.simulation.bubble.BubbleBounds bounds() { return null; }
+        @Override public java.util.Set<UUID> neighbors() { return java.util.Set.of(); }
+        @Override public void notifyMove(com.hellblazer.luciferase.simulation.von.Node neighbor) { }
+        @Override public void notifyLeave(com.hellblazer.luciferase.simulation.von.Node neighbor) { }
+        @Override public void notifyJoin(com.hellblazer.luciferase.simulation.von.Node neighbor) { }
+        @Override public void addNeighbor(UUID neighborId) { }
+        @Override public void removeNeighbor(UUID neighborId) { }
+    }
+
+    @Test
+    void testAMoveDoesNotAdmitANonMemberAndDoesAdmitAMember() {
+        var members = new java.util.HashSet<UUID>();
+        var gated = new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, members::contains);
+        var candidate = boundaryNeighborAt(11, 0, 0);
+        var here = new javax.vecmath.Point3d(vonNode.position());
+
+        gated.onVONMove(here);
+        assertFalse(vonNode.neighbors().contains(candidate),
+                    "a boundary neighbor that is not a member never becomes a neighbor, on the move path as on the arrival path");
+
+        members.add(candidate);
+        gated.onVONMove(here);
+        assertTrue(vonNode.neighbors().contains(candidate),
+                   "the same candidate, once it is a member, is admitted: the first result was the membership check's");
+    }
+
+    @Test
+    void testAMoveCannotGrowTheNeighborTablePastItsBound() {
+        var bounded = new GhostSyncVONIntegration(vonNode, ghostManager, neighborIndex, id -> true, 1, Clock.system());
+        var first = boundaryNeighborAt(11, 0, 0);
+        var second = boundaryNeighborAt(0, 11, 0);
+        var here = new javax.vecmath.Point3d(vonNode.position());
+
+        bounded.onVONMove(here);
+
+        assertEquals(1, vonNode.neighbors().size(), "two boundary neighbors in range, a table bound of one");
+        assertTrue(vonNode.neighbors().contains(first) || vonNode.neighbors().contains(second));
+    }
+
     @Test
     void testAMemberIsAdmittedAfterAttackersTriedToFillTheTable() {
         var members = new java.util.HashSet<UUID>();

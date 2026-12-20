@@ -114,10 +114,18 @@ public final class FirefliesPeerVerifier implements PeerVerifier {
     @Override
     public Optional<String> verifiedIdentity(X509Certificate peerCertificate) {
         // (1) temporal validity against the injected clock — the transport trusts any cert (no CA), so notBefore/notAfter is enforced here
+        if (peerCertificate == null) {
+            log.debug("Peer cert rejected: no certificate");
+            return Optional.empty();
+        }
         try {
             peerCertificate.checkValidity(new Date(clock.currentTimeMillis()));
         } catch (CertificateExpiredException | CertificateNotYetValidException e) {
             log.debug("Peer cert rejected: outside validity period");
+            return Optional.empty();
+        } catch (RuntimeException e) {
+            // a certificate object that fails here (a broken implementation) is not vouched for
+            log.debug("Peer cert rejected: validity check error", e);
             return Optional.empty();
         }
 

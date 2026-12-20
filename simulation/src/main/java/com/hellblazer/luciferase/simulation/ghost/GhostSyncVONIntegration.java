@@ -206,6 +206,10 @@ public class GhostSyncVONIntegration {
      * <p>
      * Note: Ghost sync already handles entity-level updates when entities cross boundaries. This method focuses on
      * discovering NEW neighbors that come into range after the move.
+     * <p>
+     * A candidate passes the same gate as a ghost arrival ({@link #onGhostBatchReceived(UUID)}): it becomes a neighbor
+     * only when {@code isMember} accepts it and the table is below {@code maxNeighbors}, checked and added under the
+     * admission lock.
      *
      * @param newPosition New bubble position
      */
@@ -227,9 +231,10 @@ public class GhostSyncVONIntegration {
 
             // Check if this is a boundary neighbor (within AOI + buffer)
             if (neighborIndex.isBoundaryNeighbor(vonNode, nearbyNode)) {
-                log.debug("Discovered new boundary neighbor {} after MOVE", nearbyId);
-                vonNode.addNeighbor(nearbyId);
-                ghostManager.onVONNeighborAdded(nearbyId);
+                // the same gate as a ghost arrival: the membership check and the bound, under the admission lock
+                if (admit(nearbyId)) {
+                    log.debug("Discovered new boundary neighbor {} after MOVE", nearbyId);
+                }
             }
         }
     }
@@ -275,24 +280,42 @@ public class GhostSyncVONIntegration {
     public void onGhostBatchReceived(UUID fromBubbleId) {
         Objects.requireNonNull(fromBubbleId, "fromBubbleId must not be null");
 
+        if (vonNode.neighbors().contains(fromBubbleId)) {
+            log.trace("Received ghost from known neighbor {}", fromBubbleId);
+            return;
+        }
+        if (admit(fromBubbleId)) {
+            log.debug("Discovered new neighbor {} via ghost arrival", fromBubbleId);
+        }
+    }
+
+    /**
+     * The one door by which a bubble id that arrived from the network or a spatial query becomes a neighbor. An id that
+     * is already a neighbor is left alone (and reported as not admitted); any other id is admitted only when
+     * {@code isMember} accepts it and the table is below {@code maxNeighbors}. The check and the add run under the
+     * admission lock, so concurrent callers cannot exceed the bound; the ghost manager is told after the lock is
+     * released, so a slow manager does not hold up other arrivals.
+     *
+     * @return true when the id was added as a neighbor by this call
+     */
+    private boolean admit(UUID bubbleId) {
         synchronized (admission) {
-            if (vonNode.neighbors().contains(fromBubbleId)) {
-                log.trace("Received ghost from known neighbor {}", fromBubbleId);
-                return;
+            if (vonNode.neighbors().contains(bubbleId)) {
+                return false;
             }
-            // Luciferase-06ujn: the sender id arrives from the network; only a current member can become a neighbor
-            if (!isMember.test(fromBubbleId)) {
-                log.debug("Ignoring ghost batch from {}: not a member", fromBubbleId);
-                return;
+            // Luciferase-06ujn: the id arrives from the network; only a current member can become a neighbor
+            if (!isMember.test(bubbleId)) {
+                log.debug("Ignoring bubble {}: not a member", bubbleId);
+                return false;
             }
             if (vonNode.neighbors().size() >= maxNeighbors) {
-                warnTableFull(fromBubbleId);
-                return;
+                warnTableFull(bubbleId);
+                return false;
             }
-            log.debug("Discovered new neighbor {} via ghost arrival", fromBubbleId);
-            vonNode.addNeighbor(fromBubbleId);
-            ghostManager.onVONNeighborAdded(fromBubbleId);
+            vonNode.addNeighbor(bubbleId);
         }
+        ghostManager.onVONNeighborAdded(bubbleId);
+        return true;
     }
 
     // called with the admission lock held
