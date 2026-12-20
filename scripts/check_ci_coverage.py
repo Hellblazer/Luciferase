@@ -139,7 +139,7 @@ UNNAMED_TEST_ALLOWLIST = [
 # removes a module, or deletes many tests, may have to change both.
 # modules in the root pom: 8; of those with test sources: 7; ci-batch profiles: 5;
 # simulation *Test.java: 484 (floor 400 leaves room for deletions); test source files
-# whose package is compared with their directory: 1369, 2026-12-20 (floor 1200); test source files with a
+# whose package is compared with their directory: 1370, 2026-12-20 (floor 1200); test source files with a
 # test that does not execute in CI (CI gate, CI read, @Disabled, @EnabledIfEnvironmentVariable,
 # @RequiresJavaFX, hardware assumption): 81, 2026-12-20, after the fix round of Luciferase-8znoq.61
 # removed 24 redundant gates and ungated or tagged the wrongly treated ones (floor 60). A change that

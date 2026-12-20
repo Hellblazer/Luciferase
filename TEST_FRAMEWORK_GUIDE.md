@@ -1,6 +1,6 @@
 # Test Framework & Configuration Guide
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
 **Status**: Reference. Consolidates test patterns and recent fixes; thresholds checked against test sources on 2026-12-16.
 **Scope**: Luciferase test framework, performance test thresholds, CI/CD integration
 **Version**: 1.2
@@ -525,6 +525,8 @@ What to do:
 
 Two files hold floors, and they measure different things. `.github/test-floors.json` is the count of tests executed in CI. `FLOORS` in `scripts/check_ci_coverage.py` is a non-vacuity minimum on what that script examines (modules, `ci-batch` profiles, simulation test files, test sources checked for package against directory). Merging or removing a module, or deleting many tests, can need a change to both; each file's header points at the other. Tool: `scripts/check_test_floors.py`; fixtures: `scripts/test-check-test-floors.sh`.
 
+The coverage step of the `compile` job runs the fixture suites (`scripts/test-check-ci-coverage.sh`, `test-check-test-floors.sh`, `test-refcheck.sh`, `test-weekly-report-summary.sh`) before `scripts/check_ci_coverage.py`. It cost 25 s on run 50617075626 and 45 s on run 50639229639. `scripts/check_ci_coverage.py` also compares `.github/ci-gated-tests.json` with the test sources (check 13): each file with a gate, a CI read, a `@Disabled`, an `@EnabledIfEnvironmentVariable`, a `@RequiresJavaFX` or an assumption on a hardware probe is listed with its reason and a decision. A CI read that chooses between failing and skipping carries a `// ci-policy-read: <reason>` comment. After adding or changing such a form, run `scripts/check-ci-coverage.sh --write-ci-gates` and commit the file. Policy: `simulation/doc/DISABLED_TESTS_POLICY.md`.
+
 ### Reference Check Before Deleting a Class or File
 
 `scripts/refcheck.sh <SimpleName|path>` runs steps 2 to 4 of the shape-up R-CHECK and prints one markdown row per subject: counts of text hits in `src/main`, `src/test`, non-Java files (a binary file that contains the name counts), the fully qualified name, and `*.md` files, plus a verdict. `--header` adds the table header and a line saying what was searched (working tree or commit, short id, clean or dirty). `--verbose` lists the excluded own file and own tests, the hit locations and the markdown hits with line numbers. `--all` prints every file when a simple name is ambiguous (otherwise exit 3). `--at <rev>` searches a commit, so a deletion PR can check the class at the commit before its deletion. Exit 1 is a usage error (methods and `Outer.Inner` are rejected), 2 means the subject is not in the tree, 4 means git failed. `scripts/refcheck.sh --help` has the counting rules.
@@ -657,5 +659,5 @@ VERBOSE_TESTS=true mvn test
 ---
 
 **Document Version**: 1.2
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
 **Status**: Reference. Next review when Phase 7B.5 (ghost animation optimization) completes.

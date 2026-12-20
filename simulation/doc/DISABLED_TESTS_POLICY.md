@@ -6,13 +6,17 @@
 
 ## Summary
 
-A test does not execute in CI when it carries a `@DisabledIfEnvironmentVariable(named = "CI")`, an unconditional `@Disabled`, an `@EnabledIfEnvironmentVariable` for a variable CI does not set (`RUN_GPU_TESTS`), or `@RequiresJavaFX`, or when it reads `CI` or `GITHUB_ACTIONS` itself and returns early. On 2026-12-20 the inventory held 72 files: render 42, simulation 13, portal 10, lucien 6, common 1. They carry 23 `@DisabledIfEnvironmentVariable(named = "CI")` annotations, 8 reads of `CI`, 30 `@Disabled`, 160 `@EnabledIfEnvironmentVariable` (almost all in the GPU classes of render) and 3 `@RequiresJavaFX`.
+A test does not execute in CI when it carries a `@DisabledIfEnvironmentVariable(named = "CI")`, an unconditional `@Disabled`, an `@EnabledIfEnvironmentVariable` for a variable CI does not set (`RUN_GPU_TESTS`), or `@RequiresJavaFX`, when it reads `CI` or `GITHUB_ACTIONS` itself (`System.getenv` or `CIEnvironmentCheck.isRunningInCI()`) and returns early, or when it skips through `Assumptions.assumeTrue` or `assumeFalse` on a hardware probe (an OpenCL, GPU, GLFW, display or vendor check). On 2026-12-20 the inventory held 81 files: render 42, simulation 19, portal 10, lucien 9, common 1. They carry 38 `@DisabledIfEnvironmentVariable(named = "CI")` annotations, 10 reads of `CI`, 30 `@Disabled` in 21 files, 160 `@EnabledIfEnvironmentVariable` (almost all in the GPU classes of render), 3 `@RequiresJavaFX` and 31 hardware assumptions in 14 files. Two more reads, in `GLInitFailurePolicy` and its test, choose between failing and skipping for tests that run in CI; they carry a `// ci-policy-read: <reason>` comment and are counted, not recorded.
+
+Five entries are helpers with no `@Test` of their own: `CIEnvironmentCheck`, `JavaFXTestBase`, `JavaFXTestCondition`, `GPUTestExtension` and `GLComputeTestSupport`. They are listed because the scan matches the source forms, so the heading below says "each file with one of these forms", not "each test that does not run". The 38 classes that executed 0 tests on main run 50617075626 of 2026-12-20 are not the inventory: 31 of them are in it, six now run in CI and one is tagged `performance`.
+
+Entries whose gate another open PR removes carry a decision that names that PR (383, 386, 388, 390); the PR regenerates its entry when it merges.
 
 Every entry has a `decision` that starts with `accepted:` and says why the test may stay out of CI. A test that can run in CI is fixed and leaves the list: a timing bound takes `@Tag("performance")`, a sleep becomes a latch or a long poll, a random failure source gets a seed. Luciferase-8znoq.61 fixed the ones the 2026-12-20 review named and removed 24 gates that the tag or an exclude already made redundant.
 
 ## Inventory and its check
 
-`.github/ci-gated-tests.json` lists every test source file, in every module, with a test that does not execute in CI. Each entry has the counts per kind (`annotations`, `env_reads`, `disabled`, `enabled_if_env`, `requires_javafx`), the reason text of each annotation in source order, and the hand-written `decision`. `scripts/check_ci_coverage.py` (run first in the compile job of `maven.yml`) regenerates the facts from the sources and fails when a file is missing from the inventory, is listed but has nothing left to skip, has a different count or reason, has no decision, or has a `@DisabledIfEnvironmentVariable(named = "CI")` without a `disabledReason`. After adding or changing a gate run:
+`.github/ci-gated-tests.json` lists each test source file, in every module, with one of the forms above (a test that does not execute in CI, or a helper that holds them). Each entry has the counts per kind (`annotations`, `env_reads`, `disabled`, `enabled_if_env`, `requires_javafx`, `assumes`), the reason text of each annotation in source order, and the hand-written `decision`. `scripts/check_ci_coverage.py` (run first in the compile job of `maven.yml`) regenerates the facts from the sources and fails when a file is missing from the inventory, is listed but has nothing left to skip, has a different count or reason, has no decision, or has a `@DisabledIfEnvironmentVariable(named = "CI")` without a `disabledReason`. After adding or changing a gate run:
 
 ```bash
 scripts/check-ci-coverage.sh --write-ci-gates
@@ -40,7 +44,7 @@ python3 -I -c "import json; d = json.load(open('.github/ci-gated-tests.json'))['
 
 or, for a rough text search that also finds imports and comments: `git grep -nE '@(org\.junit\.jupiter\.api\.)?Disabled\b' -- '*.java'`.
 
-On 2026-12-20 there were 30 sites in 22 files:
+On 2026-12-20 there were 30 sites in 21 files:
 
 | Module | File | Sites | Reason |
 | --- | --- | --- | --- |
