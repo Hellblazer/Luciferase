@@ -30,7 +30,9 @@ import java.io.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
@@ -78,7 +80,7 @@ public class CollisionEventRecorder {
      * Creates a recorder that stamps events and frame snapshots with the given clock's nanosecond time.
      */
     public CollisionEventRecorder(Clock clock) {
-        this.clock = clock;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
         setupPropertyBindings();
     }
     
@@ -114,7 +116,7 @@ public class CollisionEventRecorder {
         lastKnownStates.clear();
         frameCounter.set(0);
         
-        recordingStartTime.set(LocalDateTime.now());
+        recordingStartTime.set(LocalDateTime.ofInstant(Instant.ofEpochMilli(clock.currentTimeMillis()), ZoneId.systemDefault()));
         sessionName.set("Session_" + recordingStartTime.get().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")));
         
         log.info("Started recording collision events: {}", sessionName.get());

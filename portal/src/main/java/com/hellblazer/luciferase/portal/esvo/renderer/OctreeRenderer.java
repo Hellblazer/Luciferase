@@ -25,6 +25,7 @@ import javafx.scene.paint.PhongMaterial;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Objects;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -124,7 +125,8 @@ public class OctreeRenderer {
         log.debug("Rendering octree: {} nodes, levels [{}, {}]", 
                  octreeData.getNodeCount(), minLevel, maxLevel);
         
-        var startTime = clock.nanoTime();
+        var timer = this.clock;  // one read of the volatile field, so both ends of the interval use the same clock
+        var startTime = timer.nanoTime();
         
         // Collect visible nodes within level range
         var visibleNodes = collectVisibleNodes(octreeData, minLevel, maxLevel);
@@ -142,8 +144,8 @@ public class OctreeRenderer {
             case LEVEL_BANDS -> renderWithLevelBands(visibleNodes, minLevel, maxLevel);
         };
         
-        var renderTime = (clock.nanoTime() - startTime) / 1_000_000.0;
-        log.debug("Rendered {} nodes in {:.2f}ms", visibleNodes.size(), renderTime);
+        var renderTime = (timer.nanoTime() - startTime) / 1_000_000.0;
+        log.debug("Rendered {} nodes in {} ms", visibleNodes.size(), String.format("%.2f", renderTime));
         
         return result;
     }
@@ -275,7 +277,7 @@ public class OctreeRenderer {
      * @param clock the clock to use
      */
     public void setClock(Clock clock) {
-        this.clock = clock;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
     
     /**

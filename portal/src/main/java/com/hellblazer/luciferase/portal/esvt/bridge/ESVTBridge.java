@@ -27,6 +27,7 @@ import com.hellblazer.luciferase.portal.inspector.SpatialBridge;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
+import java.util.Objects;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -71,7 +72,7 @@ public class ESVTBridge implements SpatialBridge<ESVTData> {
      * Create a new ESVTBridge whose build times are measured by the given clock.
      */
     public ESVTBridge(Clock clock) {
-        this.clock = clock;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
         this.builder = new ESVTBuilder();
         this.traversalTL = ThreadLocal.withInitial(ESVTTraversal::new);
     }

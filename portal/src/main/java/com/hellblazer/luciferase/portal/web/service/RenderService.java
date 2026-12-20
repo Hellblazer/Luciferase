@@ -1,5 +1,6 @@
 package com.hellblazer.luciferase.portal.web.service;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
 import com.hellblazer.luciferase.esvt.core.ESVTData;
 import com.hellblazer.luciferase.esvt.traversal.ESVTRay;
@@ -39,7 +40,24 @@ public class RenderService {
     private final Supplier<SpatialBridge<ESVOOctreeData>> esvoBridgeFactory;
 
     public RenderService() {
-        this(ESVTBridge::new, ESVOBridge::new);
+        this(Clock.system());
+    }
+
+    /**
+     * Creates a service whose bridges time their builds with the given clock.
+     */
+    public RenderService(Clock clock) {
+        this(clockedEsvtBridges(clock), clockedEsvoBridges(clock));
+    }
+
+    private static Supplier<SpatialBridge<ESVTData>> clockedEsvtBridges(Clock clock) {
+        Objects.requireNonNull(clock, "clock cannot be null");
+        return () -> new ESVTBridge(clock);
+    }
+
+    private static Supplier<SpatialBridge<ESVOOctreeData>> clockedEsvoBridges(Clock clock) {
+        Objects.requireNonNull(clock, "clock cannot be null");
+        return () -> new ESVOBridge(clock);
     }
 
     /**

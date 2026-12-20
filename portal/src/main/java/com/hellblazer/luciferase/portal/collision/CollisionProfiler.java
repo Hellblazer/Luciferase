@@ -18,6 +18,7 @@ package com.hellblazer.luciferase.portal.collision;
 
 import com.hellblazer.luciferase.common.time.Clock;
 
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
@@ -60,7 +61,7 @@ public class CollisionProfiler {
      * Creates a profiler whose timing contexts read the given clock.
      */
     public CollisionProfiler(Clock clock) {
-        this.clock = clock;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
     
     public static CollisionProfiler getInstance() {

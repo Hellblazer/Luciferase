@@ -63,4 +63,17 @@ class CollisionClockTest {
         assertEquals(clock.nanoTime() - 16_000_000L, snapshots.get(0).timestamp);
         assertEquals(clock.nanoTime(), snapshots.get(1).timestamp);
     }
+
+    @Test
+    void recordingSessionIsNamedFromTheClockTime() {
+        var epochMs = 1_700_000_000_000L;
+        var recorder = new CollisionEventRecorder(new TestClock(epochMs));
+
+        recorder.startRecording();
+
+        var expected = java.time.LocalDateTime
+        .ofInstant(java.time.Instant.ofEpochMilli(epochMs), java.time.ZoneId.systemDefault())
+        .format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"));
+        assertEquals("Session_" + expected, recorder.sessionNameProperty().get());
+    }
 }

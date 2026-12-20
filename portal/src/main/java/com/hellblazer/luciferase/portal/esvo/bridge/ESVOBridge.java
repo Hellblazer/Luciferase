@@ -30,6 +30,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Vector3f;
+import java.util.Objects;
 import java.util.List;
 
 /**
@@ -58,7 +59,7 @@ public class ESVOBridge implements SpatialBridge<ESVOOctreeData> {
      * Create a new ESVO bridge whose build times and frame timing are measured by the given clock.
      */
     public ESVOBridge(Clock clock) {
-        this.clock = clock;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
         this.performanceMonitor = new ESVOPerformanceMonitor(clock);
         log.debug("ESVOBridge initialized with performance monitoring");
     }

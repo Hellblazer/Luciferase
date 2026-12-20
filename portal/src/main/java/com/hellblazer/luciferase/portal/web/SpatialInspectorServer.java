@@ -58,7 +58,7 @@ public class SpatialInspectorServer {
     private final AtomicInteger sessionCount = new AtomicInteger(0);
     private final SpatialIndexService spatialService;
     private final int maxBulkInsert;
-    private final RenderService renderService = new RenderService();
+    private final RenderService renderService;
     private final GpuService gpuService = new GpuService();
     private final Javalin app;
     private final int port;
@@ -101,6 +101,7 @@ public class SpatialInspectorServer {
     public SpatialInspectorServer(int port, Clock clock, int maxBulkInsert, int maxSessionEntities) {
         this.port = port;
         this.clock = clock;
+        this.renderService = new RenderService(clock);
         this.maxBulkInsert = maxBulkInsert;
         this.spatialService = new SpatialIndexService(maxSessionEntities);
         this.reaperExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -109,6 +110,11 @@ public class SpatialInspectorServer {
             return t;
         });
         this.app = createApp();
+    }
+
+    /** Current wall-clock time from the injected clock, in ISO-8601 form. */
+    private String nowIso() {
+        return Instant.ofEpochMilli(clock.currentTimeMillis()).toString();
     }
 
     private Javalin createApp() {
@@ -124,7 +130,7 @@ public class SpatialInspectorServer {
             ctx.status(500).json(Map.of(
                 "error", e.getMessage(),
                 "type", e.getClass().getSimpleName(),
-                "timestamp", Instant.now().toString()
+                "timestamp", nowIso()
             ));
         });
 
@@ -141,7 +147,7 @@ public class SpatialInspectorServer {
             ctx.status(413).json(Map.of(
                 "error", e.getMessage(),
                 "type", "PayloadTooLarge",
-                "timestamp", Instant.now().toString()
+                "timestamp", nowIso()
             ));
         });
 
@@ -149,7 +155,7 @@ public class SpatialInspectorServer {
             ctx.status(404).json(Map.of(
                 "error", e.getMessage(),
                 "type", "NotFound",
-                "timestamp", Instant.now().toString()
+                "timestamp", nowIso()
             ));
         });
 
@@ -157,7 +163,7 @@ public class SpatialInspectorServer {
             ctx.status(400).json(Map.of(
                 "error", e.getMessage(),
                 "type", "BadRequest",
-                "timestamp", Instant.now().toString()
+                "timestamp", nowIso()
             ));
         });
 
@@ -165,7 +171,7 @@ public class SpatialInspectorServer {
             ctx.status(409).json(Map.of(
                 "error", e.getMessage(),
                 "type", "Conflict",
-                "timestamp", Instant.now().toString()
+                "timestamp", nowIso()
             ));
         });
 
@@ -173,7 +179,7 @@ public class SpatialInspectorServer {
             ctx.status(422).json(Map.of(
                 "error", e.getMessage(),
                 "type", "BuildFailed",
-                "timestamp", Instant.now().toString()
+                "timestamp", nowIso()
             ));
         });
 
@@ -190,7 +196,7 @@ public class SpatialInspectorServer {
     private void healthCheck(Context ctx) {
         ctx.json(Map.of(
             "status", "ok",
-            "timestamp", Instant.now().toString()
+            "timestamp", nowIso()
         ));
     }
 
@@ -204,7 +210,7 @@ public class SpatialInspectorServer {
                 "gpu", "pending"
             ),
             "activeSessions", sessions.size(),
-            "timestamp", Instant.now().toString()
+            "timestamp", nowIso()
         ));
     }
 
@@ -223,7 +229,7 @@ public class SpatialInspectorServer {
             ctx.status(429).json(Map.of(
                 "error", "Session limit reached. Maximum " + MAX_SESSIONS + " concurrent sessions allowed.",
                 "type", "TooManyRequests",
-                "timestamp", Instant.now().toString()
+                "timestamp", nowIso()
             ));
             return;
         }

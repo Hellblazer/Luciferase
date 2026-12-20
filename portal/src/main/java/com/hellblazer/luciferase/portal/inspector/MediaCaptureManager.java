@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.portal.inspector;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import javafx.embed.swing.SwingFXUtils;
 import javafx.scene.Node;
 import javafx.scene.image.WritableImage;
@@ -23,11 +24,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.imageio.ImageIO;
+import java.util.Objects;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.function.Consumer;
 
@@ -52,6 +56,7 @@ public class MediaCaptureManager {
     private final String framePrefix;
     private final Path screenshotsDir;
     private final Path recordingsDir;
+    private final Clock clock;
 
     private boolean isRecording = false;
     private int frameCounter = 0;
@@ -63,10 +68,24 @@ public class MediaCaptureManager {
      * @param prefix Prefix for saved files (e.g., "octree", "esvt")
      */
     public MediaCaptureManager(String prefix) {
+        this(prefix, Clock.system());
+    }
+
+    /**
+     * Create a manager whose file names are stamped with the given clock's wall-clock time.
+     */
+    public MediaCaptureManager(String prefix, Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
         this.screenshotPrefix = prefix + "_screenshot";
         this.framePrefix = prefix + "_frame";
         this.screenshotsDir = Paths.get("screenshots");
         this.recordingsDir = Paths.get("recordings");
+    }
+
+    /** File-name stamp for the current moment, read from the injected clock. */
+    String timestamp() {
+        return LocalDateTime.ofInstant(Instant.ofEpochMilli(clock.currentTimeMillis()), ZoneId.systemDefault())
+                            .format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"));
     }
 
     /**
@@ -94,8 +113,7 @@ public class MediaCaptureManager {
             }
 
             // Generate timestamp-based filename
-            var formatter = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss");
-            var timestamp = LocalDateTime.now().format(formatter);
+            var timestamp = timestamp();
             var filename = String.format("%s_%s.png", screenshotPrefix, timestamp);
             var outputPath = screenshotsDir.resolve(filename);
 

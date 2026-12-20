@@ -16,7 +16,6 @@
  */
 package com.hellblazer.luciferase.portal.overlay;
 
-import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvo.gpu.beam.metrics.MetricsSnapshot;
 import javafx.animation.AnimationTimer;
 import org.slf4j.Logger;
@@ -37,10 +36,10 @@ public class MetricsOverlayController {
     private static final long UPDATE_INTERVAL_NS = 500_000_000L;  // 500ms (2 Hz)
 
     private final Supplier<MetricsSnapshot> metricsSource;
-    private final Clock clock;
     private AnimationTimer updateTimer;
     private Consumer<MetricsSnapshot> updateCallback;
-    private long lastUpdate = 0;
+    private long lastUpdate;
+    private boolean baselined;
 
     /**
      * Creates a new metrics overlay controller.
@@ -48,26 +47,10 @@ public class MetricsOverlayController {
      * @param metricsSource Supplier that provides current metrics
      */
     public MetricsOverlayController(Supplier<MetricsSnapshot> metricsSource) {
-        this(metricsSource, Clock.system());
-    }
-
-    /**
-     * Creates a new metrics overlay controller whose update baseline is read from the given clock.
-     * The animation timer's pulse time is a JavaFX nanosecond value that agrees with the system clock only,
-     * so a non-system clock is meant for tests that call {@link #onPulse(long)} directly.
-     *
-     * @param metricsSource Supplier that provides current metrics
-     * @param clock         Clock that stamps the start of the update interval
-     */
-    public MetricsOverlayController(Supplier<MetricsSnapshot> metricsSource, Clock clock) {
         if (metricsSource == null) {
             throw new IllegalArgumentException("metricsSource cannot be null");
         }
-        if (clock == null) {
-            throw new IllegalArgumentException("clock cannot be null");
-        }
         this.metricsSource = metricsSource;
-        this.clock = clock;
     }
 
     /**
@@ -98,29 +81,28 @@ public class MetricsOverlayController {
         };
 
         // Start timer
+        baselined = false;
         updateTimer.start();
-        lastUpdate = clock.nanoTime();
     }
 
     /**
-     * Handles one animation pulse: updates the metrics when at least {@code UPDATE_INTERVAL_NS} has passed
-     * since the last update.
+     * Handles one animation pulse. The first pulse after {@link #start()} sets the baseline; later pulses update
+     * the metrics when at least {@code UPDATE_INTERVAL_NS} has passed since the last update. The pulse time is
+     * the animation timer's own nanosecond value, so every figure here is on one timebase.
      *
      * @param now pulse time in nanoseconds
      */
     void onPulse(long now) {
+        if (!baselined) {
+            lastUpdate = now;
+            baselined = true;
+            return;
+        }
         // Update at fixed interval
         if (now - lastUpdate >= UPDATE_INTERVAL_NS) {
             updateMetrics();
             lastUpdate = now;
         }
-    }
-
-    /**
-     * Starts the update interval at the clock's current time without creating an animation timer.
-     */
-    void startInterval() {
-        lastUpdate = clock.nanoTime();
     }
 
     /**

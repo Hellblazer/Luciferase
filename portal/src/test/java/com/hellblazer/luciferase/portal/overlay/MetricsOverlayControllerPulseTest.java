@@ -16,7 +16,6 @@
  */
 package com.hellblazer.luciferase.portal.overlay;
 
-import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.esvo.gpu.beam.metrics.MetricsSnapshot;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -27,56 +26,49 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
- * MetricsOverlayController spaces its updates 500 ms apart from the start time the injected Clock gave it. The
- * tests call the pulse handler directly, so no JavaFX toolkit or display is needed (Luciferase-c79fg).
+ * MetricsOverlayController spaces its updates 500 ms apart, counted from the first animation pulse. Every figure
+ * is on the pulse timebase, so no clock is involved. The tests call the pulse handler directly, so no JavaFX
+ * toolkit or display is needed (Luciferase-c79fg).
  */
 @Timeout(60)
-class MetricsOverlayControllerClockTest {
+class MetricsOverlayControllerPulseTest {
 
     private static final long INTERVAL_NS = 500_000_000L;
+    private static final long FIRST_PULSE = 7_000_000_000L;
 
     @Test
-    void updatesOnlyOnceTheIntervalHasPassedSinceStart() {
-        var clock = new TestClock(3_000L);
+    void firstPulseSetsTheBaselineAndTheFirstUpdateFollowsOneIntervalLater() {
         var updates = new AtomicInteger();
-        var controller = new MetricsOverlayController(MetricsSnapshot::empty, clock);
+        var controller = new MetricsOverlayController(MetricsSnapshot::empty);
         controller.setUpdateCallback(snapshot -> updates.incrementAndGet());
 
-        controller.startInterval();
-        var start = clock.nanoTime();
+        controller.onPulse(FIRST_PULSE);
+        assertEquals(0, updates.get(), "the first pulse only sets the baseline");
 
-        controller.onPulse(start + INTERVAL_NS - 1);
+        controller.onPulse(FIRST_PULSE + INTERVAL_NS - 1);
         assertEquals(0, updates.get(), "one nanosecond short of the interval");
 
-        controller.onPulse(start + INTERVAL_NS);
+        controller.onPulse(FIRST_PULSE + INTERVAL_NS);
         assertEquals(1, updates.get(), "exactly the interval");
+    }
 
-        controller.onPulse(start + INTERVAL_NS + 1);
-        assertEquals(1, updates.get(), "the interval restarts at the last update");
+    @Test
+    void theIntervalRestartsAtTheLastUpdate() {
+        var updates = new AtomicInteger();
+        var controller = new MetricsOverlayController(MetricsSnapshot::empty);
+        controller.setUpdateCallback(snapshot -> updates.incrementAndGet());
 
-        controller.onPulse(start + 2 * INTERVAL_NS);
+        controller.onPulse(FIRST_PULSE);
+        controller.onPulse(FIRST_PULSE + INTERVAL_NS);
+        controller.onPulse(FIRST_PULSE + INTERVAL_NS + 1);
+        assertEquals(1, updates.get());
+
+        controller.onPulse(FIRST_PULSE + 2 * INTERVAL_NS);
         assertEquals(2, updates.get());
     }
 
     @Test
-    void theStartTimeFollowsTheClock() {
-        var clock = new TestClock(3_000L);
-        var updates = new AtomicInteger();
-        var controller = new MetricsOverlayController(MetricsSnapshot::empty, clock);
-        controller.setUpdateCallback(snapshot -> updates.incrementAndGet());
-
-        clock.advance(10_000);
-        controller.startInterval();
-        var start = clock.nanoTime();
-
-        controller.onPulse(start + INTERVAL_NS - 1);
-        assertEquals(0, updates.get());
-        controller.onPulse(start + INTERVAL_NS);
-        assertEquals(1, updates.get());
-    }
-
-    @Test
-    void rejectsANullClock() {
-        assertThrows(IllegalArgumentException.class, () -> new MetricsOverlayController(MetricsSnapshot::empty, null));
+    void rejectsANullMetricsSource() {
+        assertThrows(IllegalArgumentException.class, () -> new MetricsOverlayController(null));
     }
 }
