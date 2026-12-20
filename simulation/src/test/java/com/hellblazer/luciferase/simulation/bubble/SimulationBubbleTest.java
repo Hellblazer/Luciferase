@@ -218,7 +218,60 @@ class SimulationBubbleTest {
                                    .toList();
             assertEquals(3, warnings.size(), "refusals 1, 100 and 200 of 250 are logged");
             assertTrue(warnings.get(0).getFormattedMessage().contains("Entity stuck"), "the entity is named");
-            assertTrue(warnings.get(2).getFormattedMessage().contains("200 refusals so far"));
+            assertTrue(warnings.get(2).getFormattedMessage().contains("200 refusals of this entity so far"));
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+            simulation.shutdown();
+            simulation = null;
+            small.close();
+        }
+    }
+
+    /** The count is per entity: a second entity's first refusal is logged though the first entity has been refused before. */
+    @Test
+    void eachEntitysFirstRefusalIsLogged() throws Exception {
+        var pushLeft = new EntityBehavior() {
+            @Override
+            public javax.vecmath.Vector3f computeVelocity(String entityId, Point3f position,
+                                                          javax.vecmath.Vector3f velocity, EnhancedBubble b,
+                                                          float deltaTime) {
+                return new javax.vecmath.Vector3f(-50f, 0f, 0f);
+            }
+
+            @Override
+            public float getAoiRadius() {
+                return 10f;
+            }
+
+            @Override
+            public float getMaxSpeed() {
+                return 50f;
+            }
+        };
+        var ctx = (ch.qos.logback.classic.LoggerContext) org.slf4j.LoggerFactory.getILoggerFactory();
+        var logger = ctx.getLogger(SimulationBubble.class);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.setContext(ctx);
+        appender.start();
+        logger.addAppender(appender);
+        var small = new EnhancedBubble(java.util.UUID.randomUUID(), (byte) 10, 16L);
+        try {
+            small.addEntity("first", new Point3f(5f, 100f, 100f), null);
+            simulation = new SimulationBubble(small, pushLeft, 16, new WorldBounds(-100.0f, 300.0f));
+            for (int i = 0; i < 150; i++) {
+                simulation.step(0.5f);       // "first" is refused 150 times: logged at 1 and 100
+            }
+            small.addEntity("second", new Point3f(5f, 100f, 100f), null);
+            simulation.step(0.5f);           // "second" is refused for the first time
+
+            var messages = appender.list.stream()
+                                        .filter(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN)
+                                        .map(e -> e.getFormattedMessage())
+                                        .filter(m -> m.contains("refused"))
+                                        .toList();
+            assertEquals(3, messages.size(), "first: refusals 1 and 100; second: its first: " + messages);
+            assertTrue(messages.get(2).contains("Entity second "), "the second entity's first refusal is logged");
         } finally {
             logger.detachAppender(appender);
             appender.stop();

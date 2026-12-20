@@ -25,7 +25,6 @@ import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -77,10 +76,7 @@ public class SimulationBubble {
 
     private static final Logger log = LoggerFactory.getLogger(SimulationBubble.class);
 
-    /** A refused position is logged for the first refusal and then for every 100th: an entity that stays refused would log every tick. */
-    static final long REFUSED_WARN_EVERY = 100;
-
-    private final AtomicLong refusedPositions = new AtomicLong();
+    private final RefusedMoveLog refusedPositions = new RefusedMoveLog();
 
     /**
      * Tracks the controller most recently registered with the global {@link com.hellblazer.primeMover.Kairos}
@@ -293,7 +289,7 @@ public class SimulationBubble {
 
     /** How many entity moves the bubble's store has refused since this simulation was created. */
     long refusedPositionCount() {
-        return refusedPositions.get();
+        return refusedPositions.total();
     }
 
     /**
@@ -400,11 +396,11 @@ public class SimulationBubble {
             try {
                 bubble.updateEntityPosition(entity.id(), newPosition);
             } catch (IllegalArgumentException refused) {
-                var refusals = refusedPositions.incrementAndGet();
-                if (refusals == 1 || refusals % REFUSED_WARN_EVERY == 0) {
-                    log.warn("Entity {} stays at {}: its new position {} was refused: {} ({} refusals so far, logged first and every {}th)",
+                var refusals = refusedPositions.record(entity.id());
+                if (refusals > 0) {
+                    log.warn("Entity {} stays at {}: its new position {} was refused: {} ({} refusals of this entity so far; logged first and every {}th)",
                              entity.id(), entity.position(), newPosition, refused.getMessage(), refusals,
-                             REFUSED_WARN_EVERY);
+                             RefusedMoveLog.EVERY);
                 }
                 continue;
             }

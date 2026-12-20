@@ -48,6 +48,7 @@ public class EntityPhysicsManager {
     private final Map<String, Vector3f> velocities;
     private final EntityBehavior behavior;
     private final WorldBounds worldBounds;
+    private final RefusedMoveLog refused = new RefusedMoveLog();
 
     /**
      * Create a new physics manager.
@@ -132,14 +133,23 @@ public class EntityPhysicsManager {
                 // does the velocity map follow it.
                 try {
                     bubble.updateEntityPosition(entityId, newPos, newVel);
-                } catch (IllegalArgumentException refused) {
-                    log.warn("Entity {} stays at {}: bubble {} refused the position {}: {}", entityId, currentPos,
-                             bubble.id(), newPos, refused.getMessage());
+                } catch (IllegalArgumentException refusal) {
+                    var count = refused.record(entityId);
+                    if (count > 0) {
+                        log.warn("Entity {} stays at {}: bubble {} refused the position {}: {} ({} refusals of this entity so far; logged first and every {}th)",
+                                 entityId, currentPos, bubble.id(), newPos, refusal.getMessage(), count,
+                                 RefusedMoveLog.EVERY);
+                    }
                     continue;
                 }
                 velocities.put(entityId, newVel);
             }
         }
+    }
+
+    /** How many moves the bubbles' stores have refused through this manager. */
+    long refusedPositionCount() {
+        return refused.total();
     }
 
     /**
