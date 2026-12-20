@@ -67,6 +67,7 @@ final class GLInitFailurePolicy {
 
     /** The outcome for this process: reads the {@code CI} variable and the platform. */
     static Outcome currentOutcome() {
+        // ci-policy-read: currentOutcome picks fail or skip for a GLFW failure: on a Linux CI runner it fails the test; only macOS and a machine off CI skip
         return decide(isCi(System.getenv("CI")), Platform.get() == Platform.MACOSX);
     }
 

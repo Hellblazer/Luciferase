@@ -71,6 +71,9 @@ public class TwoNodeExample {
     private static final Random RANDOM = new Random(42);
     private static final CountDownLatch shutdownLatch = new CountDownLatch(1);
 
+    /** How long the shutdown hook may take before the JVM is halted; -Dtwonode.shutdownGraceMs=N. */
+    private static final long SHUTDOWN_GRACE_MS = Long.getLong("twonode.shutdownGraceMs", 10_000L);
+
     /** Exit when stdin reaches end of input; set with -Dtwonode.exitOnStdinEof=true (see startCommandReader). */
     private static final boolean EXIT_ON_STDIN_EOF = Boolean.getBoolean("twonode.exitOnStdinEof");
 
@@ -171,17 +174,21 @@ public class TwoNodeExample {
 
             log.info("[{}] Simulation running at 20 TPS", nodeName);
 
-            // Set up shutdown hook
+            // Set up shutdown hook. A hook that hangs (controller.stop() or the channel close) would
+            // keep the JVM alive after SIGTERM or a closed stdin, so a watchdog halts the JVM when the
+            // hook has not finished within the grace period (see runShutdown).
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                 log.info("[{}] Shutdown signal received", nodeName);
-                controller.stop();
-                try {
-                    if (networkChannel instanceof AutoCloseable) {
-                        ((AutoCloseable) networkChannel).close();
+                runShutdown(nodeName, () -> {
+                    controller.stop();
+                    try {
+                        if (networkChannel instanceof AutoCloseable) {
+                            ((AutoCloseable) networkChannel).close();
+                        }
+                    } catch (Exception e) {
+                        log.error("[{}] Error during shutdown", nodeName, e);
                     }
-                } catch (Exception e) {
-                    log.error("[{}] Error during shutdown", nodeName, e);
-                }
+                }, SHUTDOWN_GRACE_MS, () -> Runtime.getRuntime().halt(1));
                 shutdownLatch.countDown();
             }));
 
@@ -192,6 +199,33 @@ public class TwoNodeExample {
         } catch (Exception e) {
             log.error("[{}] ERROR: {}", nodeName, e.getMessage(), e);
             System.exit(1);
+        }
+    }
+
+    /**
+     * Run {@code shutdown} with a watchdog behind it: when it has not returned after {@code graceMs}, call
+     * {@code onTimeout} (the hook passes {@code Runtime.halt}, which does not wait for anything). A shutdown
+     * that returns in time releases the watchdog without calling it. The watchdog is a daemon thread, so it
+     * never keeps the JVM alive itself.
+     */
+    static void runShutdown(String nodeName, Runnable shutdown, long graceMs, Runnable onTimeout) {
+        var done = new CountDownLatch(1);
+        var watchdog = new Thread(() -> {
+            try {
+                if (!done.await(graceMs, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                    log.error("[{}] Shutdown did not finish within {} ms, halting", nodeName, graceMs);
+                    onTimeout.run();
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }, "shutdown-watchdog-" + nodeName);
+        watchdog.setDaemon(true);
+        watchdog.start();
+        try {
+            shutdown.run();
+        } finally {
+            done.countDown();
         }
     }
 

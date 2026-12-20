@@ -20,7 +20,6 @@ import com.hellblazer.luciferase.geometry.MortonCurve;
 import com.hellblazer.luciferase.lucien.Constants;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -34,7 +33,6 @@ import org.junit.jupiter.api.Tag;
  * due to hardware variations, JVM warmup differences, or shared runner load.
  */
 @Tag("performance")
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true", disabledReason = "Performance tests are skipped in CI due to timing sensitivity and hardware variations")
 public class TetreeKeyCachePerformanceTest {
 
     @BeforeEach

@@ -18,7 +18,6 @@ package com.hellblazer.luciferase.esvo.gpu;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -200,14 +199,14 @@ class VendorKernelConfigTest {
 
     @Test
     @DisplayName("Factory method creates config for detected GPU")
-    @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-            disabledReason = "Requires GPU hardware not available in CI")
     void testFactoryForDetectedGPU() {
         var config = VendorKernelConfig.forDetectedGPU();
+        var detector = GPUVendorDetector.getInstance();
 
         assertNotNull(config);
-        assertNotNull(config.getVendor());
-        assertNotNull(config.getCapabilities());
+        assertEquals(detector.getVendor(), config.getVendor(), "the config is for the vendor the detector reports");
+        assertEquals(detector.getCapabilities(), config.getCapabilities(),
+                     "the config carries the capabilities the detector reports");
     }
 
     @Test

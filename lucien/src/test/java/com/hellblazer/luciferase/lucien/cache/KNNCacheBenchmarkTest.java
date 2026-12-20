@@ -20,7 +20,6 @@ import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import javax.vecmath.Point3f;
 
@@ -38,7 +37,6 @@ import org.junit.jupiter.api.Tag;
  * @author hal.hildebrand
  */
 @Tag("performance")
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true")
 public class KNNCacheBenchmarkTest {
 
     private static final int ENTITY_COUNT = 10000;

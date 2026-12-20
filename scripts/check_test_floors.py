@@ -39,9 +39,14 @@ can be above because another PR landed first, so it is a ::warning:: annotation 
 the module, count, floor and the line to write. To change a floor, edit
 .github/test-floors.json in the PR; a PR that lowers a floor must name a bead (`lowered`).
 
-Classes named in the failure output skip what CI is expected not to run. That list is
-mirrored here by hand from the root pom.xml surefire configuration and the workflow's
-test-other-modules command; EXPECTED_ABSENT below is the one place to update.
+A class in the source tree with a test annotation and no surefire report in any job fails the
+check on every run, not only when a module is below its floor (Luciferase-8y5eb): the totals
+cannot show a class that stopped running while another module-sized gain covers it. A class that
+CI is expected not to run is not counted: it is abstract or an interface, is @Disabled, carries a
+class-level @Tag the module excludes, matches the module's surefire <excludes> or no default
+<includes>. The tags and excludes are read per module from the effective surefire configuration
+(root pom, the module pom, the -D arguments of maven.yml), see ci_config.effective_surefire;
+only the default <includes> are mirrored here by hand (EXPECTED_ABSENT).
 
 Two floor sources exist on purpose. This file counts tests EXECUTED in CI. The constants
 FLOORS in scripts/check_ci_coverage.py are non-vacuity minimums for what that script
@@ -55,6 +60,10 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # python3 -I does not add the script's directory
+from ci_config import (blank_string_literals, effective_surefire, glob_to_regex,  # noqa: E402
+                       strip_java_comments, workflow_properties)
 
 HELP_BELOW = (
     "Usual causes of a module below its floor: a deleted or renamed test; a test newly tagged "
@@ -75,27 +84,31 @@ HELP_CHANGE = (
 ABOVE_WHY = ("tests were added, a skip no longer applies, or main's floor moved since this branch was "
              "cut; rebase and take the count from this run")
 LIST_CAP = 20
-TEST_ANNOTATION = re.compile(r"@(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b")
+TEST_ANNOTATION = re.compile(r"@(?:\w+\s*\.\s*)*(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b")
+DISABLED = re.compile(r"@(?:\w+\s*\.\s*)*Disabled\b")
+# Annotations on a class that cannot hide it from surefire. Any other annotation might be a
+# composed annotation (carrying @Tag) that this module's sources do not define.
+HARMLESS_ANNOTATIONS = {
+    "Tag", "Tags", "Disabled", "Nested", "ExtendWith", "Timeout", "DisplayName", "TestInstance",
+    "TestMethodOrder", "TestClassOrder", "SuppressWarnings", "Execution", "ResourceLock", "Isolated",
+    "FunctionalInterface", "SuppressFBWarnings", "RunWith", "Order", "ParameterizedClass",
+    "EnabledIfEnvironmentVariable", "DisabledIfEnvironmentVariable", "EnabledIfSystemProperty",
+    "DisabledIfSystemProperty", "EnabledOnOs", "DisabledOnOs", "EnabledOnJre", "DisabledOnJre",
+    "EnabledIf", "DisabledIf", "RequiresJavaFX", "Deprecated", "SuppressWarnings", "SafeVarargs",
+}
 BEAD = re.compile(r"\bLuciferase-[a-z0-9]{3,}(?:\.[0-9]+)*")
 
-# What CI is expected NOT to run, so that a class like it with no report is not news.
-# Mirrors the root pom.xml surefire <excludes>/<excludedGroups> and the test-other-modules
-# command in .github/workflows/maven.yml (-Drender.excludedGroups, -Dportal.excludedGroups).
-# Update this block when those change.
+# What CI is expected NOT to run, beyond what a module's effective surefire configuration says
+# (ci_config.effective_surefire: <excludes> globs and excludedGroups tags, per module).
+# surefire's default <includes>: a class not matching any is never selected. Update this when
+# the includes change.
 EXPECTED_ABSENT = {
-    # class-level @Tag values excluded in CI: ${test.excluded.groups}, render, portal
-    "tags": ("performance", "memory-intensive", "javafx"),
-    # surefire <excludes>, matched against the declared class name
-    "name_excludes": re.compile(r"Benchmark|PerformanceTest$|PerformanceProfilerTest$"),
-    # surefire's default <includes>: a class not matching any is never selected
     "name_includes": re.compile(r"^(?:Test.*|.*Test|.*Tests|.*TestCase)$"),
-    # run by maven-failsafe only (simulation pom, Luciferase-8znoq.7)
-    "path_excludes": ("/integration/multiprocess/",),
 }
 # Conditions under which a class that did run reports 0 executed tests.
 SELF_SKIP = re.compile(r"@(?:Enabled|Disabled)(?:If|On|For|IfEnvironmentVariable|IfSystemProperty)\w*"
                        r"|\bassume(?:True|False|That|NotNull)\b|\bAssumptions\b|\bAssume\.")
-TOP_DECL = re.compile(r"^(?:@\w+(?:\([^)\n]*\))?[ \t]+)*(?:(?:public|final|abstract|sealed|non-sealed|strictfp)\s+)*"
+TOP_DECL = re.compile(r"^(?:@[\w.]+(?:\([^)\n]*\))?[ \t]+)*(?:(?:public|final|abstract|sealed|non-sealed|strictfp)\s+)*"
                       r"(class|interface|enum|record)\s+(\w+)", re.M)
 
 
@@ -184,70 +197,227 @@ def read_floors(path, what):
     return floors
 
 
-def scan_sources(src_root, mod):
+IMPORT = re.compile(r"^import\s+(static\s+)?([\w.]+?)(\.\*)?\s*;", re.M)
+
+
+def tag_in(header, tags, metas=None):
+    """True when `header` (the annotations of a class or a method, comments stripped, string
+    literals intact) names one of `tags` through @Tag("x"), @Tag(value = "x"), the qualified
+    @org.junit.jupiter.api.Tag(...), or an annotation of this module that carries the tag
+    (`metas`: annotation simple name -> True)."""
+    for t in tags:
+        if re.search(r'@(?:\w+\s*\.\s*)*Tag\(\s*(?:value\s*=\s*)?"%s"\s*\)' % re.escape(t), header):
+            return True
+    return any(re.search(r"@(?:\w+\s*\.\s*)*%s\b(?!\s*\.)" % re.escape(n), header) for n in (metas or {}))
+
+
+def meta_tag_annotations(declared, tags):
+    """Names of the annotation types of the module (`@interface X`) that carry an excluded tag,
+    directly or through another such annotation. `declared` is [(name, header text)]."""
+    carriers = {}
+    for _ in range(4):
+        for name, header in declared:
+            if name not in carriers and tag_in(header, tags, carriers):
+                carriers[name] = True
+    return carriers
+
+
+def test_contexts(utext, btext, tags, metas):
+    """-> [(annotation position, tagged)] for every test annotation of a source: tagged is True
+    when the method's own annotations or the header of any class around it carry an excluded
+    tag. Positions of ; { } count only outside parentheses, so a { in @CsvSource({...}) does
+    not end the method's annotations. `btext` is `utext` with the string literals blanked
+    (same length): the structure is read from it, the tag names from `utext`."""
+    out, stack, pd, seg = [], [], 0, 0
+
+    def close(end):
+        segment_b, segment_u = btext[seg:end], utext[seg:end]
+        own = tag_in(segment_u, tags, metas)
+        inherited = any(t for _, t in stack)
+        return [(seg + m.start(), own or inherited) for m in TEST_ANNOTATION.finditer(segment_b)], own
+
+    for i, c in enumerate(btext):
+        if c == "(":
+            pd += 1
+        elif c == ")":
+            pd = max(pd - 1, 0)
+        elif pd == 0 and c in ";{}":
+            found, own = close(i)
+            out += found
+            if c == "{":
+                is_type = re.search(r"(?<![\w.@])(?:class|interface|enum|record)\s+\w+", btext[seg:i]) is not None
+                stack.append((is_type, own and is_type))
+            elif c == "}" and stack:
+                stack.pop()
+            seg = i + 1
+    return out
+
+
+def all_tests_tagged(utext, btext, tags, metas=None):
+    """True when every test annotation of the file sits in a method, or inside a class, that
+    carries an excluded tag: surefire then selects no test of the file and writes no report."""
+    ctx = test_contexts(utext, btext, tags, metas or {})
+    return bool(ctx) and all(t for _, t in ctx)
+
+
+def scan_sources(src_root, mod, rules=None):
     """-> ({class key: class name}, {class name: info}) from the test sources of one module.
     The names registered are the file-derived name AND every top-level class the file
     declares (a file may declare a class named differently), plus Outer$Inner for nested
     classes, as the reports name them. info is kept for classes with a test annotation:
-    {"path", "absent": reason or None, "selfskip": bool, "keys": [class keys]}."""
+    {"path", "absent": reason or None, "selfskip": bool, "keys": [class keys]}.
+    `rules` is the module's effective surefire configuration (ci_config.effective_surefire):
+    the <excludes> globs and the excluded tags; None reads it from the poms under src_root.
+    Comments are removed before any annotation or declaration is matched."""
+    if rules is None:
+        rules = effective_surefire(src_root, mod, workflow_properties(Path(src_root) / ".github/workflows/maven.yml"))
+    exclude_res = [glob_to_regex(g) for g in rules["excludes"]]
+    tags = sorted(rules["groups"])
     base = Path(src_root) / mod / "src" / "test" / "java"
     names, tests = {}, {}
-    tagged, parent = set(), {}    # simple class names with an excluded class-level tag; extends
     if not base.is_dir():
         return names, tests
+    # Pass 1: read every source. utext = comments removed, string literals kept (tag names are
+    # read from it); btext = the same with the string literals blanked (everything else:
+    # annotations, declarations, braces are matched on it, so a "@Test" inside a string is not one).
+    sources = []
     for p in sorted(base.rglob("*.java")):
         rel = p.relative_to(base)
-        file_fq = ".".join(rel.with_suffix("").parts)
         try:
-            text = p.read_text(errors="replace")
+            utext = strip_java_comments(p.read_text(errors="replace"))
         except OSError:
             continue
-        pm = re.search(r"^package\s+([\w.]+)\s*;", text, re.M)
+        sources.append((p, rel, utext, blank_string_literals(utext)))
+    declared_annotations = []   # (name, annotations written before `@interface name`)
+    for _, _, utext, btext in sources:
+        for m in re.finditer(r"@interface\s+(\w+)", btext):
+            start = max(btext.rfind(c, 0, m.start()) for c in ";{}")
+            declared_annotations.append((m.group(1), utext[start + 1:m.start()]))
+    metas = meta_tag_annotations(declared_annotations, tags)
+
+    infos = {}   # fq main class -> scan record, for the tests and for the tag-inheritance walk
+    for p, rel, utext, btext in sources:
+        file_fq = ".".join(rel.with_suffix("").parts)
+        pm = re.search(r"^package\s+([\w.]+)\s*;", btext, re.M)
         pkg = pm.group(1) if pm else ".".join(rel.parts[:-1])
-        decls = list(TOP_DECL.finditer(text))
+        decls = list(TOP_DECL.finditer(btext))
         declared = [(f"{pkg}.{m.group(2)}" if pkg else m.group(2)) for m in decls]
-        inner_names = re.findall(r"\bclass\s+(\w+)", text)
+        inner_names = re.findall(r"\bclass\s+(\w+)", btext)
         for fq in [file_fq] + declared:
             names.setdefault(class_key(fq), fq)
             for inner in inner_names:
                 names.setdefault(class_key(f"{fq}${inner}"), f"{fq}${inner}")
-        header = ""
-        if decls:
-            head_start = max(text.rfind("\n}\n", 0, decls[0].start()), 0)
-            header = text[head_start:decls[0].end()]
-            simple = decls[0].group(2)
-            if any(re.search(r'@Tag\(\s*"%s"\s*\)' % re.escape(t), header) for t in EXPECTED_ABSENT["tags"]):
-                tagged.add(simple)
-            em = re.match(r"\s*(?:<[^>]*>\s*)?extends\s+(\w+)", text[decls[0].end():decls[0].end() + 200])
+        # The type that carries the file's verdict is the one named after the file; a helper
+        # declared first must not decide for it. A file with no such type uses its first type.
+        stem_name = rel.stem
+        chosen = next((m for m in decls if m.group(2) == stem_name), decls[0] if decls else None)
+        header, kind, parent, unsure = "", "", None, []
+        if chosen is not None:
+            head_start = max(btext.rfind(c, 0, chosen.start()) for c in ";{}") + 1
+            header = utext[head_start:chosen.end()]
+            kind = chosen.group(1)
+            em = re.match(r"\s*(?:<[^>]*>\s*)?extends\s+([\w.]+)", btext[chosen.end():chosen.end() + 200])
             if em:
-                parent[simple] = em.group(1)
-        if not TEST_ANNOTATION.search(text):
+                parent = em.group(1)
+            for am in re.finditer(r"@((?:\w+\s*\.\s*)*)(\w+)", btext[head_start:chosen.end()]):
+                name = am.group(2)
+                if name not in HARMLESS_ANNOTATIONS and name not in metas and \
+                        name not in {n for n, _ in declared_annotations}:
+                    unsure.append(f"@{name} is not defined in this module; if it carries an excluded tag the script cannot see it")
+            if re.search(r'@(?:\w+\s*\.\s*)*Tag\(\s*(?!(?:value\s*=\s*)?")', header):
+                unsure.append("a @Tag argument is not a string literal")
+        main = (f"{pkg}.{chosen.group(2)}" if pkg else chosen.group(2)) if chosen is not None else file_fq
+        imports = [(m.group(2), bool(m.group(3))) for m in IMPORT.finditer(btext) if not m.group(1)]
+        infos[main] = {"pkg": pkg, "tagged": tag_in(header, tags, metas), "parent": parent, "imports": imports,
+                       "rel": rel, "utext": utext, "btext": btext, "decl": chosen, "header": header,
+                       "kind": kind, "file_fq": file_fq, "inner": inner_names, "unsure": unsure}
+
+    by_simple = {}
+    for fq in infos:
+        by_simple.setdefault(fq.rsplit(".", 1)[-1], []).append(fq)
+
+    def resolve_parent(info):
+        """FQN of the base class in this module, from the class's package, its imports, or a
+        simple name that only one class of the module carries; None when it cannot be told."""
+        ref = info["parent"]
+        if not ref:
+            return None
+        if "." in ref:
+            return ref if ref in infos else None
+        for imp, star in info["imports"]:
+            if not star and imp.rsplit(".", 1)[-1] == ref and imp in infos:
+                return imp
+        same = f"{info['pkg']}.{ref}" if info["pkg"] else ref
+        if same in infos:
+            return same
+        for imp, star in info["imports"]:
+            if star and f"{imp}.{ref}" in infos:
+                return f"{imp}.{ref}"
+        cand = by_simple.get(ref, [])
+        return cand[0] if len(cand) == 1 else None
+
+    for main, info in infos.items():
+        utext, btext, rel, header = info["utext"], info["btext"], info["rel"], info["header"]
+        if not TEST_ANNOTATION.search(btext):
             continue
-        main = declared[0] if declared else file_fq
         stem = main.rsplit(".", 1)[-1]
+        rel_decl = (rel.parent / f"{stem}.java").as_posix()
         absent = None
-        if any(x in "/" + rel.as_posix() for x in EXPECTED_ABSENT["path_excludes"]):
-            absent = "failsafe-only"
-        elif EXPECTED_ABSENT["name_excludes"].search(stem):
-            absent = "excluded by name"
+        if any(r.match(rel_decl) or r.match(rel.as_posix()) for r in exclude_res):
+            absent = "excluded by surefire <excludes>"
         elif not EXPECTED_ABSENT["name_includes"].match(stem):
             absent = "name not selected by surefire"
-        elif decls and re.search(r"\babstract\b", text[decls[0].start():decls[0].end()]):
+        elif info["decl"] is not None and re.search(r"\babstract\b", btext[info["decl"].start():info["decl"].end()]):
             absent = "abstract"
-        elif re.search(r"@Disabled\b", header):
+        elif info["kind"] == "interface":
+            absent = "interface"
+        elif info["kind"] == "enum":
+            absent = "enum"
+        elif DISABLED.search(header):
             absent = "@Disabled"
-        elif any(re.search(r'@Tag\(\s*"%s"\s*\)' % re.escape(t), header) for t in EXPECTED_ABSENT["tags"]):
+        elif info["tagged"]:
             absent = "excluded tag"
+        elif all_tests_tagged(utext, btext, tags, metas):
+            absent = "excluded tag (every test method)"
+        else:
+            up, depth, seen_up = resolve_parent(info), 0, {main}
+            while up and up not in seen_up and depth < 8:
+                if infos[up]["tagged"]:
+                    absent = "excluded tag (inherited)"
+                    break
+                seen_up.add(up)
+                up, depth = resolve_parent(infos[up]), depth + 1
+        keys = [class_key(main), class_key(info["file_fq"])]
+        keys += [class_key(f"{main}${i}") for i in info["inner"]]
+        unsure = list(info["unsure"])
+        if info["parent"] and not resolve_parent(info):
+            unsure.append(f"extends {info['parent']}, which is not a class of this module's test sources; "
+                          "if that class carries an excluded tag the script cannot see it")
         tests[main] = {"path": f"{mod}/src/test/java/{rel.as_posix()}", "absent": absent,
-                       "selfskip": bool(SELF_SKIP.search(text)),
-                       "keys": [class_key(main), class_key(file_fq)]}
-    for c, i in tests.items():      # a tag inherited from a base class in this module
-        up, depth = parent.get(c.rsplit(".", 1)[-1]), 0
-        while i["absent"] is None and up and depth < 6:
-            if up in tagged:
-                i["absent"] = "excluded tag (inherited)"
-            up, depth = parent.get(up), depth + 1
+                       "selfskip": bool(SELF_SKIP.search(btext)), "keys": keys, "unsure": unsure}
     return names, tests
+
+
+def unquote_git_path(p):
+    """A path as `git diff --name-status` prints it: with core.quotepath on (the default) a
+    path with a non-ASCII byte, a quote or a control character comes back in double quotes
+    with C escapes ("dir/b\\303\\244/pom.xml"). Anything else is returned unchanged."""
+    if len(p) < 2 or p[0] != '"' or p[-1] != '"':
+        return p
+    out, i, body = bytearray(), 0, p[1:-1]
+    esc = {"n": 10, "t": 9, "r": 13, "a": 7, "b": 8, "f": 12, "v": 11, '"': 34, "\\": 92}
+    while i < len(body):
+        c = body[i]
+        if c != "\\" or i + 1 >= len(body):
+            out += c.encode(); i += 1
+        elif body[i + 1] in "01234567":
+            j = i + 1
+            while j < len(body) and j < i + 4 and body[j] in "01234567":
+                j += 1
+            out.append(int(body[i + 1:j], 8) & 255); i = j
+        else:
+            out.append(esc.get(body[i + 1], ord(body[i + 1]))); i += 2
+    return out.decode("utf-8", errors="replace")
 
 
 def read_changed(path):
@@ -263,7 +433,7 @@ def read_changed(path):
         print(f"ERROR: cannot read changed-files file {path}: {e}", file=sys.stderr)
         return None
     for line in text.splitlines():
-        f = line.split("\t")
+        f = [unquote_git_path(x) for x in line.split("\t")]
         if len(f) < 2:
             continue
         if f[0][:1] in ("D", "R"):
@@ -375,21 +545,57 @@ def cmd_check(a):
     print("jobs: " + ", ".join(f"{j}={n} tests/{m} modules" for j, m, n in job_rows))
 
     names, tests = {}, {}
+    wf_props = workflow_properties(Path(a.src_root) / ".github" / "workflows" / "maven.yml")
+    production = (Path(a.src_root) / "pom.xml").is_file()    # the fixtures run without a root pom
     for mod in set(totals) | set(seen) | set(floors):
-        names[mod], tests[mod] = scan_sources(a.src_root, mod)
+        names[mod], tests[mod] = scan_sources(a.src_root, mod, effective_surefire(a.src_root, mod, wf_props))
+    # Per module: the test classes of the source tree that have no report in any job (and are
+    # not expected to), on every run. A total cannot show them: a class that stopped running is
+    # hidden whenever another count rises by the same amount (Luciferase-8y5eb).
+    status_of = {r[0]: r[6] for r in rows}
+    first_changed = {mod: {c for c in tests[mod] if tests[mod][c]["path"] in changed["touched"]} for mod in tests}
+    missing, examined_rows = {}, []
+    for mod in sorted(tests):
+        ran, info = seen.get(mod, {}), tests[mod]
+        gone, hidden, ran_n = [], {}, 0
+        for c, i in info.items():
+            if any(k in ran for k in i["keys"]):
+                ran_n += 1
+            elif i["absent"]:
+                hidden[i["absent"]] = hidden.get(i["absent"], 0) + 1
+            else:
+                gone.append(c)
+        def mark(c):
+            tag = " [changed]" if c in first_changed[mod] else ""
+            if info[c]["unsure"]:
+                tag += " [cannot tell: " + "; ".join(info[c]["unsure"]) + "]"
+            return c + tag
+        gone = [mark(c) for c in sorted(gone, key=lambda c: (c not in first_changed[mod], c))]
+        missing[mod] = (gone, hidden)
+        examined_rows.append((mod, len(info), ran_n, sum(hidden.values()), len(gone)))
+        if mod in totals and gone:
+            failures.append(
+                f"module '{mod}': {len(gone)} test class(es) with a test annotation in the source tree have no "
+                "surefire report in any job, so they did not run: "
+                + ", ".join(gone[:LIST_CAP]) + (f", ... and {len(gone) - LIST_CAP} more" if len(gone) > LIST_CAP else "")
+                + ". Run them, or tag or disable them on purpose; a class CI should not run belongs in the "
+                  "module's surefire <excludes> or excludedGroups (read from the poms). The script knows these "
+                  "reasons for a class to have no report: a surefire exclude, a name the default includes do "
+                  "not select, abstract, interface, enum, @Disabled, an excluded tag on the class, on every "
+                  "test method, on an enclosing class or on a base class (also through an annotation of this "
+                  "module that carries the tag). A class marked [cannot tell: ...] may have one it does not read")
+        if production and mod in totals and totals[mod][0] > 0 and not info:
+            failures.append(f"module '{mod}' has {totals[mod][0]} executed tests but the scan found no test "
+                            f"class under {a.src_root}/{mod}/src/test/java: the class check examined nothing "
+                            "(wrong --src-root?)")
+    print("test classes in the sources (examined / ran / expected absent / no report): " + ", ".join(
+        f"{m}={n}/{r}/{h}/{g}" for m, n, r, h, g in examined_rows if n or m in totals))
     for mod, ex, sk, fl, hr, dp, st in rows:
         if st != "BELOW":
             continue
         ran = seen.get(mod, {})
         info = tests.get(mod, {})
-        gone, hidden = [], {}
-        for c, i in info.items():
-            if any(k in ran for k in i["keys"]):
-                continue
-            if i["absent"]:
-                hidden[i["absent"]] = hidden.get(i["absent"], 0) + 1
-            else:
-                gone.append(c)
+        gone, hidden = missing.get(mod, ([], {}))
         zero = []
         for k, (jobs, n) in ran.items():
             if n != 0:
@@ -400,8 +606,6 @@ def cmd_check(a):
                 hidden["skips itself by condition"] = hidden.get("skips itself by condition", 0) + 1
             else:
                 zero.append(c)
-        first = {c for c in info if info[c]["path"] in changed["touched"]}
-        gone = [c + " [changed]" if c in first else c for c in sorted(gone, key=lambda c: (c not in first, c))]
         dropped = [r for r in changed["removed"] if mod != "." and r.startswith(mod + "/src/test/")]
         print(f"module '{mod}' is below its floor: where the tests may have gone")
         if mod not in totals:

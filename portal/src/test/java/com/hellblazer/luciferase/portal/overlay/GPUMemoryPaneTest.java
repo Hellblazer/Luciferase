@@ -37,11 +37,6 @@ class GPUMemoryPaneTest extends JavaFXTestBase {
      */
     @Test
     void testMemoryBarDisplay() throws Exception {
-        if ("true".equals(System.getenv("CI"))) {
-            System.out.println("Skipping JavaFX test in CI environment");
-            return;
-        }
-
         runOnFxThreadAndWait(() -> {
             var pane = new GPUMemoryPane();
 
@@ -72,11 +67,6 @@ class GPUMemoryPaneTest extends JavaFXTestBase {
      */
     @Test
     void testPaneInitialization() throws Exception {
-        if ("true".equals(System.getenv("CI"))) {
-            System.out.println("Skipping JavaFX test in CI environment");
-            return;
-        }
-
         runOnFxThreadAndWait(() -> {
             var pane = new GPUMemoryPane();
             assertNotNull(pane, "Pane should be created");
@@ -92,11 +82,6 @@ class GPUMemoryPaneTest extends JavaFXTestBase {
      */
     @Test
     void testMemoryFormatting() throws Exception {
-        if ("true".equals(System.getenv("CI"))) {
-            System.out.println("Skipping JavaFX test in CI environment");
-            return;
-        }
-
         runOnFxThreadAndWait(() -> {
             var pane = new GPUMemoryPane();
 
@@ -122,11 +107,6 @@ class GPUMemoryPaneTest extends JavaFXTestBase {
      */
     @Test
     void testZeroTotalMemory() throws Exception {
-        if ("true".equals(System.getenv("CI"))) {
-            System.out.println("Skipping JavaFX test in CI environment");
-            return;
-        }
-
         runOnFxThreadAndWait(() -> {
             var pane = new GPUMemoryPane();
 
@@ -143,11 +123,6 @@ class GPUMemoryPaneTest extends JavaFXTestBase {
      */
     @Test
     void testColorCoding() throws Exception {
-        if ("true".equals(System.getenv("CI"))) {
-            System.out.println("Skipping JavaFX test in CI environment");
-            return;
-        }
-
         runOnFxThreadAndWait(() -> {
             var pane = new GPUMemoryPane();
 

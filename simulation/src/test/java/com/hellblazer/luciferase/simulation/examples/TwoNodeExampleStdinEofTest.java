@@ -35,7 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Tag("integration")
 public class TwoNodeExampleStdinEofTest {
 
-    /** Ceiling on startup of both nodes. */
+    /** Ceiling on startup of both nodes together: one deadline, shared by the two READY waits. */
     private static final Duration READY_TIMEOUT = Duration.ofSeconds(60);
 
     /** Ceiling on the exit of a node after its stdin is closed. */
@@ -67,8 +67,13 @@ public class TwoNodeExampleStdinEofTest {
         var node1 = startNode("Node1", port1, port2);
         var node2 = startNode("Node2", port2, port1);
 
-        assertThat(waitForMarker(0, node1, "READY", READY_TIMEOUT)).as("Node1 ready").isTrue();
-        assertThat(waitForMarker(1, node2, "READY", READY_TIMEOUT)).as("Node2 ready").isTrue();
+        // One deadline for both nodes, so the waits (60 s) plus the exit wait (60 s) stay inside the
+        // 180 s @Timeout; two separate 60 s waits would use up all of it before the exit wait began.
+        var readyBy = System.nanoTime() + READY_TIMEOUT.toNanos();
+        assertThat(waitForMarker(0, node1, "READY", Duration.ofNanos(Math.max(0, readyBy - System.nanoTime()))))
+            .as("Node1 ready").isTrue();
+        assertThat(waitForMarker(1, node2, "READY", Duration.ofNanos(Math.max(0, readyBy - System.nanoTime()))))
+            .as("Node2 ready").isTrue();
 
         node1.getOutputStream().close();
 

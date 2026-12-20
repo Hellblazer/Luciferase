@@ -12,7 +12,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -122,8 +121,6 @@ class FourBubbleGridMigrationTest {
     @Test
     @Tag("performance")
     @DisplayName("Performance: 100 migrations across 4-bubble grid")
-    @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-            disabledReason = "Latency benchmark: asserts 100 migrations complete < 100ms; CI runner speed varies. Run via -Pperformance on dedicated hardware.")
     void testGridPerformance() {
         long start = System.nanoTime();
 

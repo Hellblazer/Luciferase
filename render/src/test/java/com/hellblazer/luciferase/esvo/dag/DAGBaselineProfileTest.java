@@ -20,8 +20,8 @@ import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
 import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
 import com.hellblazer.luciferase.esvo.dag.DAGBuilder;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import java.util.*;
 
@@ -40,8 +40,7 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * @author hal.hildebrand
  */
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-    disabledReason = "F3.0 Baseline: System-dependent performance profiling, run locally for accurate metrics")
+@Tag("performance")
 class DAGBaselineProfileTest {
 
     // ==================== Configuration ====================
