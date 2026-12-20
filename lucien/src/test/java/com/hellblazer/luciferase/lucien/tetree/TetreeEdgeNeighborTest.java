@@ -21,9 +21,11 @@ import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -145,7 +147,7 @@ public class TetreeEdgeNeighborTest {
         var tet = tetree.locateTetrahedron(p1, (byte) 2);
         var tetKey = tet.tmIndex();
 
-        // Canonical edge-to-face mapping (TetreeConnectivity.EDGE_FACES, RDR-014 F4):
+        // Edge-to-face mapping the test derives its expectations from (the faces that contain both edge endpoints):
         // Edge 0 (v0-v1): faces 2, 3
         // Edge 1 (v0-v2): faces 1, 3
         // Edge 2 (v0-v3): faces 1, 2
@@ -179,7 +181,7 @@ public class TetreeEdgeNeighborTest {
             face3Neighbors.add(face3);
         }
 
-        // Get edge neighbors (canonical EDGE_FACES: edge 0 -> faces {2,3}, edge 3 -> faces {0,3})
+        // Get edge neighbors (edge 0 is bounded by faces {2,3}, edge 3 by faces {0,3})
         var edge0Neighbors = tetree.findEdgeNeighbors(tetKey, 0); // shares faces 2,3
         var edge3Neighbors = tetree.findEdgeNeighbors(tetKey, 3); // shares faces 0,3
 
@@ -192,8 +194,8 @@ public class TetreeEdgeNeighborTest {
         edge3Expected.addAll(face0Neighbors);
         edge3Expected.addAll(face3Neighbors);
 
-        // Edge neighbors must include the bounding-face neighbors (no isEmpty() escape: the canonical
-        // table is now authoritative, so a present face neighbor MUST appear as an edge neighbor).
+        // Edge neighbors must include the bounding-face neighbors (no isEmpty() escape: the same-level fan is
+        // complete, so a present face neighbor across a bounding face MUST appear as an edge neighbor).
         for (var neighbor : edge0Expected) {
             assertTrue(edge0Neighbors.contains(neighbor),
                        "Edge 0 neighbors must include face neighbors from faces 2 and 3");
@@ -265,13 +267,19 @@ public class TetreeEdgeNeighborTest {
      * dropped or spurious cross-level neighbor.
      */
     @Test
+    @Timeout(300) // hang guard, not a bound: the class took 59.80 s on the CI runner (run 50633281374)
     void crossLevelEdgeNeighborReciprocitySweep() {
         var finder = new TetreeNeighborFinder();
+        // One full edge-neighbor set per distinct tet: the sweep asks for the same tet's set once as a subject and
+        // again as the neighbor of each tet that lists it, so the sets are computed once and reused.
+        var fullSets = new HashMap<TetreeKey<?>, Set<TetreeKey<?>>>();
         int checked = 0;
         for (var t : CrossLevelNeighborOracle.refinedTets(4)) {
             var tKey = t.tmIndex();
-            for (var n : CrossLevelNeighborOracle.fullEdgeNeighbors(finder, t)) {
-                assertTrue(CrossLevelNeighborOracle.fullEdgeNeighbors(finder, Tet.tetrahedron(n)).contains(tKey),
+            for (var n : fullSets.computeIfAbsent(tKey, k -> CrossLevelNeighborOracle.fullEdgeNeighbors(finder, t))) {
+                var reverse = fullSets.computeIfAbsent(n, k -> CrossLevelNeighborOracle.fullEdgeNeighbors(
+                finder, Tet.tetrahedron(k)));
+                assertTrue(reverse.contains(tKey),
                            "edge-neighbor relation must be reciprocal: " + tKey + " -> " + n
                            + " but the reverse set does not contain " + tKey);
                 checked++;
@@ -282,13 +290,12 @@ public class TetreeEdgeNeighborTest {
 
     /**
      * AC4 — non-vacuous EXACT-ring fixture for the FINER (level+1) edge contribution under CONTRACT (A).
-     * The level-(L+1) slice of {@code findEdgeNeighbors} must equal EXACTLY the adjacency ring computed by
-     * the independent geometric oracle: the children of {@code t}'s two same-level bounding-face neighbors
-     * that lie along the shared edge — adjacency neighbors, never {@code t}'s own nested children. Run for
-     * two types whose child incidence differs so a wrong type-selection in Phase 2 is caught. Fails against
-     * the empty stub (finer slice currently absent), and would fail a contract-(B) impl (t's own children
-     * would appear in the finer slice instead of the neighbors' children). {@code assertTrue(count>=0)} is
-     * forbidden (RDR-014 AC4).
+     * The level-(L+1) slice of {@code findEdgeNeighbors} must equal EXACTLY the set computed by the
+     * independent geometric oracle: every level-(L+1) tet with two vertices on the edge segment, other than
+     * {@code t}'s own children (adjacency neighbors, never nested sub-elements). Run for two types whose child
+     * incidence differs so a wrong type-selection is caught. Would fail a contract-(B) impl ({@code t}'s own
+     * children would appear instead of the neighbors' children). {@code assertTrue(count>=0)} is forbidden
+     * (RDR-014 AC4).
      */
     @Test
     void edgeFinerRingExactCountContractA() {
@@ -298,25 +305,23 @@ public class TetreeEdgeNeighborTest {
         for (byte type : new byte[] { 0, 5 }) {
             var t = new Tet(cell * 4, cell * 4, cell * 4, level, type);
             int edge = 0;
-            var expected = CrossLevelNeighborOracle.finerEdgeRingPlusMinus1(finder, t, edge);
+            var expected = CrossLevelNeighborOracle.finerEdgeOracle(t, edge);
             assertFalse(expected.isEmpty(),
                         "fixture must be non-vacuous: interior type " + type + " edge 0 must have a finer ring");
             var result = new HashSet<TetreeKey<?>>(finder.findEdgeNeighbors(t.tmIndex(), edge));
             var finer = CrossLevelNeighborOracle.finerSlice(result, level);
             assertEquals(expected, finer,
                          "type " + type + " edge 0: the level-" + (level + 1) + " slice of findEdgeNeighbors must "
-                         + "equal exactly the contract-(A) adjacency ring (children of the two bounding-face "
-                         + "neighbors along the edge). Empty = unimplemented finer stub (RDR-014 Phase 2); t's "
-                         + "own children appearing = wrong contract (B)");
+                         + "equal exactly the level-(L+1) tets along the edge. t's own children appearing = wrong "
+                         + "contract (B)");
         }
     }
 
     /**
      * AC4 — non-vacuous EXACT-count fixture for the COARSER (level-1) edge contribution under CONTRACT (A).
-     * The level-(L-1) slice of {@code findEdgeNeighbors} must equal EXACTLY the adjacency ring computed by the
-     * independent coarser oracle: the level-(L-1) face-neighbors of t's parent whose finer ring (across the
-     * coincident m-edge) contains t. This pins the EXACT INVERSE of the finer ring per-edge, catching the
-     * all-edges over-match failure mode (a coarser m reported across an edge t does not actually share with m).
+     * The level-(L-1) slice of {@code findEdgeNeighbors} must equal EXACTLY the independent geometric oracle:
+     * every level-(L-1) tet, other than {@code t}'s parent, with an edge that contains the whole queried edge.
+     * Pins the per-edge scope: an {@code m} that touches {@code t} across a different edge must not appear.
      * {@code assertTrue(count>=0)} is forbidden (RDR-014 AC4).
      */
     @Test
@@ -327,16 +332,54 @@ public class TetreeEdgeNeighborTest {
         for (byte type : new byte[] { 0, 5 }) {
             var t = new Tet(cell * 4, cell * 4, cell * 4, level, type);
             int edge = 0;
-            var expected = CrossLevelNeighborOracle.coarserEdgeRingMinus1(finder, t, edge);
+            var expected = CrossLevelNeighborOracle.coarserEdgeOracle(t, edge);
             assertFalse(expected.isEmpty(),
                         "fixture must be non-vacuous: interior type " + type + " edge 0 must have a coarser ring");
             var result = new HashSet<TetreeKey<?>>(finder.findEdgeNeighbors(t.tmIndex(), edge));
             var coarser = CrossLevelNeighborOracle.coarserSlice(result, level);
             assertEquals(expected, coarser,
                          "type " + type + " edge 0: the level-" + (level - 1) + " slice of findEdgeNeighbors must "
-                         + "equal exactly the contract-(A) coarser ring (level-(L-1) face-neighbors of the parent "
-                         + "whose finer ring across the coincident edge contains t). Extra entries = all-edges "
-                         + "over-match (m reported across an edge t does not share with m)");
+                         + "equal exactly the level-(L-1) tets with an edge containing the queried edge. Extra "
+                         + "entries = an m reported across an edge t does not share with m");
         }
+    }
+
+    /**
+     * Per-edge reciprocity across levels. If N is in the finer slice of T's edge e, then T is in the coarser slice
+     * of N's edge e' (the N edge that lies on T's segment); if M is in the coarser slice of T's edge e, then T is
+     * in the finer slice of M's edge e'' (the M edge that contains T's segment). Holds because the finer ring is
+     * the children of the same-level fan along the edge and the coarser ring is its inverse.
+     */
+    @Test
+    @Timeout(300) // hang guard, not a bound: the class took 59.80 s on the CI runner (run 50633281374)
+    void crossLevelEdgeNeighborPerEdgeReciprocity() {
+        var finder = new TetreeNeighborFinder();
+        int finerPairs = 0, coarserPairs = 0;
+        for (var t : CrossLevelNeighborOracle.refinedTets(3)) {
+            var tKey = t.tmIndex();
+            for (int e = 0; e < TetreeConnectivity.EDGES_PER_TET; e++) {
+                var result = new HashSet<TetreeKey<?>>(finder.findEdgeNeighbors(tKey, e));
+                for (var n : CrossLevelNeighborOracle.finerSlice(result, t.l())) {
+                    finerPairs++;
+                    boolean back = false;
+                    for (int e2 = 0; e2 < TetreeConnectivity.EDGES_PER_TET && !back; e2++) {
+                        back = CrossLevelNeighborOracle.coarserSlice(new HashSet<>(finder.findEdgeNeighbors(n, e2)),
+                                                                     (byte) (t.l() + 1)).contains(tKey);
+                    }
+                    assertTrue(back, "finer " + n + " of " + tKey + " edge " + e + " does not list it as coarser");
+                }
+                for (var m : CrossLevelNeighborOracle.coarserSlice(result, t.l())) {
+                    coarserPairs++;
+                    boolean back = false;
+                    for (int e2 = 0; e2 < TetreeConnectivity.EDGES_PER_TET && !back; e2++) {
+                        back = CrossLevelNeighborOracle.finerSlice(new HashSet<>(finder.findEdgeNeighbors(m, e2)),
+                                                                   (byte) (t.l() - 1)).contains(tKey);
+                    }
+                    assertTrue(back, "coarser " + m + " of " + tKey + " edge " + e + " does not list it as finer");
+                }
+            }
+        }
+        assertTrue(finerPairs > 100 && coarserPairs > 100,
+                   "sweep must examine many pairs: finer " + finerPairs + ", coarser " + coarserPairs);
     }
 }
