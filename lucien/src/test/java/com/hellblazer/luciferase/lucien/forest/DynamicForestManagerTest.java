@@ -264,6 +264,39 @@ public class DynamicForestManagerTest {
     }
 
     @Test
+    void testEmptyTreesAccumulateUntilRemoveEmptyTreesIsCalled() {
+        // Luciferase-61exm: trees without bounds are never merged by proximity and auto-management does not
+        // reap empty trees, so they stay until the caller removes them.
+        for (int i = 0; i < 5; i++) {
+            dynamicManager.addTree(TreeMetadata.TreeType.OCTREE, "empty-" + i, null);
+        }
+        assertEquals(6, forest.getTreeCount());
+        dynamicManager.checkAndMergeTrees();
+        assertEquals(6, forest.getTreeCount(), "a merge pass does not reap empty null-bounds trees");
+
+        // One tree holds an entity and must survive the sweep.
+        var id = new LongEntityID(1);
+        var pos = new Point3f(50, 50, 50);
+        entityManager.insert(id, "kept", pos, new EntityBounds(pos, pos));
+        var populatedId = forest.getAllTrees().stream()
+                                .filter(t -> !entityManager.getEntitiesInTree(t.getTreeId()).isEmpty())
+                                .findFirst().orElseThrow().getTreeId();
+
+        assertEquals(5, dynamicManager.removeEmptyTrees());
+        assertEquals(1, forest.getTreeCount());
+        assertNotNull(forest.getTree(populatedId), "the tree that holds an entity is kept");
+    }
+
+    @Test
+    void testRemoveEmptyTreesKeepsOneTree() {
+        dynamicManager.addTree(TreeMetadata.TreeType.OCTREE, "empty", null);
+        assertEquals(2, forest.getTreeCount());
+        assertEquals(1, dynamicManager.removeEmptyTrees());
+        assertEquals(1, forest.getTreeCount(), "the last tree is never removed");
+        assertEquals(0, dynamicManager.removeEmptyTrees());
+    }
+
+    @Test
     void testMergeTrees() {
         // Create adjacent trees with few entities
         var bounds2 = new EntityBounds(

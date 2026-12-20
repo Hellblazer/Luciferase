@@ -52,6 +52,7 @@ import java.util.stream.Collectors;
  *   <li>Dynamic tree addition and removal at runtime</li>
  *   <li>Automatic tree splitting based on configurable strategies</li>
  *   <li>Tree merging for underutilized trees</li>
+ *   <li>Empty trees are never removed automatically; {@link #removeEmptyTrees()} releases them on request</li>
  *   <li>Entity migration during split/merge operations</li>
  *   <li>Thread-safe concurrent operations</li>
  *   <li>Pluggable split/merge strategies</li>
@@ -485,6 +486,35 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
         return removed;
     }
     
+    /**
+     * Remove every tree that holds no entities, keeping at least one tree.
+     *
+     * <p>Empty trees are caller-managed. Auto-management never removes them: an empty tree is a valid state (a
+     * tree added ahead of its first insert, or the product of a split before entities arrive), and a tree
+     * created without bounds has no spatial extent, so {@link UnderutilizedMergeStrategy} cannot merge it by
+     * proximity either. A caller that creates many such trees calls this method to release them
+     * (Luciferase-61exm).
+     *
+     * @return the number of trees removed
+     */
+    public int removeEmptyTrees() {
+        var trees = forest.getAllTrees();
+        var removed = 0;
+        var remaining = trees.size();
+        for (var tree : trees) {
+            if (remaining <= 1) {
+                break;
+            }
+            var treeId = tree.getTreeId();
+            if (tree.getEntityCount() == 0 && entityManager.getEntitiesInTree(treeId).isEmpty()
+            && removeTree(treeId, null)) {
+                removed++;
+                remaining--;
+            }
+        }
+        return removed;
+    }
+
     /**
      * Check for and execute tree splits based on the current strategy.
      *
