@@ -1,14 +1,14 @@
 # Disabled Tests Policy - Simulation Module
 
 **Last Updated**: 2026-12-20
-**Status**: Current. The `@Disabled` inventory was counted on 2026-12-20; the `@DisabledIfEnvironmentVariable` inventory on 2026-12-18.
+**Status**: Current. Both inventories were counted on 2026-12-20 on the integration branch that combines PRs 383, 389, 388, 390 and 394.
 **Scope**: Simulation module. The project-wide policy is in [TEST_FRAMEWORK_GUIDE.md](../../TEST_FRAMEWORK_GUIDE.md#flaky-test-handling).
 
 ## Summary
 
 On 2026-12-20 the simulation test tree had:
 
-- 31 `@DisabledIfEnvironmentVariable(named = "CI", ...)` annotations in 21 test files, counted with the pattern `scripts/check_ci_coverage.py` uses (`CI_GATE`, applied to the source with comments removed). `TwoNodeExampleTest` lost its gate under Luciferase-8znoq.59. These tests run locally and are skipped in CI.
+- 24 `@DisabledIfEnvironmentVariable(named = "CI", ...)` annotations in 17 test files, counted with the pattern `scripts/check_ci_coverage.py` uses (`CI_GATE`, applied to the source with comments removed). `TwoNodeExampleTest` lost its gate under Luciferase-8znoq.59; `SocketTransportCompositionTest` lost it under Luciferase-irh; `MultiBubbleLoadTest` lost both of its gates under Luciferase-8znoq.73; `MultiBubbleGhostSyncTest`, `HeapMonitorTest` and a gate in `SimulationBubbleTest` were removed in PR 390 (their waits are driven by ticks and latches now, and the wall-clock or GC-dependent tests carry `@Tag("performance")`). These tests run locally and are skipped in CI.
 - `@Disabled` annotations: see [@Disabled sites](#disabled-sites).
 
 ## Policy
@@ -34,7 +34,7 @@ Manual benchmarks use class- or method-level `@Disabled` with a reason that says
 
 ## Inventory
 
-The 20 files that carry `@DisabledIfEnvironmentVariable`, relative to `simulation/src/test/java/com/hellblazer/luciferase/simulation/`:
+The 17 files that carry `@DisabledIfEnvironmentVariable`, relative to `simulation/src/test/java/com/hellblazer/luciferase/simulation/`:
 
 ```
 animation/VolumeAnimatorGhostTest.java
@@ -46,7 +46,6 @@ bubble/SimulationBubbleTest.java
 causality/EntityMigrationStateMachineConcurrencyTest.java
 causality/EntityMigrationTimeoutIntegrationTest.java
 distributed/grid/GridMultiBubbleSimulationTest.java
-distributed/grid/MultiBubbleGhostSyncTest.java
 distributed/grid/PerformanceBenchmark.java
 distributed/integration/GCPauseMeasurementTest.java
 distributed/migration/MigrationOracleTest.java
@@ -65,7 +64,7 @@ grep -rn -A3 "@DisabledIfEnvironmentVariable" simulation/src/test/java
 
 ## @Disabled sites
 
-Counted on 2026-12-20 with a pattern that matches both spellings, `@Disabled(` and the fully qualified `@org.junit.jupiter.api.Disabled(`. A grep for `@Disabled` alone misses four of the seven.
+Counted on 2026-12-20 with a pattern that matches both spellings, `@Disabled(` and the fully qualified `@org.junit.jupiter.api.Disabled(`. A grep for `@Disabled` alone misses three of the six.
 
 ```bash
 git grep -nE "@(org\.junit\.jupiter\.api\.)?Disabled\(" -- simulation/src/test/java
@@ -79,11 +78,10 @@ Paths are relative to `simulation/src/test/java/com/hellblazer/luciferase/simula
 | `bubble/MultiBubbleSimulationGhostSyncTest.java` (two tests) | method | Long-running memory test, and large-scale performance test; enable manually | manual benchmarks |
 | `von/SpatialNeighborIndexBaselineBenchmark.java` | method | JMH benchmark, run through `main()` or with `-Djunit.jupiter.conditions.deactivate=*` | manual benchmark |
 | `von/TetreeKNearestColdCacheBenchmark.java` | method | JMH benchmark, run through `main()` or with `-Djunit.jupiter.conditions.deactivate=*` | manual benchmark |
-| `topology/BubbleMergerTest.java` (`testMergeDetectsDuplicates`) | method | "EntityAccountant prevents registering same entity in multiple bubbles" | the reason is wrong: `EntityAccountant.register` accepts one entity id under two bubbles, and the test only skips registering the duplicate. The test and `BubbleMerger` belong to PR 388 |
 | `viz/render/RegionStreamerValidationTest.java` (`testValidMessage_NoError`) | method | "TODO: Investigate session state interaction between tests" | no bead named; Luciferase-8znoq.39 covers disabled reasons without an owner |
 
-The last two rows are not manual benchmarks, so each needs a decision: a `@Disabled` that names a missing feature says which, and a stale reason means the test is enabled or deleted. Luciferase-e1pb1 enabled `BubbleMoverTest.testMoveOfEmptyBubbleFailsAsNotYetImplemented`, whose disabled reason had gone stale. `topology/MoveIntegrationTest` was deleted under Luciferase-e1pb1 (owner decision 2026-12-20): relocation is not implemented and nothing plans it, so its six tests could not pass. The other modules have their own `@Disabled` sites; this list covers simulation only.
+The last row is not a manual benchmark, so it needs a decision: a `@Disabled` that names a missing feature says which, and a stale reason means the test is enabled or deleted. Luciferase-e1pb1 enabled the empty-bubble move test of `BubbleMoverTest` (now `testMoveOfEmptyBubbleFailsForWantOfBounds`), whose disabled reason had gone stale, and PR 388 enabled `BubbleMergerTest.testMergeDetectsDuplicates`. `topology/MoveIntegrationTest` was deleted under Luciferase-e1pb1 (owner decision 2026-12-20): relocation is not implemented and nothing plans it, so its six tests could not pass. The other modules have their own `@Disabled` sites; this list covers simulation only.
 
 ## Review
 
-Re-count the annotations when this document is updated. `grep -rn "@DisabledIfEnvironmentVariable" simulation/src/test/java | wc -l` gives 33 on 2026-12-18, because it also counts a javadoc mention (`MultiBubbleSimulationTest`) and the name inside a `disabledReason` string (`P2PGhostChannelTest`, an annotation already counted); the 30 above does not. `SocketTransportCompositionTest` lost its gate under Luciferase-irh: the wait for the delivered message is a latch with a 10 second deadline, not a 100 ms sleep, so the race is gone.
+Re-count the annotations when this document is updated. `grep -rn "@DisabledIfEnvironmentVariable" simulation/src/test/java | wc -l` gives 26 on 2026-12-20, because it also counts a javadoc mention (`MultiBubbleSimulationTest`) and the name inside a `disabledReason` string (`P2PGhostChannelTest`, an annotation already counted); the 24 above does not.
