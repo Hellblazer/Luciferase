@@ -65,19 +65,27 @@ class ESVTOptimizationTest {
         return data;
     }
 
-    /** Both reorderers hold every node of the input once and keep node 0, which every reader starts at, first. */
+    /** Both reorderers keep every node of the input and keep the cube root, which every reader starts at, at node 0. */
     private static void assertRootFirstAndEveryNodeKept(ESVTData original, ESVTData optimized) {
         assertEquals(original.nodeCount(), optimized.nodeCount());
-        assertSame(original.nodes()[0], optimized.nodes()[0], "the cube root stays at node 0");
-        var kept = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<ESVTNodeUnified, Boolean>());
+        assertEquals(original.nodes()[0].getChildDescriptor() & 0xFFFF, optimized.nodes()[0].getChildDescriptor() & 0xFFFF,
+                     "node 0 keeps its child and leaf masks");
+        assertEquals(ESVTNodeUnified.CUBE_ROOT_TYPE, optimized.nodes()[0].getTetType(), "the cube root stays at node 0");
+        // Every node of the input is in the output once: the multiset of node descriptors without pointers
+        var inputs = new java.util.HashMap<String, Integer>();
+        var outputs = new java.util.HashMap<String, Integer>();
+        for (var node : original.nodes()) {
+            inputs.merge(withoutPointer(node), 1, Integer::sum);
+        }
         for (var node : optimized.nodes()) {
             assertNotNull(node, "no slot is left empty");
-            kept.add(node);
+            outputs.merge(withoutPointer(node), 1, Integer::sum);
         }
-        assertEquals(original.nodeCount(), kept.size(), "every node appears once");
-        for (var node : original.nodes()) {
-            assertTrue(kept.contains(node));
-        }
+        assertEquals(inputs, outputs, "every node appears once");
+    }
+
+    private static String withoutPointer(ESVTNodeUnified node) {
+        return node.getChildMask() + "/" + node.getLeafMask() + "/" + node.getContourDescriptor();
     }
 
     @Test

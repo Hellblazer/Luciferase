@@ -48,16 +48,15 @@ public class ESVTOptimizationPipeline extends AbstractOptimizationPipeline<ESVTD
     /**
      * Create a default pipeline with recommended optimizers.
      *
-     * <p><b>Optimizer ordering rationale:</b>
+     * <p><b>What each stage does to the tree.</b> Every stage returns a tree that casts the same rays as its input,
+     * with every child pointer, far pointer and per-leaf voxel coordinate following its node:
      * <ol>
-     *   <li><b>MemoryOptimizer</b> - Analyzes and improves memory layout patterns.
-     *       Runs first to establish baseline memory characteristics for 8-byte nodes.</li>
-     *   <li><b>BandwidthOptimizer</b> - Optimizes for GPU memory bandwidth.
-     *       Depends on memory layout analysis; accounts for tetrahedral access patterns.</li>
-     *   <li><b>CoalescingOptimizer</b> - Ensures GPU memory accesses are coalesced.
-     *       Groups S0-S5 tetrahedron types for efficient wavefront execution.</li>
-     *   <li><b>TraversalOptimizer</b> - Optimizes ray coherence and traversal order.
-     *       Runs last to optimize the final node layout for Moller-Trumbore intersection.</li>
+     *   <li><b>MemoryOptimizer</b> - depth-first sibling blocks, none across a 64 byte cache line.</li>
+     *   <li><b>BandwidthOptimizer</b> - leaves the nodes as they are.</li>
+     *   <li><b>CoalescingOptimizer</b> - breadth-first sibling blocks, none across a 64 byte cache line. It lays out
+     *       the tree from its structure, not from the order it is given, so it replaces the order the memory stage
+     *       chose: in the default pipeline the layout the caller gets is the coalescing layout.</li>
+     *   <li><b>TraversalOptimizer</b> - works on ray coherence and returns the data unchanged.</li>
      * </ol>
      *
      * @return configured pipeline with all default optimizers

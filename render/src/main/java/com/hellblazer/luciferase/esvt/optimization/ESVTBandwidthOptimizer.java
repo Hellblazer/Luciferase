@@ -32,7 +32,8 @@ import java.util.zip.Inflater;
  * Memory bandwidth optimization for ESVT tetrahedral data structures.
  *
  * <p>Implements compression and data packing strategies to reduce memory traffic,
- * optimized for the compact 8-byte ESVT node format.
+ * optimized for the compact 8-byte ESVT node format. It does not reorder nodes: {@link #optimize} returns its input,
+ * and {@link #compressNodeData} and {@link #decompressNodeData} round-trip the node array byte for byte.
  *
  * @author hal.hildebrand
  */
@@ -228,43 +229,19 @@ public class ESVTBandwidthOptimizer implements Optimizer<ESVTData> {
 
     /**
      * Optimize data layout for streaming access patterns.
+     *
+     * <p>This returns {@code originalData}: the order of the nodes is not changed. An earlier version cut the node
+     * array into consecutive chunks of {@code streamingBufferSize} bytes and joined them again in the same order,
+     * which is the same array. A layout that streams better than the one the builder writes would have to reorder
+     * sibling blocks and rewrite pointers, which {@link ESVTMemoryOptimizer} and {@link ESVTCoalescingOptimizer} do;
+     * this optimizer's contribution is {@link #compressNodeData}, which does not touch the tree.
+     *
+     * @param originalData        the tree
+     * @param streamingBufferSize ignored
+     * @return {@code originalData}
      */
     public ESVTData optimizeForStreaming(ESVTData originalData, int streamingBufferSize) {
-        var nodes = originalData.nodes();
-        if (nodes.length <= streamingBufferSize / NODE_SIZE) {
-            return originalData;
-        }
-
-        // Group nodes for optimal streaming (spatial locality)
-        var nodesPerGroup = streamingBufferSize / NODE_SIZE;
-        var streamingGroups = createStreamingGroups(nodes, nodesPerGroup);
-
-        // Create new layout with streaming-optimized ordering
-        var optimizedNodes = new ESVTNodeUnified[nodes.length];
-        var newIndex = 0;
-
-        for (var group : streamingGroups) {
-            for (var node : group) {
-                if (newIndex < optimizedNodes.length) {
-                    optimizedNodes[newIndex++] = node;
-                }
-            }
-        }
-
-        log.debug("Optimized for streaming: {} groups of ~{} nodes",
-                streamingGroups.size(), nodesPerGroup);
-
-        return new ESVTData(
-            optimizedNodes,
-            originalData.contours(),
-            originalData.farPointers(),
-            originalData.rootType(),
-            originalData.maxDepth(),
-            originalData.leafCount(),
-            originalData.internalCount(),
-            originalData.gridResolution(),
-            originalData.leafVoxelCoords()
-        );
+        return originalData;
     }
 
     /**
@@ -355,22 +332,5 @@ public class ESVTBandwidthOptimizer implements Optimizer<ESVTData> {
         }
 
         return totalCompressedBytes;
-    }
-
-    private List<List<ESVTNodeUnified>> createStreamingGroups(ESVTNodeUnified[] nodes,
-                                                              int nodesPerGroup) {
-        var groups = new ArrayList<List<ESVTNodeUnified>>();
-
-        for (int i = 0; i < nodes.length; i += nodesPerGroup) {
-            var group = new ArrayList<ESVTNodeUnified>();
-            for (int j = i; j < Math.min(i + nodesPerGroup, nodes.length); j++) {
-                group.add(nodes[j]);
-            }
-            if (!group.isEmpty()) {
-                groups.add(group);
-            }
-        }
-
-        return groups;
     }
 }

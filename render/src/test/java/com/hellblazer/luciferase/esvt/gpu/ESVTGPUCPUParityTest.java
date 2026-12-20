@@ -267,6 +267,69 @@ class ESVTGPUCPUParityTest {
     }
 
     /**
+     * A tree that went through the memory optimizer, the coalescing optimizer and the whole pipeline, against the CPU
+     * reader and against the same tree before the optimizers (Luciferase-r8jrw). The optimizers reorder nodes and
+     * rewrite every child pointer; the kernel reads those pointers on the device, including the far pointer table of
+     * the large block, whose far table the coalescing order grows from 16 entries to thousands. For each optimized
+     * tree the CPU reader must cast the rays it cast before (same hit count), and the kernel must reproduce 98% of
+     * the CPU's hits and report no more than 2% extra. Not run in CI (no GPU).
+     */
+    @Test
+    @DisplayName("GPU/CPU parity - optimized trees, by hits")
+    void testOptimizedTreesParityByHits() {
+        Assumptions.assumeTrue(openclAvailable, "OpenCL not available");
+
+        var lookAt = new Vector3f(0.5f, 0.5f, 0.5f);
+        float fov = 40.0f;
+        Vector3f[] cameras = { new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(-0.8f, 0.45f, 0.9f),
+                               new Vector3f(0.55f, -0.8f, 0.35f), new Vector3f(0.3f, 0.7f, -0.9f) };
+        var scenes = new java.util.LinkedHashMap<String, ESVTData>();
+        scenes.put("sphere", new ESVTBuilder().buildFromVoxels(ContourFixtures.sphere(32, 32, 32, 14f), 5, 64));
+        scenes.put("block", new ESVTBuilder().buildFromVoxels(ContourFixtures.block(16, 48, 16, 48, 12, 30), 5, 64));
+        scenes.put("large", new ESVTBuilder(ESVTBuilder.NO_CONTOURS).buildFromVoxels(
+            ContourFixtures.block(0, 40, 0, 40, 0, 40), 8, 64));
+        var memory = new com.hellblazer.luciferase.esvt.optimization.ESVTMemoryOptimizer();
+        var coalescing = new com.hellblazer.luciferase.esvt.optimization.ESVTCoalescingOptimizer();
+        var pipeline = com.hellblazer.luciferase.esvt.optimization.ESVTOptimizationPipeline.createDefaultPipeline();
+
+        var failures = new ArrayList<String>();
+        for (var scene : scenes.entrySet()) {
+            var original = scene.getValue();
+            var variants = new java.util.LinkedHashMap<String, ESVTData>();
+            variants.put("memory", memory.optimizeMemoryLayout(original));
+            variants.put("coalescing", coalescing.optimizeForCoalescing(original));
+            variants.put("pipeline", pipeline.optimize(original).optimizedData());
+            for (int cam = 0; cam < cameras.length; cam++) {
+                var before = runParityTest(original, cameras[cam], lookAt, fov);
+                for (var variant : variants.entrySet()) {
+                    var r = runParityTest(variant.getValue(), cameras[cam], lookAt, fov);
+                    double reproduced = r.cpuHits == 0 ? 0 : (double) r.agreedHits / r.cpuHits;
+                    int extra = r.gpuHits - r.agreedHits;
+                    System.out.printf("PARITY optimized %s %s camera %d (%d far pointers): CPU hits %d (before %d), "
+                                      + "kernel hits %d (before %d), agreed %d (%.2f%% of CPU hits), kernel-only %d%n",
+                                      scene.getKey(), variant.getKey(), cam, variant.getValue().farPointerCount(),
+                                      r.cpuHits, before.cpuHits, r.gpuHits, before.gpuHits, r.agreedHits,
+                                      reproduced * 100, extra);
+                    var label = scene.getKey() + " " + variant.getKey() + " camera " + cam;
+                    if (r.cpuHits != before.cpuHits) {
+                        failures.add(label + ": CPU hits " + r.cpuHits + " after the optimizer, " + before.cpuHits + " before");
+                    }
+                    if (r.cpuHits < 300) {
+                        failures.add(label + ": only " + r.cpuHits + " CPU hits, the view shows too little");
+                    }
+                    if (reproduced < 0.98) {
+                        failures.add(label + ": kernel reproduces " + r.agreedHits + " of " + r.cpuHits + " CPU hits");
+                    }
+                    if (extra > Math.max(1, r.cpuHits / 50)) {
+                        failures.add(label + ": " + extra + " hits only the kernel reports");
+                    }
+                }
+            }
+        }
+        assertTrue(failures.isEmpty(), String.join("; ", failures));
+    }
+
+    /**
      * Every Morton child of a type-0 root as a one-leaf structure (Luciferase-r8jrw), plain and with an oblique
      * contour plane (normal (1,2,3)) through the leaf's centroid, from a camera on each side of the plane. The
      * leaf's geometry is exact, so the contour moves many rays, and the eight leaves have anchors that differ on

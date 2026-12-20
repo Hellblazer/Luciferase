@@ -34,13 +34,15 @@ import java.util.*;
 /**
  * Optimize mode for running the ESVT optimization pipeline.
  *
- * <p>Applies various optimizations to improve memory layout and traversal performance:
+ * <p>Reads an ESVT file, runs the optimizers and writes the result. The output casts the same rays as the input:
  * <ul>
- *   <li>Memory layout optimization (cache line alignment, type grouping)</li>
- *   <li>Bandwidth optimization (compression, streaming)</li>
- *   <li>Coalescing optimization (GPU memory access patterns)</li>
- *   <li>Traversal optimization (breadth-first layout)</li>
+ *   <li>Memory layout optimization: depth-first sibling blocks, none across a 64 byte cache line</li>
+ *   <li>Bandwidth optimization: leaves the nodes as they are</li>
+ *   <li>Coalescing optimization: breadth-first sibling blocks, none across a 64 byte cache line</li>
+ *   <li>Traversal optimization: leaves the nodes as they are (it works on ray coherence)</li>
  * </ul>
+ * The memory and coalescing stages rewrite every child pointer, far pointer and voxel coordinate to follow its node;
+ * a file whose pointers do not form a tree is written as it was read.
  *
  * @author hal.hildebrand
  */
@@ -235,6 +237,7 @@ public class ESVTOptimizeMode {
         profile.fragmentation = memLayout.getFragmentation();
         profile.tetTypeLocality = memLayout.getTetTypeLocality();
         profile.memoryFootprint = memLayout.getMemoryFootprint();
+        profile.blocksAcrossCacheLines = memoryOptimizer.blocksSplitAcrossCacheLines(data);
 
         // Analyze bandwidth
         var bandwidthOptimizer = new ESVTBandwidthOptimizer();
@@ -265,6 +268,7 @@ public class ESVTOptimizeMode {
         out.println("    Spatial locality:  " + String.format("%.1f%%", profile.spatialLocality * 100));
         out.println("    Tet type locality: " + String.format("%.1f%%", profile.tetTypeLocality * 100));
         out.println("    Fragmentation:     " + String.format("%.1f%%", profile.fragmentation * 100));
+        out.println("    Sibling blocks across a cache line: " + profile.blocksAcrossCacheLines);
     }
 
     private void reportComparison(DataProfile before, DataProfile after) {
@@ -357,6 +361,7 @@ public class ESVTOptimizeMode {
         float tetTypeLocality;
         float bandwidthReduction;
         long memoryFootprint;
+        int blocksAcrossCacheLines;
         int[] tetTypeCounts;
     }
 
