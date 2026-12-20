@@ -5,7 +5,6 @@ package com.hellblazer.luciferase.esvt.traversal;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
@@ -18,8 +17,6 @@ import org.junit.jupiter.api.Tag;
  * Benchmark comparing scalar vs SIMD Möller-Trumbore intersection.
  */
 @Tag("performance")
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Timing measurement; tagged performance, which CI excludes")
 public class SIMDBenchmarkTest {
 
     private MollerTrumboreIntersection scalar;

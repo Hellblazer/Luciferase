@@ -7,6 +7,7 @@ import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityData;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
@@ -89,14 +90,7 @@ public class OctreeBulkInsertTest {
         assertTrue(octree.containsEntity(new LongEntityID(1504))); // level 15, i=4
     }
 
-    @Test
-    void testBulkInsertPerformance() {
-        Octree<LongEntityID, String> octreeSequential = new Octree<>(new SequentialLongIDGenerator());
-        Octree<LongEntityID, String> octreeBulk = new Octree<>(new SequentialLongIDGenerator());
-        byte level = 15;
-        int entityCount = 10000;
-
-        // Create test data
+    private static List<EntityData<LongEntityID, String>> bulkTestData(byte level, int entityCount) {
         Random random = new Random(42);
         List<EntityData<LongEntityID, String>> testData = new ArrayList<>();
         for (int i = 0; i < entityCount; i++) {
@@ -105,47 +99,61 @@ public class OctreeBulkInsertTest {
                                       random.nextFloat() * 10000);
             testData.add(new EntityData<>(id, pos, level, "Entity" + i));
         }
+        return testData;
+    }
 
-        // Measure sequential insert time
+    /** Correctness half: a bulk insert of 10000 entities holds the same entities as one-by-one inserts. */
+    @Test
+    void testBulkInsertAllMatchesSequentialInsert() {
+        Octree<LongEntityID, String> octreeSequential = new Octree<>(new SequentialLongIDGenerator());
+        Octree<LongEntityID, String> octreeBulk = new Octree<>(new SequentialLongIDGenerator());
+        byte level = 15;
+        int entityCount = 10000;
+        var testData = bulkTestData(level, entityCount);
+
+        for (EntityData<LongEntityID, String> data : testData) {
+            octreeSequential.insert(data.id(), data.position(), data.level(), data.content());
+        }
+        octreeBulk.insertAll(testData);
+
+        assertEquals(entityCount, octreeSequential.entityCount());
+        assertEquals(entityCount, octreeBulk.entityCount());
+        for (int i = 0; i < entityCount; i += 997) {
+            assertTrue(octreeBulk.containsEntity(new LongEntityID(i)), "bulk insert lost entity " + i);
+        }
+    }
+
+    /**
+     * Timing half: the bound is a wall-clock ratio, so it carries the performance tag (default build and CI
+     * exclude it). Bulk insert may cost sorting and EntityManager overhead: it must not be more than 2.5x slower.
+     */
+    @Test
+    @Tag("performance")
+    void testBulkInsertSpeedup() {
+        Octree<LongEntityID, String> octreeSequential = new Octree<>(new SequentialLongIDGenerator());
+        Octree<LongEntityID, String> octreeBulk = new Octree<>(new SequentialLongIDGenerator());
+        byte level = 15;
+        int entityCount = 10000;
+        var testData = bulkTestData(level, entityCount);
+
         long sequentialStart = System.nanoTime();
         for (EntityData<LongEntityID, String> data : testData) {
             octreeSequential.insert(data.id(), data.position(), data.level(), data.content());
         }
         long sequentialTime = System.nanoTime() - sequentialStart;
 
-        // Measure bulk insert time
         long bulkStart = System.nanoTime();
         octreeBulk.insertAll(testData);
         long bulkTime = System.nanoTime() - bulkStart;
 
-        // Verify both have same number of entities
-        assertEquals(entityCount, octreeSequential.entityCount());
-        assertEquals(entityCount, octreeBulk.entityCount());
-
-        // Calculate speedup
         double speedup = (double) sequentialTime / bulkTime;
-
         System.out.printf("Bulk Insert Performance Test:%n");
-        System.out.printf("  Sequential: %.2f ms (%.2f μs/op)%n", sequentialTime / 1_000_000.0,
+        System.out.printf("  Sequential: %.2f ms (%.2f us/op)%n", sequentialTime / 1_000_000.0,
                           sequentialTime / 1000.0 / entityCount);
-        System.out.printf("  Bulk:       %.2f ms (%.2f μs/op)%n", bulkTime / 1_000_000.0,
+        System.out.printf("  Bulk:       %.2f ms (%.2f us/op)%n", bulkTime / 1_000_000.0,
                           bulkTime / 1000.0 / entityCount);
         System.out.printf("  Speedup:    %.2fx%n", speedup);
-
-        // Bulk insert may have overhead from sorting, especially on slower machines
-        // On CI or less capable hardware, the overhead can be more significant
-        // Check if we're running on CI (common CI environment variables)
-        boolean isCI = System.getenv("CI") != null || System.getenv("CONTINUOUS_INTEGRATION") != null || System.getenv(
-        "GITHUB_ACTIONS") != null;
-
-        if (isCI) {
-            // On CI, we're mainly testing functionality, not performance
-            System.out.println("Running on CI - skipping performance assertion");
-        } else {
-            // On development machines, expect reasonable performance
-            // Bulk insert may have overhead from sorting and EntityManager operations
-            assertTrue(speedup >= 0.4, "Bulk insert should not be more than 2.5x slower - speedup was " + speedup);
-        }
+        assertTrue(speedup >= 0.4, "Bulk insert should not be more than 2.5x slower - speedup was " + speedup);
     }
 
     @Test

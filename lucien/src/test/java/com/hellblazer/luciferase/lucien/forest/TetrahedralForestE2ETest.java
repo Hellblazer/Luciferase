@@ -21,7 +21,6 @@ import com.hellblazer.luciferase.lucien.entity.EntityIDGenerator;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
@@ -45,11 +44,13 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * @author hal.hildebrand
  */
-@DisabledIfEnvironmentVariable(
-    named = "CI",
-    matches = "true",
-    disabledReason = "Class-level gate retained. Luciferase-tlb hardened the subdivision waits: waitForSubdivision now also requires child tree ids to be registered (not just the isSubdivided() flag, which flips first), and the 3 methods that asserted exactly 6 children (testGhostLayerWithBeySubdivision, testDistributedTwoServer, testEntityMovementAcrossSubdividedTrees) wait on that terminal condition via waitForCondition(5000ms). Gate stays on until validated green across several CI rounds. Local dev coverage retained.")
 class TetrahedralForestE2ETest {
+
+    /**
+     * Deadline of every poll for the asynchronous subdivision to settle. A poll returns as soon as its condition
+     * holds, so the long deadline costs nothing when the executor is quick and absorbs a starved CI runner.
+     */
+    private static final int SETTLE_MS = 10_000;
 
     /**
      * Helper method to wait for tree subdivision to complete.
@@ -203,7 +204,7 @@ class TetrahedralForestE2ETest {
         forest.checkAndAdapt();
 
         // Wait for async subdivision to complete
-        waitForSubdivision(root, 2000);
+        waitForSubdivision(root, SETTLE_MS);
 
         // 4. Verify subdivision occurred: should have 1 parent + 6 children = 7 trees
         assertTrue(forest.getAllTrees().size() >= 7,
@@ -306,7 +307,7 @@ class TetrahedralForestE2ETest {
 
         forest.checkAndAdapt();
         // Wait for first subdivision to complete
-        waitForSubdivision(root, 2000);
+        waitForSubdivision(root, SETTLE_MS);
 
         // 3. Verify first subdivision: 6 tet children
         assertEquals(6, root.getChildTreeIds().size(), "Should have 6 tet children after first subdivision");
@@ -327,7 +328,7 @@ class TetrahedralForestE2ETest {
         // 5. Trigger second-level subdivision
         forest.checkAndAdapt();
         // Wait for targetTet subdivision to complete
-        waitForSubdivision(targetTet, 2000);
+        waitForSubdivision(targetTet, SETTLE_MS);
 
         // 6. Verify cascade: parent has 6 children, one child has 8 children
         assertEquals(6, root.getChildTreeIds().size(), "Root should still have 6 children");
@@ -368,14 +369,6 @@ class TetrahedralForestE2ETest {
      *
      * Verifies that multiple independent trees can subdivide without interference.
      */
-    @DisabledIfEnvironmentVariable(
-        named = "CI",
-        matches = "true",
-        disabledReason = "Flaky: Race condition with cascading subdivision in AdaptiveForest executor. " +
-                        "Expected 6 leaves but async executor may trigger cascading TET_TO_SUBTET subdivision " +
-                        "of children with >5 entities (maxEntitiesPerTree=5), resulting in variable leaf count " +
-                        "(e.g., 5+8=13 when one tet subdivides). Test passes locally but fails under CI load."
-    )
     @Test
     void testCompleteWorkflow_MixedForest() {
         var bridge = new ForestToTumblerBridge();
@@ -444,8 +437,14 @@ class TetrahedralForestE2ETest {
         // 3. Trigger subdivisions
         forest.checkAndAdapt();
         // Wait for both regions to subdivide
-        waitForSubdivision(regionATree, 2000);
-        waitForSubdivision(regionBTree, 2000);
+        waitForSubdivision(regionATree, SETTLE_MS);
+        waitForSubdivision(regionBTree, SETTLE_MS);
+
+        // The children register, and the leaves settle, after the isSubdivided() flag flips
+        waitForCondition(SETTLE_MS, "region A has 6 child trees and 6 leaves",
+                         () -> regionATree.getChildTreeIds().size() == 6 && forest.findLeavesUnder(regionAId).size() == 6);
+        waitForCondition(SETTLE_MS, "region B has 6 child trees and 6 leaves",
+                         () -> regionBTree.getChildTreeIds().size() == 6 && forest.findLeavesUnder(regionBId).size() == 6);
 
         // 4. Verify both subdivisions occurred independently
         assertTrue(regionATree.isSubdivided(), "Region A should be subdivided");
@@ -522,7 +521,7 @@ class TetrahedralForestE2ETest {
 
         forest.checkAndAdapt();
         // Wait for subdivision to complete
-        waitForSubdivision(root, 2000);
+        waitForSubdivision(root, SETTLE_MS);
 
         // 3. Verify subdivision created children
         assertTrue(root.isSubdivided(), "Root should be subdivided");
@@ -617,7 +616,7 @@ class TetrahedralForestE2ETest {
 
         // Wait for the terminal state, not the intermediate flag: isSubdivided() flips before the 6 child
         // trees finish registering, so polling the flag alone races under load (Luciferase-tlb).
-        waitForCondition(5000, "root subdivided into 6 child trees",
+        waitForCondition(SETTLE_MS, "root subdivided into 6 child trees",
                          () -> root.isSubdivided() && root.getChildTreeIds().size() == 6);
 
         // 4. Verify subdivision occurred
@@ -722,7 +721,7 @@ class TetrahedralForestE2ETest {
 
         // Wait for the terminal state, not the intermediate flag: isSubdivided() flips before the 6 child
         // trees finish registering, so polling the flag alone races under load (Luciferase-tlb).
-        waitForCondition(5000, "root subdivided into 6 child trees",
+        waitForCondition(SETTLE_MS, "root subdivided into 6 child trees",
                          () -> root.isSubdivided() && root.getChildTreeIds().size() == 6);
 
         // 4. Verify subdivision occurred
@@ -757,10 +756,6 @@ class TetrahedralForestE2ETest {
      * - All children inherit parent's server assignment
      */
     @Test
-    @DisabledIfEnvironmentVariable(
-        named = "CI",
-        matches = "true",
-        disabledReason = "Flaky: waitForSubdivision(root2, 2000) gives 2 seconds for async subdivision to settle; GitHub Actions Ubuntu runners can't reliably make that deadline. Server-assignment assertion then fails (null). Local dev coverage retained.")
     void testDistributedTwoServer() {
         // Create bridge with round-robin mock server assignment
         var bridge = new ForestToTumblerBridge();
@@ -812,7 +807,7 @@ class TetrahedralForestE2ETest {
 
         // Wait for the terminal state, not the intermediate flag: isSubdivided() flips before the 6 child
         // trees finish registering, so polling the flag alone races under load (Luciferase-tlb).
-        waitForCondition(5000, "root subdivided into 6 child trees",
+        waitForCondition(SETTLE_MS, "root subdivided into 6 child trees",
                          () -> root.isSubdivided() && root.getChildTreeIds().size() == 6);
 
         // 4. Verify subdivision occurred
@@ -880,7 +875,7 @@ class TetrahedralForestE2ETest {
 
         // Trigger second subdivision
         forest.checkAndAdapt();
-        waitForSubdivision(root2, 2000);
+        waitForSubdivision(root2, SETTLE_MS);
 
         // Verify round-robin: second root should have different server (likely server-1, but any != server-0)
         var rootServer2 = bridge.getServerAssignment(rootId2);
@@ -1031,7 +1026,7 @@ class TetrahedralForestE2ETest {
 
         // 3. Trigger Case A subdivision (cubic → 6 tets)
         forest.checkAndAdapt();
-        waitForSubdivision(root, 2000);
+        waitForSubdivision(root, SETTLE_MS);
 
         // 4. Verify Case A subdivision created 6 tetrahedral children
         assertTrue(root.isSubdivided(), "Root should be subdivided (Case A)");
@@ -1055,7 +1050,7 @@ class TetrahedralForestE2ETest {
 
         // 6. Trigger Case B subdivision (tet → 8 subtets via Bey)
         forest.checkAndAdapt();
-        waitForSubdivision(firstChild, 2000);
+        waitForSubdivision(firstChild, SETTLE_MS);
 
         // 7. Verify Case B subdivision created 8 tetrahedral grandchildren
         assertTrue(firstChild.isSubdivided(), "First child should be subdivided (Case B)");

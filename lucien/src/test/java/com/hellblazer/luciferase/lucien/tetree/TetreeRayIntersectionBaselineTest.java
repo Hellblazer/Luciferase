@@ -7,7 +7,6 @@ import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Point3i;
@@ -24,8 +23,6 @@ import org.junit.jupiter.api.Tag;
  * This test establishes baseline metrics before implementing enhanced ray-tetrahedron intersection.
  */
 @Tag("performance")
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Timing measurement; tagged performance, which CI excludes")
 public class TetreeRayIntersectionBaselineTest {
 
     private static final int  ENTITY_COUNT      = 100_000;

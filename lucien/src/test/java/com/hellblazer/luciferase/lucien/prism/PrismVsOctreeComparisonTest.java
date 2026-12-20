@@ -7,7 +7,6 @@ import java.util.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
@@ -111,14 +110,7 @@ public class PrismVsOctreeComparisonTest {
     }
     
     @Test
-    @Tag("performance")  // Luciferase-opw: 5ms perf threshold; excluded from default `mvn test`, runs under
-                         // -Pperformance. Kept @DisabledIfEnvironmentVariable for belt-and-suspenders coverage on
-                         // CI runners that selectively run perf-tagged tests.
-    @DisabledIfEnvironmentVariable(
-        named = "CI",
-        matches = "true",
-        disabledReason = "Performance test: 5ms threshold fails under CI load. Range query performance varies with system contention."
-    )
+    @Tag("performance")  // Luciferase-opw: 5ms perf threshold; excluded from default `mvn test`, runs under -Pperformance.
     void testRangeQueryPerformanceComparison() {
         // Insert test entities
         var positions = generateValidPrismPositions(300);

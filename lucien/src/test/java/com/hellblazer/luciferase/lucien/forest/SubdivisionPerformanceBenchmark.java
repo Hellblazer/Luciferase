@@ -30,7 +30,6 @@ import java.util.List;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicLong;
 
-import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import org.junit.jupiter.api.Tag;
 
 /**
@@ -94,12 +93,6 @@ public class SubdivisionPerformanceBenchmark {
         testPositions = new ArrayList<>();
     }
 
-    @BeforeEach
-    void checkEnvironment() {
-        // Skip in CI environment - these are manual performance benchmarks
-        String ci = System.getenv("CI");
-        assumeFalse("true".equals(ci), "Skipping performance benchmark in CI environment");
-    }
 
     /**
      * Benchmark per-operation subdivision time.

@@ -23,7 +23,6 @@ import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import javax.vecmath.Point3f;
 import java.util.Random;
@@ -37,8 +36,6 @@ import org.junit.jupiter.api.Tag;
  * @author hal.hildebrand
  */
 @Tag("performance")
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Timing measurement; tagged performance, which CI excludes")
 class ESVTPerformanceBenchmarkTest {
 
     private ESVTPerformanceBenchmark benchmark;

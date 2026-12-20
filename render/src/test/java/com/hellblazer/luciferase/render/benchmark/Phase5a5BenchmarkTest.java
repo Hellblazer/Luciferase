@@ -23,7 +23,6 @@ import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -37,11 +36,6 @@ import static org.junit.jupiter.api.Assertions.*;
  * Run locally with: {@code mvn test -Dtest=Phase5a5BenchmarkTest -DargLine="-Xmx8g"}
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-@DisabledIfEnvironmentVariable(
-    named = "CI",
-    matches = "true",
-    disabledReason = "Memory-intensive benchmark requires >4GB heap, causes OOM in CI"
-)
 @Tag("performance")
 class Phase5a5BenchmarkTest {
 

@@ -6,7 +6,6 @@ import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
@@ -21,8 +20,6 @@ import org.junit.jupiter.api.Tag;
  * This test properly follows the established patterns and uses correct insertion levels.
  */
 @Tag("performance")
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Timing measurement; tagged performance, which CI excludes")
 public class TetreeIntegrationBaselineTest {
 
     private static final int  ENTITY_COUNT    = 100_000;

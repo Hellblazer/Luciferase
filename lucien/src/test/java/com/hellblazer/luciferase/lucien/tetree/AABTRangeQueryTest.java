@@ -16,7 +16,7 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Spike test: prove that AABT (SAT-based per-tet intersection) produces correct results with
+ * Test that AABT (SAT-based per-tet intersection) produces correct results with
  * fewer false positives than the AABB-envelope traversal path.
  *
  * <p>The existing AABB path emits all 6 tet types per qualifying grid cell; the AABT path only
@@ -24,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * @author hal.hildebrand
  */
-class AABTRangeQuerySpikeTest {
+class AABTRangeQueryTest {
 
     // -------------------------------------------------------------------------
     // Correctness: AABT results are a subset of AABB results

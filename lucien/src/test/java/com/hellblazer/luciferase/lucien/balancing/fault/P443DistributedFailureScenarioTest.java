@@ -5,7 +5,6 @@ import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -33,6 +32,8 @@ class P443DistributedFailureScenarioTest {
     private EventCapture capture;
     private ConfigurableValidator validator;
     private TestClock clock;
+    /** Seeded: seed 5 fails phase 2 of the first attempt (a retry) and completes on the second, at 4200 ms of test-clock time. */
+    private final Random networkDegradation = new Random(5);
 
     // Mock recovery state tracking
     private final Map<UUID, RecoveryState> recoveryStates = new ConcurrentHashMap<>();
@@ -280,12 +281,6 @@ class P443DistributedFailureScenarioTest {
      * </ol>
      */
     @Test
-    @DisabledIfEnvironmentVariable(
-        named = "CI",
-        matches = "true",
-        disabledReason = "Flaky: probabilistic sustained-fault recovery with random network degradation; "
-                         + "wall-clock recovery (<=6s at :363) varies with CI runner contention. Runs locally for dev."
-    )
     void testRecoveryUnderSustainedFaultConditions() throws Exception {
         // Given: 5-partition forest with degraded network
         fixture.setupForestWithPartitions(5);
@@ -323,7 +318,7 @@ class P443DistributedFailureScenarioTest {
                     fixture.updateClock(clock);
 
                     // 10% chance of phase failure due to network conditions
-                    if (Math.random() < 0.1) {
+                    if (networkDegradation.nextDouble() < 0.1) {
                         System.out.println("B3: Recovery phase failed due to network degradation, retrying...");
                         capture.recordEvent("recovery", new Event(
                             clock.currentTimeMillis(), "recovery", "PHASE_RETRY", phase));
