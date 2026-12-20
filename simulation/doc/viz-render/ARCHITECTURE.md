@@ -209,7 +209,7 @@ Authentication, the three rate limits, size and count limits, input checks, and 
 
 ## Configuration
 
-`RenderingServerConfig` is an immutable record with ten components: `port`, `upstreams`, `regionLevel`, `security`, `cache`, `build`, `maxEntitiesPerRegion`, `streaming`, `performance`, `worldMin` and `worldMax`. Sub-records: `SecurityConfig`, `CacheConfig`, `BuildConfig`, `StreamingConfig`, `PerformanceConfig`, and `UpstreamConfig` for each upstream. Factory methods are `secureDefaults(apiKey)`, `defaults()` (deprecated) and `testing()`. Field defaults and which fields are enforced are in [CONFIGURATION.md](CONFIGURATION.md).
+`RenderingServerConfig` is an immutable record with fourteen components: `port`, `upstreams`, `regionLevel`, `security`, `cache`, `build`, `maxEntitiesPerRegion`, `streaming`, `performance`, `worldMin`, `worldMax`, `bindHost`, `allowedOrigins` and `trustedProxies`. Sub-records: `SecurityConfig`, `CacheConfig`, `BuildConfig`, `StreamingConfig`, `PerformanceConfig`, and `UpstreamConfig` for each upstream. Factory methods are `secureDefaults(apiKey)`, `defaults()` (deprecated) and `testing()`. Field defaults and which fields are enforced are in [CONFIGURATION.md](CONFIGURATION.md).
 
 ## Testing strategy
 
@@ -269,7 +269,7 @@ Horizontal scaling is not implemented. WebSocket sessions and the region cache a
 
 ## Known gaps
 
-These statements are from the code at 2026-12-16.
+These statements are from the code at 2026-12-20.
 
 1. Client timeout is not enforced. `StreamingConfig.clientTimeoutMs` is validated and `lastActivityMs` is written, but no code disconnects idle sessions.
 2. `StreamingConfig.maxViewportUpdatesPerSecond` is validated and never read. `PerformanceConfig.decompressionBufferSize` is validated and never read.

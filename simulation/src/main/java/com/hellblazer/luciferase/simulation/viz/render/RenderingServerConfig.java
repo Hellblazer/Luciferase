@@ -36,8 +36,14 @@ import java.util.List;
  *                             {@code RenderingServer.start()} logs a warning for each one missing.
  * @param allowedOrigins       Browser origins (scheme, host, port: {@code http://localhost:8080}) whose pages may call
  *                             {@code POST /api/ws-ticket} from another origin. Empty by default: only a page the
- *                             rendering server's own origin serves, or a non-browser client, can get a ticket.
- *                             Exact origins only; {@code *} is refused. Only that one endpoint answers CORS.
+ *                             rendering server serves no pages, so only a page on the same origin behind a reverse
+ *                             proxy, or a non-browser client, can get a ticket. Exact origins only; {@code *} is
+ *                             refused. Only that one endpoint answers CORS. The list also gates the WebSocket upgrade:
+ *                             see {@code SECURITY.md}.
+ * @param trustedProxies       IP address literals of reverse proxies whose {@code X-Forwarded-For} header is believed
+ *                             (no names, no ranges). Empty by default: the header is ignored and every request counts
+ *                             against its peer address. Set it only when a proxy you run is the sole way to reach the
+ *                             listener; a client that can reach the listener directly can send the header as well.
  * @author hal.hildebrand
  */
 public record RenderingServerConfig(
@@ -53,7 +59,8 @@ public record RenderingServerConfig(
     float worldMin,
     float worldMax,
     String bindHost,
-    List<String> allowedOrigins
+    List<String> allowedOrigins,
+    List<String> trustedProxies
 ) {
     /** Bind address used when {@code bindHost} is not set: loopback, as for the VON socket transport. */
     public static final String DEFAULT_BIND_HOST = "127.0.0.1";
@@ -69,7 +76,7 @@ public record RenderingServerConfig(
                                  StreamingConfig streaming, PerformanceConfig performance,
                                  float worldMin, float worldMax) {
         this(port, upstreams, regionLevel, security, cache, build, maxEntitiesPerRegion, streaming,
-             performance, worldMin, worldMax, null, List.of());
+             performance, worldMin, worldMax, null, List.of(), List.of());
     }
 
     /**
@@ -80,7 +87,18 @@ public record RenderingServerConfig(
                                  StreamingConfig streaming, PerformanceConfig performance,
                                  float worldMin, float worldMax, String bindHost) {
         this(port, upstreams, regionLevel, security, cache, build, maxEntitiesPerRegion, streaming,
-             performance, worldMin, worldMax, bindHost, List.of());
+             performance, worldMin, worldMax, bindHost, List.of(), List.of());
+    }
+
+    /**
+     * Same as the canonical constructor with no trusted proxies, so {@code X-Forwarded-For} is ignored.
+     */
+    public RenderingServerConfig(int port, List<UpstreamConfig> upstreams, int regionLevel, SecurityConfig security,
+                                 CacheConfig cache, BuildConfig build, int maxEntitiesPerRegion,
+                                 StreamingConfig streaming, PerformanceConfig performance,
+                                 float worldMin, float worldMax, String bindHost, List<String> allowedOrigins) {
+        this(port, upstreams, regionLevel, security, cache, build, maxEntitiesPerRegion, streaming,
+             performance, worldMin, worldMax, bindHost, allowedOrigins, List.of());
     }
 
     public RenderingServerConfig {
@@ -88,6 +106,13 @@ public record RenderingServerConfig(
             bindHost = null;
         }
         allowedOrigins = allowedOrigins == null ? List.of() : List.copyOf(allowedOrigins);
+        trustedProxies = trustedProxies == null ? List.of() : List.copyOf(trustedProxies);
+        for (var proxy : trustedProxies) {
+            if (ClientAddresses.normalize(proxy) == null) {
+                throw new IllegalArgumentException(
+                    "trustedProxies takes IP address literals such as 10.0.0.5 (no names, no ranges): " + proxy);
+            }
+        }
         for (var origin : allowedOrigins) {
             if (origin == null || origin.isBlank() || origin.equals("*")
                 || !(origin.startsWith("http://") || origin.startsWith("https://"))
@@ -124,7 +149,7 @@ public record RenderingServerConfig(
     public RenderingServerConfig withBindHost(String host) {
         return new RenderingServerConfig(port, upstreams, regionLevel, security, cache, build,
                                          maxEntitiesPerRegion, streaming, performance, worldMin, worldMax, host,
-                                         allowedOrigins);
+                                         allowedOrigins, trustedProxies);
     }
 
     /**
@@ -133,7 +158,7 @@ public record RenderingServerConfig(
     public RenderingServerConfig withSecurity(SecurityConfig newSecurity) {
         return new RenderingServerConfig(port, upstreams, regionLevel, newSecurity, cache, build,
                                          maxEntitiesPerRegion, streaming, performance, worldMin, worldMax, bindHost,
-                                         allowedOrigins);
+                                         allowedOrigins, trustedProxies);
     }
 
     /**
@@ -142,7 +167,16 @@ public record RenderingServerConfig(
     public RenderingServerConfig withAllowedOrigins(List<String> origins) {
         return new RenderingServerConfig(port, upstreams, regionLevel, security, cache, build,
                                          maxEntitiesPerRegion, streaming, performance, worldMin, worldMax, bindHost,
-                                         origins);
+                                         origins, trustedProxies);
+    }
+
+    /**
+     * Copy of this configuration that believes {@code X-Forwarded-For} from the given proxy addresses.
+     */
+    public RenderingServerConfig withTrustedProxies(List<String> proxies) {
+        return new RenderingServerConfig(port, upstreams, regionLevel, security, cache, build,
+                                         maxEntitiesPerRegion, streaming, performance, worldMin, worldMax, bindHost,
+                                         allowedOrigins, proxies);
     }
 
     /**

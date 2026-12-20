@@ -45,7 +45,7 @@ src/main/java/com/hellblazer/luciferase/simulation/viz/
     TetreeSpatialIndexFacade.java, DirtyTracker.java, BuildQueue.java
 
 src/test/java/com/hellblazer/luciferase/simulation/viz/render/
-  (47 Java files as of 2026-12-16, including protocol/ and shared fixtures)
+  (including protocol/ and shared fixtures)
 
 doc/viz-render/
   README.md, ARCHITECTURE.md, API.md, SECURITY.md, PERFORMANCE.md,

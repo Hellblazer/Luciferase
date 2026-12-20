@@ -976,6 +976,75 @@ class RenderingServerAuthTest {
         }
     }
 
+    /**
+     * A listed-origin preflight is answered early, and Origin is a header the client chooses, so an unauthenticated
+     * caller can send as many as it likes. They count against the general rate limiter (it runs before the CORS
+     * handler), not against the failed-attempt limiter, which they never reach.
+     */
+    @Test
+    void testPreflightsFromAListedOrigin_countAgainstTheGeneralRateLimiter() throws Exception {
+        var limited = new SecurityConfig(API_KEY, true, false, null, null, null, true, 5);
+        var config = new RenderingServerConfig(0, List.of(), 2, limited, CacheConfig.testing(), BuildConfig.testing(),
+                                               1_000, StreamingConfig.testing(), PerformanceConfig.testing(), 0.0f,
+                                               1024.0f).withAllowedOrigins(List.of(VIEWER_ORIGIN));
+        var cors = startServer(config, s -> { });
+        try {
+            for (int i = 0; i < 5; i++) {
+                assertEquals(204, ticketCall(cors.port(), "OPTIONS", VIEWER_ORIGIN, null).statusCode(), "preflight " + i);
+            }
+
+            var sixth = ticketCall(cors.port(), "OPTIONS", VIEWER_ORIGIN, null);
+
+            assertEquals(429, sixth.statusCode(), "past the limit the preflight is refused like any request");
+            assertTrue(sixth.headers().firstValue("Access-Control-Allow-Origin").isEmpty());
+        } finally {
+            cors.stop();
+        }
+    }
+
+    /** Preflights are not authentication failures: any number leaves the client able to authenticate. */
+    @Test
+    void testPreflights_doNotCountAsFailedAuthenticationAttempts() throws Exception {
+        var cors = serverAllowing(List.of(VIEWER_ORIGIN));
+        try {
+            for (int i = 0; i < 15; i++) {
+                assertEquals(204, ticketCall(cors.port(), "OPTIONS", VIEWER_ORIGIN, null).statusCode());
+            }
+
+            assertEquals(200, ticketCall(cors.port(), "POST", VIEWER_ORIGIN, "Bearer " + API_KEY).statusCode(),
+                         "the address is not locked out by preflights");
+        } finally {
+            cors.stop();
+        }
+    }
+
+    /** Both 429 refusals (blocked on arrival, and blocked by this very failure) carry the refusal only. */
+    @Test
+    void testRefusedRestRequests_429BranchesCarryNoEndpointBody() throws Exception {
+        var client = HttpClient.newHttpClient();
+        HttpResponse<String> eleventhFailure = null;
+        for (int i = 0; i < 11; i++) {
+            var request = HttpRequest.newBuilder().uri(URI.create("http://localhost:" + port + "/api/health"))
+                                     .header("Authorization", "Bearer " + WRONG_API_KEY + i).GET().build();
+            eleventhFailure = client.send(request, HttpResponse.BodyHandlers.ofString());
+        }
+        assertEquals(429, eleventhFailure.statusCode(), "the failure that crosses the limit is refused with 429");
+        assertFalse(eleventhFailure.body().contains("uptime"), eleventhFailure.body());
+        assertTrue(eleventhFailure.body().contains("Too many failed"), eleventhFailure.body());
+
+        // Now blocked on arrival, even with the right key.
+        for (var entry : java.util.Map.of("/api/health", "uptime", "/api/info", "regionLevel",
+                                          "/api/metrics", "builder").entrySet()) {
+            var request = HttpRequest.newBuilder().uri(URI.create("http://localhost:" + port + entry.getKey()))
+                                     .header("Authorization", "Bearer " + API_KEY).GET().build();
+            var response = client.send(request, HttpResponse.BodyHandlers.ofString());
+
+            assertEquals(429, response.statusCode(), entry.getKey());
+            assertFalse(response.body().contains(entry.getValue()), entry.getKey() + " leaked its data: " + response.body());
+            assertTrue(response.body().contains("Too many failed"), entry.getKey() + ": " + response.body());
+        }
+    }
+
     // ─────────── WS ip-keyed limiter tests (Luciferase-7wzml.42 H1) ───────────
 
     /**

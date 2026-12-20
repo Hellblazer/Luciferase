@@ -12,7 +12,7 @@ The defaults that matter most are set by `RenderingServerConfig.secureDefaults(a
 
 ## Network exposure
 
-The listener binds loopback (`127.0.0.1`) unless `RenderingServerConfig.bindHost` is set, so a server started with the default configuration cannot be reached from another machine. Exposing it is a deliberate step: set `bindHost` to an interface address, or to `0.0.0.0` for every interface, and turn on TLS and an API key. `start()` logs a warning for each of two cases when the listener is not loopback: no API key (anyone who can connect reads the entity stream and metrics) and no TLS (traffic, and the key if there is one, crosses the network in clear text). `start()` still starts; `RenderingServerConfig.validate()` refuses both, so call it where the configuration is built. The loopback default was chosen in Luciferase-8znoq.67 because the server has no per-client identity: an unconfigured server is for this machine only. It applies to every `RenderingServerConfig` factory, `secureDefaults()` included, and was confirmed by the owner on 2026-12-20. See `CONFIGURATION.md`, "Bind address".
+The listener binds loopback (`127.0.0.1`) unless `RenderingServerConfig.bindHost` is set, so a server started with the default configuration cannot be reached from another machine. It can still be reached from a web page open in a browser on this machine, because a browser will connect to `ws://127.0.0.1`. The WebSocket upgrade therefore checks the `Origin` header (see "Origin check on the upgrade" under Layer 2): a keyless server admits a browser page only from a loopback origin or one listed in `allowedOrigins`. Exposing it is a deliberate step: set `bindHost` to an interface address, or to `0.0.0.0` for every interface, and turn on TLS and an API key. `start()` logs a warning for each of two cases when the listener is not loopback: no API key (anyone who can connect reads the entity stream and metrics) and no TLS (traffic, and the key if there is one, crosses the network in clear text). `start()` still starts; `RenderingServerConfig.validate()` refuses both, so call it where the configuration is built. The loopback default was chosen in Luciferase-8znoq.67 because the server has no per-client identity: an unconfigured server is for this machine only. It applies to every `RenderingServerConfig` factory, `secureDefaults()` included, and was confirmed by the owner on 2026-12-20. See `CONFIGURATION.md`, "Bind address".
 
 ## Layer 1: TLS
 
@@ -74,7 +74,7 @@ per-IP lockout (Layer 3c), on the same limiter as wrong keys and the REST path. 
 server echoes the first offered protocol before authentication runs, and a handshake that offers anything else
 first is refused with 400, so neither key nor ticket is echoed. Neither is read from the URL query.
 
-The earlier form, `Sec-WebSocket-Protocol: luciferase.bearer, <base64url(key)>`, put the long-lived key in a request header. It is no longer accepted: the handshake is refused with 400 before a session exists, and nothing is echoed. A request that carries both a ticket and an `Authorization` header is judged on the ticket.
+The earlier form, `Sec-WebSocket-Protocol: luciferase.bearer, <base64url(key)>`, put the long-lived key in a request header. It is no longer accepted on a server that has a key: the handshake is refused with 400 before a session exists, and nothing is echoed. A server with no key does not make that check, because it has no key to leak; it accepts any sub-protocol offer. A request that carries both a ticket and an `Authorization` header is judged on the ticket.
 
 **The ticket request and CORS.** The page that holds the key is usually served by another server (the visualization servers serve `voxel-viewer.html`), so `POST /api/ws-ticket` is a cross-origin request that the browser preflights. The server answers CORS on that one path only, ahead of the key check, and only for origins in `RenderingServerConfig.allowedOrigins`. The list is empty by default and takes exact origins; `*` is refused. An origin not on the list gets no CORS header, so a page there cannot read a ticket. This is a browser-side protection: a non-browser client is not subject to it.
 
@@ -88,12 +88,23 @@ The earlier form, `Sec-WebSocket-Protocol: luciferase.bearer, <base64url(key)>`,
 - **What a listed origin can do.** `allowedOrigins` decides which pages a browser lets read the ticket response. It is not authentication. A listed page that holds the key, or any script running in it, can mint tickets freely; list only origins you trust with the key.
 - **Unlisted origins and the lockout.** A preflight or a cross-origin request from an unlisted origin carries no credentials, reaches the `/api/*` key check, and counts as a failed attempt on the per-IP limiter (Layer 3c). A misconfigured page, or any site that makes the browser send such requests to a server on the visitor's own machine, can trip the lockout for that address. A simple GET did the same before CORS existed, so this is not new, but it is now documented.
 
+**Origin check on the upgrade.** A browser sends an `Origin` header on a WebSocket upgrade and a page cannot change it, so the server checks it before it accepts the handshake. A request with no `Origin` header is not a browser and connects as before. Otherwise:
+
+- an origin in `allowedOrigins` is admitted, on any server;
+- on a server with no API key, any other origin is refused with 403 unless it is loopback (`localhost`, `127.0.0.0/8`, `[::1]`, any port, `http` or `https`). A page opened from `file://` sends the origin `null` and is refused: serve the page from a loopback `http` origin or list its origin. A page on another local service, such as `http://localhost:3000`, is admitted, because it is a loopback origin;
+- on a server with a key and an empty `allowedOrigins`, the origin is not checked: the page cannot read a ticket, and the ticket is the credential;
+- on a server with a key and a non-empty list, an unlisted origin is refused with 403 unless it matches the `Host` header of the request, which is the same-origin case behind a reverse proxy. A keyless server does not use the `Host` match, because a page that rebinds its own name to 127.0.0.1 would match it.
+
+A 403 here is not a failed authentication and does not count toward the lockout. The check stops a web page from using a visitor's browser to reach a server on the visitor's own machine. It does not stop a program that sets its own `Origin`, because the header is under a non-browser client's control; for that the API key is the control.
+
+**Behind a reverse proxy.** The limiters in Layer 3 count requests by the peer address, which behind a proxy is the proxy's, so ten failed attempts from any one client lock out every client. `RenderingServerConfig.trustedProxies` names the proxy addresses (IP literals, not names or ranges; empty by default, which ignores `X-Forwarded-For`). When the direct peer is one of them, the address a request counts against is the right-most `X-Forwarded-For` entry that is not itself a trusted proxy; a header that does not parse is ignored. Set it only when the proxy is the sole way to reach the listener: a client that can connect directly can send the header itself and pick any address. The proxy must append to `X-Forwarded-For` rather than pass a client's value through. The setting applies to the REST limiters and to the WebSocket failed-attempt limiter, not to the `Origin` check.
+
 When the key is null, authentication is skipped. `SecurityConfig.permissive()` sets the key to null. That mode is for local development.
 
 ### Limits
 
 - Browser WebSocket clients cannot send this header. They fetch a ticket from `POST /api/ws-ticket` and offer it in the `Sec-WebSocket-Protocol` header as `luciferase.ticket` followed by the ticket, with the marker first. The legacy `luciferase.bearer` form is refused. The server does not read a query parameter.
-- The Origin header of the upgrade request is not checked.
+- The Origin header of the upgrade request is checked as described above; that is a browser-side protection, not authentication.
 - There is one shared key. The code has no per-client identity, no key rotation mechanism, and no key hashing. The key sits in the `SecurityConfig` record as plain text.
 - The code does not enforce a minimum key length.
 
@@ -103,7 +114,7 @@ There are three independent limiters.
 
 ### 3a. Global HTTP rate limit
 
-- Scope: HTTP requests, per client IP address.
+- Scope: HTTP requests, per client IP address (the forwarded client when the peer is a trusted proxy; see "Behind a reverse proxy" under Layer 2). It runs before the CORS and key handlers, so a listed-origin preflight counts against it.
 - Mechanism: `RateLimiter` keeps a sliding one-minute window of timestamps per IP. It counts requests and rejects when the count is at the limit.
 - Settings: `SecurityConfig.rateLimitEnabled()` and `rateLimitRequestsPerMinute()`. `secureDefaults()` uses 100. `permissive()` disables it.
 - Response: `429` with `{"error":"Too Many Requests"}`. The rejection count is reported at `/api/metrics` as `rateLimiter.rejectionCount`.
@@ -117,7 +128,7 @@ There are three independent limiters.
 
 ### 3c. Failed authentication attempts per host
 
-- Scope: failed authentication attempts, per remote host. REST uses the client IP. WebSocket uses the remote socket address.
+- Scope: failed authentication attempts, per remote host. REST uses the client IP. WebSocket uses the remote socket address. Both use the forwarded client when the peer is a trusted proxy. A preflight answered for a listed origin is not an attempt.
 - Mechanism: `AuthAttemptRateLimiter` counts failures in a 60-second window. The 11th failure in a window, and every attempt after it until the window resets, is blocked.
 - Responses: on REST, 429 with `{"error":"Too many failed authentication attempts"}`. On WebSocket, close 4003 with reason `Too many failed authentication attempts`.
 - A successful authentication clears the host's counter.
@@ -230,7 +241,7 @@ SecurityConfig.permissive()
 2. `RenderingServer` does not call `RenderingServerConfig.validate()`. An API key with TLS off starts without TLS unless the caller validates.
 3. `secureDefaults()` leaves the keystore path null, and `start()` with TLS then fails with `IllegalStateException`.
 4. The keystore check tests existence only.
-5. The Origin header is not checked.
+5. The Origin check protects against web pages, not against programs: a non-browser client sets any `Origin` it likes. A keyless loopback server still admits any page on a loopback origin, including another local service's page.
 6. No key rotation, no per-client identity, and no minimum key length.
 7. Secrets (API key, keystore password) are held as plain strings in the configuration record.
 

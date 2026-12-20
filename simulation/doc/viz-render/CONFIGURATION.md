@@ -5,7 +5,7 @@
 
 ## Overview
 
-`RenderingServerConfig` is an immutable record. It holds the listen port, the upstream list, the region level, and five sub-records: `SecurityConfig`, `CacheConfig`, `BuildConfig`, `StreamingConfig` and `PerformanceConfig`. The record also has `maxEntitiesPerRegion`, `worldMin`, `worldMax` and `bindHost`. Sub-records have no `with*` methods. To change one value, construct a new record.
+`RenderingServerConfig` is an immutable record. It holds the listen port, the upstream list, the region level, and five sub-records: `SecurityConfig`, `CacheConfig`, `BuildConfig`, `StreamingConfig` and `PerformanceConfig`. The record also has `maxEntitiesPerRegion`, `worldMin`, `worldMax`, `bindHost`, `allowedOrigins` and `trustedProxies`. Sub-records have no `with*` methods. To change one value, construct a new record.
 
 ## Factory methods
 
@@ -33,11 +33,12 @@ public record RenderingServerConfig(
     float worldMin,                  // world bounds, applied to all axes
     float worldMax,
     String bindHost,                 // listen address; null or blank = loopback (127.0.0.1)
-    List<String> allowedOrigins      // browser origins that may call POST /api/ws-ticket; empty = none
+    List<String> allowedOrigins,     // browser origins that may call POST /api/ws-ticket and open /ws/render; empty = none
+    List<String> trustedProxies      // proxy IP addresses whose X-Forwarded-For is believed; empty = ignore the header
 )
 ```
 
-The constructor of the first eleven components and the one that adds `bindHost` are still available: `bindHost` null (loopback) and no `allowedOrigins`. **An existing 11-argument construction that was reachable from other machines now binds loopback only.** Add `.withBindHost("0.0.0.0")` (or an interface address) to keep exposing it, with an API key and TLS.
+The constructors of the first eleven, twelve and thirteen components are still available: `bindHost` null (loopback), no `allowedOrigins` and no `trustedProxies`. **An existing 11-argument construction that was reachable from other machines now binds loopback only.** Add `.withBindHost("0.0.0.0")` (or an interface address) to keep exposing it, with an API key and TLS.
 
 | Field | `secureDefaults` | `testing` | Enforced |
 |-------|------------------|-----------|----------|
@@ -47,6 +48,7 @@ The constructor of the first eleven components and the one that adds `bindHost` 
 | `worldMin` / `worldMax` | 0.0 / 1024.0 | 0.0 / 1024.0 | Yes |
 | `bindHost` | null (loopback) | null (loopback) | Yes. See Bind address. |
 | `allowedOrigins` | empty | empty | Yes. See Cross-origin ticket requests. |
+| `trustedProxies` | empty | empty | Yes. See Behind a reverse proxy. |
 
 ### Bind address
 
@@ -59,6 +61,12 @@ A loopback bind also keeps another local process from answering in the server's 
 ### Cross-origin ticket requests
 
 The rendering server serves no pages. `voxel-viewer.html` comes from the visualization servers (or any static host), so its ticket request to `POST /api/ws-ticket` is cross-origin; it is same-origin only behind a reverse proxy that puts both under one origin. List the page's origins in `allowedOrigins`: `config.withAllowedOrigins(List.of("http://localhost:8080"))`. Entries are exact origins (scheme, host, port; no path, no trailing slash, no `*`) and the constructor refuses anything else. The server answers CORS on that one path only. With the list empty, a browser page on another origin cannot read a ticket (its `fetch` fails as a network error) and only non-browser clients, or a page behind a same-origin proxy, can obtain one. See [API.md](API.md#authentication).
+
+The same list gates the WebSocket upgrade. A server with no API key admits a browser page only from a loopback origin or a listed one (403 otherwise); a page opened from `file://` has the origin `null` and needs to be served from `http://localhost` or listed. A server with a key and a non-empty list refuses unlisted origins unless they match the request's `Host`. A client that sends no `Origin` header is never refused. See [SECURITY.md](SECURITY.md#layer-2-api-key-authentication).
+
+### Behind a reverse proxy
+
+`config.withTrustedProxies(List.of("10.0.0.5"))` makes the server read `X-Forwarded-For` when the direct peer is that address, and count the rate limit and the failed-attempt lockout against the client it names instead of against the proxy. Entries are IP address literals (no names, no ranges); the constructor refuses anything else. With the list empty (the default) the header is ignored. Set it only when the proxy is the sole way to reach the listener. See [SECURITY.md](SECURITY.md#layer-2-api-key-authentication).
 
 ### Region grid
 

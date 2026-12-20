@@ -171,7 +171,7 @@ Details, including what is not enforced, are in [SECURITY.md](SECURITY.md).
 
 ## Testing
 
-Tests are in `simulation/src/test/java/com/hellblazer/luciferase/simulation/viz/render/`. The tree holds `*Test` classes, `*Benchmark` classes, and shared fixtures and helpers, and a `protocol/` subpackage. Counts go stale with every change, so none are kept here: count the files with `ls simulation/src/test/java/com/hellblazer/luciferase/simulation/viz/render | wc -l` and the tests with `grep -rhcE '^\s*@(Test|ParameterizedTest|RepeatedTest)' simulation/src/test/java/com/hellblazer/luciferase/simulation/viz/render`, or read the executed count per module from `.github/test-floors.json`.
+Tests are in `simulation/src/test/java/com/hellblazer/luciferase/simulation/viz/render/`. The tree holds `*Test` classes, `*Benchmark` classes, and shared fixtures and helpers, and a `protocol/` subpackage. Counts go stale with every change, so none are kept here: count the files with `ls simulation/src/test/java/com/hellblazer/luciferase/simulation/viz/render | wc -l` and the tests with `grep -rhE '^\s*@(Test|ParameterizedTest|RepeatedTest)' simulation/src/test/java/com/hellblazer/luciferase/simulation/viz/render | wc -l`, or read the executed count per module from `.github/test-floors.json`.
 
 Notable classes:
 

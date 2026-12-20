@@ -50,6 +50,8 @@ import java.util.stream.Collectors;
  * <ul>
  *   <li>GET  /api/health  - Health check with component status</li>
  *   <li>GET  /api/info    - Server capabilities and statistics</li>
+ *   <li>GET  /api/metrics - Operational metrics</li>
+ *   <li>POST /api/ws-ticket - Single-use WebSocket ticket (only when an API key is set)</li>
  *   <li>WS   /ws/render   - Region streaming WebSocket (Phase 3)</li>
  * </ul>
  * <p>
@@ -86,6 +88,7 @@ public class RenderingServer implements AutoCloseable {
 
     // w1tk: Rate limiter (null if rate limiting disabled)
     private RateLimiter rateLimiter;
+    private final ClientAddresses clientAddresses;
 
     // rp9u: Endpoint response cache (1s TTL to reduce overhead from frequent polling)
     private Cache<String, String> endpointCache;
@@ -104,6 +107,7 @@ public class RenderingServer implements AutoCloseable {
      */
     public RenderingServer(RenderingServerConfig config) {
         this.config = config;
+        this.clientAddresses = new ClientAddresses(config.trustedProxies());
         this.regionManager = new AdaptiveRegionManager(config);
         // Use the clock field (default Clock.system()) rather than a fresh Clock.system() literal so the
         // server and its EntityStreamConsumer share one clock instance from construction — closing the
@@ -120,9 +124,15 @@ public class RenderingServer implements AutoCloseable {
     }
 
     /**
-     * Set the clock for deterministic testing.
+     * Set the clock for deterministic testing. Call it before {@link #start()}: the region cache stamps entries on
+     * the clock's time base, and a switch afterwards would make them expire at the wrong moment.
+     *
+     * @throws IllegalStateException if the server has been started
      */
     public void setClock(Clock clock) {
+        if (started.get()) {
+            throw new IllegalStateException("setClock must be called before start()");
+        }
         this.clock = clock;
         this.regionManager.setClock(clock);
         this.entityConsumer.setClock(clock);
@@ -264,14 +274,25 @@ public class RenderingServer implements AutoCloseable {
      * Set the clock before {@code start()}: entries stamped on one clock's time base and read on another's do not
      * expire at the right moment.
      */
+    private final AtomicBoolean tickerFellBack = new AtomicBoolean();
+
     private com.github.benmanes.caffeine.cache.Ticker clockTicker() {
         return () -> {
             try {
                 return clock.nanoTime();
             } catch (UnsupportedOperationException e) {
+                if (tickerFellBack.compareAndSet(false, true)) {
+                    log.debug("Clock {} cannot report elapsed time; region cache expiry uses the system ticker",
+                              clock.getClass().getSimpleName());
+                }
                 return System.nanoTime();
             }
         };
+    }
+
+    /** The address a request counts against: the peer, or the forwarded client when the peer is a trusted proxy. */
+    private String clientAddress(io.javalin.http.Context ctx) {
+        return clientAddresses.clientAddress(ctx.ip(), ctx.header("X-Forwarded-For"));
     }
 
     private void startResources() {
@@ -388,6 +409,22 @@ public class RenderingServer implements AutoCloseable {
             }
         });
 
+        // w1tk: Add rate limiting filter. Registered ahead of the CORS and key handlers so that every request,
+        // including a listed-origin preflight that those answer early, counts against the general limiter.
+        if (rateLimiter != null) {
+            app.before(ctx -> {
+                String clientIp = clientAddress(ctx);
+                if (!rateLimiter.allowRequest(clientIp)) {
+                    throw new RateLimitExceededException();
+                }
+            });
+
+            // Handle rate limit exceptions
+            app.exception(RateLimitExceededException.class, (e, ctx) -> {
+                ctx.status(429).json(Map.of("error", "Too Many Requests"));
+            });
+        }
+
         // jgpu: Add authentication filter (API key)
         if (config.security().apiKey() != null) {
             wsTickets = new WebSocketTickets(() -> clock.currentTimeMillis());
@@ -410,7 +447,7 @@ public class RenderingServer implements AutoCloseable {
                 }
             });
             app.before("/api/*", ctx -> {
-                var clientHost = ctx.ip();
+                var clientHost = clientAddress(ctx);
 
                 // vyik: Check if client is blocked due to too many failed REST auth attempts
                 var authLimiter = authLimiters.get(clientHost,
@@ -457,21 +494,6 @@ public class RenderingServer implements AutoCloseable {
             });
         }
 
-        // w1tk: Add rate limiting filter
-        if (rateLimiter != null) {
-            app.before(ctx -> {
-                String clientIp = ctx.ip();
-                if (!rateLimiter.allowRequest(clientIp)) {
-                    throw new RateLimitExceededException();
-                }
-            });
-
-            // Handle rate limit exceptions
-            app.exception(RateLimitExceededException.class, (e, ctx) -> {
-                ctx.status(429).json(Map.of("error", "Too Many Requests"));
-            });
-        }
-
         // REST endpoints
         app.get("/api/health", this::handleHealth);
         app.get("/api/info", this::handleInfo);
@@ -484,18 +506,31 @@ public class RenderingServer implements AutoCloseable {
             });
         }
 
-        // Javalin echoes the first offered Sec-WebSocket-Protocol before auth runs. A client that offers the
-        // key first would get it echoed back, so refuse that handshake and drop the echo.
-        if (config.security().apiKey() != null) {
-            app.wsBeforeUpgrade("/ws/render", ctx -> {
+        // Upgrade checks, made before Javalin accepts the handshake. Two things are enforced:
+        //  - Origin (always): a browser sends it and a page cannot forge it, so a page this server does not
+        //    admit is refused with 403. A client with no Origin header is not a browser and passes.
+        //    See ClientAddresses.permitsUpgrade for the rules for a keyless and for a keyed server.
+        //  - The sub-protocol (only when an API key is set): Javalin echoes the first offered
+        //    Sec-WebSocket-Protocol before auth runs, so a client that offers the key first would get it echoed
+        //    back. That handshake is refused with 400 and the echo dropped. A keyless server has no key to leak.
+        var upgradeOrigins = java.util.Set.copyOf(config.allowedOrigins());
+        var keyless = config.security().apiKey() == null;
+        app.wsBeforeUpgrade("/ws/render", ctx -> {
+            var origin = ctx.header("Origin");
+            if (!ClientAddresses.permitsUpgrade(origin, ctx.header("Host"), upgradeOrigins, keyless)) {
+                log.warn("WebSocket upgrade refused - origin not admitted: origin={}", origin);
+                ctx.res().setHeader("Sec-WebSocket-Protocol", null);
+                throw new io.javalin.http.ForbiddenResponse("Origin not admitted");
+            }
+            if (!keyless) {
                 var offered = ctx.header("Sec-WebSocket-Protocol");
                 if (offered != null && !WS_TICKET_SUBPROTOCOL.equals(offered.split(",")[0].trim())) {
                     ctx.res().setHeader("Sec-WebSocket-Protocol", null);
                     throw new io.javalin.http.BadRequestResponse(
                         "The first offered Sec-WebSocket-Protocol must be " + WS_TICKET_SUBPROTOCOL);
                 }
-            });
-        }
+            }
+        });
 
         // WebSocket endpoint - Phase 3 streaming
         app.ws("/ws/render", ws -> {
@@ -506,9 +541,10 @@ public class RenderingServer implements AutoCloseable {
                     var sessionId = ctx.sessionId();
                     // vyik: Track auth attempts by remote socket IP (host-header-independent)
                     var remoteAddr = ctx.session.getRemoteAddress();
-                    var clientHost = (remoteAddr instanceof InetSocketAddress isa)
+                    var peerHost = (remoteAddr instanceof InetSocketAddress isa)
                         ? isa.getAddress().getHostAddress()
                         : remoteAddr.toString();
+                    var clientHost = clientAddresses.clientAddress(peerHost, ctx.header("X-Forwarded-For"));
 
                     // vyik: Check if client is blocked due to too many failed auth attempts
                     var authLimiter = authLimiters.get(clientHost,

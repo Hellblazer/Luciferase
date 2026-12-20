@@ -1095,8 +1095,7 @@ class RenderingServerTest {
     void testRegionCacheTtl_followsTheInjectedClock() {
         var ttlMs = RenderingServerConfig.testing().performance().regionCacheTtlMs();
         server = new RenderingServer(RenderingServerConfig.testing());
-        var testClock = new TestClock();
-        testClock.setTime(1_000L);
+        var testClock = new TestClock(1_000L);
         server.setClock(testClock);
         server.start();
         var key = new RegionCache.CacheKey(new RegionId(1L, 0), 0);
@@ -1125,5 +1124,53 @@ class RenderingServerTest {
         server.getRegionCache().put(key, RegionCache.CachedRegion.from(built, 1_000L));
 
         assertTrue(server.getRegionCache().get(key).isPresent());
+    }
+
+    /** The cache's time base is fixed when the server starts, so a later clock change is refused, not half applied. */
+    @Test
+    void testSetClock_afterStart_isRefused_andLeavesTheClockAlone() {
+        server = new RenderingServer(RenderingServerConfig.testing());
+        var first = new TestClock(1_000L);
+        server.setClock(first);
+        server.start();
+
+        var e = assertThrows(IllegalStateException.class, () -> server.setClock(new TestClock(5_000L)));
+
+        assertTrue(e.getMessage().contains("before start"), e.getMessage());
+        var key = new RegionCache.CacheKey(new RegionId(1L, 0), 0);
+        var built = new RegionBuilder.BuiltRegion(key.regionId(), 0, RegionBuilder.BuildType.ESVO,
+                                                  new byte[100], false, 1L, 1_000L, 1L);
+        server.getRegionCache().put(key, RegionCache.CachedRegion.from(built, 1_000L));
+        first.advance(RenderingServerConfig.testing().performance().regionCacheTtlMs() + 1);
+        assertTrue(server.getRegionCache().get(key).isEmpty(), "expiry still follows the clock that was set first");
+    }
+
+    /** The fallback to the system ticker is silent in behavior, so it logs once at debug. */
+    @Test
+    void testRegionCache_clockWithoutElapsedTime_logsTheFallbackOnce() {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(RenderingServer.class);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        var savedLevel = logger.getLevel();
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(ch.qos.logback.classic.Level.DEBUG);
+        try {
+            server = new RenderingServer(RenderingServerConfig.testing());
+            server.setClock(Clock.fixed(1_000L));
+            server.start();
+            var key = new RegionCache.CacheKey(new RegionId(1L, 0), 0);
+            var built = new RegionBuilder.BuiltRegion(key.regionId(), 0, RegionBuilder.BuildType.ESVO,
+                                                      new byte[100], false, 1L, 1_000L, 1L);
+            server.getRegionCache().put(key, RegionCache.CachedRegion.from(built, 1_000L));
+            server.getRegionCache().get(key);
+        } finally {
+            logger.setLevel(savedLevel);
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+
+        var fallbacks = appender.list.stream()
+                                .filter(e -> e.getFormattedMessage().contains("system ticker")).count();
+        assertEquals(1, fallbacks, "logged once, however many times the cache reads the time");
     }
 }

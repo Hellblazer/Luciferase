@@ -87,11 +87,11 @@ public class RegionCache implements AutoCloseable {
     /**
      * Create RegionCache with an explicit Caffeine {@link Ticker} driving {@code expireAfterAccess}, so TTL
      * eviction can be tested deterministically by advancing virtual time instead of sleeping on the wall clock
-     * (Luciferase-h0hk7). Production passes {@link Ticker#systemTicker()}, so behavior is unchanged.
+     * (Luciferase-h0hk7). {@code RenderingServer} passes a ticker built from its injected clock; {@link Ticker#systemTicker()} is what the two-argument constructor uses.
      *
      * @param maxMemoryBytes Maximum total memory (90% for unpinned, 10% headroom for pinned, which is also the default pinned cap)
      * @param ttl            Time-to-live for unpinned regions (expireAfterAccess)
-     * @param ticker         Time source for Caffeine expiry; {@link Ticker#systemTicker()} in production
+     * @param ticker         Time source for Caffeine expiry; {@code RenderingServer} passes a ticker built from its injected clock
      */
     public RegionCache(long maxMemoryBytes, Duration ttl, Ticker ticker) {
         this(maxMemoryBytes, ttl, ticker, defaultMaxPinnedBytes(maxMemoryBytes));
@@ -107,7 +107,7 @@ public class RegionCache implements AutoCloseable {
      *
      * @param maxMemoryBytes Maximum total memory (90% for unpinned, 10% headroom for pinned, which is also the default pinned cap)
      * @param ttl            Time-to-live for unpinned regions (expireAfterAccess)
-     * @param ticker         Time source for Caffeine expiry; {@link Ticker#systemTicker()} in production
+     * @param ticker         Time source for Caffeine expiry; {@code RenderingServer} passes a ticker built from its injected clock
      * @param maxPinnedBytes Most memory the pinned tier may hold; {@link #pin} refuses past it
      */
     public RegionCache(long maxMemoryBytes, Duration ttl, Ticker ticker, long maxPinnedBytes) {
