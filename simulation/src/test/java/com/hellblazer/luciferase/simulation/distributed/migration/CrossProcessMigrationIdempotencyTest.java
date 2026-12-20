@@ -121,7 +121,127 @@ class CrossProcessMigrationIdempotencyTest {
         assertTrue(b.holds(ENTITY) && !a.holds(ENTITY));
     }
 
-    /** A bubble that is not an EntityStoreOperations: the production stub branches (removed = added = true). */
+    // ---- Luciferase-x42ck: the caller's request id ----
+
+    /** A retry with the same id, after the first migration succeeded, returns that success and moves nothing. */
+    @Test
+    void retryWithTheSameRequestIdReturnsTheStoredSuccessWithoutReExecuting() throws Exception {
+        var id = UUID.randomUUID();
+
+        var first = migration.migrate(id, ENTITY, a, b).get(5, TimeUnit.SECONDS);
+        var retry = migration.migrate(id, ENTITY, a, b).get(5, TimeUnit.SECONDS);
+
+        assertTrue(first.success(), first.reason());
+        assertSame(first, retry, "a retry gets the first request's own result");
+        assertEquals(1, metrics.getSuccessfulMigrations(), "the retry must not run a second migration");
+        assertEquals(1, b.addCalls.get());
+        assertTrue(b.holds(ENTITY) && !a.holds(ENTITY));
+    }
+
+    /**
+     * A delayed duplicate of A to B that arrives after B to A has brought the entity back is a no-op: the
+     * entity stays at A. Without the request id the duplicate is a new migration and moves it to B again.
+     */
+    @Test
+    void delayedDuplicateAfterRoundTripLeavesTheEntityWhereItIs() throws Exception {
+        var forward = UUID.randomUUID();
+        var backward = UUID.randomUUID();
+
+        assertTrue(migration.migrate(forward, ENTITY, a, b).get(5, TimeUnit.SECONDS).success());
+        assertTrue(migration.migrate(backward, ENTITY, b, a).get(5, TimeUnit.SECONDS).success());
+        var delayed = migration.migrate(forward, ENTITY, a, b).get(5, TimeUnit.SECONDS);
+
+        assertTrue(delayed.success(), "the duplicate gets the stored answer");
+        assertTrue(a.holds(ENTITY) && !b.holds(ENTITY), "the entity must stay at A");
+        assertEquals(2, metrics.getSuccessfulMigrations());
+    }
+
+    /** A to B, B to A, A to B with three distinct ids are three migrations. */
+    @Test
+    void threeHopsWithDistinctIdsAllRun() throws Exception {
+        assertTrue(migration.migrate(UUID.randomUUID(), ENTITY, a, b).get(5, TimeUnit.SECONDS).success());
+        assertTrue(migration.migrate(UUID.randomUUID(), ENTITY, b, a).get(5, TimeUnit.SECONDS).success());
+        assertTrue(migration.migrate(UUID.randomUUID(), ENTITY, a, b).get(5, TimeUnit.SECONDS).success());
+
+        assertTrue(b.holds(ENTITY) && !a.holds(ENTITY));
+        assertEquals(3, metrics.getSuccessfulMigrations());
+    }
+
+    /** A request that failed is forgotten: the same id may be used again and runs. */
+    @Test
+    void failedRequestIsForgottenAndTheIdRunsAgain() throws Exception {
+        var id = UUID.randomUUID();
+        b.rejectAdds = true;
+
+        var failed = migration.migrate(id, ENTITY, a, b).get(5, TimeUnit.SECONDS);
+        assertFalse(failed.success());
+        assertTrue(a.holds(ENTITY), "the failed migration was rolled back");
+
+        b.rejectAdds = false;
+        var retried = migration.migrate(id, ENTITY, a, b).get(5, TimeUnit.SECONDS);
+
+        assertTrue(retried.success(), "the failure must not be stored under the id: " + retried.reason());
+        assertTrue(b.holds(ENTITY) && !a.holds(ENTITY));
+    }
+
+    /** A stored success lasts the store's time to live; after it the id is a new request. */
+    @Test
+    void storedSuccessExpiresAfterTheTimeToLive() throws Exception {
+        var store = new IdempotencyStore(60_000L);
+        store.setClock(clock);
+        var id = UUID.randomUUID();
+        var m = new CrossProcessMigration(store, new MigrationMetrics(), MigrationConfig.defaults());
+        m.setClock(clock);
+        try {
+            assertTrue(m.migrate(id, ENTITY, a, b).get(5, TimeUnit.SECONDS).success());
+            clock.advance(59_000L);
+            assertSame(m.migrate(id, ENTITY, a, b).get(5, TimeUnit.SECONDS),
+                       m.migrate(id, ENTITY, a, b).get(5, TimeUnit.SECONDS), "within the TTL it is stored");
+            assertEquals(1, b.addCalls.get());
+
+            clock.advance(2_000L);
+            var again = m.migrate(id, ENTITY, b, a).get(5, TimeUnit.SECONDS);
+
+            assertTrue(again.success(), "past the TTL the id is a new request: " + again.reason());
+            assertTrue(a.holds(ENTITY) && !b.holds(ENTITY), "and it ran");
+        } finally {
+            m.stop();
+        }
+    }
+
+    /** An in-flight request: a repeat of its id joins the same future instead of starting another. */
+    @Test
+    void repeatOfAnInFlightRequestJoinsTheSameFuture() {
+        var id = UUID.randomUUID();
+        var first = dedup.claimRequest(id);
+        var second = dedup.claimRequest(id);
+
+        assertTrue(first.owner());
+        assertFalse(second.owner());
+        assertSame(first.future(), second.future());
+
+        var failure = MigrationResult.failure(ENTITY, "X");
+        first.future().complete(failure);
+        dedup.completeRequest(id, failure);
+        var afterFailure = dedup.claimRequest(id);
+        assertTrue(afterFailure.owner(), "a failed request is forgotten");
+    }
+
+    /** A bubble with no entity store in this process: the migration fails loudly and the request is forgotten. */
+    @Test
+    void sourceThatIsNotAnEntityStoreFailsAndTheRequestCanBeRetried() throws Exception {
+        var plain = new PlainBubble();
+        var id = UUID.randomUUID();
+
+        var result = migration.migrate(id, ENTITY, plain, b).get(5, TimeUnit.SECONDS);
+        assertFalse(result.success());
+        assertEquals("NO_ENTITY_STORE", result.reason());
+
+        var retry = migration.migrate(id, ENTITY, a, b).get(5, TimeUnit.SECONDS);
+        assertTrue(retry.success(), "the failed request left nothing under its id: " + retry.reason());
+    }
+
+    /** A bubble that is not an EntityStoreOperations. */
     private static final class PlainBubble implements BubbleReference {
         private final UUID id = UUID.randomUUID();
 
@@ -131,25 +251,5 @@ class CrossProcessMigrationIdempotencyTest {
         @Override public UUID getBubbleId() { return id; }
         @Override public Point3d getPosition() { return new Point3d(); }
         @Override public Set<UUID> getNeighbors() { return new HashSet<>(); }
-    }
-
-    /**
-     * Pins today's behavior through the production stub branches: with no EntityStoreOperations nothing
-     * reports whether the entity is at the source, so PREPARE assumes removal succeeded. With the key
-     * released on success, a repeat of a completed migration is not stopped by anything and re-executes.
-     * Whether a request id should make the repeat a no-op is a protocol decision for the owner.
-     */
-    @Test
-    void repeatOfCompletedMigrationReExecutesWhenSourceIsNotAnEntityStore() throws Exception {
-        var plainSource = new PlainBubble();
-        var plainDest = new PlainBubble();
-
-        var first = migration.migrate(ENTITY, plainSource, plainDest).get(5, TimeUnit.SECONDS);
-        var repeat = migration.migrate(ENTITY, plainSource, plainDest).get(5, TimeUnit.SECONDS);
-
-        assertTrue(first.success());
-        assertTrue(repeat.success(), "the repeat re-executes: nothing rejects it, got " + repeat.reason());
-        assertEquals(2, metrics.getSuccessfulMigrations());
-        assertEquals(0, metrics.getDuplicatesRejected());
     }
 }

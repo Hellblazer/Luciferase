@@ -19,6 +19,10 @@ package com.hellblazer.luciferase.simulation.distributed.migration;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.hellblazer.luciferase.simulation.entity.EntityType;
+
+import javax.vecmath.Point3d;
+import javax.vecmath.Vector3f;
 
 import java.util.UUID;
 
@@ -36,8 +40,9 @@ import java.util.UUID;
  * Used by MigrationLogPersistence to record transactions in WAL.
  * On process restart, incomplete transactions are recovered and resolved.
  * <p>
- * Note: The snapshot is stored in a Jackson-serializable form (without Point3d).
- * For full entity restoration, recovery reads from source bubble state.
+ * Note: The snapshot is stored in a Jackson-serializable form: position, velocity, type, sensing radius and
+ * the content when it is a String or the entity type. {@link MigrationRecovery} rebuilds the entity from it
+ * when neither bubble holds it (Luciferase-jv5rh).
  *
  * @param transactionId    Unique transaction identifier (UUID)
  * @param entityId         String identifier of entity being migrated
@@ -99,27 +104,60 @@ public record TransactionState(
     public enum MigrationPhase {
         PREPARE,  // Entity removed from source, awaiting commit
         COMMIT,   // Entity added to destination, migration complete
-        ABORT     // Entity rolled back to source
+        ABORT,    // Entity rolled back to source
+        /**
+         * Resolved but needing an operator: the rollback failed or the outcome of the removal is unknown,
+         * so the entity may be in no bubble. Written by the coordinator in place of leaving the PREPARE
+         * dangling; {@code MigrationLogPersistence.loadIncomplete()} does not return these and
+         * {@code loadOrphaned()} does.
+         */
+        ORPHANED
     }
 
     /**
-     * Jackson-serializable snapshot of essential entity state for WAL storage.
+     * Jackson-serializable snapshot of the entity for WAL storage.
      * <p>
-     * Stores only fields that Jackson can serialize (no Point3d).
-     * Position is not persisted - recovery restores entity from source bubble state.
+     * Holds what recovery needs to put the entity back when no bubble holds it: position, velocity, type,
+     * sensing radius and added time, and the content when it can be written without guessing. Content is
+     * written only when it is a {@code String} or the entity's {@link EntityType}; any other content class
+     * is recorded by name in {@code contentKind} ("UNSUPPORTED:&lt;class&gt;") and is not rebuilt (a
+     * {@code toString()} stand-in would be a silent collapse, RDR-004).
      *
      * @param entityId          Entity identifier
      * @param authorityBubbleId Authority bubble (for epoch tracking)
      * @param epoch             Entity epoch at snapshot time
      * @param version           Entity version within epoch
      * @param timestamp         Snapshot creation timestamp
+     * @param posX              Position x, null when the snapshot had no position
+     * @param posY              Position y
+     * @param posZ              Position z
+     * @param content           Content text when {@code contentKind} is STRING, otherwise null
+     * @param contentKind       NONE, STRING, TYPE (the content is the entity's type) or UNSUPPORTED:&lt;class&gt;;
+     *                          null in a record written before this field existed, read as NONE
+     * @param velX              Velocity x, null in a record written before velocity was kept (read as zero)
+     * @param velY              Velocity y
+     * @param velZ              Velocity z
+     * @param type              {@link EntityType} name, or null
+     * @param sensingRadius     Sensing radius, zero or positive
+     * @param addedBucket       Simulation time the entity was first added
      */
     public record SerializedSnapshot(
         String entityId,
         UUID authorityBubbleId,
         long epoch,
         long version,
-        long timestamp
+        long timestamp,
+        Double posX,
+        Double posY,
+        Double posZ,
+        String content,
+        String contentKind,
+        Float velX,
+        Float velY,
+        Float velZ,
+        String type,
+        float sensingRadius,
+        long addedBucket
     ) {
         @JsonCreator
         public SerializedSnapshot(
@@ -127,22 +165,98 @@ public record TransactionState(
             @JsonProperty("authorityBubbleId") UUID authorityBubbleId,
             @JsonProperty("epoch") long epoch,
             @JsonProperty("version") long version,
-            @JsonProperty("timestamp") long timestamp
+            @JsonProperty("timestamp") long timestamp,
+            @JsonProperty("posX") Double posX,
+            @JsonProperty("posY") Double posY,
+            @JsonProperty("posZ") Double posZ,
+            @JsonProperty("content") String content,
+            @JsonProperty("contentKind") String contentKind,
+            @JsonProperty("velX") Float velX,
+            @JsonProperty("velY") Float velY,
+            @JsonProperty("velZ") Float velZ,
+            @JsonProperty("type") String type,
+            @JsonProperty("sensingRadius") float sensingRadius,
+            @JsonProperty("addedBucket") long addedBucket
         ) {
             this.entityId = entityId;
             this.authorityBubbleId = authorityBubbleId;
             this.epoch = epoch;
             this.version = version;
             this.timestamp = timestamp;
+            this.posX = posX;
+            this.posY = posY;
+            this.posZ = posZ;
+            this.content = content;
+            this.contentKind = contentKind;
+            this.velX = velX;
+            this.velY = velY;
+            this.velZ = velZ;
+            this.type = type;
+            this.sensingRadius = sensingRadius;
+            this.addedBucket = addedBucket;
+        }
+
+        /** An identity-only snapshot: no position, content or motion state. */
+        public SerializedSnapshot(String entityId, UUID authorityBubbleId, long epoch, long version,
+                                  long timestamp) {
+            this(entityId, authorityBubbleId, epoch, version, timestamp, null, null, null, null, "NONE", null, null,
+                 null, null, 0f, 0L);
         }
 
         /**
-         * Project a full {@link EntitySnapshot} into the Jackson-serializable form,
-         * dropping the non-serializable {@code Point3d position} and {@code content}.
+         * Project a full {@link EntitySnapshot} into the Jackson-serializable form.
          */
         public static SerializedSnapshot from(EntitySnapshot snapshot) {
-            return new SerializedSnapshot(snapshot.entityId(), snapshot.authorityBubbleId(),
-                                          snapshot.epoch(), snapshot.version(), snapshot.timestamp());
+            var position = snapshot.position();
+            var velocity = snapshot.velocity();
+            String text = null;
+            String kind;
+            var content = snapshot.content();
+            if (content == null) {
+                kind = "NONE";
+            } else if (content instanceof String str) {
+                text = str;
+                kind = "STRING";
+            } else if (content instanceof EntityType) {
+                kind = "TYPE";
+            } else {
+                kind = "UNSUPPORTED:" + content.getClass().getName();
+            }
+            return new SerializedSnapshot(snapshot.entityId(), snapshot.authorityBubbleId(), snapshot.epoch(),
+                                          snapshot.version(), snapshot.timestamp(),
+                                          position == null ? null : position.x,
+                                          position == null ? null : position.y,
+                                          position == null ? null : position.z,
+                                          text, kind, velocity.x, velocity.y, velocity.z,
+                                          snapshot.type() == null ? null : snapshot.type().name(),
+                                          snapshot.sensingRadius(), snapshot.addedBucket());
+        }
+
+        /**
+         * Rebuild the entity snapshot, or return null when the record cannot place the entity: no
+         * position, or content of a class the WAL does not write.
+         */
+        public EntitySnapshot toEntitySnapshot() {
+            if (posX == null || posY == null || posZ == null) {
+                return null;
+            }
+            var entityType = type == null ? null : EntityType.valueOf(type);
+            Object rebuilt;
+            var kindName = contentKind == null ? "NONE" : contentKind;
+            switch (kindName) {
+                case "STRING" -> rebuilt = content;
+                case "TYPE" -> rebuilt = entityType;
+                case "NONE" -> rebuilt = null;
+                default -> {
+                    return null;
+                }
+            }
+            if (kindName.equals("TYPE") && entityType == null) {
+                return null;
+            }
+            var velocity = new Vector3f(velX == null ? 0f : velX, velY == null ? 0f : velY, velZ == null ? 0f : velZ);
+            return new EntitySnapshot(entityId, new Point3d(posX, posY, posZ), rebuilt, authorityBubbleId, epoch,
+                                      version, timestamp, velocity, entityType, sensingRadius, addedBucket);
         }
     }
 }

@@ -312,7 +312,9 @@ class CrossProcessMigrationEntityLifecycleTest {
             MigrationConfig.defaults(),
             state -> {}, // walRecordPrepare
             txnId -> {}, // walRecordCommit
-            txnId -> {}  // walRecordAbort
+            txnId -> {}, // walRecordAbort
+            (txnId, reason) -> {}, // walRecordOrphaned
+            id -> {}  // recordUnresolvedWal
         );
 
         // Back-date phaseStartTime to 6 minutes ago (well past the 5-min orphan threshold).

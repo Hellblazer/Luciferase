@@ -485,7 +485,17 @@ public class MessageConverter {
             strUuid(tm.tokNonce()));
     }
 
-    private static String snapEntityId(EntitySnapshot s) { return s == null ? null : s.entityId(); }
+    private static String snapEntityId(EntitySnapshot s) {
+        if (s != null && s.hasMotionState()) {
+            // The transport message has no slot for velocity, type, sensing radius or the added time. Dropping
+            // them would move the entity as a different one (Luciferase-zzhsv), so refuse until the message
+            // carries them.
+            throw new IllegalArgumentException(
+                "EntitySnapshot of " + s.entityId() + " carries velocity, type, sensing radius or added time, which "
+                + "the transport message cannot carry yet; silent loss is forbidden (Luciferase-zzhsv)");
+        }
+        return s == null ? null : s.entityId();
+    }
     private static Double snapX(EntitySnapshot s) { return (s == null || s.position() == null) ? null : s.position().getX(); }
     private static Double snapY(EntitySnapshot s) { return (s == null || s.position() == null) ? null : s.position().getY(); }
     private static Double snapZ(EntitySnapshot s) { return (s == null || s.position() == null) ? null : s.position().getZ(); }

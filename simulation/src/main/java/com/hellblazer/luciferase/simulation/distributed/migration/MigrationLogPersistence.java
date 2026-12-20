@@ -196,6 +196,67 @@ public class MigrationLogPersistence {
     }
 
     /**
+     * Record that a transaction ended with the entity possibly in no bubble: the rollback failed, or whether
+     * the removal happened is unknown (Luciferase-jv5rh). The PREPARE record is kept (it holds the entity's
+     * snapshot); this record resolves it as needing an operator, so {@link #loadIncomplete()} no longer
+     * returns it and {@link #loadOrphaned()} does.
+     *
+     * @param transactionId Transaction UUID to mark as orphaned
+     * @param reason        Why, for the operator (no quotes or control characters are needed; they are escaped)
+     * @throws IOException If write fails
+     */
+    public void recordOrphaned(UUID transactionId, String reason) throws IOException {
+        lock.writeLock().lock();
+        try {
+            var node = mapper.createObjectNode();
+            node.put("transactionId", transactionId.toString());
+            node.put("phase", "ORPHANED");
+            node.put("reason", reason == null ? "" : reason);
+            appendDurable(mapper.writeValueAsString(node));
+            log.trace("Recorded ORPHANED for transaction {}", transactionId);
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * A transaction recorded as ORPHANED: its PREPARE record and the reason.
+     *
+     * @param state  The PREPARE record, with the entity's snapshot
+     * @param reason Why the coordinator gave the transaction up
+     */
+    public record OrphanedTransaction(TransactionState state, String reason) {
+    }
+
+    /**
+     * The transactions recorded as ORPHANED and not later resolved by an ABORT or COMMIT record: the ones an
+     * operator, or {@link MigrationRecovery} when a bubble can take the entity, has still to settle.
+     *
+     * @return orphaned transactions with their PREPARE records
+     * @throws IOException If read fails or the WAL has interior corruption (see {@link #loadIncomplete()})
+     */
+    public List<OrphanedTransaction> loadOrphaned() throws IOException {
+        lock.readLock().lock();
+        try {
+            var scan = scan();
+            var result = new ArrayList<OrphanedTransaction>();
+            for (var entry : scan.orphaned.entrySet()) {
+                var state = scan.transactions.get(entry.getKey());
+                if (state != null && !scan.completed.contains(entry.getKey())) {
+                    result.add(new OrphanedTransaction(state, entry.getValue()));
+                }
+            }
+            return result;
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /** What one pass over the WAL found. */
+    private record Scan(Map<UUID, TransactionState> transactions, Set<UUID> completed, Map<UUID, String> orphaned) {
+    }
+
+    /**
      * Load incomplete transactions from WAL for crash recovery.
      * <p>
      * Scans WAL and returns only transactions in PREPARE state that don't have
@@ -221,11 +282,32 @@ public class MigrationLogPersistence {
     public List<TransactionState> loadIncomplete() throws IOException {
         lock.readLock().lock();
         try {
+            var scan = scan();
+            // Return only PREPARE transactions with no COMMIT, ABORT or ORPHANED record
+            var incomplete = new ArrayList<TransactionState>();
+            for (var entry : scan.transactions.entrySet()) {
+                if (!scan.completed.contains(entry.getKey()) && !scan.orphaned.containsKey(entry.getKey())) {
+                    incomplete.add(entry.getValue());
+                }
+            }
+
+            log.info("Loaded {} incomplete transactions from WAL (total: {}, completed: {}, orphaned: {})",
+                     incomplete.size(), scan.transactions.size(), scan.completed.size(), scan.orphaned.size());
+            return incomplete;
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /** One pass over the WAL; the caller holds the read lock. */
+    private Scan scan() throws IOException {
+        {
             var transactions = new HashMap<UUID, TransactionState>();
             var completed = new HashSet<UUID>();
+            var orphaned = new HashMap<UUID, String>();
 
             if (!Files.exists(walFile)) {
-                return List.of();  // No WAL file yet
+                return new Scan(transactions, completed, orphaned);  // No WAL file yet
             }
 
             // Physical-position torn-tail discipline (Luciferase-7wzml.198 S3 fix):
@@ -281,6 +363,9 @@ public class MigrationLogPersistence {
                                phase == TransactionState.MigrationPhase.ABORT) {
                         // Mark as completed/aborted
                         completed.add(txnId);
+                    } else if (phase == TransactionState.MigrationPhase.ORPHANED) {
+                        var reason = jsonObject.get("reason");
+                        orphaned.put(txnId, reason == null ? "" : reason.asText());
                     }
                 } catch (Exception e) {
                     if (isTornTailCandidate) {
@@ -302,19 +387,7 @@ public class MigrationLogPersistence {
                 }
             }
 
-            // Filter: Return only PREPARE transactions not in completed set
-            var incomplete = new ArrayList<TransactionState>();
-            for (var entry : transactions.entrySet()) {
-                if (!completed.contains(entry.getKey())) {
-                    incomplete.add(entry.getValue());
-                }
-            }
-
-            log.info("Loaded {} incomplete transactions from WAL (total: {}, completed: {})",
-                     incomplete.size(), transactions.size(), completed.size());
-            return incomplete;
-        } finally {
-            lock.readLock().unlock();
+            return new Scan(transactions, completed, orphaned);
         }
     }
 

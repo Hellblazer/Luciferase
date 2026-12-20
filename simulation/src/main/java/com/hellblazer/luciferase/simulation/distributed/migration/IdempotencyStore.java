@@ -22,6 +22,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -75,6 +76,29 @@ public class IdempotencyStore {
     }
 
     /**
+     * A migration request: its future, and when it completed ({@code -1} while it runs, or before the
+     * completion has been recorded).
+     */
+    private static final class RequestEntry {
+        final CompletableFuture<MigrationResult> future = new CompletableFuture<>();
+        volatile long completedAt = -1L;
+
+        boolean succeeded() {
+            return future.isDone() && !future.isCompletedExceptionally() && future.join().success();
+        }
+    }
+
+    /**
+     * The answer to {@link #claimRequest}.
+     *
+     * @param future the request's future: the caller's to complete when {@code owner}, otherwise the first
+     *               request's, to return
+     * @param owner  true when the caller is the first to claim the id and must run the migration
+     */
+    public record RequestClaim(CompletableFuture<MigrationResult> future, boolean owner) {
+    }
+
+    /**
      * Statistics record for monitoring store performance.
      *
      * @param tokensStored       Number of unique tokens stored
@@ -86,6 +110,9 @@ public class IdempotencyStore {
 
     // Token storage: UUID -> TokenEntry
     private final ConcurrentHashMap<UUID, TokenEntry> tokens;
+
+    // Migration requests by the caller's request id (Luciferase-x42ck)
+    private final ConcurrentHashMap<UUID, RequestEntry> requests = new ConcurrentHashMap<>();
 
     // TTL in milliseconds
     private final long ttlMs;
@@ -199,6 +226,60 @@ public class IdempotencyStore {
     }
 
     /**
+     * Claim a migration request id (Luciferase-x42ck).
+     * <p>
+     * The first claim of an id owns the request and gets a future to complete. A claim of an id that is
+     * running, or that succeeded less than the TTL ago, gets that request's future. A claim of an id that
+     * failed, or whose success is older than the TTL, starts a new request.
+     *
+     * @param requestId the caller's id, stable across its retries
+     * @return the future, and whether the caller must run the migration
+     */
+    public RequestClaim claimRequest(UUID requestId) {
+        var now = clock.currentTimeMillis();
+        var claim = new RequestClaim[1];
+        requests.compute(requestId, (id, existing) -> {
+            if (existing != null && reusable(existing, now)) {
+                claim[0] = new RequestClaim(existing.future, false);
+                return existing;
+            }
+            var fresh = new RequestEntry();
+            claim[0] = new RequestClaim(fresh.future, true);
+            return fresh;
+        });
+        return claim[0];
+    }
+
+    private boolean reusable(RequestEntry entry, long now) {
+        if (!entry.future.isDone()) {
+            return true;
+        }
+        if (!entry.succeeded()) {
+            return false;
+        }
+        var completedAt = entry.completedAt;
+        return completedAt < 0 || (now - completedAt) <= ttlMs;
+    }
+
+    /**
+     * Record how a claimed request ended: a success is kept for the TTL and returned to repeats of the id; a
+     * failure, or no result, is forgotten so that the id can be used again.
+     *
+     * @param requestId the id passed to {@link #claimRequest}
+     * @param result    the result the request's future completed with, or null if it completed exceptionally
+     */
+    public void completeRequest(UUID requestId, MigrationResult result) {
+        var now = clock.currentTimeMillis();
+        requests.computeIfPresent(requestId, (id, entry) -> {
+            if (result != null && result.success() && entry.future.isDone()) {
+                entry.completedAt = now;
+                return entry;
+            }
+            return entry.future.isDone() ? null : entry;
+        });
+    }
+
+    /**
      * Release the migration key that {@code token} acquired (for retry after failure, or on success).
      * <p>
      * Conditional on ownership: the key is removed only if it was stored by this very token. A migration
@@ -269,6 +350,19 @@ public class IdempotencyStore {
             }
         }
 
+        // Migration requests: forget the failed ones and the successes older than the TTL
+        requests.entrySet().removeIf(entry -> {
+            var value = entry.getValue();
+            if (!value.future.isDone()) {
+                return false;
+            }
+            if (!value.succeeded() || (value.completedAt >= 0 && (currentTime - value.completedAt) > ttlMs)) {
+                tokensExpired.incrementAndGet();
+                return true;
+            }
+            return false;
+        });
+
         if (removed > 0) {
             log.debug("Cleanup complete: removed {} expired tokens, {} tokens remain", removed, tokens.size());
         }
@@ -297,6 +391,7 @@ public class IdempotencyStore {
      */
     public void clear() {
         tokens.clear();
+        requests.clear();
         tokensStored.set(0);
         duplicatesRejected.set(0);
         tokensExpired.set(0);

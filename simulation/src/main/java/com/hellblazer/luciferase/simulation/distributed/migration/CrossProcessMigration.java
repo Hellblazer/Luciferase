@@ -99,6 +99,8 @@ public class CrossProcessMigration implements AutoCloseable {
     private final        Map<UUID, com.hellblazer.luciferase.simulation.distributed.migration.MigrationTransaction> activeTransactions = new ConcurrentHashMap<>();
     // Phase 2C: Orphaned entity tracking for rollback failure observability
     private final        Set<String>           orphanedEntityIds                                                    = ConcurrentHashMap.newKeySet();
+    // Luciferase-jv5rh: entities whose WAL resolution record could not be written; their PREPARE stays open
+    private final        Set<String>           unresolvedWalEntityIds                                               = ConcurrentHashMap.newKeySet();
     // Phase 4.2.2: Prime-Mover controller for event-driven execution
     private final        RealTimeController    controller;
     // Luciferase-77tn: Track active entities with strong references for lifecycle management
@@ -236,11 +238,11 @@ public class CrossProcessMigration implements AutoCloseable {
     }
 
     /**
-     * Migrate an entity from source to destination bubble (event-driven).
+     * Migrate an entity from source to destination bubble, as a new request.
      * <p>
-     * Phase 4.2.2: Uses Prime-Mover @Entity for non-blocking execution.
-     * Thread-safe. Uses per-entity locking to prevent concurrent migrations
-     * of the same entity (C1).
+     * Each call is a request of its own, with a fresh id: a caller that retries after a lost reply cannot be
+     * told from a new request. A caller that retries passes the same id each time to
+     * {@link #migrate(UUID, String, BubbleReference, BubbleReference)}.
      *
      * @param entityId Entity identifier
      * @param source   Source bubble reference
@@ -249,6 +251,34 @@ public class CrossProcessMigration implements AutoCloseable {
      * @throws IllegalArgumentException if validation fails (Byzantine protection)
      */
     public CompletableFuture<MigrationResult> migrate(String entityId, BubbleReference source, BubbleReference dest) {
+        return migrate(UUID.randomUUID(), entityId, source, dest);
+    }
+
+    /**
+     * Migrate an entity from source to destination bubble (event-driven), as the request named by
+     * {@code migrationId} (Luciferase-x42ck).
+     * <p>
+     * The id is the caller's, stable across its retries. A repeat of an id returns the first request's
+     * future: the same result when it is still running, and for the {@linkplain IdempotencyStore time to
+     * live} (five minutes by default) after it succeeded the stored success, without running again. So a
+     * retry after a lost reply moves nothing twice, and a delayed duplicate of A to B that arrives after
+     * B to A has brought the entity back does not move it again. A request that failed is forgotten, and
+     * its id may be used again. A to B, B to A, A to B are three requests with three ids.
+     * <p>
+     * Phase 4.2.2: Uses Prime-Mover @Entity for non-blocking execution.
+     * Thread-safe. Uses per-entity locking to prevent concurrent migrations
+     * of the same entity (C1).
+     *
+     * @param migrationId Request id, stable across the caller's retries of this migration
+     * @param entityId    Entity identifier
+     * @param source      Source bubble reference
+     * @param dest        Destination bubble reference
+     * @return CompletableFuture with MigrationResult (completed asynchronously)
+     * @throws IllegalArgumentException if validation fails (Byzantine protection)
+     */
+    public CompletableFuture<MigrationResult> migrate(UUID migrationId, String entityId, BubbleReference source,
+                                                      BubbleReference dest) {
+        Objects.requireNonNull(migrationId, "migrationId must not be null");
         // Byzantine input validation (Luciferase-brtp)
         Objects.requireNonNull(entityId, "entityId must not be null");
         Objects.requireNonNull(source, "source must not be null");
@@ -267,8 +297,18 @@ public class CrossProcessMigration implements AutoCloseable {
                 String.format("source and dest must be different (self-migration not allowed): %s", source));
         }
 
-        // Create future to be completed by entity
-        var future = new CompletableFuture<MigrationResult>();
+        // Luciferase-x42ck: a repeat of a request id gets the first request's future
+        var claim = dedup.claimRequest(migrationId);
+        if (!claim.owner()) {
+            log.debug("Migration request {} for entity {} repeated; returning the first request's result",
+                      migrationId, entityId);
+            return claim.future();
+        }
+
+        // The claimed future is completed by the entity; completing it stores a success for the TTL and
+        // forgets a failure
+        var future = claim.future();
+        future.whenComplete((result, exception) -> dedup.completeRequest(migrationId, result));
 
         // C1: Get or create migration lock for this entity (BUG-004 FIX: uses WeakReference)
         var lock = getLockForEntity(entityId);
@@ -295,7 +335,9 @@ public class CrossProcessMigration implements AutoCloseable {
             config,  // Luciferase-65qu: Pass timeout configuration
             this::walRecordPrepare,  // Luciferase-0frcy.30: WAL crash-recovery hooks
             this::walRecordCommit,
-            this::walRecordAbort
+            this::walRecordAbort,
+            this::walRecordOrphaned,
+            unresolvedWalEntityIds::add
         );
 
         // Luciferase-77tn: Track entity with strong reference for lifecycle management
@@ -350,7 +392,8 @@ public class CrossProcessMigration implements AutoCloseable {
 
     /**
      * Luciferase-0frcy.30: record COMMIT to the WAL after the entity has been added to the
-     * destination. A COMMIT record prevents recovery from rolling the transaction back.
+     * destination. A COMMIT record prevents recovery from rolling the transaction back. A failed write is
+     * thrown to the entity, which retries it once and counts it as unresolved (Luciferase-jv5rh).
      */
     private void walRecordCommit(UUID transactionId) {
         if (walPersistence == null) {
@@ -359,15 +402,13 @@ public class CrossProcessMigration implements AutoCloseable {
         try {
             walPersistence.recordCommit(transactionId);
         } catch (IOException e) {
-            // The migration already succeeded on the destination; a failure to durably record
-            // COMMIT is non-fatal (recovery would, at worst, re-validate the destination).
-            log.error("WAL recordCommit failed for txn {}: {}", transactionId, e.getMessage(), e);
+            throw new UncheckedIOException("WAL recordCommit failed for txn " + transactionId, e);
         }
     }
 
     /**
-     * Luciferase-0frcy.30: record ABORT to the WAL after rollback so recovery treats the
-     * transaction as resolved.
+     * Luciferase-0frcy.30: record ABORT to the WAL once the entity is back at the source, so recovery treats
+     * the transaction as resolved. A failed write is thrown to the entity, which counts it as unresolved.
      */
     private void walRecordAbort(UUID transactionId) {
         if (walPersistence == null) {
@@ -376,10 +417,35 @@ public class CrossProcessMigration implements AutoCloseable {
         try {
             walPersistence.recordAbort(transactionId);
         } catch (IOException e) {
-            log.error("WAL recordAbort failed for txn {}: {}", transactionId, e.getMessage(), e);
+            throw new UncheckedIOException("WAL recordAbort failed for txn " + transactionId, e);
         }
     }
 
+    /**
+     * Luciferase-jv5rh: record ORPHANED to the WAL when the rollback failed or the outcome of the removal or
+     * the add is unknown, so the transaction is resolved as needing an operator instead of left dangling.
+     */
+    private void walRecordOrphaned(UUID transactionId, String reason) {
+        if (walPersistence == null) {
+            return;
+        }
+        try {
+            walPersistence.recordOrphaned(transactionId, reason);
+        } catch (IOException e) {
+            throw new UncheckedIOException("WAL recordOrphaned failed for txn " + transactionId, e);
+        }
+    }
+
+    /**
+     * Luciferase-jv5rh: ids of entities whose WAL resolution record (COMMIT, ABORT or ORPHANED) could not be
+     * written. Their PREPARE stays open in the WAL; {@link MigrationRecovery#recover()} settles them by asking
+     * the bubbles' entity stores. A non-empty set means the WAL needs attention.
+     *
+     * @return a copy of the entity ids
+     */
+    public Set<String> getUnresolvedWalEntities() {
+        return Set.copyOf(unresolvedWalEntityIds);
+    }
 
     /**
      * Get active transaction count (for monitoring).
@@ -600,6 +666,15 @@ public class CrossProcessMigration implements AutoCloseable {
         private       IdempotencyToken                    token;
         private       UUID                                txnId;
         private       String                              abortReason; // Track why we're aborting
+        // prepare() checks that source and dest are EntityStoreOperations before anything else. The entity holds
+        // no field or parameter of that type: the PrimeMover transform cannot resolve it there, only in a local.
+        // Luciferase-jv5rh: where the migration is, so a failure path can say what happened to the entity
+        private       boolean                             prepareLogged;   // the WAL holds this transaction's PREPARE
+        private       boolean                             removeAttempted; // removeEntity was called: the entity may have left
+        private       boolean                             removedFromSource;
+        private       boolean                             destAcked;       // the destination holds the entity: the commit point
+        private       boolean                             completed;       // the lock is released and the future completed
+        private       boolean                             failureRecorded;
 
         // Dependencies (via suppliers/callbacks)
         private final LongSupplier                        clockSupplier;
@@ -619,6 +694,9 @@ public class CrossProcessMigration implements AutoCloseable {
         private final java.util.function.Consumer<TransactionState> walRecordPrepare;
         private final java.util.function.Consumer<UUID>             walRecordCommit;
         private final java.util.function.Consumer<UUID>             walRecordAbort;
+        // Luciferase-jv5rh: the ORPHANED tombstone, and the count of WAL records that could not be written
+        private final java.util.function.BiConsumer<UUID, String>   walRecordOrphaned;
+        private final java.util.function.Consumer<String>           recordUnresolvedWal;
 
         public CrossProcessMigrationEntity(
             String entityId,
@@ -641,7 +719,9 @@ public class CrossProcessMigration implements AutoCloseable {
             MigrationConfig config,  // Luciferase-65qu: Timeout configuration
             java.util.function.Consumer<TransactionState> walRecordPrepare,  // Luciferase-0frcy.30
             java.util.function.Consumer<UUID> walRecordCommit,
-            java.util.function.Consumer<UUID> walRecordAbort
+            java.util.function.Consumer<UUID> walRecordAbort,
+            java.util.function.BiConsumer<UUID, String> walRecordOrphaned,  // Luciferase-jv5rh
+            java.util.function.Consumer<String> recordUnresolvedWal
         ) {
             this.entityId = entityId;
             this.source = source;
@@ -664,6 +744,8 @@ public class CrossProcessMigration implements AutoCloseable {
             this.walRecordPrepare = walRecordPrepare;  // Luciferase-0frcy.30
             this.walRecordCommit = walRecordCommit;
             this.walRecordAbort = walRecordAbort;
+            this.walRecordOrphaned = walRecordOrphaned;
+            this.recordUnresolvedWal = recordUnresolvedWal;
         }
 
         /**
@@ -694,7 +776,7 @@ public class CrossProcessMigration implements AutoCloseable {
                 try {
                     checkAndStoreMigration.accept(token);
                     // If we get here, it's not a duplicate - proceed
-                    prepare();
+                    runGuarded();
                 } catch (IllegalStateException e) {
                     // Duplicate migration
                     recordDuplicateRejection.run();
@@ -721,6 +803,44 @@ public class CrossProcessMigration implements AutoCloseable {
         }
 
         /**
+         * Runs PREPARE (and through it COMMIT and ABORT) so that nothing escapes without the lock released and the
+         * future completed. The phases catch {@code Exception}; an {@code Error} (out of memory, a stack
+         * overflow) would pass them with the lock held and the caller waiting forever (Luciferase-jv5rh).
+         */
+        private void runGuarded() {
+            try {
+                prepare();
+            } catch (Error e) {
+                settleAfterError(e);
+                throw e;
+            }
+        }
+
+        /** Finish the migration after an {@code Error} stopped a phase: forward if the destination holds the entity. */
+        private void settleAfterError(Error error) {
+            if (completed) {
+                return;
+            }
+            if (destAcked) {
+                log.error("Error after the destination acknowledged entity {} (txn={}); completing as success",
+                          entityId, txnId, error);
+                succeedAndUnlock(0L);
+                return;
+            }
+            log.error("Error during migration of entity {} (txn={}); the lock is released and the outcome reported",
+                      entityId, txnId, error);
+            if (removeAttempted) {
+                // The removal may have happened, and the destination did not acknowledge: the entity may be in
+                // no bubble. Say so; MigrationRecovery asks the stores and settles it.
+                orphan("INTERNAL_ERROR: " + error);
+            } else {
+                resolveHome();
+            }
+            recordFailureOnce("INTERNAL_ERROR");
+            failAndUnlock("INTERNAL_ERROR");
+        }
+
+        /**
          * PREPARE state: Remove entity from source.
          */
         private void prepare() {
@@ -728,19 +848,33 @@ public class CrossProcessMigration implements AutoCloseable {
                 // Validate destination
                 if (dest == null || dest.getBubbleId() == null) {
                     log.warn("Destination null for entity {}", entityId);
-                    recordFailure.accept("DESTINATION_NULL");
+                    recordFailureOnce("DESTINATION_NULL");
                     failAndUnlock("UNREACHABLE");
                     return;
                 }
 
-                // Check if destination is reachable (for testing)
-                if (dest instanceof EntityStoreOperations testDest) {
-                    if (!testDest.isReachable()) {
-                        log.warn("Destination unreachable for entity {}", entityId);
-                        recordFailure.accept("DESTINATION_UNREACHABLE");
-                        failAndUnlock("UNREACHABLE");
-                        return;
-                    }
+                // Both bubbles must expose an entity store. The remote proxy does not: removing and adding
+                // across processes needs a remote participant that answers the 2PC messages, and none exists
+                // (Luciferase-ut59r). Say so and touch nothing, instead of reporting a migration that moved
+                // no entity (Luciferase-jv5rh).
+                if (!(source instanceof EntityStoreOperations)
+                    || !(dest instanceof EntityStoreOperations)) {
+                    log.error("Migration of entity {} refused: {} has no entity store in this process. Cross-process "
+                              + "migration needs a remote 2PC participant (Luciferase-ut59r); only bubbles that "
+                              + "implement EntityStoreOperations, such as LocalBubbleReference, can take part",
+                              entityId, source instanceof EntityStoreOperations ? "destination " + dest.getBubbleId()
+                                                                              : "source " + source.getBubbleId());
+                    recordFailureOnce("NO_ENTITY_STORE");
+                    failAndUnlock("NO_ENTITY_STORE");
+                    return;
+                }
+
+                // Check if destination is reachable
+                if (!((EntityStoreOperations) dest).isReachable()) {
+                    log.warn("Destination unreachable for entity {}", entityId);
+                    recordFailureOnce("DESTINATION_UNREACHABLE");
+                    failAndUnlock("UNREACHABLE");
+                    return;
                 }
 
                 // Create snapshot and transaction ID
@@ -758,10 +892,11 @@ public class CrossProcessMigration implements AutoCloseable {
                         TransactionState.SerializedSnapshot.from(snapshot),
                         token != null ? token.toUUID() : null,
                         TransactionState.MigrationPhase.PREPARE, clockSupplier.getAsLong()));
+                    prepareLogged = true;
                 } catch (RuntimeException walEx) {
                     log.error("WAL PREPARE record failed for entity {} (txn={}); aborting before removal: {}",
                               entityId, txnId, walEx.getMessage(), walEx);
-                    recordFailure.accept("WAL_PREPARE_FAILED");
+                    recordFailureOnce("WAL_PREPARE_FAILED");
                     failAndUnlock("WAL_PREPARE_FAILED");
                     return;
                 }
@@ -769,39 +904,39 @@ public class CrossProcessMigration implements AutoCloseable {
                 // Remove entity from source
                 var prepareStart = clockSupplier.getAsLong();
                 boolean removed;
-                if (source instanceof EntityStoreOperations testSource) {
-                    try {
-                        removed = testSource.removeEntity(entityId);
-                    } catch (Exception removeEx) {
-                        // Luciferase-icedt: the remove's outcome is unknown; resolve it before failing.
-                        resolveUnknownRemove(testSource, removeEx);
-                        return;
-                    }
-                } else {
-                    // Production code would call source.asLocal().removeEntity(entityId)
-                    removed = true;
+                removeAttempted = true;
+                try {
+                    removed = ((EntityStoreOperations) source).removeEntity(entityId);
+                } catch (Exception removeEx) {
+                    // Luciferase-icedt: the remove's outcome is unknown; resolve it before failing.
+                    resolveUnknownRemove(removeEx);
+                    return;
                 }
+                removedFromSource = removed;
                 var prepareElapsed = clockSupplier.getAsLong() - prepareStart;
 
                 // Check per-phase timeout
                 if (prepareElapsed > config.phaseTimeoutMs()) {
                     log.warn("PREPARE phase timed out for entity {} ({}ms > {}ms)",
                             entityId, prepareElapsed, config.phaseTimeoutMs());
-                    recordFailure.accept("PREPARE_TIMEOUT");
                     // Luciferase-icedt: PREPARE precedes the commit point, so aborting is free — but only
-                    // if the entity that removeEntity already took out of the source goes back.
+                    // if the entity that removeEntity already took out of the source goes back. An entity
+                    // that never left needs only its PREPARE resolved. Luciferase-jv5rh: the failure is
+                    // counted after the restore, so a count never runs ahead of what happened to the entity.
                     if (removed) {
                         restoreToSource();
+                    } else {
+                        resolveHome();
                     }
-                    // ABORT is written only when the restore succeeded (restoreToSource). A failed restore
-                    // leaves the PREPARE dangling — see the no-tombstone note on abort() (Luciferase-9kjpt).
+                    recordFailureOnce("PREPARE_TIMEOUT");
                     failAndUnlock("TIMEOUT");
                     return;
                 }
 
                 if (!removed) {
                     log.warn("Failed to remove entity {} from source", entityId);
-                    recordFailure.accept("PREPARE_FAILED");
+                    resolveHome();
+                    recordFailureOnce("PREPARE_FAILED");
                     failAndUnlock("PREPARE_FAILED");
                     return;
                 }
@@ -815,7 +950,16 @@ public class CrossProcessMigration implements AutoCloseable {
 
             } catch (Exception e) {
                 log.warn("PREPARE failed for entity {}: {}", entityId, e.getMessage());
-                recordFailure.accept("PREPARE_FAILED");
+                if (completed) {
+                    return;
+                }
+                if (removedFromSource && !destAcked) {
+                    // The entity left the source and the migration stopped before the destination took it
+                    restoreToSource();
+                } else if (prepareLogged && !removeAttempted) {
+                    resolveHome();
+                }
+                recordFailureOnce("PREPARE_FAILED");
                 failAndUnlock("PREPARE_FAILED");
             }
         }
@@ -823,20 +967,20 @@ public class CrossProcessMigration implements AutoCloseable {
         /**
          * source.removeEntity threw, so whether the entity left the source is unknown (Luciferase-icedt).
          * Ask the source: if it still holds the entity nothing is restored (re-adding could duplicate it
-         * within the source); if it no longer holds it, restore from the snapshot. If the source cannot
-         * answer — the check throws, or the store exposes no entity state (the PREPARE snapshot was the
-         * identity-only fallback) — never re-add blindly: record an orphan; the PREPARE stays incomplete
-         * and the snapshot is in the log and the WAL PREPARE record for recovery.
+         * within the source) and the PREPARE is resolved as an abort; if it no longer holds it, restore from
+         * the snapshot. If the source cannot answer — the check throws, or the store exposes no entity state
+         * (the PREPARE snapshot was the identity-only fallback) — never re-add blindly: record the
+         * transaction ORPHANED, with the snapshot in the WAL PREPARE record for {@link MigrationRecovery}
+         * (Luciferase-jv5rh).
          */
-        private void resolveUnknownRemove(EntityStoreOperations store, Exception removeEx) {
+        private void resolveUnknownRemove(Exception removeEx) {
             log.warn("source.removeEntity threw for entity {} (txn={}): {}", entityId, txnId,
                      removeEx.getMessage(), removeEx);
-            recordFailure.accept("PREPARE_FAILED");
             var checkable = snapshot.position() != null || snapshot.content() != null;
             Boolean stillHeld = null;
             if (checkable) {
                 try {
-                    stillHeld = store.getEntitySnapshot(entityId) != null;
+                    stillHeld = ((EntityStoreOperations) source).getEntitySnapshot(entityId) != null;
                 } catch (Exception checkEx) {
                     log.error("Cannot check source {} for entity {} after a failed remove: {}",
                               source.getBubbleId(), entityId, checkEx.getMessage(), checkEx);
@@ -847,22 +991,25 @@ public class CrossProcessMigration implements AutoCloseable {
                           + "(txn={}, source={}, dest={}, snapshot=[epoch={}, position={}, content={}])",
                           entityId, txnId, source.getBubbleId(), dest.getBubbleId(),
                           snapshot.epoch(), snapshot.position(), snapshot.content());
-                recordRollbackFailure.run();
-                recordOrphanedEntity.accept(entityId);
-            } else if (!stillHeld) {
+                orphan("REMOVE_OUTCOME_UNKNOWN: " + removeEx);
+            } else if (stillHeld) {
+                resolveHome();
+            } else {
                 restoreToSource();
             }
+            recordFailureOnce("PREPARE_FAILED");
             failAndUnlock("PREPARE_FAILED");
         }
 
         /**
          * Put the entity back into the source after a PREPARE that overran its timeout (Luciferase-icedt).
-         * A failed restore is reported the same way as a failed ABORT rollback.
+         * A failed restore is reported the same way as a failed ABORT rollback, and the transaction is
+         * recorded ORPHANED.
          */
         private void restoreToSource() {
             boolean restored;
             try {
-                restored = !(source instanceof EntityStoreOperations testSource) || testSource.addEntity(snapshot);
+                restored = ((EntityStoreOperations) source).addEntity(snapshot);
             } catch (Exception e) {
                 log.error("PREPARE-timeout restore threw for entity {}: {}", entityId, e.getMessage(), e);
                 restored = false;
@@ -872,30 +1019,78 @@ public class CrossProcessMigration implements AutoCloseable {
                           + "(txn={}, source={}, dest={}, snapshot=[epoch={}, position={}])",
                           entityId, txnId, source.getBubbleId(), dest.getBubbleId(),
                           snapshot.epoch(), snapshot.position());
-                recordRollbackFailure.run();
-                recordOrphanedEntity.accept(entityId);
-                // PREPARE stays incomplete in the WAL for recovery (tombstones: Luciferase-jv5rh).
+                orphan("PREPARE_TIMEOUT_RESTORE_FAILED");
             } else {
                 // Entity is home: resolve the PREPARE exactly as a successful abort() does, so recovery
                 // does not roll back an entity that is already at the source.
-                walRecordAbort.accept(txnId);
+                resolveHome();
             }
+        }
+
+        /**
+         * The entity is at the source: resolve the PREPARE with an ABORT record so that recovery does not
+         * roll back an entity that never left (Luciferase-jv5rh). A WAL that cannot take the record is counted
+         * as unresolved; {@link MigrationRecovery} settles such a transaction by asking the stores.
+         */
+        private void resolveHome() {
+            if (!prepareLogged) {
+                return;
+            }
+            writeWal("ABORT", () -> walRecordAbort.accept(txnId));
+        }
+
+        /**
+         * The entity may be in no bubble: count the rollback failure, remember the id, and record the
+         * transaction ORPHANED in the WAL, a resolution distinct from an abort that
+         * {@code MigrationLogPersistence.loadIncomplete()} does not return and {@code loadOrphaned()} does
+         * (Luciferase-jv5rh, which replaces the dangling PREPARE of Luciferase-9kjpt).
+         */
+        private void orphan(String reason) {
+            recordRollbackFailure.run();
+            recordOrphanedEntity.accept(entityId);
+            if (prepareLogged) {
+                writeWal("ORPHANED", () -> walRecordOrphaned.accept(txnId, reason));
+            }
+        }
+
+        private void writeWal(String record, Runnable write) {
+            try {
+                write.run();
+            } catch (RuntimeException e) {
+                log.error("WAL {} record failed for entity {} (txn={}); the PREPARE stays open: {}",
+                          record, entityId, txnId, e.getMessage(), e);
+                recordUnresolvedWal.accept(entityId);
+            }
+        }
+
+        /** Count a failure once per migration, whichever path reaches it. */
+        private void recordFailureOnce(String reason) {
+            if (failureRecorded) {
+                return;
+            }
+            failureRecorded = true;
+            recordFailure.accept(reason);
         }
 
         /**
          * COMMIT state: Add entity to destination.
          */
         private void commit() {
-            boolean acknowledged = false;
             try {
                 // Add entity to destination
                 var commitStart = clockSupplier.getAsLong();
                 boolean added;
-                if (dest instanceof EntityStoreOperations testDest) {
-                    added = testDest.addEntity(snapshot);
-                } else {
-                    // Production code would call dest.asLocal().addEntity(snapshot)
-                    added = true;
+                try {
+                    added = ((EntityStoreOperations) dest).addEntity(snapshot);
+                } catch (Exception addEx) {
+                    // The add threw: the destination may have applied it and lost the reply. Ask it, as a
+                    // failed remove asks the source, so the entity is never left in two bubbles
+                    // (Luciferase-x42ck, the unknown-outcome state).
+                    var held = resolveUnknownAdd(addEx);
+                    if (held == null) {
+                        return;
+                    }
+                    added = held;
                 }
                 var commitElapsed = clockSupplier.getAsLong() - commitStart;
 
@@ -913,8 +1108,7 @@ public class CrossProcessMigration implements AutoCloseable {
                 if (!added) {
                     var reason = timedOut ? "COMMIT_TIMEOUT" : "COMMIT_FAILED";
                     log.warn("Failed to add entity {} to destination ({})", entityId, reason);
-                    recordFailure.accept(reason);
-                    // COMMIT failed, need to ABORT
+                    // COMMIT failed, need to ABORT; the failure is counted after the restore
                     abortReason = reason;
                     currentState = State.ABORT;
                     phaseStartTime = clockSupplier.getAsLong();
@@ -928,11 +1122,11 @@ public class CrossProcessMigration implements AutoCloseable {
                 // Luciferase-icedt: from here the outcome is known — the destination holds the entity.
                 // Nothing below may route to abort(): re-adding to the source would leave two copies.
                 // Bookkeeping failures are logged and the migration still reports success.
-                acknowledged = true;
+                destAcked = true;
                 completeAfterAck();
 
             } catch (Exception e) {
-                if (acknowledged) {
+                if (destAcked) {
                     // Defence in depth: completeAfterAck absorbs its own failures, but the ack is
                     // irrevocable, so even an unexpected throw here must not become an abort.
                     log.error("Post-ack failure for entity {} (destination holds it); completing as success: {}",
@@ -941,7 +1135,6 @@ public class CrossProcessMigration implements AutoCloseable {
                     return;
                 }
                 log.warn("COMMIT failed for entity {}: {}", entityId, e.getMessage());
-                recordFailure.accept("COMMIT_FAILED");
                 // COMMIT failed, need to ABORT
                 abortReason = "COMMIT_FAILED";
                 currentState = State.ABORT;
@@ -951,17 +1144,57 @@ public class CrossProcessMigration implements AutoCloseable {
         }
 
         /**
+         * destination.addEntity threw, so whether the entity arrived is unknown (Luciferase-x42ck). Ask the
+         * destination: held means the add was applied, so the migration goes forward; not held means it was
+         * not, so the caller aborts; if the destination cannot answer (the check throws, or the store exposes
+         * no entity state) nothing is restored, since a second copy at the source is worse than a gap: the
+         * transaction is recorded ORPHANED and the migration fails, with the snapshot in the WAL PREPARE
+         * record for {@link MigrationRecovery}.
+         *
+         * @return TRUE if the destination holds the entity, FALSE if it does not, null if the migration was
+         *         already failed because the destination could not say
+         */
+        private Boolean resolveUnknownAdd(Exception addEx) {
+            log.warn("destination.addEntity threw for entity {} (txn={}): {}", entityId, txnId, addEx.getMessage(),
+                     addEx);
+            var checkable = snapshot.position() != null || snapshot.content() != null;
+            if (checkable) {
+                try {
+                    return ((EntityStoreOperations) dest).getEntitySnapshot(entityId) != null;
+                } catch (Exception checkEx) {
+                    log.error("Cannot check destination {} for entity {} after a failed add: {}",
+                              dest.getBubbleId(), entityId, checkEx.getMessage(), checkEx);
+                }
+            }
+            log.error("Add outcome UNKNOWN for entity {} - CRITICAL: Manual intervention required "
+                      + "(txn={}, source={}, dest={}, snapshot=[epoch={}, position={}])",
+                      entityId, txnId, source.getBubbleId(), dest.getBubbleId(), snapshot.epoch(), snapshot.position());
+            orphan("ADD_OUTCOME_UNKNOWN: " + addEx);
+            recordFailureOnce("COMMIT_FAILED");
+            failAndUnlock("COMMIT_FAILED");
+            return null;
+        }
+
+        /**
          * Post-acknowledgement bookkeeping (Luciferase-icedt). Every step is isolated: a failing WAL COMMIT
          * record or metrics sink is logged and does not stop the migration from completing as a success.
          */
         private void completeAfterAck() {
             // Luciferase-0frcy.30: durably record COMMIT after the entity is at the destination so
-            // crash recovery does not roll the transaction back.
+            // crash recovery does not roll the transaction back. One retry; if the WAL still refuses, the
+            // PREPARE stays open with the entity at the destination, counted as unresolved. Recovery settles
+            // it by asking the stores (Luciferase-jv5rh).
             try {
                 walRecordCommit.accept(txnId);
-            } catch (RuntimeException e) {
-                log.error("WAL COMMIT record failed for entity {} (txn={}); the destination holds the entity, "
-                          + "completing as success: {}", entityId, txnId, e.getMessage(), e);
+            } catch (RuntimeException first) {
+                try {
+                    walRecordCommit.accept(txnId);
+                } catch (RuntimeException e) {
+                    log.error("WAL COMMIT record failed twice for entity {} (txn={}); the destination holds the "
+                              + "entity and the PREPARE stays open, completing as success: {}",
+                              entityId, txnId, e.getMessage(), e);
+                    recordUnresolvedWal.accept(entityId);
+                }
             }
 
             // Luciferase-0frcy.32: measure end-to-end (PREPARE→COMMIT) latency from the transaction
@@ -982,32 +1215,23 @@ public class CrossProcessMigration implements AutoCloseable {
          * <p>
          * Phase 2C: Enhanced logging with full entity state for observability.
          * <p>
-         * NOTE: the snapshot restored on rollback carries content as a String only — that is all
-         * EntitySnapshot.content holds on the wire (RDR-004 hygiene). Rollback therefore restores
-         * the entity's String content (and identity/position/epoch), not any richer in-memory
-         * content type that may have existed before serialization.
+         * NOTE: the snapshot restored on rollback carries the entity's content, velocity, type, sensing radius
+         * and added time (Luciferase-zzhsv); content crosses a process boundary as a String only (RDR-004
+         * hygiene), which concerns the wire, not this in-process restore.
          * <p>
-         * <b>No-tombstone-on-failure (Luciferase-9kjpt) — deliberate, deferred.</b> A successful rollback
-         * writes a WAL ABORT record ({@code walRecordAbort} below), as does a successful restore after a
-         * PREPARE timeout. An ABORT record means the entity is back at the source. The catch (ROLLBACK_FAILED),
-         * a failed re-add in the rollback, and a failed PREPARE-timeout restore complete the
-         * migration WITHOUT a WAL resolution record — so {@code MigrationLogPersistence.loadIncomplete()}
-         * returns the dangling PREPARE for a failed-rollback / orphaned transaction. No production
-         * code consumes {@code loadIncomplete()} yet, so that dangling PREPARE is currently inert (nothing
-         * acts on it); leaving it is the correct shape for a FUTURE recovery consumer (uncertainty should
-         * bias toward re-attempting rollback once such a consumer exists).
-         * A distinct TIMEOUT/ORPHANED tombstone (so recovery could route those differently and operators
-         * could audit them separately) is intentionally NOT written yet: there is currently no production
-         * consumer of {@code loadIncomplete()} that re-attempts rollback, and the cross-process add path is
-         * still stubbed ({@code added = true}). Designing the tombstone format before its recovery consumer
-         * exists would be speculative; it is deferred to migration productionization (tracked by 9kjpt).
-         * The failed-restore state is pinned by
-         * {@code CrossProcessMigration2PCInstrumentationTest.prepareTimeoutWithFailedRestoreLeavesPrepareIncompleteAndOrphan}.
+         * A successful rollback writes a WAL ABORT record: the entity is back at the source. A rollback that
+         * fails (the re-add is refused or throws) writes an ORPHANED record instead (Luciferase-jv5rh, which
+         * replaces the dangling PREPARE that Luciferase-9kjpt documented): the transaction is resolved, needs
+         * an operator, and {@link MigrationRecovery#retryOrphaned()} tries again from the snapshot in the
+         * PREPARE record. A WAL that cannot take either record leaves the PREPARE open, counted as
+         * unresolved, and {@link MigrationRecovery#recover()} settles it by asking the stores. The WAL write
+         * cannot turn a good restore into an orphan.
          * <p>
          * The total timeout does not gate the rollback: an ABORT that starts past it logs the overrun and
-         * still restores the entity.
+         * still restores the entity. It is an alert, not a limit (Luciferase-x42ck).
          */
         private void abort() {
+            boolean restored = false;
             try {
                 // Phase 2C: Structured logging with full context
                 log.info("ABORT: Rolling back entity {} to source {} (txn={}, reason={}, snapshot=[epoch={}, position={}])",
@@ -1027,13 +1251,7 @@ public class CrossProcessMigration implements AutoCloseable {
                 }
 
                 // Re-add entity to source from snapshot
-                boolean restored;
-                if (source instanceof EntityStoreOperations testSource) {
-                    restored = testSource.addEntity(snapshot);
-                } else {
-                    // Production code would call source.asLocal().addEntity(snapshot)
-                    restored = true;
-                }
+                restored = ((EntityStoreOperations) source).addEntity(snapshot);
 
                 if (!restored) {
                     // Phase 2C: Enhanced error logging with full entity state
@@ -1041,27 +1259,20 @@ public class CrossProcessMigration implements AutoCloseable {
                               "(txn={}, source={}, dest={}, snapshot=[epoch={}, position={}], reason={})",
                               entityId, txnId, source.getBubbleId(), dest.getBubbleId(),
                               snapshot.epoch(), snapshot.position(), abortReason);
-                    recordRollbackFailure.run();
-                    recordOrphanedEntity.accept(entityId); // Phase 2C: Track orphaned entity
-                }
-
-                // Luciferase-0frcy.109: only log the "Restored entity" success message when the
-                // entity was actually re-added to the source. Logging it unconditionally (even when
-                // restored == false) produces a false success trace that masks rollback-failure data
-                // loss for operators watching debug logs.
-                if (restored) {
+                    orphan("ROLLBACK_REFUSED: " + abortReason);
+                } else {
+                    // Luciferase-0frcy.109: only log the "Restored entity" success message when the
+                    // entity was actually re-added to the source.
                     log.debug("ABORT: Restored entity {} to source {} with epoch {} (txn={}, position={})",
                               entityId, source.getBubbleId(), snapshot.epoch(), txnId, snapshot.position());
+                    // Luciferase-0frcy.30: ABORT means "the entity is back at the source".
+                    resolveHome();
                 }
 
-                // Luciferase-0frcy.30: record ABORT to the WAL after rollback so recovery treats
-                // the transaction as resolved. Luciferase-icedt: ABORT means "the entity is back at the
-                // source", so a failed restore leaves the PREPARE incomplete (orphan recorded above).
-                if (restored) {
-                    walRecordAbort.accept(txnId);
-                }
-
-                recordAbort.accept(abortReason != null ? abortReason : "COMMIT_FAILED");
+                // Luciferase-jv5rh: the failure is counted after the restore
+                var reason = abortReason != null ? abortReason : "COMMIT_FAILED";
+                recordFailureOnce(reason);
+                recordAbort.accept(reason);
                 // Return the original failure reason, not "ROLLBACK_COMPLETE"
                 failAndUnlock(abortReason != null ? abortReason : "ROLLBACK_COMPLETE");
 
@@ -1071,10 +1282,13 @@ public class CrossProcessMigration implements AutoCloseable {
                           "(txn={}, source={}, dest={}, snapshot=[epoch={}, position={}], reason={}, exception={})",
                           entityId, txnId, source.getBubbleId(), dest.getBubbleId(),
                           snapshot.epoch(), snapshot.position(), abortReason, e.getMessage(), e);
-                recordRollbackFailure.run();
-                recordOrphanedEntity.accept(entityId); // Phase 2C: Track orphaned entity
-                recordAbort.accept("ROLLBACK_FAILED");  // metrics only — NOT a WAL tombstone (see abort() note, 9kjpt)
-                failAndUnlock("ROLLBACK_FAILED");
+                // A throw after a good restore is bookkeeping, not a lost entity: no false orphan
+                if (!restored) {
+                    orphan("ROLLBACK_THREW: " + e);
+                    recordAbort.accept("ROLLBACK_FAILED");
+                }
+                recordFailureOnce(abortReason != null ? abortReason : "COMMIT_FAILED");
+                failAndUnlock(restored ? (abortReason != null ? abortReason : "ROLLBACK_COMPLETE") : "ROLLBACK_FAILED");
             }
         }
 
@@ -1082,6 +1296,10 @@ public class CrossProcessMigration implements AutoCloseable {
          * Complete migration successfully and unlock.
          */
         private void succeedAndUnlock(long latency) {
+            if (completed) {
+                return;
+            }
+            completed = true;
             // Luciferase-2yer2: the (entity, source, dest) key guards a migration while it is in flight.
             // Release it on success, before the lock, so a legitimate later migration of the same entity
             // between the same pair (A->B, B->A, A->B) is not rejected until the token expires.
@@ -1113,6 +1331,10 @@ public class CrossProcessMigration implements AutoCloseable {
          * Removes migration key from dedup store to allow retries after failures.
          */
         private void failAndUnlock(String reason) {
+            if (completed) {
+                return;
+            }
+            completed = true;
             // Luciferase-zwyf2: guarantee future completion even if unlock() throws (see
             // succeedAndUnlock). Unlock in its own try; cleanup + completion run in finally so a
             // blocked caller never hangs.

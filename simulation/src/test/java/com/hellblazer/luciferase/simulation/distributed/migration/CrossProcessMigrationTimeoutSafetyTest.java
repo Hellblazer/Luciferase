@@ -204,22 +204,40 @@ class CrossProcessMigrationTimeoutSafetyTest {
     }
 
     /**
-     * KNOWN GAP (bead ut59r, not fixed here): the unknown-outcome case. The destination applies the add
-     * and then fails (here it throws, standing in for a lost reply). commit() cannot tell this from a
-     * refused add, so its catch-all aborts and re-adds the entity to the source while the destination keeps
-     * its copy. Both bubbles hold the entity. The correct behavior (exactly one holder, outcome resolved
-     * with the destination) needs the multi-node protocol that ut59r adds; this test pins what the code does
-     * today so a change to it is deliberate.
+     * The unknown-outcome add (Luciferase-x42ck): the destination applies the add and then fails (here it
+     * throws, standing in for a lost reply). commit() asks the destination whether it holds the entity;
+     * it does, so the migration completes forward. The entity is in exactly one bubble, the destination.
+     * Before, the catch-all aborted and re-added the entity to the source while the destination kept its
+     * copy, which left it in both.
      */
     @Test
-    void knownGap_destinationAppliesAddThenFailsLeavesEntityInBothBubbles() throws Exception {
+    void destinationAppliesAddThenFailsCompletesForwardWithOneCopy() throws Exception {
         dest.throwAfterAdd = true;
+
+        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+
+        assertTrue(result.success(), "the add was applied, so the migration is a success: " + result.reason());
+        assertTrue(dest.holds(ENTITY), "the destination applied the add");
+        assertFalse(source.holds(ENTITY), "the entity must not be re-added to the source");
+        assertEquals(0, source.addCalls.get(), "no rollback ran");
+    }
+
+    /**
+     * The destination's add throws and the destination then fails when asked whether it holds the entity: nothing is
+     * restored, because a second copy at the source is worse than a gap, and the migration fails with the
+     * entity recorded orphaned for the operator.
+     */
+    @Test
+    void destinationAddThrowsAndCannotBeCheckedRecordsOrphanAndRestoresNothing() throws Exception {
+        dest.throwAfterAdd = true;
+        dest.snapshotThrowsAfterRemoveAttempt = true;
+        dest.removeEntity("arms-the-throw");
 
         var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
 
         assertFalse(result.success());
         assertEquals("COMMIT_FAILED", result.reason());
-        assertTrue(dest.holds(ENTITY), "the destination applied the add");
-        assertTrue(source.holds(ENTITY), "abort() re-added the entity to the source");
+        assertEquals(0, source.addCalls.get(), "an unknown outcome must not be rolled back blindly");
+        assertTrue(migration.getOrphanedEntities().contains(ENTITY));
     }
 }
