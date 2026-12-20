@@ -689,15 +689,35 @@ public class BubbleMerger {
         // 7. SUCCESS grid re-tile. ORDER MATTERS (see javadoc): remove the 8 children FIRST, then
         //    register the parent LAST, so the only observable transient resolves to null ("stay"),
         //    never to an about-to-be-removed deeper child.
-        for (int i = 0; i < 8; i++) {
-            operationTracker.recordBubbleRemoved(childIds[i], childBubbles[i], childKeys[i]);
-            boolean removed = bubbleGrid.removeBubble(childIds[i]);
-            if (!removed) {
-                log.warn("[COLLAPSE-{}] Child bubble {} not found in grid during removal", correlationId, childIds[i]);
+        //
+        //    This step can throw: the free-parent-key check in step 2 ran before the locks and the grid has no lock
+        //    that a concurrent writer at the parent key would respect, so addBubble can refuse the key; the spatial
+        //    index insert inside addBubble can fail too. The children are out of the grid by then and their records
+        //    are in the parent, so the failure is undone like the others (Luciferase-fy4fu): the parent leaves the
+        //    grid if it got in, the children go back at their keys, the records go back to them, and the exception
+        //    is rethrown (the executor turns it into a failed result and a failed event).
+        try {
+            for (int i = 0; i < 8; i++) {
+                operationTracker.recordBubbleRemoved(childIds[i], childBubbles[i], childKeys[i]);
+                boolean removed = bubbleGrid.removeBubble(childIds[i]);
+                if (!removed) {
+                    log.warn("[COLLAPSE-{}] Child bubble {} not found in grid during removal", correlationId, childIds[i]);
+                }
             }
+            bubbleGrid.addBubble(parentBubble, parentKey);
+            operationTracker.recordBubbleAdded(parentId);
+        } catch (RuntimeException failure) {
+            log.error("[COLLAPSE-{}] Grid re-tile threw; restoring the children and their records", correlationId,
+                      failure);
+            metrics.recordMergeFailure();
+            try {
+                recoverRetile(correlationId, movedRecords, movedFromChild, parentBubble, parentId,
+                              childBubbles, childIds, childKeys, allBubbles);
+            } catch (RuntimeException cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+            throw failure;
         }
-        bubbleGrid.addBubble(parentBubble, parentKey);
-        operationTracker.recordBubbleAdded(parentId);
 
         metrics.recordEntitiesMoved(entitiesMoved);
         log.info("[COLLAPSE-{}] Collapse successful: 8 children → parent {} at level {} ({} entities absorbed)",
@@ -752,6 +772,48 @@ public class BubbleMerger {
         // Leaves no entry behind: the parent was never in the grid, and an empty accountant entry under its id would
         // be an accountant key for a bubble that does not exist (Luciferase-fy4fu).
         accountant.purgeBubble(parentId);
+    }
+
+    /**
+     * Undoes a grid re-tile that threw, under the mutation locks: the parent leaves the grid if it got in, every
+     * child that is not in the grid goes back at its key, and the records go back to the children (the same undo as
+     * for a failed move, now that the children are registered to receive them). Each step runs whatever the others
+     * did; what fails is rethrown as one exception that carries the rest as suppressed.
+     */
+    private void recoverRetile(String correlationId, List<EnhancedBubble.EntityRecord> moved,
+                               List<UUID> movedFromChild, EnhancedBubble parentBubble, UUID parentId,
+                               EnhancedBubble[] childBubbles, UUID[] childIds,
+                               TetreeKey<?>[] childKeys, EnhancedBubble[] allBubbles) {
+        var failures = new ArrayList<RuntimeException>();
+        try (var ignored = MutationLocks.lock(allBubbles)) {
+            try {
+                if (bubbleGrid.getBubbleById(parentId) != null) {
+                    bubbleGrid.removeBubble(parentId);
+                }
+            } catch (RuntimeException e) {
+                failures.add(e);
+            }
+            for (int i = 0; i < 8; i++) {
+                try {
+                    if (bubbleGrid.getBubbleById(childIds[i]) == null) {
+                        bubbleGrid.addBubble(childBubbles[i], childKeys[i]);
+                    }
+                } catch (RuntimeException e) {
+                    failures.add(e);
+                }
+            }
+            try {
+                rollbackCollapseMoves(correlationId, moved, movedFromChild, parentBubble, parentId, childBubbles,
+                                      childIds);
+            } catch (RuntimeException e) {
+                failures.add(e);
+            }
+        }
+        if (!failures.isEmpty()) {
+            var first = failures.get(0);
+            failures.stream().skip(1).forEach(first::addSuppressed);
+            throw first;
+        }
     }
 
     /**

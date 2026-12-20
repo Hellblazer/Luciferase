@@ -504,6 +504,74 @@ class BubbleMergerCollapseTest {
     }
 
     // -----------------------------------------------------------------------
+    // F1b. The grid re-tile (step 7) throws after the lock body: restored, rethrown (Luciferase-fy4fu)
+    // -----------------------------------------------------------------------
+
+    /** A grid that refuses the parent: a writer registered a bubble at the parent's key after the merger checked it. */
+    private static final class ParentRefusingGrid extends TetreeBubbleGrid {
+        private final byte parentLevel;
+        boolean armed;
+
+        ParentRefusingGrid(byte parentLevel) {
+            super((byte) 5);
+            this.parentLevel = parentLevel;
+        }
+
+        @Override
+        public void addBubble(EnhancedBubble bubble, TetreeKey<?> key) {
+            if (armed && key.getLevel() == parentLevel) {
+                throw new IllegalArgumentException("injected: bubble already exists at the parent key");
+            }
+            super.addBubble(bubble, key);
+        }
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void collapse_whenTheGridRefusesTheParent_putsTheChildrenAndTheirRecordsBackAndRethrows() {
+        var grid = new ParentRefusingGrid((byte) 2);
+        var acct = new EntityAccountant();
+        var mrg = new BubbleMerger(grid, acct, OperationTracker.NOOP, new TopologyMetrics());
+        var children = refineWithThrowingChild(grid, acct, -1);
+        grid.armed = true;
+
+        var thrown = assertThrows(IllegalArgumentException.class, () -> mrg.executeCollapse(
+            new CollapseProposal(UUID.randomUUID(), children.get(0).id(), DigestAlgorithm.DEFAULT.getOrigin(),
+                                 CLOCK.currentTimeMillis())));
+
+        assertTrue(thrown.getMessage().startsWith("injected"), thrown.getMessage());
+        assertEquals(0, thrown.getSuppressed().length, "the undo itself did not fail");
+        assertCollapseUndone(grid, acct, children, parentTetAtLevel((byte) 2).tmIndex());
+        assertEquals(8, grid.getBubbleCount(), "the grid holds the 8 children and nothing else");
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void collapse_viaExecutor_whenTheGridRefusesTheParent_isAFailedResultAndAFailedEvent() {
+        var grid = new ParentRefusingGrid((byte) 2);
+        var acct = new EntityAccountant();
+        var executor = new TopologyExecutor(grid, acct, new TopologyMetrics());
+        executor.setClock(CLOCK);
+        var children = refineWithThrowingChild(grid, acct, -1);
+        grid.armed = true;
+        var events = new CopyOnWriteArrayList<TopologyEvent>();
+        executor.addListener(events::add);
+
+        var result = executor.execute(new CollapseProposal(UUID.randomUUID(), children.get(0).id(),
+                                                           DigestAlgorithm.DEFAULT.getOrigin(), CLOCK.currentTimeMillis()));
+
+        assertFalse(result.success(), result.message());
+        assertTrue(result.message().contains("Collapse threw"), result.message());
+        assertEquals(32, result.entitiesBefore());
+        assertEquals(32, result.entitiesAfter());
+        assertTrue(result.unrestoredEntities().isEmpty());
+        assertTrue(result.lostEntities().isEmpty());
+        assertEquals(1, events.size());
+        assertTrue(events.get(0) instanceof CollapseEvent collapse && !collapse.success(), "one failed CollapseEvent");
+        assertCollapseUndone(grid, acct, children, parentTetAtLevel((byte) 2).tmIndex());
+    }
+
+    // -----------------------------------------------------------------------
     // H. Executor LIFO rollback: collapse succeeds internally but executor-level validate fails
     // -----------------------------------------------------------------------
 
