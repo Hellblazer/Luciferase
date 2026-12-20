@@ -2316,7 +2316,7 @@ implements SpatialIndex<Key, ID, Content>,
      * Hook for subclasses to handle entity spanning. RDR-008 P6: the surrounding spanning-dispatch logic
      * (insertWithAdaptiveSpanning/AdvancedSpanning/BalancedSpanning/MemoryEfficientSpanning/PerformanceOptimizedSpanning)
      * moved into {@code EntityLifecycleManager}; this protected method is kept as the subclass extension point —
-     * all four concrete spatial indices (Octree, Tetree, Prism, SFCArrayIndex) override it. The default
+     * all five concrete spatial indices (Octree, Tetree, Prism, PyramidIndex, SFCArrayIndex) override it. The default
      * implementation falls back to a single-node insertion via the entity manager's current position; the feature
      * object reaches it through {@code EntityLifecycleGeometryImpl.insertWithSpanning} → virtual dispatch.
      */

@@ -28,7 +28,8 @@ import java.util.stream.Stream;
  * collaborator initialisation order.
  *
  * <p>All 17 abstract geometry hooks are implemented (phases B–E); none throw. Two query paths are
- * intentionally conservative pending exact tet-geometry tests (Phase E): {@link #findNodesIntersectingBounds}
+ * intentionally conservative pending exact tet-geometry tests (Phase E; RDR-010, and Luciferase-2lo3, whose close
+ * reason records that the exact pyramid query waits for a gap-free partition): {@link #findNodesIntersectingBounds}
  * is an O(n) scan, and ray/plane intersection on deep tet keys uses the enclosing pyramid's bounds as a
  * never-false-negative over-approximation. Queries therefore return correct (possibly over-inclusive)
  * results today; exactness and pruning are the open tail.
@@ -822,7 +823,7 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
      * nearest enclosing parent pyramid (a strictly larger bounding volume) rather than null — a
      * conservative over-approximation. Ray/plane callers therefore may report a false-positive
      * intersection for deep tet keys, never a false negative. This is safe for Phase D (the
-     * pyramid bound encloses the tet); exact tet-geometry ray/plane tests are deferred to Phase E.
+     * pyramid bound encloses the tet); exact tet-geometry ray/plane tests are deferred to Phase E (RDR-010; Luciferase-2lo3).
      *
      * <p><b>Tet-leaf callers:</b> when the <em>actual</em> leaf element is needed (e.g. to call
      * cross-shape navigation on a tet leaf), use {@link #elementFromKey(PyramidKey)} instead — it
