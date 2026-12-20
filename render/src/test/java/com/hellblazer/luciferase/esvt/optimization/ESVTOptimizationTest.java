@@ -65,19 +65,27 @@ class ESVTOptimizationTest {
         return data;
     }
 
-    /** Both reorderers hold every node of the input once and keep node 0, which every reader starts at, first. */
+    /** Both reorderers keep every node of the input and keep the cube root, which every reader starts at, at node 0. */
     private static void assertRootFirstAndEveryNodeKept(ESVTData original, ESVTData optimized) {
         assertEquals(original.nodeCount(), optimized.nodeCount());
-        assertSame(original.nodes()[0], optimized.nodes()[0], "the cube root stays at node 0");
-        var kept = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<ESVTNodeUnified, Boolean>());
+        assertEquals(original.nodes()[0].getChildDescriptor() & 0xFFFF, optimized.nodes()[0].getChildDescriptor() & 0xFFFF,
+                     "node 0 keeps its child and leaf masks");
+        assertEquals(ESVTNodeUnified.CUBE_ROOT_TYPE, optimized.nodes()[0].getTetType(), "the cube root stays at node 0");
+        // Every node of the input is in the output once: the multiset of node descriptors without pointers
+        var inputs = new java.util.HashMap<String, Integer>();
+        var outputs = new java.util.HashMap<String, Integer>();
+        for (var node : original.nodes()) {
+            inputs.merge(withoutPointer(node), 1, Integer::sum);
+        }
         for (var node : optimized.nodes()) {
             assertNotNull(node, "no slot is left empty");
-            kept.add(node);
+            outputs.merge(withoutPointer(node), 1, Integer::sum);
         }
-        assertEquals(original.nodeCount(), kept.size(), "every node appears once");
-        for (var node : original.nodes()) {
-            assertTrue(kept.contains(node));
-        }
+        assertEquals(inputs, outputs, "every node appears once");
+    }
+
+    private static String withoutPointer(ESVTNodeUnified node) {
+        return node.getChildMask() + "/" + node.getLeafMask() + "/" + node.getContourDescriptor();
     }
 
     @Test
@@ -99,8 +107,6 @@ class ESVTOptimizationTest {
         var profile = memoryOptimizer.analyzeMemoryLayout(data);
 
         assertNotNull(profile);
-        assertTrue(profile.getCacheEfficiency() >= 0.0f && profile.getCacheEfficiency() <= 1.0f);
-        assertTrue(profile.getSpatialLocality() >= 0.0f && profile.getSpatialLocality() <= 1.0f);
         assertTrue(profile.getFragmentation() >= 0.0f && profile.getFragmentation() <= 1.0f);
         assertEquals(100 * 8, profile.getMemoryFootprint()); // 8 bytes per node
     }
@@ -137,23 +143,11 @@ class ESVTOptimizationTest {
         var profile = memoryOptimizer.analyzeMemoryLayout(emptyData);
 
         assertNotNull(profile);
-        assertEquals(1.0f, profile.getCacheEfficiency());
+        assertEquals(0.0f, profile.getFragmentation());
         assertEquals(0, profile.getMemoryFootprint());
     }
 
     // ========== Bandwidth Optimizer Tests ==========
-
-    @Test
-    void testBandwidthUsageAnalysis() {
-        var data = createTestESVTData(100);
-        var accessPattern = new int[]{0, 1, 2, 5, 10, 15, 20};
-
-        var profile = bandwidthOptimizer.analyzeBandwidthUsage(data, accessPattern);
-
-        assertNotNull(profile);
-        assertTrue(profile.getTotalBytes() > 0);
-        assertTrue(profile.getBandwidthReduction() >= 0.0f && profile.getBandwidthReduction() <= 1.0f);
-    }
 
     @Test
     void testNodeCompression() {
@@ -188,19 +182,6 @@ class ESVTOptimizationTest {
 
         assertNotNull(optimizedData);
         assertEquals(data.nodeCount(), optimizedData.nodeCount());
-    }
-
-    @Test
-    void testBandwidthSavingsEstimation() {
-        var data = createTestESVTData(100);
-        var accessPattern = new int[]{0, 1, 2, 3, 4, 5, 0, 1, 2}; // With repetition
-
-        var savings = bandwidthOptimizer.estimateBandwidthSavings(data, accessPattern);
-
-        assertNotNull(savings);
-        assertTrue(savings.containsKey("compression"));
-        assertTrue(savings.containsKey("streaming"));
-        assertTrue(savings.containsKey("total"));
     }
 
     // ========== Coalescing Optimizer Tests ==========
@@ -404,7 +385,7 @@ class ESVTOptimizationTest {
         var report = result.report();
         assertFalse(report.steps().isEmpty());
         assertTrue(report.totalTimeMs() >= 0);
-        assertTrue(report.overallImprovement() >= 0);
+        assertEquals(1.0f, report.overallImprovement(), "no ESVT stage reports an improvement factor it did not measure");
     }
 
     @Test
@@ -459,7 +440,9 @@ class ESVTOptimizationTest {
         assertTrue(result.containsKey("inputProfile"));
         assertTrue(result.containsKey("outputProfile"));
         assertTrue(result.containsKey("durationMs"));
-        assertTrue(result.containsKey("improvementPercent"));
+        assertTrue(result.containsKey("blocksAcrossCacheLinesBefore"));
+        assertTrue(result.containsKey("blocksAcrossCacheLinesAfter"));
+        assertFalse(result.containsKey("improvementPercent"), "no percentage that nothing measured");
     }
 
     @Test

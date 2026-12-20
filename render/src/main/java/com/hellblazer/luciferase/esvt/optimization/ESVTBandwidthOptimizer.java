@@ -32,7 +32,10 @@ import java.util.zip.Inflater;
  * Memory bandwidth optimization for ESVT tetrahedral data structures.
  *
  * <p>Implements compression and data packing strategies to reduce memory traffic,
- * optimized for the compact 8-byte ESVT node format.
+ * optimized for the compact 8-byte ESVT node format. It does not reorder nodes: {@link #optimize} returns its input,
+ * and {@link #compressNodeData} and {@link #decompressNodeData} round-trip the node array byte for byte. The size
+ * {@link #compressNodeData} reaches is a measured figure; the bandwidth a traversal saves by it is not measured, and an
+ * earlier model of it (a reduction figure derived from a guessed cost of repeated reads) has been removed.
  *
  * @author hal.hildebrand
  */
@@ -78,32 +81,6 @@ public class ESVTBandwidthOptimizer implements Optimizer<ESVTData> {
         }
         public float getSpaceSavings() {
             return originalSize > 0 ? 1.0f - compressionRatio : 0.0f;
-        }
-    }
-
-    /**
-     * Bandwidth usage analysis result.
-     */
-    public static class BandwidthProfile {
-        private final long totalBytes;
-        private final long compressedBytes;
-        private final float bandwidthReduction;
-        private final Map<String, Float> metrics;
-
-        public BandwidthProfile(long totalBytes, long compressedBytes,
-                                Map<String, Float> metrics) {
-            this.totalBytes = totalBytes;
-            this.compressedBytes = compressedBytes;
-            this.bandwidthReduction = totalBytes > 0 ?
-                1.0f - ((float) compressedBytes / totalBytes) : 0.0f;
-            this.metrics = new HashMap<>(metrics);
-        }
-
-        public long getTotalBytes() { return totalBytes; }
-        public long getCompressedBytes() { return compressedBytes; }
-        public float getBandwidthReduction() { return bandwidthReduction; }
-        public Map<String, Float> getMetrics() {
-            return Collections.unmodifiableMap(metrics);
         }
     }
 
@@ -185,115 +162,20 @@ public class ESVTBandwidthOptimizer implements Optimizer<ESVTData> {
     }
 
     /**
-     * Analyze bandwidth usage patterns.
-     */
-    public BandwidthProfile analyzeBandwidthUsage(ESVTData data, int[] accessPattern) {
-        var nodes = data.nodes();
-        if (nodes.length == 0) {
-            return new BandwidthProfile(0L, 0L, Map.of());
-        }
-
-        // Total bandwidth for uncompressed access
-        var totalBytes = (long) (accessPattern.length > 0 ? accessPattern.length : nodes.length) * NODE_SIZE;
-
-        // Analyze access patterns for compression opportunities
-        var uniqueAccesses = new HashSet<Integer>();
-        var accessCounts = new HashMap<Integer, Integer>();
-
-        if (accessPattern.length > 0) {
-            for (int index : accessPattern) {
-                uniqueAccesses.add(index);
-                accessCounts.merge(index, 1, Integer::sum);
-            }
-        } else {
-            for (int i = 0; i < nodes.length; i++) {
-                uniqueAccesses.add(i);
-                accessCounts.put(i, 1);
-            }
-        }
-
-        // Estimate compressed bandwidth
-        var compressedBytes = calculateCompressedBandwidth(accessCounts);
-
-        var metrics = new HashMap<String, Float>();
-        metrics.put("accessCount", (float) accessCounts.size());
-        metrics.put("uniqueNodes", (float) uniqueAccesses.size());
-        metrics.put("averageReuse", accessCounts.isEmpty() ? 1.0f :
-            (float) accessCounts.values().stream().mapToInt(Integer::intValue).sum() / accessCounts.size());
-        metrics.put("cacheHitRatio", accessCounts.isEmpty() ? 0.0f :
-            1.0f - ((float) uniqueAccesses.size() / accessCounts.values().stream().mapToInt(Integer::intValue).sum()));
-
-        return new BandwidthProfile(totalBytes, compressedBytes, metrics);
-    }
-
-    /**
      * Optimize data layout for streaming access patterns.
+     *
+     * <p>This returns {@code originalData}: the order of the nodes is not changed. An earlier version cut the node
+     * array into consecutive chunks of {@code streamingBufferSize} bytes and joined them again in the same order,
+     * which is the same array. A layout that streams better than the one the builder writes would have to reorder
+     * sibling blocks and rewrite pointers, which {@link ESVTMemoryOptimizer} and {@link ESVTCoalescingOptimizer} do;
+     * this optimizer's contribution is {@link #compressNodeData}, which does not touch the tree.
+     *
+     * @param originalData        the tree
+     * @param streamingBufferSize ignored
+     * @return {@code originalData}
      */
     public ESVTData optimizeForStreaming(ESVTData originalData, int streamingBufferSize) {
-        var nodes = originalData.nodes();
-        if (nodes.length <= streamingBufferSize / NODE_SIZE) {
-            return originalData;
-        }
-
-        // Group nodes for optimal streaming (spatial locality)
-        var nodesPerGroup = streamingBufferSize / NODE_SIZE;
-        var streamingGroups = createStreamingGroups(nodes, nodesPerGroup);
-
-        // Create new layout with streaming-optimized ordering
-        var optimizedNodes = new ESVTNodeUnified[nodes.length];
-        var newIndex = 0;
-
-        for (var group : streamingGroups) {
-            for (var node : group) {
-                if (newIndex < optimizedNodes.length) {
-                    optimizedNodes[newIndex++] = node;
-                }
-            }
-        }
-
-        log.debug("Optimized for streaming: {} groups of ~{} nodes",
-                streamingGroups.size(), nodesPerGroup);
-
-        return new ESVTData(
-            optimizedNodes,
-            originalData.contours(),
-            originalData.farPointers(),
-            originalData.rootType(),
-            originalData.maxDepth(),
-            originalData.leafCount(),
-            originalData.internalCount(),
-            originalData.gridResolution(),
-            originalData.leafVoxelCoords()
-        );
-    }
-
-    /**
-     * Estimate bandwidth savings from various optimizations.
-     */
-    public Map<String, Float> estimateBandwidthSavings(ESVTData data, int[] accessPattern) {
-        var savings = new HashMap<String, Float>();
-        var baselineBandwidth = (float) (accessPattern.length > 0 ?
-            accessPattern.length : data.nodeCount()) * NODE_SIZE;
-
-        // Estimate compression savings
-        var compressed = compressNodeData(data);
-        var compressionSaving = compressed.getSpaceSavings();
-        savings.put("compression", compressionSaving * baselineBandwidth);
-
-        // Estimate streaming savings
-        var uniqueAccesses = accessPattern.length > 0 ?
-            Arrays.stream(accessPattern).distinct().count() : data.nodeCount();
-        var streamingSaving = accessPattern.length > 0 ?
-            Math.max(0.0f, 1.0f - ((float) uniqueAccesses / accessPattern.length)) : 0.0f;
-        savings.put("streaming", streamingSaving * baselineBandwidth * 0.3f);
-
-        // Total savings
-        var totalSaving = savings.values().stream()
-            .map(Math::abs)
-            .reduce(0.0f, Float::sum);
-        savings.put("total", Math.min(totalSaving, baselineBandwidth * 0.8f));
-
-        return savings;
+        return originalData;
     }
 
     private byte[] serializeNodes(ESVTNodeUnified[] nodes) {
@@ -337,40 +219,5 @@ public class ESVTBandwidthOptimizer implements Optimizer<ESVTData> {
         }
 
         return nodes;
-    }
-
-    private long calculateCompressedBandwidth(Map<Integer, Integer> accessCounts) {
-        long totalCompressedBytes = 0L;
-
-        for (var entry : accessCounts.entrySet()) {
-            var accessCount = entry.getValue();
-
-            // First access requires full node transfer
-            totalCompressedBytes += NODE_SIZE;
-
-            // Subsequent accesses benefit from caching (reduced cost)
-            if (accessCount > 1) {
-                totalCompressedBytes += (accessCount - 1) * (NODE_SIZE / 4);
-            }
-        }
-
-        return totalCompressedBytes;
-    }
-
-    private List<List<ESVTNodeUnified>> createStreamingGroups(ESVTNodeUnified[] nodes,
-                                                              int nodesPerGroup) {
-        var groups = new ArrayList<List<ESVTNodeUnified>>();
-
-        for (int i = 0; i < nodes.length; i += nodesPerGroup) {
-            var group = new ArrayList<ESVTNodeUnified>();
-            for (int j = i; j < Math.min(i + nodesPerGroup, nodes.length); j++) {
-                group.add(nodes[j]);
-            }
-            if (!group.isEmpty()) {
-                groups.add(group);
-            }
-        }
-
-        return groups;
     }
 }

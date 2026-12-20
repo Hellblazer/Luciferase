@@ -25,18 +25,42 @@ import org.slf4j.LoggerFactory;
 import java.util.*;
 
 /**
- * GPU memory coalescing optimization for ESVT tetrahedral data structures.
+ * Level-order layout for ESVT tetrahedral data (named for the GPU coalescing it was meant to help; no GPU figure backs
+ * it, see below).
  *
- * <p>Analyzes and optimizes memory access patterns for maximum GPU memory throughput,
- * with specific optimizations for the 8-byte ESVT node format and tetrahedral
- * subdivision patterns (S0-S5).
- *
- * <p>Key differences from ESVO coalescing:
+ * <p>Reorders the sibling blocks of a tree level by level and rewrites every child pointer, far pointer and per-leaf
+ * voxel coordinate to match, so the result casts the same rays as the input ({@link ESVTLayout} states what the
+ * format lets a reorder do). What the optimizer does under that constraint:
  * <ul>
- *   <li>8-byte nodes (vs 12-16 byte ESVO) allow 4 nodes per 32-byte transaction</li>
- *   <li>6 tetrahedron types create different access patterns than octree's 8 children</li>
- *   <li>Moller-Trumbore intersection has different memory locality needs</li>
+ *   <li><b>Breadth-first block order.</b> The blocks of one level follow one another in parent order.
+ *       {@link #meanWarpLines} counts the lines that 32 neighbouring nodes of one level lie in; it is a property of
+ *       the array, not what a ray reads.</li>
+ *   <li><b>No block across a 64 byte line where a later block can take its place.</b> As in
+ *       {@link ESVTMemoryOptimizer}. No padding node is added.</li>
+ *   <li><b>Far pointers.</b> A breadth-first layout puts a block a whole level width from its parent, so a large tree
+ *       needs far pointers (the 219,406-node block went from 16 far pointers to 14,491). The 15 bit far index holds
+ *       at most 32768 distinct offsets. When a tree is too wide for that, the optimizer uses the depth-first order
+ *       instead; when that does not fit either, or the pointers do not form a tree, it returns its input.</li>
  * </ul>
+ *
+ * <p><b>What it buys, measured.</b> Distinct node-array lines {@code ESVTTraversal} touches per ray
+ * ({@link ESVTLineMeasure}: 4 cameras, 48 x 48 rays each, 64 byte lines, the CPU reader), over all rays / over the rays
+ * that hit, and the far-pointer-table lines per ray:
+ * <pre>
+ * scene   nodes    builder                      this layout                   far lines/ray (builder, this)
+ * sphere    5,511  4.115 / 7.217                3.510 / 7.574                 0 , 0
+ * block     8,574  3.502 / 6.804                3.332 / 7.069                 0 , 0
+ * large   219,406  18.235 / 32.929              17.135 / 32.171               0.822 , 2.347
+ * </pre>
+ * On the rays that hit it touches more lines than the builder's layout in the two small scenes (4.9% and 3.9%) and
+ * fewer in the large one (2.3%), where the far table is read in 2.9 times as many lines. The depth-first layout of
+ * {@link ESVTMemoryOptimizer} touches fewer lines on the large tree (31.048 on hits, 0.710 far lines per ray). No
+ * GPU measurement of this layout exists; the OpenCL kernel and the GLSL shader read the same nodes as the CPU reader
+ * but are not instrumented.
+ *
+ * <p>What it does not do: group nodes by tetrahedron type, which the format forbids (siblings are consecutive in slot
+ * order and a node's type follows from its parent and its slot). {@link CoalescingProfile#getTetTypeCoherence()}
+ * is therefore not improved by it.
  *
  * @author hal.hildebrand
  */
@@ -44,9 +68,10 @@ public class ESVTCoalescingOptimizer implements Optimizer<ESVTData> {
     private static final Logger log = LoggerFactory.getLogger(ESVTCoalescingOptimizer.class);
 
     private static final int WARP_SIZE = 32; // GPU warp size
-    private static final int CACHE_LINE_SIZE = 128; // bytes (GPU L2 cache line)
+    private static final int CACHE_LINE_SIZE = 64; // bytes
     private static final int NODE_SIZE = ESVTNodeUnified.SIZE_BYTES; // 8 bytes
-    private static final int NODES_PER_TRANSACTION = 4; // 32-byte transaction / 8-byte node
+    /** Blocks are kept inside a line of 8 nodes (64 bytes). */
+    private static final int LINE_NODES = 8;
 
     /** Implements {@link Optimizer#optimize} by delegating to {@link #optimizeForCoalescing}. */
     @Override
@@ -110,7 +135,10 @@ public class ESVTCoalescingOptimizer implements Optimizer<ESVTData> {
     }
 
     /**
-     * Analyze coalescing opportunities in ESVT data.
+     * Analyze coalescing opportunities in ESVT data. A model, not a measurement: it takes the nodes in breadth-first
+     * order as an access pattern, cuts the pattern into warps of 32 and counts the 64 byte lines each warp spans. No
+     * ray is cast; {@link ESVTLineMeasure} is the measurement. The optimization pipeline does not report these
+     * figures.
      */
     public CoalescingProfile analyzeCoalescingOpportunities(ESVTData data) {
         var nodes = data.nodes();
@@ -119,7 +147,7 @@ public class ESVTCoalescingOptimizer implements Optimizer<ESVTData> {
         }
 
         // Generate access pattern (simulated traversal)
-        var accessPattern = generateTypicalAccessPattern(nodes);
+        var accessPattern = generateTypicalAccessPattern(data);
 
         // Analyze warp-level coalescing
         var warpGroups = groupByWarps(accessPattern);
@@ -163,76 +191,45 @@ public class ESVTCoalescingOptimizer implements Optimizer<ESVTData> {
     }
 
     /**
-     * Optimize ESVT data layout for better GPU coalescing.
+     * Optimize ESVT data layout for better GPU coalescing: breadth-first sibling blocks, none across a 64 byte line
+     * where a later block can take its place. Every child pointer, far pointer and voxel coordinate follows its node,
+     * node 0 stays first and the node count is unchanged.
      *
-     * <p>Known limit (found in the Luciferase-r8jrw review, not fixed here): the reorder groups nodes by type but does
-     * not rewrite child pointers, and a node's children must stay contiguous at {@code childPtr} from it, so the
-     * result of a tree with children cannot be traversed. Measured on a 2032-node voxel-built block, a 48 x 48 ray
-     * grid hit 944 times before and 0 times after, with 2029 nodes moved. Node 0 stays first.
+     * @return the reordered tree; {@code originalData} when it has fewer than two nodes, is not a tree, or no layout fits the pointers
      */
     public ESVTData optimizeForCoalescing(ESVTData originalData) {
-        var nodes = originalData.nodes();
-        if (nodes.length <= NODES_PER_TRANSACTION) {
+        return optimizeForCoalescing(originalData, ESVTLayout.MAX_FAR_ENTRIES);
+    }
+
+    /** As {@link #optimizeForCoalescing(ESVTData)} with a far-pointer table of at most {@code maxFarEntries}. */
+    ESVTData optimizeForCoalescing(ESVTData originalData, int maxFarEntries) {
+        if (originalData.nodes().length < 2) {
             return originalData;
         }
-
-        // Group nodes by tetrahedron type for better type coherence
-        var nodesByType = groupNodesByTetType(nodes);
-
-        // Reorder within each type group for sequential access
-        var optimizedNodes = new ESVTNodeUnified[nodes.length];
-        var indexMapping = new int[nodes.length]; // Original -> new index
-        var currentIndex = 0;
-
-        // Node 0 is the root and every reader starts there, so it stays first. The cube root of a voxel-built tree
-        // has type 6, which no type group below holds, so grouping it would leave its slot empty (Luciferase-r8jrw).
-        optimizedNodes[currentIndex] = nodes[0];
-        indexMapping[0] = currentIndex++;
-
-        // Process types in order (S0-S5) to maximize type locality
-        for (int type = 0; type < 6; type++) {
-            var typeNodes = nodesByType.get(type);
-            if (typeNodes != null && !typeNodes.isEmpty()) {
-                // Sort by child pointer for spatial locality
-                typeNodes.sort(Comparator.comparingInt(entry -> entry.node.getChildPtr()));
-
-                for (var entry : typeNodes) {
-                    optimizedNodes[currentIndex] = entry.node;
-                    indexMapping[entry.originalIndex] = currentIndex;
-                    currentIndex++;
-                }
-            }
+        var layout = ESVTLayout.relayoutOrNull(originalData, ESVTLayout.Order.BREADTH_FIRST, LINE_NODES,
+                                               maxFarEntries);
+        if (layout == null) {
+            log.info("Breadth-first layout of {} nodes needs more far pointers than the format holds; "
+                     + "using depth-first order", originalData.nodeCount());
+            layout = ESVTLayout.relayoutOrNull(originalData, ESVTLayout.Order.DEPTH_FIRST, LINE_NODES, maxFarEntries);
         }
-
-        // Handle invalid nodes
-        var invalidNodes = nodesByType.get(-1);
-        if (invalidNodes != null) {
-            for (var entry : invalidNodes) {
-                if (currentIndex < optimizedNodes.length) {
-                    optimizedNodes[currentIndex] = entry.node;
-                    indexMapping[entry.originalIndex] = currentIndex;
-                    currentIndex++;
-                }
-            }
+        if (layout == null) {
+            return originalData;
         }
+        if (log.isDebugEnabled()) {
+            log.debug("Optimized for coalescing: {} nodes, mean lines per warp {} (was {})", layout.nodeCount(),
+                      meanWarpLines(layout), meanWarpLines(originalData));
+        }
+        return layout;
+    }
 
-        // Pad to cache line boundaries where beneficial
-        alignToCacheLines(optimizedNodes);
-
-        log.debug("Optimized for coalescing: {} nodes reorganized by tetrahedron type",
-                nodes.length);
-
-        return new ESVTData(
-            optimizedNodes,
-            originalData.contours(),
-            originalData.farPointers(),
-            originalData.rootType(),
-            originalData.maxDepth(),
-            originalData.leafCount(),
-            originalData.internalCount(),
-            originalData.gridResolution(),
-            originalData.leafVoxelCoords()
-        );
+    /**
+     * The mean number of distinct 64 byte lines that 32 neighbouring nodes of one level lie in (the nodes of one depth
+     * in space-filling-curve order). It describes the array; it is not what a ray reads (see {@link ESVTLineMeasure}).
+     * The least possible is 32 / 8 = 4. 0 for data that is not a tree.
+     */
+    public double meanWarpLines(ESVTData data) {
+        return ESVTLayout.meanWarpLines(data, CACHE_LINE_SIZE / NODE_SIZE, WARP_SIZE);
     }
 
     /**
@@ -293,16 +290,6 @@ public class ESVTCoalescingOptimizer implements Optimizer<ESVTData> {
 
     // Private helper classes and methods
 
-    private static class NodeEntry {
-        final ESVTNodeUnified node;
-        final int originalIndex;
-
-        NodeEntry(ESVTNodeUnified node, int originalIndex) {
-            this.node = node;
-            this.originalIndex = originalIndex;
-        }
-    }
-
     private static class WarpCoalescingAnalysis {
         final boolean isCoalesced;
         final int actualTransactions;
@@ -315,8 +302,9 @@ public class ESVTCoalescingOptimizer implements Optimizer<ESVTData> {
         }
     }
 
-    private int[] generateTypicalAccessPattern(ESVTNodeUnified[] nodes) {
-        // Simulate typical traversal pattern
+    private int[] generateTypicalAccessPattern(ESVTData data) {
+        // Simulate typical traversal pattern: breadth first over the child pointers, resolved as the readers do
+        var nodes = data.nodes();
         var pattern = new ArrayList<Integer>();
         var visited = new boolean[nodes.length];
         var queue = new ArrayDeque<Integer>();
@@ -330,19 +318,21 @@ public class ESVTCoalescingOptimizer implements Optimizer<ESVTData> {
             var nodeIndex = queue.poll();
             pattern.add(nodeIndex);
 
-            if (nodeIndex < nodes.length) {
-                var node = nodes[nodeIndex];
-                if (node.isValid() && node.getChildMask() != 0) {
-                    var childPtr = node.getChildPtr();
-                    var childMask = node.getChildMask();
+            var node = nodes[nodeIndex];
+            if (node.isValid() && node.getChildMask() != 0) {
+                var childMask = node.getChildMask();
 
-                    for (int i = 0; i < 8; i++) {
-                        if ((childMask & (1 << i)) != 0) {
-                            var childIndex = childPtr + Integer.bitCount(childMask & ((1 << i) - 1));
-                            if (childIndex < nodes.length && !visited[childIndex]) {
-                                visited[childIndex] = true;
-                                queue.add(childIndex);
-                            }
+                for (int i = 0; i < 8; i++) {
+                    if ((childMask & (1 << i)) != 0) {
+                        int childIndex;
+                        try {
+                            childIndex = node.getChildIndex(i, nodeIndex, data.farPointers());
+                        } catch (IllegalStateException e) {
+                            continue; // a far node with no table: nothing to follow
+                        }
+                        if (childIndex >= 0 && childIndex < nodes.length && !visited[childIndex]) {
+                            visited[childIndex] = true;
+                            queue.add(childIndex);
                         }
                     }
                 }
@@ -428,20 +418,6 @@ public class ESVTCoalescingOptimizer implements Optimizer<ESVTData> {
         }
 
         return totalTransitions > 0 ? (float) sameTypeTransitions / totalTransitions : 1.0f;
-    }
-
-    private Map<Integer, List<NodeEntry>> groupNodesByTetType(ESVTNodeUnified[] nodes) {
-        var grouped = new HashMap<Integer, List<NodeEntry>>();
-
-        // From node 1: node 0, the root, is not reordered
-        for (int i = 1; i < nodes.length; i++) {
-            var node = nodes[i];
-            int type = node.isValid() ? node.getTetType() : -1;
-            grouped.computeIfAbsent(type, k -> new ArrayList<>())
-                   .add(new NodeEntry(node, i));
-        }
-
-        return grouped;
     }
 
     private boolean isSequentialAccess(int[] accesses) {
@@ -531,10 +507,5 @@ public class ESVTCoalescingOptimizer implements Optimizer<ESVTData> {
         }
 
         return (float) totalStride / (accessPattern.length - 1);
-    }
-
-    private void alignToCacheLines(ESVTNodeUnified[] nodes) {
-        // Cache line alignment is handled implicitly through type grouping
-        // With 8-byte nodes, 16 nodes fit per 128-byte cache line
     }
 }

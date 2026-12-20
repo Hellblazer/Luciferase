@@ -555,9 +555,10 @@
    "disabled": 0,
    "enabled_if_env": 1,
    "requires_javafx": 0,
-   "assumes": 7,
+   "assumes": 8,
    "conditions": 0,
    "reasons": [
+    "OpenCL not available",
     "OpenCL not available",
     "OpenCL not available",
     "OpenCL not available",

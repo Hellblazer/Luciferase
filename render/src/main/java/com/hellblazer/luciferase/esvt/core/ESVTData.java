@@ -40,6 +40,12 @@ import java.nio.ByteOrder;
  * single-root form, which the readers still draw from one root tetrahedron (one sixth of the cube). Both load from
  * the same file format.
  *
+ * <p><b>Leaf numbering.</b> {@code leafVoxelCoords} holds three ints for each leaf, indexed by the leaf's ordinal: the
+ * leaves are the nodes with no children (child mask 0), counted in node-array order, from 0. The ordinal is not the
+ * order in which a depth-first walk from node 0 reaches the leaves, and it is not an index into the node array; a
+ * reader that walks the tree must look the ordinal up from the leaf's node index. {@code ESVTBuilder} writes the
+ * array in this order and the optimizers ({@code ESVTLayout}) permute it with the nodes.
+ *
  * @author hal.hildebrand
  */
 public record ESVTData(
@@ -51,7 +57,7 @@ public record ESVTData(
     int leafCount,
     int internalCount,
     int gridResolution,           // Original voxel grid size (0 if not from voxels)
-    int[] leafVoxelCoords         // Packed voxel coords: leafIdx*3+{0,1,2} = {x,y,z}
+    int[] leafVoxelCoords         // Packed voxel coords: leafIdx*3+{0,1,2} = {x,y,z}; leafIdx is the leaf's ordinal, see below
 ) implements SpatialData, SparseVoxelData<ESVTNodeUnified> {
 
     /**

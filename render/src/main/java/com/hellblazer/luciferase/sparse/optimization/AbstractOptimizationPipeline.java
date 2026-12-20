@@ -150,8 +150,8 @@ public abstract class AbstractOptimizationPipeline<D extends SparseVoxelData<? e
         var summary = createOptimizationSummary(steps, cumulativeImprovement);
         var report = new OptimizationReport(steps, totalTimeMs, cumulativeImprovement, summary);
 
-        log.info("{} optimization complete: {}ms, {}x improvement",
-            getDataTypeName(), String.format("%.1f", totalTimeMs), String.format("%.2f", cumulativeImprovement));
+        log.info("{} optimization complete: {}ms, {} steps",
+            getDataTypeName(), String.format("%.1f", totalTimeMs), steps.size());
 
         return new OptimizationResult<>(currentData, report, performanceMetrics);
     }
@@ -288,7 +288,7 @@ public abstract class AbstractOptimizationPipeline<D extends SparseVoxelData<? e
     protected StepResult<D> createErrorResult(Optimizer<D> optimizer, D inputData,
                                                String error, float executionTimeMs) {
         var stepDetails = Map.<String, Object>of(
-            "error", error,
+            "error", error != null ? error : "no message",
             "optimizerType", optimizer.getName()
         );
         var step = new OptimizationStep(
@@ -298,5 +298,25 @@ public abstract class AbstractOptimizationPipeline<D extends SparseVoxelData<? e
             stepDetails
         );
         return new StepResult<>(inputData, step, 1.0f, Map.of("error", 1.0f));
+    }
+
+    /**
+     * Create a step result for an optimizer that threw: log it at warn with the stage name and the exception, and
+     * return the input unchanged with the error in the step's details.
+     *
+     * @param optimizer the optimizer that failed
+     * @param inputData the input data (returned unchanged)
+     * @param cause the exception the optimizer threw
+     * @param executionTimeMs execution time in milliseconds
+     * @return step result with error information
+     */
+    protected StepResult<D> createErrorResult(Optimizer<D> optimizer, D inputData,
+                                               Throwable cause, float executionTimeMs) {
+        log.warn("{} optimizer {} failed; its input goes on to the next stage unchanged", getDataTypeName(),
+                 optimizer.getName(), cause);
+        var message = cause.getMessage();
+        return createErrorResult(optimizer, inputData,
+                                 cause.getClass().getSimpleName() + (message != null ? ": " + message : ""),
+                                 executionTimeMs);
     }
 }
