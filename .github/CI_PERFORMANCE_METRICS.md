@@ -1,6 +1,6 @@
 # CI Performance Metrics
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
 **Purpose**: Track GitHub Actions workflow performance over time
 
 ---
@@ -20,11 +20,12 @@
 
 **Job Structure**:
 
+- 1 `changes` job (about 10 s): classifies the changed files; a documentation-only change skips everything below except `build-status`
 - 1 compile job (caches to SHA-specific key)
-- 6 parallel test jobs (restore from compile cache): `test-batch-1` to `test-batch-5` (each runs `-pl simulation -Pci-batch-N`) and `test-other-modules`
-- 1 aggregator job, `build-status` (collects results)
+- 6 parallel test jobs (restore from compile cache): `test-batch-1` to `test-batch-5` (each runs `-pl simulation -Pci-batch-N -Dtest.forks=4`) and `test-other-modules` (`-Dtest.forks=4`)
+- 1 aggregator job, `build-status` (collects results; asserts that every test job was skipped on a documentation-only change)
 
-**Total Jobs**: 8 (7 execution + 1 status)
+**Total Jobs**: 9 (1 classifier + 7 execution + 1 status)
 
 **Current `test-other-modules` module list** (`.github/workflows/maven.yml`, checked 2026-12-16): grpc, common, lucien, lucien-distributed, sentry, render, portal (dyada-java moved to its own repository, https://github.com/Hellblazer/dyada-java, on 2026-12-17). The run records below list the modules as they were on their dates, and they do not include `lucien-distributed`. Batch contents are in [TEST_FRAMEWORK_GUIDE.md](../TEST_FRAMEWORK_GUIDE.md#cicd-test-distribution).
 
@@ -126,7 +127,19 @@ restore-keys: |
   luciferase-maven-
 ```
 
+The `restore-keys` fallbacks apply to the compile job only. The six test jobs restore the exact
+`luciferase-maven-<sha>` key with `fail-on-cache-miss: true` (Luciferase-8znoq.62 and .83 session,
+2026-12-20): `surefire:test` does not compile, so a fallback entry from another commit would run
+that commit's classes. The Mesa job in `gpu-shader-validation.yml` restores the same entry
+(restore-only, same path list), after waiting up to four minutes for the compile job to save it.
+
 **Cache Hit Rate**: ~100% (test jobs restore from compile job)
+**Cache size** (`gh cache list`, 2026-12-20): 197 MB per `luciferase-maven-<sha>` entry, 60 entries,
+10.3 GB in use against the 10 GB repository limit, so GitHub evicts the least recently used entries
+continuously. Entries saved under `refs/pull/<n>/merge` are readable only by that pull request, so
+after its run each is dead weight that pushes out entries main can still use. Not changed here:
+shrinking them means dropping `**/target/` or the installed own-module jars, which the test jobs need
+(they run `surefire:test -pl ...` without `-am`).
 **Cache Contents**:
 
 - `~/.m2/repository` (Maven dependencies)
@@ -137,6 +150,94 @@ restore-keys: |
 - Test jobs skip compilation entirely
 - Deterministic builds per commit
 - Graceful fallback if cache misses
+
+### Fork count on the 4-vCPU runner (Luciferase-8znoq.90, Luciferase-aubon)
+
+The root pom sets `test.forks=15`; a GitHub `ubuntu-latest` runner on a public repository has 4 vCPUs.
+Render caps itself at `render.forkCount=2`. Everything below is from job logs of `maven.yml` runs on
+main (`gh run view <id> --json jobs`, `--log`), 2026-12-19 and 2026-12-20. Nothing was measured on a
+runner by the person who wrote this section: the A/B the beads describe (about 30 runs per arm on a
+scratch branch) was not run.
+
+**Simulation batches.** PR 357 (a70ad11f, 2026-12-19 15:02 UTC) added `-Dtest.forks=4` after a
+measurement on a 4-CPU lab host (qwent lab-4c8g): summed class time 357 s at 15 forks, 185 s at 6,
+163 s at 4, wall time unchanged (Luciferase-8rfa8). Job wall times, seven successful main runs
+before and seven after (median, min-max, seconds):
+
+| Job | 15 forks | 4 forks |
+|-----|----------|---------|
+| test-batch-1 | 84 (79-115) | 117 (101-142) |
+| test-batch-2 | 98 (89-106) | 72 (66-81) |
+| test-batch-3 | 192 (188-196) | 186 (177-194) |
+| test-batch-4 | 59 (45-70) | 46 (44-50) |
+| test-batch-5 | 55 (46-58) | 42 (39-52) |
+
+Batches 2, 4 and 5 are 22-27% faster. Batch 1 is 33 s slower at the median. Batch 3 is the same,
+because one class sets its length. The runs on each side are not the same test set (tests were added
+and cut between 2026-12-19 and 2026-12-20), so the batch-1 difference is not isolated to the fork
+count. No job in batches 1, 2, 4 or 5 is on the critical path (the critical path is compile, about
+90 s, then `test-other-modules`, about 430 s), so a few tens of seconds in batch 1 do not change the
+run's wall time. Decision for 8znoq.90: keep 4. Not shown: whether 6 forks does better on batch 1,
+and whether the 2026-12-18 stalls stop at 4 forks (the three timing-dependent failures of bead
+8znoq.88 have not recurred in the 14 runs read here, but 14 runs cannot show absence of a 1-in-N
+flake).
+
+**`test-other-modules` and lucien.** Before this change the job ran 15 forks. Three main runs
+(2026-12-20 at 05:25, 09:27 and 11:06 UTC) show the lucien module at 5:33, 4:12 and 6:45 of Maven's
+total 7:03, 5:25 and 8:30. Over those runs the summed `Time elapsed` of lucien's 424-430 classes is 959-1499 s
+for 259-412 s of wall time, which is 3.6 to 3.9 cores busy on a 4-vCPU runner: the runner is saturated. One
+class sets the wall time: `PyramidNeighborParityTest` took 241 s, 319 s and 389 s on the same code
+(`DecompositionCoverageTest` 99-184 s, `TetreeVertexNeighborTest` 56-93 s, `ConcurrentKNNStressTest`
+48-77 s). A 60% spread for one class on identical code is what CPU sharing among 15 JVMs on 4 cores
+looks like, and it is the same pattern as the simulation batches. Change: `-Dtest.forks=4` on the
+`test-other-modules` command (reaches grpc, common, lucien, lucien-distributed, sentry and portal;
+render keeps its 2).
+
+What is inference here: that at 4 forks the pole class runs closer to its uncontended time and the
+module's wall time drops. The lab-host figures for simulation (class time down 2.2x at equal wall)
+are the only measurement of the effect, and they are for a different module. Expectation: lucien
+about 3 to 4 minutes instead of 4:12-6:45. What would show it wrong: the first main runs after this
+lands report a Reactor Summary line for lucien at or above 4:12, or `test-other-modules` above its
+7:00 median. Read `Lucien - Asset Stewardship ... SUCCESS [mm:ss min]` in that job's log. If lucien
+gets slower, revert the flag (one token) and run lucien at 15, 6 and 4 forks on a 4-CPU lab host as
+bead aubon first proposed. The bead's alternative explanation (cost is I/O or memory, not CPU) is
+not excluded by these logs.
+
+### Performance-tagged tests have no scheduled run (Luciferase-8znoq.71)
+
+`git grep -o '@Tag("performance")' -- '*.java'` finds 163 occurrences in 139 files (2026-12-20).
+The default build and CI exclude the tag. No workflow runs `-Pperformance`: `weekly-integration.yml`
+runs failsafe and one oracle class only. So the tagged bounds are unwatched, and some already fail
+(beads uudjf and zxgkf; on a 2-core host five failed: queue ops 193 ms against 50, timeout scaling
+619 ms against 50, topology cycle 1.218 ms against 1, two in `OptimisticMigratorTest`).
+
+Nothing is scheduled by this change. A schedule needs the owner's decision on the host and the
+cadence: the bounds are host-dependent, so a GitHub-hosted runner would produce failures that mean
+nothing, and the owner's rule keeps this off chas. Until that decision, run the group by hand on a lab
+host with the wrapper, from a worktree, and diff the failure list against the previous run:
+
+```
+lab-remote -c lab-m --fetch performance.log -- sh -c './mvnw -batch-mode test -Pperformance -Dsurefire.rerunFailingTestsCount=0 -Dmaven.test.failure.ignore=true > performance.log 2>&1'
+```
+
+When a scheduled run exists, it should be report-only at first, diff its failures against a committed
+baseline taken on that host, and carry a minimum-executed-tests guard so a run that selected nothing
+cannot pass.
+
+### Workflow changes of 2026-12-20
+
+- `maven.yml`: documentation-only changes (every changed file `*.md`, under `.beads/`, `LICENSE` or
+  a markdown lint config) skip compile and the test jobs; `build-status` still reports and asserts the
+  skip. A push to main still runs, because nothing requires a pull request to be up to date with main
+  (no branch protection is set), so the merge-push is the only run of the merged tree, and it seeds
+  the cache that pull requests restore from.
+- `gpu-shader-validation.yml`: no run on pushes to feature branches (the pull request run tests the
+  same tree); concurrency group; the best-effort ESVT step failed with "No tests matching pattern" in module
+  `common` in each of the four runs read (2026-12-18 and 19), so those runs never executed the test; it now passes
+  `-Dsurefire.failIfNoSpecifiedTests=false` and its report requires an executed test.
+- `weekly-integration.yml`: failsafe reruns a failed test once and the job summary lists the flaky
+  passes. Cost: unchanged (one scheduled run a week; a rerun happens only for a failed test).
+- `documentation-checks.yml`, `gpu-vendor-tests.yml`, `release.yml`: concurrency groups added.
 
 ---
 
@@ -319,6 +420,8 @@ Achieve 5 consecutive clean CI runs to validate test stability.
 | 2026-01-13 | Parallel workflow (commit 3d143a7) | Total: 25 min → 12 min |
 | 2026-01-13 | Module list fix (commit 94e31da) | First clean parallel run |
 | 2026-01-13 | TDR documentation (commit 8908d03) | Second clean parallel run |
+| 2026-12-19 | Simulation batches at 4 forks (a70ad11f, Luciferase-8rfa8) | Batches 2, 4, 5 22-27% faster |
+| 2026-12-20 | `test-other-modules` at 4 forks, documentation-only skip, exact-key test caches | Not yet measured in CI |
 
 ---
 
