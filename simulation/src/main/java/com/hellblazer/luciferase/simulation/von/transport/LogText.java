@@ -19,8 +19,9 @@ package com.hellblazer.luciferase.simulation.von.transport;
 
 /**
  * Makes text that came from a remote peer safe to put in one log line (RDR-004, Luciferase-irh): it cuts the
- * text to {@link #MAX_LOGGED_CHARS} and replaces control characters and Unicode line and paragraph
- * separators, so a peer can neither flood the log nor forge a line in it.
+ * text to {@link #MAX_LOGGED_CHARS} (never inside a surrogate pair) and replaces control characters, Unicode
+ * line and paragraph separators, and format characters (bidirectional overrides, zero-width characters), so a
+ * peer can neither flood the log, forge a line in it, nor reorder how a line reads.
  *
  * @author hal.hildebrand
  */
@@ -32,16 +33,56 @@ public final class LogText {
     private LogText() {
     }
 
+    /** Deepest cause chain {@link #loggable} copies. */
+    private static final int MAX_CAUSE_DEPTH = 5;
+
+    /**
+     * A copy of {@code t} that is safe to pass to a logger as the throwable: same stack trace, but the message is
+     * {@code "<class name>: <bounded message>"} and the cause chain is copied the same way (to a depth of
+     * five), so a stack trace never prints a peer-influenced message at its full length or with its control
+     * characters. The copy is a {@link LoggedThrowable}; the original class name is in its message.
+     */
+    public static Throwable loggable(Throwable t) {
+        return loggable(t, 0);
+    }
+
+    private static Throwable loggable(Throwable t, int depth) {
+        if (t == null) {
+            return null;
+        }
+        var cause = depth + 1 < MAX_CAUSE_DEPTH ? loggable(t.getCause(), depth + 1) : null;
+        var copy = new LoggedThrowable(t.getClass().getName() + ": " + bounded(t.getMessage()), cause);
+        copy.setStackTrace(t.getStackTrace());
+        return copy;
+    }
+
+    /** What {@link #loggable} returns: the original's stack trace and a bounded description of it. */
+    public static final class LoggedThrowable extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        LoggedThrowable(String message, Throwable cause) {
+            super(message, cause, false, true);   // no suppressed exceptions; the stack trace is set by the caller
+        }
+    }
+
     /**
      * @return {@code "null"} for null, else the text cut to {@link #MAX_LOGGED_CHARS} (with "..." added when
-     * cut) and with every character of the classes Cc, Zl and Zp (control, line separator, paragraph separator,
-     * which include U+0085, U+2028 and U+2029) replaced by '?'
+     * cut, and never inside a surrogate pair) and with every character of the classes Cc, Cf, Cs, Zl and Zp
+     * (control, format, a lone surrogate, line separator, paragraph separator; these include U+0085, U+2028,
+     * U+2029, U+202E and U+200B) replaced by '?'
      */
     public static String bounded(String text) {
         if (text == null) {
             return "null";
         }
-        var cut = text.length() > MAX_LOGGED_CHARS ? text.substring(0, MAX_LOGGED_CHARS) + "..." : text;
-        return cut.replaceAll("[\\p{Cc}\\p{Zl}\\p{Zp}]", "?");
+        String cut = text;
+        if (text.length() > MAX_LOGGED_CHARS) {
+            int end = MAX_LOGGED_CHARS;
+            if (Character.isHighSurrogate(text.charAt(end - 1)) && Character.isLowSurrogate(text.charAt(end))) {
+                end--;   // do not split a pair
+            }
+            cut = text.substring(0, end) + "...";
+        }
+        return cut.replaceAll("[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]", "?");
     }
 }

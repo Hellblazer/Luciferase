@@ -431,26 +431,32 @@ class VonWireHostileInputTest {
         var serverLogger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(SocketServer.class);
         var savedLevel = serverLogger.getLevel();
         serverLogger.setLevel(Level.DEBUG);
-
-        try (var s = raw()) {
-            s.getOutputStream().write(validFrame(1L));
-            s.getOutputStream().flush();
-            s.getInputStream().read();   // -1: the server closed this connection after the handler threw
-        } catch (SocketException reset) {
-            // a reset is a close too
+        try {
+            try (var s = raw()) {
+                s.getOutputStream().write(validFrame(1L));
+                s.getOutputStream().flush();
+                s.getInputStream().read();   // -1: the server closed this connection after the handler threw
+            } catch (SocketException reset) {
+                // a reset is a close too
+            }
+            var warnings = logs.await("Message handler failed", 1, 10_000);
+            assertEquals(1, warnings.size());
+            var text = warnings.get(0).getFormattedMessage();
+            assertTrue(text.length() < 400, "the logged text must be bounded; was " + text.length());
+            assertFalse(text.contains("\n"), "a control character in a handler message must not reach the log");
+            assertTrue(text.contains("IllegalStateException"));
+            var detail = logs.await("Message handler failure detail", 1, 10_000);
+            assertEquals(1, detail.size(), "the full exception goes to DEBUG");
+            var proxy = detail.get(0).getThrowableProxy();
+            assertTrue(proxy != null && proxy.getMessage().startsWith("java.lang.IllegalStateException: bad?forged log line"),
+                       "the DEBUG line carries the exception, for a real handler bug");
+            assertTrue(proxy.getMessage().length() < 200, "the stack trace prints a bounded message, not the "
+                                                           + "peer-influenced one; was " + proxy.getMessage().length());
+            assertFalse(proxy.getMessage().contains("\n"));
+            assertTrue(proxy.getStackTraceElementProxyArray().length > 0, "the stack trace is kept");
+        } finally {
+            serverLogger.setLevel(savedLevel);
         }
-        var warnings = logs.await("Message handler failed", 1, 10_000);
-        assertEquals(1, warnings.size());
-        var text = warnings.get(0).getFormattedMessage();
-        assertTrue(text.length() < 400, "the logged text must be bounded; was " + text.length());
-        assertFalse(text.contains("\n"), "a control character in a handler message must not reach the log");
-        assertTrue(text.contains("IllegalStateException"));
-        var detail = logs.await("Message handler failure detail", 1, 10_000);
-        serverLogger.setLevel(savedLevel);
-        assertEquals(1, detail.size(), "the full exception goes to DEBUG");
-        assertTrue(detail.get(0).getThrowableProxy() != null
-                   && detail.get(0).getThrowableProxy().getClassName().endsWith("IllegalStateException"),
-                   "the DEBUG line carries the exception, for a real handler bug");
 
         var client = new SocketClient(ProcessAddress.localhost("server", server.getPort()), m -> {});
         client.connect();
@@ -467,7 +473,17 @@ class VonWireHostileInputTest {
     /** A clock that moves {@code step} ms every time it is read, so the deadline needs no real waiting. */
     private static Clock steppingClock(long step) {
         var now = new AtomicLong();
-        return () -> now.getAndAdd(step);
+        return new Clock() {
+            @Override
+            public long currentTimeMillis() {
+                return now.getAndAdd(step);
+            }
+
+            @Override
+            public long nanoTime() {
+                return now.getAndAdd(step) * 1_000_000L;   // the frame deadline is measured on nanoTime
+            }
+        };
     }
 
     @Test

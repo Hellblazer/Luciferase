@@ -467,6 +467,32 @@ class VonWireConverterValidationTest {
             label.endsWith("destProcessId") && !label.endsWith("tokDestProcessId") ? junk : m.destProcessId(), m.confirmed());
     }
 
+    // ---- no string from the frame reaches an exception ----
+
+    @Test
+    void noRejectionCarriesAStringTakenFromTheFrameInItsMessageOrCauseChain() {
+        var marker = "PEER-TEXT-MARKER";
+        var attempts = new ArrayList<VonMessage.Builder>();
+        attempts.add(validWire().setSourceBubbleId(marker));                              // not a UUID
+        attempts.add(validWire().setTargetBubbleId(marker));
+        attempts.add(validWire().setType(marker));                                         // not a known type
+        attempts.add(validWire().setType("Migration")
+                                .setMigration(VonMigrationMessage.newBuilder().setSubtype(marker).setTransactionId(A)));
+        attempts.add(validWire().setType("Migration")
+                                .setMigration(VonMigrationMessage.newBuilder().setSubtype("PrepareRequest")
+                                                                 .setTransactionId(marker)));
+        attempts.add(validWire().setType("GhostSync").setGhosts(VonGhostList.newBuilder().addItems(
+            VonGhostData.newBuilder().setEntityId(marker.repeat(30)).setPosition(Point3f.getDefaultInstance())
+                        .setVelocity(Point3f.getDefaultInstance()))));
+        for (var attempt : attempts) {
+            var ex = rejected(attempt);
+            for (Throwable t = ex; t != null; t = t.getCause()) {
+                assertFalse(String.valueOf(t.getMessage()).contains(marker),
+                            ex.kind() + " carries peer text: " + t.getMessage());
+            }
+        }
+    }
+
     // ---- id-like strings are bounded ----
 
     @Test

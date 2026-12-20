@@ -71,13 +71,14 @@ import java.util.UUID;
  * As a last check the converter builds the domain message with {@code MessageConverter.fromTransport} and
  * refuses the frame if that throws, so a frame the handler cannot convert never reaches it.
  * <p>
- * A ghost with a non-finite position or velocity is dropped, not the message: the sender drops it with one
- * WARN per message, and the receiver does the same, matching how the receiving bubble isolates bad ghosts
- * (Luciferase-8kgil).
+ * A ghost with a non-finite position or velocity is dropped, not the message, matching how the receiving
+ * bubble isolates bad ghosts (Luciferase-8kgil). The sender and the receiver each log a WARN for the first
+ * message that drops a ghost and then for every {@link #DROP_WARN_EVERY}th (one counter, shared by both
+ * directions), naming the first dropped entity id.
  * <p>
  * Anything else that fails is a {@link VonWireException}; no input makes the converter throw a runtime
  * exception (a final guard turns any that escapes into a {@code VonWireException}). Messages of the
- * exception name the field and never repeat a value taken from the frame. The only state is the counter that
+ * exception name the field and never contain a string taken from the frame (see {@link VonWireException}). The only state is the counter that
  * rate-limits the dropped-ghost warning.
  *
  * @author hal.hildebrand
@@ -327,8 +328,9 @@ public final class VonWireConverter {
         } catch (VonWireException e) {
             throw e;
         } catch (RuntimeException e) {
+            // No cause: a runtime exception raised while reading a peer's frame can quote the frame's text.
             throw new VonWireException(VonWireException.Kind.INVALID_FIELD,
-                                       "envelope cannot be decoded: " + e.getClass().getSimpleName(), e);
+                                       "envelope cannot be decoded: " + e.getClass().getSimpleName());
         }
     }
 
@@ -514,8 +516,9 @@ public final class VonWireConverter {
         try {
             MessageConverter.fromTransport(msg);
         } catch (RuntimeException e) {
+            // No cause, for the same reason: UUID.fromString and the like put the offending string in the message.
             throw new VonWireException(VonWireException.Kind.INVALID_FIELD,
-                                       "message does not convert to a domain message: " + e.getClass().getSimpleName(), e);
+                                       "message does not convert to a domain message: " + e.getClass().getSimpleName());
         }
     }
 
@@ -604,7 +607,8 @@ public final class VonWireConverter {
         try {
             UUID.fromString(value);
         } catch (IllegalArgumentException e) {
-            throw new VonWireException(VonWireException.Kind.INVALID_FIELD, field + " is not a UUID", e);
+            // No cause: UUID.fromString's message quotes the string.
+            throw new VonWireException(VonWireException.Kind.INVALID_FIELD, field + " is not a UUID");
         }
     }
 

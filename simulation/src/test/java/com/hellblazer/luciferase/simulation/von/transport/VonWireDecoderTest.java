@@ -318,11 +318,14 @@ class VonWireDecoderTest {
     }
 
     @Test
-    void aRepeatedFieldWithNoRegisteredLimitFailsLoudly() throws IOException {
+    void aRepeatedFieldWithNoRegisteredLimitIsRefusedAsMalformedNotAnUncheckedException() throws IOException {
         // ListValue.values is a repeated message field that LIST_LIMITS does not know.
+        // Met while decoding a peer's frame it is a VonWireException, not an unchecked exception that would end
+        // the connection thread. The contract test is what fails the build when the schema gains such a field.
         var body = lengthDelimited(0x0A, new byte[0]);
-        var ex = assertThrows(IllegalStateException.class,
+        var ex = assertThrows(VonWireException.class,
                               () -> VonWire.scan(body, com.google.protobuf.ListValue.getDescriptor()));
+        assertEquals(VonWireException.Kind.MALFORMED, ex.kind());
         assertTrue(ex.getMessage().contains("ListValue.values"), ex.getMessage());
     }
 
@@ -481,6 +484,34 @@ class VonWireDecoderTest {
         }
     }
 
+    // ---- the largest frame that passes the scan, in the case the hostile shapes do not reach ----
+
+    /**
+     * 1024 neighbors with valid bounds: the converter runs {@code TetreeKey.create(..).toTet().tmIndex()} for each,
+     * then the {@code MessageConverter.fromTransport} dry run. The ceiling is generous (the figure is in the
+     * VonWire Javadoc); it exists so a change that makes this path allocate far more is seen. No wall-clock
+     * bound is asserted.
+     */
+    @Test
+    void aFrameOfTheMostNeighborsWithValidBoundsDecodesWithinABoundedAllocation() throws Exception {
+        var bounds = new com.hellblazer.luciferase.simulation.von.TransportBubbleBounds[] {
+            com.hellblazer.luciferase.simulation.von.TransportBubbleBounds.from(VonWireTestData.bounds1()),
+            com.hellblazer.luciferase.simulation.von.TransportBubbleBounds.from(VonWireTestData.bounds2())};
+        var neighbors = new ArrayList<com.hellblazer.luciferase.simulation.von.TransportNeighborInfo>();
+        for (int i = 0; i < VonWireConverter.MAX_NEIGHBORS; i++) {
+            neighbors.add(new com.hellblazer.luciferase.simulation.von.TransportNeighborInfo(
+                java.util.UUID.randomUUID().toString(), i, i + 0.5, i + 0.25, bounds[i % 2]));
+        }
+        var message = new TransportVonMessage("JoinResponse", VonWireTestData.A.toString(), VonWireTestData.B.toString(),
+                                              1, 2, 3, null, 4L, null, 5L, neighbors, null, null, null);
+        var body = VonWireConverter.toProto(message).toByteArray();
+        assertTrue(body.length <= VonWire.MAX_FRAME_BYTES, "the frame is legal: " + body.length);
+
+        assertEquals(VonWireConverter.MAX_NEIGHBORS, VonWire.decode(body).neighbors().size());
+        long allocated = allocatedByDecode(body);
+        assertTrue(allocated < 32 * ONE_MIB, "decode of 1024 neighbors allocated " + allocated);
+    }
+
     // ---- deadline arithmetic ----
 
     /** A stream that first moves the clock back an hour, as an NTP step would, then delivers one byte per read. */
@@ -521,12 +552,66 @@ class VonWireDecoderTest {
         }
     }
 
+    /** A clock whose wall time can be stepped back (an NTP correction) while its monotonic counter runs on. */
+    private static final class SteppableWallClock extends TestClock {
+        private volatile long wallOffsetMs;
+
+        SteppableWallClock(long initialTime) {
+            super(initialTime);
+        }
+
+        void stepWallBack(long ms) {
+            wallOffsetMs = ms;
+        }
+
+        @Override
+        public long currentTimeMillis() {
+            return super.currentTimeMillis() - wallOffsetMs;
+        }
+    }
+
+    /** One byte per read; every read lets 9 s pass on the monotonic counter, and the first one steps the wall back. */
+    private static final class TrickleWithBackwardWallStep extends InputStream {
+        private final InputStream inner;
+        private final SteppableWallClock clock;
+        private boolean stepped;
+
+        TrickleWithBackwardWallStep(byte[] bytes, SteppableWallClock clock) {
+            this.inner = new ByteArrayInputStream(bytes);
+            this.clock = clock;
+        }
+
+        @Override
+        public int read() throws IOException {
+            return inner.read();
+        }
+
+        @Override
+        public int read(byte[] buffer, int off, int len) throws IOException {
+            if (!stepped) {
+                stepped = true;
+                clock.stepWallBack(3_600_000L);
+            }
+            clock.advanceNanos(9_000_000_000L);
+            return inner.read(buffer, off, Math.min(1, len));
+        }
+    }
+
+    @Test
+    void aWallClockStepBackwardDoesNotLetATricklingPeerHoldTheFrameOpen() {
+        var clock = new SteppableWallClock(10_000_000L);
+        var ex = assertThrows(VonWireException.class,
+                              () -> VonWire.readFrame(new TrickleWithBackwardWallStep(validFrame(), clock), clock, 10_000, null));
+        assertEquals(VonWireException.Kind.TOO_SLOW, ex.kind(),
+                     "the deadline is measured on the monotonic counter: 18 s passed on it, whatever the wall clock says");
+    }
+
     @Test
     void aDeadlineSoLargeThatItWouldOverflowIsAcceptedAsNeverExpiring() throws IOException {
         var clock = new TestClock(5_000L);
         var timeouts = new ArrayList<Integer>();
         var decoded = VonWire.readFrame(new SlowStream(validFrame(), clock, 0), clock, Long.MAX_VALUE, timeouts::add);
-        assertEquals("Leave", decoded.type(), "now + Long.MAX_VALUE must not wrap to a deadline in the past");
+        assertEquals("Leave", decoded.type(), "a Long.MAX_VALUE deadline must never expire");
         assertEquals(Integer.MAX_VALUE, timeouts.get(0));
     }
 

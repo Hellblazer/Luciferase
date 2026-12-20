@@ -26,8 +26,11 @@ import java.io.IOException;
  * closes that connection and nothing from the frame reaches the message handler. On the send side it means
  * the message cannot be encoded within the wire limits.
  * <p>
- * {@link #kind()} says which rule fired, so callers and tests do not have to match message text. The
- * message itself never contains a value taken from the frame.
+ * {@link #kind()} says which rule fired, so callers and tests do not have to match message text. Neither the
+ * message nor the cause contains a string taken from the frame: the message names fields, limits and the
+ * declared length (a number), and a runtime exception raised while converting a peer's frame is not kept as
+ * the cause, because its message can quote the frame. The messages of protobuf's own parse exceptions, which
+ * are kept, are fixed texts.
  *
  * @author hal.hildebrand
  */

@@ -45,11 +45,46 @@ class LogTextTest {
     }
 
     @Test
+    void formatCharactersThatReorderOrHideTextAreReplaced() {
+        // U+202E right-to-left override, U+200B zero-width space, U+2066 left-to-right isolate.
+        assertEquals("a?b?c?d", LogText.bounded("a\u202Eb\u200Bc\u2066d"));
+    }
+
+    @Test
+    void aCutNeverSplitsASurrogatePair() {
+        var emoji = new String(Character.toChars(0x1F600));          // one code point, two chars
+        // The pair straddles the limit: chars 79 and 80 (0-based).
+        var text = "x".repeat(LogText.MAX_LOGGED_CHARS - 1) + emoji + "tail";
+        var cut = LogText.bounded(text);
+        assertEquals("x".repeat(LogText.MAX_LOGGED_CHARS - 1) + "...", cut, "the whole pair is dropped, not half of it");
+        // A pair that fits is kept whole.
+        var fits = "x".repeat(LogText.MAX_LOGGED_CHARS - 2) + emoji + "tail";
+        assertEquals("x".repeat(LogText.MAX_LOGGED_CHARS - 2) + emoji + "...", LogText.bounded(fits));
+        // A lone surrogate is not valid text and is replaced.
+        assertEquals("a?b", LogText.bounded("a\uD800b"));
+    }
+
+    @Test
     void longTextIsCutAndMarked() {
         var cut = LogText.bounded("x".repeat(10_000));
         assertEquals(LogText.MAX_LOGGED_CHARS + 3, cut.length());
         assertTrue(cut.endsWith("..."));
         assertEquals("exactly", LogText.bounded("exactly"));
+    }
+
+    @Test
+    void aLoggedCopyOfAThrowableKeepsTheStackAndBoundsTheMessagesOfTheWholeChain() {
+        var cause = new IllegalArgumentException("inner\nforged " + "y".repeat(5_000));
+        var original = new IllegalStateException("outer\nforged " + "x".repeat(10_000), cause);
+        var copy = LogText.loggable(original);
+        assertTrue(copy.getMessage().startsWith("java.lang.IllegalStateException: outer?forged "), copy.getMessage());
+        assertTrue(copy.getMessage().length() < 200, "bounded: " + copy.getMessage().length());
+        assertFalse(copy.getMessage().contains("\n"));
+        assertEquals("java.lang.IllegalArgumentException: inner?forged " + "y".repeat(LogText.MAX_LOGGED_CHARS - 13) + "...",
+                     copy.getCause().getMessage());
+        assertEquals(original.getStackTrace().length, copy.getStackTrace().length);
+        assertEquals(original.getStackTrace()[0], copy.getStackTrace()[0]);
+        assertEquals(null, LogText.loggable(null));
     }
 
     @Test

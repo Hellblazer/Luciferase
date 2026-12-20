@@ -284,7 +284,7 @@ public class SocketServer {
                     log.warn("Message handler failed on a message from {}, closing connection: {}: {}",
                              clientSocket.getRemoteSocketAddress(), e.getClass().getName(), bounded(e.getMessage()));
                     // The WARN is bounded; the full exception goes to DEBUG so a real handler bug stays diagnosable.
-                    log.debug("Message handler failure detail", e);
+                    log.debug("Message handler failure detail", LogText.loggable(e));
                     break;
                 }
             }

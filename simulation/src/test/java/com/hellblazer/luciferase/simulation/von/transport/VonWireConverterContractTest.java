@@ -283,20 +283,37 @@ class VonWireConverterContractTest {
     }
 
     /**
-     * The scan limits repeated fields by name and refuses one it does not know. Adding a repeated field to
-     * {@code von.proto} fails here until {@link VonWire#LIST_LIMITS} gives it a limit.
+     * The scan walks every message reachable from {@code VonEnvelope}, which includes messages of other proto
+     * files (for example {@code lucien.ghost.Point3f}), so this test walks the same set. A repeated field
+     * anywhere in it fails here until {@link VonWire#LIST_LIMITS} gives it a limit, and the scan's per-message
+     * bitmask for singular fields needs every field number below 64.
      */
     @Test
-    void theRepeatedFieldsInTheSchemaAreExactlyTheOnesTheScanLimits() {
+    void theRepeatedFieldsReachableFromTheEnvelopeAreExactlyTheOnesTheScanLimits() {
         var repeated = new TreeSet<String>();
-        for (var message : VonProto.getDescriptor().getMessageTypes()) {
+        var visited = new TreeSet<String>();
+        var queue = new java.util.ArrayDeque<Descriptors.Descriptor>();
+        queue.add(com.hellblazer.luciferase.lucien.von.proto.VonEnvelope.getDescriptor());
+        while (!queue.isEmpty()) {
+            var message = queue.poll();
+            if (!visited.add(message.getFullName())) {
+                continue;
+            }
             for (var field : message.getFields()) {
+                assertTrue(field.getNumber() < 64,
+                           field.getFullName() + " has number " + field.getNumber()
+                           + "; the scan's singular-field bitmask needs every number below 64");
                 if (field.isRepeated()) {
                     repeated.add(field.getFullName());
                 }
+                if (field.getJavaType() == Descriptors.FieldDescriptor.JavaType.MESSAGE) {
+                    queue.add(field.getMessageType());
+                }
             }
         }
-        assertEquals(new TreeSet<>(VonWire.LIST_LIMITS.keySet()), repeated);
+        assertTrue(visited.contains("lucien.von.VonGhostData") && visited.contains("lucien.ghost.Point3f"),
+                   "the walk must reach the other proto file's messages; visited " + visited);
+        assertEquals(new TreeSet<>(VonWire.LIST_LIMITS.keySet()), repeated, "visited " + visited);
         assertEquals(2, repeated.size(), "the schema has the ghost list and the neighbor list");
     }
 

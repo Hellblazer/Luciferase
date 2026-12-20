@@ -24,6 +24,8 @@ import com.hellblazer.luciferase.simulation.von.Bubble;
 import com.hellblazer.luciferase.simulation.von.Message;
 import com.hellblazer.luciferase.simulation.von.MessageFactory;
 import com.hellblazer.luciferase.simulation.von.Transport;
+import com.hellblazer.luciferase.simulation.von.transport.LogText;
+import com.hellblazer.luciferase.simulation.von.transport.VonWireException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -89,6 +91,12 @@ import java.util.function.Function;
 public class P2PGhostChannel<ID extends EntityID, Content> implements GhostChannel<ID, Content> {
 
     private static final Logger log = LoggerFactory.getLogger(P2PGhostChannel.class);
+
+    /**
+     * Most ghosts one GhostSync frame carries. The VoN wire accepts 1024 (VonWireConverter.MAX_GHOSTS); this stays
+     * below it, and {@link #sendBatch} splits a larger batch into several frames.
+     */
+    static final int MAX_GHOSTS_PER_FRAME = 1000;
 
     /**
      * Clock for deterministic testing
@@ -305,15 +313,47 @@ public class P2PGhostChannel<ID extends EntityID, Content> implements GhostChann
             transportGhosts.add(toTransportGhost(ghost));
         }
 
-        // Send via Transport
-        var message = factory.createGhostSync(vonBubble.id(), transportGhosts, currentBucket);
+        // One frame carries at most MAX_GHOSTS_PER_FRAME ghosts, so a large flush goes out as several frames
+        // and nothing is dropped for the count. A chunk the wire refuses is split further (sendChunk).
+        for (int from = 0; from < transportGhosts.size(); from += MAX_GHOSTS_PER_FRAME) {
+            int to = Math.min(from + MAX_GHOSTS_PER_FRAME, transportGhosts.size());
+            sendChunk(targetBubbleId, new ArrayList<>(transportGhosts.subList(from, to)));
+        }
+    }
+
+    /**
+     * Send one chunk as one GhostSync. When the wire refuses it (the frame would exceed the frame size or a
+     * ghost fails validation) and it holds more than one ghost, halve it and send each half, so one ghost that
+     * cannot be sent costs only itself. A single ghost the wire refuses is dropped with a WARN that names the
+     * entity and the cause. Any other failure (no connection, for example) loses the chunk with one WARN
+     * that carries the cause.
+     */
+    private void sendChunk(UUID targetBubbleId, List<Message.TransportGhost> chunk) {
+        var message = factory.createGhostSync(vonBubble.id(), chunk, currentBucket);
         try {
             vonBubble.getTransport().sendToNeighbor(targetBubbleId, message);
-            log.debug("Sent {} ghosts to neighbor {} at bucket {}",
-                      ghosts.size(), targetBubbleId, currentBucket);
+            log.debug("Sent {} ghosts to neighbor {} at bucket {}", chunk.size(), targetBubbleId, currentBucket);
         } catch (Transport.TransportException e) {
-            log.warn("Failed to send ghost batch to {}: {}", targetBubbleId, e.getMessage());
+            if (!(e.getCause() instanceof VonWireException)) {
+                log.warn("Failed to send {} ghosts to {}: {}", chunk.size(), targetBubbleId, describe(e));
+            } else if (chunk.size() == 1) {
+                log.warn("Dropped ghost entityId={} for {}: the wire refused it: {}",
+                         LogText.bounded(chunk.get(0).entityId()), targetBubbleId, describe(e));
+            } else {
+                int half = chunk.size() / 2;
+                sendChunk(targetBubbleId, new ArrayList<>(chunk.subList(0, half)));
+                sendChunk(targetBubbleId, new ArrayList<>(chunk.subList(half, chunk.size())));
+            }
         }
+    }
+
+    /** The exception message and, when there is one, the class and bounded message of its cause. */
+    private static String describe(Transport.TransportException e) {
+        var cause = e.getCause();
+        return cause == null
+               ? LogText.bounded(e.getMessage())
+               : LogText.bounded(e.getMessage()) + " (cause " + cause.getClass().getSimpleName() + ": "
+                 + LogText.bounded(cause.getMessage()) + ")";
     }
 
     @Override
@@ -398,8 +438,8 @@ public class P2PGhostChannel<ID extends EntityID, Content> implements GhostChann
                 droppedGhostCount.incrementAndGet();
                 log.error("Dropping un-decodable ghost from {} (entityId={}): {}. Register a matching "
                           + "ContentCodec on this receiver to decode it (Luciferase-8kgil).",
-                          sourceId, com.hellblazer.luciferase.simulation.von.transport.LogText.bounded(tg.entityId()),
-                          com.hellblazer.luciferase.simulation.von.transport.LogText.bounded(e.getMessage()));
+                          sourceId, LogText.bounded(tg.entityId()),
+                          LogText.bounded(e.getMessage()));
             }
         }
 
@@ -537,7 +577,7 @@ public class P2PGhostChannel<ID extends EntityID, Content> implements GhostChann
             try {
                 return (Content) com.hellblazer.luciferase.simulation.entity.EntityType.valueOf(contentValue);
             } catch (IllegalArgumentException e) {
-                log.warn("Invalid EntityType value: {}", com.hellblazer.luciferase.simulation.von.transport.LogText.bounded(contentValue));
+                log.warn("Invalid EntityType value: {}", LogText.bounded(contentValue));
                 return null;
             }
         }

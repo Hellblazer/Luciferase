@@ -59,17 +59,26 @@ import java.net.SocketTimeoutException;
  *   <li>{@link VonWireConverter} validates the result.</li>
  * </ol>
  * What survives step 1 is a frame of at most 256 KiB with at most 1024 ghosts and 1024 neighbors and no
- * repeated singular field, so the parse allocates a small multiple of the frame size. Measured with
- * {@code ThreadMXBean.getThreadAllocatedBytes}, warm, on protobuf 4.28.3: 1000 typical ghosts (133 KB) decode
- * in 0.92 MB, and a fatter frame of 1024 ghosts (302 KB, over the bound) in 1.1 MB, so about 4 times the frame.
- * Each of the hostile frames above, built at the 256 KiB bound, is rejected after allocating 0.9 to 1.8 KB
- * The worst case per connection is the
- * 256 KiB buffer plus about 1.1 MB of transient parse garbage; with the server's default of 64 connections
- * that is about 85 MB in flight, so no process-wide cap on concurrent parses is used.
+ * repeated singular field, so the parse allocates a small multiple of the frame size. Largest measured, with
+ * {@code ThreadMXBean.getThreadAllocatedBytes} on the decoding thread, warm, on protobuf 4.28.3:
+ * <ul>
+ *   <li>1000 typical ghosts (133 KB) decode in 0.92 MB, 6.9 times the frame;</li>
+ *   <li>1024 ghosts of a fatter shape (302 KB, over the bound) decode in 1.1 MB, 3.6 times the frame;</li>
+ *   <li>1024 neighbors with valid bounds (108 KB) decode in 1.3 to 1.4 MB, about 13 times the frame, with the
+ *       canonical-key check and the {@code fromTransport} dry run included. It takes 0.8 ms (median of 30,
+ *       maximum 5 ms) once the JIT has warmed up, and 29 ms with the JIT off. A test pins a ceiling of 32 MiB
+ *       on the allocation and asserts nothing on time.</li>
+ * </ul>
+ * The hostile frames above, built at the 256 KiB bound, take 0.9 to 1.8 KB each before they are rejected (the
+ * repeated-string, empty-ghost and empty-neighbor frames) or decoded (the unknown-field frame, which is a
+ * valid message). The largest measured worst case per connection is the 256 KiB buffer plus 1.4 MB of
+ * transient parse garbage; with the server's default of 64 connections that is about 105 MB in flight if
+ * every connection decodes such a frame at once, and no process-wide cap on concurrent parses is used.
  * <p>
  * <b>Time.</b> The socket's read timeout bounds the idle time between frames. Once the first byte of a
  * frame has arrived, {@link #readFrame(InputStream, Clock, long, ReadTimeout)} also bounds the whole frame:
- * a peer that trickles bytes slowly enough to defeat the per-read timeout is cut off at the deadline.
+ * a peer that trickles bytes slowly enough to defeat the per-read timeout is cut off at the deadline. The
+ * deadline is measured on {@code Clock.nanoTime()}, so a wall clock stepped backwards does not extend it.
  * <p>
  * A Java serialization stream starts with {@code 0xACED0005}; read as a length that is negative, so a peer
  * that still speaks the old wire is rejected at the first four bytes. This class never deserializes a Java
@@ -84,9 +93,10 @@ public final class VonWire {
      * {@code java.lang.String} content and a short value encodes to about 133 bytes, so 1000 ghosts need about
      * 130 KB. The bound leaves about 260 bytes per ghost at 1000 ghosts, which is about 125 characters of
      * content value on top of that shape. Content is a free String chosen by a pluggable codec, so this is a
-     * ceiling: a batch that encodes larger is refused by {@link #writeFrame} and
-     * {@code P2PGhostChannel.sendBatch} drops that whole batch with one WARN. Every other message kind is far
-     * below the bound.
+     * ceiling. {@code P2PGhostChannel.sendBatch} sends at most 1000 ghosts per frame, so a large flush is
+     * several frames; when a frame would exceed this bound the channel halves it and retries, and a single
+     * ghost that cannot fit is dropped with a WARN that names it and the cause ({@link #writeFrame} refuses
+     * the frame before any byte is written). Every other message kind is far below the bound.
      */
     public static final int MAX_FRAME_BYTES = 262_144;
 
@@ -169,10 +179,10 @@ public final class VonWire {
         if (first < 0) {
             return null;
         }
-        long deadline = clock == null ? Long.MAX_VALUE : saturatedAdd(clock.currentTimeMillis(), deadlineMillis);
+        long startNanos = clock == null ? 0L : clock.nanoTime();
         var header = new byte[4];
         header[0] = (byte) first;
-        readFully(in, header, 1, 3, "length prefix", clock, deadline, deadlineMillis, readTimeout);
+        readFully(in, header, 1, 3, "length prefix", clock, startNanos, deadlineMillis, readTimeout);
         int length = ((header[0] & 0xFF) << 24) | ((header[1] & 0xFF) << 16)
                      | ((header[2] & 0xFF) << 8) | (header[3] & 0xFF);
         if (length <= 0 || length > MAX_FRAME_BYTES) {
@@ -181,7 +191,7 @@ public final class VonWire {
                                        + ") outside 1.." + MAX_FRAME_BYTES);
         }
         var body = new byte[length];
-        readFully(in, body, 0, length, "frame body of " + length + " bytes", clock, deadline, deadlineMillis,
+        readFully(in, body, 0, length, "frame body of " + length + " bytes", clock, startNanos, deadlineMillis,
                   readTimeout);
         return decode(body);
     }
@@ -205,8 +215,9 @@ public final class VonWire {
      * Walk the frame against the schema without building any object, and reject it when a repeated field has
      * more entries than its limit in {@link #LIST_LIMITS} (summed over the whole frame, because protobuf merges
      * repeated occurrences), when a singular field occurs twice in one message, or when messages nest deeper
-     * than {@link #MAX_NESTING}. A repeated field with no entry in {@code LIST_LIMITS} is an
-     * {@link IllegalStateException}: the schema gained a repeated field and this class was not updated.
+     * than {@link #MAX_NESTING}. A repeated field with no entry in {@code LIST_LIMITS} is
+     * refused as {@code MALFORMED}: the schema gained a repeated field and this class was not updated
+     * (the contract test fails the build first).
      * Fields the schema does not know, and known fields sent with the wrong wire type, are skipped without
      * being stored, as the parser skips them.
      *
@@ -241,8 +252,12 @@ public final class VonWire {
             if (field != null && field.isRepeated()) {
                 limit = LIST_LIMITS.get(field.getFullName());
                 if (limit == null) {
-                    throw new IllegalStateException("repeated field " + field.getFullName()
-                                                    + " has no entry limit in VonWire.LIST_LIMITS");
+                    // A schema change, not a peer's fault, but the peer's frame is what met it: refuse the frame
+                    // instead of letting an unchecked exception end the connection thread. The contract test
+                    // fails the build when the schema gains a repeated field with no limit.
+                    throw new VonWireException(VonWireException.Kind.MALFORMED, "repeated field "
+                                                                                 + field.getFullName()
+                                                                                 + " has no entry limit in VonWire.LIST_LIMITS");
                 }
             }
             if (field == null || WireFormat.getTagWireType(tag) != expectedWireType(field)) {
@@ -291,17 +306,19 @@ public final class VonWire {
     }
 
     private static void readFully(InputStream in, byte[] buf, int off, int len, String what, Clock clock,
-                                  long deadline, long deadlineMillis, ReadTimeout readTimeout) throws IOException {
+                                  long startNanos, long deadlineMillis, ReadTimeout readTimeout) throws IOException {
         int done = 0;
         while (done < len) {
             if (clock != null) {
-                long remaining = deadline - clock.currentTimeMillis();
+                // Elapsed time comes from the monotonic counter, so a wall clock that is stepped backwards
+                // cannot give the peer more time. The max() guards a counter that is not monotonic.
+                long elapsedMillis = Math.max(0L, clock.nanoTime() - startNanos) / 1_000_000L;
+                long remaining = deadlineMillis - elapsedMillis;
                 if (remaining <= 0) {
                     throw tooSlow(what);
                 }
                 if (readTimeout != null) {
-                    // Never more than the whole allowance: a wall clock that steps backwards makes
-                    // `remaining` grow, and it must not buy the peer more time than the deadline.
+                    // Never more than the whole allowance, whatever the clock reports.
                     readTimeout.set((int) Math.min(Math.min(remaining, deadlineMillis), Integer.MAX_VALUE));
                 }
             }
@@ -320,11 +337,6 @@ public final class VonWire {
             }
             done += n;
         }
-    }
-
-    private static long saturatedAdd(long a, long b) {
-        long sum = a + b;
-        return ((a ^ sum) & (b ^ sum)) < 0 ? (a < 0 ? Long.MIN_VALUE : Long.MAX_VALUE) : sum;
     }
 
     private static VonWireException tooSlow(String what) {
