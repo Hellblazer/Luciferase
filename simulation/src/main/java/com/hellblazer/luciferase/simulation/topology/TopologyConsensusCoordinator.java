@@ -130,6 +130,13 @@ public class TopologyConsensusCoordinator {
     private volatile BubbleOwnershipResolver ownershipResolver;
 
     /**
+     * R_max, the run's largest sensing radius (RDR-024 step 4); {@link #requestConsensus} validates a proposal against it,
+     * so a split the clearance check of {@link BubbleSplitter#execute} would refuse is rejected before the vote. Zero (the
+     * default) means no behaviour senses and nothing is refused. Set it to the radius the executor was built with.
+     */
+    private volatile float maxSensingRadius;
+
+    /**
      * Creates a topology consensus coordinator with default 30-second cooldown.
      *
      * @param bubbleGrid the bubble grid for validation
@@ -154,6 +161,21 @@ public class TopologyConsensusCoordinator {
         }
         this.cooldownMillis = cooldownMillis;
         this.clock = Clock.system();
+    }
+
+    /**
+     * Sets R_max, the run's largest sensing radius, which {@link #requestConsensus} passes to
+     * {@link TopologyProposal#validate(TetreeBubbleGrid, float)}. It should be the radius of the {@link TopologyExecutor} that
+     * will run the approved proposals; the default is 0, which refuses nothing.
+     *
+     * @param maxSensingRadius R_max, zero or positive
+     * @throws IllegalArgumentException if it is negative or NaN
+     */
+    public void setMaxSensingRadius(float maxSensingRadius) {
+        if (!(maxSensingRadius >= 0f)) {
+            throw new IllegalArgumentException("maxSensingRadius must be zero or positive, got " + maxSensingRadius);
+        }
+        this.maxSensingRadius = maxSensingRadius;
     }
 
     /**
@@ -240,7 +262,7 @@ public class TopologyConsensusCoordinator {
         }
 
         // Stage 2: Pre-validate proposal (Byzantine rejection)
-        var validationResult = proposal.validate(bubbleGrid);
+        var validationResult = proposal.validate(bubbleGrid, maxSensingRadius);
         if (!validationResult.isValid()) {
             log.debug("Proposal {} rejected: pre-validation failed: {}",
                      proposal.proposalId(), validationResult.reason());

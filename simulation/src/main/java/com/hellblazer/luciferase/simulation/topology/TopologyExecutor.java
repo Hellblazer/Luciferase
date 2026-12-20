@@ -112,7 +112,9 @@ public class TopologyExecutor implements OperationTracker {
 
     /**
      * Creates a topology executor with no sensing-radius limit: R_max is 0 (no behaviour senses), so no split
-     * is refused for clearance.
+     * is refused for clearance. A production construction passes its run's R_max through
+     * {@link #TopologyExecutor(TetreeBubbleGrid, EntityAccountant, TopologyMetrics, float)}; this constructor refuses
+     * nothing, whatever the behaviours sense.
      *
      * @param bubbleGrid the bubble grid
      * @param accountant the entity accountant for atomic transfers

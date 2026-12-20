@@ -86,8 +86,10 @@ import java.util.function.Supplier;
  * root of 3) at or below R_max is refused before anything changes, and counted in
  * {@link TopologyMetrics#splitsRefusedByClearance()}. R_max is fixed at construction; the default 0 refuses
  * nothing. The check is here because this is the only code that performs a split: the executor and a splitter
- * used directly both run through {@link #execute}. {@link SplitProposal#validate} does not see R_max, so a
- * consensus path would approve a split that this splitter then refuses.
+ * used directly both run through {@link #execute}. {@link SplitProposal#validate(TetreeBubbleGrid)} does not see R_max;
+ * {@link SplitProposal#validate(TetreeBubbleGrid, float)} does, and {@link TopologyConsensusCoordinator} uses it with the
+ * radius set by {@code setMaxSensingRadius}, so a doomed split is rejected before the vote when that radius matches this
+ * splitter's. The coordinator is constructed nowhere in {@code src/main} yet.
  * <p>
  * The 8 children are in the grid from step 4, before any lock is taken, so a writer can already route to and
  * add to them while the split runs.

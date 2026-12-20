@@ -88,4 +88,17 @@ public sealed interface TopologyProposal
      * @return validation result
      */
     ValidationResult validate(TetreeBubbleGrid grid);
+
+    /**
+     * Validates this proposal as {@link #validate(TetreeBubbleGrid)} does, and also against the run's sensing radius
+     * {@code R_max} (RDR-024 step 4): a proposal the clearance check of {@link BubbleSplitter#execute} would refuse
+     * is rejected here, before a vote. The default does not use the radius; {@link SplitProposal} overrides it.
+     *
+     * @param grid           current bubble grid state
+     * @param maxSensingRadius R_max, zero or positive; 0 means no behaviour senses, so nothing is refused for clearance
+     * @return validation result
+     */
+    default ValidationResult validate(TetreeBubbleGrid grid, float maxSensingRadius) {
+        return validate(grid);
+    }
 }
