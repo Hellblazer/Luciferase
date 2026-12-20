@@ -7,6 +7,7 @@ import com.hellblazer.luciferase.simulation.entity.StringEntityID;
 import com.hellblazer.luciferase.simulation.ghost.EntityBox;
 import com.hellblazer.luciferase.simulation.ghost.GhostChannel;
 import com.hellblazer.luciferase.simulation.ghost.GhostStateManager;
+import com.hellblazer.luciferase.simulation.ghost.GhostStore;
 import com.hellblazer.luciferase.simulation.ghost.InMemoryGhostChannel;
 import javax.vecmath.Point3d;
 
@@ -69,6 +70,11 @@ public class EnhancedBubble implements AutoCloseable {
     private final BubbleBoundsTracker boundsTracker;
     private final BubbleEntityStore entityStore;
     private final BubbleGhostCoordinator ghostCoordinator;
+    /**
+     * The ghosts this bubble holds for the tick (RDR-024 step 3b), sent by neighbouring bubbles. Not the
+     * {@link #ghostCoordinator}'s state, which the bubble grid demo does not use.
+     */
+    private final GhostStore ghostStore = new GhostStore();
     /** True only when this bubble created (owns) the RealTimeController. */
     private final boolean ownsController;
     private final AtomicBoolean closed = new AtomicBoolean(false);
@@ -271,6 +277,18 @@ public class EnhancedBubble implements AutoCloseable {
     }
 
     /**
+     * The ghosts this bubble holds for the current tick of the bubble grid demo (RDR-024 step 3b, Luciferase-rfxk9.7):
+     * entities its neighbours own that some entity of this bubble can sense. Empty outside a tick that exchanged
+     * ghosts. {@link #addEntity} and {@link #putRecord} drop the ghost of the id they take, in the same tick-thread
+     * operation, and the demo's receive step leaves out a ghost of an id the bubble owns.
+     *
+     * @return the store; never null
+     */
+    public GhostStore ghostStore() {
+        return ghostStore;
+    }
+
+    /**
      * The grid registration key (FIXED partition cell), or {@code null} if this bubble is not registered
      * in a {@link TetreeBubbleGrid}. Set by the grid at registration time.
      *
@@ -390,6 +408,7 @@ public class EnhancedBubble implements AutoCloseable {
      */
     public void addEntity(String entityId, Point3f position, Object content) {
         entityStore.addEntity(entityId, position, content);
+        ghostStore.purge(entityId);
     }
 
     /**
@@ -405,6 +424,9 @@ public class EnhancedBubble implements AutoCloseable {
         entityStore.putRecord(new BubbleEntityStore.BubbleEntityRecord(record.id(), record.position(), record.content(),
                                                                        record.addedBucket(), record.velocity(),
                                                                        record.type(), record.sensingRadius()));
+        // Taking ownership and dropping the ghost of the same id are one operation on the tick thread (RDR-024 step 3b).
+        // A ghost of an id this bubble already owns is refused when the batch arrives, not here.
+        ghostStore.purge(record.id());
     }
 
     /**

@@ -34,8 +34,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * RDR-024 step 1d (Luciferase-rfxk9.4): a tick is snapshot, sense, apply, topology, each finished for every bubble
- * before the next begins; sense writes nothing, and apply is where positions, velocities and owners change.
+ * RDR-024 step 1d (Luciferase-rfxk9.4) and step 3b (Luciferase-rfxk9.7): a tick is snapshot, advertise, send, sense, apply,
+ * topology, each finished for every bubble before the next begins; sense writes nothing, and apply is where positions, velocities and owners change.
  */
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
 class PredatorPreyGridTickPhasesTest {
@@ -56,7 +56,7 @@ class PredatorPreyGridTickPhasesTest {
     }
 
     @Test
-    void aTickRunsSnapshotSenseApplyTopologyInThatOrderEveryTick() {
+    void aTickRunsSnapshotAdvertiseSendSenseApplyTopologyInThatOrderEveryTick() {
         try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
             var events = new ArrayList<String>();
             sim.setPhaseListener(new PhaseListener() {
@@ -78,7 +78,8 @@ class PredatorPreyGridTickPhasesTest {
                 oneTick.add("start " + phase);
                 oneTick.add("end " + phase);
             }
-            assertEquals(List.of(Phase.SNAPSHOT, Phase.SENSE, Phase.APPLY, Phase.TOPOLOGY), List.of(Phase.values()));
+            assertEquals(List.of(Phase.SNAPSHOT, Phase.ADVERTISE, Phase.SEND, Phase.SENSE, Phase.APPLY, Phase.TOPOLOGY),
+                         List.of(Phase.values()));
             var expected = new ArrayList<String>();
             for (int t = 0; t < 3; t++) {
                 expected.addAll(oneTick);

@@ -21,7 +21,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
-import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -32,7 +31,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>
  * A probe stands in for each behaviour and checks, for every entity and every neighbour it senses, that the
  * neighbour is the one the start-of-tick state holds, at the position and with the velocity it had then, and that
- * the neighbours are exactly the start-of-tick entities of the same leaf within the entity's sensing radius. The
+ * the neighbours are exactly the start-of-tick entities of the whole world within the entity's sensing radius: its
+ * own leaf's entities and the ghosts of the neighbouring leaves (RDR-024 step 3b; before it, its own leaf's only). The
  * start-of-tick state is read from the bubbles before {@code tick()} is called, so the check does not depend on
  * how the tick is built inside. A tick that moves entities as it goes fails it on the first tick, because a later
  * entity then senses an earlier one at its new position.
@@ -46,7 +46,6 @@ class PredatorPreyGridSnapshotSenseTest {
     private static final class Probe implements EntityBehavior {
         private final EntityBehavior real;
         final Map<String, EntityRecord> startOf = new HashMap<>();
-        final Map<String, UUID> leafOf = new HashMap<>();
         final Map<String, Integer> calls = new HashMap<>();
         final List<String> failures = new ArrayList<>();
         int neighbourObservations;
@@ -66,15 +65,13 @@ class PredatorPreyGridSnapshotSenseTest {
             float radius = perception.sensingRadius();
             var found = perception.withinRadius(radius);
 
-            // What the start-of-tick state says the entity can sense: its own leaf, within its radius, by the same
-            // single-precision distance the perception uses.
+            // What the start-of-tick state says the entity can sense: every entity, in any leaf, within its radius, by
+            // the same single-precision distance the perception uses. A bubble holds a ghost of every entity its own
+            // entities can sense, so no leaf face hides one.
             var expected = new TreeSet<String>();
             var at = perception.position();
             float limit = radius * radius;
             for (var other : startOf.values()) {
-                if (!leafOf.get(other.id()).equals(leafOf.get(id))) {
-                    continue;
-                }
                 float dx = other.position().x - at.x;
                 float dy = other.position().y - at.y;
                 float dz = other.position().z - at.z;
@@ -96,7 +93,7 @@ class PredatorPreyGridSnapshotSenseTest {
             }
             if (!expected.equals(sensed)) {
                 failures.add(id + " sensed " + sensed.size() + " entities, the start of the tick holds " + expected.size()
-                             + " within " + radius + " of " + at + " in its leaf");
+                             + " within " + radius + " of " + at + " in the world");
             }
             return real.computeVelocity(perception, velocity, deltaTime);
         }
@@ -120,13 +117,11 @@ class PredatorPreyGridSnapshotSenseTest {
     private static void captureStart(PredatorPreyGridSimulation sim, Probe... probes) {
         for (var probe : probes) {
             probe.startOf.clear();
-            probe.leafOf.clear();
         }
         for (var bubble : sim.grid().getAllBubbles()) {
             for (var r : bubble.getAllEntityRecords()) {
                 for (var probe : probes) {
                     probe.startOf.put(r.id(), r);
-                    probe.leafOf.put(r.id(), bubble.id());
                 }
             }
         }
@@ -173,7 +168,7 @@ class PredatorPreyGridSnapshotSenseTest {
 
             int ticksWithEntitiesInNewLeaves = 0;
             int bubbles = sim.grid().getBubbleCount();
-            for (int t = 1; t <= 215; t++) {
+            for (int t = 1; t <= 235; t++) {
                 preyProbe.newTick();
                 predatorProbe.newTick();
                 captureStart(sim, preyProbe, predatorProbe);
