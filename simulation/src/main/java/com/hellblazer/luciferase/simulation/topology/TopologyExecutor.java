@@ -299,7 +299,18 @@ public class TopologyExecutor implements OperationTracker {
 
             switch (proposal) {
                 case SplitProposal split -> {
-                    var result = splitter.execute(split);
+                    BubbleSplitter.SplitExecutionResult result;
+                    try {
+                        result = splitter.execute(split);
+                    } catch (RuntimeException thrown) {
+                        // The splitter undid its own changes before it rethrew (Luciferase-vm9ja), so there is
+                        // nothing to replay: report the failure, as for any other failed split.
+                        log.error("Split of bubble {} threw; the splitter rolled itself back", split.sourceBubble(), thrown);
+                        fireEvent(new SplitEvent(uuidSupplier.get(), clock.currentTimeMillis(), split.sourceBubble(),
+                                                 List.of(), 0, false));
+                        return new TopologyExecutionResult(false, "Split threw " + thrown, totalBefore,
+                                                           getTotalEntityCount(), List.of());
+                    }
                     if (result.refused()) {
                         // Declined before anything was read or changed: no rollback, no snapshot replay.
                         fireEvent(new SplitEvent(uuidSupplier.get(), clock.currentTimeMillis(), split.sourceBubble(),
