@@ -37,6 +37,14 @@ import java.util.stream.Collectors;
  *   <li>recordStats: Tracks hit/miss rates</li>
  * </ul>
  *
+ * <p><strong>Pinned tier cap:</strong> pinned regions live outside Caffeine, so without a bound a client with a
+ * large viewport could pin memory without limit. Pinned memory is capped at {@code maxPinnedBytes}, by default
+ * {@code maxMemoryBytes}, so the pinned tier alone never holds more than the configured cache size; pinned
+ * regions can still push the total past 90% of it, which {@link #emergencyEvict()} answers. {@link #pin} refuses a region that would
+ * go past the cap and leaves it in the unpinned tier, where it can be evicted like any other
+ * (Luciferase-x1was). Replacing an already pinned region with a rebuild is not refused, so the tier can exceed
+ * the cap by the growth of the regions it already holds.
+ *
  * <p><strong>Memory Tracking:</strong>
  * <ul>
  *   <li>Caffeine: policy().eviction().get().weightedSize().getAsLong()</li>
@@ -54,6 +62,8 @@ public class RegionCache implements AutoCloseable {
     private final AtomicBoolean emergencyEvicting; // C4: Concurrency guard
     private final AtomicLong pinnedAccessCount; // P3: Track accesses for sampling
     private final long maxMemoryBytes;
+    private final long maxPinnedBytes;
+    private final AtomicLong pinsRefused = new AtomicLong();
     private final Duration ttl;
     private volatile boolean closed;
     private volatile Clock clock = Clock.system(); // For deterministic testing
@@ -81,7 +91,23 @@ public class RegionCache implements AutoCloseable {
      * @param ticker         Time source for Caffeine expiry; {@link Ticker#systemTicker()} in production
      */
     public RegionCache(long maxMemoryBytes, Duration ttl, Ticker ticker) {
+        this(maxMemoryBytes, ttl, ticker, maxMemoryBytes);
+    }
+
+    /**
+     * Create RegionCache with an explicit bound on pinned memory.
+     *
+     * @param maxMemoryBytes Maximum total memory (90% for unpinned, 10% headroom for pinned)
+     * @param ttl            Time-to-live for unpinned regions (expireAfterAccess)
+     * @param ticker         Time source for Caffeine expiry; {@link Ticker#systemTicker()} in production
+     * @param maxPinnedBytes Most memory the pinned tier may hold; {@link #pin} refuses past it
+     */
+    public RegionCache(long maxMemoryBytes, Duration ttl, Ticker ticker, long maxPinnedBytes) {
+        if (maxPinnedBytes < 0) {
+            throw new IllegalArgumentException("maxPinnedBytes must be >= 0, got: " + maxPinnedBytes);
+        }
         this.maxMemoryBytes = maxMemoryBytes;
+        this.maxPinnedBytes = maxPinnedBytes;
         this.ttl = ttl;
         this.pinnedMemoryBytes = new AtomicLong(0);
         this.pinnedCache = new ConcurrentHashMap<>();
@@ -107,8 +133,8 @@ public class RegionCache implements AutoCloseable {
                 .recordStats()
                 .build();
 
-        log.info("RegionCache created: maxMemory={} bytes, ttl={}, unpinnedMaxWeight={} bytes",
-                maxMemoryBytes, ttl, unpinnedMaxWeight);
+        log.info("RegionCache created: maxMemory={} bytes, ttl={}, unpinnedMaxWeight={} bytes, maxPinned={} bytes",
+                maxMemoryBytes, ttl, unpinnedMaxWeight, maxPinnedBytes);
     }
 
     /**
@@ -205,8 +231,11 @@ public class RegionCache implements AutoCloseable {
      * invalidates the unpinned cache and updates memory tracking. This prevents
      * double-counting of pinnedMemoryBytes in concurrent pin operations.
      *
+     * <p>A region that would take the pinned tier past its cap is not pinned: it stays in the unpinned tier
+     * (evictable) and the call returns false, counted in {@link #getPinsRefused()}.
+     *
      * @param key Cache key
-     * @return true if region was pinned, false if not found
+     * @return true if region was pinned, false if not found or refused because the pinned tier is full
      */
     public boolean pin(CacheKey key) {
         if (closed) {
@@ -228,10 +257,21 @@ public class RegionCache implements AutoCloseable {
             if (hook != null) {
                 hook.run();
             }
+            // Reserve the bytes before the region becomes visible in the pinned tier, so two pins of different
+            // keys cannot both pass the cap check.
+            if (!reservePinnedBytes(region.sizeBytes())) {
+                long refused = pinsRefused.incrementAndGet();
+                if (refused == 1 || Long.bitCount(refused) == 1) {   // log the 1st, 2nd, 4th, 8th ... refusal
+                    log.warn("Pinned tier full ({} of {} bytes): region {} LOD {} ({} bytes) stays evictable; {} pins refused",
+                            pinnedMemoryBytes.get(), maxPinnedBytes, k.regionId(), k.lodLevel(), region.sizeBytes(), refused);
+                }
+                return region;   // stays in the unpinned tier
+            }
             // putIfAbsent: a concurrent pin() of the same key claims it at most once
             if (pinnedCache.putIfAbsent(k, region) == null) {
-                pinnedMemoryBytes.addAndGet(region.sizeBytes());
                 log.debug("Pinned region {} LOD {} ({} bytes)", k.regionId(), k.lodLevel(), region.sizeBytes());
+            } else {
+                pinnedMemoryBytes.addAndGet(-region.sizeBytes());   // already pinned: give the reservation back
             }
             moved[0] = true;
             return null;  // remove from the unpinned tier
@@ -243,6 +283,28 @@ public class RegionCache implements AutoCloseable {
 
         // Not in the unpinned tier: pinned by a concurrent pin() in the meantime, or not cached
         return pinnedCache.containsKey(key);
+    }
+
+    /** Add {@code bytes} to the pinned total unless that would pass the cap. */
+    private boolean reservePinnedBytes(long bytes) {
+        long current;
+        do {
+            current = pinnedMemoryBytes.get();
+            if (current + bytes > maxPinnedBytes) {
+                return false;
+            }
+        } while (!pinnedMemoryBytes.compareAndSet(current, current + bytes));
+        return true;
+    }
+
+    /** Most memory the pinned tier may hold. */
+    public long getMaxPinnedBytes() {
+        return maxPinnedBytes;
+    }
+
+    /** Pins {@link #pin} refused because the pinned tier was at its cap. */
+    public long getPinsRefused() {
+        return pinsRefused.get();
     }
 
     /**

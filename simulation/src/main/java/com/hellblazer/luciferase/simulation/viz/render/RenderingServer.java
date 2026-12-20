@@ -997,6 +997,7 @@ public class RenderingServer implements AutoCloseable {
             cacheMetrics.put("caffeineMissRate", cacheStats.caffeineMissRate());
             cacheMetrics.put("caffeineEvictionCount", cacheStats.caffeineEvictionCount());
             cacheMetrics.put("memoryPressure", cacheStats.memoryPressure());
+            cacheMetrics.put("pinsRefused", regionCache.getPinsRefused());
             metrics.put("cache", cacheMetrics);
         }
 
