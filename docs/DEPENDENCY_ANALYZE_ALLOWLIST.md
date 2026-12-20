@@ -21,7 +21,6 @@ The analyzer reads bytecode references. It misses a dependency that is used only
 | `org.openjdk.jmh:jmh-generator-annprocess` (test) | lucien, sentry, render, simulation | Annotation processor; no source references it. lucien names it in `annotationProcessorPaths`. |
 | `ch.qos.logback:logback-classic` | common, sentry, render (test); portal (compile) | SLF4J backend, bound at run time by the `ServiceLoader`. |
 | `org.lwjgl:*:natives-linux` (`${lwjgl.natives}`) | render | Native libraries LWJGL unpacks and loads at run time. |
-| `io.grpc:grpc-netty-shaded` (runtime) | lucien-distributed | gRPC transport, found through gRPC's `ManagedChannelProvider` and `NameResolverProvider` service files. No source names it. |
 | `org.apache.tomcat:annotations-api` | grpc | Declared for Java 9+ (comment in `grpc/pom.xml`). Not changed in 8znoq.16. |
 | `org.openjfx:javafx-controls` | render, portal | Brings `javafx-graphics` and `javafx-base`, which the sources use. |
 | `org.openjfx:javafx-swing` | portal | The analyzer reports the `linux` classifier artifact as used and the plain one as unused. |

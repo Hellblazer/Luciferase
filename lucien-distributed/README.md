@@ -15,22 +15,23 @@ no gRPC client classes.
 
 Counts are from the tree on 2026-12-20.
 
-- `com.hellblazer.luciferase.lucien.distributed` (3 main classes): `TlsTransport` (server and channel builders on the
-  JDK TLS provider), `TransportSecurity` (secure-by-default checks), `RankBounds`.
+- `com.hellblazer.luciferase.lucien.distributed` (4 main classes): `TlsTransport` (server and channel builders on the
+  JDK TLS provider), `TransportSecurity` (secure-by-default checks), `RankBounds`, `SerialMessages` (one stream message at
+  a time, in order, with gRPC flow control).
 - `com.hellblazer.luciferase.lucien.balancing.grpc` (3 main classes): `BalanceCoordinatorClient`,
   `BalanceCoordinatorServer`, `GrpcBalanceExchange`.
 - `com.hellblazer.luciferase.lucien.forest.ghost.grpc` (9 main classes): ghost transport, including
   `GrpcGhostChannel`, `GhostExchangeServiceImpl`, `GhostServiceClient`, `GhostCommunicationManager`,
   `SimpleServiceDiscovery`, `ProtobufConverters`, and the key serializers `MortonKeySerde`, `PrismKeySerde`,
   `TetreeKeySerde`.
-- Tests: 28 `.java` files under `src/test/java`.
+- Tests: 33 `.java` files under `src/test/java`.
 
 ## Dependencies
 
 From `lucien-distributed/pom.xml`:
 
 - `lucien` (the spatial index module)
-- `common`
+- `common`, and the `common` test-jar at test scope (`TestClock`)
 - `grpc` (protocol buffer definitions)
 - `grpc-netty-shaded` (compile scope: `TlsTransport` builds the netty server and channel directly)
 - Test scope: `grpc-inprocess`, `junit-jupiter`, `mockito-core`, `logback-classic`, `logback-core`
@@ -55,31 +56,60 @@ without credentials, and a `null` is refused. The service implementations themse
   (1.3 and 1.2) on the JDK provider. The throughput of the JDK provider against BoringSSL on the larger sync messages
   has not been measured.
 - Revocation and its window. There is no revocation except leaving the active view, and a certificate stays valid until
-  its `validFor` ends for as long as its member is active.
+  its `validFor` ends for as long as its member is active. Every figure below is counted from the moment the member
+  leaves the active view, which Fireflies decides and this module does not bound.
   - A server rejects a departed member's next call at once, because the interceptor runs on every call.
+  - A server closes a departed member's open stream, `UNAUTHENTICATED`, within one second of the stream's next
+    message: the interceptor verifies the peer again on a stream's inbound messages, at most once a second.
+  - An idle open stream (the client sends nothing) is not rechecked. It ends when its connection ends. A server built
+    by `TlsTransport` closes each connection after five minutes, but gRPC draws each connection's age between 90% and
+    110% of that (4.5 to 5.5 minutes, read from `NettyServer` in grpc-netty-shaded 1.77.0) and allows 30 seconds for
+    calls in flight, so an idle stream ends between 5 and 6 minutes after the connection opened, counted from the
+    connection and not from the departure. On a server not built by `TlsTransport` (credentials that hold PEM bytes
+    take the standard gRPC path) there is no age and an idle open stream is not bounded. Nothing in this module
+    reconnects a stream.
   - A client refuses a server that left the view on its next call, whether or not that server closes the connection:
     a channel built by `TlsTransport` re-runs the verifier over the certificate of the server that last answered
-    before it sends each call, refuses with `UNAVAILABLE`, sends nothing, and drops the connection. Every call is then
-    refused for two seconds, longer than the client's TLS session timeout, so the redial is a full handshake that
-    verifies whatever answers and cannot resume a session that skips the verifier. An open stream is rechecked on its messages once a
-    second. The first call on a new connection has no remembered certificate; that connection was verified at its
-    handshake.
-  - A server built by `TlsTransport` also closes each connection after five minutes (gRPC adds about 10% jitter) and
-    allows 30 seconds for calls in flight. A stream therefore ends with `UNAVAILABLE` after about 5.5 minutes, and the
-    caller must restart it; nothing in this module reconnects a stream.
+    before it sends each call, refuses with `UNAVAILABLE` and sends nothing. The channel is dropped, every call is
+    refused for two seconds (longer than the client's TLS session timeout), and the cached TLS sessions are invalidated
+    at the refusal and again at the first call after the hold, so the redial is a full handshake that verifies whatever
+    answers.
+  - A client cancels a departed server's open calls and streams, `UNAVAILABLE`, within about a second: one timer task
+    per channel rechecks every open call once a second, with or without traffic. The task runs only while a call is
+    open.
+  - Limits of the client check. Each call keeps its own certificate, taken from the transport attributes when gRPC
+    creates its stream, before any header, so a server that answers Trailers-Only or never answers is covered once its
+    stream exists. The pre-call check uses the certificate of the last call on the channel, so use one channel per
+    server (the ghost and balance clients and `GrpcBubbleNetworkChannel` do). A call still waiting for a connection,
+    and a connection still in its handshake, are covered by the handshake's verification only. A call that finished
+    before the member left is not undone, and a message already sent is not recalled. A stream whose certificate
+    cannot be read is refused, not served.
   - The client keeps TLS sessions for one second only, because JDK session resumption skips the trust manager. Each
     reconnect after that pays a full Ed25519 handshake and one verifier call.
 - Plaintext is an explicit opt-out for tests and loopback development: `ServerAuth.insecure()` and
   `GrpcCredentialFactory.insecureChannel()`. Each component built with it logs a `SECURITY WARNING` at WARN.
 - Every rank a request carries is checked against `[0, maxRank]` (default 1048576) and rejected `INVALID_ARGUMENT`
-  otherwise, before any state is touched: the `requester_rank` or `initiator_rank` of each unary request, the
-  `responder_rank` of a violation batch and the `source_rank` of each violation in it, the `owner_rank` of each
-  streamed ghost insert and update, and the `refinements_per_rank` keys of each streamed balance update (the last two
-  end the stream). A sender that is not an active member cannot inject a rank; a claimed rank must be in range; a rank
-  is not bound to the authenticated member, so any active member may claim any rank in range. Binding a rank to an
-  identity is part of the identity and certificate work in `Luciferase-ah3`. Boundary-key lists and violation lists are
-  capped at 65536 and sync tree-id lists at 4096; a response, ghost or refinement, is capped at a million ghost
-  elements. Inbound messages are bounded (`GrpcServerHardening`, 4 MiB by default).
+  otherwise, before the request is counted or reaches the provider: the `requester_rank` or `initiator_rank` of each
+  unary request, the `responder_rank` of a violation batch and the `source_rank` of each violation in it, the
+  `owner_rank` of each streamed ghost insert and update, and the `refinements_per_rank` keys of each streamed balance
+  update (the last two end the stream). A rejected request is counted in `rejectedCount`, not in `requestCount`. The
+  clients check the ranks in what a server answers and reject the whole response, before anything of it is stored or
+  returned: the `owner_rank` of each ghost element and the `source_rank` of each ghost batch (ghost batch, sync
+  response, refinement response), the `requester_rank` and `responder_rank` of a refinement response and of a violation
+  batch, the `source_rank` of each violation, and the keys of `ghosts_per_rank`, `remotes_per_rank` and
+  `refinements_per_rank`. A client takes `maxRank` from its constructor (`GhostCommunicationManager` passes its own) and
+  uses the default when built without one. A sender that is not an active member cannot inject a rank; a claimed rank
+  must be in range; a rank is not bound to the authenticated member, so any active member may claim any rank in range.
+  Binding a rank to an identity is part of the identity and certificate work in `Luciferase-ah3`.
+- Sizes are bounded. Boundary-key lists and violation lists are capped at 65536 and sync tree-id lists at 4096, each
+  rejected before the request is counted or reaches the provider. A ghost response is capped at a million ghost
+  elements, checked up front or while the response is built. A balance refinement response is capped at a million
+  elements as well, and the provider is told the cap (`BalanceProvider.getGhostElementsForRefinement(request,
+  maxElements)`): a provider that overrides that method and stops at the cap plus one never holds more; the default
+  builds the provider's whole list first, so for a provider that does not override it the server refuses an over-cap
+  answer after the list exists. Inbound messages are bounded (`GrpcServerHardening`, 4 MiB by default). Each stream's
+  messages run one at a time, in order, with gRPC flow control (`SerialMessages`), and a server holds at most 1024
+  streams per service.
 - Certificates last for the `validFor` given to `forMember`, and an expired certificate makes every peer reject the
   process. There is no rotation (Delos has no hook for it, `Luciferase-ah3`): a process must rebuild its servers and
   channels before the window ends, and nothing does that automatically.
