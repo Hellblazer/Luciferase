@@ -27,8 +27,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <b>How to run it:</b> {@code ./mvnw -o test -pl simulation -am -Dtest=PredatorPreyGridOracleLongTest
  * -Dsurefire.failIfNoSpecifiedTests=false -Dsurefire.rerunFailingTestsCount=0} (naming the class overrides the group exclusion),
  * or {@code mvn test -pl simulation -Pperformance-long}. It took about three minutes for all eight on a laptop.
- * <b>Nothing in CI runs it:</b> no workflow selects the {@code performance-long} group, so a defect only these runs show is
- * found only when someone runs them (a bead to add a scheduled run is to follow).
+ * <b>CI runs it once a week:</b> {@code .github/workflows/weekly-integration.yml} names this class and fails when fewer
+ * than eight runs execute (Luciferase-pc7wn); raise that floor when a run is added here. The PR build does not run it.
  * The comparison is the same as the default one: bit for bit, every tick, sensed set then velocity then position, no tolerance.
  */
 @Tag("performance")

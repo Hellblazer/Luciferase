@@ -10,8 +10,11 @@ name: Weekly Integration (failsafe)
 # runner, so this job overrides it to "false"; otherwise every test would be
 # skipped and the job would pass having verified nothing.
 #
-# A failing test turns the run red (FAIL_ON_TEST_FAILURE is 'true'): the failsafe step
-# is continue-on-error and the summary step decides. A run in which the harness
+# The job also runs the full-length oracle tests of the predator-prey grid demo
+# (PredatorPreyGridOracleLongTest, tagged performance-long), which no other workflow runs.
+#
+# A failing test turns the run red (FAIL_ON_TEST_FAILURE is 'true'): each test step
+# is continue-on-error and its summary step decides. A run in which the harness
 # verified nothing (zero or too few tests executed, any skipped, missing or unparseable
 # reports) also turns it red, so the job cannot go quietly green on a vacuous pass. A
 # schedule only runs on the default branch, so this never touches a PR or branch status.
@@ -99,6 +102,7 @@ jobs:
       # compiles the integration-test sources (build-helper adds them) and runs the
       # PrimeMover transform; it does not run any test.
       - name: Build simulation and its upstream modules
+        id: build
         run: ./mvnw -batch-mode clean install -DskipTests -pl simulation -am --file pom.xml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -119,94 +123,52 @@ jobs:
       - name: Write job summary
         if: always()
         env:
-          FAILSAFE_OUTCOME: ${{ steps.failsafe.outcome }}
-        run: |
-          python3 - <<'PY'
-          import glob, os, sys
-          import xml.etree.ElementTree as ET
+          STEP_OUTCOME: ${{ steps.failsafe.outcome }}
+          REPORT_TITLE: Weekly failsafe integration tests
+          REPORT_LABEL: failsafe
+          REPORT_GLOB: simulation/target/failsafe-reports/TEST-*.xml
+        run: python3 scripts/weekly_report_summary.py
 
-          outcome = os.environ.get("FAILSAFE_OUTCOME", "unknown")
-          fail_on_test_failure = os.environ.get("FAIL_ON_TEST_FAILURE", "false") == "true"
-          min_executed = int(os.environ["MIN_EXECUTED_TESTS"])
-          min_files = int(os.environ["MIN_REPORT_FILES"])
-          report_glob = os.environ.get("REPORT_GLOB", "simulation/target/failsafe-reports/TEST-*.xml")
+      # The eight full-length oracle runs of the predator-prey grid demo (RDR-024,
+      # Luciferase-pc7wn). They are tagged performance-long, so maven.yml never runs them;
+      # the PR build runs the shorter PredatorPreyGridOracleTest. Naming the class with
+      # -Dtest overrides the group exclusion. Measured 176 s on a loaded 16-core Mac
+      # (2026-12-20). It runs after the failsafe step whatever that step's outcome, and
+      # reuses this job's build, so the schedule pays for one build.
+      - name: Run full-length oracle tests
+        id: oracle
+        if: always() && steps.build.outcome == 'success'
+        continue-on-error: true
+        run: >-
+          ./mvnw -batch-mode surefire:test -pl simulation
+          -Dtest=PredatorPreyGridOracleLongTest
+          -Dsurefire.failIfNoSpecifiedTests=false
+          -Dsurefire.rerunFailingTestsCount=0 --file pom.xml
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
 
-          total = skipped = failed = 0
-          per_class = {}   # classname -> [tests, failed, skipped, seconds]
-          bad = []
-          harness = []     # reasons the harness verified nothing / too little
-          reports = sorted(glob.glob(report_glob))
-          for path in reports:
-              try:
-                  root = ET.parse(path).getroot()
-                  cases = list(root.iter("testcase"))
-              except Exception as exc:
-                  harness.append(f"report {os.path.basename(path)} does not parse: {exc}")
-                  continue
-              for case in cases:
-                  cls = case.get("classname") or os.path.basename(path)
-                  row = per_class.setdefault(cls, [0, 0, 0, 0.0])
-                  total += 1
-                  row[0] += 1
-                  try:
-                      row[3] += float(case.get("time") or 0)
-                  except ValueError:
-                      harness.append(f"report {os.path.basename(path)} has a non-numeric time")
-                  if case.find("skipped") is not None:
-                      skipped += 1
-                      row[2] += 1
-                  for kind in ("failure", "error"):
-                      node = case.find(kind)
-                      if node is not None:
-                          failed += 1
-                          row[1] += 1
-                          bad.append((f"{cls}.{case.get('name')}", kind, (node.get("message") or "").strip()[:300]))
-          executed = total - skipped
-
-          if executed == 0:
-              harness.append("no test executed")
-          if skipped > 0:
-              harness.append(f"{skipped} test(s) skipped (check that CI=false reached the test JVM)")
-          if 0 < executed < min_executed:
-              harness.append(f"only {executed} executed, floor is {min_executed}")
-          if len(reports) < min_files:
-              harness.append(f"only {len(reports)} report file(s), floor is {min_files}")
-          if outcome in ("skipped", "cancelled"):
-              harness.append(f"failsafe step outcome was {outcome}")
-
-          red = bool(harness) or (fail_on_test_failure and failed > 0)
-          lines = ["## Weekly failsafe integration tests", ""]
-          if harness:
-              lines.append("HARNESS FAILURE (this run verified less than it should): " + "; ".join(harness) + ".")
-          elif failed > 0 or outcome != "success":
-              gate = "gating" if fail_on_test_failure else "non-gating"
-              lines.append(f"TEST FAILURES ({gate}): {failed} failed of {executed} executed (failsafe step outcome: {outcome}).")
-          else:
-              lines.append(f"PASS: {executed} executed, 0 skipped, 0 failed, {len(reports)} report files.")
-          if per_class:
-              lines += ["", "| Class | Tests | Failed | Skipped | Seconds |", "|---|---|---|---|---|"]
-              for cls in sorted(per_class):
-                  t, f, k, sec = per_class[cls]
-                  lines.append(f"| {cls.rsplit('.', 1)[-1]} | {t} | {f} | {k} | {sec:.1f} |")
-          if bad:
-              lines += ["", "| Failing test | Kind | Message |", "|---|---|---|"]
-              lines += [f"| {n} | {k} | {m.replace('|', '/').replace(chr(10), ' ')} |" for n, k, m in bad]
-          text = "\n".join(lines) + "\n"
-          print(text)
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
-              out.write(text)
-          if harness:
-              print("::error::weekly failsafe harness verified too little; see job summary")
-          elif failed > 0 or outcome != "success":
-              print("::warning::weekly failsafe integration tests failed; see job summary")
-          sys.exit(1 if red else 0)
-          PY
+      # Same rules as the failsafe summary: red when fewer than the eight oracle runs
+      # executed, when any was skipped, and on any failure. Raise the floor when a run is
+      # added to PredatorPreyGridOracleLongTest; never lower it to make a run pass.
+      - name: Write oracle summary
+        if: always()
+        env:
+          STEP_OUTCOME: ${{ steps.oracle.outcome }}
+          REPORT_TITLE: Weekly full-length oracle tests
+          REPORT_LABEL: oracle
+          REPORT_GLOB: simulation/target/surefire-reports/TEST-*PredatorPreyGridOracleLongTest.xml
+          MIN_EXECUTED_TESTS: '8'
+          MIN_REPORT_FILES: '1'
+        run: python3 scripts/weekly_report_summary.py
 
       - name: Upload failsafe reports
         if: always()
         uses: actions/upload-artifact@v5
         with:
           name: failsafe-reports
-          path: simulation/target/failsafe-reports/
+          path: |
+            simulation/target/failsafe-reports/
+            simulation/target/surefire-reports/TEST-*PredatorPreyGridOracleLongTest.xml
           retention-days: 14
           if-no-files-found: ignore
