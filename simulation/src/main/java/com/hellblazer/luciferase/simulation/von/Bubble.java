@@ -739,9 +739,13 @@ public class Bubble extends EnhancedBubble implements Node {
         // For now, use a simple approach: get any available member
         // In production, this would use TetreeKey routing
         try {
-            var bounds = this.bounds();
-            if (bounds != null && bounds.rootKey() != null) {
-                return transport.routeToKey(bounds.rootKey());
+            // Route on the position asked for: the tetrahedron that holds it at this bubble's level. (This bubble's own
+            // bounds say where its entities are, and an empty bubble has none: Luciferase-59ui2.)
+            var key = BubbleBounds.fromEntityPositions(
+                List.of(new javax.vecmath.Point3f((float) position.x, (float) position.y, (float) position.z)),
+                getSpatialLevel()).rootKey();
+            if (key != null) {
+                return transport.routeToKey(key);
             }
         } catch (Transport.TransportException e) {
             log.warn("Route to key failed: {}", e.getMessage());

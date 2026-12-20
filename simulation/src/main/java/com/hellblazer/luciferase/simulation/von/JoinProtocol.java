@@ -25,15 +25,15 @@ import java.util.function.Consumer;
  * Key Architectural Points:
  * - Uses spatial index for routing (NO Voronoi)
  * - Greedy forwarding to closest bubble
- * - Enclosing neighbors via bounds overlap
+ * - Neighbors: the acceptor, the bubbles within the AOI radius of the join position, and the bubbles whose bounds
+ *   overlap the joiner's (see {@code simulation/doc/NC_MONITORING_STRATEGY.md} and {@link MoveProtocol})
  * - Performance target: JOIN latency < 100ms
  * <p>
  * Thread-safe: {@link #join(Node, Point3d)} runs under a per-protocol lock so
  * concurrent join attempts see a consistent view of the index between the
  * neighbor-discovery and self-insertion steps. Without this serialisation,
- * two joiners landing simultaneously could each call
- * {@code findOverlapping(joiner.bounds())} BEFORE either has inserted into
- * the index, so neither sees the other as a neighbor — producing a permanent
+ * two joiners landing simultaneously could each look for neighbours in the
+ * index BEFORE either has inserted into it, so neither sees the other as a neighbor — producing a permanent
  * bidirectional-link gap detected by neighbor-consistency (NC) metrics.
  * Observed: {@code IntegrationTest.testConcurrentJoinsHandled} on M4 Max ran
  * NC = 0.43 deterministically under the old unsynchronised implementation
@@ -136,8 +136,14 @@ public class JoinProtocol {
      * Get neighbor list for joiner from acceptor.
      * <p>
      * A joiner's neighbours are the acceptor (the closest existing bubble, always), every bubble whose centroid lies
-     * within the index's AOI radius of the join position (the rule {@link MoveProtocol} keeps), and every bubble whose
-     * bounds overlap the joiner's. This replaces Voronoi "enclosing neighbors" calculation.
+     * within the index's AOI radius of the join position, and every bubble whose bounds overlap the joiner's. This
+     * replaces Voronoi "enclosing neighbors" calculation.
+     * <p>
+     * The first two are the VON rule: NC (neighbour consistency) counts the bubbles within the AOI radius by centroid
+     * ({@code simulation/doc/NC_MONITORING_STRATEGY.md}), and the closest site is always a neighbour. {@link
+     * MoveProtocol#move} keeps the same rule as a bubble moves, adding bubbles within the AOI radius and dropping
+     * neighbours beyond the AOI radius plus its buffer, so a link made here only by overlapping bounds is dropped on
+     * the joiner's first move if the other bubble's centroid is that far away.
      * <p>
      * Bounds are the box of a bubble's entities (Luciferase-59ui2), so overlap alone links a joiner only to bubbles
      * that share space with it. Bounds used to start at the level root cell, so every pair overlapped and a joiner
@@ -164,7 +170,7 @@ public class JoinProtocol {
         if (joinerBounds != null) {
             neighbors.addAll(index.findOverlapping(joinerBounds));
         }
-        neighbors.removeIf(n -> n.id().equals(joiner.id()));
+        // The joiner is not in the index yet (join returns early if it is), so it is not among these
         return neighbors;
     }
 

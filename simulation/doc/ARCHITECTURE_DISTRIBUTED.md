@@ -128,7 +128,7 @@ No code path computes a neighbor-consistency ratio. There is no `Manager.calcula
 
 `Manager.leave(bubble)` removes the bubble from the registry and the bubble map.
 
-`von.JoinProtocol.join` and `von.LeaveProtocol` implement a more complete protocol: the joiner is routed to the closest bubble, obtains a neighbor list whose bounds overlap its own, establishes neighbor links both ways, and then inserts itself into the spatial index. Concurrent joins are serialized with a lock. These protocols are tested directly. They are not used by `Manager`.
+`von.JoinProtocol.join` and `von.LeaveProtocol` implement a more complete protocol: the joiner is routed to the closest bubble, obtains a neighbor list (the acceptor, the bubbles whose centroid is within the AOI radius of the join position, and the bubbles whose bounds overlap its own), establishes neighbor links both ways, and then inserts itself into the spatial index. `MoveProtocol` keeps the same rule as a bubble moves and drops links beyond the AOI radius plus its 10.0 unit buffer, so a link made only by overlapping bounds is dropped on the first move if the other centroid is that far away; neighbor consistency counts the bubbles within the AOI radius ([NC_MONITORING_STRATEGY.md](NC_MONITORING_STRATEGY.md)). A bubble's bounds are the box of its entities and a bubble with no entity has none (Luciferase-59ui2). Concurrent joins are serialized with a lock. These protocols are tested directly. They are not used by `Manager`.
 
 Message records in `von.Message` (a sealed interface): `JoinRequest`, `JoinResponse`, `Move`, `Leave`, `GhostSync`, `Ack`, `Query`, `QueryResponse`. Each carries a `timestamp` taken from `MessageFactory` (see [Time and determinism](#time-and-determinism)).
 

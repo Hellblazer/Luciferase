@@ -73,8 +73,9 @@ the bubble it is addressed to.
 #### Gap 4: A bubble's extent is not live, and nothing uses it
 
 A bubble's extent is where its entities are now, as opposed to the cell it
-owns. The design below calls it the *entity box*. `BubbleBoundsTracker` computes it, but it starts as the root cell of the
-level (which lies partly outside the world), and until step 1a (bead
+owns. The design below calls it the *entity box*. `BubbleBoundsTracker` computes it, but it started as the root cell of the
+level (which lies partly outside the world; bead `Luciferase-59ui2` made it start
+with no bounds, so a bubble with no entity has none), and until step 1a (bead
 `Luciferase-1510l`) was rebuilt from every position on every move; it is now
 rebuilt on the first read after a move or remove. Nothing uses it to decide ghost exchange, and nothing draws it;
 its only readers are in topology and VON code that the demo does not reach. The demo drew the live extent until
@@ -86,8 +87,11 @@ The margin (how close to another bubble an entity must be to be sent there) is
 10 in `TetreeGhostSyncAdapter`, 20 in `GridBoundaryDetector`, 30 in the deleted
 `TwoBubbleSimulation`, and 75 in the January design documents. Behaviours sense
 at 20 to 45, and prey detect predators at 42. The adapter does not measure
-distance to the shared face at all: it sends an entity that is within 10 of the
-neighbour's centroid. No document says how the margin follows from the radius.
+distance to the shared face. When this was written it sent an entity within 10 of
+the centroid of the neighbour's root tetrahedron; since bead `Luciferase-pq144` it
+sends an entity within 10 of the neighbour's box (tested on a conservative box in
+RDG axes), still a constant. No document says how the margin follows from the
+radius.
 
 #### Gap 6: Sensing radius and cell size are at the wrong scale
 
@@ -219,8 +223,9 @@ assumptions below).
   times the distance.
 - **Verified** (sampling, a lower bound): a sphere of radius 42 touches a mean
   of 20 of the 48 leaves; radius 10 touches 3.5.
-- **Verified** (probe): `BubbleBoundsTracker` starts at the level's root cell,
-  only grows on add, rebuilds from all positions on move (before step 1a).
+- **Verified** (probe): `BubbleBoundsTracker` started at the level's root cell,
+  only grew on add, rebuilt from all positions on move (before step 1a). Bead
+  `Luciferase-59ui2` later made it start with no bounds.
 - **Documented** (source): no `src/main` constructor call reaches
   `MultiBubbleSimulation`, `GridMultiBubbleSimulation`, `BubbleGhostManager`,
   `P2PGhostChannel`, `GhostSyncVONIntegration` or `BubbleDynamicsManager`.
@@ -413,8 +418,9 @@ an entity as both owned and ghost at any point in the tick.
 
 **Live entity box.** `EnhancedBubble` gains `entityBox()`, computed at the
 snapshot. `bounds()` keeps its values; it has readers in topology and VON code
-(VON: the Voronoi overlay network that finds neighbouring bubbles), and its
-root-cell starting value stays with bead `Luciferase-59ui2`.
+(VON: the Voronoi overlay network that finds neighbouring bubbles). Its
+root-cell starting value was removed by bead `Luciferase-59ui2`: a bubble with
+no entity has no bounds.
 `BubbleBoundsTracker` changes only in when it computes: a move marks its box
 stale and the next read rebuilds it, where before step 1a every move rebuilt
 it from every position (bead `Luciferase-1510l`). The visualization server sends each
@@ -464,7 +470,8 @@ exchange between hosts, mobile bubbles, and lucien's element ghost layer.
 | Bubble | `EnhancedBubble` | Add per-entity record fields, take-record and put-record, snapshot, `entityBox()` |
 | Moving an entity between bubbles | `BubbleSplitter`, `BubbleMerger`, `TetrahedralMigration`, the demo's `moveEntity` | Change: move the whole record, rollback paths included |
 | Box for topology and VON code | `bounds()`, `BubbleBoundsTracker` | Same values; rebuilt on read, not on every move |
-| Earlier ghost code | `GhostChannel`, `InMemoryGhostChannel`, `P2PGhostChannel`, `GhostStateManager`, `GhostLifecycleStateMachine`, `BubbleGhostCoordinator`, `SimulationGhostEntity`, `GhostBoundarySync`, `TetreeGhostSyncAdapter`, `BubbleGhostManager`, `GhostSyncVONIntegration`, `SameServerOptimizer`, `ServerRegistry`, `GridGhostSyncAdapter`, `GridBoundaryDetector`, `GridMultiBubbleSimulation`, `MultiBubbleSimulation`, `BubbleDynamicsManager` | Not used, not changed |
+| Earlier ghost code | `GhostChannel`, `InMemoryGhostChannel`, `P2PGhostChannel`, `GhostStateManager`, `GhostLifecycleStateMachine`, `BubbleGhostCoordinator`, `SimulationGhostEntity`, `GhostBoundarySync`, `BubbleGhostManager`, `GhostSyncVONIntegration`, `SameServerOptimizer`, `ServerRegistry`, `GridGhostSyncAdapter`, `GridBoundaryDetector`, `GridMultiBubbleSimulation`, `MultiBubbleSimulation`, `BubbleDynamicsManager` | Not used, not changed |
+| Adapter of the non-demo grid | `TetreeGhostSyncAdapter` | A separate older layer, used only by `MultiBubbleSimulation`. Bead `Luciferase-pq144` changed it: it registers its bubbles (a split's children too) and sends an entity within the constant margin 10 of a neighbour's box, so the non-demo grid now forms ghosts. It writes them to a private store that no behaviour reads, and its margin is not tied to any sensing radius. This RDR's ghost rule does not use it |
 
 Whether to delete the unused ghost code is a separate decision for the owner
 and is not part of this plan.
@@ -516,10 +523,16 @@ left is the new design under old names.
 **Description**: fix its construction order, register split children, and merge
 its private ghost map into the sensing query.
 
-**Cons**: selects by distance to a centroid with a constant margin and bypasses
-both the channel and the per-bubble store.
+**Cons**: selects with a constant margin (10) that has no relation to the sensing
+radius, and bypasses both the channel and the per-bubble store. (When this was
+written it selected by distance to a centroid.)
 
-**Reason for rejection**: it repairs the jumble, not the intent.
+**Reason for rejection**: it repairs the jumble, not the intent. Bead
+`Luciferase-pq144` did the first two parts for the non-demo grid, outside this
+RDR: the adapter registers its bubbles and forms ghosts into its private store.
+The third part was not done: no behaviour reads those ghosts, so cross-bubble
+sensing in that grid is still absent, and the adapter stays a separate layer
+from this RDR's ghost rule.
 
 ### Briefly Rejected
 
@@ -721,7 +734,7 @@ edge 512: 0.8 before a split, 2.6 after.
 
 The ghost rule uses `R(B)` and the clearance check uses `R_max`, the largest `R(B)`.
 Ownership (the leaf) and sensing (the perception) are kept apart: `queryRange`,
-`kNearestNeighbors`, `getEntities` and `bounds()` keep their meaning, and
+`kNearestNeighbors` and `getEntities` keep their meaning, `bounds()` keeps it (none for a bubble with no entity, bead `Luciferase-59ui2`), and
 ghosts are visible only through the perception. `GhostChannel` is neither used
 nor changed. RDR-018's decisions on leaves, split and collapse are unchanged.
 
@@ -744,9 +757,9 @@ In scope: entity ghosts between bubbles of one grid in one process, the live
 entity box, and `BubbleBoundsTracker` rebuilding on read (bead
 `Luciferase-1510l`), the snapshot tick, declared sensing radius, world size as a setting,
 and the demo. Out of scope: mobile bubbles, exchange between hosts, exchange
-less often than every tick, lucien's element ghost layer, the root-cell
-starting value of `bounds()` (bead `Luciferase-59ui2`) and its topology and
-VON uses, and deleting unused ghost code.
+less often than every tick, lucien's element ghost layer, the topology and
+VON uses of `bounds()` (its root-cell starting value was removed by bead
+`Luciferase-59ui2`), and deleting unused ghost code.
 
 ### Cross-Cutting Concerns
 

@@ -405,8 +405,9 @@ public class TopologyExecutor implements OperationTracker {
                     var bubble = bubbleGrid.getBubbleById(move.sourceBubble());
                     float cx = 0f, cy = 0f, cz = 0f;
                     UUID eventBubbleId = move.sourceBubble();
-                    if (bubble != null && bubble.bounds() != null) {
-                        var centroid = bubble.bounds().centroid();
+                    var eventBounds = bubble != null ? bubble.bounds() : null;
+                    if (eventBounds != null) {
+                        var centroid = eventBounds.centroid();
                         cx = (float) centroid.getX();
                         cy = (float) centroid.getY();
                         cz = (float) centroid.getZ();

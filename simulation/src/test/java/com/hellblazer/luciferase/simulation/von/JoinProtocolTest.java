@@ -343,6 +343,39 @@ public class JoinProtocolTest {
         assertFalse(far.neighbors().contains(joiner.id()));
     }
 
+    /**
+     * The acceptor is the joiner's neighbour whatever its distance and bounds: the closest site of the overlay is
+     * always one (the VON rule), so a joiner that has only far, non-overlapping bubbles around still joins the graph.
+     */
+    @Test
+    public void testTheAcceptorIsLinkedEvenOutsideTheAoiWithBoundsApart() {
+        var far = wrapBubble(createBubble(new Point3f(300.0f, 300.0f, 300.0f), 10));
+        index.insert(far);
+        var joiner = wrapBubble(createBubble(new Point3f(10.0f, 10.0f, 10.0f), 10));
+        assertTrue(joiner.position().distance(far.position()) > AOI_RADIUS, "premise: outside the AOI radius");
+        assertFalse(joiner.bounds().overlaps(far.bounds()), "premise: bounds apart");
+
+        joinProtocol.join(joiner, joiner.position());
+
+        assertEquals(Set.of(far.id()), joiner.neighbors(), "the only bubble, the acceptor, is the neighbour");
+        assertTrue(far.neighbors().contains(joiner.id()), "and the link is both ways");
+    }
+
+    /** An acceptor that holds no entity has no bounds and sits at the origin; the join must still link to it. */
+    @Test
+    public void testAnEmptyAcceptorIsLinked() {
+        var empty = new EnhancedBubble(UUID.randomUUID(), SPATIAL_LEVEL, TARGET_FRAME_MS);
+        var emptyNode = wrapBubble(empty);
+        assertNull(emptyNode.bounds(), "premise: an empty bubble has no bounds");
+        index.insert(emptyNode);
+        var joiner = wrapBubble(createBubble(new Point3f(300.0f, 300.0f, 300.0f), 10));
+
+        joinProtocol.join(joiner, joiner.position());
+
+        assertEquals(Set.of(empty.id()), joiner.neighbors(), "the empty acceptor is the neighbour");
+        assertTrue(emptyNode.neighbors().contains(joiner.id()), "and the link is both ways");
+    }
+
     // ========== Helper Methods ==========
 
     /**

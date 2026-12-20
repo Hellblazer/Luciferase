@@ -373,9 +373,6 @@ public class SimulationBubble {
                 deltaTime
             );
 
-            // Store velocity for next tick
-            velocities.put(entity.id(), newVelocity);
-
             // Compute new position
             var newPosition = new Point3f(entity.position());
             newPosition.x += newVelocity.x * deltaTime;
@@ -387,8 +384,18 @@ public class SimulationBubble {
             newPosition.y = worldBounds.clamp(newPosition.y);
             newPosition.z = worldBounds.clamp(newPosition.z);
 
-            // Update position in bubble
-            bubble.updateEntityPosition(entity.id(), newPosition);
+            // Update position in bubble. The store refuses a position it cannot index (NaN, infinite, negative);
+            // one refused entity stays where it was and does not stop the tick for the others (Luciferase-bh09s).
+            try {
+                bubble.updateEntityPosition(entity.id(), newPosition);
+            } catch (IllegalArgumentException refused) {
+                log.warn("Entity {} stays at {}: its new position {} was refused: {}", entity.id(), entity.position(),
+                         newPosition, refused.getMessage());
+                continue;
+            }
+
+            // Store velocity for next tick
+            velocities.put(entity.id(), newVelocity);
         }
 
         // 3. Record metrics
