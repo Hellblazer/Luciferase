@@ -460,23 +460,38 @@ class CanonicalizeTest {
     }
 
     /**
-     * A NaN in any one vertex makes the displacement NaN, and NaN is never below a threshold.  The loop must stop at
-     * once and must not apply the positions it computed.  The cap here is small, so a regression ends at the cap
-     * instead of spinning for MAX_ITERATIONS passes.
+     * A NaN or infinity in any one vertex makes the displacement unusable (NaN is never below a threshold).  The
+     * loop must stop at once and must not apply the positions it computed, so the vertices are exactly what they
+     * were.  The cap here is small, so a regression ends at the cap instead of spinning for MAX_ITERATIONS passes.
+     * An infinite input becomes NaN in the same pass (face centres of infinity reflect to NaN), so the
+     * finite-displacement condition is exercised through the NaN path; no finite input overflows cheaply.
      */
     @Test
     @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-    void thresholdLoopStopsWhenADisplacementIsNaN() {
-        for (int nanVertex = 1; nanVertex < 8; nanVertex++) {
-            for (boolean planarize : new boolean[] { false, true }) {
-                var cube = new Cube(2.0);
-                var positions = Struct.copyVectorList(cube.getVertexPositions());
-                positions.get(nanVertex).x = Double.NaN;
-                cube.setVertexPositions(positions);
+    void thresholdLoopStopsWhenADisplacementIsNotFinite() {
+        for (double bad : new double[] { Double.NaN, Double.POSITIVE_INFINITY }) {
+            for (int badVertex = 1; badVertex < 8; badVertex++) {
+                for (boolean planarize : new boolean[] { false, true }) {
+                    var cube = new Cube(2.0);
+                    var positions = Struct.copyVectorList(cube.getVertexPositions());
+                    positions.get(badVertex).x = bad;
+                    cube.setVertexPositions(positions);
+                    var before = Struct.copyVectorList(cube.getVertexPositions());
+                    var label = "x=" + bad + " in vertex " + badVertex + " (planarize=" + planarize + ")";
 
-                int iterations = Canonicalize.canonicalize(cube, 1e-9, planarize, 5);
+                    int iterations = Canonicalize.canonicalize(cube, 1e-9, planarize, 5);
 
-                assertEquals(0, iterations, "NaN in vertex " + nanVertex + " (planarize=" + planarize + ")");
+                    assertEquals(0, iterations, label);
+                    var after = cube.getVertexPositions();
+                    for (int i = 0; i < before.size(); i++) {
+                        assertEquals(Double.doubleToLongBits(before.get(i).x), Double.doubleToLongBits(after.get(i).x),
+                                     "vertex " + i + " x changed: " + label);
+                        assertEquals(Double.doubleToLongBits(before.get(i).y), Double.doubleToLongBits(after.get(i).y),
+                                     "vertex " + i + " y changed: " + label);
+                        assertEquals(Double.doubleToLongBits(before.get(i).z), Double.doubleToLongBits(after.get(i).z),
+                                     "vertex " + i + " z changed: " + label);
+                    }
+                }
             }
         }
     }

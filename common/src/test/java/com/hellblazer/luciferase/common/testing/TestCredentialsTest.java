@@ -10,12 +10,18 @@ package com.hellblazer.luciferase.common.testing;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 import java.security.Signature;
 import java.security.interfaces.ECPrivateKey;
 import java.security.interfaces.ECPublicKey;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -56,5 +62,28 @@ class TestCredentialsTest {
     void oneKeyPairPerJvm() {
         assertSame(TestCredentials.certificate(), TestCredentials.certificate());
         assertSame(TestCredentials.privateKey(), TestCredentials.privateKey());
+    }
+
+    @Test
+    void generateLeavesNothingBehind(@TempDir Path parent) throws Exception {
+        var entry = TestCredentials.generate(parent);
+
+        assertNotNull(entry.getPrivateKey());
+        assertNotNull(entry.getCertificate());
+        try (var left = Files.list(parent)) {
+            assertEquals(0, left.count(), "the keystore directory must be deleted when generate returns");
+        }
+    }
+
+    @Test
+    void passwordIsNotOnTheCommandLine(@TempDir Path parent) {
+        var password = "s3cr3t-password-value";
+
+        var builder = TestCredentials.keytoolProcess(parent.resolve("store.p12"), parent.resolve("out"), password);
+
+        for (var argument : builder.command()) {
+            assertFalse(argument.contains(password), "argument leaks the password: " + argument);
+        }
+        assertEquals(password, builder.environment().get("TEST_CREDENTIALS_STOREPASS"));
     }
 }

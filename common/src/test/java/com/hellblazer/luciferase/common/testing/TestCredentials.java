@@ -34,7 +34,8 @@ import java.util.concurrent.TimeUnit;
  */
 public final class TestCredentials {
 
-    private static final long TIMEOUT_SECONDS = 60;
+    private static final long   TIMEOUT_SECONDS  = 60;
+    private static final String PASSWORD_VARIABLE = "TEST_CREDENTIALS_STOREPASS";
 
     private static PrivateKey      key;
     private static X509Certificate certificate;
@@ -61,30 +62,34 @@ public final class TestCredentials {
         if (key != null) {
             return;
         }
-        Path dir = null;
         try {
-            dir = Files.createTempDirectory("test-credentials");
+            var entry = generate(Path.of(System.getProperty("java.io.tmpdir")));
+            certificate = (X509Certificate) entry.getCertificate();
+            key = entry.getPrivateKey();
+        } catch (IOException | java.security.GeneralSecurityException e) {
+            throw new IllegalStateException("could not generate test credentials", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted while generating test credentials", e);
+        }
+    }
+
+    /**
+     * Generates a key pair and certificate with {@code keytool} in a fresh directory under {@code parent}, reads
+     * them into memory and deletes that directory before returning, whether or not the generation succeeded.
+     * Package-private so a test can point {@code parent} at a temporary directory and check that nothing is left.
+     */
+    static KeyStore.PrivateKeyEntry generate(Path parent)
+    throws IOException, InterruptedException, java.security.GeneralSecurityException {
+        Path dir = Files.createTempDirectory(parent, "test-credentials");
+        try {
             var store = dir.resolve("keystore.p12");
             var output = dir.resolve("keytool.out");
             var raw = new byte[24];
             new SecureRandom().nextBytes(raw);
             var password = HexFormat.of().formatHex(raw);
 
-            var keytool = Path.of(System.getProperty("java.home"), "bin", "keytool").toString();
-            // The password goes through the environment, never the command line. -startdate is relative to now
-            // so a clock-skewed handshake does not see a certificate that is not yet valid.
-            var command = List.of(keytool, "-genkeypair", "-alias", "test", "-keyalg", "EC", "-groupname",
-                                  "secp256r1", "-sigalg", "SHA256withECDSA", "-dname", "CN=luciferase-test",
-                                  "-startdate", "-1H", "-validity", "30", "-storetype", "PKCS12", "-keystore",
-                                  store.toString(), "-storepass:env", "TEST_CREDENTIALS_STOREPASS");
-            var builder = new ProcessBuilder(command).redirectErrorStream(true)
-                                                     .redirectOutput(output.toFile())
-                                                     .redirectInput(ProcessBuilder.Redirect.from(
-                                                     new java.io.File(System.getProperty("os.name")
-                                                                            .startsWith("Windows") ? "NUL"
-                                                                                                   : "/dev/null")));
-            builder.environment().put("TEST_CREDENTIALS_STOREPASS", password);
-            var process = builder.start();
+            var process = keytoolProcess(store, output, password).start();
             if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 process.descendants().forEach(ProcessHandle::destroyForcibly);
                 process.destroyForcibly();
@@ -98,22 +103,35 @@ public final class TestCredentials {
             try (InputStream in = Files.newInputStream(store)) {
                 keyStore.load(in, password.toCharArray());
             }
-            certificate = (X509Certificate) keyStore.getCertificate("test");
-            key = (PrivateKey) keyStore.getKey("test", password.toCharArray());
-        } catch (IOException | java.security.GeneralSecurityException e) {
-            throw new IllegalStateException("could not generate test credentials", e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("interrupted while generating test credentials", e);
+            return (KeyStore.PrivateKeyEntry) keyStore.getEntry("test", new KeyStore.PasswordProtection(
+            password.toCharArray()));
         } finally {
-            if (dir != null) {
-                try (var files = Files.walk(dir)) {
-                    files.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
-                } catch (IOException ignored) {
-                    // a leftover temp directory holds nothing secret: the keystore password is gone with this JVM
-                }
+            try (var files = Files.walk(dir)) {
+                files.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+            } catch (IOException ignored) {
+                // a leftover temp directory holds nothing secret: the keystore password is gone with this JVM
             }
         }
+    }
+
+    /**
+     * The keytool process, not yet started. The password goes through the environment, never the command line.
+     * {@code -startdate} is relative to now so a clock-skewed handshake does not see a certificate that is not yet
+     * valid. Package-private so a test can inspect the argument list.
+     */
+    static ProcessBuilder keytoolProcess(Path store, Path output, String password) {
+        var keytool = Path.of(System.getProperty("java.home"), "bin", "keytool").toString();
+        var command = List.of(keytool, "-genkeypair", "-alias", "test", "-keyalg", "EC", "-groupname", "secp256r1",
+                              "-sigalg", "SHA256withECDSA", "-dname", "CN=luciferase-test", "-startdate", "-1H",
+                              "-validity", "30", "-storetype", "PKCS12", "-keystore", store.toString(),
+                              "-storepass:env", PASSWORD_VARIABLE);
+        var builder = new ProcessBuilder(command).redirectErrorStream(true)
+                                                 .redirectOutput(output.toFile())
+                                                 .redirectInput(ProcessBuilder.Redirect.from(new java.io.File(
+                                                 System.getProperty("os.name").startsWith("Windows") ? "NUL"
+                                                                                                     : "/dev/null")));
+        builder.environment().put(PASSWORD_VARIABLE, password);
+        return builder;
     }
 
     private static String read(Path file) throws IOException {

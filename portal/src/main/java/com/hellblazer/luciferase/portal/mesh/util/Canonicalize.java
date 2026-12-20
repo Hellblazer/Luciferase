@@ -46,6 +46,11 @@ public class Canonicalize {
      * computation that oscillates, or that stalls just above the threshold) ends here instead of spinning.
      * A loop that reaches the threshold returns fewer iterations than this, so a return value equal to
      * {@code MAX_ITERATIONS} means the cap stopped it and the polyhedron may not have converged.
+     * <p>
+     * {@link #adjust(Polyhedron, double)} and {@link #planarize(Polyhedron, double)} pass this value to the
+     * package-private {@code canonicalize}, whose cap the tests exercise with a small number. No test pins that the
+     * two public methods pass this particular value: an input that never meets a positive threshold and does not
+     * oscillate is not cheap to build.
      */
     static final int MAX_ITERATIONS = 10_000;
 
@@ -124,8 +129,9 @@ public class Canonicalize {
             // Check if the position changed by a significant amount so as to
             // be erroneous. If so, terminate immediately.
             // maxVertexChange is scale-relative (fraction of mean edge length).
-            // A NaN in any vertex makes maxChange NaN, and NaN < threshold is never true.
-            if (VectorMath.isNaN(newPositions.get(0)) || Double.isNaN(maxChange)
+            // A NaN in any vertex makes maxChange NaN, and NaN < threshold is never true. An infinite displacement
+            // is as unusable as a NaN one, so neither is applied.
+            if (VectorMath.isNaN(newPositions.get(0)) || !Double.isFinite(maxChange)
             || (planarize && maxChange > maxVertexChange)) {
                 break;
             }
