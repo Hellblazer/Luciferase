@@ -2292,7 +2292,7 @@ implements SpatialIndex<Key, ID, Content>,
      * index without a node hierarchy ({@link #hasNodeHierarchy()} false) has every node as a root.
      *
      * <p><b>Effect on the default {@code rebalanceTree()}.</b> The default balancer rebalances from each root. For
-     * Prism and SFCArrayIndex that changes nothing (Prism has its own balancer and SFCArrayIndex a no-op one). Of the
+     * Prism and SFCArrayIndex that changes nothing (both use a no-op balancer). Of the
      * indices that keep no hierarchy only PyramidIndex uses the default balancer. Before, its roots were the nodes at
      * the shallowest level present, and now every node is a root, so a rebalance visits every node once instead of
      * those few. The visit is a constant amount of work and changes nothing, because the default {@code splitNode}
