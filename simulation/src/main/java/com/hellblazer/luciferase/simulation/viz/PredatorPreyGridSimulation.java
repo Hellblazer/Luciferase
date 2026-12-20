@@ -500,10 +500,11 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
      * Entities a failed topology execution's rollback listed in {@link TopologyExecutionResult#unrestoredEntities()},
      * counted over the run, once per entity per failed execution. An entity is listed when its record did not end in
      * the bubble the rollback restored it to: the destination refused it, held a copy of the id already (its copy
-     * stays and the other is dropped), the move failed, or no bubble would take it (lost); or
-     * when a child bubble that the failed operation added still holds it and so stays in the grid. For the first two
-     * the accountant and the bubbles can disagree, so the probe's accountant total can differ from its bubble-side
-     * total. Zero in a healthy run.
+     * stays and the other is dropped), the move failed, or no bubble would take it. A record that a bubble added by
+     * the failed operation still held, or that no bubble would take, is declared lost: it is logged in full, its
+     * accountant entry is removed, and the bubble is removed from the grid, so the accountant total and the bubble
+     * total stay equal. After a duplicate or a failed move the accountant and the bubbles can disagree, so the probe's
+     * accountant total can differ from its bubble-side total. Zero in a healthy run.
      */
     public int entitiesUnrestored() { return unrestored.get(); }
 
@@ -1280,8 +1281,8 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     private void noteUnrestored(TopologyExecutionResult result, String what, UUID bubbleId) {
         if (!result.unrestoredEntities().isEmpty()) {
             unrestored.addAndGet(result.unrestoredEntities().size());
-            log.error("{} rollback could not restore {} entit{} (refused, duplicate, failed, lost, or held by a child that "
-                      + "stays in the grid) tick={} bubble={}: {}", what,
+            log.error("{} rollback could not restore {} entit{} (refused, duplicate, failed, or declared lost) "
+                      + "tick={} bubble={}: {}", what,
                       result.unrestoredEntities().size(), result.unrestoredEntities().size() == 1 ? "y" : "ies", tick,
                       bubbleId, result.unrestoredEntities());
         }

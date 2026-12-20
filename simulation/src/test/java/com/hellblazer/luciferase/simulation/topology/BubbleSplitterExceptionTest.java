@@ -266,8 +266,9 @@ class BubbleSplitterExceptionTest {
     /**
      * The source refuses the put-back of one record with an exception that is not a duplicate. Today's order (the
      * accountant first, then the put) would lose that record; the put comes first now. The record goes back into the
-     * child it came from, the accountant keeps naming that child, the child stays in the grid, every other record
-     * is back in the source, and the failure travels on the exception as a suppressed one.
+     * child it came from, the accountant keeps naming that child, the splitter leaves the child in the grid, every
+     * other record is back in the source, and the failure travels on the exception as a suppressed one. What
+     * becomes of that child is the executor's decision (the next test): the record is declared lost.
      */
     @Test
     void sourcePutThrowsDuringRecovery_keepsTheRecordInItsChildAndTheChildInTheGrid() {
@@ -286,9 +287,15 @@ class BubbleSplitterExceptionTest {
         assertVictimStaysInItsChild(victim.get());
     }
 
-    /** The same failure through the executor: the result lists the entity, and the child is still in the grid. */
+    /**
+     * The same failure through the executor, the splitter's only caller. The splitter leaves the record in its child
+     * with the source registered next to it; the executor then declares the record LOST (Luciferase-fy4fu): it logs
+     * the whole record at error, removes the accountant entry and the child, and lists the entity as unrestored and
+     * as lost. The put threw for a reason other than a duplicate, so the source's state is unknown and the record
+     * is not kept in a half-registered child.
+     */
     @Test
-    void executor_sourcePutThrowsDuringRecovery_listsTheEntityAndKeepsItsChild() {
+    void executor_sourcePutThrowsDuringRecovery_declaresTheRecordLostAndRemovesItsChild() {
         var executor = new TopologyExecutor(grid, accountant, metrics);
         var victim = new AtomicReference<String>();
         var spySource = spyOnSource();
@@ -296,14 +303,26 @@ class BubbleSplitterExceptionTest {
         doThrow(new RuntimeException("source refuses")).when(spySource)
             .putRecord(argThat(r -> r != null && r.id().equals(victim.get())));
         accountant.throwAtMove(ENTITIES / 2);
+        var baseIds = RollbackAsserts.bubbleIds(grid);
+        var sourceKey = grid.getKeyForBubble(source.id());
 
-        var result = executor.execute(splitProposal());
+        try (var log = new RollbackAsserts.ExecutorLog()) {
+            var result = executor.execute(splitProposal());
 
-        assertFalse(result.success());
-        assertEquals(List.of(UUID.fromString(victim.get())), result.unrestoredEntities());
-        assertTrue(result.message().contains(victim.get()), result.message());
-        assertTrue(result.message().contains("suppressed"), result.message());
-        assertVictimStaysInItsChild(victim.get());
+            assertFalse(result.success());
+            assertEquals(List.of(UUID.fromString(victim.get())), result.unrestoredEntities());
+            assertEquals(List.of(UUID.fromString(victim.get())), result.lostEntities());
+            assertTrue(result.message().contains(victim.get()), result.message());
+            assertTrue(result.message().contains("suppressed"), result.message());
+            assertEquals(baseBubbles, grid.getBubbleCount(), "the child that held the record is out of the grid");
+            assertEquals(sourceKey, grid.getKeyForBubble(source.id()), "the source is at its key");
+            assertNull(accountant.getLocationOfEntity(UUID.fromString(victim.get())), "its accountant entry is removed");
+            assertEquals(ENTITIES - 1, source.entityCount(), "every other record is back in the source");
+            assertEquals(ENTITIES - 1, result.entitiesAfter());
+            RollbackAsserts.assertPartition(grid, accountant, baseIds);
+            var wholeRecord = before.stores().get(source.id()).get(victim.get()).toString();
+            assertTrue(log.declaredLost(victim.get(), wholeRecord), "the whole record is logged at error");
+        }
     }
 
     /** removeBubble(source) removes the source and then throws: the source is put back at its key. */
@@ -373,11 +392,12 @@ class BubbleSplitterExceptionTest {
 
     /**
      * The splitter's own undo leaves a child that holds an arrival it cannot move (the accountant refuses). Through
-     * the executor, the grid undo keeps that child, and the result lists the entity (the probe through the
-     * executor found the child gone and the entity unlisted).
+     * the executor, the grid undo keeps that child, and the sweep then declares the arrival's record lost
+     * (Luciferase-fy4fu): the child and its accountant entry go, and the result lists the entity as unrestored and
+     * as lost.
      */
     @Test
-    void executor_childThatCannotBeDrained_staysInTheGridAndIsListed() {
+    void executor_childThatCannotBeDrained_isRemovedAndItsRecordIsDeclaredLost() {
         var executor = new TopologyExecutor(grid, accountant, metrics);
         var arrival = new UUID(rnd.nextLong(), rnd.nextLong());
         var holder = new AtomicReference<EnhancedBubble>();
@@ -397,16 +417,22 @@ class BubbleSplitterExceptionTest {
         });
         before = snapshot();
         accountant.refuseMove(ENTITIES / 2);
+        var baseIds = RollbackAsserts.bubbleIds(grid);
 
-        var result = executor.execute(splitProposal());
+        try (var log = new RollbackAsserts.ExecutorLog()) {
+            var result = executor.execute(splitProposal());
 
-        assertFalse(result.success(), result.message());
-        assertTrue(result.unrestoredEntities().contains(arrival), "the entity the child holds is listed: " + result.message());
-        assertSame(holder.get(), grid.getBubbleById(holder.get().id()), "the child that holds it is still in the grid");
-        assertEquals(1, holder.get().entityCount());
-        assertEquals(holder.get().id(), accountant.getLocationOfEntity(arrival));
-        assertEquals(ENTITIES, source.entityCount(), "the split's own records are back");
-        assertEquals(baseBubbles + 1, grid.getBubbleCount(), "only that child is left");
+            assertFalse(result.success(), result.message());
+            assertEquals(List.of(arrival), result.unrestoredEntities(), "the entity the child held is listed: " + result.message());
+            assertEquals(List.of(arrival), result.lostEntities());
+            assertNull(grid.getBubbleById(holder.get().id()), "the child that held it is out of the grid");
+            assertNull(accountant.getLocationOfEntity(arrival), "its accountant entry is removed");
+            assertEquals(ENTITIES, source.entityCount(), "the split's own records are back");
+            assertEquals(baseBubbles, grid.getBubbleCount(), "no child is left");
+            assertEquals(ENTITIES, result.entitiesAfter());
+            RollbackAsserts.assertPartition(grid, accountant, baseIds);
+            assertTrue(log.declaredLost(arrival.toString(), "arrival"), "the record is logged at error");
+        }
     }
 
     /**

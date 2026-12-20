@@ -242,14 +242,14 @@ class EntityRecordMovesWholeTest {
 
     /**
      * One record's put into the re-added source throws during the executor's late rollback. That record goes back
-     * into the child it came from, so it is not lost; every other record is restored to the source and the
-     * rollback finishes. The accountant entry of the refused record follows it into that child (Luciferase-fy4fu), so
-     * the accountant names the bubble that holds the record, and the child is the only bubble it keeps besides the
-     * source.
+     * into the child it came from and is then declared LOST (Luciferase-fy4fu): logged in full, its accountant entry
+     * removed, the child removed from the grid. Every other record is restored to the source and the rollback
+     * finishes, so the grid is the restored source with no child of it.
      */
     @Test
-    void split_lateRollback_whenOnePutThrows_keepsThatRecordAndFinishesTheRollback() {
+    void split_lateRollback_whenOnePutThrows_declaresThatRecordLostAndFinishesTheRollback() {
         populate(source, ENTITIES);
+        var baseIds = RollbackAsserts.bubbleIds(grid);
         // Swap the source for a spy that shares its store, so a put into it can be made to throw.
         var key = grid.getKeyForBubble(source.id());
         grid.removeBubble(source.id());
@@ -259,15 +259,25 @@ class EntityRecordMovesWholeTest {
         doThrow(new RuntimeException("put refused")).doCallRealMethod().when(spySource)
             .putRecord(argThat(r -> r != null && r.id().equals(victim)));
         var atFailure = new ArrayList<EnhancedBubble>();
-        accountant.onValidationFailure(() -> atFailure.addAll(grid.getAllBubbles()));
+        var recordAtFailure = new java.util.concurrent.atomic.AtomicReference<String>();
+        accountant.onValidationFailure(() -> {
+            atFailure.addAll(grid.getAllBubbles());
+            for (var bubble : atFailure) {
+                if (bubble != spySource) {
+                    bubble.getAllEntityRecords().stream().filter(r -> r.id().equals(victim))
+                          .forEach(r -> recordAtFailure.set(r.toString()));
+                }
+            }
+        });
         accountant.failValidation(1);
 
+        try (var log = new RollbackAsserts.ExecutorLog()) {
         var result = executor.execute(splitProposal(spySource));
 
         assertFalse(result.success(), "the split must fail: " + result.message());
         assertEquals(1, accountant.validationFailures());
-        assertEquals(baseBubbles + 1, grid.getBubbleCount(),
-                     "the children are gone from the grid except the one that holds the refused record");
+        assertEquals(List.of(UUID.fromString(victim)), result.lostEntities());
+        assertEquals(baseBubbles, grid.getBubbleCount(), "the children are gone from the grid");
         assertEquals(ENTITIES - 1, spySource.entityCount(), "every record but one is back in the source");
         for (var r : spySource.getAllEntityRecords()) {
             assertNotEquals(victim, r.id());
@@ -281,13 +291,13 @@ class EntityRecordMovesWholeTest {
         assertEquals(1, atFailure.stream().filter(b -> b != spySource).mapToInt(EnhancedBubble::entityCount).sum(),
                      "nothing else is left in the discarded children");
         var holder = holders.get(0);
-        assertSame(holder, grid.getBubbleById(holder.id()), "that child stays registered: the undo skips a bubble that holds records");
-        assertEquals(holder.id(), accountant.getLocationOfEntity(UUID.fromString(victim)),
-                     "the accountant names the bubble that holds the record");
-        assertEquals(Set.of(source.id(), holder.id()), accountant.getDistribution().keySet(),
-                     "the purge ran: no child is accounted but the one that holds the refused record");
-        assertEquals(Set.of(UUID.fromString(victim)), accountant.entitiesInBubble(holder.id()));
-        assertTrue(accountant.validate().success(), "the accountant is consistent");
+        assertNull(grid.getBubbleById(holder.id()), "the holder is out of the grid");
+        assertNull(accountant.getLocationOfEntity(UUID.fromString(victim)), "the accountant entry is removed");
+        assertEquals(Set.of(source.id()), accountant.getDistribution().keySet(),
+                     "no child is accounted: the one that held the refused record is purged");
+        RollbackAsserts.assertPartition(grid, accountant, baseIds);
+        assertTrue(log.declaredLost(victim, recordAtFailure.get()), "the whole record is logged at error");
+        }
     }
 
     @Test

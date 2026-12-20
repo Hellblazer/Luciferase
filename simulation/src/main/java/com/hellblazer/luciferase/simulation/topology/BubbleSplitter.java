@@ -71,9 +71,14 @@ import java.util.function.Supplier;
  *       are removed and the exception is rethrown (counted as {@code EXCEPTION}). The children are in the grid from
  *       their creation, so a writer can have added an entity to one directly; every removal of a child moves such a
  *       record, with its accountant entry, to the source first, and a source that was already removed from the grid
- *       is put back. A record the source refuses goes back into its child; that child (and a child whose entry the
- *       accountant will not move) stays in the grid, logged at error, and the executor reports its entities in
- *       {@link TopologyExecutionResult#unrestoredEntities()}. What fails during the undo is added to the rethrown
+ *       is put back. A record the source refuses goes back into its child, and that child (like a child whose entry
+ *       the accountant will not move) is left in the grid by the splitter, logged at error, with the source
+ *       registered next to it. The splitter does not decide what happens to such a record: the executor, its only
+ *       caller, declares it LOST (Luciferase-fy4fu): it logs the record in full, removes the child from the grid
+ *       and the accountant entry, and lists the entity in {@link TopologyExecutionResult#lostEntities()}, so the grid
+ *       ends as the restored source with no child of it. A source put that throws for a reason other than a
+ *       duplicate gets the same outcome as a refusal in the executor's late rollback: the record is held by no
+ *       registered bubble once the child goes, and it is not kept in a half-registered child. What fails during the undo is added to the rethrown
  *       exception as suppressed exceptions. An exception in the check after the split (validate, metrics) is not
  *       rethrown: the result is a failure with {@code stateRestored} false, and the executor rolls the split back.</li>
  * </ul>
@@ -630,7 +635,7 @@ public class BubbleSplitter {
         return bestIdx;
     }
 
-    /** What an undo left: the children that still hold records (and so stay in the grid), and what threw. */
+    /** What an undo left: the children that still hold records (and so are left in the grid), and what threw. */
     private record Undone(int childrenLeft, List<RuntimeException> failures) {
         boolean clean() {
             return childrenLeft == 0 && failures.isEmpty();
@@ -666,8 +671,8 @@ public class BubbleSplitter {
     /**
      * Puts already-moved records back: for each, the record goes into the source first and the accountant entry
      * follows. A record the source refuses (an exception other than a duplicate) goes back into the child, the
-     * accountant stays on the child, and the child stays in the grid (Luciferase-vm9ja). Failures are collected and
-     * the loop goes on.
+     * accountant stays on the child, and the child is left in the grid for the executor to declare the record lost
+     * (Luciferase-vm9ja, Luciferase-fy4fu). Failures are collected and the loop goes on.
      */
     private void rollbackMovedRecords(String correlationId, List<EnhancedBubble.EntityRecord> moved,
                                       EnhancedBubble sourceBubble, UUID sourceBubbleId, EnhancedBubble[] childBubbles,
@@ -722,7 +727,7 @@ public class BubbleSplitter {
         var undone = undoMoves(correlationId, sourceBubble, sourceBubbleId, childBubbles, childIds, movedRecords);
         failures.addAll(undone.failures());
         if (undone.childrenLeft() > 0) {
-            log.error("[SPLIT-{}] {} child bubble(s) still hold records after the undo and stay in the grid",
+            log.error("[SPLIT-{}] {} child bubble(s) still hold records after the undo; the executor declares them lost",
                       correlationId, undone.childrenLeft());
         }
         failures.forEach(failure::addSuppressed);
@@ -732,9 +737,9 @@ public class BubbleSplitter {
      * Removes the 8 children from the grid (cleanup on failure). The children are in the grid from their creation, so
      * a writer can have added an entity to one directly; such a record is moved to the source, with its accountant
      * entry, before the child goes (Luciferase-vm9ja). A child that cannot be emptied (the accountant will not move
-     * the entry, or the source will not take the record) keeps those records, stays in the grid and is logged at
+     * the entry, or the source will not take the record) keeps those records, is left in the grid and is logged at
      * error, so no entity is stranded in a bubble that is out of the grid. The executor's grid undo skips such a
-     * child and reports its entities in {@link TopologyExecutionResult#unrestoredEntities()}.
+     * child, and its sweep declares the records lost and removes the child (Luciferase-fy4fu).
      *
      * @return the number of children left in the grid
      */

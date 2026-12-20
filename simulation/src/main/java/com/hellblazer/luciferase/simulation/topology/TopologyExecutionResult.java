@@ -30,30 +30,40 @@ import java.util.UUID;
  * @param unrestoredEntities each entity once that a failed operation's undo did not put back in full. It lists:
  *                        an entity whose record the rollback could not move back to the bubble the accountant
  *                        restored it to, because the destination refused it, already held a copy of the id, or the
- *                        move failed; and an entity held by a bubble the operation added (a split child, a collapse
- *                        parent) that still holds records, which stays in the grid. Where the destination refused the
- *                        record, it stays in the bubble it came from and the accountant entry moves there
- *                        (Luciferase-fy4fu); that bubble stays in the grid (the undo skips a bubble that holds records),
- *                        next to the restored one, until the owner decides what it becomes. Where the destination already held the id, its copy stays
- *                        and the other is dropped (logged at error with both records). Where neither bubble would take
- *                        the record it is lost (logged at error with the whole record), and the accountant keeps naming
- *                        the bubble it restored the entity to. An entity the rollback found with no record to move, or
- *                        with no bubble object to move it between, is counted in the log only and is not listed here.
- *                        Empty when the operation succeeded or every record went back. The message names the listed
- *                        entities too.
+ *                        move failed; an entity whose record no bubble would take (lost); and an entity held by a
+ *                        bubble the operation added (a split child, a collapse parent) that still held records when the
+ *                        undo finished (lost). Where the destination already held the id, its copy stays and the other is
+ *                        dropped (logged at error with both records). An entity the rollback found with no record to
+ *                        move, or with no bubble object to move it between, is counted in the log only and is not listed
+ *                        here. Empty when the operation succeeded or every record went back. The message names the
+ *                        listed entities too.
+ * @param lostEntities    the subset of {@code unrestoredEntities} that were declared LOST (Luciferase-fy4fu): the
+ *                        records a bubble added by the failed operation still held at the end of the undo (the
+ *                        restored bubble refused them, or the splitter's own put-back threw), and the records that no
+ *                        bubble would take. Each record is logged in full at error and its accountant entry is
+ *                        removed. A bubble that held lost records is removed from the grid and the accountant, so the
+ *                        grid ends as the restored bubbles with no child of them and no id points at an
+ *                        unregistered bubble.
  */
 public record TopologyExecutionResult(
     boolean success,
     String message,
     int entitiesBefore,
     int entitiesAfter,
-    List<UUID> unrestoredEntities
+    List<UUID> unrestoredEntities,
+    List<UUID> lostEntities
 ) {
     public TopologyExecutionResult {
         unrestoredEntities = List.copyOf(new LinkedHashSet<>(unrestoredEntities));
+        lostEntities = List.copyOf(new LinkedHashSet<>(lostEntities));
     }
 
     public TopologyExecutionResult(boolean success, String message, int entitiesBefore, int entitiesAfter) {
-        this(success, message, entitiesBefore, entitiesAfter, List.of());
+        this(success, message, entitiesBefore, entitiesAfter, List.of(), List.of());
+    }
+
+    public TopologyExecutionResult(boolean success, String message, int entitiesBefore, int entitiesAfter,
+                                   List<UUID> unrestoredEntities) {
+        this(success, message, entitiesBefore, entitiesAfter, unrestoredEntities, List.of());
     }
 }
