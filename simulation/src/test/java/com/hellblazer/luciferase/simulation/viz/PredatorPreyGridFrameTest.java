@@ -127,7 +127,8 @@ class PredatorPreyGridFrameTest {
             var atSnapshot = new AtSnapshot(sim);
             sim.setPhaseListener(atSnapshot);
             server.start();
-            try {
+            // One connection for the whole test: a connection per tick (45) can fail in the handshake under load.
+            try (var stream = new PredatorPreyGridWebSupport.FrameStream(server.port())) {
                 var previousLeaves = new HashSet<UUID>();
                 for (var bubble : sim.grid().getAllBubbles()) {
                     previousLeaves.add(bubble.id());
@@ -138,7 +139,7 @@ class PredatorPreyGridFrameTest {
                 for (int t = 1; t <= 45; t++) {
                     sim.tick();
                     long tick = sim.currentTick();
-                    var text = awaitFrame(server.port(), f -> f.path("tick").asLong(-1) == tick);
+                    var text = stream.await(f -> f.path("tick").asLong(-1) == tick);
                     assertNoNonFiniteNumbers(text);
                     var frame = JSON.readTree(text);
 
@@ -325,15 +326,18 @@ class PredatorPreyGridFrameTest {
 
     /**
      * An infinite R is not sent as 0, which reads as "senses nothing": the entry has {@code "rUnbounded":true} and no
-     * {@code "r"}. A finite R, zero included, is sent as {@code "r"} with no marker. Luciferase-tdfpz.
+     * {@code "r"}. A finite R, zero included, is sent as {@code "r"} with no marker. A NaN or negative-infinite R is sent with
+     * neither. Luciferase-tdfpz.
      */
     @Test
-    void anInfiniteReachIsSentAsAMarkerAndNotAsZero() throws Exception {
+    void anInfiniteReachIsSentAsAMarkerAndNotAsZeroAndANaNIsNotUnbounded() throws Exception {
         var server = new MultiBubbleVisualizationServer(0);
         try (var unbounded = new FixedReach(UUID.randomUUID(), Float.POSITIVE_INFINITY);
              var none = new FixedReach(UUID.randomUUID(), 0f);
-             var finite = new FixedReach(UUID.randomUUID(), 42f)) {
-            server.publishTopology(List.of(unbounded, none, finite), Map.of(), Map.of(), Map.of());
+             var finite = new FixedReach(UUID.randomUUID(), 42f);
+             var notANumber = new FixedReach(UUID.randomUUID(), Float.NaN);
+             var negativeInfinity = new FixedReach(UUID.randomUUID(), Float.NEGATIVE_INFINITY)) {
+            server.publishTopology(List.of(unbounded, none, finite, notANumber, negativeInfinity), Map.of(), Map.of(), Map.of());
             server.start();
             try {
                 server.publishEntityFrame(1L);
@@ -348,6 +352,13 @@ class PredatorPreyGridFrameTest {
                 var f = entryOf(text, finite);
                 assertEquals(42f, (float) f.get("r").asDouble(), 0f);
                 assertFalse(f.has("rUnbounded"));
+                // A NaN or negative-infinite R is not a reach, and not "unbounded": the entry has its box and neither field.
+                for (var bad : List.of(notANumber, negativeInfinity)) {
+                    var e = entryOf(text, bad);
+                    assertFalse(e.get("empty").asBoolean());
+                    assertTrue(e.has("min") && e.has("max"), "the box is sent: " + e);
+                    assertFalse(e.has("r") || e.has("rUnbounded"), "neither r nor the marker: " + e);
+                }
             } finally {
                 server.stop();
             }

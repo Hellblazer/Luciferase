@@ -348,7 +348,7 @@ public class MultiBubbleVisualizationServer {
      * box's corners and R, which is {@link EnhancedBubble#sensingReach()}, the largest sensing radius of the entities
      * the box was built from. The reach of the bubble is that box grown by R; it is not sent. An infinite R (JSON cannot
      * hold it) is sent as {@code "rUnbounded":true} with no {@code "r"}, so it does not read as a bubble that senses nothing;
-     * the demo cannot produce one.
+     * the demo cannot produce one. A NaN or negative-infinite R, which a snapshot never holds, is sent with neither.
      * <p>
      * <b>How current the boxes are.</b> Box and R are the ones recorded at the bubble's last snapshot, read together as one
      * value ({@link EnhancedBubble#boxAndReach()}), not read from the entities, so they always agree with each other. They
@@ -669,15 +669,18 @@ public class MultiBubbleVisualizationServer {
                 var max = box.max();
                 boxes.append("\"empty\":false,")
                      .append("\"min\":{\"x\":").append(min.x).append(",\"y\":").append(min.y).append(",\"z\":").append(min.z).append("},")
-                     .append("\"max\":{\"x\":").append(max.x).append(",\"y\":").append(max.y).append(",\"z\":").append(max.z).append("},");
-                // R is never negative or NaN. An infinite one is not a JSON number and must not read as "senses nothing" (0):
-                // it is sent as a marker and no "r".
+                     .append("\"max\":{\"x\":").append(max.x).append(",\"y\":").append(max.y).append(",\"z\":").append(max.z).append("}");
+                // R is never negative or NaN in a snapshot. If one were, it is not a number JSON can hold, and 0 would read as
+                // "senses nothing": a finite R is sent as "r", positive infinity as the marker "rUnbounded", and anything else
+                // (NaN, negative infinity: not a reach) as neither, so the entry carries its box and no R. The page leaves
+                // an entry with neither out (readEntityBoxes), so no leaf is drawn with an invented reach.
                 float reach = boxAndReach.reach();
                 if (Float.isFinite(reach)) {
-                    boxes.append("\"r\":").append(reach).append("}");
-                } else {
-                    boxes.append("\"rUnbounded\":true}");
+                    boxes.append(",\"r\":").append(reach);
+                } else if (reach == Float.POSITIVE_INFINITY) {
+                    boxes.append(",\"rUnbounded\":true");
                 }
+                boxes.append("}");
             }
         }
         var sb = new StringBuilder(entities.length() + boxes.length() + 64);
