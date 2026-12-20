@@ -76,4 +76,30 @@ class BubbleJoinRoutingTest {
         verify(transport).routeToKey(key.capture());
         assertNotEquals(ownKey, key.getValue(), "the position asked for is far from this bubble's entities");
     }
+
+    /** VON positions may be negative (Luciferase-ilong); the Tetree cannot hold one, so the route is the cell at 0 on that axis. */
+    @Test
+    void aNegativeTargetRoutesToTheNearestCellAndStillJoins() {
+        var transport = mock(Transport.class);
+        when(transport.routeToKey(any())).thenReturn(new Transport.MemberInfo(UUID.randomUUID(), "acceptor:1"));
+        var bubble = new Bubble(UUID.randomUUID(), LEVEL, 16L, transport);
+
+        assertTrue(bubble.initiateJoin(new Point3d(-50, 400, -3)), "a negative position is a valid VON position");
+
+        var key = ArgumentCaptor.forClass(TetreeKey.class);
+        verify(transport).routeToKey(key.capture());
+        var expected = BubbleBounds.fromEntityPositions(List.of(new Point3f(0f, 400f, 0f)), LEVEL).rootKey();
+        assertEquals(expected, key.getValue(), "routed on the cell at 0 on the negative axes");
+        verify(transport).sendToNeighbor(any(UUID.class), any(Message.class));
+    }
+
+    @Test
+    void aPositionWithNoCellFailsTheJoinWithoutThrowing() {
+        var transport = mock(Transport.class);
+        var bubble = new Bubble(UUID.randomUUID(), LEVEL, 16L, transport);
+
+        assertFalse(bubble.initiateJoin(new Point3d(Double.NaN, 1, 1)), "NaN has no cell");
+        assertFalse(bubble.initiateJoin(new Point3d(2.5e9, 1, 1)), "a coordinate beyond the Tetree's range has no cell");
+        verify(transport, org.mockito.Mockito.never()).sendToNeighbor(any(UUID.class), any(Message.class));
+    }
 }

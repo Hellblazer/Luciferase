@@ -741,14 +741,25 @@ public class Bubble extends EnhancedBubble implements Node {
         try {
             // Route on the position asked for: the tetrahedron that holds it at this bubble's level. (This bubble's own
             // bounds say where its entities are, and an empty bubble has none: Luciferase-59ui2.)
+            // VON positions may be negative (Luciferase-ilong) and a Tetree cell has a non-negative address, so a
+            // negative coordinate routes to the cell at 0 on that axis: the nearest cell, whose member will know the
+            // closer neighbours. The JOIN request still carries the real position.
+            if (!Double.isFinite(position.x) || !Double.isFinite(position.y) || !Double.isFinite(position.z)) {
+                log.warn("No route for a non-finite position {}", position);
+                return null;
+            }
             var key = BubbleBounds.fromEntityPositions(
-                List.of(new javax.vecmath.Point3f((float) position.x, (float) position.y, (float) position.z)),
+                List.of(new javax.vecmath.Point3f((float) Math.max(0.0, position.x), (float) Math.max(0.0, position.y),
+                                                  (float) Math.max(0.0, position.z))),
                 getSpatialLevel()).rootKey();
             if (key != null) {
                 return transport.routeToKey(key);
             }
         } catch (Transport.TransportException e) {
             log.warn("Route to key failed: {}", e.getMessage());
+        } catch (IllegalArgumentException e) {
+            // A coordinate beyond the Tetree's range has no cell to route to
+            log.warn("No route for position {}: {}", position, e.getMessage());
         }
         return null;
     }
