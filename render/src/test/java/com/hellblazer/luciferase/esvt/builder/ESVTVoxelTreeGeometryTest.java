@@ -227,6 +227,9 @@ class ESVTVoxelTreeGeometryTest {
 
     private static final int RAYS_ACROSS = 48;
 
+    /** Hits of the 32 x 32 grid at the type-0 single-root leaf of anOldSingleRootTreeStillReadsAsBefore. */
+    private static final int LEGACY_HITS = 136;
+
     /** Results of one pass of rays at one sphere with one tree. */
     private record Pass(int rays, int analyticHits, int innerRequired, int outerAllowed, int hits, int missedInner,
                         int hitOutside, double meanSurfaceDistance, double maxSurfaceDistance, int measured) {}
@@ -291,7 +294,13 @@ class ESVTVoxelTreeGeometryTest {
                         measured == 0 ? 0 : sum / measured, max, measured);
     }
 
-    private void assertSphereDrawn(String scene, List<Point3i> voxels, Point3i voxelCentre, float voxelRadius) {
+    /**
+     * {@code observedMaxHits} is the most hits any of the five cameras gave when this was written (the run is
+     * deterministic); a count more than 5 percent above it fails, which is much tighter than the analytic bracket and
+     * catches a tree whose leaves have moved or grown.
+     */
+    private void assertSphereDrawn(String scene, List<Point3i> voxels, Point3i voxelCentre, float voxelRadius,
+                                   int observedMaxHits) {
         var builder = new ESVTBuilder(ESVTBuilder.NO_CONTOURS);
         var data = builder.buildFromVoxels(voxels, DEPTH, GRID);
         var frame = ESVTBuilder.voxelFrame(voxels, GRID);
@@ -308,6 +317,9 @@ class ESVTVoxelTreeGeometryTest {
             assertTrue(pass.hits >= pass.innerRequired && pass.hits <= pass.outerAllowed,
                        scene + " " + camera + ": " + pass.hits + " hits, the analytic silhouette allows "
                        + pass.innerRequired + ".." + pass.outerAllowed);
+            assertTrue(pass.hits <= 1.05 * observedMaxHits,
+                       scene + " " + camera + ": " + pass.hits + " hits, more than 5% above the " + observedMaxHits
+                       + " seen when this was written");
             assertTrue(pass.maxSurfaceDistance <= 1.5 * LEAF,
                        scene + " " + camera + ": a hit " + pass.maxSurfaceDistance + " from the surface");
         }
@@ -315,8 +327,8 @@ class ESVTVoxelTreeGeometryTest {
 
     @Test
     void aSphereIsDrawnAsASphereFromEveryDirection() {
-        assertSphereDrawn("sphere", sphereScene(), new Point3i(32, 32, 32), 14f);
-        assertSphereDrawn("off-centre sphere", offCentreSphereScene(), new Point3i(14, 46, 20), 9f);
+        assertSphereDrawn("sphere", sphereScene(), new Point3i(32, 32, 32), 14f, 942);
+        assertSphereDrawn("off-centre sphere", offCentreSphereScene(), new Point3i(14, 46, 20), 9f, 732);
     }
 
     @Test
@@ -348,7 +360,10 @@ class ESVTVoxelTreeGeometryTest {
                           + "contoured %.5f (%.1f%% closer); leaf %.4f%n", plainHits, plainMean, contouredMean,
                           100.0 * (1 - contouredMean / plainMean), LEAF);
         assertEquals(plainHits, contouredHits);
-        assertTrue(contouredMean < plainMean, "contoured " + contouredMean + " is not closer than plain " + plainMean);
+        // 17.4 percent closer when this was written; a contour that helped by a fraction of a percent would pass a
+        // bare "closer than"
+        assertTrue(contouredMean <= 0.9 * plainMean, "contoured " + contouredMean + " is not at least 10% closer than plain "
+                                                       + plainMean);
     }
 
     @Test
@@ -386,7 +401,7 @@ class ESVTVoxelTreeGeometryTest {
                 }
             }
         }
-        assertTrue(hits > 0, "the single-root form still draws its leaf");
+        assertEquals(LEGACY_HITS, hits, "the single-root form draws what it drew before the cube root");
     }
 
     /** The six cube-root children are t8code's six root tetrahedra: v0 = origin, v1 = e_i, v2 = e_i + e_j, v3 = (1,1,1). */

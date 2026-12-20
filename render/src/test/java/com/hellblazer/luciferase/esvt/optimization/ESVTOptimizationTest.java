@@ -16,6 +16,8 @@
  */
 package com.hellblazer.luciferase.esvt.optimization;
 
+import com.hellblazer.luciferase.esvt.builder.ContourFixtures;
+import com.hellblazer.luciferase.esvt.builder.ESVTBuilder;
 import com.hellblazer.luciferase.esvt.core.ESVTData;
 import com.hellblazer.luciferase.esvt.core.ESVTNodeUnified;
 import org.junit.jupiter.api.BeforeEach;
@@ -53,6 +55,42 @@ class ESVTOptimizationTest {
     }
 
     // ========== Memory Optimizer Tests ==========
+
+    /** A voxel-built tree: node 0 is the cube root (type 6), and the tree has many nodes. */
+    private static ESVTData cubeRootTree() {
+        var data = new ESVTBuilder(ESVTBuilder.NO_CONTOURS)
+            .buildFromVoxels(ContourFixtures.block(8, 24, 8, 24, 8, 24), 4, 32);
+        assertEquals(ESVTNodeUnified.CUBE_ROOT_TYPE, data.nodes()[0].getTetType());
+        assertTrue(data.nodeCount() > 8);
+        return data;
+    }
+
+    /** Both reorderers hold every node of the input once and keep node 0, which every reader starts at, first. */
+    private static void assertRootFirstAndEveryNodeKept(ESVTData original, ESVTData optimized) {
+        assertEquals(original.nodeCount(), optimized.nodeCount());
+        assertSame(original.nodes()[0], optimized.nodes()[0], "the cube root stays at node 0");
+        var kept = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<ESVTNodeUnified, Boolean>());
+        for (var node : optimized.nodes()) {
+            assertNotNull(node, "no slot is left empty");
+            kept.add(node);
+        }
+        assertEquals(original.nodeCount(), kept.size(), "every node appears once");
+        for (var node : original.nodes()) {
+            assertTrue(kept.contains(node));
+        }
+    }
+
+    @Test
+    void testMemoryOptimizerKeepsTheCubeRootAtNodeZero() {
+        var data = cubeRootTree();
+        assertRootFirstAndEveryNodeKept(data, memoryOptimizer.optimizeMemoryLayout(data));
+    }
+
+    @Test
+    void testCoalescingOptimizerKeepsTheCubeRootAtNodeZero() {
+        var data = cubeRootTree();
+        assertRootFirstAndEveryNodeKept(data, coalescingOptimizer.optimizeForCoalescing(data));
+    }
 
     @Test
     void testMemoryLayoutAnalysis() {

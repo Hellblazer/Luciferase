@@ -16,6 +16,9 @@
 #define EPSILON 1e-7f  // Default for NVIDIA/AMD/Apple (tighter for tetrahedra)
 #endif
 #define TET_TYPES 6
+// Slack on the barycentric bounds of a triangle hit, the same as MollerTrumboreIntersection.BOUNDARY_TOLERANCE: a
+// ray in a plane two root tetrahedra share crosses a tetrahedron along edges, where u or v is 0 or u + v is 1
+#define BOUNDARY_TOLERANCE 1e-5f
 
 // ============================================================================
 // DATA STRUCTURES
@@ -332,14 +335,14 @@ TriangleHit intersectTriangle(float3 rayOrigin, float3 rayDir,
     float3 s = rayOrigin - v0;
     float u = f * dot(s, h);
 
-    if (u < 0.0f || u > 1.0f) {
+    if (u < -BOUNDARY_TOLERANCE || u > 1.0f + BOUNDARY_TOLERANCE) {
         return result;
     }
 
     float3 q = cross(s, edge1);
     float v = f * dot(rayDir, q);
 
-    if (v < 0.0f || u + v > 1.0f) {
+    if (v < -BOUNDARY_TOLERANCE || u + v > 1.0f + BOUNDARY_TOLERANCE) {
         return result;
     }
 
@@ -359,8 +362,6 @@ TriangleHit intersectTriangle(float3 rayOrigin, float3 rayDir,
 // RAY-TETRAHEDRON INTERSECTION
 // ============================================================================
 
-// INTEGER-BASED tetrahedron intersection (avoids macOS OpenCL crash patterns)
-// Uses face index comparison instead of float equality to detect edge/inside cases
 // True when p is inside the tetrahedron (v0..v3) or within rounding of its boundary: all four barycentric
 // coordinates are at least -1e-5.
 bool pointInTetrahedron(float3 p, float3 v0, float3 v1, float3 v2, float3 v3) {
@@ -381,6 +382,8 @@ bool pointInTetrahedron(float3 p, float3 v0, float3 v1, float3 v2, float3 v3) {
     return l0 >= -1e-5f && l1 >= -1e-5f && l2 >= -1e-5f && l3 >= -1e-5f;
 }
 
+// INTEGER-BASED tetrahedron intersection (avoids macOS OpenCL crash patterns)
+// Uses face index comparison instead of float equality to detect edge/inside cases
 void intersectTetrahedronInplace(float3 rayOrigin, float3 rayDir,
                                  float3 v0, float3 v1, float3 v2, float3 v3,
                                  bool* hitOut, float* tEntryOut, float* tExitOut,

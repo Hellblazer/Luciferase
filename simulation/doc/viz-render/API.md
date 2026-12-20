@@ -176,7 +176,7 @@ Offset | Size | Field          | Type   | Description
 -------|------|----------------|--------|-----------------------------------
   0    |  1   | version        | uint8  | 0x01
   1    |  4   | nodeCount      | uint32 | Number of 8-byte nodes
-  5    |  4   | rootType       | uint32 | Root tetrahedron type (0-5)
+  5    |  4   | rootType       | uint32 | Type of node 0: 0-5 for a single root tetrahedron, 6 for a cube root
   9    |  4   | maxDepth       | uint32 | Maximum tree depth reached
  13    |  4   | leafCount      | uint32 | Number of leaf nodes
  17    |  4   | internalCount  | uint32 | Number of internal nodes
@@ -186,6 +186,10 @@ Offset | Size | Field          | Type   | Description
 ```
 
 Then `nodeCount` nodes (8 bytes each), `contourCount` int32 contour entries, and `farPtrCount` int32 far pointers. Total size: `33 + nodeCount*8 + contourCount*4 + farPtrCount*4`.
+
+`rootType` 6 is a cube root (`ESVTNodeUnified.CUBE_ROOT_TYPE`), which every tree built from voxels or from a Tetree now has. Node 0 is the cube root and its child slots 0-5 are the six root tetrahedra that tile the unit cube: slot `k` is the type-`k` root tetrahedron, over the whole cube, and slots 6 and 7 are empty. They are not octants and they are not a level of the tree: the nodes below slot `k` are Bey children of that tetrahedron. A node's type is in bits 1-3 of its second word (`contourDescriptor`). A tree with `rootType` 0-5 is the older single-root form: node 0 is one tetrahedron, one sixth of the cube.
+
+ESVT `childDescriptor`: bits 0-7 leafmask, bits 8-15 childmask, bit 16 far flag, bits 17-31 child pointer. There is no valid flag: bit 31 is the top bit of the child pointer. A node is valid when its childmask or its leafmask is non-zero. `web/frame-parser.js` reads 14 bits of the child pointer.
 
 #### Parsing an ESVO payload
 

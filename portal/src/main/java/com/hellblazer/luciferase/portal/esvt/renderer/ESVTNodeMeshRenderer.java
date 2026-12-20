@@ -18,8 +18,8 @@ package com.hellblazer.luciferase.portal.esvt.renderer;
 
 import com.hellblazer.luciferase.esvt.core.ESVTData;
 import com.hellblazer.luciferase.esvt.core.ESVTNodeUnified;
+import com.hellblazer.luciferase.esvt.traversal.ESVTChildGeometry;
 import com.hellblazer.luciferase.lucien.Constants;
-import com.hellblazer.luciferase.lucien.tetree.TetreeConnectivity;
 import javafx.geometry.Point3D;
 import javafx.scene.Group;
 import javafx.scene.paint.Color;
@@ -242,7 +242,7 @@ public class ESVTNodeMeshRenderer {
 
         // Track leaf index during traversal
         int[] leafCounter = {0};  // Use array to allow mutation in lambda/inner class
-        collectLeavesRecursive(0, (byte) data.rootType(), new Point3f(0, 0, 0),
+        collectLeavesRecursive(0, (byte) data.rootType(), new Point3f(0, 0, 0), rootVertices(),
                                1 << data.maxDepth(), 0, leaves, leafCounter);
         log.debug("collectLeaves: Found {} leaves", leaves.size());
         return leaves;
@@ -256,7 +256,7 @@ public class ESVTNodeMeshRenderer {
         if (data.nodes() == null || data.nodes().length == 0) {
             return nodes;
         }
-        collectNodesInRangeRecursive(0, (byte) data.rootType(), new Point3f(0, 0, 0),
+        collectNodesInRangeRecursive(0, (byte) data.rootType(), new Point3f(0, 0, 0), rootVertices(),
                                       1 << data.maxDepth(), 0, minLevel, maxLevel, nodes);
         return nodes;
     }
@@ -264,7 +264,7 @@ public class ESVTNodeMeshRenderer {
     /**
      * Recursive traversal to collect leaf nodes.
      */
-    private void collectLeavesRecursive(int nodeIdx, byte tetType, Point3f origin,
+    private void collectLeavesRecursive(int nodeIdx, byte tetType, Point3f origin, float[] verts,
                                          int size, int level, List<NodeRenderInfo> leaves, int[] leafCounter) {
         if (nodeIdx >= data.nodes().length) {
             if (level == 0) log.debug("collectLeavesRecursive: nodeIdx {} >= nodes.length {}", nodeIdx, data.nodes().length);
@@ -293,8 +293,10 @@ public class ESVTNodeMeshRenderer {
                 // that, children are Bey children
                 boolean cubeRoot = tetType == ESVTNodeUnified.CUBE_ROOT_TYPE;
                 int childSize = cubeRoot ? size : size / 2;
-                var childOrigin = cubeRoot ? origin : computeChildOrigin(origin, childPos, childSize, tetType);
-                byte childType = cubeRoot ? (byte) childPos : TetreeConnectivity.getChildType(tetType, childPos);
+                var childVerts = new float[12];
+                ESVTChildGeometry.childVertices(verts, childPos, tetType, childVerts);
+                var childOrigin = cubeRoot ? origin : minCorner(childVerts);
+                byte childType = (byte) ESVTChildGeometry.childType(tetType, childPos);
                 int childLevel = cubeRoot ? level : level + 1;
 
                 if ((leafMask & (1 << childPos)) != 0) {
@@ -324,6 +326,7 @@ public class ESVTNodeMeshRenderer {
                         node.getChildIndex(childPos, nodeIdx, farPointers),
                         childType,
                         childOrigin,
+                        childVerts,
                         childSize,
                         childLevel,
                         leaves,
@@ -337,7 +340,7 @@ public class ESVTNodeMeshRenderer {
     /**
      * Recursive traversal to collect nodes in level range.
      */
-    private void collectNodesInRangeRecursive(int nodeIdx, byte tetType, Point3f origin,
+    private void collectNodesInRangeRecursive(int nodeIdx, byte tetType, Point3f origin, float[] verts,
                                                int size, int level, int minLevel, int maxLevel,
                                                List<NodeRenderInfo> nodes) {
         if (nodeIdx >= data.nodes().length) return;
@@ -364,8 +367,10 @@ public class ESVTNodeMeshRenderer {
                 // that, children are Bey children
                 boolean cubeRoot = tetType == ESVTNodeUnified.CUBE_ROOT_TYPE;
                 int childSize = cubeRoot ? size : size / 2;
-                var childOrigin = cubeRoot ? origin : computeChildOrigin(origin, childPos, childSize, tetType);
-                byte childType = cubeRoot ? (byte) childPos : TetreeConnectivity.getChildType(tetType, childPos);
+                var childVerts = new float[12];
+                ESVTChildGeometry.childVertices(verts, childPos, tetType, childVerts);
+                var childOrigin = cubeRoot ? origin : minCorner(childVerts);
+                byte childType = (byte) ESVTChildGeometry.childType(tetType, childPos);
                 int childLevel = cubeRoot ? level : level + 1;
 
                 // Don't recurse into leaf children (they have no further structure)
@@ -374,6 +379,7 @@ public class ESVTNodeMeshRenderer {
                         node.getChildIndex(childPos, nodeIdx, farPointers),
                         childType,
                         childOrigin,
+                        childVerts,
                         childSize,
                         childLevel,
                         minLevel,
@@ -395,65 +401,30 @@ public class ESVTNodeMeshRenderer {
     }
 
     /**
-     * Compute child tetrahedron origin based on Bey refinement.
-     * Uses the child index to determine position within parent.
+     * The root's vertices in unit-cube coordinates. Unread under a cube root, whose children are the six root
+     * tetrahedra; the single-root form starts from its standard simplex.
      */
-    private Point3f computeChildOrigin(Point3f parentOrigin, int childIdx, int childSize, byte parentType) {
-        // Get Bey ID for this child
-        byte beyId = TetreeConnectivity.getBeyChildId(parentType, childIdx);
-
-        // Bey children 1-3 are at parent vertices 0-2
-        // Bey child 0 is interior (offset to center)
-        // Bey children 4-7 are at edge midpoints
-
-        // Get vertex position from Bey ID
-        byte vertexRef = TetreeConnectivity.BEY_ID_TO_VERTEX[beyId];
-
-        // Get offset based on vertex reference and child position
-        // This maps the Bey refinement structure to actual coordinates
-        Point3i[] parentVerts = Constants.SIMPLEX_STANDARD[parentType];
-
-        // Calculate offset based on Bey position
-        float ox = parentOrigin.x;
-        float oy = parentOrigin.y;
-        float oz = parentOrigin.z;
-
-        // For Bey refinement, each child is positioned based on the subdivision
-        // Children 1-3 are at vertices, child 0 is central octahedron,
-        // children 4-7 are at edge midpoints
-        switch (beyId) {
-            case 0 -> { // Interior octahedron - at edge midpoint
-                ox += childSize * 0.5f;
-                oy += childSize * 0.5f;
-                oz += childSize * 0.5f;
-            }
-            case 1 -> { // At vertex 0
-                // Origin stays at parent origin
-            }
-            case 2 -> { // At vertex 1
-                ox += childSize;
-            }
-            case 3 -> { // At vertex 2
-                oy += childSize;
-            }
-            case 4 -> { // Edge midpoint
-                oz += childSize;
-            }
-            case 5 -> { // Edge midpoint
-                ox += childSize;
-                oy += childSize;
-            }
-            case 6 -> { // Edge midpoint
-                ox += childSize;
-                oz += childSize;
-            }
-            case 7 -> { // At vertex 3
-                oy += childSize;
-                oz += childSize;
-            }
+    private float[] rootVertices() {
+        var verts = new float[12];
+        if (data.rootType() != ESVTNodeUnified.CUBE_ROOT_TYPE) {
+            ESVTChildGeometry.rootVertices(data.rootType(), verts);
         }
+        return verts;
+    }
 
-        return new Point3f(ox, oy, oz);
+    /**
+     * The origin a child is drawn at: the minimum corner of its vertices, in tree coordinates (the root spans
+     * {@code 2^maxDepth}). The vertices come from {@link ESVTChildGeometry}, the arithmetic the readers use, so a drawn
+     * tetrahedron is the one a ray hits. For a tetrahedron of the Tetree (an anchor plus the Kuhn vertices of its
+     * type) the minimum corner is the anchor, v0. The earlier version stepped by hard-coded offsets per Bey number,
+     * which put most children somewhere else (Luciferase-r8jrw).
+     */
+    private Point3f minCorner(float[] childVerts) {
+        float scale = 1 << data.maxDepth();
+        float x = Math.min(Math.min(childVerts[0], childVerts[3]), Math.min(childVerts[6], childVerts[9]));
+        float y = Math.min(Math.min(childVerts[1], childVerts[4]), Math.min(childVerts[7], childVerts[10]));
+        float z = Math.min(Math.min(childVerts[2], childVerts[5]), Math.min(childVerts[8], childVerts[11]));
+        return new Point3f(x * scale, y * scale, z * scale);
     }
 
     /**

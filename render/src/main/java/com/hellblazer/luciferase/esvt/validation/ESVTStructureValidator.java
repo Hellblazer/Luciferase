@@ -260,6 +260,14 @@ public class ESVTStructureValidator {
             var root = nodes[0];
             // Root is the cube root (type 6, six child slots, one per tetrahedron type) or, in the older single-root
             // form, a tetrahedron of type 0
+            // The readers go by node 0's type and the portal mesh renderer by ESVTData.rootType, so the two must agree
+            if (config.validateTypes && data.rootType() != root.getTetType()) {
+                typeErrors++;
+                if (errors.size() < config.maxErrorsToReport) {
+                    errors.add(String.format("ESVTData.rootType is %d but node 0 has type %d",
+                                             data.rootType(), root.getTetType()));
+                }
+            }
             if (root.getTetType() != 0 && root.getTetType() != ESVTNodeUnified.CUBE_ROOT_TYPE) {
                 warnings.add(String.format("Root node has type %d, expected 6 (cube root) or 0 (single S0 root)",
                                            root.getTetType()));
@@ -310,6 +318,16 @@ public class ESVTStructureValidator {
             for (int mortonIdx = 0; mortonIdx < 8; mortonIdx++) {
                 if ((childMask & (1 << mortonIdx)) == 0) {
                     continue; // No child at this position
+                }
+
+                // A cube root has six child slots, one per root tetrahedron type; slots 6 and 7 name no tetrahedron
+                if (parentType == ESVTNodeUnified.CUBE_ROOT_TYPE && mortonIdx >= 6) {
+                    typeErrors++;
+                    if (errors.size() < config.maxErrorsToReport) {
+                        errors.add(String.format("Cube root node %d has child bit %d set; only slots 0-5 exist",
+                                                 idx, mortonIdx));
+                    }
+                    continue;
                 }
 
                 int leafMask = node.getLeafMask();

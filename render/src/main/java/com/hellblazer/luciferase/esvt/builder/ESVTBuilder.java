@@ -261,17 +261,23 @@ public class ESVTBuilder {
      * entry falls back to the gradient for that voxel. A null list means gradient normals throughout.
      *
      * @param voxels         List of voxel coordinates (Point3i with x, y, z)
-     * @param maxDepth       Maximum tree depth (determines resolution)
+     * @param maxDepth       Maximum tree depth (determines resolution), at least 1: at level 0 the located
+     *                       tetrahedron is the one type-0 root for every voxel, which holds a voxel only in one sixth
+     *                       of the cube
      * @param gridResolution Full grid size, or -1 for auto
      * @param normals        One surface normal per voxel, or null
      * @return ESVTData ready for GPU transfer, with contours on its surface leaves
-     * @throws IllegalArgumentException if {@code normals} is non-null and its size differs from {@code voxels}
+     * @throws IllegalArgumentException if {@code normals} is non-null and its size differs from {@code voxels}, or
+     *                                  {@code maxDepth} is below 1
      */
     public ESVTData buildFromVoxels(List<Point3i> voxels, int maxDepth, int gridResolution,
                                     List<Vector3f> normals) {
         if (normals != null && voxels != null && normals.size() != voxels.size()) {
             throw new IllegalArgumentException("normals must run parallel to voxels: " + normals.size()
                                                + " normals for " + voxels.size() + " voxels");
+        }
+        if (maxDepth < 1) {
+            throw new IllegalArgumentException("maxDepth must be at least 1, got: " + maxDepth);
         }
         leavesDrawnElsewhere = 0;
         if (voxels == null || voxels.isEmpty()) {
@@ -292,6 +298,7 @@ public class ESVTBuilder {
         var voxelIndicesOfLeaf = new HashMap<NodeId, List<Integer>>();
         byte level = (byte) maxDepth;
         int inserted = 0;
+        int unlocated = 0;
         int voxelIndex = -1;
         for (var voxel : voxels) {
             voxelIndex++;
@@ -304,9 +311,14 @@ public class ESVTBuilder {
                 voxelIndicesOfLeaf.computeIfAbsent(id, k -> new ArrayList<>()).add(voxelIndex);
                 inserted++;
             } catch (Exception e) {
+                unlocated++;
                 log.trace("Skipping voxel at ({},{},{}) -> ({},{},{}): {}",
                         voxel.x, voxel.y, voxel.z, p[0], p[1], p[2], e.getMessage());
             }
+        }
+        if (unlocated > 0) {
+            log.warn("{} of {} voxels could not be located in a tetrahedron and are left out of the tree", unlocated,
+                     voxels.size());
         }
         log.debug("Located {} of {} voxels in {} leaf tetrahedra", inserted, voxels.size(), leaves.size());
 

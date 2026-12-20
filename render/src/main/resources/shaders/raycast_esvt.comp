@@ -13,8 +13,10 @@
  *
  * Based on CPU implementation in ESVTTraversal.java
  *
- * Status: this source compiles (the render CI jobs compile it). It has been executed only where the software GL
- * of the mesa-software-test CI job can run it; see ESVTShaderSourcePinTest for what the source pins.
+ * Status: compiled by glslang (validate-shaders) and by Mesa (mesa-software-test, gating step). The best-effort step
+ * of that job runs ESVTGPUIntegrationTest, which renders a voxel-built sphere (a cube root tree) from five cameras
+ * and compares the lit pixels with the CPU reader's hits. ESVTCubeRootSourcePinTest and ESVTShaderSourcePinTest pin
+ * its text. It needs GL 4.3; macOS stops at 4.1.
  */
 
 // Local workgroup size (8x8 = 64 threads)
@@ -27,6 +29,9 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 const int CAST_STACK_DEPTH = 22;          // 21 levels + root
 const int MAX_RAYCAST_ITERATIONS = 10000;
 const float EPSILON = 1e-7;
+// Slack on the barycentric bounds of a triangle hit, the same as MollerTrumboreIntersection.BOUNDARY_TOLERANCE: a ray
+// in a plane two root tetrahedra share crosses a tetrahedron along edges, where u or v is 0 or u + v is 1
+const float BOUNDARY_TOLERANCE = 1e-5;
 
 // Number of tetrahedron types
 const int TET_TYPES = 6;
@@ -224,9 +229,10 @@ int getTetType(uvec2 node) {
     return int((node.y >> 1) & 0x7u);
 }
 
-// Check if node is valid (bit 31 of child descriptor)
+// A node is valid when it has a child or a leaf: childMask (bits 8-15) or leafMask (bits 0-7) is non-zero. Bit 31 is
+// the top bit of the child pointer (bits 17-31), not a valid flag. The Java layout and the kernel use the same rule.
 bool isValid(uvec2 node) {
-    return (node.x & 0x80000000u) != 0u;
+    return ((node.x >> 8) & 0xFFu) != 0u || (node.x & 0xFFu) != 0u;
 }
 
 // Get child mask (bits 8-15 of child descriptor)
@@ -402,14 +408,14 @@ TriangleHit intersectTriangle(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v1, vec
     vec3 s = rayOrigin - v0;
     float u = f * dot(s, h);
 
-    if (u < 0.0 || u > 1.0) {
+    if (u < -BOUNDARY_TOLERANCE || u > 1.0 + BOUNDARY_TOLERANCE) {
         return result;
     }
 
     vec3 q = cross(s, edge1);
     float v = f * dot(rayDir, q);
 
-    if (v < 0.0 || u + v > 1.0) {
+    if (v < -BOUNDARY_TOLERANCE || u + v > 1.0 + BOUNDARY_TOLERANCE) {
         return result;
     }
 
@@ -456,10 +462,12 @@ TetrahedronHit intersectTetrahedron(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v
     result.tExit = -1e30;
     result.entryFace = -1;
     result.exitFace = -1;
+    int hitCount = 0;
 
     // Face 0: opposite v0, triangle (v1, v2, v3)
     TriangleHit tri = intersectTriangle(rayOrigin, rayDir, v1, v2, v3);
     if (tri.hit) {
+        hitCount++;
         if (tri.t < result.tEntry) {
             result.tEntry = tri.t;
             result.entryFace = 0;
@@ -473,6 +481,7 @@ TetrahedronHit intersectTetrahedron(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v
     // Face 1: opposite v1, triangle (v0, v2, v3)
     tri = intersectTriangle(rayOrigin, rayDir, v0, v2, v3);
     if (tri.hit) {
+        hitCount++;
         if (tri.t < result.tEntry) {
             result.tEntry = tri.t;
             result.entryFace = 1;
@@ -486,6 +495,7 @@ TetrahedronHit intersectTetrahedron(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v
     // Face 2: opposite v2, triangle (v0, v1, v3)
     tri = intersectTriangle(rayOrigin, rayDir, v0, v1, v3);
     if (tri.hit) {
+        hitCount++;
         if (tri.t < result.tEntry) {
             result.tEntry = tri.t;
             result.entryFace = 2;
@@ -499,6 +509,7 @@ TetrahedronHit intersectTetrahedron(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v
     // Face 3: opposite v3, triangle (v0, v1, v2)
     tri = intersectTriangle(rayOrigin, rayDir, v0, v1, v2);
     if (tri.hit) {
+        hitCount++;
         if (tri.t < result.tEntry) {
             result.tEntry = tri.t;
             result.entryFace = 3;
@@ -513,13 +524,15 @@ TetrahedronHit intersectTetrahedron(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v
     if (result.entryFace >= 0 && result.exitFace >= 0 && result.tEntry < result.tExit) {
         result.hit = true;
     }
-    // Special case: ray origin inside tetrahedron. One forward hit is also what a ray that grazes a face of a
-    // tetrahedron it does not start in gives, so the origin must be inside (as in the kernel; Luciferase-r8jrw).
-    else if (result.entryFace < 0 && result.exitFace >= 0 && result.tExit > 0
+    // Origin inside the tetrahedron: the ray leaves it through one face, so there is one forward hit. One forward
+    // hit is also what a ray gives that grazes a face of a tetrahedron it does not start in (for example a ray
+    // lying in the plane two root tetrahedra share); that is a miss, so the origin must be inside. The kernel and
+    // the CPU reader apply the same rule (Luciferase-r8jrw). entryFace stays the face of the one hit, as in the
+    // kernel.
+    else if (hitCount == 1 && result.exitFace >= 0 && result.tExit > 0.0
              && pointInTetrahedron(rayOrigin, v0, v1, v2, v3)) {
         result.hit = true;
         result.tEntry = 0.0;
-        result.entryFace = -1;
     }
 
     return result;
@@ -736,7 +749,6 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
     float tMin = rootHit.tEntry;
     float tMax = rootHit.tExit;
     int scale = CAST_STACK_DEPTH - 1;
-    float scaleExp2 = 1.0;
     // front-to-back: sorted position (index into the sorted visit order per level)
     int sortedPos = 0;
     int iter = 0;
@@ -775,7 +787,6 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
             pv3 = stackV3[scale];
             // Resume cursor lives in the high nibble of the packed siblingPos slot
             sortedPos = int((uint(stack_siblingPos[stackBase + scale]) >> 28) & 0xFu);
-            scaleExp2 *= 2.0;
             continue;
         }
 
@@ -970,7 +981,6 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                 tMin = childHit.tEntry;
                 tMax = childHit.tExit;
                 scale--;
-                scaleExp2 *= 0.5;
                 sortedPos = 0;
                 descended = true;
                 break;
@@ -1109,7 +1119,6 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                 tMin = childHit.tEntry;
                 tMax = childHit.tExit;
                 scale--;
-                scaleExp2 *= 0.5;
                 sortedPos = 0;
                 descended = true;
                 break;
@@ -1123,7 +1132,6 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
             }
 
             scale++;
-            scaleExp2 *= 2.0;
 
             if (stack_nodes[stackBase + scale] == 0xFFFFFFFFu) {
                 break;

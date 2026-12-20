@@ -107,4 +107,14 @@ class ESVTBuilderRootTypeTest {
             assertEquals(0xFF, mask, "type-" + parentType + " parent: eight children in eight distinct slots");
         }
     }
+
+    @Test
+    void maxDepthBelowOneIsRefused() {
+        // At level 0 the located tetrahedron is the type-0 root for every voxel, which holds a voxel only in one sixth
+        // of the cube; the builder says so instead of drawing it
+        var voxels = List.of(new Point3i(1, 2, 3));
+        assertThrows(IllegalArgumentException.class, () -> new ESVTBuilder().buildFromVoxels(voxels, 0, 8));
+        assertThrows(IllegalArgumentException.class, () -> new ESVTBuilder().buildFromVoxels(voxels, -1, 8));
+        assertDoesNotThrow(() -> new ESVTBuilder().buildFromVoxels(voxels, 1, 8));
+    }
 }

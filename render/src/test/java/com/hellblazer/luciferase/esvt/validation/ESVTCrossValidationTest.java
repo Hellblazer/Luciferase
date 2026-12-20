@@ -731,7 +731,9 @@ public class ESVTCrossValidationTest {
             }
         }
 
-        // Check 5: Child type derivation (Morton → Bey → child type)
+        // Check 5: Child type derivation (Morton → Bey → child type). Starts at node 1: node 0 of a voxel-built tree
+        // is the cube root (type 6), which has no row in INDEX_TO_BEY_NUMBER. It is the only type-6 node (the
+        // structure validator rejects a type 6 anywhere else), so no later node needs the skip.
         for (int i = 1; i < nodes.length; i++) {
             var node = nodes[i];
             int parentType = node.getTetType();

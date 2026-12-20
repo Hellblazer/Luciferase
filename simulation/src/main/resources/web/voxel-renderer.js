@@ -37,6 +37,9 @@ const LOD_COLORS = [
 /** Hard cap on leaf voxels per region to prevent GPU overload. */
 const MAX_VOXELS_PER_REGION = 65_536;
 
+// ESVTNodeUnified.CUBE_ROOT_TYPE: node 0 of a tree over the whole cube; child slot k is the type-k root tetrahedron
+const CUBE_ROOT_TYPE = 6;
+
 /** Default maximum ESVO traversal depth during rendering. */
 const DEFAULT_MAX_RENDER_DEPTH = 10;
 
@@ -490,6 +493,25 @@ export class VoxelRenderer extends EventTarget {
         const relOffset = (far && childPtr < farPointers.length)
             ? farPointers[childPtr]
             : childPtr;
+
+        // An ESVT tree built from voxels has a cube root at node 0 (type 6, Luciferase-r8jrw): its child slots 0-5
+        // are the six root tetrahedra, each over the WHOLE cube, not octants. The type is in bits 1-3 of the node's
+        // second word, which parseContourDescriptor leaves in the low byte (contourMask). Descend each slot with the
+        // full bounds and the same depth; the cube root is not a level of the tree. Below it a node is walked as
+        // octants of its bounds, as before (the viewer draws boxes, not tetrahedra).
+        if (nodeIdx === 0 && ((node.contourDescriptor.contourMask >>> 1) & 0x7) === CUBE_ROOT_TYPE) {
+            for (let slot = 0; slot < 6; slot++) {
+                const slotBit = 1 << slot;
+                if (!(childMask & slotBit)) continue;
+                if (leafMask & slotBit) {
+                    voxels.push(bounds);
+                } else {
+                    const slotIdx = nodeIdx + relOffset + popcount8(childMask & (slotBit - 1));
+                    this._traverseNode(nodes, farPointers, slotIdx, bounds, depth, maxDepth, voxels);
+                }
+            }
+            return;
+        }
 
         for (let i = 0; i < 8; i++) {
             const bit = 1 << i;

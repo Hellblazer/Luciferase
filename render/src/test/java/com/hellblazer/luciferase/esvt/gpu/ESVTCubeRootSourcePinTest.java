@@ -171,7 +171,16 @@ class ESVTCubeRootSourcePinTest {
     void aSingleForwardHitIsAHitOnlyFromInsideTheTetrahedron() {
         // A ray that grazes one face of a tetrahedron it does not start in (a ray in the plane two root tetrahedra
         // share) gives one forward hit. Taking that as "the origin is inside" made a hit at t = 0, the camera.
-        assertTrue(clSource.contains("hitCount == 1 && maxFace >= 0 && tMax > 0.0f && pointInTetrahedron("));
-        assertTrue(compSource.contains("result.tExit > 0\n             && pointInTetrahedron("));
+        // The kernel and the shader take it as a hit only when the origin is inside, and both count the hits.
+        // MollerTrumboreIntersectionTest checks the CPU reader's rule by running it. Whitespace is collapsed so a
+        // line break or an indent change does not break the pin.
+        assertTrue(squash(clSource).contains("hitCount == 1 && maxFace >= 0 && tMax > 0.0f && pointInTetrahedron("));
+        var shader = squash(compSource);
+        assertTrue(shader.contains("hitCount == 1 && result.exitFace >= 0 && result.tExit > 0.0 && pointInTetrahedron("));
+        assertEquals(4, shader.split("hitCount\\+\\+;", -1).length - 1, "one count for each face of the tetrahedron");
+    }
+
+    private static String squash(String source) {
+        return source.replaceAll("\\s+", " ");
     }
 }

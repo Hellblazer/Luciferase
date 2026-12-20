@@ -197,14 +197,14 @@ class ESVTGPUCPUParityTest {
     }
 
     /**
-     * The voxel-built sphere and block, plain and contoured, from four cameras: the OpenCL kernel against the CPU
+     * The voxel-built sphere and block, plain and contoured, from eight cameras: the OpenCL kernel against the CPU
      * reader, compared by the rays that hit and not by the rays in the frame (Luciferase-r8jrw). A frame is mostly
      * background that both readers miss, so an accuracy over all rays stays high even when the kernel hits little;
      * the figure that matters is how many of the CPU's hits the kernel reproduces at the same point. Each camera
-     * must see at least 300 CPU hits, and the kernel must reproduce 98% of them and report no more than 2% extra.
-     * The cameras are off the cube's symmetry planes (see below).
-     * The cameras include views from below and from the -x side, onto parts of the cube outside the old type-0
-     * root. Not run in CI (no GPU).
+     * must see a floor of CPU hits (300; 100 for the three far views in the plane x = z), and the kernel must
+     * reproduce 98% of them and report no more than 2% extra. The cameras include views from below and from the -x
+     * side, onto parts of the cube outside the old type-0 root, views whose centre rays lie in the plane x = z, and
+     * one from inside the solid. Not run in CI (no GPU).
      */
     @Test
     @DisplayName("GPU/CPU parity - voxel-built sphere and block, plain and contoured, by hits")
@@ -213,11 +213,17 @@ class ESVTGPUCPUParityTest {
 
         var lookAt = new Vector3f(0.5f, 0.5f, 0.5f);
         float fov = 40.0f;
-        // None sits on a symmetry plane of the cube (x = y, y = z, x = z): a ray that lies exactly in a plane two root
-        // tetrahedra share grazes both, and the kernel and the CPU reader may take different sides of it. The old
-        // camera (2,2,2) put its centre column of rays in the plane x = z.
+        // The first four sit on no symmetry plane of the cube (x = y, y = z, x = z). The next three put the centre
+        // columns of rays exactly in the plane x = z that two root tetrahedra share: before the barycentric bounds
+        // got a shared tolerance (MollerTrumboreIntersection.BOUNDARY_TOLERANCE) the kernel missed 2 to 13 of the
+        // 116 to 236 hits there, and in some views hit a different tetrahedron than the CPU reader did. They are far
+        // away, so they have few hits (the floor is lower). The last is inside the sphere: every ray starts inside a
+        // leaf tetrahedron, and all three readers take that as a hit at t = 0.
         Vector3f[] cameras = { new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(-0.8f, 0.45f, 0.9f),
-                               new Vector3f(0.55f, -0.8f, 0.35f), new Vector3f(0.3f, 0.7f, -0.9f) };
+                               new Vector3f(0.55f, -0.8f, 0.35f), new Vector3f(0.3f, 0.7f, -0.9f),
+                               new Vector3f(2.0f, 2.0f, 2.0f), new Vector3f(2.0f, 1.3f, 2.0f),
+                               new Vector3f(1.7f, 2.2f, 1.7f), new Vector3f(0.47f, 0.52f, 0.40f) };
+        int[] minHits = { 300, 300, 300, 300, 100, 100, 100, 300 };
         var scenes = new java.util.LinkedHashMap<String, java.util.List<com.hellblazer.luciferase.geometry.Point3i>>();
         scenes.put("sphere", ContourFixtures.sphere(32, 32, 32, 14f));
         scenes.put("block", ContourFixtures.block(16, 48, 16, 48, 12, 30));
@@ -241,8 +247,12 @@ class ESVTGPUCPUParityTest {
                         System.out.println("   " + r.mismatchDetails.get(m));
                     }
                     var label = scene.getKey() + (contoured ? " contoured" : " plain") + " camera " + cam;
-                    if (r.cpuHits < 300) {
+                    if (r.cpuHits < minHits[cam]) {
                         failures.add(label + ": only " + r.cpuHits + " CPU hits, the view shows too little");
+                    }
+                    if (cam == cameras.length - 1 && r.cpuHits < 0.98 * r.totalRays) {
+                        failures.add(label + ": inside the sphere only " + r.cpuHits + " of " + r.totalRays
+                                     + " CPU rays hit");
                     }
                     if (reproduced < 0.98) {
                         failures.add(label + ": kernel reproduces " + r.agreedHits + " of " + r.cpuHits + " CPU hits");

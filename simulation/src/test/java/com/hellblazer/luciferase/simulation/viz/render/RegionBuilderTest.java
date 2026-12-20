@@ -1,5 +1,6 @@
 package com.hellblazer.luciferase.simulation.viz.render;
 
+import com.hellblazer.luciferase.esvt.core.ESVTNodeUnified;
 import com.hellblazer.luciferase.geometry.Point3i;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -168,6 +169,10 @@ class RegionBuilderTest {
         assertTrue(esvtData.nodes().length > 0, "ESVT should have nodes");
         assertTrue(esvtData.maxDepth() > 0, "ESVT should have depth");
         assertTrue(esvtData.nodeCount() > 0, "ESVT should have node count");
+        // A voxel-built tree has a cube root at node 0 (type 6, Luciferase-r8jrw); the browser client reads the type
+        // from node 0 and the header
+        assertEquals(ESVTNodeUnified.CUBE_ROOT_TYPE, esvtData.rootType(), "rootType 6 on the wire");
+        assertEquals(ESVTNodeUnified.CUBE_ROOT_TYPE, esvtData.nodes()[0].getTetType(), "node 0 is the cube root");
     }
 
     // ===== Day 3 Tests: Backpressure, Circuit Breaker, Eviction =====

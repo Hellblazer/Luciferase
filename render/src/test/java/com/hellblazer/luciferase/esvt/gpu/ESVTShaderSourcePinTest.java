@@ -247,30 +247,27 @@ class ESVTShaderSourcePinTest {
     // -------------------------------------------------------------------------
 
     /**
-     * Pin 9: Morton→Bey conversion must precede getChildVertices and PARENT_TYPE_TO_CHILD_TYPE.
+     * Pin 9: the Morton to Bey conversion is in {@code getChildVerticesFromParent}, after the cube-root case.
      *
-     * <p>ESVT stores children in Morton order (childmask/leafmask bit N = Morton slot N), but
-     * the Bey subdivision geometry assigns vertices by Bey child ID. {@code getChildVertices}'
-     * switch cases 0-7 are Bey-indexed; {@code PARENT_TYPE_TO_CHILD_TYPE[type][n]} is also
-     * Bey-indexed. Passing a raw Morton {@code childIdx} to either produces wrong geometry and
-     * wrong child types at every non-identity slot (type 0: Morton 2 → Bey 4, so Morton slot 2
-     * maps to the octahedral piece, not the v2-corner piece as case 2 specifies).
-     *
-     * <p>Post-fix: {@code INDEX_TO_BEY_NUMBER[6][8]} constant added; the traversal loop computes
-     * {@code int beyIdx = INDEX_TO_BEY_NUMBER[parentType][childIdx];} once per candidate child
-     * and passes {@code beyIdx} to {@code getChildVertices} and {@code PARENT_TYPE_TO_CHILD_TYPE}.
-     * The Morton index is retained for bitset operations ({@code hasChild}, {@code isChildLeaf},
-     * {@code getChildIndex}) which read the Morton-ordered childmask/leafmask directly.
-     *
-     * <p>This test is RED before the INDEX_TO_BEY_NUMBER fix (Luciferase-g51tc review round 2).
+     * <p>ESVT stores children in Morton order (childmask/leafmask bit N is Morton slot N), but the Bey subdivision
+     * assigns vertices by Bey child id. {@code getChildVerticesFromParent} converts the Morton index with
+     * {@code INDEX_TO_BEY_NUMBER[parentType][mortonIdx]} and switches on the Bey index; a cube root's child slot
+     * {@code k} is the type-{@code k} root tetrahedron and needs no conversion, so that case returns first. The
+     * conversion tables themselves, and the Bey cases, are checked against the CPU reader by
+     * {@link ESVTCubeRootSourcePinTest}. (This pin once described a {@code getChildVertices} and a {@code beyIdx}
+     * computed in the traversal loop; both are gone.)
      */
     @Test
     void comp_mortonToBeyConversion_present() {
-        assertTrue(compSource.contains("INDEX_TO_BEY_NUMBER"),
-                "raycast_esvt.comp must declare and use 'INDEX_TO_BEY_NUMBER' for Morton→Bey conversion — "
-                + "getChildVertices and PARENT_TYPE_TO_CHILD_TYPE are Bey-indexed but the traversal loop "
-                + "iterates Morton childIdx; without conversion, non-identity Morton→Bey slots produce wrong "
-                + "geometry and wrong child types (e.g. type 0 Morton 2 → Bey 4, but case 2 gives the v2 corner)");
+        int start = compSource.indexOf("void getChildVerticesFromParent(");
+        assertTrue(start >= 0, "raycast_esvt.comp must define getChildVerticesFromParent");
+        int end = compSource.indexOf("\n}\n", start);
+        var body = compSource.substring(start, end);
+        int cubeRoot = body.indexOf("parentType == CUBE_ROOT_TYPE");
+        int conversion = body.indexOf("INDEX_TO_BEY_NUMBER[parentType][mortonIdx]");
+        assertTrue(cubeRoot >= 0, "the cube-root case must be in getChildVerticesFromParent");
+        assertTrue(conversion > cubeRoot, "the Morton to Bey conversion must follow the cube-root case, which returns");
+        assertTrue(body.indexOf("switch (beyIdx)") > conversion, "the vertices must be chosen by the Bey index");
     }
 
     /**
