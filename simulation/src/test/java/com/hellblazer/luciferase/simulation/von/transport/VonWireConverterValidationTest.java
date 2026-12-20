@@ -524,6 +524,54 @@ class VonWireConverterValidationTest {
     }
 
     @Test
+    void freeTextValuesHaveCapsAndAnythingOverTheCapIsRefusedBothWays() throws Exception {
+        var pos = Point3f.newBuilder();
+        // ghost content value
+        for (int len : new int[] {VonWireConverter.MAX_CONTENT_CHARS, VonWireConverter.MAX_CONTENT_CHARS + 1}) {
+            boolean ok = len <= VonWireConverter.MAX_CONTENT_CHARS;
+            var wire = VonGhostData.newBuilder().setPosition(pos).setVelocity(pos).setEntityId("e")
+                                   .setContentValue("c".repeat(len));
+            var send = new TransportGhostData("e", 0, 0, 0, "java.lang.String", "c".repeat(len), "t", 1, 2, 3, 0, 0, 0);
+            var sendMsg = new TransportVonMessage("GhostSync", A, A, 0, 0, 0, "", 1L, List.of(send), 1L, null, null);
+            if (ok) {
+                assertDoesNotThrow(() -> VonWireConverter.fromProto(env(
+                    validWire().setType("GhostSync").setGhosts(VonGhostList.newBuilder().addItems(wire)))));
+                assertDoesNotThrow(() -> VonWireConverter.toProto(sendMsg));
+            } else {
+                rejected(validWire().setType("GhostSync").setGhosts(VonGhostList.newBuilder().addItems(wire)),
+                         VonWireException.Kind.INVALID_FIELD);
+                assertEquals(VonWireException.Kind.INVALID_FIELD, rejectedOnSend(sendMsg).kind());
+            }
+        }
+        // migration snapshot content and reason
+        for (int len : new int[] {VonWireConverter.MAX_CONTENT_CHARS, VonWireConverter.MAX_CONTENT_CHARS + 1}) {
+            var m = VonMigrationMessage.newBuilder().setSubtype("PrepareRequest").setTransactionId(A)
+                                       .setSnapContent("c".repeat(len));
+            if (len <= VonWireConverter.MAX_CONTENT_CHARS) {
+                assertDoesNotThrow(() -> VonWireConverter.fromProto(env(validWire().setType("Migration").setMigration(m))));
+            } else {
+                rejected(validWire().setType("Migration").setMigration(m), VonWireException.Kind.INVALID_FIELD);
+            }
+        }
+        for (int len : new int[] {VonWireConverter.MAX_REASON_CHARS, VonWireConverter.MAX_REASON_CHARS + 1}) {
+            var m = VonMigrationMessage.newBuilder().setSubtype("PrepareRequest").setTransactionId(A)
+                                       .setReason("r".repeat(len));
+            if (len <= VonWireConverter.MAX_REASON_CHARS) {
+                assertDoesNotThrow(() -> VonWireConverter.fromProto(env(validWire().setType("Migration").setMigration(m))));
+            } else {
+                rejected(validWire().setType("Migration").setMigration(m), VonWireException.Kind.INVALID_FIELD);
+            }
+        }
+        // message-level entityId: a QueryResponse that carries 1024 neighbor UUIDs must fit
+        var responseData = String.join(",", java.util.Collections.nCopies(VonWireConverter.MAX_NEIGHBORS, A));
+        assertTrue(responseData.length() <= VonWireConverter.MAX_MESSAGE_TEXT_CHARS, "the data of a full neighbor reply fits");
+        var query = validWire().setType("QueryResponse").setQueryId(B);
+        assertDoesNotThrow(() -> VonWireConverter.fromProto(env(query.clone().setEntityId(responseData))));
+        rejected(query.clone().setEntityId("q".repeat(VonWireConverter.MAX_MESSAGE_TEXT_CHARS + 1)),
+                 VonWireException.Kind.INVALID_FIELD);
+    }
+
+    @Test
     void nullOrEmptyInputIsRefusedWithoutARuntimeException() {
         assertThrows(VonWireException.class, () -> VonWireConverter.toProto(null));
         assertThrows(VonWireException.class, () -> VonWireConverter.fromProto(null));

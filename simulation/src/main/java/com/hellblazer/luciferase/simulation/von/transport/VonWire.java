@@ -59,8 +59,10 @@ import java.net.SocketTimeoutException;
  *   <li>{@link VonWireConverter} validates the result.</li>
  * </ol>
  * What survives step 1 is a frame of at most 256 KiB with at most 1024 ghosts and 1024 neighbors and no
- * repeated singular field, so the parse allocates a small multiple of the frame size. Largest measured, with
- * {@code ThreadMXBean.getThreadAllocatedBytes} on the decoding thread, warm, on protobuf 4.28.3:
+ * repeated singular field, so the parse allocates a small multiple of the frame size. The figures in this
+ * comment were taken with {@code ThreadMXBean.getThreadAllocatedBytes} on the decoding thread, warm, on protobuf
+ * 4.28.3, by a scratch harness that is not in the tree; the time figures come from the same harness. What the
+ * tests pin is stated where it applies. Largest measured legitimate frames, each with one list:
  * <ul>
  *   <li>1000 typical ghosts (133 KB) decode in 0.92 MB, 6.9 times the frame;</li>
  *   <li>1024 ghosts of a fatter shape (302 KB, over the bound) decode in 1.1 MB, 3.6 times the frame;</li>
@@ -69,11 +71,17 @@ import java.net.SocketTimeoutException;
  *       maximum 5 ms) once the JIT has warmed up, and 29 ms with the JIT off. A test pins a ceiling of 32 MiB
  *       on the allocation and asserts nothing on time.</li>
  * </ul>
- * The hostile frames above, built at the 256 KiB bound, take 0.9 to 1.8 KB each before they are rejected (the
- * repeated-string, empty-ghost and empty-neighbor frames) or decoded (the unknown-field frame, which is a
- * valid message). The largest measured worst case per connection is the 256 KiB buffer plus 1.4 MB of
- * transient parse garbage; with the server's default of 64 connections that is about 105 MB in flight if
- * every connection decodes such a frame at once, and no process-wide cap on concurrent parses is used.
+ * A frame that carries both a ghost list and a neighbor list is not forbidden by the converter, and no
+ * sender produces one. It was not measured: a test builds the largest such frame that fits the bound (1000
+ * typical ghosts and 1024 neighbors with valid bounds) and pins the same 32 MiB ceiling.
+ * <p>
+ * The hostile frames described above, built at the 256 KiB bound, take 0.9 to 1.8 KB each before they are
+ * rejected (the repeated-string, empty-ghost and empty-neighbor frames) or decoded (the unknown-field frame,
+ * which is a valid message); tests pin each under 1 MiB. For the largest measured single-list frame, one
+ * connection holds the 256 KiB buffer plus 1.4 MB of transient parse garbage. With the server's default of
+ * 64 connections ({@code SocketServer.DEFAULT_MAX_CONNECTIONS}, the only bound on concurrent parses) that is
+ * about 105 MB if every connection decodes such a frame at once. That is a measurement, not a bound: no
+ * process-wide cap on concurrent parses exists.
  * <p>
  * <b>Time.</b> The socket's read timeout bounds the idle time between frames. Once the first byte of a
  * frame has arrived, {@link #readFrame(InputStream, Clock, long, ReadTimeout)} also bounds the whole frame:
@@ -318,8 +326,8 @@ public final class VonWire {
                     throw tooSlow(what);
                 }
                 if (readTimeout != null) {
-                    // Never more than the whole allowance, whatever the clock reports.
-                    readTimeout.set((int) Math.min(Math.min(remaining, deadlineMillis), Integer.MAX_VALUE));
+                    // remaining is at most deadlineMillis, because elapsed time is never negative (the max above).
+                    readTimeout.set((int) Math.min(remaining, Integer.MAX_VALUE));
                 }
             }
             int n;

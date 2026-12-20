@@ -30,7 +30,7 @@ message VonEnvelope {
 
 // TransportVonMessage. Which fields are meaningful depends on `type`, exactly as in the record.
 message VonMessage {
-    optional string type = 1;                 // required; open string, as in the record
+    optional string type = 1;                 // required; a string on the wire, but the converter accepts only MessageConverter.TYPES
     optional string source_bubble_id = 2;     // required; UUID
     optional string target_bubble_id = 3;     // required; UUID
     double pos_x = 4;

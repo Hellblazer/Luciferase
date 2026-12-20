@@ -83,6 +83,24 @@ public final class LogText {
             }
             cut = text.substring(0, end) + "...";
         }
-        return cut.replaceAll("[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]", "?");
+        StringBuilder out = null;   // allocated only when a character has to be replaced: this runs on hot log paths
+        int i = 0;
+        while (i < cut.length()) {
+            int cp = cut.codePointAt(i);
+            int len = Character.charCount(cp);
+            int type = Character.getType(cp);   // SURROGATE only for a surrogate that is not half of a valid pair
+            boolean replace = type == Character.CONTROL || type == Character.FORMAT || type == Character.SURROGATE
+                              || type == Character.LINE_SEPARATOR || type == Character.PARAGRAPH_SEPARATOR;
+            if (replace) {
+                if (out == null) {
+                    out = new StringBuilder(cut.length()).append(cut, 0, i);
+                }
+                out.append('?');
+            } else if (out != null) {
+                out.append(cut, i, i + len);
+            }
+            i += len;
+        }
+        return out == null ? cut : out.toString();
     }
 }

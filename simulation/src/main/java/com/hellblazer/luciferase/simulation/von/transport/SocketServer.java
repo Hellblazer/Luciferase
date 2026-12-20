@@ -73,9 +73,11 @@ public class SocketServer {
     private static final Logger log = LoggerFactory.getLogger(SocketServer.class);
 
     /**
-     * Per-client read timeout (Luciferase-7wzml.33). A peer that sends no complete object within
-     * this window causes the frame read to throw {@link java.net.SocketTimeoutException},
-     * releasing the thread and socket. Sized at 30 s: generous enough for a legitimate slow-but-
+     * Per-client idle read timeout (Luciferase-7wzml.33). A peer that sends nothing for this long
+     * before the first byte of a frame causes the read to throw {@link java.net.SocketTimeoutException},
+     * releasing the thread and socket. Once a frame has started, it must finish within the frame deadline
+     * or the read fails as {@code TOO_SLOW} (a {@code VonWireException}); inside a frame the socket timeout is
+     * narrowed to the time the deadline has left. Sized at 30 s: generous enough for a legitimate slow-but-
      * alive peer, short enough to bound the slow-loris / stalled-connection attack surface.
      */
     static final int READ_TIMEOUT_MS = 30_000;
@@ -145,6 +147,12 @@ public class SocketServer {
             throw new IllegalArgumentException("frameDeadlineMs must be positive; got " + frameDeadlineMs);
         }
         this.clock = java.util.Objects.requireNonNull(clock, "clock");
+        try {
+            clock.nanoTime();   // the frame deadline is measured on nanoTime; fail now, not on the first frame
+        } catch (UnsupportedOperationException e) {
+            throw new IllegalArgumentException("clock must support nanoTime(): the frame deadline is measured on it "
+                                               + "(Clock.fixed() does not)", e);
+        }
         this.frameDeadlineMs = frameDeadlineMs;
         this.bindAddress = bindAddress;
         this.messageHandler = messageHandler;
@@ -200,9 +208,9 @@ public class SocketServer {
                 try {
                     var clientSocket = serverSocket.accept();
                     // Luciferase-7wzml.33: set read timeout so a stalled / slow-loris peer
-                    // cannot pin a thread + socket indefinitely. The frame read will throw
-                    // SocketTimeoutException (a subclass of IOException, caught below) when
-                    // no complete frame arrives within the window.
+                    // cannot pin a thread + socket indefinitely. Idle for this long before the first
+                    // byte of a frame, the read throws SocketTimeoutException (an IOException, caught below);
+                    // inside a frame the frame deadline applies and the failure is a VonWireException (TOO_SLOW).
                     try {
                         clientSocket.setSoTimeout(READ_TIMEOUT_MS);
                     } catch (SocketException e) {
@@ -283,7 +291,8 @@ public class SocketServer {
                     // a bounded message, never a string a peer could make arbitrarily long.
                     log.warn("Message handler failed on a message from {}, closing connection: {}: {}",
                              clientSocket.getRemoteSocketAddress(), e.getClass().getName(), bounded(e.getMessage()));
-                    // The WARN is bounded; the full exception goes to DEBUG so a real handler bug stays diagnosable.
+                    // The WARN is bounded; the stack trace goes to DEBUG with its messages bounded (LogText.loggable),
+                    // so a real handler bug stays diagnosable without printing a peer-influenced message in full.
                     log.debug("Message handler failure detail", LogText.loggable(e));
                     break;
                 }

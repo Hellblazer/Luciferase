@@ -8,7 +8,7 @@ Protocol Buffer definitions and gRPC service contracts for distributed spatial-i
 
 ## Files
 
-Under `grpc/src/main/proto/lucien/` (counts as of 2026-12-16):
+Under `grpc/src/main/proto/lucien/` (counts as of 2026-12-16; `von.proto` added 2026-12-20):
 
 | File | Package | Messages | Services |
 |------|---------|----------|----------|
@@ -109,7 +109,7 @@ for (GhostElement ghost : batch.getElementsList()) {
 - `VonBubbleBounds`: a bubble's tetree bounds (level, key bits, and RDG min and max).
 - `VonMigrationMessage`: the two-phase migration messages flattened to scalars.
 
-The schema is closed: no `Any`, no bytes holding a serialized object. A frame is accepted only through `VonWireConverter`, which validates every field. The socket has no peer authentication or transport security (Luciferase-ah3 tracks that), so it accepts loopback addresses only.
+The schema is closed: no `Any`, no bytes holding a serialized object. A frame is accepted only through `VonWireConverter`, which validates the ids, numbers, lists and bounds that `MessageConverter.fromTransport` reads and caps each free string value (`VonWireConverter.MAX_CONTENT_CHARS`, `MAX_REASON_CHARS`, `MAX_MESSAGE_TEXT_CHARS`, and `MAX_ID_CHARS` for id-like strings). The socket has no peer authentication or transport security (Luciferase-ah3 tracks that), so it accepts loopback addresses only.
 
 ## Other services
 

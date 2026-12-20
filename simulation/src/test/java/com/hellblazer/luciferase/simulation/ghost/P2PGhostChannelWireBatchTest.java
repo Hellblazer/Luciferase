@@ -31,6 +31,7 @@ import com.hellblazer.luciferase.simulation.von.Message;
 import com.hellblazer.luciferase.simulation.von.MessageConverter;
 import com.hellblazer.luciferase.simulation.von.Transport;
 import com.hellblazer.luciferase.simulation.von.transport.VonWire;
+import com.hellblazer.luciferase.simulation.von.transport.VonWireConverter;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -222,7 +223,8 @@ class P2PGhostChannelWireBatchTest {
         assertThat(t1.frameSizes).hasSize(3);
         assertThat(received).hasSize(2500);
         assertThat(received.stream().map(g -> g.entityId().toDebugString()).distinct().count()).isEqualTo(2500L);
-        assertThat(warnings.events).as("nothing is dropped, so nothing is warned").isEmpty();
+        assertThat(warnings.events.stream().filter(e -> e.getLevel().isGreaterOrEqual(Level.WARN)))
+            .as("nothing is dropped, so nothing is warned").isEmpty();
     }
 
     @Test
@@ -244,32 +246,104 @@ class P2PGhostChannelWireBatchTest {
     }
 
     @Test
-    void aChunkOverTheFrameSizeIsSplitSoOnlyTheGhostThatCannotFitIsDropped() throws Exception {
-        // Each of these ghosts is about 60 KB of content: four fit in a 256 KiB frame, five do not, so a chunk of
-        // 40 is refused by the wire and split down until every frame fits. One ghost is 300 KB and fits nowhere.
+    void aChunkOverTheFrameSizeIsSplitSoOnlyTheGhostsThatCannotBeSentAreDropped() throws Exception {
+        // Each of these ghosts carries 30,000 characters of content, the most the wire accepts is 32,768: eight fit
+        // in a 256 KiB frame, nine do not, so a chunk of 40 is refused and split down until every frame fits.
         var all = new ArrayList<SimulationGhostEntity<StringEntityID, Object>>();
         for (int i = 0; i < 40; i++) {
-            all.add(ghost("big-" + i, "x".repeat(60_000)));
+            all.add(ghost("big-" + i, "x".repeat(30_000)));
         }
-        all.add(20, ghost("too-big-\n" + "e".repeat(100), "y".repeat(300_000)));
-        all.add(30, ghost("long-id-" + "i".repeat(400), null));    // the converter refuses an id over 256 chars
+        all.add(20, ghost("too-big-\n" + "e".repeat(100), "y".repeat(VonWireConverter.MAX_CONTENT_CHARS + 1)));
         var count = new java.util.concurrent.atomic.AtomicInteger();
         receiver.onReceive((from, ghosts) -> count.addAndGet(ghosts.size()));
 
         sender.sendBatch(bubble2.id(), all);
 
-        assertThat(count.get()).as("40 ghosts arrive; only the two the wire refuses are lost").isEqualTo(40);
+        assertThat(count.get()).as("40 ghosts arrive; only the one the wire refuses is lost").isEqualTo(40);
+        assertThat(t1.frameSizes.size()).as("the 40 went out as several frames").isGreaterThan(4);
         var dropped = warnings.events.stream().filter(e -> e.getLevel() == Level.WARN).toList();
-        assertThat(dropped).hasSize(2);
-        var tooBig = dropped.stream().map(ILoggingEvent::getFormattedMessage).filter(m -> m.contains("too-big-")).findFirst().orElseThrow();
-        assertThat(tooBig).contains("Dropped ghost entityId=Entity[too-big-?");   // named; the control character is gone
-        assertThat(tooBig).contains("limit is " + VonWire.MAX_FRAME_BYTES);   // the cause
-        var longId = dropped.stream().map(ILoggingEvent::getFormattedMessage).filter(m -> m.contains("long-id-")).findFirst().orElseThrow();
-        assertThat(longId).contains("ghost.entityId is longer than 256 characters");
-        for (var text : List.of(tooBig, longId)) {
-            assertThat(text.length()).as("the entity id is bounded").isLessThan(600);
-            assertThat(text).doesNotContain("\n");
+        assertThat(dropped).hasSize(1);
+        var tooBig = dropped.get(0).getFormattedMessage();
+        assertThat(tooBig).contains("Dropped ghost entityId=").contains("too-big-?");   // named; the control character is gone
+        assertThat(tooBig).contains("ghost.contentValue is longer than " + VonWireConverter.MAX_CONTENT_CHARS);   // the cause
+        assertThat(tooBig).doesNotContain("\n");
+    }
+
+    @Test
+    void theWarnForAGhostTheWireRefusesIsLoggedForTheFirstAndEveryHundredth() {
+        var refused = ghost("long-id-" + "i".repeat(400), null);
+        for (int i = 0; i < 2 * P2PGhostChannel.REFUSED_WARN_EVERY + 5; i++) {
+            sender.sendBatch(bubble2.id(), List.of(refused));
         }
+        var warns = warnings.events.stream().filter(e -> e.getLevel() == Level.WARN)
+                            .map(ILoggingEvent::getFormattedMessage).toList();
+        assertThat(warns).as("the 1st, 100th and 200th of 205").hasSize(3);
+        assertThat(warns.get(0)).contains("ghost.entityId is longer than 256 characters").contains("1 ghosts refused so far");
+        assertThat(warns.get(1)).contains("100 ghosts refused so far");
+        assertThat(warns.get(0).length()).as("the entity id is bounded").isLessThan(600);
+    }
+
+    @Test
+    void aRuntimeExceptionFromTheTransportLosesOnlyThatChunkAndTheRestIsSent() throws Exception {
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var flaky = new WireTransport(t1.id) {
+            @Override
+            public void sendToNeighbor(UUID neighborId, Message message) throws TransportException {
+                if (calls.incrementAndGet() == 1) {
+                    throw new IllegalStateException("transport bug\nwith a second line");
+                }
+                super.sendToNeighbor(neighborId, message);
+            }
+        };
+        flaky.peer = t2;
+        var bubble = new Bubble(flaky.id, (byte) 10, 10, flaky);
+        bubble.addNeighbor(bubble2.id());
+        var channel = new P2PGhostChannel<StringEntityID, Object>(bubble, StringEntityID::new, STRING_CODEC);
+        try {
+            var all = new ArrayList<SimulationGhostEntity<StringEntityID, Object>>();
+            for (int i = 0; i < 2500; i++) {
+                all.add(ghost("g-" + i, null));
+            }
+            var count = new java.util.concurrent.atomic.AtomicInteger();
+            receiver.onReceive((from, ghosts) -> count.addAndGet(ghosts.size()));
+
+            channel.sendBatch(bubble2.id(), all);
+
+            assertThat(calls.get()).as("all three chunks were tried").isEqualTo(3);
+            assertThat(count.get()).as("the first chunk of 1000 is lost, the other 1500 arrive").isEqualTo(1500);
+            var warns = warnings.events.stream().filter(e -> e.getLevel() == Level.WARN).toList();
+            assertThat(warns).hasSize(1);
+            assertThat(warns.get(0).getFormattedMessage()).contains("Failed to send 1000 ghosts")
+                                                          .contains("IllegalStateException: transport bug?with")
+                                                          .doesNotContain("\n");
+        } finally {
+            channel.close();
+            bubble.close();
+        }
+    }
+
+    @Test
+    void aGhostQueuedWhileAFlushRunsIsNeverLost() throws Exception {
+        int total = 20_000;
+        var received = new java.util.concurrent.atomic.AtomicInteger();
+        receiver.onReceive((from, ghosts) -> received.addAndGet(ghosts.size()));
+        var producerDone = new java.util.concurrent.atomic.AtomicBoolean();
+        var producer = new Thread(() -> {
+            for (int i = 0; i < total; i++) {
+                sender.queueGhost(bubble2.id(), ghost("q-" + i, null));
+            }
+            producerDone.set(true);
+        });
+        producer.start();
+        long bucket = 0;
+        while (!producerDone.get()) {
+            sender.flush(bucket++);   // flushes race with the producer's adds
+        }
+        producer.join();
+        sender.flush(bucket);        // whatever the producer added after the last racing flush
+
+        assertThat(received.get()).as("every queued ghost is sent exactly once").isEqualTo(total);
+        assertThat(sender.getPendingCount(bubble2.id())).isZero();
     }
 
     @Test

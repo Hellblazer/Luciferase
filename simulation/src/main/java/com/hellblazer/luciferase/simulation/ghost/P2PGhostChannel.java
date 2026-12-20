@@ -33,9 +33,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -98,6 +101,9 @@ public class P2PGhostChannel<ID extends EntityID, Content> implements GhostChann
      */
     static final int MAX_GHOSTS_PER_FRAME = 1000;
 
+    /** The WARN for a ghost the wire refuses is logged for the first such ghost and then for every this-many. */
+    static final int REFUSED_WARN_EVERY = 100;
+
     /**
      * Clock for deterministic testing
      */
@@ -116,7 +122,12 @@ public class P2PGhostChannel<ID extends EntityID, Content> implements GhostChann
     /**
      * Pending batches grouped by target bubble
      */
-    private final Map<UUID, List<SimulationGhostEntity<ID, Content>>> pendingBatches;
+    /**
+     * Ghosts queued per neighbor. The queue for a neighbor is never replaced: {@link #flush} drains it with
+     * {@code poll}, so a ghost that {@link #queueGhost} adds while a flush runs stays queued for the next flush
+     * instead of landing on a list that has already been swapped out.
+     */
+    private final Map<UUID, Queue<SimulationGhostEntity<ID, Content>>> pendingBatches;
 
     /**
      * Registered handlers for incoming batches
@@ -134,7 +145,10 @@ public class P2PGhostChannel<ID extends EntityID, Content> implements GhostChann
     /**
      * Current simulation bucket for temporal ordering
      */
-    private long currentBucket = 0;
+    private volatile long currentBucket = 0;
+
+    /** Ghosts the wire refused one at a time; the WARN for them is logged for the first and every 100th. */
+    private final AtomicLong refusedGhosts = new AtomicLong();
 
     /**
      * Factory that reconstructs the caller's concrete {@code ID} type from a ghost's
@@ -288,7 +302,7 @@ public class P2PGhostChannel<ID extends EntityID, Content> implements GhostChann
             return;
         }
 
-        pendingBatches.computeIfAbsent(targetBubbleId, k -> new CopyOnWriteArrayList<>()).add(ghost);
+        pendingBatches.computeIfAbsent(targetBubbleId, k -> new ConcurrentLinkedQueue<>()).add(ghost);
         log.trace("Queued ghost for {} (pending: {})", targetBubbleId, getPendingCount(targetBubbleId));
     }
 
@@ -315,9 +329,10 @@ public class P2PGhostChannel<ID extends EntityID, Content> implements GhostChann
 
         // One frame carries at most MAX_GHOSTS_PER_FRAME ghosts, so a large flush goes out as several frames
         // and nothing is dropped for the count. A chunk the wire refuses is split further (sendChunk).
+        long bucket = currentBucket;   // read once: every chunk of this batch carries the same bucket
         for (int from = 0; from < transportGhosts.size(); from += MAX_GHOSTS_PER_FRAME) {
             int to = Math.min(from + MAX_GHOSTS_PER_FRAME, transportGhosts.size());
-            sendChunk(targetBubbleId, new ArrayList<>(transportGhosts.subList(from, to)));
+            sendChunk(targetBubbleId, new ArrayList<>(transportGhosts.subList(from, to)), bucket);
         }
     }
 
@@ -328,22 +343,32 @@ public class P2PGhostChannel<ID extends EntityID, Content> implements GhostChann
      * entity and the cause. Any other failure (no connection, for example) loses the chunk with one WARN
      * that carries the cause.
      */
-    private void sendChunk(UUID targetBubbleId, List<Message.TransportGhost> chunk) {
-        var message = factory.createGhostSync(vonBubble.id(), chunk, currentBucket);
+    private void sendChunk(UUID targetBubbleId, List<Message.TransportGhost> chunk, long bucket) {
+        var message = factory.createGhostSync(vonBubble.id(), chunk, bucket);
         try {
             vonBubble.getTransport().sendToNeighbor(targetBubbleId, message);
-            log.debug("Sent {} ghosts to neighbor {} at bucket {}", chunk.size(), targetBubbleId, currentBucket);
+            log.debug("Sent {} ghosts to neighbor {} at bucket {}", chunk.size(), targetBubbleId, bucket);
         } catch (Transport.TransportException e) {
             if (!(e.getCause() instanceof VonWireException)) {
                 log.warn("Failed to send {} ghosts to {}: {}", chunk.size(), targetBubbleId, describe(e));
             } else if (chunk.size() == 1) {
-                log.warn("Dropped ghost entityId={} for {}: the wire refused it: {}",
-                         LogText.bounded(chunk.get(0).entityId()), targetBubbleId, describe(e));
+                // A ghost that stays refused would log every tick: log the first, then every 100th.
+                long refused = refusedGhosts.incrementAndGet();
+                if (refused == 1 || refused % REFUSED_WARN_EVERY == 0) {
+                    log.warn("Dropped ghost entityId={} for {}: the wire refused it: {} ({} ghosts refused so far, "
+                             + "logged 1 in {})", LogText.bounded(chunk.get(0).entityId()), targetBubbleId,
+                             describe(e), refused, REFUSED_WARN_EVERY);
+                }
             } else {
                 int half = chunk.size() / 2;
-                sendChunk(targetBubbleId, new ArrayList<>(chunk.subList(0, half)));
-                sendChunk(targetBubbleId, new ArrayList<>(chunk.subList(half, chunk.size())));
+                sendChunk(targetBubbleId, new ArrayList<>(chunk.subList(0, half)), bucket);
+                sendChunk(targetBubbleId, new ArrayList<>(chunk.subList(half, chunk.size())), bucket);
             }
+        } catch (RuntimeException e) {
+            // Not a transport failure: lose this chunk, say why once, and go on with the rest of the batch.
+            log.warn("Failed to send {} ghosts to {}: {}", chunk.size(), targetBubbleId,
+                     LogText.bounded(e.getClass().getName() + ": " + e.getMessage()));
+            log.debug("Ghost send failure detail", LogText.loggable(e));
         }
     }
 
@@ -362,10 +387,14 @@ public class P2PGhostChannel<ID extends EntityID, Content> implements GhostChann
 
         for (var entry : pendingBatches.entrySet()) {
             var targetId = entry.getKey();
-            // Atomic swap: replace with empty list, get previous list
-            var ghostsToSend = pendingBatches.put(targetId, new CopyOnWriteArrayList<>());
-            if (ghostsToSend != null && !ghostsToSend.isEmpty()) {
-                sendBatch(targetId, new ArrayList<>(ghostsToSend));
+            // Drain the queue: a ghost queued meanwhile is either taken now or stays for the next flush.
+            var ghostsToSend = new ArrayList<SimulationGhostEntity<ID, Content>>();
+            SimulationGhostEntity<ID, Content> next;
+            while ((next = entry.getValue().poll()) != null) {
+                ghostsToSend.add(next);
+            }
+            if (!ghostsToSend.isEmpty()) {
+                sendBatch(targetId, ghostsToSend);
             }
         }
 
@@ -385,7 +414,8 @@ public class P2PGhostChannel<ID extends EntityID, Content> implements GhostChann
 
     @Override
     public int getPendingCount(UUID targetBubbleId) {
-        return pendingBatches.getOrDefault(targetBubbleId, List.of()).size();
+        var queue = pendingBatches.get(targetBubbleId);
+        return queue == null ? 0 : queue.size();
     }
 
     @Override
@@ -448,7 +478,7 @@ public class P2PGhostChannel<ID extends EntityID, Content> implements GhostChann
             try {
                 handler.accept(sourceId, ghosts);
             } catch (Exception e) {
-                log.warn("Handler threw exception processing ghost batch from {}", sourceId, e);
+                log.warn("Handler threw exception processing ghost batch from {}", sourceId, LogText.loggable(e));
             }
         }
 

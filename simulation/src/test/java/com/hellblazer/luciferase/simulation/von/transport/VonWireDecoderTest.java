@@ -512,6 +512,39 @@ class VonWireDecoderTest {
         assertTrue(allocated < 32 * ONE_MIB, "decode of 1024 neighbors allocated " + allocated);
     }
 
+    /**
+     * The converter does not forbid a message that carries both lists (no sender produces one, but the wire format
+     * allows it, and the test data's fully populated record has both). The largest such frame that fits the frame
+     * bound is 1000 typical ghosts plus 1024 neighbors with valid bounds; its decode allocation is pinned under
+     * the same generous ceiling.
+     */
+    @Test
+    void aFrameCarryingBothAFullGhostListAndAFullNeighborListDecodesWithinTheSameCeiling() throws Exception {
+        var bounds = com.hellblazer.luciferase.simulation.von.TransportBubbleBounds.from(VonWireTestData.bounds1());
+        var neighbors = new ArrayList<com.hellblazer.luciferase.simulation.von.TransportNeighborInfo>();
+        for (int i = 0; i < VonWireConverter.MAX_NEIGHBORS; i++) {
+            neighbors.add(new com.hellblazer.luciferase.simulation.von.TransportNeighborInfo(
+                java.util.UUID.randomUUID().toString(), i, i + 0.5, i + 0.25, bounds));
+        }
+        var ghosts = new ArrayList<com.hellblazer.luciferase.simulation.von.TransportGhostData>();
+        for (int i = 0; i < 1000; i++) {
+            ghosts.add(new com.hellblazer.luciferase.simulation.von.TransportGhostData(
+                java.util.UUID.randomUUID().toString(), i, i, i, "java.lang.String", "value-" + i,
+                java.util.UUID.randomUUID().toString(), 1L, 2L, 3L, 0f, 0f, 0f));
+        }
+        var message = new TransportVonMessage("GhostSync", VonWireTestData.A.toString(), VonWireTestData.B.toString(),
+                                              1, 2, 3, null, 4L, ghosts, 5L, neighbors, null, null, null);
+        var body = VonWireConverter.toProto(message).toByteArray();
+        assertTrue(body.length <= VonWire.MAX_FRAME_BYTES, "the frame is legal: " + body.length);
+
+        var decoded = VonWire.decode(body);
+        assertEquals(1000, decoded.ghosts().size());
+        assertEquals(VonWireConverter.MAX_NEIGHBORS, decoded.neighbors().size());
+        long allocated = allocatedByDecode(body);
+        assertTrue(allocated < 32 * ONE_MIB,
+                   "decode of both lists (" + body.length + " bytes) allocated " + allocated);
+    }
+
     // ---- deadline arithmetic ----
 
     /** A stream that first moves the clock back an hour, as an NTP step would, then delivers one byte per read. */
@@ -540,6 +573,11 @@ class VonWireDecoderTest {
         }
     }
 
+    /**
+     * The counter jumps back an hour on the first read. Without the {@code max(0, elapsed)} in {@code readFully} the
+     * remaining time would be an hour over the deadline and so would the timeout; with it, no timeout exceeds the
+     * deadline and the first one equals it.
+     */
     @Test
     void aClockThatStepsBackwardNeverRaisesTheReadTimeoutAboveTheDeadline() throws IOException {
         var clock = new TestClock(10_000_000L);
@@ -547,6 +585,7 @@ class VonWireDecoderTest {
         var decoded = VonWire.readFrame(new BackwardStepStream(validFrame(), clock), clock, 10_000, timeouts::add);
         assertEquals("Leave", decoded.type());
         assertTrue(timeouts.size() > 3, "the timeout is set before every read");
+        assertEquals(10_000, timeouts.get(0), "before the step nothing has elapsed");
         for (int t : timeouts) {
             assertTrue(t <= 10_000, "read timeout " + t + " exceeds the 10 s deadline");
         }

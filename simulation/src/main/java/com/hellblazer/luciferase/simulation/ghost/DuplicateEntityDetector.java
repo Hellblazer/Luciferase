@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.simulation.ghost;
 
+import com.hellblazer.luciferase.simulation.von.transport.LogText;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.MutationLocks;
 import com.hellblazer.luciferase.simulation.bubble.TetreeBubbleGrid;
@@ -145,7 +146,7 @@ public class DuplicateEntityDetector {
 
                 if (config.logLevel() == DuplicateDetectionConfig.LogLevel.DEBUG) {
                     log.debug("Duplicate detected: entity={} locations={} hasMigrationHistory={}",
-                             entityId, locations, latestMigration.isPresent());
+                             LogText.bounded(entityId), locations, latestMigration.isPresent());
                 }
             }
         }
@@ -182,7 +183,7 @@ public class DuplicateEntityDetector {
             // Fallback: No migration history, cannot determine source
             if (config.logLevel() != DuplicateDetectionConfig.LogLevel.ERROR) {
                 log.warn("Reconciliation fallback: entity={} locations={} - no migration history, keeping in all locations",
-                        entityId, locations);
+                        LogText.bounded(entityId), locations);
             }
             return 0;  // No removal
         }
@@ -221,7 +222,7 @@ public class DuplicateEntityDetector {
             if (sourceBubbleInstance == null || !sourceBubbleInstance.getEntities().contains(entityId)) {
                 if (config.logLevel() != DuplicateDetectionConfig.LogLevel.ERROR) {
                     log.warn("Reconciliation deferred: entity={} expected source={} no longer holds the entity "
-                             + "(concurrent migration); skipping to avoid entity loss", entityId, sourceBubble);
+                             + "(concurrent migration); skipping to avoid entity loss", LogText.bounded(entityId), sourceBubble);
                 }
                 return 0;  // No removal — re-resolve on the next cycle
             }
@@ -237,13 +238,13 @@ public class DuplicateEntityDetector {
 
                             if (config.logLevel() != DuplicateDetectionConfig.LogLevel.ERROR) {
                                 log.info("Reconciled duplicate: entity={} source={} removed_from={}",
-                                        entityId, sourceBubble, bubbleId);
+                                        LogText.bounded(entityId), sourceBubble, bubbleId);
                             }
                         } catch (Exception e) {
-                            log.error("Failed to remove duplicate: entity={} bubble={}", entityId, bubbleId, e);
+                            log.error("Failed to remove duplicate: entity={} bubble={}", LogText.bounded(entityId), bubbleId, LogText.loggable(e));
                         }
                     } else {
-                        log.error("Bubble not found during reconciliation: entity={} bubble={}", entityId, bubbleId);
+                        log.error("Bubble not found during reconciliation: entity={} bubble={}", LogText.bounded(entityId), bubbleId);
                     }
                 }
             }
@@ -251,7 +252,7 @@ public class DuplicateEntityDetector {
 
         if (config.logLevel() == DuplicateDetectionConfig.LogLevel.DEBUG) {
             log.debug("Reconciliation complete: entity={} source={} removed_count={} other_locations={}",
-                     entityId, sourceBubble, removedCount,
+                     LogText.bounded(entityId), sourceBubble, removedCount,
                      locations.stream().filter(id -> !id.equals(sourceBubble)).toList());
         }
 

@@ -47,6 +47,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -446,7 +447,7 @@ class VonWireHostileInputTest {
             assertFalse(text.contains("\n"), "a control character in a handler message must not reach the log");
             assertTrue(text.contains("IllegalStateException"));
             var detail = logs.await("Message handler failure detail", 1, 10_000);
-            assertEquals(1, detail.size(), "the full exception goes to DEBUG");
+            assertEquals(1, detail.size(), "the stack trace, with its messages bounded, goes to DEBUG");
             var proxy = detail.get(0).getThrowableProxy();
             assertTrue(proxy != null && proxy.getMessage().startsWith("java.lang.IllegalStateException: bad?forged log line"),
                        "the DEBUG line carries the exception, for a real handler bug");
@@ -484,6 +485,15 @@ class VonWireHostileInputTest {
                 return now.getAndAdd(step) * 1_000_000L;   // the frame deadline is measured on nanoTime
             }
         };
+    }
+
+    @Test
+    void aClockWithoutNanoTimeIsRefusedWhenTheServerIsBuilt() {
+        // Clock.fixed() throws from nanoTime(); the frame deadline is measured on it, so every frame would fail.
+        var ex = assertThrows(IllegalArgumentException.class,
+                              () -> new SocketServer(ProcessAddress.localhost("server", 0), received::add, 64,
+                                                     Clock.fixed(1L), 10_000));
+        assertTrue(ex.getMessage().contains("nanoTime"), ex.getMessage());
     }
 
     @Test

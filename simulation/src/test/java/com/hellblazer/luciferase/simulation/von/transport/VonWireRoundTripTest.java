@@ -164,10 +164,15 @@ class VonWireRoundTripTest {
     /** A message that encodes to more than the frame bound is refused before any byte is written. */
     @Test
     void oversizeMessageIsRefusedOnSendAndNothingIsWritten() {
-        var big = "x".repeat(VonWire.MAX_FRAME_BYTES);
-        var msg = new TransportVonMessage("QueryResponse", VonWireTestData.A.toString(),
-                                          VonWireTestData.A.toString(), 0, 0, 0, big, 1L, null, null, null,
-                                          VonWireTestData.B.toString());
+        // Ten ghosts, each with the longest content value the converter accepts: every string is within its cap,
+        // so only the size of the whole frame is wrong.
+        var content = "x".repeat(VonWireConverter.MAX_CONTENT_CHARS);
+        var ghosts = new java.util.ArrayList<TransportGhostData>();
+        for (int i = 0; i < 10; i++) {
+            ghosts.add(new TransportGhostData("e" + i, 0, 0, 0, "java.lang.String", content, "t", 1, 2, 3, 0, 0, 0));
+        }
+        var msg = new TransportVonMessage("GhostSync", VonWireTestData.A.toString(), VonWireTestData.A.toString(),
+                                          0, 0, 0, "", 1L, ghosts, 1L, null, null);
         var out = new ByteArrayOutputStream();
 
         var ex = assertThrows(VonWireException.class, () -> VonWire.writeFrame(out, msg));

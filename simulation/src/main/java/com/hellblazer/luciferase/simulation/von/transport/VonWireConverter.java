@@ -61,7 +61,11 @@ import java.util.UUID;
  *   <li>every double the code downstream uses as a coordinate is finite, and the snapshot position is all
  *       three coordinates or none;</li>
  *   <li>a ghost's entity id, tree id and content class, and a migration's entity ids, are at most
- *       {@link #MAX_ID_CHARS} characters;</li>
+ *       {@link #MAX_ID_CHARS} characters; a ghost's content value and a migration's snapshot content are at most
+ *       {@link #MAX_CONTENT_CHARS}; a migration's reason is at most {@link #MAX_REASON_CHARS}; and the
+ *       message-level {@code entityId}, which carries a Query's type and a QueryResponse's data, is at most
+ *       {@link #MAX_MESSAGE_TEXT_CHARS}. No other string is free text: the rest are UUIDs, or names from a closed
+ *       set;</li>
  *   <li>the ghost list and the neighbor list stay within {@link #MAX_GHOSTS} and {@link #MAX_NEIGHBORS}
  *       (checked before any entry is converted);</li>
  *   <li>bounds have a tree level in {@code 0..MAX_REFINEMENT_LEVEL} (checked on the 32-bit wire value, before
@@ -72,14 +76,14 @@ import java.util.UUID;
  * refuses the frame if that throws, so a frame the handler cannot convert never reaches it.
  * <p>
  * A ghost with a non-finite position or velocity is dropped, not the message, matching how the receiving
- * bubble isolates bad ghosts (Luciferase-8kgil). The sender and the receiver each log a WARN for the first
- * message that drops a ghost and then for every {@link #DROP_WARN_EVERY}th (one counter, shared by both
- * directions), naming the first dropped entity id.
+ * bubble isolates bad ghosts (Luciferase-8kgil). One counter is shared by send and receive: the first message
+ * that drops a ghost in either direction, then every {@link #DROP_WARN_EVERY}th such message, logs a WARN
+ * naming the first dropped entity id.
  * <p>
  * Anything else that fails is a {@link VonWireException}; no input makes the converter throw a runtime
  * exception (a final guard turns any that escapes into a {@code VonWireException}). Messages of the
- * exception name the field and never contain a string taken from the frame (see {@link VonWireException}). The only state is the counter that
- * rate-limits the dropped-ghost warning.
+ * exception name the field and never contain a string taken from the frame (see {@link VonWireException}).
+ * The only state is the counter that rate-limits the dropped-ghost warning.
  *
  * @author hal.hildebrand
  */
@@ -97,6 +101,20 @@ public final class VonWireConverter {
      * downstream with a string that is valid on the wire.
      */
     public static final int MAX_ID_CHARS = 256;
+    /**
+     * Longest ghost content value or migration snapshot content, in characters. A ghost's content is an
+     * {@code EntityType} name or the string a {@code ContentCodec} produces for a small domain object; this is
+     * far above what the senders in this repository produce and well under the frame size.
+     */
+    public static final int MAX_CONTENT_CHARS = 32_768;
+    /** Longest migration failure reason, in characters. The senders produce one sentence. */
+    public static final int MAX_REASON_CHARS = 4_096;
+    /**
+     * Longest message-level {@code entityId}, in characters. It carries a Query's type (a short word) and a
+     * QueryResponse's data: the neighbor list as comma-separated UUIDs, 37 characters each, which is 38 KB at
+     * {@link #MAX_NEIGHBORS} neighbors.
+     */
+    public static final int MAX_MESSAGE_TEXT_CHARS = 65_536;
     /** One WARN for the first message that drops a ghost, then one for every this-many such messages. */
     static final int DROP_WARN_EVERY = 100;
 
@@ -466,6 +484,7 @@ public final class VonWireConverter {
         finite(msg.posY(), "posY");
         finite(msg.posZ(), "posZ");
 
+        textLength(msg.entityId(), "entityId", MAX_MESSAGE_TEXT_CHARS);
         boolean query = msg.type().equals("Query") || msg.type().equals("QueryResponse");
         if (query) {
             uuid(msg.queryId(), "queryId");
@@ -484,9 +503,10 @@ public final class VonWireConverter {
                 if (g == null) {
                     throw invalid("ghost list holds a null entry");
                 }
-                idLength(g.entityId(), "ghost.entityId");
-                idLength(g.sourceTreeId(), "ghost.sourceTreeId");
-                idLength(g.contentClass(), "ghost.contentClass");
+                textLength(g.entityId(), "ghost.entityId", MAX_ID_CHARS);
+                textLength(g.sourceTreeId(), "ghost.sourceTreeId", MAX_ID_CHARS);
+                textLength(g.contentClass(), "ghost.contentClass", MAX_ID_CHARS);
+                textLength(g.contentValue(), "ghost.contentValue", MAX_CONTENT_CHARS);
             }
         }
         if (msg.neighbors() != null) {
@@ -554,15 +574,17 @@ public final class VonWireConverter {
         }
     }
 
-    private static void idLength(String value, String field) throws VonWireException {
-        if (value != null && value.length() > MAX_ID_CHARS) {
-            throw invalid(field + " is longer than " + MAX_ID_CHARS + " characters");
+    private static void textLength(String value, String field, int max) throws VonWireException {
+        if (value != null && value.length() > max) {
+            throw invalid(field + " is longer than " + max + " characters");
         }
     }
 
     private static void validate(TransportMigrationMessage m) throws VonWireException {
-        idLength(m.tokEntityId(), "migration.tokEntityId");
-        idLength(m.snapEntityId(), "migration.snapEntityId");
+        textLength(m.tokEntityId(), "migration.tokEntityId", MAX_ID_CHARS);
+        textLength(m.snapEntityId(), "migration.snapEntityId", MAX_ID_CHARS);
+        textLength(m.snapContent(), "migration.snapContent", MAX_CONTENT_CHARS);
+        textLength(m.reason(), "migration.reason", MAX_REASON_CHARS);
         if (m.subtype() == null) {
             throw invalid("missing required field migration.subtype");
         }

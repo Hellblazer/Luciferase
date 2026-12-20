@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.simulation.von;
 
+import com.hellblazer.luciferase.simulation.von.transport.LogText;
 import com.hellblazer.luciferase.simulation.bubble.BubbleBounds;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.common.time.Clock;
@@ -149,7 +150,7 @@ public class Bubble extends EnhancedBubble implements Node {
                     log.debug("Swept {} orphaned JOIN response entries", removed);
                 }
             } catch (Exception e) {
-                log.error("Error during JOIN response sweep: {}", e.getMessage(), e);
+                log.error("Error during JOIN response sweep: {}", LogText.bounded(e.getMessage()), LogText.loggable(e));
             }
         }, 60, 60, TimeUnit.SECONDS);
 
@@ -259,7 +260,7 @@ public class Bubble extends EnhancedBubble implements Node {
             try {
                 transport.sendToNeighbor(neighborId, moveMsg);
             } catch (Transport.TransportException e) {
-                log.warn("Failed to send MOVE to neighbor {}: {}", neighborId, e.getMessage());
+                log.warn("Failed to send MOVE to neighbor {}: {}", neighborId, LogText.bounded(e.getMessage()));
             }
         }
 
@@ -309,7 +310,7 @@ public class Bubble extends EnhancedBubble implements Node {
             try {
                 transport.sendToNeighbor(neighborId, leaveMsg);
             } catch (Transport.TransportException e) {
-                log.warn("Failed to send LEAVE to neighbor {}: {}", neighborId, e.getMessage());
+                log.warn("Failed to send LEAVE to neighbor {}: {}", neighborId, LogText.bounded(e.getMessage()));
             }
         }
 
@@ -342,7 +343,7 @@ public class Bubble extends EnhancedBubble implements Node {
             return true;
 
         } catch (Transport.TransportException e) {
-            log.error("JOIN failed: {}", e.getMessage());
+            log.error("JOIN failed: {}", LogText.bounded(e.getMessage()));
             return false;
         }
     }
@@ -544,7 +545,7 @@ public class Bubble extends EnhancedBubble implements Node {
         try {
             transport.sendToNeighbor(resp.acceptorId(), ctx.factory.createAck(resp.acceptorId(), id()));
         } catch (Transport.TransportException e) {
-            log.warn("Failed to send ACK to {}: {}", resp.acceptorId(), e.getMessage());
+            log.warn("Failed to send ACK to {}: {}", resp.acceptorId(), LogText.bounded(e.getMessage()));
         }
 
         // Notify other learned neighbors of our presence (establish bidirectional relationship)
@@ -559,7 +560,7 @@ public class Bubble extends EnhancedBubble implements Node {
                     transport.sendToNeighbor(neighborId, introRequest);
                     log.trace("Sent introduction to neighbor {} from JoinResponse", neighborId);
                 } catch (Transport.TransportException e) {
-                    log.warn("Failed to introduce to neighbor {}: {}", neighborId, e.getMessage());
+                    log.warn("Failed to introduce to neighbor {}: {}", neighborId, LogText.bounded(e.getMessage()));
                 }
             }
         }
@@ -606,7 +607,7 @@ public class Bubble extends EnhancedBubble implements Node {
 
     private void handleQuery(Message.Query query) {
         log.debug("Received Query from {} for '{}' (queryId: {})",
-            query.senderId(), query.queryType(), query.queryId());
+            query.senderId(), LogText.bounded(query.queryType()), query.queryId());
 
         var ctx = clockContext;  // Single volatile read
         String responseData;
@@ -625,7 +626,7 @@ public class Bubble extends EnhancedBubble implements Node {
                         .toList());
                 }
                 default -> {
-                    log.warn("Unknown query type: {}", query.queryType());
+                    log.warn("Unknown query type: {}", LogText.bounded(query.queryType()));
                     yield "error:unknown_query_type";
                 }
             };
@@ -636,14 +637,14 @@ public class Bubble extends EnhancedBubble implements Node {
             log.trace("Sent QueryResponse to {} (queryId: {})", query.senderId(), query.queryId());
 
         } catch (Exception e) {
-            log.error("Error handling query from {}: {}", query.senderId(), e.getMessage(), e);
+            log.error("Error handling query from {}: {}", query.senderId(), LogText.bounded(e.getMessage()), LogText.loggable(e));
             // Send error response
             try {
                 var errorResponse = ctx.factory.createQueryResponse(
                     query.queryId(), id(), "error:" + e.getMessage());
                 transport.sendToNeighbor(query.senderId(), errorResponse);
             } catch (Exception e2) {
-                log.error("Failed to send error response: {}", e2.getMessage());
+                log.error("Failed to send error response: {}", LogText.bounded(e2.getMessage()));
             }
         }
     }
@@ -670,7 +671,7 @@ public class Bubble extends EnhancedBubble implements Node {
             if (attemptCount >= MAX_JOIN_RETRIES - 1) {
                 // Max retries exceeded - perform compensation
                 log.error("Failed to send JOIN response to {} after {} attempts: {}. Removing neighbor.",
-                         joinerId, attemptCount + 1, e.getMessage());
+                         joinerId, attemptCount + 1, LogText.bounded(e.getMessage()));
                 compensateFailedJoin(joinerId);
             } else {
                 // Schedule retry with exponential backoff
@@ -678,7 +679,7 @@ public class Bubble extends EnhancedBubble implements Node {
                 var delayMs = INITIAL_RETRY_DELAY_MS * (1L << attemptCount);  // 50, 100, 200, 400, 800
 
                 log.warn("Failed to send JOIN response to {} (attempt {}/{}): {}. Retrying in {}ms",
-                        joinerId, attemptCount + 1, MAX_JOIN_RETRIES, e.getMessage(), delayMs);
+                        joinerId, attemptCount + 1, MAX_JOIN_RETRIES, LogText.bounded(e.getMessage()), delayMs);
 
                 var retryFuture = retryScheduler.schedule(
                     () -> sendJoinResponseWithRetry(joinerId, response, nextAttempt),
@@ -716,7 +717,7 @@ public class Bubble extends EnhancedBubble implements Node {
             try {
                 listener.accept(event);
             } catch (Exception e) {
-                log.warn("Event listener error: {}", e.getMessage());
+                log.warn("Event listener error: {}", LogText.bounded(e.getMessage()));
             }
         }
     }
@@ -730,7 +731,7 @@ public class Bubble extends EnhancedBubble implements Node {
             migrationHandler.accept(migration);
         } catch (Exception e) {
             log.warn("Migration handler error for {} (txn={}): {}",
-                     migration.getClass().getSimpleName(), migration.transactionId(), e.getMessage());
+                     migration.getClass().getSimpleName(), migration.transactionId(), LogText.bounded(e.getMessage()));
         }
     }
 
@@ -744,7 +745,7 @@ public class Bubble extends EnhancedBubble implements Node {
                 return transport.routeToKey(bounds.rootKey());
             }
         } catch (Transport.TransportException e) {
-            log.warn("Route to key failed: {}", e.getMessage());
+            log.warn("Route to key failed: {}", LogText.bounded(e.getMessage()));
         }
         return null;
     }

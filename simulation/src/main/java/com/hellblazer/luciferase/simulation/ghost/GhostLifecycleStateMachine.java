@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.simulation.ghost;
 
+import com.hellblazer.luciferase.simulation.von.transport.LogText;
 import com.hellblazer.luciferase.common.time.Clock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -224,7 +225,7 @@ public class GhostLifecycleStateMachine {
         var state = new GhostLifecycleState(entityId, State.CREATED, timestamp, timestamp, sourceBubbleId);
         states.put(entityId, state);
 
-        log.debug("Ghost created: {} from bubble {} at time {}", entityId, sourceBubbleId, timestamp);
+        log.debug("Ghost created: {} from bubble {} at time {}", LogText.bounded(String.valueOf(entityId)), sourceBubbleId, timestamp);
 
         if (metrics != null) {
             metrics.onGhostCreated(entityId);
@@ -251,7 +252,7 @@ public class GhostLifecycleStateMachine {
             );
 
             log.trace("Ghost updated: {} state {} → {} at time {}",
-                     entityId, existing.state, newState, timestamp);
+                     LogText.bounded(String.valueOf(entityId)), existing.state, newState, timestamp);
 
             return updated;
         });
@@ -454,7 +455,7 @@ public class GhostLifecycleStateMachine {
             var removed = states.remove(entityId);
             if (removed != null) {
                 removedIds.add(entityId);
-                log.debug("Ghost expired and removed: {} at time {}", entityId, currentTime);
+                log.debug("Ghost expired and removed: {} at time {}", LogText.bounded(String.valueOf(entityId)), currentTime);
 
                 if (metrics != null) {
                     metrics.onGhostExpired(entityId);
@@ -482,7 +483,7 @@ public class GhostLifecycleStateMachine {
     public void remove(String entityId) {
         var removed = states.remove(entityId);
         if (removed != null) {
-            log.debug("Ghost removed: {}", entityId);
+            log.debug("Ghost removed: {}", LogText.bounded(String.valueOf(entityId)));
         }
     }
 
