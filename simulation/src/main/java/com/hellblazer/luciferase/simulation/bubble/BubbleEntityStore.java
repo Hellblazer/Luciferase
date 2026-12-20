@@ -86,7 +86,10 @@ public class BubbleEntityStore {
      * @param content  Entity content
      * @throws IllegalArgumentException if the position has a NaN, infinite or negative coordinate, or the spatial index
      *                                  refuses it; the store is unchanged, and an entity the store already holds under
-     *                                  this id stays as it was (Luciferase-bh09s)
+     *                                  this id stays as it was (Luciferase-bh09s). If the index also refuses to take
+     *                                  that held entry back, the entity is dropped, the listeners get
+     *                                  {@code onEntityRemoved}, and the refusal is thrown with the restore failure
+     *                                  suppressed
      */
     public void addEntity(String entityId, Point3f position, Object content) {
         // Use simulation time instead of wall-clock time for determinism
@@ -175,10 +178,6 @@ public class BubbleEntityStore {
     }
 
     /**
-     * Take an entity the index may have half-registered out of the index after the index refused it. The index
-     * records the entity before it places it, so a refused position can leave a record behind.
-     */
-    /**
      * The index refused an entity's new position and then refused to take the old entry back: it no longer holds
      * the id. Drop the id from both maps and tell the listeners, so the maps, the index, the bounds and the
      * listeners agree that the entity is gone. The caller still throws the original refusal, with the restore
@@ -186,6 +185,8 @@ public class BubbleEntityStore {
      */
     private void dropAfterFailedRestore(String entityId, StringEntityID internalId, RuntimeException refused) {
         log.error("Entity {} was lost: the spatial index refused its new position and then its old one", entityId, refused);
+        // The failed restore may itself have left a record behind in the index
+        discardFromIndex(internalId, refused);
         idMapping.remove(entityId);
         reverseMapping.remove(internalId);
         for (var listener : listeners) {
@@ -197,6 +198,10 @@ public class BubbleEntityStore {
         }
     }
 
+    /**
+     * Take an entity the index may have half-registered out of the index after the index refused it. The index
+     * records the entity before it places it, so a refused position can leave a record behind.
+     */
     private void discardFromIndex(StringEntityID internalId, RuntimeException refusal) {
         try {
             spatialIndex.removeEntity(internalId);
@@ -283,7 +288,9 @@ public class BubbleEntityStore {
      * @param newVelocity New velocity, or {@code null} to keep the current one
      * @throws IllegalArgumentException if the new position has a NaN, infinite or negative coordinate, or the spatial
      *                                  index refuses it. The entity stays at its old position with its old velocity
-     *                                  and no listener is told (Luciferase-bh09s).
+     *                                  and no listener is told (Luciferase-bh09s). If the index also refuses to take the old entry
+     *                                  back, the entity is dropped, the listeners get {@code onEntityRemoved}, and the
+     *                                  refusal is thrown with the restore failure suppressed.
      */
     public void updateEntityPosition(String entityId, Point3f newPosition, Vector3f newVelocity) {
         mutationLock.lock();
@@ -347,7 +354,12 @@ public class BubbleEntityStore {
      * @return Entity count
      */
     public int entityCount() {
-        return spatialIndex.entityCount();
+        mutationLock.lock();
+        try {
+            return spatialIndex.entityCount();
+        } finally {
+            mutationLock.unlock();
+        }
     }
 
     /**
@@ -407,6 +419,17 @@ public class BubbleEntityStore {
         if (radius <= 0) {
             throw new IllegalArgumentException("Radius must be positive: " + radius);
         }
+        // Under the store's lock: a refused move takes the entity out of the index and puts it back, and a reader
+        // between the two would miss it
+        mutationLock.lock();
+        try {
+            return queryRangeLocked(center, radius);
+        } finally {
+            mutationLock.unlock();
+        }
+    }
+
+    private List<BubbleEntityRecord> queryRangeLocked(Point3f center, float radius) {
 
         // Create bounding cube for sphere (origin at sphere's min corner, extent = 2*radius)
         // Clamp to positive coordinates since Tetree requires positive coordinate space
@@ -462,6 +485,16 @@ public class BubbleEntityStore {
      * @return List of k nearest entities
      */
     public List<BubbleEntityRecord> kNearestNeighbors(Point3f query, int k) {
+        // Under the store's lock, as queryRange is: no read between the take and the restore of a refused move
+        mutationLock.lock();
+        try {
+            return kNearestNeighborsLocked(query, k);
+        } finally {
+            mutationLock.unlock();
+        }
+    }
+
+    private List<BubbleEntityRecord> kNearestNeighborsLocked(Point3f query, int k) {
         // Use unbounded search (maxDistance = Float.MAX_VALUE)
         var entityIds = spatialIndex.kNearestNeighbors(query, k, Float.MAX_VALUE);
 

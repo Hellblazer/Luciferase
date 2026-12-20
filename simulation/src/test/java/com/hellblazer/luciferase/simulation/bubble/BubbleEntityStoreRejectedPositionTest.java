@@ -159,9 +159,15 @@ class BubbleEntityStoreRejectedPositionTest {
         assertEquals(4.5f, record.sensingRadius());
     }
 
-    /** An index that takes inserts until told to refuse them all: the second insert of a refused move, the restore. */
+    /**
+     * An index that takes inserts until told to refuse them all (the second insert of a refused move, the restore);
+     * it can leave a record behind when it refuses ({@code partial}), or run a hook at the first refused insert, when
+     * the entity is out of the index ({@code atFirstRefusal}).
+     */
     private static final class RefusingIndex extends Tetree<StringEntityID, BubbleEntityStore.BubbleEntityData> {
         private volatile boolean refuse;
+        private volatile boolean partial;
+        private volatile Runnable atFirstRefusal;
 
         RefusingIndex() {
             super(new StringEntityIDGenerator(), 10, (byte) 10);
@@ -170,7 +176,16 @@ class BubbleEntityStoreRejectedPositionTest {
         @Override
         public void insert(StringEntityID entityId, Point3f position, byte level,
                            BubbleEntityStore.BubbleEntityData content) {
+            var hook = atFirstRefusal;
+            if (hook != null) {
+                atFirstRefusal = null;
+                hook.run();
+                throw new IllegalArgumentException("index refuses the new position of " + entityId);
+            }
             if (refuse) {
+                if (partial) {
+                    super.insert(entityId, position, level, content);   // registered, then refused
+                }
                 throw new IllegalStateException("index refuses insert of " + entityId);
             }
             super.insert(entityId, position, level, content);
@@ -234,6 +249,59 @@ class BubbleEntityStoreRejectedPositionTest {
         var thrown = assertThrows(IllegalStateException.class, () -> store.addEntity("e1", new Point3f(5f, 5f, 5f), "other"));
 
         assertGoneAndTold(store, listener, thrown, "index refuses insert of " + new StringEntityID("e1"));
+    }
+
+    /** A refused restore may leave a record in the index; the store takes it out, so the index and the maps agree. */
+    @Test
+    void aRestoreThatLeavesARecordBehindIsCleanedOut() {
+        var index = new RefusingIndex();
+        var store = new BubbleEntityStore((byte) 10, new RealTimeController(UUID.randomUUID(), "restore-partial", 100), index);
+        store.addEntity("e1", HOME, "content");
+        index.refuse = true;
+        index.partial = true;
+
+        var thrown = assertThrows(IllegalStateException.class, () -> store.updateEntityPosition("e1", new Point3f(5f, 5f, 5f)));
+
+        assertEquals(1, thrown.getSuppressed().length);
+        assertFalse(store.hasEntity("e1"));
+        assertEquals(0, store.entityCount(), "no record left in the index for an id the store dropped");
+        assertTrue(store.kNearestNeighbors(HOME, 5).isEmpty());
+    }
+
+    /**
+     * A refused move takes the entity out of the index and puts it back. A reader that does not take the store's
+     * lock can run between the two and miss the entity. The hook runs a reader at that moment, with the entity out of
+     * the index: with the readers under the lock it waits for the move to finish and then sees the entity.
+     */
+    @Test
+    void aReaderNeverSeesTheEntityAbsentDuringARefusedMove() throws Exception {
+        var index = new RefusingIndex();
+        var store = new BubbleEntityStore((byte) 10, new RealTimeController(UUID.randomUUID(), "reader", 100), index);
+        store.addEntity("e1", HOME, "content");
+        var seen = new java.util.concurrent.atomic.AtomicReferenceArray<Integer>(3);
+        var reader = new Thread(() -> {
+            seen.set(0, store.kNearestNeighbors(HOME, 1).size());
+            seen.set(1, store.queryRange(HOME, 10f).size());
+            seen.set(2, store.entityCount());
+        }, "reader");
+        index.atFirstRefusal = () -> {
+            reader.start();
+            // Either the reader finishes (it did not wait for the lock: the entity is out of the index and it saw
+            // none) or it parks on the lock held by the move
+            var deadline = System.nanoTime() + 10_000_000_000L;
+            while (reader.getState() != Thread.State.WAITING && reader.isAlive() && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+        };
+
+        assertThrows(IllegalArgumentException.class, () -> store.updateEntityPosition("e1", new Point3f(5f, 5f, 5f)));
+        reader.join(10_000);
+
+        assertFalse(reader.isAlive());
+        assertEquals(1, seen.get(0), "kNearestNeighbors found the entity");
+        assertEquals(1, seen.get(1), "queryRange found the entity");
+        assertEquals(1, seen.get(2), "entityCount counted the entity");
+        assertStillAtHome(store, "e1");
     }
 
     @Test
