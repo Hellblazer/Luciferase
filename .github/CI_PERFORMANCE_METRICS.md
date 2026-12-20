@@ -270,7 +270,7 @@ reciprocity and non-vacuity assertions as the unsplit sweep. A pair is determine
 the neighbor may lie under either root, so the two halves partition the pairs of the whole sweep;
 `PyramidNeighborRootSplitTest` asserts, without running the detector, that the two source lists are the whole
 list, in order, so no source pyramid and so no pair is lost. That adds two tests to lucien: the vertex sweep
-becomes two tests (+1) and the split test is new (+1), lucien 3212 to 3214. One local run (laptop, 2026-12-20): the two vertex halves took 73.6 s and 74.4 s, edge 13.4 s, face, cross-shape and ghost seam under 0.3 s each, the root-split test 0.002 s, all 9 `PyramidNeighbor*` classes green. 
+becomes two tests (+1) and the split test is new (+1): lucien +2, 3212 to 3214 when this was written and 3225 to 3227 on main after PR 396. One local run (laptop, 2026-12-20): the two vertex halves took 73.6 s and 74.4 s, edge 13.4 s, face, cross-shape and ghost seam under 0.3 s each, the root-split test 0.002 s, all 9 `PyramidNeighbor*` classes green. 
 Pull request run 50637920421 (4 forks, 2026-12-20 14:30 UTC, head 76a856d0) measured it on a runner: lucien
 2:40 against 5:02 and 5:11 in the two earlier 4-fork runs, `PyramidNeighborVertexReciprocityType6Test`
 142.7 s, `PyramidNeighborVertexReciprocityType7Test` 138.2 s, `PyramidNeighborEdgeReciprocityTest` 28.3 s,
