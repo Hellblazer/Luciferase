@@ -123,8 +123,8 @@ class ESVTContourTraversalTest {
 
     /**
      * Over structures built from voxels, a contour never makes a ray miss that the plain structure hits. The
-     * plain and contoured trees have the same nodes; only the contours differ. A ray parallel to a contour plane
-     * can pass beside the surface, but a random direction is parallel with probability zero.
+     * plain and contoured trees have the same nodes; only the contours differ. A contour cannot remove a hit by
+     * construction (the reader refines to the plane or keeps the entry hit), so this is a check on the wiring.
      */
     @Test
     void contoursNeverTurnABuilderHitIntoAMiss() {

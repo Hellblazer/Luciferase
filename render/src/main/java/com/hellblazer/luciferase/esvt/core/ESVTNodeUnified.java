@@ -51,6 +51,12 @@ import java.nio.ByteBuffer;
  *   plane is {@code n . (p - anchor) = pos * size}. The ESVT frame is not the ESVO one, where a contour is
  *   relative to the voxel centre. The three readers subtract the anchor the same way:
  *   {@code ESVTTraversal} (CPU), {@code raycast_esvt.comp} (GLSL) and {@code esvt_ray_traversal.cl} (OpenCL).
+ *   Below the root the shader's anchor comes from a scaled standard simplex, not from the tetrahedron the CPU
+ *   reader rebuilds, so the frame is the same in form and not in value there.
+ *   The readers refine a hit to the slab's centre plane {@code n . u = pos} when the ray crosses it between the
+ *   leaf's entry and exit, and keep the entry hit otherwise. They never discard a hit for a contour. The slab's
+ *   thickness is not read by them; it only decides, in the producer, which leaves get a contour (a slab that
+ *   trims less than {@code contourError} of the tetrahedron's extent is not written).
  *   Only leaves carry contours, and a node's slot for a face is
  *   {@code contourPtr + bitCount(contourMask & ((1 << face) - 1))}, the face being the ray's entry face into the
  *   leaf. {@code ESVTBuilder.buildFromVoxels} writes the same slab in every face slot (mask 0xF) of each surface
