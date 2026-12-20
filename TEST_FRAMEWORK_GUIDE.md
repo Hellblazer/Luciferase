@@ -157,48 +157,37 @@ The class itself is not disabled. Only `testNoPerformanceRegression` is skipped 
 assertTrue(maxFrameMs < 50.0, "Max tick latency should be <50ms, got " + maxFrameMs + "ms");
 ```
 
-**Test 2: testHeavyLoad500Entities** (CI-Disabled, 500 entities)
+**Test 2: testHeavyLoad500Entities** (500 entities, correctness only, runs in CI)
+Since Luciferase-8znoq.73 it asserts only that no entity is lost over 1000 ticks. The bounds moved to
+`testHeavyLoad500EntitiesLatencyAndHeap` (`@Tag("performance")`): p99 tick latency <50ms and heap growth <50MB.
+
+**Test 3: testLatencyDistribution** (`@Tag("performance")`, no CI skip)
 ```java
-// Line 156: disabled in CI
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-    disabledReason = "Flaky performance test: P99 tick latency exceeds required <25ms threshold in CI environment")
-
-// Line 187: threshold adjusted for full suite load
-assertTrue(p99Ms < 50.0, "P99 tick latency must be <50ms, got " + p99Ms + "ms");
-// Line 184 comment: "Measured 39.1ms during concurrent test execution" (recorded value)
-```
-
-**Test 3: testLatencyDistribution** (CI-Disabled)
-```java
-// Line 394: disabled in CI
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-    disabledReason = "Flaky performance test: P99 tick latency threshold (<25ms) varies with system load")
-
-// Lines 436-437
-assertTrue(p99Ms < 25.0, "P99 must be <25ms, got " + p99Ms + "ms");            // Fails under full suite load
+assertTrue(p99Ms < 25.0, "P99 must be <25ms, got " + p99Ms + "ms");            // fails under full suite load
 assertTrue(p999Ms < 50.0, "P99.9 must be <50ms (acceptable spike), got " + p999Ms + "ms");
 ```
 
-**Recent Fixes** (commits d61f26e2, b1084c26):
+**Recent Fixes** (commits d61f26e2, b1084c26, then Luciferase-8znoq.73):
 - Problem: P99 latency threshold of 25ms unrealistic under full test suite load
-- Solution: Disabled tests in CI, relaxed testHeavyLoad500Entities to 50ms
-- Measured: 39.1ms P99 during concurrent test execution (recorded in the test comment)
+- First solution: disabled the tests in CI by environment variable and relaxed testHeavyLoad500Entities to 50ms (39.1ms P99 measured during concurrent test execution)
+- Now: the two environment-variable skips are gone. The bounds are tagged `performance`, and the 500-entity zero-loss check is its own untagged test. `waitForTicks` never uses a deadline under 120 s, so a loaded runner does not fail a test that asserts on entities.
 
 **Threshold Summary**:
 
-| Test | Configuration | Threshold | CI Disabled | Notes |
+| Test | Configuration | Threshold | Runs in CI | Notes |
 |------|---------------|-----------|------------|-------|
-| Basic 3x3 | 450 entities, 1000 ticks | Max <50ms | No | Always runs |
-| Heavy 500 | 500 entities | P99 <50ms | Yes | Was <25ms, relaxed for contention |
-| Latency Distribution | Not re-verified | P99 <25ms, P99.9 <50ms | Yes | Unrealistic under full load |
-| Ghost Sync | Not re-verified | Mean <20ms | No | Always runs |
-| Scaling 4vs9 | Not re-verified | Cost ratio between 0.3 and 3.0 | No | Loose tolerance for variance |
+| Basic 3x3 | 450 entities, 1000 ticks | Max <50ms | Only `testBasic3x3GridLoad` (retention); the frame-time bound is `testBasic3x3GridMaxFrameTime`, tagged | |
+| Heavy 500 | 500 entities | no timing (correctness half) | Yes | Zero entity loss |
+| Heavy 500 latency and heap | 500 entities | P99 <50ms, heap growth <50MB | No (tagged) | Was <25ms, relaxed for contention |
+| Latency Distribution | Not re-verified | P99 <25ms, P99.9 <50ms | No (tagged) | Unrealistic under full load |
+| Ghost Sync | Not re-verified | Mean <20ms | No (tagged) | |
+| Scaling 4vs9 | Not re-verified | Cost ratio between 0.3 and 3.0 | No (tagged) | A timing ratio |
 
 **When to Adjust**:
 - If full suite still times out: Reduce entity counts further
 - If local tests perform well: Increase thresholds for consistency
 - If CI finishes early: Verify system resources and consider stricter thresholds
-- After Phase 7B.5 optimization: Re-enable testLatencyDistribution with <25ms threshold
+- After Phase 7B.5 optimization: re-measure testLatencyDistribution against its <25ms threshold under `-Pperformance`
 
 #### 4. Phase5IntegrationTest (simulation module)
 
@@ -279,28 +268,14 @@ void testNoPerformanceRegression() { ... }
 void testConcurrentEntityOperations() { ... }
 ```
 
-**3. testHeavyLoad500Entities (Latency threshold)**
-```java
-@Test
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-    disabledReason = "Flaky performance test: P99 tick latency exceeds required <25ms threshold in CI environment")
-void testHeavyLoad500Entities() { ... }
-```
-
-**4. testLatencyDistribution (System load sensitive)**
-```java
-@Test
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-    disabledReason = "Flaky performance test: P99 tick latency threshold (<25ms) varies with system load")
-void testLatencyDistribution() { ... }
-```
+**3. and 4. testHeavyLoad500Entities, testLatencyDistribution** carried `@DisabledIfEnvironmentVariable(named = "CI", ...)` for a P99 bound until Luciferase-8znoq.73. The skips are removed: the bounds are tagged `performance` (see MultiBubbleLoadTest above).
 
 ### Wall-clock and Resource Bounds: Tag Them
 
 Owner decision of 2026-12-17 (Luciferase-8znoq.56): every assertion on elapsed wall-clock time, throughput or a host-dependent resource bound (a heap delta from `Runtime.totalMemory() - freeMemory()`, a thread count) carries `@Tag("performance")`. The default build and the PR build (`maven.yml`) exclude the group (root pom `test.excluded.groups`); `-Pperformance` runs it. The weekly workflow runs one tagged class, `PredatorPreyGridOracleLongTest`, by name. Do not widen the bound, add retries or sleeps.
 
 - A test that also checks correctness is split in two. The correctness half is untagged and runs in the default cycle and in CI, with no CI skip. The timing half is tagged. Example: `HilbertCurveComparatorTest.testLargeDatasetSortOrder` and `testLargeDatasetPerformance`.
-- A `@Timeout` that guards against a hang is not a performance assertion. Give it a limit far above the expected run time and state the reason. Every 5 s `@Timeout` guard in the tree is 60 s (46 methods, owner decision of 2026-12-17): at 5 s `CrossPartitionBalancePhaseTest` and `DistributedForestImplTest` failed on a runner that stalled the JVM for 5-6 s inside a method that only logs. A test that waits out a production timeout keeps its own limit (`testIdentifyRefinementNeeds_AsyncTimeout`, 10 s).
+- A `@Timeout` that guards against a hang is not a performance assertion. Give it a limit far above the expected run time and state the reason. Every 5 s `@Timeout` guard in the tree is 60 s (46 methods, owner decision of 2026-12-17): at 5 s `CrossPartitionBalancePhaseTest` and `DistributedForestImplTest` failed on a runner that stalled the JVM for 5-6 s inside a method that only logs. A test that waits out a production timeout keeps its own limit (`testIdentifyRefinementNeeds_AsyncTimeout`, 10 s). `PredatorPreyGridDefaultsTest.theShippedThresholdsSplitAtTheFirstCheckAndCollapseAtTheMeasuredTick` keeps a 180 s hang guard: it runs 780 ticks of 2,000 entities, which takes 8 to 25 s on a loaded machine, so 60 s is too tight there (Luciferase-s786g).
 - A heap delta read from `totalMemory() - freeMemory()` moves in TLAB-sized steps and depends on the GC and heap size, so it is not a measure of what the code allocated. `CausalRollbackPrototypeTest.testMemoryFootprint` read 2097152 against a `< 2_000_000` bound on one host and 0 under other flags on another.
 - Moving tests behind the tag lowers the per-module executed counts in `.github/test-floors.json`. Lower the floor in the same PR and name the bead.
 
