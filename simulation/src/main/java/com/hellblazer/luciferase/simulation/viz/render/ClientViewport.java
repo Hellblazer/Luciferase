@@ -42,6 +42,11 @@ public record ClientViewport(
      * Compact constructor with validation.
      */
     public ClientViewport {
+        // A view with no direction has no frustum: the server would select nothing and stream no frames, while the
+        // client waits (voxel-viewer.html once registered with the SceneManager's default eye == lookAt == origin).
+        if (eye != null && eye.equals(lookAt)) {
+            throw new IllegalArgumentException("eye and lookAt must differ: a viewport needs a direction");
+        }
         if (nearPlane <= 0) {
             throw new IllegalArgumentException("nearPlane must be positive");
         }

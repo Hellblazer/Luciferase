@@ -54,6 +54,9 @@ public class SpatialInspectorServer {
      */
     static final int DEFAULT_MAX_BULK_INSERT = 100_000;
 
+    /** Address the listener binds unless one is named: loopback, since the server has no authentication. */
+    public static final String DEFAULT_BIND_HOST = "127.0.0.1";
+
     private final Map<String, SpatialSession> sessions = new ConcurrentHashMap<>();
     private final AtomicInteger sessionCount = new AtomicInteger(0);
     private final SpatialIndexService spatialService;
@@ -62,6 +65,7 @@ public class SpatialInspectorServer {
     private final GpuService gpuService = new GpuService();
     private final Javalin app;
     private final int port;
+    private final String bindHost;
     private final Clock clock;
     private final ScheduledExecutorService reaperExecutor;
 
@@ -90,7 +94,7 @@ public class SpatialInspectorServer {
     }
 
     /**
-     * Full constructor allowing cap configuration.
+     * Constructor with cap configuration, listening on loopback ({@value #DEFAULT_BIND_HOST}).
      * Use in tests to lower caps without modifying defaults.
      *
      * @param port             listening port (0 = dynamic)
@@ -99,6 +103,25 @@ public class SpatialInspectorServer {
      * @param maxSessionEntities maximum total entities per session (→ 413 if exceeded)
      */
     public SpatialInspectorServer(int port, Clock clock, int maxBulkInsert, int maxSessionEntities) {
+        this(DEFAULT_BIND_HOST, port, clock, maxBulkInsert, maxSessionEntities);
+    }
+
+    /**
+     * Full constructor.
+     * The server has no authentication, so it listens on loopback unless the caller names another address:
+     * a port-only bind would accept connections on every interface (Luciferase-8znoq.67).
+     *
+     * @param bindHost         address to listen on; {@code 0.0.0.0} listens on every interface
+     * @param port             listening port (0 = dynamic)
+     * @param clock            injectable clock for deterministic tests
+     * @param maxBulkInsert    maximum entities in a single bulk-insert request (→ 413 if exceeded)
+     * @param maxSessionEntities maximum total entities per session (→ 413 if exceeded)
+     */
+    public SpatialInspectorServer(String bindHost, int port, Clock clock, int maxBulkInsert, int maxSessionEntities) {
+        if (bindHost == null || bindHost.isBlank()) {
+            throw new IllegalArgumentException("bindHost must name an address; use " + DEFAULT_BIND_HOST + " for loopback");
+        }
+        this.bindHost = bindHost;
         this.port = port;
         this.clock = clock;
         this.maxBulkInsert = maxBulkInsert;
@@ -111,12 +134,82 @@ public class SpatialInspectorServer {
         this.app = createApp();
     }
 
+    private final AtomicInteger hostRefusals = new AtomicInteger();
+
+    /** Log a refused Host: bounded to 80 characters, control characters replaced, the first and every 100th only. */
+    private void logHostRefusal(String host) {
+        var n = hostRefusals.incrementAndGet();
+        if (n == 1 || n % 100 == 0) {
+            var bounded = host == null ? "-" : (host.length() > 80 ? host.substring(0, 80) + "..." : host);
+            var text = new StringBuilder();
+            bounded.codePoints().forEach(c -> text.appendCodePoint(Character.isISOControl(c) ? '?' : c));
+            log.warn("Request refused - Host not admitted (refusal {}): {}", n, text);
+        }
+    }
+
+    /** Whether the listener is bound to a loopback address. An address that does not resolve counts as exposed. */
+    private boolean loopbackBind() {
+        try {
+            return java.net.InetAddress.getByName(bindHost).isLoopbackAddress();
+        } catch (java.net.UnknownHostException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Whether a {@code Host} header names this machine: {@code localhost} or a loopback address literal, parsed as an
+     * authority (no user info, path, query or fragment), never matched by prefix or substring. An address literal is
+     * four dotted numbers or the colon form of IPv6; nothing is resolved.
+     */
+    static boolean hostAdmitted(String hostHeader) {
+        if (hostHeader == null) {
+            return true;
+        }
+        try {
+            var uri = java.net.URI.create("http://" + hostHeader.trim());
+            if (uri.getRawUserInfo() != null || !uri.getRawPath().isEmpty() || uri.getRawQuery() != null
+                || uri.getRawFragment() != null) {
+                return false;
+            }
+            var host = uri.getHost();
+            if (host == null) {
+                return false;
+            }
+            if (host.equalsIgnoreCase("localhost")) {
+                return true;
+            }
+            var bare = host.startsWith("[") && host.endsWith("]") ? host.substring(1, host.length() - 1) : host;
+            var shaped = bare.matches("\\d{1,3}(\\.\\d{1,3}){3}") || (bare.indexOf(':') >= 0 && bare.matches("[0-9a-fA-F:.]+"));
+            return shaped && java.net.InetAddress.ofLiteral(bare).isLoopbackAddress();
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
     private Javalin createApp() {
         var javalin = Javalin.create(config -> {
+            // start(port) and JavalinTest.test(app, ...) both start the app with this host, so every way of
+            // starting this server binds the address the constructor named (loopback by default).
+            config.jetty.defaultHost = bindHost;
             config.staticFiles.add("/web");
             config.http.defaultContentType = "application/json";
             config.http.maxRequestSize = 10_000_000L; // 10MB for large meshes like bunny
         });
+
+        // Host check, for a server bound to loopback. The server has no authentication, so a web page that
+        // points its own DNS name at 127.0.0.1 (DNS rebinding) would be same-origin with every endpoint and
+        // static page. Its name is in Host, so every request must name localhost or a loopback address; others
+        // get 403 before any endpoint. A server bound beyond loopback is not checked: its own name is not
+        // known here. A request with no Host header (HTTP/1.0) cannot come from a browser and passes.
+        if (loopbackBind()) {
+            javalin.before(ctx -> {
+                if (!hostAdmitted(ctx.header("Host"))) {
+                    logHostRefusal(ctx.header("Host"));
+                    ctx.status(403).json(Map.of("error", "Host not admitted"));
+                    ctx.skipRemainingHandlers();
+                }
+            });
+        }
 
         // Global exception handler
         javalin.exception(Exception.class, (e, ctx) -> {
@@ -745,10 +838,10 @@ public class SpatialInspectorServer {
      */
     public void start() {
         reaperExecutor.scheduleAtFixedRate(this::runReaper, REAPER_PERIOD_MS, REAPER_PERIOD_MS, TimeUnit.MILLISECONDS);
-        app.start(port);
+        app.start(bindHost, port);
         var actualPort = app.port();
         log.info("=".repeat(70));
-        log.info("Luciferase Spatial Inspector Server started on http://localhost:{}", actualPort);
+        log.info("Luciferase Spatial Inspector Server started on http://{}:{}", bindHost, actualPort);
         log.info("Endpoints:");
         log.info("  - Health:    GET  /api/health");
         log.info("  - Info:      GET  /api/info");
@@ -829,12 +922,21 @@ public class SpatialInspectorServer {
         return sessionCount.get();
     }
 
+    /** Address of the listener: the host it binds, {@code 127.0.0.1} unless the constructor names another. */
+    String bindHost() {
+        return bindHost;
+    }
+
     /**
      * Main entry point for standalone server.
+     * Arguments: {@code [port [bindHost]]}. The host defaults to {@value #DEFAULT_BIND_HOST}; pass
+     * {@code 0.0.0.0} to listen on every interface, which exposes an unauthenticated server.
      */
     public static void main(String[] args) {
         var port = args.length > 0 ? Integer.parseInt(args[0]) : DEFAULT_PORT;
-        var server = new SpatialInspectorServer(port);
+        var host = args.length > 1 ? args[1] : DEFAULT_BIND_HOST;
+        var server = new SpatialInspectorServer(host, port, Clock.system(), DEFAULT_MAX_BULK_INSERT,
+                                                SpatialIndexService.DEFAULT_MAX_SESSION_ENTITIES);
         server.start();
 
         // Add shutdown hook

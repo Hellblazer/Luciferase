@@ -234,7 +234,7 @@ class SpatialInspectorServerTest {
         int port = server.port();
         // Create session
         var createResp = okClient.newCall(new Request.Builder()
-                .url("http://localhost:" + port + "/api/session/create")
+                .url("http://127.0.0.1:" + port + "/api/session/create")
                 .post(RequestBody.create(MediaType.parse(JSON), ""))
                 .build()).execute();
         sessionId = extractSessionId(createResp.body().string());
@@ -242,7 +242,7 @@ class SpatialInspectorServerTest {
 
         // Create spatial index
         var idxResp = okClient.newCall(new Request.Builder()
-                .url("http://localhost:" + port + "/api/spatial/create?sessionId=" + sessionId)
+                .url("http://127.0.0.1:" + port + "/api/spatial/create?sessionId=" + sessionId)
                 .post(RequestBody.create(MediaType.parse(JSON), CREATE_OCTREE_BODY))
                 .build()).execute();
         assertEquals(201, idxResp.code(), "Expected 201 creating index");
@@ -254,6 +254,126 @@ class SpatialInspectorServerTest {
 
         assertFalse(server.spatialService().hasIndex(sessionId),
                     "spatialService must be empty after stop()");
+    }
+
+    // ========== Bind address (Luciferase-8znoq.67) ==========
+
+    private static java.net.InetSocketAddress boundAddress(SpatialInspectorServer server) throws Exception {
+        for (var connector : server.app().jettyServer().server().getConnectors()) {
+            if (connector instanceof org.eclipse.jetty.server.ServerConnector sc
+                && sc.getTransport() instanceof java.nio.channels.ServerSocketChannel ch) {
+                return (java.net.InetSocketAddress) ch.getLocalAddress();
+            }
+        }
+        return null;
+    }
+
+    /** The server has no authentication, so a port-only configuration must not listen on every interface. */
+    @Test
+    void defaultServer_listensOnLoopbackOnly() throws Exception {
+        var server = new SpatialInspectorServer(0);
+        server.start();
+        try {
+            var bound = boundAddress(server);
+            assertNotNull(bound);
+            assertTrue(bound.getAddress().isLoopbackAddress(), "bound to " + bound);
+            assertFalse(bound.getAddress().isAnyLocalAddress(), "must not be the wildcard: " + bound);
+            assertEquals("127.0.0.1", server.bindHost());
+        } finally {
+            server.stop();
+        }
+    }
+
+    /**
+     * The endpoint test classes start the app with {@code JavalinTest.test(server.app(), ...)}, which calls
+     * {@code start(0)}, not {@code start(host, port)}. The listener must still be loopback.
+     */
+    @Test
+    void appStartedByJavalinTest_listensOnLoopbackOnly() {
+        var server = new SpatialInspectorServer(0);
+        JavalinTest.test(server.app(), (app, client) -> {
+            var bound = boundAddress(server);
+            assertNotNull(bound);
+            assertTrue(bound.getAddress().isLoopbackAddress(), "bound to " + bound);
+            assertFalse(bound.getAddress().isAnyLocalAddress(), "must not be the wildcard: " + bound);
+            assertEquals(200, client.get("/api/health").code());
+        });
+    }
+
+    @Test
+    void namedBindHost_isUsed() throws Exception {
+        var server = new SpatialInspectorServer("0.0.0.0", 0, Clock.system(), 100, 100);
+        server.start();
+        try {
+            assertTrue(boundAddress(server).getAddress().isAnyLocalAddress(), "bound to " + boundAddress(server));
+        } finally {
+            server.stop();
+        }
+    }
+
+    @Test
+    void blankBindHost_isRefused() {
+        assertThrows(IllegalArgumentException.class, () -> new SpatialInspectorServer(" ", 0, Clock.system(), 100, 100));
+        assertThrows(IllegalArgumentException.class, () -> new SpatialInspectorServer(null, 0, Clock.system(), 100, 100));
+    }
+
+    // ========== Host check (Luciferase-x1was): a page that rebinds its DNS name to 127.0.0.1 ==========
+
+    private static okhttp3.Response getWithHost(int port, String path, String host) throws Exception {
+        var request = new Request.Builder().url("http://127.0.0.1:" + port + path).header("Host", host).build();
+        return new okhttp3.OkHttpClient().newCall(request).execute();
+    }
+
+    /** The server has no authentication, so a request that names another host, an API call or a page, is refused. */
+    @Test
+    void loopbackServer_refusesARebindingHost_onApiAndStaticPages() throws Exception {
+        var server = new SpatialInspectorServer(0);
+        server.start();
+        try {
+            var port = server.port();
+            for (var path : java.util.List.of("/api/health", "/api/info", "/api/session/create", "/index.html")) {
+                try (var response = getWithHost(port, path, "rebind.example:" + port)) {
+                    assertEquals(403, response.code(), path);
+                    assertTrue(response.body().string().contains("Host not admitted"), path);
+                }
+            }
+            assertEquals(0, server.sessionCount(), "a refused request created nothing");
+            for (var host : java.util.List.of("localhost:" + port, "LOCALHOST", "127.0.0.1:" + port, "127.9.9.9", "[::1]:" + port)) {
+                try (var response = getWithHost(port, "/api/health", host)) {
+                    assertEquals(200, response.code(), host);
+                }
+            }
+        } finally {
+            server.stop();
+        }
+    }
+
+    @Test
+    void hostAdmitted_parsesTheAuthority_andMatchesNoPrefixOrSubstring() {
+        for (var host : java.util.List.of("localhost.evil.example", "127.0.0.1.evil.example", "evil.example",
+                                          "localhost@evil.example", "evil.example/localhost", "evil.example#localhost",
+                                          "[::1", "128.0.0.1", "127.1", "2130706433", "999.1.1.1", "localhost:notaport",
+                                          "", "local host")) {
+            assertFalse(SpatialInspectorServer.hostAdmitted(host), "'" + host + "'");
+        }
+        for (var host : java.util.List.of("localhost", "LocalHost:8080", "127.0.0.1", "127.0.0.1:1", "[::1]", "[::1]:9")) {
+            assertTrue(SpatialInspectorServer.hostAdmitted(host), "'" + host + "'");
+        }
+        assertTrue(SpatialInspectorServer.hostAdmitted(null), "no Host header: not a browser");
+    }
+
+    /** A server that listens beyond loopback does not know its own name, so it does not check Host. */
+    @Test
+    void serverBoundBeyondLoopback_doesNotCheckHost() throws Exception {
+        var server = new SpatialInspectorServer("0.0.0.0", 0, Clock.system(), 100, 100);
+        server.start();
+        try {
+            try (var response = getWithHost(server.port(), "/api/health", "rebind.example:" + server.port())) {
+                assertEquals(200, response.code());
+            }
+        } finally {
+            server.stop();
+        }
     }
 
     // ========== .48: Session Cap Tests ==========

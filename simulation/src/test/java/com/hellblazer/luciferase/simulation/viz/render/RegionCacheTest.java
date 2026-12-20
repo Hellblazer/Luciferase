@@ -17,10 +17,19 @@ class RegionCacheTest {
 
     private RegionCache cache;
 
+    /**
+     * A cache with no pinned cap, for the tests of pin, unpin, eviction and accounting. Their budgets are a few
+     * hundred bytes and their regions 1080, so the default 10% cap would refuse every pin; the cap itself is
+     * tested below with explicit caps.
+     */
+    private static RegionCache noPinnedCap(long maxMemoryBytes, Duration ttl) {
+        return new RegionCache(maxMemoryBytes, ttl, Ticker.systemTicker(), Long.MAX_VALUE);
+    }
+
     @BeforeEach
     void setUp() {
         // Create cache with 10KB max memory, 1-second TTL for testing
-        cache = new RegionCache(10_000, Duration.ofSeconds(1));
+        cache = noPinnedCap(10_000, Duration.ofSeconds(1));
     }
 
     @AfterEach
@@ -107,7 +116,7 @@ class RegionCacheTest {
     void testLRUEviction_caffeineEvictsOldestUnpinned() throws InterruptedException {
         // Create small cache (4KB max) - need larger to account for 80-byte overhead per region
         // 4 regions × 1080 bytes = 4320 bytes total, exceeds 4000 limit
-        var smallCache = new RegionCache(4000, Duration.ofMinutes(5));
+        var smallCache = noPinnedCap(4000, Duration.ofMinutes(5));
 
         try {
             long now = System.currentTimeMillis();
@@ -157,7 +166,7 @@ class RegionCacheTest {
     @Test
     void testTTLEviction_caffeineRemovesExpiredEntries() throws InterruptedException {
         // Create cache with 100ms TTL
-        var shortTTLCache = new RegionCache(10_000, Duration.ofMillis(100));
+        var shortTTLCache = noPinnedCap(10_000, Duration.ofMillis(100));
 
         try {
             var region = createTestRegion(new RegionId(1L, 0), 1000);
@@ -187,7 +196,7 @@ class RegionCacheTest {
     @Test
     void testPinning_preventsEviction() throws InterruptedException {
         // Create small cache (2KB max)
-        var smallCache = new RegionCache(2000, Duration.ofMinutes(5));
+        var smallCache = noPinnedCap(2000, Duration.ofMinutes(5));
 
         try {
             long now = System.currentTimeMillis();
@@ -398,7 +407,7 @@ class RegionCacheTest {
     @Test
     void testEmergencyEviction_triggersAbove90Percent() throws InterruptedException {
         // Create cache with 1KB max
-        var smallCache = new RegionCache(1000, Duration.ofMinutes(5));
+        var smallCache = noPinnedCap(1000, Duration.ofMinutes(5));
 
         try {
             long now = System.currentTimeMillis();
@@ -454,7 +463,7 @@ class RegionCacheTest {
     @Test
     void testConcurrentEmergencyEviction_onlyOneThreadEvicts() throws InterruptedException {
         // Create cache with 1KB max
-        var smallCache = new RegionCache(1000, Duration.ofMinutes(5));
+        var smallCache = noPinnedCap(1000, Duration.ofMinutes(5));
 
         try {
             long now = System.currentTimeMillis();
@@ -612,7 +621,7 @@ class RegionCacheTest {
         // Use a cache whose capacity exceeds the weigher-clamped weight (Integer.MAX_VALUE ~ 2.1GB)
         // so the entry is never size-evicted. The shared 10KB cache evicts a 3GB entry
         // asynchronously, racing the get() and flaking under CI load (Luciferase-00i).
-        var bigCache = new RegionCache(4_000_000_000L, Duration.ofMinutes(5));
+        var bigCache = noPinnedCap(4_000_000_000L, Duration.ofMinutes(5));
         bigCache.put(key, hugeRegion);
 
         var cached = bigCache.get(key);
@@ -630,7 +639,7 @@ class RegionCacheTest {
      */
     @Test
     void testAccessTimestamp_recentlyAccessedRetainedDuringEviction() throws InterruptedException {
-        var smallCache = new RegionCache(1000, Duration.ofMinutes(5));
+        var smallCache = noPinnedCap(1000, Duration.ofMinutes(5));
 
         try {
             long now = System.currentTimeMillis();
@@ -754,7 +763,7 @@ class RegionCacheTest {
      */
     @Test
     void testEmergencyEviction_nullSafeDuringConcurrentRemoval() throws InterruptedException {
-        var smallCache = new RegionCache(1000, Duration.ofMinutes(5));
+        var smallCache = noPinnedCap(1000, Duration.ofMinutes(5));
 
         try {
             long now = System.currentTimeMillis();
@@ -1030,6 +1039,196 @@ class RegionCacheTest {
                      "The put that raced the pin must win");
         var stats = cache.getStats();
         assertEquals(1, stats.pinnedCount() + stats.unpinnedCount(), "Exactly one copy of the region");
+    }
+
+    // ===== Pinned tier cap (Luciferase-x1was) =====
+
+    private static RegionCache.CacheKey keyOf(long id) {
+        return new RegionCache.CacheKey(new RegionId(id, 0), 0);
+    }
+
+    private void putRegion(RegionCache target, long id, int dataSize) {
+        var regionId = new RegionId(id, 0);
+        target.put(keyOf(id), RegionCache.CachedRegion.from(createTestRegion(regionId, dataSize), 0L));
+    }
+
+    @Test
+    void testPinnedTierCap_defaultIsTheTenPercentTheUnpinnedTierLeavesFree() {
+        try (var defaults = new RegionCache(10_000, Duration.ofSeconds(1))) {
+            assertEquals(1_000, defaults.getMaxPinnedBytes(), "10% of the 10_000 byte budget");
+        }
+        assertThrows(IllegalArgumentException.class,
+                     () -> new RegionCache(10_000, Duration.ofSeconds(1), Ticker.systemTicker(), -1));
+    }
+
+    @Test
+    void testPinnedTierCap_isConfigurableThroughCacheConfig() {
+        assertEquals(26_843_546L, CacheConfig.defaults().effectiveMaxPinnedBytes(), "default is what the 90% unpinned tier of 256 MB leaves free");
+        assertEquals(1_000L, new CacheConfig(10_000L, 1_000L).effectiveMaxPinnedBytes());
+        assertEquals(5_000L, new CacheConfig(10_000L, 5_000L).effectiveMaxPinnedBytes(), "an explicit cap wins");
+        assertEquals(1_000L, new CacheConfig(10_000L).effectiveMaxPinnedBytes(), "the one-argument form takes the default");
+    }
+
+    /**
+     * A rebuild of a pinned region replaces it in place. Without a check there, every viewed region rebuilt larger
+     * grows the pinned tier past its cap. The region is demoted to the unpinned tier instead.
+     */
+    @Test
+    void testPut_largerRebuildOfAPinnedRegion_isDemotedAndNeverPassesTheCap() {
+        // 5 regions of 1000 + 80 bytes; the cap holds all five and nothing more
+        long cap = 5 * 1080L;
+        try (var capped = new RegionCache(1_000_000, Duration.ofMinutes(5), Ticker.systemTicker(), cap)) {
+            for (long id = 1; id <= 5; id++) {
+                putRegion(capped, id, 1000);
+                assertTrue(capped.pin(keyOf(id)));
+            }
+            assertEquals(cap, capped.getPinnedMemoryBytes());
+
+            for (long id = 1; id <= 5; id++) {
+                putRegion(capped, id, 7000);   // every rebuild is larger than the whole cap
+                assertTrue(capped.getPinnedMemoryBytes() <= capped.getMaxPinnedBytes(),
+                           "pinned " + capped.getPinnedMemoryBytes() + " passed the cap " + cap + " after region " + id);
+            }
+
+            assertEquals(0, capped.getPinnedMemoryBytes(), "every rebuild outgrew the room, so all five left the pinned tier");
+            assertEquals(5, capped.getPinsRefused(), "each demoted region is counted once");
+            for (long id = 1; id <= 5; id++) {
+                assertEquals(7000 + 80, capped.get(keyOf(id)).orElseThrow().sizeBytes(),
+                             "the newest version is served, from the unpinned tier");
+            }
+            assertEquals(5, capped.getStats().unpinnedCount());
+            assertEquals(0, capped.getStats().pinnedCount());
+        }
+    }
+
+    @Test
+    void testPut_rebuildThatFitsStaysPinned_andShrinkingFreesRoom() {
+        long cap = 3 * 1080L;
+        try (var capped = new RegionCache(1_000_000, Duration.ofMinutes(5), Ticker.systemTicker(), cap)) {
+            putRegion(capped, 1, 1000);
+            putRegion(capped, 2, 1000);
+            assertTrue(capped.pin(keyOf(1)));
+            assertTrue(capped.pin(keyOf(2)));
+
+            putRegion(capped, 1, 1000 + 1080);   // grows by 1080: exactly the room left
+            assertEquals(cap, capped.getPinnedMemoryBytes());
+            assertEquals(2, capped.getStats().pinnedCount(), "a rebuild that fits stays pinned");
+            assertEquals(0, capped.getPinsRefused());
+
+            putRegion(capped, 1, 100);            // shrinks: frees room
+            assertEquals(1080L + 180L, capped.getPinnedMemoryBytes());
+            putRegion(capped, 3, 1000);
+            assertTrue(capped.pin(keyOf(3)), "the room freed by the shrink is usable");
+        }
+    }
+
+    @Test
+    void testPinsRefused_countsARegionOnceHoweverOftenItIsRetried() {
+        try (var capped = new RegionCache(1_000_000, Duration.ofMinutes(5), Ticker.systemTicker(), 1080L)) {
+            putRegion(capped, 1, 1000);
+            putRegion(capped, 2, 1000);
+            assertTrue(capped.pin(keyOf(1)));
+
+            for (int i = 0; i < 20; i++) {
+                assertFalse(capped.pin(keyOf(2)), "the streamer re-pins on every send");
+            }
+
+            assertEquals(1, capped.getPinsRefused(), "one region refused, not twenty attempts");
+            assertTrue(capped.unpin(keyOf(1)));
+            assertTrue(capped.pin(keyOf(2)));
+            assertFalse(capped.pin(keyOf(1)), "refused again after having been pinned: a new refusal");
+            assertEquals(2, capped.getPinsRefused());
+        }
+    }
+
+    @Test
+    void testPin_refusedPastTheCap_regionStaysCachedAndEvictable() {
+        // Each region is 1000 + 80 bytes; the cap holds three.
+        try (var capped = new RegionCache(100_000, Duration.ofMinutes(5), Ticker.systemTicker(), 3 * 1080L)) {
+            for (long id = 1; id <= 5; id++) {
+                putRegion(capped, id, 1000);
+            }
+
+            assertTrue(capped.pin(keyOf(1)));
+            assertTrue(capped.pin(keyOf(2)));
+            assertTrue(capped.pin(keyOf(3)));
+            assertFalse(capped.pin(keyOf(4)), "the fourth pin would pass the cap");
+            assertFalse(capped.pin(keyOf(5)));
+
+            assertEquals(3 * 1080L, capped.getPinnedMemoryBytes());
+            assertEquals(3, capped.getStats().pinnedCount());
+            assertEquals(2, capped.getPinsRefused());
+            assertTrue(capped.get(keyOf(4)).isPresent(), "a refused region is still served from the unpinned tier");
+            assertEquals(2, capped.getStats().unpinnedCount());
+            assertEquals(5, capped.getStats().totalCount());
+            assertTrue(capped.getPinnedMemoryBytes() <= capped.getMaxPinnedBytes());
+        }
+    }
+
+    @Test
+    void testPin_unpinMakesRoomForARefusedRegion() {
+        try (var capped = new RegionCache(100_000, Duration.ofMinutes(5), Ticker.systemTicker(), 2 * 1080L)) {
+            for (long id = 1; id <= 3; id++) {
+                putRegion(capped, id, 1000);
+            }
+            assertTrue(capped.pin(keyOf(1)));
+            assertTrue(capped.pin(keyOf(2)));
+            assertFalse(capped.pin(keyOf(3)));
+
+            assertTrue(capped.unpin(keyOf(1)));
+            assertTrue(capped.pin(keyOf(3)), "room freed by the unpin");
+            assertEquals(2 * 1080L, capped.getPinnedMemoryBytes());
+        }
+    }
+
+    @Test
+    void testPin_alreadyPinnedRegionIsNotRefusedOrRecounted() {
+        try (var capped = new RegionCache(100_000, Duration.ofMinutes(5), Ticker.systemTicker(), 1080L)) {
+            putRegion(capped, 1, 1000);
+            assertTrue(capped.pin(keyOf(1)));
+            assertTrue(capped.pin(keyOf(1)), "pinning again is a no-op that succeeds");
+            assertEquals(1080L, capped.getPinnedMemoryBytes());
+            assertEquals(0, capped.getPinsRefused());
+        }
+    }
+
+    @Test
+    void testPin_concurrentPinsOfDifferentRegionsNeverPassTheCap() throws Exception {
+        int regions = 64;
+        long cap = 10 * 1080L;
+        try (var capped = new RegionCache(10_000_000, Duration.ofMinutes(5), Ticker.systemTicker(), cap)) {
+            for (long id = 1; id <= regions; id++) {
+                putRegion(capped, id, 1000);
+            }
+            var start = new java.util.concurrent.CountDownLatch(1);
+            var pinned = new java.util.concurrent.atomic.AtomicInteger();
+            var threads = new java.util.ArrayList<Thread>();
+            for (long id = 1; id <= regions; id++) {
+                final long regionId = id;
+                var t = new Thread(() -> {
+                    try {
+                        start.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                    if (capped.pin(keyOf(regionId))) {
+                        pinned.incrementAndGet();
+                    }
+                });
+                t.start();
+                threads.add(t);
+            }
+            start.countDown();
+            for (var t : threads) {
+                t.join(60_000);
+            }
+
+            assertEquals(10, pinned.get(), "exactly as many pins as the cap holds");
+            assertEquals(cap, capped.getPinnedMemoryBytes());
+            assertEquals(10, capped.getStats().pinnedCount());
+            assertEquals(regions - 10, capped.getPinsRefused());
+        }
     }
 
     private RegionBuilder.BuiltRegion createTestRegion(RegionId regionId, int dataSize) {

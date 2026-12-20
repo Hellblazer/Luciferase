@@ -16,6 +16,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { FORMAT_ESVO, FORMAT_ESVT } from './frame-parser.js';
+import { observeCamera } from './viewer-camera.js';
 
 // ============================================================================
 // Constants
@@ -243,6 +244,17 @@ export class VoxelRenderer extends EventTarget {
         this._camera.up.set(up.x, up.y, up.z);
         this._controls.target.set(lookAt.x, lookAt.y, lookAt.z);
         this._controls.update();
+    }
+
+    /**
+     * Call {@code listener(eye, lookAt, up)} whenever the user moves the camera (orbit, pan, zoom).
+     * The page uses it to keep the SceneManager's viewport, and so the server's view, in step with what is on screen.
+     *
+     * @param {(eye: {x:number,y:number,z:number}, lookAt: {x:number,y:number,z:number},
+     *          up: {x:number,y:number,z:number}) => void} listener
+     */
+    onCameraChange(listener) {
+        observeCamera(this._controls, this._camera, listener);
     }
 
     /**

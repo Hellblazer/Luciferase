@@ -1,7 +1,7 @@
 # WebSocket Streaming API Documentation
 
 **Version:** 1.1.0
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
 
 ## WebSocket endpoint
 
@@ -11,7 +11,24 @@
 
 When `SecurityConfig.apiKey()` is set, the server reads the `Authorization` header of the upgrade request and compares it with `Bearer <apiKey>` in constant time. A missing header, a wrong value, or a host that is blocked by the auth attempt limiter closes the session with 4003.
 
-Clients that can set headers (Java, Node.js, or a proxy) send `Authorization: Bearer <key>`. Browser WebSocket clients cannot set headers, so they offer `Sec-WebSocket-Protocol: luciferase.bearer, <base64url(key)>` with the marker first. A handshake that offers any other protocol first is refused with 400, so the key is never echoed. The key is never sent in a URL.
+Clients that can set headers (Java, Node.js, or a proxy) send `Authorization: Bearer <key>`.
+
+Browser WebSocket clients cannot set headers. They exchange the key for a ticket and offer the ticket:
+
+1. `POST /api/ws-ticket` with `Authorization: Bearer <key>` (see [POST /api/ws-ticket](#post-apiws-ticket)). The response carries a random `ticket`.
+2. Open the WebSocket with `Sec-WebSocket-Protocol: luciferase.ticket, <ticket>`, the marker first.
+
+A ticket works for one upgrade and expires 30 seconds after it was issued, so what a proxy or a log records on the WebSocket path is useless soon after. A spent, expired or unknown ticket closes the session with 4003 and counts as a failed attempt for the auth limiter. A handshake that offers any other protocol first is refused with 400, so neither key nor ticket is echoed. Neither is ever sent in a URL.
+
+The older browser form, `Sec-WebSocket-Protocol: luciferase.bearer, <base64url(key)>`, is no longer accepted. It put the long-lived key in a header that proxies and logs record. A handshake that offers it is refused with 400 before a session exists, and the key is never echoed. This applies to a server that has an API key; a server with no key makes no such check, since it has no key to leak. If both a ticket and an `Authorization` header are offered, the ticket decides.
+
+**Where the page and the rendering server differ in origin.** The rendering server serves no pages of its own: `voxel-viewer.html` comes from the visualization servers (or any static host), so the page's origin is not the rendering server's, and the ticket request is a cross-origin `fetch` with an `Authorization` header, which the browser preflights. The server answers CORS on `/api/ws-ticket` and nowhere else, and only for origins listed in `RenderingServerConfig.allowedOrigins` (exact origins such as `http://localhost:8080`; empty by default, `*` is refused). A preflight from a listed origin gets 204 with `Access-Control-Allow-Origin`, `-Methods: POST` and `-Headers: Authorization`, ahead of the key check, because a preflight carries no credentials. Any other origin gets no CORS header, so a browser page there cannot read a ticket; a non-browser client is not affected by CORS. The same list admits the page to the WebSocket: the upgrade carries the page's `Origin`, and a server with no key refuses (403) a browser origin that is neither loopback nor listed, while a server with a key and a non-empty list refuses an unlisted one unless it matches the request's `Host`. A client that sends no `Origin` is not checked. **Host.** A server bound to loopback also answers 403, before anything else, to any request (REST or upgrade) whose `Host` is not `localhost`, a loopback address literal or the host of a listed origin: a page that rebinds its own DNS name to 127.0.0.1 is refused. A request with no `Host` header (HTTP/1.0) passes; a server bound beyond loopback does not check `Host`. The same-origin case, where no setting is needed, exists only when a reverse proxy puts the page and the rendering server under one origin.
+
+**A missing `allowedOrigins` entry looks like a network error.** A browser blocks a response without the CORS headers, so the page's `fetch` fails with a network error and not with a status; `render-client.js` treats that like a lost connection and reconnects with backoff. A viewer that never connects and a console CORS message mean the page's origin is not listed.
+
+**What the client derives.** `render-client.js` turns `ws://host:port/...` into `http://host:port/api/ws-ticket` (`wss` into `https`) and drops any path and query. A rendering server behind a proxy that mounts it under a path prefix is not supported by the ticket request. A server with no API key has no ticket endpoint: its 404 tells the client to connect with no credential, and the client does not retry.
+
+**What the client can and cannot tell.** The browser's `open` event fires when the upgrade completes. With a ticket the server accepts the upgrade and then closes the session with 4003 if the ticket was expired, spent or unknown, so `open` is not proof that the key was right. `render-client.js` reports `connected` at `open`, then on a 4003 close reports `statusChange` with `authFailed: true` and stops retrying, so a wrong key or a spent ticket shows as a brief connect followed by an auth failure, not as a refused upgrade. The same holds for a client that sends the `Authorization` header and a wrong key.
 
 ### Session states
 
@@ -27,7 +44,7 @@ The server tracks each session in one of three states (`RegionStreamer.ClientSes
 |------|---------|-------------|
 | 4001 | Session limit reached (`maxClientsPerServer`) | `Server full` |
 | 4002 | Text message larger than `maxMessageSizeBytes` (UTF-8 bytes) | `Message size limit exceeded` |
-| 4003 | Missing or wrong `Authorization` header, or the host is blocked | `Unauthorized` or `Too many failed authentication attempts` |
+| 4003 | Missing or wrong `Authorization` header, a missing, expired, spent or unknown ticket, or the host is blocked | `Unauthorized` or `Too many failed authentication attempts` |
 | 1001 | Server stopping | `Server shutdown` |
 | 1011 | An ERROR message could not be serialized | `Internal error` |
 
@@ -60,6 +77,8 @@ Sends the initial viewport. On success the session moves to STREAMING and region
 Replaces the stored viewport. The field set is the same as for REGISTER_CLIENT. The session state does not change. An UPDATE_VIEWPORT sent before REGISTER_CLIENT stores the viewport but does not start streaming.
 
 ### Viewport fields
+
+`eye` and `lookAt` must differ: a view with no direction has no frustum and would stream nothing, so the server answers REGISTER_CLIENT or UPDATE_VIEWPORT with an ERROR instead.
 
 - `eye`, `lookAt`: point objects with `x`, `y`, `z` (world coordinates)
 - `up`: vector object with `x`, `y`, `z`
@@ -218,6 +237,18 @@ The response is cached for `PerformanceConfig.endpointCacheExpireSec` (1 second 
 - `structureType` is always `"ESVO"`. The server does not report ESVT here.
 - `regionsPerAxis` is `2^regionLevel`. `regionSize` is `(worldMax - worldMin) / regionsPerAxis`.
 
+### POST /api/ws-ticket
+
+Present only when an API key is configured. Requires `Authorization: Bearer <key>` like every `/api/` request. No body.
+
+```json
+{ "ticket": "k3J...43 characters of base64url...", "expiresInMs": 30000 }
+```
+
+The response carries `Cache-Control: no-store`. The ticket is 256 random bits, single-use, valid for `expiresInMs`, and is accepted only in the `Sec-WebSocket-Protocol` offer described under Authentication. The server holds at most 10,000 unspent tickets in insertion order under one lock. Past that, issuing a ticket drops the oldest unspent one, so the newest ticket always redeems and a flood of requests can displace an honest client's ticket only by issuing 10,000 more first. Expiry uses the server's clock.
+
+A request without a valid key gets 401 or 429 with no ticket in the body and none is issued. When `allowedOrigins` lists the request's `Origin`, the response also carries `Access-Control-Allow-Origin` and `Vary: Origin`.
+
 ### GET /api/metrics
 
 ```json
@@ -226,14 +257,19 @@ The response is cached for `PerformanceConfig.endpointCacheExpireSec` (1 second 
   "cache": {
     "pinnedCount": 0, "unpinnedCount": 158, "totalCount": 158,
     "totalMemoryBytes": 134217728, "caffeineHitRate": 0.856, "caffeineMissRate": 0.144,
-    "caffeineEvictionCount": 23, "memoryPressure": 0.524
+    "caffeineEvictionCount": 23, "memoryPressure": 0.524, "pinsRefused": 0
   },
+  "backfill": { "runs": 4, "buildsScheduled": 9, "lastRunBuildsScheduled": 2, "regionsSkipped": 1 },
+  "streaming": { "buildRetriesExhausted": 0, "backpressureSkips": 12 },
   "rateLimiter": { "rejectionCount": 17 }
 }
 ```
 
 - `builder` and `cache` are present once the server has started.
 - `rateLimiter` is present only when the global HTTP rate limiter is enabled.
+- `pinsRefused` counts regions that stayed evictable because the pinned tier was at its cap (see [ARCHITECTURE.md](ARCHITECTURE.md#regioncache)).
+- `backfill` counts the retry thread's runs that found dirty regions, the builds those runs scheduled, the builds the last such run scheduled, and the dirty regions skipped because the build queue was above 80% of its depth.
+- `streaming.buildRetriesExhausted` counts regions a viewer waited on whose builds failed all 12 retries; `backpressureSkips` counts frames deferred because a client's send slots were full.
 - `pinnedCount` is the number of regions pinned by at least one viewing session. `RegionStreamer` pins a region while a session views it (see [ARCHITECTURE.md](ARCHITECTURE.md#regioncache)).
 - The response is cached for `endpointCacheExpireSec`.
 
@@ -285,7 +321,7 @@ More than 10 failed attempts within a 60-second window blocks the host. On the W
 
 ## Example JavaScript client
 
-The client takes an optional API key. With no key it works against a server that has none. With a key, it offers the key in `Sec-WebSocket-Protocol`, as described in the authentication section above.
+The client takes an optional API key. With no key it works against a server that has none. With a key, it first fetches a ticket and offers the ticket in `Sec-WebSocket-Protocol`, as described in the authentication section above.
 
 ```javascript
 class StreamClient {
@@ -296,15 +332,18 @@ class StreamClient {
     this.ws = null;
   }
 
-  connect() {
-    // A browser WebSocket cannot set an Authorization header. Offer the key in the
-    // Sec-WebSocket-Protocol pair ['luciferase.bearer', base64url(apiKey)]; the server echoes only the
-    // first entry, so the marker must be offered FIRST (a key-first offer is refused with 400).
-    // Non-browser clients may send "Authorization: Bearer <key>" instead. Use wss://.
-    const protocols = this.apiKey
-      ? ['luciferase.bearer', btoa(String.fromCharCode(...new TextEncoder().encode(this.apiKey)))
-          .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')]
-      : undefined;
+  async connect() {
+    // A browser WebSocket cannot set an Authorization header. Exchange the key for a single-use ticket over an
+    // ordinary HTTPS request, then offer ['luciferase.ticket', ticket]; the server echoes only the marker, so
+    // the marker must be offered FIRST (any other first protocol is refused with 400). Non-browser clients
+    // may send "Authorization: Bearer <key>" on the upgrade instead. Use wss:// and https://.
+    let protocols;
+    if (this.apiKey) {
+      const ticketUrl = this.url.replace(/^ws/i, 'http').replace(/\/ws\/render.*$/, '/api/ws-ticket');
+      const res = await fetch(ticketUrl, { method: 'POST', headers: { Authorization: `Bearer ${this.apiKey}` } });
+      if (!res.ok) throw new Error(`ticket request refused: HTTP ${res.status}`);
+      protocols = ['luciferase.ticket', (await res.json()).ticket];
+    }
     this.ws = new WebSocket(this.url, protocols);
 
     this.ws.binaryType = 'arraybuffer';  // Required: receive binary as ArrayBuffer
@@ -390,4 +429,4 @@ client.connect();
 ---
 
 **Document Version:** 1.1.0
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20

@@ -50,6 +50,8 @@ import java.util.stream.Collectors;
  * <ul>
  *   <li>GET  /api/health  - Health check with component status</li>
  *   <li>GET  /api/info    - Server capabilities and statistics</li>
+ *   <li>GET  /api/metrics - Operational metrics</li>
+ *   <li>POST /api/ws-ticket - Single-use WebSocket ticket (only when an API key is set)</li>
  *   <li>WS   /ws/render   - Region streaming WebSocket (Phase 3)</li>
  * </ul>
  * <p>
@@ -86,6 +88,11 @@ public class RenderingServer implements AutoCloseable {
 
     // w1tk: Rate limiter (null if rate limiting disabled)
     private RateLimiter rateLimiter;
+    private final ClientAddresses clientAddresses;
+    private final java.util.Set<String> listedHosts;
+    /** Refusals by the Host and Origin checks; the WARN for each is logged for the first and every 100th. */
+    private final java.util.concurrent.atomic.AtomicLong hostRefusals = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong originRefusals = new java.util.concurrent.atomic.AtomicLong();
 
     // rp9u: Endpoint response cache (1s TTL to reduce overhead from frequent polling)
     private Cache<String, String> endpointCache;
@@ -104,6 +111,8 @@ public class RenderingServer implements AutoCloseable {
      */
     public RenderingServer(RenderingServerConfig config) {
         this.config = config;
+        this.clientAddresses = new ClientAddresses(config.trustedProxies());
+        this.listedHosts = ClientAddresses.hostsOf(config.allowedOrigins());
         this.regionManager = new AdaptiveRegionManager(config);
         // Use the clock field (default Clock.system()) rather than a fresh Clock.system() literal so the
         // server and its EntityStreamConsumer share one clock instance from construction — closing the
@@ -120,9 +129,16 @@ public class RenderingServer implements AutoCloseable {
     }
 
     /**
-     * Set the clock for deterministic testing.
+     * Set the clock for deterministic testing. Call it before {@link #start()}: the region cache stamps entries on
+     * the clock's time base, and a switch while running would make them expire at the wrong moment. After
+     * {@link #stop()} the cache is gone, so a clock set then is allowed and is the one a later start uses.
+     *
+     * @throws IllegalStateException if the server has been started
      */
     public void setClock(Clock clock) {
+        if (started.get()) {
+            throw new IllegalStateException("setClock must be called before start()");
+        }
         this.clock = clock;
         this.regionManager.setClock(clock);
         this.entityConsumer.setClock(clock);
@@ -191,43 +207,48 @@ public class RenderingServer implements AutoCloseable {
         }
         startTimeMs = clock.currentTimeMillis();
 
-        log.info("RenderingServer started on port {}", port());
+        log.info("RenderingServer started on {}:{}", config.effectiveBindHost(), port());
     }
 
     /**
-     * Sub-protocol marker for browser WebSocket authentication. A browser cannot set an Authorization
-     * header on a WebSocket, so it offers {@code [WS_AUTH_SUBPROTOCOL, base64url(apiKey)]} in
-     * Sec-WebSocket-Protocol. Javalin echoes the first offered protocol before auth runs, so the marker
-     * MUST be offered first: the key is then never echoed back, and it never appears in the URL or the
-     * access log. A handshake whose first protocol is not the marker is refused with 400 (Luciferase-fd59k).
+     * Sub-protocol marker for ticket authentication, the only browser credential: the client offers
+     * {@code [WS_TICKET_SUBPROTOCOL, ticket]} where the ticket came from {@code POST /api/ws-ticket}. A browser
+     * cannot set an Authorization header on a WebSocket, and the long-lived key must not ride in a header a proxy
+     * or a log records, so the key is never accepted there: a ticket is single-use and expires in
+     * {@link WebSocketTickets#TTL_MS} ms. Javalin echoes the first offered protocol before auth runs, so the
+     * marker MUST be offered first: only it is echoed, never the ticket. A handshake whose first protocol is not
+     * the marker is refused with 400 (Luciferase-fd59k, Luciferase-x1was). The earlier
+     * {@code luciferase.bearer} form, which carried the key itself, is refused the same way.
      */
-    static final String WS_AUTH_SUBPROTOCOL = "luciferase.bearer";
+    static final String WS_TICKET_SUBPROTOCOL = "luciferase.ticket";
 
-    /**
-     * The credential a WebSocket upgrade presented, in {@code "Bearer <key>"} form, or null if it
-     * presented none. The Authorization header (non-browser clients) wins; otherwise the sub-protocol
-     * pair. An undecodable sub-protocol token yields {@code "Bearer "}, which matches no key, so it is
-     * rejected and counted as a failed attempt rather than treated as missing.
-     */
-    private static String webSocketAuthorization(WsContext ctx) {
-        var authHeader = ctx.header("Authorization");
-        if (authHeader != null) {
-            return authHeader;
-        }
+    private volatile WebSocketTickets wsTickets;
+
+    /** Tickets issued and not yet spent or swept (test seam: an unauthorized request must leave this at zero). */
+    long outstandingTickets() {
+        var tickets = wsTickets;
+        return tickets == null ? 0 : tickets.outstanding();
+    }
+
+    /** The ticket a WebSocket upgrade offered in {@code [WS_TICKET_SUBPROTOCOL, ticket]} form, or null. */
+    private static String webSocketTicket(WsContext ctx) {
         var offered = ctx.header("Sec-WebSocket-Protocol");
         if (offered == null) {
             return null;
         }
         var parts = offered.split(",");
-        if (parts.length < 2 || !WS_AUTH_SUBPROTOCOL.equals(parts[0].trim())) {
+        if (parts.length < 2 || !WS_TICKET_SUBPROTOCOL.equals(parts[0].trim())) {
             return null;
         }
-        try {
-            var key = java.util.Base64.getUrlDecoder().decode(parts[1].trim());
-            return "Bearer " + new String(key, StandardCharsets.UTF_8);
-        } catch (IllegalArgumentException e) {
-            return "Bearer ";
-        }
+        return parts[1].trim();
+    }
+
+    /**
+     * The credential a WebSocket upgrade presented in its Authorization header (non-browser clients), in
+     * {@code "Bearer <key>"} form, or null if it presented none.
+     */
+    private static String webSocketAuthorization(WsContext ctx) {
+        return ctx.header("Authorization");
     }
 
     /**
@@ -252,6 +273,55 @@ public class RenderingServer implements AutoCloseable {
         }
     }
 
+    private final AtomicBoolean tickerFellBack = new AtomicBoolean();
+
+    /**
+     * The cache's expiry time source: the server's clock, read on every call. {@link #setClock} is refused after
+     * {@code start()}, so the clock the cache was stamped on is the clock it is read on, and a test that advances a
+     * {@code TestClock} past {@code regionCacheTtlMs} sees the expiry. A clock that cannot report elapsed time
+     * ({@code Clock.fixed}) leaves expiry on the system ticker, and that is logged once at debug.
+     */
+    private com.github.benmanes.caffeine.cache.Ticker clockTicker() {
+        return () -> {
+            try {
+                return clock.nanoTime();
+            } catch (UnsupportedOperationException e) {
+                if (tickerFellBack.compareAndSet(false, true)) {
+                    log.debug("Clock {} cannot report elapsed time; region cache expiry uses the system ticker",
+                              clock.getClass().getSimpleName());
+                }
+                return System.nanoTime();
+            }
+        };
+    }
+
+    /**
+     * Log a refusal caused by a header the client chose: the value is bounded to 80 characters with control
+     * characters replaced, and the WARN is written for the first refusal and every 100th, so a page or a script
+     * cannot fill the log.
+     */
+    private void logRefusal(java.util.concurrent.atomic.AtomicLong counter, String what, String value) {
+        var n = counter.incrementAndGet();
+        if (n == 1 || n % 100 == 0) {
+            log.warn("{} (refusal {}): {}", what, n, ClientAddresses.forLog(value));
+        }
+    }
+
+    /** Whether the Host header passes the loopback Host check; always true for a server bound beyond loopback. */
+    private boolean hostAdmitted(String hostHeader) {
+        return config.exposedBeyondLoopback() || ClientAddresses.permitsHost(hostHeader, listedHosts);
+    }
+
+    /**
+     * The address a request counts against: the peer, or the forwarded client when the peer is a trusted proxy.
+     * Every {@code X-Forwarded-For} line is read, joined in order, because a proxy may add its own line instead of
+     * appending to the client's, and the client's line then comes first.
+     */
+    private String clientAddress(io.javalin.http.Context ctx) {
+        var lines = java.util.Collections.list(ctx.req().getHeaders("X-Forwarded-For"));
+        return clientAddresses.clientAddress(ctx.ip(), lines.isEmpty() ? null : String.join(",", lines));
+    }
+
     private void startResources() {
         // Create Phase 2 components
         var ttl = java.time.Duration.ofMillis(config.performance().regionCacheTtlMs());
@@ -260,7 +330,9 @@ public class RenderingServer implements AutoCloseable {
 
         regionCache = new RegionCache(
             config.cache().maxCacheMemoryBytes(),
-            ttl
+            ttl,
+            clockTicker(),
+            config.cache().effectiveMaxPinnedBytes()
         );
 
         // Wire Phase 2 components to region manager
@@ -350,6 +422,11 @@ public class RenderingServer implements AutoCloseable {
                         new org.eclipse.jetty.server.SslConnectionFactory(sslContextFactory, "http/1.1"),
                         new org.eclipse.jetty.server.HttpConnectionFactory(httpsConfig)
                     );
+                    // Javalin adds its own connector, the one carrying start(host, port), only when the
+                    // server has none, so the replacement connector must carry the port and the bind host
+                    // itself or it listens on a random port on every interface (Luciferase-8znoq.68).
+                    httpsConnector.setPort(config.port());
+                    httpsConnector.setHost(config.effectiveBindHost());
 
                     // Replace HTTP connector with HTTPS connector
                     server.setConnectors(new org.eclipse.jetty.server.Connector[]{httpsConnector});
@@ -359,10 +436,60 @@ public class RenderingServer implements AutoCloseable {
             }
         });
 
+        // Host check for a server bound to loopback: a web page that points its own DNS name at 127.0.0.1 is
+        // same-origin with the server, so Origin cannot protect the REST endpoints, but the page's name is
+        // in Host. Every request must name localhost, a loopback literal or a listed origin's host, and
+        // is refused with 403 before any limiter that counts failures and before any endpoint. A server bound
+        // beyond loopback is not checked: its own name is not known here.
+        if (!config.exposedBeyondLoopback()) {
+            app.before(ctx -> {
+                if (!hostAdmitted(ctx.header("Host"))) {
+                    logRefusal(hostRefusals, "Request refused - Host not admitted", ctx.header("Host"));
+                    ctx.status(403).json(Map.of("error", "Host not admitted"));
+                    ctx.skipRemainingHandlers();
+                }
+            });
+        }
+
+        // w1tk: Add rate limiting filter. Registered ahead of the CORS and key handlers so that every request,
+        // including a listed-origin preflight that those answer early, counts against the general limiter.
+        if (rateLimiter != null) {
+            app.before(ctx -> {
+                String clientIp = clientAddress(ctx);
+                if (!rateLimiter.allowRequest(clientIp)) {
+                    throw new RateLimitExceededException();
+                }
+            });
+
+            // Handle rate limit exceptions
+            app.exception(RateLimitExceededException.class, (e, ctx) -> {
+                ctx.status(429).json(Map.of("error", "Too Many Requests"));
+            });
+        }
+
         // jgpu: Add authentication filter (API key)
         if (config.security().apiKey() != null) {
+            wsTickets = new WebSocketTickets(() -> clock.currentTimeMillis());
+            // CORS for the ticket endpoint only, registered before the key check: a browser's preflight carries
+            // no Authorization header, so it must be answered ahead of the filter that would refuse it.
+            var allowedOrigins = java.util.Set.copyOf(config.allowedOrigins());
+            app.before("/api/ws-ticket", ctx -> {
+                var origin = ctx.header("Origin");
+                if (origin == null || !allowedOrigins.contains(origin)) {
+                    return;   // same-origin and non-browser requests send no Origin, or one that is not listed
+                }
+                ctx.header("Access-Control-Allow-Origin", origin);
+                ctx.header("Vary", "Origin");
+                if (ctx.method() == io.javalin.http.HandlerType.OPTIONS) {
+                    ctx.header("Access-Control-Allow-Methods", "POST");
+                    ctx.header("Access-Control-Allow-Headers", "Authorization");
+                    ctx.header("Access-Control-Max-Age", "600");
+                    ctx.status(204);
+                    ctx.skipRemainingHandlers();
+                }
+            });
             app.before("/api/*", ctx -> {
-                var clientHost = ctx.ip();
+                var clientHost = clientAddress(ctx);
 
                 // vyik: Check if client is blocked due to too many failed REST auth attempts
                 var authLimiter = authLimiters.get(clientHost,
@@ -371,6 +498,7 @@ public class RenderingServer implements AutoCloseable {
                 if (authLimiter.isBlocked()) {
                     log.warn("REST auth failed - rate limit exceeded: ip={}", clientHost);
                     ctx.status(429).json(Map.of("error", "Too many failed authentication attempts"));
+                    ctx.skipRemainingHandlers();
                     return;
                 }
 
@@ -381,6 +509,7 @@ public class RenderingServer implements AutoCloseable {
                     authLimiter.recordFailedAttempt();
                     log.warn("REST auth failed - missing/malformed header: ip={}", clientHost);
                     ctx.status(401).json(Map.of("error", "Unauthorized"));
+                    ctx.skipRemainingHandlers();
                     return;
                 }
 
@@ -397,6 +526,7 @@ public class RenderingServer implements AutoCloseable {
                         log.warn("REST auth failed - invalid credentials: ip={}", clientHost);
                         ctx.status(401).json(Map.of("error", "Unauthorized"));
                     }
+                    ctx.skipRemainingHandlers();   // the endpoint must not run, or answer, for a refused request
                     return;
                 }
 
@@ -406,38 +536,48 @@ public class RenderingServer implements AutoCloseable {
             });
         }
 
-        // w1tk: Add rate limiting filter
-        if (rateLimiter != null) {
-            app.before(ctx -> {
-                String clientIp = ctx.ip();
-                if (!rateLimiter.allowRequest(clientIp)) {
-                    throw new RateLimitExceededException();
-                }
-            });
-
-            // Handle rate limit exceptions
-            app.exception(RateLimitExceededException.class, (e, ctx) -> {
-                ctx.status(429).json(Map.of("error", "Too Many Requests"));
-            });
-        }
-
         // REST endpoints
         app.get("/api/health", this::handleHealth);
         app.get("/api/info", this::handleInfo);
         app.get("/api/metrics", this::handleMetrics);  // M2: New metrics endpoint
-
-        // Javalin echoes the first offered Sec-WebSocket-Protocol before auth runs. A client that offers the
-        // key first would get it echoed back, so refuse that handshake and drop the echo.
         if (config.security().apiKey() != null) {
-            app.wsBeforeUpgrade("/ws/render", ctx -> {
-                var offered = ctx.header("Sec-WebSocket-Protocol");
-                if (offered != null && !WS_AUTH_SUBPROTOCOL.equals(offered.split(",")[0].trim())) {
-                    ctx.res().setHeader("Sec-WebSocket-Protocol", null);
-                    throw new io.javalin.http.BadRequestResponse(
-                        "The first offered Sec-WebSocket-Protocol must be " + WS_AUTH_SUBPROTOCOL);
-                }
+            // The /api/* filter above has already checked the key. The ticket stands in for it on the upgrade.
+            app.post("/api/ws-ticket", ctx -> {
+                ctx.header("Cache-Control", "no-store");
+                ctx.json(Map.of("ticket", wsTickets.issue(), "expiresInMs", WebSocketTickets.TTL_MS));
             });
         }
+
+        // Upgrade checks, made before Javalin accepts the handshake. Two things are enforced:
+        //  - Origin (always): a browser sends it and a page cannot forge it, so a page this server does not
+        //    admit is refused with 403. A client with no Origin header is not a browser and passes.
+        //    See ClientAddresses.permitsUpgrade for the rules for a keyless and for a keyed server.
+        //  - The sub-protocol (only when an API key is set): Javalin echoes the first offered
+        //    Sec-WebSocket-Protocol before auth runs, so a client that offers the key first would get it echoed
+        //    back. That handshake is refused with 400 and the echo dropped. A keyless server has no key to leak.
+        var upgradeOrigins = java.util.Set.copyOf(config.allowedOrigins());
+        var keyless = config.security().apiKey() == null;
+        app.wsBeforeUpgrade("/ws/render", ctx -> {
+            if (!hostAdmitted(ctx.header("Host"))) {
+                logRefusal(hostRefusals, "WebSocket upgrade refused - Host not admitted", ctx.header("Host"));
+                ctx.res().setHeader("Sec-WebSocket-Protocol", null);
+                throw new io.javalin.http.ForbiddenResponse("Host not admitted");
+            }
+            var origin = ctx.header("Origin");
+            if (!ClientAddresses.permitsUpgrade(origin, ctx.header("Host"), upgradeOrigins, keyless)) {
+                logRefusal(originRefusals, "WebSocket upgrade refused - origin not admitted", origin);
+                ctx.res().setHeader("Sec-WebSocket-Protocol", null);
+                throw new io.javalin.http.ForbiddenResponse("Origin not admitted");
+            }
+            if (!keyless) {
+                var offered = ctx.header("Sec-WebSocket-Protocol");
+                if (offered != null && !WS_TICKET_SUBPROTOCOL.equals(offered.split(",")[0].trim())) {
+                    ctx.res().setHeader("Sec-WebSocket-Protocol", null);
+                    throw new io.javalin.http.BadRequestResponse(
+                        "The first offered Sec-WebSocket-Protocol must be " + WS_TICKET_SUBPROTOCOL);
+                }
+            }
+        });
 
         // WebSocket endpoint - Phase 3 streaming
         app.ws("/ws/render", ws -> {
@@ -448,9 +588,12 @@ public class RenderingServer implements AutoCloseable {
                     var sessionId = ctx.sessionId();
                     // vyik: Track auth attempts by remote socket IP (host-header-independent)
                     var remoteAddr = ctx.session.getRemoteAddress();
-                    var clientHost = (remoteAddr instanceof InetSocketAddress isa)
+                    var peerHost = (remoteAddr instanceof InetSocketAddress isa)
                         ? isa.getAddress().getHostAddress()
                         : remoteAddr.toString();
+                    var forwardedLines = ctx.session.getUpgradeRequest().getHeaders("X-Forwarded-For");
+                    var clientHost = clientAddresses.clientAddress(
+                        peerHost, forwardedLines == null || forwardedLines.isEmpty() ? null : String.join(",", forwardedLines));
 
                     // vyik: Check if client is blocked due to too many failed auth attempts
                     var authLimiter = authLimiters.get(clientHost,
@@ -462,20 +605,28 @@ public class RenderingServer implements AutoCloseable {
                         return;  // Do not delegate to regionStreamer
                     }
 
-                    var authHeader = webSocketAuthorization(ctx);
-                    if (authHeader == null) {
+                    var ticket = webSocketTicket(ctx);
+                    var authHeader = ticket != null ? null : webSocketAuthorization(ctx);
+                    if (ticket == null && authHeader == null) {
                         authLimiter.recordFailedAttempt();
                         log.warn("WebSocket auth failed - missing credential: sessionId={}", sessionId);
                         ctx.closeSession(4003, "Unauthorized");
                         return;  // Do not delegate to regionStreamer
                     }
 
-                    // Constant-time comparison to prevent timing attacks
-                    var expectedAuth = "Bearer " + apiKey;
-                    byte[] providedBytes = authHeader.getBytes(StandardCharsets.UTF_8);
-                    byte[] expectedBytes = expectedAuth.getBytes(StandardCharsets.UTF_8);
+                    boolean authorized;
+                    if (ticket != null) {
+                        // Single-use: redeem() spends the ticket whether or not it is still in date.
+                        authorized = wsTickets.redeem(ticket);
+                    } else {
+                        // Constant-time comparison to prevent timing attacks
+                        var expectedAuth = "Bearer " + apiKey;
+                        byte[] providedBytes = authHeader.getBytes(StandardCharsets.UTF_8);
+                        byte[] expectedBytes = expectedAuth.getBytes(StandardCharsets.UTF_8);
+                        authorized = MessageDigest.isEqual(providedBytes, expectedBytes);
+                    }
 
-                    if (!MessageDigest.isEqual(providedBytes, expectedBytes)) {
+                    if (!authorized) {
                         if (!authLimiter.recordFailedAttempt()) {
                             log.warn("WebSocket auth failed - rate limit exceeded after failed attempt: sessionId={}", sessionId);
                             ctx.closeSession(4003, "Too many failed authentication attempts");
@@ -506,7 +657,31 @@ public class RenderingServer implements AutoCloseable {
         // Start Phase 3 streaming
         regionStreamer.start();
 
-        app.start(config.port());
+        warnIfExposed();
+        app.start(config.effectiveBindHost(), config.port());
+    }
+
+    /**
+     * Log, at start, what a listener reachable beyond this machine lacks: an API key (anyone who can connect reads
+     * entity positions, metrics and the stream) or TLS (an API key and every frame cross the network in clear text).
+     * The two cases have their own messages. Starting is not refused, so a deliberate bind keeps working;
+     * {@link RenderingServerConfig#validate()} is the check that refuses.
+     */
+    private void warnIfExposed() {
+        if (!config.exposedBeyondLoopback()) {
+            return;
+        }
+        var host = config.effectiveBindHost();
+        if (config.security().apiKey() == null) {
+            log.warn("RenderingServer listens on {} with no API key: anyone who can reach the port can read the entity "
+                     + "stream and /api/metrics. Configure an API key, or bind {} (loopback).",
+                     host, RenderingServerConfig.DEFAULT_BIND_HOST);
+        }
+        if (!config.security().tlsEnabled()) {
+            log.warn("RenderingServer listens on {} without TLS: {}traffic crosses the network in clear text. "
+                     + "Enable TLS or terminate it in front of this port.",
+                     host, config.security().apiKey() != null ? "the API key and all " : "all ");
+        }
     }
 
     /**
@@ -616,6 +791,28 @@ public class RenderingServer implements AutoCloseable {
      */
     public int port() {
         return app != null ? app.port() : -1;
+    }
+
+    /**
+     * The socket address the listener is actually bound to, read from the open server socket rather than
+     * from the configuration, or null when the server is not started. A wildcard bind reports an address
+     * for which {@link java.net.InetAddress#isAnyLocalAddress()} is true.
+     */
+    InetSocketAddress boundAddress() {
+        var current = app;
+        if (current == null) {
+            return null;
+        }
+        for (var connector : current.jettyServer().server().getConnectors()) {
+            if (connector instanceof ServerConnector sc && sc.getTransport() instanceof java.nio.channels.ServerSocketChannel ch) {
+                try {
+                    return (InetSocketAddress) ch.getLocalAddress();
+                } catch (java.io.IOException e) {
+                    return null;
+                }
+            }
+        }
+        return null;
     }
 
     /**
@@ -939,6 +1136,21 @@ public class RenderingServer implements AutoCloseable {
             metrics.put("builder", builderMetrics);
         }
 
+        // Backfill and build-retry metrics (Luciferase-n4pik)
+        var backfillMetrics = new java.util.HashMap<String, Object>();
+        backfillMetrics.put("runs", regionManager.backfillRuns());
+        backfillMetrics.put("buildsScheduled", regionManager.backfillBuildsScheduled());
+        backfillMetrics.put("lastRunBuildsScheduled", regionManager.lastBackfillScheduled());
+        backfillMetrics.put("regionsSkipped", regionManager.backfillRegionsSkipped());
+        metrics.put("backfill", backfillMetrics);
+        var streamer = regionStreamer;
+        if (streamer != null) {
+            var streamingMetrics = new java.util.HashMap<String, Object>();
+            streamingMetrics.put("buildRetriesExhausted", streamer.buildRetriesExhaustedCount());
+            streamingMetrics.put("backpressureSkips", streamer.backpressureSkipCount());
+            metrics.put("streaming", streamingMetrics);
+        }
+
         // Cache metrics
         if (regionCache != null) {
             var cacheStats = regionCache.getStats();
@@ -951,6 +1163,7 @@ public class RenderingServer implements AutoCloseable {
             cacheMetrics.put("caffeineMissRate", cacheStats.caffeineMissRate());
             cacheMetrics.put("caffeineEvictionCount", cacheStats.caffeineEvictionCount());
             cacheMetrics.put("memoryPressure", cacheStats.memoryPressure());
+            cacheMetrics.put("pinsRefused", regionCache.getPinsRefused());
             metrics.put("cache", cacheMetrics);
         }
 

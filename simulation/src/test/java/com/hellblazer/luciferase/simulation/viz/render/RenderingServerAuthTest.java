@@ -11,10 +11,7 @@ package com.hellblazer.luciferase.simulation.viz.render;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
-import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -43,9 +40,6 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class RenderingServerAuthTest {
 
-    private static final Logger log = LoggerFactory.getLogger(RenderingServerAuthTest.class);
-
-    private static final int MAX_START_ATTEMPTS = 10;
     private static final String API_KEY = "test-secret-key-12345";
     private static final String WRONG_API_KEY = "wrong-key-67890";
 
@@ -69,60 +63,20 @@ class RenderingServerAuthTest {
             1024.0f
         );
 
-        server = startOnOwnedPort(config, s -> { });
+        server = startServer(config, s -> { });
         port = server.port();
     }
 
     /**
-     * Start a server on a dynamic port that provably belongs to it.
-     * <p>
-     * Jetty binds the wildcard address, and macOS lets another process hold a listener on the same port
-     * at 127.0.0.1. The tests connect to {@code localhost}, which resolves to that other process, so
-     * a handshake or REST call can come back 404 from a server that is not ours (Luciferase-8znoq.65).
-     * Only that signature, a 404 from the server's own authenticated health endpoint, stops the server and
-     * starts a new one on a new port. Any other status, or a failed probe, fails at once as itself: an auth
-     * or health regression must not be reported as a port problem.
+     * Start a server on a dynamic port. The server binds loopback unless a bind host is configured, so no
+     * other process can hold the same port on 127.0.0.1 and answer the tests' requests in its place
+     * (Luciferase-8znoq.67).
      */
-    private static RenderingServer startOnOwnedPort(RenderingServerConfig config, Consumer<RenderingServer> beforeStart) {
-        int lastStatus = -1;
-        for (int attempt = 1; attempt <= MAX_START_ATTEMPTS; attempt++) {
-            var candidate = new RenderingServer(config);
-            beforeStart.accept(candidate);
-            candidate.start();
-            int status;
-            try {
-                status = probeHealth(candidate.port());
-            } catch (IOException | InterruptedException | RuntimeException e) {
-                candidate.stop();
-                if (e instanceof InterruptedException) {
-                    Thread.currentThread().interrupt();
-                }
-                throw new AssertionError("health probe on port " + candidate.port() + " failed: " + e, e);
-            }
-            if (status == 200) {
-                return candidate;
-            }
-            candidate.stop();
-            if (status != 404) {
-                throw new AssertionError("health probe returned " + status + ", expected 200 (port " + candidate.port() + ")");
-            }
-            lastStatus = status;
-            log.warn("Port {} is shared with another listener (probe status {}, attempt {}/{}); restarting on a new port",
-                     candidate.port(), status, attempt, MAX_START_ATTEMPTS);
-        }
-        throw new AssertionError("No dynamic port owned by the server after " + MAX_START_ATTEMPTS
-                                 + " attempts; last probe status " + lastStatus);
-    }
-
-    private static int probeHealth(int port) throws IOException, InterruptedException {
-        try (var client = HttpClient.newHttpClient()) {
-            var request = HttpRequest.newBuilder()
-                .uri(URI.create("http://localhost:" + port + "/api/health"))
-                .header("Authorization", "Bearer " + API_KEY)
-                .timeout(java.time.Duration.ofSeconds(5))
-                .GET().build();
-            return client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
-        }
+    private static RenderingServer startServer(RenderingServerConfig config, Consumer<RenderingServer> beforeStart) {
+        var server = new RenderingServer(config);
+        beforeStart.accept(server);
+        server.start();
+        return server;
     }
 
     @AfterEach
@@ -569,13 +523,13 @@ class RenderingServerAuthTest {
         assertEquals(10, unauthorizedCount.get(), "After successful auth, rate limiter should be reset");
     }
 
-    // ─────────── Browser-compatible credential path (Luciferase-fd59k) ───────────
+    // ─────────── Browser credential path (Luciferase-fd59k, Luciferase-x1was) ───────────
     //
-    // A browser WebSocket cannot set an Authorization header. The browser path carries the key in the
-    // Sec-WebSocket-Protocol offer: ["luciferase.bearer", base64url(apiKey)]. The server echoes the first
-    // protocol (the marker), never the key, and never reads the URL query.
+    // A browser WebSocket cannot set an Authorization header. The browser path is the ticket (below): the key
+    // itself is never accepted in the Sec-WebSocket-Protocol offer, where a proxy or a log would record it.
+    // The earlier ["luciferase.bearer", base64url(key)] form is refused at the handshake.
 
-    private static final String AUTH_MARKER = "luciferase.bearer";
+    private static final String LEGACY_MARKER = "luciferase.bearer";
 
     private static String b64url(String key) {
         return java.util.Base64.getUrlEncoder().withoutPadding()
@@ -645,14 +599,17 @@ class RenderingServerAuthTest {
         return a;
     }
 
+    /**
+     * The legacy form carried the key itself in a header a proxy or log records. It is refused whatever it carries
+     * (the right key, a wrong key, garbage), at the handshake: Javalin echoes the first offered protocol before auth
+     * runs, so the refusal must come first, and the client never gets a session.
+     */
     @Test
-    void testSubprotocolAuth_CorrectKeyAccepted() throws Exception {
-        var a = attempt("/ws/render", null, AUTH_MARKER, b64url(API_KEY));
-
-        assertEquals(-1, a.closeStatus.get(), "Browser-path credential must not be closed with 4003");
-        assertNotNull(a.reply, "Accepted session must answer the probe");
-        assertTrue(a.reply.contains("ERROR"), "Probe of unknown type yields an ERROR frame: " + a.reply);
-        assertEquals(AUTH_MARKER, a.negotiatedSubprotocol, "Server must echo the marker, never the key");
+    void testLegacyBearerSubprotocol_refusedAtTheHandshake_whateverItCarries() {
+        for (var token : List.of(b64url(API_KEY), b64url(WRONG_API_KEY), "not$base64")) {
+            assertThrows(java.util.concurrent.ExecutionException.class,
+                         () -> attempt("/ws/render", null, LEGACY_MARKER, token), "legacy offer with " + token);
+        }
     }
 
     @Test
@@ -661,23 +618,6 @@ class RenderingServerAuthTest {
 
         assertEquals(-1, a.closeStatus.get());
         assertNotNull(a.reply, "Header path must still authenticate non-browser clients");
-    }
-
-    @Test
-    void testSubprotocolAuth_WrongKeyRejected() throws Exception {
-        var a = attempt("/ws/render", null, AUTH_MARKER, b64url(WRONG_API_KEY));
-
-        assertEquals(4003, a.closeStatus.get());
-        assertEquals("Unauthorized", a.closeReason);
-        assertNull(a.reply);
-    }
-
-    @Test
-    void testSubprotocolAuth_MalformedTokenRejected() throws Exception {
-        var a = attempt("/ws/render", null, AUTH_MARKER, "not$base64");
-
-        assertEquals(4003, a.closeStatus.get());
-        assertEquals("Unauthorized", a.closeReason);
     }
 
     @Test
@@ -690,28 +630,419 @@ class RenderingServerAuthTest {
     }
 
     @Test
-    void testKeyOfferedBeforeMarker_HandshakeRejected() {
-        // Javalin echoes the FIRST offered protocol before auth runs, so [key, marker] would echo the key.
-        // The handshake must be refused instead.
+    void testBareKeyOffer_handshakeRejected() {
+        // Javalin echoes the FIRST offered protocol before auth runs, so a key offered first would be echoed.
+        // Any first protocol but the ticket marker is refused, and the key is never echoed.
         assertThrows(java.util.concurrent.ExecutionException.class,
-                     () -> attempt("/ws/render", null, b64url(API_KEY), AUTH_MARKER));
+                     () -> attempt("/ws/render", null, b64url(API_KEY)));
+        assertThrows(java.util.concurrent.ExecutionException.class,
+                     () -> attempt("/ws/render", null, API_KEY, "luciferase.ticket"));
+    }
+
+    // ─────────── Ticket path (Luciferase-x1was) ───────────
+    //
+    // The browser exchanges the key for a short-lived single-use ticket over REST, then offers
+    // ["luciferase.ticket", ticket] on the upgrade, so the long-lived key never rides in a WebSocket header.
+
+    private static final String TICKET_MARKER = "luciferase.ticket";
+    private static final java.util.regex.Pattern TICKET_JSON =
+        java.util.regex.Pattern.compile("\"ticket\"\\s*:\\s*\"([^\"]+)\"");
+
+    private HttpResponse<String> requestTicket(int onPort, String authHeader) throws Exception {
+        var builder = HttpRequest.newBuilder()
+            .uri(URI.create("http://localhost:" + onPort + "/api/ws-ticket"))
+            .POST(HttpRequest.BodyPublishers.noBody());
+        if (authHeader != null) {
+            builder.header("Authorization", authHeader);
+        }
+        return HttpClient.newHttpClient().send(builder.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private String obtainTicket() throws Exception {
+        var response = requestTicket(port, "Bearer " + API_KEY);
+        assertEquals(200, response.statusCode());
+        var m = TICKET_JSON.matcher(response.body());
+        assertTrue(m.find(), "response carries a ticket: " + response.body());
+        return m.group(1);
     }
 
     @Test
-    void testWrongKeyOnEitherPath_CountedOnceEach() throws Exception {
-        // 5 wrong via subprotocol + 5 wrong via header = 10 failures, each reported "Unauthorized";
-        // the 11th is the first to be blocked. A double count on either path would block earlier.
+    void testTicketEndpoint_requiresTheKey() throws Exception {
+        assertEquals(401, requestTicket(port, null).statusCode());
+        assertEquals(401, requestTicket(port, "Bearer " + WRONG_API_KEY).statusCode());
+    }
+
+    @Test
+    void testTicketEndpoint_issuesFreshTicketsAndForbidsCaching() throws Exception {
+        var response = requestTicket(port, "Bearer " + API_KEY);
+
+        assertEquals(200, response.statusCode());
+        assertEquals("no-store", response.headers().firstValue("Cache-Control").orElse(null));
+        assertTrue(response.body().contains("\"expiresInMs\":" + WebSocketTickets.TTL_MS), response.body());
+        assertFalse(response.body().contains(API_KEY), "the key is never echoed");
+        assertNotEquals(obtainTicket(), obtainTicket(), "every call issues a different ticket");
+    }
+
+    @Test
+    void testTicketAuth_validTicketAccepted_andOnlyTheMarkerIsEchoed() throws Exception {
+        var ticket = obtainTicket();
+
+        var a = attempt("/ws/render", null, TICKET_MARKER, ticket);
+
+        assertEquals(-1, a.closeStatus.get(), "a valid ticket must not be closed with 4003");
+        assertNotNull(a.reply, "an accepted session answers the probe");
+        assertEquals(TICKET_MARKER, a.negotiatedSubprotocol, "only the marker is echoed, never the ticket");
+    }
+
+    @Test
+    void testTicketAuth_isSingleUse() throws Exception {
+        var ticket = obtainTicket();
+
+        assertNotNull(attempt("/ws/render", null, TICKET_MARKER, ticket).reply, "first use is accepted");
+        var second = attempt("/ws/render", null, TICKET_MARKER, ticket);
+
+        assertEquals(4003, second.closeStatus.get(), "a spent ticket is refused");
+        assertEquals("Unauthorized", second.closeReason);
+        assertNull(second.reply);
+    }
+
+    @Test
+    void testTicketAuth_unknownTicketRejected() throws Exception {
+        var a = attempt("/ws/render", null, TICKET_MARKER, "no-such-ticket");
+
+        assertEquals(4003, a.closeStatus.get());
+        assertEquals("Unauthorized", a.closeReason);
+        assertNull(a.reply);
+    }
+
+    @Test
+    void testTicketAuth_theKeyIsNotATicket() throws Exception {
+        var a = attempt("/ws/render", null, TICKET_MARKER, API_KEY);
+
+        assertEquals(4003, a.closeStatus.get());
+        assertNull(a.reply);
+    }
+
+    @Test
+    void testTicketAuth_expiredTicketRejected() throws Exception {
+        var clock = new com.hellblazer.luciferase.common.time.TestClock(1_000L);
+        var config = new RenderingServerConfig(0, List.of(), 2, SecurityConfig.secure(API_KEY, false),
+                                               CacheConfig.testing(), BuildConfig.testing(), 1_000,
+                                               StreamingConfig.testing(), PerformanceConfig.testing(), 0.0f, 1024.0f);
+        var timed = startServer(config, s -> s.setClock(clock));
+        try {
+            var fresh = ticketFrom(requestTicket(timed.port(), "Bearer " + API_KEY));
+            var stale = ticketFrom(requestTicket(timed.port(), "Bearer " + API_KEY));
+            clock.advance(WebSocketTickets.TTL_MS);   // exactly the TTL: still valid
+            var atTheLimit = attemptOn(timed.port(), TICKET_MARKER, fresh);
+            assertNotNull(atTheLimit.reply, "a ticket is valid for the whole TTL");
+
+            clock.advance(1);                          // one ms past the TTL
+            var late = attemptOn(timed.port(), TICKET_MARKER, stale);
+            assertEquals(4003, late.closeStatus.get(), "an expired ticket is refused");
+            assertNull(late.reply);
+        } finally {
+            timed.stop();
+        }
+    }
+
+    private static String ticketFrom(HttpResponse<String> response) {
+        var m = TICKET_JSON.matcher(response.body());
+        assertTrue(m.find(), response.body());
+        return m.group(1);
+    }
+
+    /** {@link #attempt} against another server's port. */
+    private Attempt attemptOn(int otherPort, String... subprotocols) throws Exception {
+        var saved = port;
+        port = otherPort;
+        try {
+            return attempt("/ws/render", null, subprotocols);
+        } finally {
+            port = saved;
+        }
+    }
+
+    @Test
+    void testTicketOfferedBeforeMarker_HandshakeRejected() throws Exception {
+        var ticket = obtainTicket();
+
+        assertThrows(java.util.concurrent.ExecutionException.class,
+                     () -> attempt("/ws/render", null, ticket, TICKET_MARKER));
+    }
+
+    @Test
+    void testBadTickets_countTowardTheLockout_onTheSameLimiterAsKeys() throws Exception {
         for (int i = 0; i < 5; i++) {
-            var a = attempt("/ws/render", null, AUTH_MARKER, b64url("wrong-" + i));
-            assertEquals("Unauthorized", a.closeReason, "subprotocol attempt " + i);
+            assertEquals("Unauthorized", attempt("/ws/render", null, TICKET_MARKER, "bad-" + i).closeReason);
         }
         for (int i = 0; i < 5; i++) {
-            var a = attempt("/ws/render", "Bearer wrong-" + i);
-            assertEquals("Unauthorized", a.closeReason, "header attempt " + i);
+            assertEquals("Unauthorized", attempt("/ws/render", "Bearer wrong-" + i).closeReason);
         }
-        var eleventh = attempt("/ws/render", null, AUTH_MARKER, b64url("wrong-11"));
-        assertEquals(4003, eleventh.closeStatus.get());
+
+        var eleventh = attempt("/ws/render", null, TICKET_MARKER, "bad-11");
+
         assertEquals("Too many failed authentication attempts", eleventh.closeReason);
+        // The REST side shares the limiter, so even the ticket endpoint is now closed to this address.
+        assertEquals(429, requestTicket(port, "Bearer " + API_KEY).statusCode());
+    }
+
+    /** A refused legacy handshake never reaches onConnect, so it must not count toward the lockout. */
+    @Test
+    void testRefusedLegacyHandshakes_doNotCountTowardTheLockout() throws Exception {
+        for (int i = 0; i < 15; i++) {
+            assertThrows(java.util.concurrent.ExecutionException.class,
+                         () -> attempt("/ws/render", null, LEGACY_MARKER, b64url(API_KEY)));
+        }
+
+        assertNotNull(attempt("/ws/render", null, TICKET_MARKER, obtainTicket()).reply,
+                      "the address is not locked out by refused handshakes");
+    }
+
+    /** When both a ticket and a header are offered, the ticket decides: a bad ticket is not rescued by a good key. */
+    @Test
+    void testTicketTakesPrecedenceOverTheAuthorizationHeader() throws Exception {
+        var badTicketGoodKey = attempt("/ws/render", "Bearer " + API_KEY, TICKET_MARKER, "no-such-ticket");
+        assertEquals(4003, badTicketGoodKey.closeStatus.get());
+        assertNull(badTicketGoodKey.reply);
+
+        var goodTicketBadKey = attempt("/ws/render", "Bearer " + WRONG_API_KEY, TICKET_MARKER, obtainTicket());
+        assertNotNull(goodTicketBadKey.reply, "a valid ticket is accepted whatever the header says");
+    }
+
+    // ─────────── Ticket endpoint: refusal and CORS (Luciferase-x1was) ───────────
+
+    /**
+     * A refused request must not reach the endpoint. A Javalin before-handler that sets 401 and returns does not
+     * stop the endpoint from running, so without skipRemainingHandlers an unauthorized caller would still be
+     * handed a ticket in the body of a 401 response.
+     */
+    @Test
+    void testTicketEndpoint_unauthorizedCallerGetsNoTicket_andNoneIsIssued() throws Exception {
+        var none = requestTicket(port, null);
+        var wrong = requestTicket(port, "Bearer " + WRONG_API_KEY);
+
+        for (var response : List.of(none, wrong)) {
+            assertEquals(401, response.statusCode());
+            assertFalse(response.body().contains("ticket"), "no ticket in a refusal: " + response.body());
+        }
+        assertEquals(0, server.outstandingTickets(), "and none was issued behind the refusal");
+        assertEquals(1, requestCount(), "control: an authorized call issues exactly one");
+    }
+
+    /** A 401 carries the refusal only: none of the endpoint's data, for each REST endpoint, with no key and a wrong one. */
+    @Test
+    void testRefusedRestRequests_carryNoEndpointBody() throws Exception {
+        var client = HttpClient.newHttpClient();
+        // A marker that only each endpoint's own answer contains.
+        var endpointMarkers = java.util.Map.of("/api/health", "uptime", "/api/info", "regionLevel",
+                                               "/api/metrics", "builder");
+        for (var entry : endpointMarkers.entrySet()) {
+            for (var auth : new String[]{null, "Bearer " + WRONG_API_KEY}) {
+                var request = HttpRequest.newBuilder().uri(URI.create("http://localhost:" + port + entry.getKey())).GET();
+                if (auth != null) {
+                    request.header("Authorization", auth);
+                }
+                var response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+
+                assertEquals(401, response.statusCode(), entry.getKey());
+                assertFalse(response.body().contains(entry.getValue()), entry.getKey() + " leaked its data: " + response.body());
+                assertTrue(response.body().contains("Unauthorized"), entry.getKey() + ": " + response.body());
+            }
+        }
+        // Control: the same endpoints answer with their data for the right key.
+        for (var entry : endpointMarkers.entrySet()) {
+            var request = HttpRequest.newBuilder().uri(URI.create("http://localhost:" + port + entry.getKey()))
+                                     .header("Authorization", "Bearer " + API_KEY).GET().build();
+            var response = client.send(request, HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, response.statusCode(), entry.getKey());
+            assertTrue(response.body().contains(entry.getValue()), entry.getKey() + ": " + response.body());
+        }
+    }
+
+    private long requestCount() throws Exception {
+        obtainTicket();
+        return server.outstandingTickets();
+    }
+
+    private static final String VIEWER_ORIGIN = "http://localhost:18080";
+
+    private RenderingServer serverAllowing(List<String> origins) {
+        var config = new RenderingServerConfig(0, List.of(), 2, SecurityConfig.secure(API_KEY, false),
+                                               CacheConfig.testing(), BuildConfig.testing(), 1_000,
+                                               StreamingConfig.testing(), PerformanceConfig.testing(), 0.0f, 1024.0f)
+            .withAllowedOrigins(origins);
+        return startServer(config, s -> { });
+    }
+
+    private HttpResponse<String> ticketCall(int onPort, String method, String origin, String authHeader) throws Exception {
+        var builder = HttpRequest.newBuilder().uri(URI.create("http://localhost:" + onPort + "/api/ws-ticket"))
+                                 .method(method, HttpRequest.BodyPublishers.noBody());
+        if (origin != null) {
+            builder.header("Origin", origin);
+        }
+        if (authHeader != null) {
+            builder.header("Authorization", authHeader);
+        }
+        if ("OPTIONS".equals(method)) {
+            builder.header("Access-Control-Request-Method", "POST");
+            builder.header("Access-Control-Request-Headers", "authorization");
+        }
+        return HttpClient.newHttpClient().send(builder.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    /**
+     * The page's real arrangement: voxel-viewer.html is served by another server (a visualization server on its
+     * own port), so the fetch of the ticket is cross-origin. The browser sends a preflight with no credentials; it
+     * must be answered ahead of the key check, and only for an origin the operator listed.
+     */
+    @Test
+    void testTicketEndpoint_preflightFromAListedOrigin_isAnsweredWithoutAKey() throws Exception {
+        var cors = serverAllowing(List.of(VIEWER_ORIGIN));
+        try {
+            var response = ticketCall(cors.port(), "OPTIONS", VIEWER_ORIGIN, null);
+
+            assertEquals(204, response.statusCode());
+            assertEquals(VIEWER_ORIGIN, response.headers().firstValue("Access-Control-Allow-Origin").orElse(null));
+            assertEquals("POST", response.headers().firstValue("Access-Control-Allow-Methods").orElse(null));
+            assertTrue(response.headers().firstValue("Access-Control-Allow-Headers").orElse("")
+                               .toLowerCase().contains("authorization"));
+            assertTrue(response.headers().firstValue("Vary").orElse("").contains("Origin"));
+            assertEquals(0, cors.outstandingTickets(), "a preflight issues nothing");
+        } finally {
+            cors.stop();
+        }
+    }
+
+    @Test
+    void testTicketEndpoint_crossOriginPostWithTheKey_getsATicketAndTheOriginHeader() throws Exception {
+        var cors = serverAllowing(List.of(VIEWER_ORIGIN));
+        try {
+            var response = ticketCall(cors.port(), "POST", VIEWER_ORIGIN, "Bearer " + API_KEY);
+
+            assertEquals(200, response.statusCode());
+            assertEquals(VIEWER_ORIGIN, response.headers().firstValue("Access-Control-Allow-Origin").orElse(null),
+                         "without it the browser withholds the response from the page");
+            assertTrue(TICKET_JSON.matcher(response.body()).find());
+            // The ticket then opens a session, as the page would use it.
+            var ticket = ticketFrom(response);
+            assertNotNull(attemptOn(cors.port(), TICKET_MARKER, ticket).reply);
+        } finally {
+            cors.stop();
+        }
+    }
+
+    @Test
+    void testTicketEndpoint_originNotListed_getsNoCorsHeaders_andNoPreflightAnswer() throws Exception {
+        var cors = serverAllowing(List.of(VIEWER_ORIGIN));
+        try {
+            var preflight = ticketCall(cors.port(), "OPTIONS", "http://evil.example", null);
+            assertTrue(preflight.headers().firstValue("Access-Control-Allow-Origin").isEmpty());
+            assertEquals(401, preflight.statusCode(), "an unlisted origin's preflight meets the key check");
+
+            var post = ticketCall(cors.port(), "POST", "http://evil.example", "Bearer " + API_KEY);
+            assertTrue(post.headers().firstValue("Access-Control-Allow-Origin").isEmpty(),
+                       "the response is not readable by an unlisted page");
+            assertEquals(1, cors.outstandingTickets(), "a non-browser caller with the key still gets its ticket");
+        } finally {
+            cors.stop();
+        }
+    }
+
+    @Test
+    void testTicketEndpoint_noOriginsListed_isNeverCors() throws Exception {
+        var preflight = ticketCall(port, "OPTIONS", VIEWER_ORIGIN, null);
+        var post = ticketCall(port, "POST", VIEWER_ORIGIN, "Bearer " + API_KEY);
+
+        assertTrue(preflight.headers().firstValue("Access-Control-Allow-Origin").isEmpty());
+        assertTrue(post.headers().firstValue("Access-Control-Allow-Origin").isEmpty(),
+                   "by default only the server's own pages and non-browser clients can fetch a ticket");
+    }
+
+    @Test
+    void testOtherEndpoints_neverAnswerCors() throws Exception {
+        var cors = serverAllowing(List.of(VIEWER_ORIGIN));
+        try {
+            var request = HttpRequest.newBuilder().uri(URI.create("http://localhost:" + cors.port() + "/api/health"))
+                                     .header("Origin", VIEWER_ORIGIN).header("Authorization", "Bearer " + API_KEY)
+                                     .GET().build();
+            var response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
+
+            assertEquals(200, response.statusCode());
+            assertTrue(response.headers().firstValue("Access-Control-Allow-Origin").isEmpty(),
+                       "only the ticket endpoint is open to other origins");
+        } finally {
+            cors.stop();
+        }
+    }
+
+    /**
+     * A listed-origin preflight is answered early, and Origin is a header the client chooses, so an unauthenticated
+     * caller can send as many as it likes. They count against the general rate limiter (it runs before the CORS
+     * handler), not against the failed-attempt limiter, which they never reach.
+     */
+    @Test
+    void testPreflightsFromAListedOrigin_countAgainstTheGeneralRateLimiter() throws Exception {
+        var limited = new SecurityConfig(API_KEY, true, false, null, null, null, true, 5);
+        var config = new RenderingServerConfig(0, List.of(), 2, limited, CacheConfig.testing(), BuildConfig.testing(),
+                                               1_000, StreamingConfig.testing(), PerformanceConfig.testing(), 0.0f,
+                                               1024.0f).withAllowedOrigins(List.of(VIEWER_ORIGIN));
+        var cors = startServer(config, s -> { });
+        try {
+            for (int i = 0; i < 5; i++) {
+                assertEquals(204, ticketCall(cors.port(), "OPTIONS", VIEWER_ORIGIN, null).statusCode(), "preflight " + i);
+            }
+
+            var sixth = ticketCall(cors.port(), "OPTIONS", VIEWER_ORIGIN, null);
+
+            assertEquals(429, sixth.statusCode(), "past the limit the preflight is refused like any request");
+            assertTrue(sixth.headers().firstValue("Access-Control-Allow-Origin").isEmpty());
+        } finally {
+            cors.stop();
+        }
+    }
+
+    /** Preflights are not authentication failures: any number leaves the client able to authenticate. */
+    @Test
+    void testPreflights_doNotCountAsFailedAuthenticationAttempts() throws Exception {
+        var cors = serverAllowing(List.of(VIEWER_ORIGIN));
+        try {
+            for (int i = 0; i < 15; i++) {
+                assertEquals(204, ticketCall(cors.port(), "OPTIONS", VIEWER_ORIGIN, null).statusCode());
+            }
+
+            assertEquals(200, ticketCall(cors.port(), "POST", VIEWER_ORIGIN, "Bearer " + API_KEY).statusCode(),
+                         "the address is not locked out by preflights");
+        } finally {
+            cors.stop();
+        }
+    }
+
+    /** Both 429 refusals (blocked on arrival, and blocked by this very failure) carry the refusal only. */
+    @Test
+    void testRefusedRestRequests_429BranchesCarryNoEndpointBody() throws Exception {
+        var client = HttpClient.newHttpClient();
+        HttpResponse<String> eleventhFailure = null;
+        for (int i = 0; i < 11; i++) {
+            var request = HttpRequest.newBuilder().uri(URI.create("http://localhost:" + port + "/api/health"))
+                                     .header("Authorization", "Bearer " + WRONG_API_KEY + i).GET().build();
+            eleventhFailure = client.send(request, HttpResponse.BodyHandlers.ofString());
+        }
+        assertEquals(429, eleventhFailure.statusCode(), "the failure that crosses the limit is refused with 429");
+        assertFalse(eleventhFailure.body().contains("uptime"), eleventhFailure.body());
+        assertTrue(eleventhFailure.body().contains("Too many failed"), eleventhFailure.body());
+
+        // Now blocked on arrival, even with the right key.
+        for (var entry : java.util.Map.of("/api/health", "uptime", "/api/info", "regionLevel",
+                                          "/api/metrics", "builder").entrySet()) {
+            var request = HttpRequest.newBuilder().uri(URI.create("http://localhost:" + port + entry.getKey()))
+                                     .header("Authorization", "Bearer " + API_KEY).GET().build();
+            var response = client.send(request, HttpResponse.BodyHandlers.ofString());
+
+            assertEquals(429, response.statusCode(), entry.getKey());
+            assertFalse(response.body().contains(entry.getValue()), entry.getKey() + " leaked its data: " + response.body());
+            assertTrue(response.body().contains("Too many failed"), entry.getKey() + ": " + response.body());
+        }
     }
 
     // ─────────── WS ip-keyed limiter tests (Luciferase-7wzml.42 H1) ───────────
@@ -886,7 +1217,7 @@ class RenderingServerAuthTest {
             1_000, StreamingConfig.testing(), PerformanceConfig.testing(),
             0.0f, 1024.0f
         );
-        server = startOnOwnedPort(config, s -> s.setClock(testClock));
+        server = startServer(config, s -> s.setClock(testClock));
         port = server.port();
 
         var client = java.net.http.HttpClient.newHttpClient();
@@ -921,7 +1252,7 @@ class RenderingServerAuthTest {
         }
 
         var permissiveConfig = RenderingServerConfig.testing();  // Uses SecurityConfig.permissive()
-        server = startOnOwnedPort(permissiveConfig, s -> { });
+        server = startServer(permissiveConfig, s -> { });
         port = server.port();
 
         // When: Client connects with no Authorization header

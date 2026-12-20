@@ -19,7 +19,17 @@ final class HeldExecutor extends AbstractExecutorService {
     private final Queue<Runnable> held = new ConcurrentLinkedQueue<>();
     private volatile boolean shutdown;
 
-    @Override public void execute(Runnable command) { held.add(command); }
+    private volatile boolean rejecting;
+
+    /** From now on {@code execute} throws RejectedExecutionException, as a pool that has shut down does. */
+    void rejectNewTasks() { rejecting = true; }
+
+    @Override public void execute(Runnable command) {
+        if (rejecting) {
+            throw new java.util.concurrent.RejectedExecutionException("HeldExecutor is rejecting");
+        }
+        held.add(command);
+    }
 
     /** Number of builds waiting to run. */
     int heldCount() { return held.size(); }
@@ -32,6 +42,11 @@ final class HeldExecutor extends AbstractExecutorService {
         }
         r.run();
         return true;
+    }
+
+    /** Drop every held task without running it, as a pool does that is shut down before it reaches them. */
+    void discardAll() {
+        held.clear();
     }
 
     /** Run every held task on the calling thread, including tasks submitted while running. */

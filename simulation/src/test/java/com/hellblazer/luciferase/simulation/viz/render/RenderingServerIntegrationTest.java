@@ -44,7 +44,7 @@ class RenderingServerIntegrationTest {
     @Test
     void testEndToEndEntityStreamToRegionMapping() throws Exception {
         // Create mock upstream server that sends entity JSON
-        mockUpstream = Javalin.create().start(0);
+        mockUpstream = Javalin.create().start("127.0.0.1", 0);
         int upstreamPort = mockUpstream.port();
 
         mockUpstream.ws("/ws/entities", ws -> {
@@ -159,7 +159,7 @@ class RenderingServerIntegrationTest {
     @Test
     void testRegionBoundaryPrecisionIntegration_C3() throws Exception {
         // C3 CRITICAL FIX: Region boundary epsilon handling end-to-end
-        mockUpstream = Javalin.create().start(0);
+        mockUpstream = Javalin.create().start("127.0.0.1", 0);
         int upstreamPort = mockUpstream.port();
 
         // Send entities near region boundaries
@@ -227,8 +227,8 @@ class RenderingServerIntegrationTest {
     @Test
     void testMultipleUpstreamsIntegration() throws Exception {
         // Test multiple upstream servers with different entity ID prefixes (M4)
-        var upstream1 = Javalin.create().start(0);
-        var upstream2 = Javalin.create().start(0);
+        var upstream1 = Javalin.create().start("127.0.0.1", 0);
+        var upstream2 = Javalin.create().start("127.0.0.1", 0);
 
         upstream1.ws("/ws/entities", ws -> {
             ws.onConnect(ctx -> {
