@@ -90,6 +90,29 @@ srcc() {
   local f="$1/$2/src/test/java/$(echo "$3" | tr . /).java"; mkdir -p "$(dirname "$f")"; printf '%s\n' "$4" > "$f"
 }
 
+# modpom ROOT MODULE EXCLUDE... : ROOT/MODULE/pom.xml with a surefire <excludes> of its own
+# (which replaces the root pom's list, as in Maven); "-" instead of excludes writes none.
+modpom() {
+  local r="$1" m="$2" x=""; shift 2
+  mkdir -p "$r/$m"
+  for e in "$@"; do [ "$e" = - ] || x="$x<exclude>$e</exclude>"; done
+  { echo '<project><artifactId>m</artifactId><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><configuration>';
+    [ -n "${MODGROUPS:-}" ] && echo "<excludedGroups>$MODGROUPS</excludedGroups>"
+    [ -n "$x" ] && echo "<excludes>$x</excludes>"
+    echo '</configuration></plugin></plugins></build></project>'; } > "$r/$m/pom.xml"
+}
+# rootpom ROOT EXCLUDEDGROUPS EXCLUDE... : ROOT/pom.xml with a pluginManagement surefire entry.
+rootpom() {
+  local r="$1" g="$2" x=""; shift 2
+  for e in "$@"; do x="$x<exclude>$e</exclude>"; done
+  mkdir -p "$r"
+  cat > "$r/pom.xml" <<X
+<project><properties><test.excluded.groups>performance</test.excluded.groups></properties><build><pluginManagement><plugins><plugin>
+<artifactId>maven-surefire-plugin</artifactId><configuration><excludedGroups>$g</excludedGroups><excludes>$x</excludes></configuration>
+</plugin></plugins></pluginManagement></build></project>
+X
+}
+
 # ---- summarize --------------------------------------------------------------
 S="$TMP/s"; report "$S" alpha ATest 10 3; report "$S" alpha BTest 5 0; report "$S" beta CTest 4 0
 mkdir -p "$S/alpha/target/failsafe-reports"; cp "$S/alpha/target/surefire-reports/TEST-ATest.xml" "$S/alpha/target/failsafe-reports/TEST-ITest.xml"
@@ -143,7 +166,7 @@ expect "healthy run passes and prints the table" 0 'simulation +10 +1 +10 +0 +0 
 expect "table header names module, executed, floor" 0 'module +executed +skipped +floor' "$D/f.json" "$D/n.json"
 
 build rise; report "$D/j3" alpha XTest 40 0; rebuild_needs
-src "$D/src" alpha MissingTest with-tests
+src "$D/src" alpha XTest with-tests; src "$D/src" alpha ATest with-tests
 CF="$TMP/cf"; mkdir -p "$CF"
 printf 'A\talpha/src/test/java/NewTest.java\n' > "$CF/test.txt"
 printf 'D\talpha/src/test/java/GoneTest.java\n' > "$CF/deleted.txt"
@@ -301,6 +324,7 @@ expectx "an invalid base file is exit 2" 2 'must be' lowered --floors "$LB/same.
 
 # ---- classes CI is expected not to run are filtered; the rest is actionable ---
 build filt; floors "$D/f.json" simulation=10 alpha=99 beta=3
+MODGROUPS='performance | memory-intensive | javafx' modpom "$D/src" alpha '**/*Benchmark*.java' '**/*PerformanceTest.java' '**/integration/multiprocess/**/*Test.java'
 src "$D/src" alpha RealMissingTest with-tests
 srcc "$D/src" alpha AbstractBaseTest 'abstract class AbstractBaseTest { @Test void t() {} }'
 srcc "$D/src" alpha PerfCaseTest '@Tag("performance")
@@ -315,7 +339,10 @@ class ProcTest { @Test void t() {} }'
 srcc "$D/src" alpha BaseTagged '@Tag("javafx")
 abstract class BaseTagged { }'
 srcc "$D/src" alpha InheritsTagTest 'class InheritsTagTest extends BaseTagged { @Test void t() {} }'
-srcc "$D/src" alpha MethodTagTest 'class MethodTagTest { @Tag("performance") @Test void t() {} }'
+srcc "$D/src" alpha MethodTagTest 'class MethodTagTest { @Tag("performance") @Test void a() {} @Test void b() {} }'
+srcc "$D/src" alpha AllTaggedTest 'class AllTaggedTest { @Test @Tag("performance") void a() {}
+  @Tag("performance")
+  @ParameterizedTest void b() {} }'
 srcc "$D/src" alpha SkipsItselfTest '@EnabledIfEnvironmentVariable(named = "X", matches = "1")
 class SkipsItselfTest { @Test void t() {} }'
 srcc "$D/src" alpha AssumingTest 'class AssumingTest { @Test void t() { assumeTrue(false); } }'
@@ -326,7 +353,7 @@ FA=(check --floors "$D/f.json" --needs "$D/n.json" --src-root "$D/src")
 expectx "a real missing class is listed" 1 'no report in any job \(2\): MethodTagTest, RealMissingTest' "${FA[@]}"
 expectx "abstract, class-level performance, memory-intensive, @Disabled, Benchmark, non-matching name, multiprocess and an inherited tag are not listed" 1 '!no report in any job[^:]*: .*(AbstractBase|PerfCase|MemCase|DisabledCase|MyBenchmark|SomeChecks|ProcTest|InheritsTag)' "${FA[@]}"
 expectx "a method-level tag does not hide the class" 1 'no report in any job \(2\): MethodTagTest' "${FA[@]}"
-expectx "the output says how many expected-absent classes were filtered, with the reasons" 1 'left out as not expected to run in CI \(10\): 1 @Disabled, 1 abstract' "${FA[@]}"
+expectx "the output says how many expected-absent classes were filtered, with the reasons" 1 'left out as not expected to run in CI \(11\): 1 @Disabled, 1 abstract' "${FA[@]}"
 expectx "executed-nothing list skips classes that skip themselves by condition or assumption" 1 'executed 0 tests \(1\): p\.q\.PkgTest' "${FA[@]}"
 expectx "classes that skip themselves are counted among the filtered ones" 1 '2 skips itself by condition' "${FA[@]}"
 
@@ -354,6 +381,94 @@ srcc "$D/src" alpha von.RecoveryFileTest 'package von;
 class RecoveryDeclTest { @Test void t() {} }'
 rebuild_needs
 expectx "a declared class with no report is named by its declared name" 1 'no report in any job \(1\): von\.RecoveryDeclTest' check --floors "$D/f.json" --needs "$D/n.json" --src-root "$D/src"
+
+
+# ---- a class that stopped running fails the run at any total (Luciferase-8y5eb) ----
+# alpha is exactly at its floor (3 + 5 = 8) and the source has a third class with no report.
+build lost; floors "$D/f.json" simulation=10 alpha=8 beta=3
+report "$D/j3" alpha ATest 3 0; report "$D/j3" alpha XTest 5 0; rebuild_needs
+# rebuild: mk wrote ATest 8; replace it by the two classes above
+rm -f "$D/j3/alpha/target/surefire-reports/TEST-ATest.xml"; report "$D/j3" alpha ATest 3 0; rebuild_needs
+src "$D/src" alpha ATest with-tests; src "$D/src" alpha XTest with-tests; src "$D/src" alpha BTest with-tests
+LO=(check --floors "$D/f.json" --needs "$D/n.json" --src-root "$D/src")
+expectx "at the floor, a class with no report fails the run and is named" 1 "^FAIL: module 'alpha': 1 test class.*have no surefire report in any job.*: BTest" "${LO[@]}"
+expectx "at the floor: the table still says ok (the totals hide the lost class)" 1 'alpha +8 +0 +8 +0 +0 +ok' "${LO[@]}"
+expectx "at the floor: the run counts the classes it examined" 1 'test classes in the sources .*alpha=3/2/0/1' "${LO[@]}"
+expectx "at the floor: other modules are not blamed" 1 "!module 'beta': 1 test class|module 'simulation': 1 test class" "${LO[@]}"
+rm -f "$D/src/alpha/src/test/java/BTest.java"
+expectx "at the floor, with every source class run, the run passes" 0 'check-test-floors: OK' "${LO[@]}"
+srcc "$D/src" alpha AbsBaseTest 'abstract class AbsBaseTest { @Test void t() {} }'
+srcc "$D/src" alpha ContractTest 'interface ContractTest { @Test default void t() {} }'
+srcc "$D/src" alpha OuterOnlyTest 'class OuterOnlyTest { @Nested class Inner { @Test void t() {} } }'
+report "$D/j3" alpha 'OuterOnlyTest$Inner' 0 0; rebuild_needs
+expectx "abstract classes, interfaces and a class run only through its @Nested class need no report" 0 'check-test-floors: OK' "${LO[@]}"
+srcc "$D/src" alpha CommentedOutTest '// @Test void t() {}
+/* @Test */ class CommentedOutTest { }'
+expectx "a @Test inside a comment does not make a test class" 0 'check-test-floors: OK' "${LO[@]}"
+
+# comments before the class do not hide it (F2)
+build cmt; floors "$D/f.json" simulation=10 alpha=8 beta=3; rebuild_needs
+src "$D/src" alpha ATest with-tests
+srcc "$D/src" alpha DocTagTest '/**
+ * Not tagged: @Tag("performance") is only mentioned here. @Disabled("also only mentioned")
+ */
+// @Tag("performance")
+class DocTagTest { @Test void t() {} }'
+expectx "a @Tag or @Disabled in a comment before the class does not hide a class that runs" 1 "module 'alpha': 1 test class.*: DocTagTest" check --floors "$D/f.json" --needs "$D/n.json" --src-root "$D/src"
+
+# the effective surefire configuration is read per module (F1, F3)
+build scope; floors "$D/f.json" simulation=10 alpha=8 beta=3
+rm -rf "$D/j1" "$D/j2" "$D/j3"; report "$D/j1" sim OKTest 5 0; report "$D/j1" lib OKTest 5 0; report "$D/j1" render OKTest 5 0
+needs "$D/n.json" "j1=$(summ "$D/j1" j1)"; floors "$D/f.json" sim=5 lib=5 render=5
+rootpom "$D/src" '${test.excluded.groups}' '**/*PerformanceTest.java' '**/*$*'
+modpom "$D/src" sim '**/integration/multiprocess/**/*Test.java' '**/*$*'
+mkdir -p "$D/src/render"
+cat > "$D/src/render/pom.xml" <<'X'
+<project><properties><render.excludedGroups></render.excludedGroups></properties><build><plugins><plugin>
+<artifactId>maven-surefire-plugin</artifactId><configuration>
+<excludedGroups>${test.excluded.groups}${render.excludedGroups}</excludedGroups></configuration></plugin></plugins></build></project>
+X
+mkdir -p "$D/src/.github/workflows"
+printf 'jobs:\n  t:\n    steps:\n      - run: ./mvnw surefire:test -pl lib,render "-Drender.excludedGroups= | memory-intensive" --file pom.xml\n' > "$D/src/.github/workflows/maven.yml"
+for m in sim lib render; do
+  src "$D/src" $m OKTest with-tests
+  srcc "$D/src" $m FooPerformanceTest 'class FooPerformanceTest { @Test void t() {} }'
+  srcc "$D/src" $m MemTest '@Tag("memory-intensive") class MemTest { @Test void t() {} }'
+done
+SC=(check --floors "$D/f.json" --needs "$D/n.json" --src-root "$D/src")
+expectx "a filename exclude of the root pom is not applied to a module whose own <excludes> replace it" 1 "module 'sim': .*FooPerformanceTest" "${SC[@]}"
+expectx "a module that inherits the root excludes does not report its *PerformanceTest" 1 "!module 'lib': .*FooPerformanceTest|module 'render': .*FooPerformanceTest" "${SC[@]}"
+expectx "a tag excluded only by one module's command-line group is reported in the others" 1 "module 'sim': .*MemTest" "${SC[@]}"
+expectx "the same tag is not reported in the module the workflow excludes it for" 1 "!module 'render': .*MemTest" "${SC[@]}"
+expectx "and a module on the root groups reports it" 1 "module 'lib': 1 test class.*MemTest" "${SC[@]}"
+
+# a base class's tag is looked up by its fully qualified name (two bases of one simple name)
+build base2; floors "$D/f.json" simulation=10 alpha=8 beta=3; rebuild_needs
+src "$D/src" alpha ATest with-tests
+rootpom "$D/src" '${test.excluded.groups}' '**/*$*'
+srcc "$D/src" alpha p1.Base 'package p1;
+@Tag("performance")
+public abstract class Base { }'
+srcc "$D/src" alpha p2.Base 'package p2;
+public abstract class Base { }'
+srcc "$D/src" alpha p1.TaggedChildTest 'package p1;
+class TaggedChildTest extends Base { @Test void t() {} }'
+srcc "$D/src" alpha p2.PlainChildTest 'package p2;
+class PlainChildTest extends Base { @Test void t() {} }'
+srcc "$D/src" alpha p3.ImportChildTest 'package p3;
+import p1.Base;
+class ImportChildTest extends Base { @Test void t() {} }'
+expectx "an inherited tag is found through the package and the import of the base class" 1 "module 'alpha': 1 test class.*: p2\.PlainChildTest\." check --floors "$D/f.json" --needs "$D/n.json" --src-root "$D/src"
+
+# non-ASCII path in `git diff --name-status` (quoted by git) is still a pom.xml (strict)
+build quoted; floors "$D/f.json" simulation=10 alpha=8 beta=3; report "$D/j3" alpha XTest 40 0; rebuild_needs
+printf 'M\t"alpha/b\\303\\244/pom.xml"\n' > "$D/chg.txt"
+expectx "a quoted non-ASCII pom.xml path counts as a pom change: an above-floor count fails" 1 "^FAIL: module 'alpha' executed 48" check --floors "$D/f.json" --needs "$D/n.json" --src-root "$D/nosrc" --changed "$D/chg.txt"
+
+# a floored module that has reports but no test source in the tree examined nothing
+build vac; floors "$D/f.json" simulation=10 alpha=8 beta=3; rebuild_needs
+rootpom "$D/src" '${test.excluded.groups}' '**/*$*'; src "$D/src" alpha ATest with-tests
+expectx "with a root pom, a module with executed tests and no test source fails (the class check saw nothing)" 1 "module 'beta' has 3 executed tests but the scan found no test class" check --floors "$D/f.json" --needs "$D/n.json" --src-root "$D/src"
 
 # ---- inputs -----------------------------------------------------------------
 build badf; rebuild_needs; echo '{"modules": {}}' > "$D/f.json"
