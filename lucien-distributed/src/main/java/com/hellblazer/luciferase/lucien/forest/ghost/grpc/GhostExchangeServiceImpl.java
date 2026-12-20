@@ -307,7 +307,8 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
         // one message at a time and in order, with gRPC flow control (Luciferase-06ujn); built here because it turns
         // auto-request off
         var messages = new SerialMessages<GhostUpdate>(responseObserver, virtualExecutor,
-                                                       update -> processStreamUpdate(session, update));
+                                                       update -> processStreamUpdate(session, update),
+                                                       () -> releaseStream(sessionId));
         return new StreamObserver<GhostUpdate>() {
             @Override
             public void onNext(GhostUpdate update) {
@@ -503,6 +504,15 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
         }
     }
     
+    /** Releases a stream's session; true when this call did, so the stream was still active. */
+    private boolean releaseStream(String sessionId) {
+        if (activeStreams.remove(sessionId) != null) {
+            activeStreamCount.decrementAndGet();
+            return true;
+        }
+        return false;
+    }
+
     /**
      * Processes a streaming ghost update.
      */
@@ -522,6 +532,7 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
                 // remove also lets only one of several concurrent tasks terminate the stream
                 if (activeStreams.remove(session.sessionId) != null) {
                     activeStreamCount.decrementAndGet();
+                    rejectedCount.incrementAndGet();
                     session.responseObserver.onError(RankBounds.invalid("owner_rank", carried.getOwnerRank(), maxRank));
                 }
                 return;

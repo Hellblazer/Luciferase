@@ -370,6 +370,98 @@ class GhostSyncVONIntegrationTest {
         assertTrue(vonNode.neighbors().contains(first) || vonNode.neighbors().contains(second));
     }
 
+    @SuppressWarnings("unchecked")
+    private static BubbleGhostManager<TestEntityID, String> mockManager() {
+        return org.mockito.Mockito.mock(BubbleGhostManager.class);
+    }
+
+    @Test
+    void testTheManagerIsNotCalledWhileTheAdmissionLockIsHeld() throws Exception {
+        var manager = mockManager();
+        var gated = new GhostSyncVONIntegration(vonNode, manager, neighborIndex, id -> true);
+        var other = UUID.randomUUID();
+        var nested = new java.util.concurrent.atomic.AtomicReference<Thread>();
+        var first = new java.util.concurrent.atomic.AtomicBoolean(true);
+        org.mockito.Mockito.doAnswer(invocation -> {
+            if (first.compareAndSet(true, false)) {
+                // the manager, called from inside an admission, admits another id from a second thread and waits for it
+                var thread = Thread.ofVirtual().start(() -> gated.onGhostBatchReceived(other));
+                nested.set(thread);
+                thread.join(5_000);
+            }
+            return null;
+        }).when(manager).onVONNeighborAdded(org.mockito.ArgumentMatchers.any());
+
+        gated.onGhostBatchReceived(UUID.randomUUID());
+
+        assertFalse(nested.get().isAlive(), "the second admission finished while the manager was running: the lock was free");
+        assertTrue(vonNode.neighbors().contains(other));
+    }
+
+    @Test
+    void testConcurrentMovesCannotExceedTheBound() throws Exception {
+        var manager = mockManager();
+        int bound = 3;
+        var bounded = new GhostSyncVONIntegration(vonNode, manager, neighborIndex, id -> true, bound, Clock.system());
+        for (int i = 0; i < 8; i++) {
+            boundaryNeighborAt(11, 0, 0);
+        }
+        var here = new javax.vecmath.Point3d(vonNode.position());
+        int threads = 8;
+        var start = new java.util.concurrent.CountDownLatch(1);
+        var done = new java.util.concurrent.CountDownLatch(threads);
+        for (int i = 0; i < threads; i++) {
+            Thread.ofVirtual().start(() -> {
+                try {
+                    start.await();
+                    bounded.onVONMove(here);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    done.countDown();
+                }
+            });
+        }
+        start.countDown();
+        assertTrue(done.await(30, java.util.concurrent.TimeUnit.SECONDS));
+
+        assertEquals(bound, vonNode.neighbors().size(), "eight candidates, eight movers, a bound of three");
+        org.mockito.Mockito.verify(manager, org.mockito.Mockito.times(bound))
+                           .onVONNeighborAdded(org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    void testALeaveWaitsForAnAdmissionInProgressAndRemovesItsNeighbor() throws Exception {
+        var manager = mockManager();
+        var member = UUID.randomUUID();
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var gated = new GhostSyncVONIntegration(vonNode, manager, neighborIndex, id -> {
+            entered.countDown();
+            try {
+                release.await(30, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return true;
+        });
+        var admission = Thread.ofVirtual().start(() -> gated.onGhostBatchReceived(member));
+        assertTrue(entered.await(30, java.util.concurrent.TimeUnit.SECONDS), "the admission is inside its lock");
+
+        var leave = Thread.ofVirtual().start(gated::onVONLeave);
+        leave.join(200);
+        assertTrue(leave.isAlive(), "the leave waits for the admission that holds the lock");
+
+        release.countDown();
+        admission.join(30_000);
+        leave.join(30_000);
+
+        assertTrue(vonNode.neighbors().isEmpty(), "the admission came wholly before the leave, so the leave removed it");
+        var order = org.mockito.Mockito.inOrder(manager);
+        order.verify(manager).onVONNeighborAdded(member);
+        order.verify(manager, org.mockito.Mockito.atLeastOnce()).onVONNeighborRemoved(member);
+    }
+
     @Test
     void testAMemberIsAdmittedAfterAttackersTriedToFillTheTable() {
         var members = new java.util.HashSet<UUID>();

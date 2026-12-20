@@ -13,6 +13,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Predicate;
@@ -248,11 +249,18 @@ public class GhostSyncVONIntegration {
      * This ensures no stale ghost relationships remain after the bubble is gone.
      */
     public void onVONLeave() {
-        var neighbors = new ArrayList<>(vonNode.neighbors());
+        List<UUID> neighbors;
+        synchronized (admission) {
+            // under the admission lock, so an admission is wholly before the leave (and is removed by it) or wholly
+            // after it; the manager is told after the lock is released
+            neighbors = new ArrayList<>(vonNode.neighbors());
+            for (var neighborId : neighbors) {
+                vonNode.removeNeighbor(neighborId);
+            }
+        }
         log.debug("VON LEAVE: Cleaning up {} ghost relationships", neighbors.size());
 
         for (var neighborId : neighbors) {
-            vonNode.removeNeighbor(neighborId);
             ghostManager.onVONNeighborRemoved(neighborId);
             log.debug("Removed neighbor {} and cleaned up ghost state", neighborId);
         }
@@ -315,6 +323,11 @@ public class GhostSyncVONIntegration {
             vonNode.addNeighbor(bubbleId);
         }
         ghostManager.onVONNeighborAdded(bubbleId);
+        if (!vonNode.neighbors().contains(bubbleId)) {
+            // a leave removed the neighbor between the add and this notification: the manager must not keep it
+            ghostManager.onVONNeighborRemoved(bubbleId);
+            return false;
+        }
         return true;
     }
 

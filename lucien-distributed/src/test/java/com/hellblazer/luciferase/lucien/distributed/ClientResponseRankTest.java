@@ -202,6 +202,57 @@ class ClientResponseRankTest {
     }
 
     @Test
+    void aBatchedRefinementResponseWithABadRankCompletesTheFutureExceptionally() throws Exception {
+        startBalance();
+        refinement.set(RefinementResponse.newBuilder().setRequesterRank(1).setResponderRank(MAX_RANK + 1).build());
+        var bad = balanceClient.requestRefinementBatched(2, 1L, 1, 0, List.of());
+        var failure = assertThrows(java.util.concurrent.ExecutionException.class,
+                                   () -> bad.get(30, java.util.concurrent.TimeUnit.SECONDS));
+        assertTrue(failure.getCause() instanceof IllegalStateException, "the rank check rejected it: " + failure);
+
+        refinement.set(RefinementResponse.newBuilder().setRequesterRank(1).setResponderRank(MAX_RANK).build());
+        var good = balanceClient.requestRefinementBatched(2, 1L, 1, 0, List.of());
+        assertEquals(MAX_RANK, good.get(30, java.util.concurrent.TimeUnit.SECONDS).getResponderRank(),
+                     "the same request with the rank in range completes");
+    }
+
+    @Test
+    void aStreamedStatisticsMessageWithAMapKeyOutOfRangeIsDroppedAndReportedToTheErrorHandler() throws Exception {
+        startBalance();
+        var delivered = new java.util.concurrent.LinkedBlockingQueue<BalanceStatistics>();
+        var errors = new java.util.concurrent.LinkedBlockingQueue<Throwable>();
+
+        balanceStats.set(BalanceStatistics.newBuilder().putRefinementsPerRank(MAX_RANK + 1, 1).build());
+        balanceClient.startStreaming(2, delivered::add, errors::add);
+        var error = errors.poll(30, java.util.concurrent.TimeUnit.SECONDS);
+        assertTrue(error instanceof IllegalStateException, "the stream message was rejected: " + error);
+        assertTrue(delivered.isEmpty(), "and not handed to the update handler");
+
+        balanceStats.set(BalanceStatistics.newBuilder().putRefinementsPerRank(MAX_RANK, 1).build());
+        balanceClient.startStreaming(2, delivered::add, errors::add);
+        assertNotNull(delivered.poll(30, java.util.concurrent.TimeUnit.SECONDS),
+                      "the same message with the key in range is delivered");
+    }
+
+    @Test
+    void theBalanceClientRefusesAResponseOverTheInboundMessageBound() throws Exception {
+        startBalance();
+        var inBound = "x".repeat(1 << 20);
+        var overBound = "x".repeat(
+            com.hellblazer.luciferase.common.grpc.GrpcServerHardening.DEFAULT_MAX_INBOUND_MESSAGE_BYTES + 1);
+        refinement.set(RefinementResponse.newBuilder().setRequesterRank(1).setResponderRank(2)
+                                         .addGhostElements(GhostElement.newBuilder().setEntityId(inBound)
+                                                                       .setOwnerRank(0)).build());
+        assertNotNull(balanceClient.requestRefinement(2, 1L, 1, 0, List.of()), "a response inside the bound arrives");
+
+        refinement.set(RefinementResponse.newBuilder().setRequesterRank(1).setResponderRank(2)
+                                         .addGhostElements(GhostElement.newBuilder().setEntityId(overBound)
+                                                                       .setOwnerRank(0)).build());
+        assertNull(balanceClient.requestRefinement(2, 1L, 1, 0, List.of()),
+                   "a response over the bound is refused by the client's channel");
+    }
+
+    @Test
     void aClientBuiltWithoutABoundUsesTheDefault() throws Exception {
         startGhost();
         var discovery = discovery(ghostServer.getPort());
@@ -251,6 +302,15 @@ class ClientResponseRankTest {
                                                            StreamObserver<BalanceStatistics> out) {
                     out.onNext(balanceStats.get());
                     out.onCompleted();
+                }
+                @Override public StreamObserver<BalanceStatistics> streamBalanceUpdates(
+                    StreamObserver<BalanceStatistics> out) {
+                    out.onNext(balanceStats.get());
+                    return new StreamObserver<>() {
+                        @Override public void onNext(BalanceStatistics value) { }
+                        @Override public void onError(Throwable t) { }
+                        @Override public void onCompleted() { out.onCompleted(); }
+                    };
                 }
             }).build().start();
         var endpoints = Map.of(2, "localhost:" + balanceServer.getPort());

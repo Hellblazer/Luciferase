@@ -18,7 +18,6 @@
 package com.hellblazer.luciferase.lucien.distributed;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
@@ -81,14 +80,16 @@ public final class TestCertificates {
         }
         command.addAll(List.of("-dname", "CN=" + commonName, "-validity", "2", "-storetype", "PKCS12", "-keystore",
                                keystore.toString(), "-storepass", PASSWORD, "-keypass", PASSWORD));
-        var process = new ProcessBuilder(command).redirectErrorStream(true).start();
-        String output;
-        try (InputStream in = process.getInputStream()) {
-            output = new String(in.readAllBytes());
-        }
-        if (!process.waitFor(60, TimeUnit.SECONDS) || process.exitValue() != 0) {
+        // keytool writes to a file, so the 60 second limit below applies to a hung keytool; reading its pipe first
+        // would block until it exited
+        var log = workDir.resolve(commonName + ".keytool.log");
+        var process = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        if (!process.waitFor(60, TimeUnit.SECONDS)) {
             process.destroyForcibly();
-            throw new IOException("keytool failed: " + output);
+            throw new IOException("keytool did not finish in 60 seconds: " + Files.readString(log));
+        }
+        if (process.exitValue() != 0) {
+            throw new IOException("keytool failed: " + Files.readString(log));
         }
         var store = KeyStore.getInstance("PKCS12");
         try (var in = Files.newInputStream(keystore)) {

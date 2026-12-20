@@ -53,14 +53,18 @@ import java.util.Objects;
  * member leaves the active view, which Fireflies decides and this class does not bound.
  * <ul>
  *   <li>A server rejects the next call of a departed member at once.</li>
- *   <li>A server closes a departed member's open stream within one second of the stream's next message; an idle open
- *       stream is closed when its connection ends: on a server built by {@code TlsTransport}, 5 to 6 minutes after
- *       the connection opened (a connection age of 5 minutes with the 90% to 110% jitter grpc-netty-shaded applies,
- *       plus 30 seconds' grace). On a server not built by {@code TlsTransport} an idle open stream is not bounded.</li>
+ *   <li>A server closes a departed member's open stream, with or without traffic, within 1.25 seconds: the
+ *       interceptor verifies each open call again at most once a second, on its messages and on a timer, and a message
+ *       that arrives inside that window can still be served. This holds on a server not built by
+ *       {@code TlsTransport} too. Separately, a server built by {@code TlsTransport} closes each connection after a
+ *       connection age of 5 minutes with the 90% to 110% jitter grpc-netty-shaded applies, plus 30 seconds' grace, so a
+ *       stream still open ends 5 to 6 minutes after its connection opened; that is a connection limit and not part of
+ *       the window.</li>
  *   <li>A client built on {@code TlsTransport.channelBuilder} refuses a server that left the view on its next call,
  *       whether or not that server closes the connection, and cancels that server's open calls within about a second;
- *       it then refuses every call for two seconds and invalidates its cached TLS sessions, so it dials again with a
- *       full handshake. The pre-call check follows the last server to answer on the channel: use one channel per server.</li>
+ *       a call that races a refusal can still send its stream-creation frame before it is cancelled. It then refuses
+ *       every call for two seconds and invalidates its cached TLS sessions, so it dials again with a full handshake.
+ *       The pre-call check follows the server the channel's last call went to: use one channel per server.</li>
  *   <li>The client keeps TLS sessions for one second only, so each reconnect after that pays a full handshake.</li>
  * </ul>
  *
@@ -115,7 +119,7 @@ public final class FirefliesGrpcSecurity {
         var key = provisioned.getPrivateKey();
 
         var verifier = new FirefliesPeerVerifier(kerl, digest -> isActive(view, digest), clock);
-        return new MemberTransport(GrpcCredentialFactory.serverAuth(key, certificate, verifier),
+        return new MemberTransport(GrpcCredentialFactory.serverAuth(key, certificate, verifier, clock),
                                    GrpcCredentialFactory.mtlsChannel(key, certificate, verifier), certificate);
     }
 

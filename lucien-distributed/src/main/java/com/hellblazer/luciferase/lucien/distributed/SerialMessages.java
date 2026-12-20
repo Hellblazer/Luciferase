@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.lucien.distributed;
 
+import io.grpc.Status;
 import io.grpc.stub.ServerCallStreamObserver;
 import io.grpc.stub.StreamObserver;
 import org.slf4j.Logger;
@@ -27,6 +28,7 @@ import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -38,6 +40,10 @@ import java.util.function.Consumer;
  * auto-request is turned off, one message is requested at the start and one more after each message has been handled,
  * so a client that sends faster than the handler runs is held back by gRPC's own flow control and nothing queues here.
  * With any other observer (a test calling the service directly) the messages queue, still one at a time and in order.
+ *
+ * <p>A handler that throws ends the stream. Both service handlers catch their own exceptions, so what reaches this
+ * class is an {@link Error} or a bug: the stream's session is released, the queued messages are dropped, the client
+ * gets {@code INTERNAL}, and later messages are ignored; an {@code Error} is rethrown after that.
  *
  * @param <T> the message type
  * @author hal.hildebrand
@@ -51,6 +57,17 @@ public final class SerialMessages<T> {
     private final Executor                    executor;
     private final Consumer<T>                 handler;
     private final ServerCallStreamObserver<?> flow;
+    private final StreamObserver<?>           responseObserver;
+    private final BooleanSupplier             release;
+    private final AtomicBoolean               failed = new AtomicBoolean();
+
+    /**
+     * As {@link #SerialMessages(StreamObserver, Executor, Consumer, BooleanSupplier)}, where releasing the session is
+     * not needed and the stream is always the caller's to end.
+     */
+    public SerialMessages(StreamObserver<?> responseObserver, Executor executor, Consumer<T> handler) {
+        this(responseObserver, executor, handler, () -> true);
+    }
 
     /**
      * Must be created inside the service method that returns the request observer, before it returns, because it turns
@@ -58,12 +75,18 @@ public final class SerialMessages<T> {
      *
      * @param responseObserver the stream's response observer
      * @param executor         runs the handler
-     * @param handler          handles one message; an exception it throws is logged and the stream goes on
+     * @param handler          handles one message; one that throws ends the stream with {@code INTERNAL}
+     * @param release          releases the stream's session when the handler throws, before the client is told; it
+     *                         returns false when the stream was already ended by someone else, and then the client is
+     *                         not told again
      */
-    public SerialMessages(StreamObserver<?> responseObserver, Executor executor, Consumer<T> handler) {
+    public SerialMessages(StreamObserver<?> responseObserver, Executor executor, Consumer<T> handler,
+                          BooleanSupplier release) {
         this.executor = Objects.requireNonNull(executor, "executor");
         this.handler = Objects.requireNonNull(handler, "handler");
-        if (Objects.requireNonNull(responseObserver, "responseObserver") instanceof ServerCallStreamObserver<?> call) {
+        this.release = Objects.requireNonNull(release, "release");
+        this.responseObserver = Objects.requireNonNull(responseObserver, "responseObserver");
+        if (responseObserver instanceof ServerCallStreamObserver<?> call) {
             call.disableAutoRequest();
             call.request(1);
             this.flow = call;
@@ -74,6 +97,9 @@ public final class SerialMessages<T> {
 
     /** Takes a message from the stream. */
     public void offer(T message) {
+        if (failed.get()) {
+            return;
+        }
         queue.add(message);
         drain();
     }
@@ -85,14 +111,17 @@ public final class SerialMessages<T> {
         executor.execute(() -> {
             try {
                 T message;
-                while ((message = queue.poll()) != null) {
+                while (!failed.get() && (message = queue.poll()) != null) {
                     try {
                         handler.accept(message);
-                    } catch (RuntimeException e) {
-                        log.error("Error handling a stream message: {}", e.getMessage(), e);
-                    } finally {
-                        requestNext();
+                    } catch (Throwable t) {
+                        fail(t);
+                        if (t instanceof Error error) {
+                            throw error;
+                        }
+                        return;
                     }
+                    requestNext();
                 }
             } finally {
                 running.set(false);
@@ -101,6 +130,23 @@ public final class SerialMessages<T> {
                 }
             }
         });
+    }
+
+    /** Ends the stream: releases the session, drops the queue, and tells the client, once. */
+    private void fail(Throwable cause) {
+        log.error("Error handling a stream message, ending the stream: {}", cause.getMessage(), cause);
+        if (!failed.compareAndSet(false, true)) {
+            return;
+        }
+        queue.clear();
+        try {
+            if (release.getAsBoolean()) {
+                responseObserver.onError(Status.INTERNAL.withDescription("the server failed to handle a message")
+                                               .asRuntimeException());
+            }
+        } catch (RuntimeException e) {
+            // the call has ended already
+        }
     }
 
     private void requestNext() {

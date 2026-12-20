@@ -218,6 +218,13 @@ public class GhostCommunicationManager<Key extends SpatialKey<Key>, ID extends E
     }
     
     /**
+     * Sets the clock the outbound channels' re-verification of a server runs on; call it before the first request.
+     */
+    public void setClock(com.hellblazer.luciferase.common.time.Clock clock) {
+        client.setClock(clock);
+    }
+
+    /**
      * Stops the ghost communication services.
      */
     public void shutdown() {

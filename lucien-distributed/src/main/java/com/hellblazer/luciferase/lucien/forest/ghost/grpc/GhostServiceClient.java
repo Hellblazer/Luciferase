@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.lucien.forest.ghost.grpc;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.distributed.RankBounds;
 import com.hellblazer.luciferase.lucien.distributed.TlsTransport;
 import com.hellblazer.luciferase.lucien.distributed.TransportSecurity;
@@ -80,6 +81,17 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
     private final ServiceDiscovery serviceDiscovery;
     private final ChannelCredentials channelCredentials;
     private final int maxRank;
+
+    // the time source of the channels' peer rechecks (injectable for testing); read when a channel is first built
+    private volatile Clock clock = Clock.system();
+
+    /**
+     * Sets the clock the channels' re-verification of a server runs on; call it before the first request, because a
+     * channel takes the clock when it is built.
+     */
+    public void setClock(Clock clock) {
+        this.clock = java.util.Objects.requireNonNull(clock, "clock");
+    }
 
     // Virtual thread executor for concurrent operations
     private final ExecutorService virtualExecutor;
@@ -495,7 +507,7 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
             // Luciferase-onzvy: bound the inbound (response) size on the client. Without this the receiving side has
             // no cap on a SyncResponse, leaving it exposed to a response-amplification DoS from a compromised/buggy
             // peer. Mirrors the server inbound bound (GrpcServerHardening.DEFAULT_MAX_INBOUND_MESSAGE_BYTES).
-            return TlsTransport.channelBuilder(endpoint, channelCredentials)
+            return TlsTransport.channelBuilder(endpoint, channelCredentials, clock)
                 .keepAliveTime(30, TimeUnit.SECONDS)
                 .keepAliveTimeout(5, TimeUnit.SECONDS)
                 .keepAliveWithoutCalls(true)

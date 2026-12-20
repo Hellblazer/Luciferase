@@ -368,7 +368,8 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
         // one message at a time and in order, with gRPC flow control (Luciferase-06ujn); built here because it turns
         // auto-request off
         var messages = new SerialMessages<BalanceStatistics>(responseObserver, virtualExecutor,
-                                                             stats -> processStreamUpdate(session, stats));
+                                                             stats -> processStreamUpdate(session, stats),
+                                                             () -> releaseStream(sessionId));
         return new StreamObserver<BalanceStatistics>() {
             @Override
             public void onNext(BalanceStatistics stats) {
@@ -478,6 +479,15 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
         });
     }
 
+    /** Releases a stream's session; true when this call did, so the stream was still active. */
+    private boolean releaseStream(String sessionId) {
+        if (activeStreams.remove(sessionId) != null) {
+            activeStreamCount.decrementAndGet();
+            return true;
+        }
+        return false;
+    }
+
     /**
      * Processes a streaming balance update.
      */
@@ -493,6 +503,7 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
                     // concurrent tasks terminates the stream
                     if (activeStreams.remove(session.sessionId) != null) {
                         activeStreamCount.decrementAndGet();
+                        rejectedCount.incrementAndGet();
                         session.responseObserver.onError(RankBounds.invalid("refinements_per_rank key", rank, maxRank));
                     }
                     return;

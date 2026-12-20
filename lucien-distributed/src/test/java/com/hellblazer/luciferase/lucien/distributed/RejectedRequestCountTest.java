@@ -136,6 +136,132 @@ class RejectedRequestCountTest {
         assertEquals(4L, stats.get("rejectedCount"));
     }
 
+    @Test
+    void everyRejectionPathOfTheBalanceServerIsCountedOnceAndNoneAsARequest() throws Exception {
+        var service = new BalanceCoordinatorServer(new BalanceServerSecurityTest.StubProvider(), MAX_RANK);
+        shutdown = service::shutdown;
+        open(service);
+        var stub = BalanceCoordinatorGrpc.newBlockingStub(channel);
+        int cap = 65_536;
+
+        var tooManyKeys = RefinementRequest.newBuilder().setRequesterRank(1);
+        for (int i = 0; i <= cap; i++) {
+            tooManyKeys.addBoundaryKeys(com.hellblazer.luciferase.lucien.forest.ghost.proto.SpatialKey.getDefaultInstance());
+        }
+        assertThrows(StatusRuntimeException.class, () -> stub.requestRefinement(tooManyKeys.build()));
+        assertRejected(service, 1, "the boundary-key cap of a refinement request");
+
+        assertThrows(StatusRuntimeException.class, () -> stub.exchangeViolations(
+            com.hellblazer.luciferase.lucien.balancing.proto.ViolationBatch.newBuilder().setRequesterRank(MAX_RANK + 1).build()));
+        assertRejected(service, 2, "the requester_rank of a violation batch");
+
+        var tooManyViolations = com.hellblazer.luciferase.lucien.balancing.proto.ViolationBatch.newBuilder()
+                                                                                              .setRequesterRank(1);
+        for (int i = 0; i <= cap; i++) {
+            tooManyViolations.addViolations(com.hellblazer.luciferase.lucien.balancing.proto.BalanceViolation.getDefaultInstance());
+        }
+        assertThrows(StatusRuntimeException.class, () -> stub.exchangeViolations(tooManyViolations.build()));
+        assertRejected(service, 3, "the violation cap");
+
+        assertThrows(StatusRuntimeException.class, () -> stub.exchangeViolations(
+            com.hellblazer.luciferase.lucien.balancing.proto.ViolationBatch.newBuilder().setRequesterRank(1)
+                                                                          .setResponderRank(-1).build()));
+        assertRejected(service, 4, "the responder_rank of a violation batch");
+
+        assertThrows(StatusRuntimeException.class, () -> stub.exchangeViolations(
+            com.hellblazer.luciferase.lucien.balancing.proto.ViolationBatch.newBuilder().setRequesterRank(1)
+                .setResponderRank(2).addViolations(com.hellblazer.luciferase.lucien.balancing.proto.BalanceViolation
+                                                       .newBuilder().setSourceRank(MAX_RANK + 1)).build()));
+        assertRejected(service, 5, "the source_rank of a violation");
+    }
+
+    private static void assertRejected(BalanceCoordinatorServer service, long expected, String path) {
+        var stats = service.getServiceStats();
+        assertEquals(expected, stats.get("rejectedCount"), path + " is counted as rejected");
+        assertEquals(0L, stats.get("requestCount"), path + " is not counted as a request");
+        assertEquals(0L, stats.get("coordinationCount"));
+    }
+
+    @Test
+    void theBoundaryKeyCapOfAGhostRequestIsCountedAsRejected() throws Exception {
+        var layer = new GhostLayer<MortonKey, LongEntityID, String>(
+            com.hellblazer.luciferase.lucien.forest.ghost.GhostType.FACES);
+        var provider = new GhostExchangeServiceImpl.GhostLayerProvider<MortonKey, LongEntityID, String>() {
+            @Override public GhostLayer<MortonKey, LongEntityID, String> getGhostLayer(long treeId) { return layer; }
+            @Override public int getCurrentRank() { return 0; }
+            @Override public void addGhostElement(com.hellblazer.luciferase.lucien.forest.ghost.GhostElement<MortonKey, LongEntityID, String> e) { }
+            @Override public void updateGhostElement(com.hellblazer.luciferase.lucien.forest.ghost.GhostElement<MortonKey, LongEntityID, String> e) { }
+            @Override public boolean removeGhostElement(String entityId, long treeId) { return true; }
+            @Override public StatsResponse getGlobalStats() { return StatsResponse.getDefaultInstance(); }
+        };
+        var service = new GhostExchangeServiceImpl<>(provider, SERIALIZER, LongEntityID.class, MAX_RANK);
+        shutdown = service::shutdown;
+        open(service);
+        var tooManyKeys = GhostRequest.newBuilder().setRequesterRank(1);
+        for (int i = 0; i <= 65_536; i++) {
+            tooManyKeys.addBoundaryKeys(com.hellblazer.luciferase.lucien.forest.ghost.proto.SpatialKey.getDefaultInstance());
+        }
+
+        assertThrows(StatusRuntimeException.class,
+                     () -> GhostExchangeGrpc.newBlockingStub(channel).requestGhosts(tooManyKeys.build()));
+
+        var stats = service.getServiceStats();
+        assertEquals(1L, stats.get("rejectedCount"));
+        assertEquals(0L, stats.get("requestCount"));
+    }
+
+    @Test
+    void aBalanceStreamMessageWithABadRankIsCountedAsRejected() throws Exception {
+        var service = new BalanceCoordinatorServer(new BalanceServerSecurityTest.StubProvider(), MAX_RANK);
+        shutdown = service::shutdown;
+        open(service);
+        var outcome = new java.util.concurrent.CompletableFuture<Throwable>();
+        var requests = BalanceCoordinatorGrpc.newStub(channel).streamBalanceUpdates(
+            new io.grpc.stub.StreamObserver<com.hellblazer.luciferase.lucien.balancing.proto.BalanceStatistics>() {
+                @Override public void onNext(com.hellblazer.luciferase.lucien.balancing.proto.BalanceStatistics s) { }
+                @Override public void onError(Throwable t) { outcome.complete(t); }
+                @Override public void onCompleted() { }
+            });
+        requests.onNext(com.hellblazer.luciferase.lucien.balancing.proto.BalanceStatistics.newBuilder()
+                                                                                         .putRefinementsPerRank(MAX_RANK + 1, 1)
+                                                                                         .build());
+
+        outcome.get(20, TimeUnit.SECONDS);
+
+        assertEquals(1L, service.getServiceStats().get("rejectedCount"), "the stream message is counted as rejected");
+    }
+
+    @Test
+    void aGhostStreamMessageWithABadRankIsCountedAsRejected() throws Exception {
+        var layer = new GhostLayer<MortonKey, LongEntityID, String>(
+            com.hellblazer.luciferase.lucien.forest.ghost.GhostType.FACES);
+        var provider = new GhostExchangeServiceImpl.GhostLayerProvider<MortonKey, LongEntityID, String>() {
+            @Override public GhostLayer<MortonKey, LongEntityID, String> getGhostLayer(long treeId) { return layer; }
+            @Override public int getCurrentRank() { return 0; }
+            @Override public void addGhostElement(com.hellblazer.luciferase.lucien.forest.ghost.GhostElement<MortonKey, LongEntityID, String> e) { }
+            @Override public void updateGhostElement(com.hellblazer.luciferase.lucien.forest.ghost.GhostElement<MortonKey, LongEntityID, String> e) { }
+            @Override public boolean removeGhostElement(String entityId, long treeId) { return true; }
+            @Override public StatsResponse getGlobalStats() { return StatsResponse.getDefaultInstance(); }
+        };
+        var service = new GhostExchangeServiceImpl<>(provider, SERIALIZER, LongEntityID.class, MAX_RANK);
+        shutdown = service::shutdown;
+        open(service);
+        var outcome = new java.util.concurrent.CompletableFuture<Throwable>();
+        var requests = GhostExchangeGrpc.newStub(channel).streamGhostUpdates(
+            new io.grpc.stub.StreamObserver<com.hellblazer.luciferase.lucien.forest.ghost.proto.GhostAck>() {
+                @Override public void onNext(com.hellblazer.luciferase.lucien.forest.ghost.proto.GhostAck ack) { }
+                @Override public void onError(Throwable t) { outcome.complete(t); }
+                @Override public void onCompleted() { }
+            });
+        requests.onNext(com.hellblazer.luciferase.lucien.forest.ghost.proto.GhostUpdate.newBuilder().setInsert(
+            com.hellblazer.luciferase.lucien.forest.ghost.proto.GhostElement.newBuilder().setOwnerRank(MAX_RANK + 1))
+                                                                                          .build());
+
+        outcome.get(20, TimeUnit.SECONDS);
+
+        assertEquals(1L, service.getServiceStats().get("rejectedCount"), "the stream message is counted as rejected");
+    }
+
     private void open(io.grpc.BindableService service) throws Exception {
         var name = "rejected-" + System.nanoTime();
         server = InProcessServerBuilder.forName(name).directExecutor().addService(service).build().start();

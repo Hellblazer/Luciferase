@@ -32,8 +32,10 @@ import io.grpc.StatusRuntimeException;
  *
  * <p>A rank is a process index in {@code [0, maxRank]}. A negative or oversized value is never a real peer.
  *
- * <p><b>Requests (server side).</b> A server rejects such a rank with {@code INVALID_ARGUMENT} before the request is
- * counted, handed to a provider or a task, or touches a session. Every rank a request carries is checked:
+ * <p><b>Requests (server side).</b> A server rejects such a rank with {@code INVALID_ARGUMENT}. A unary request is
+ * rejected before it is counted or handed to a provider or a task; a streamed message is checked first thing in the
+ * stream's serial task, before it is converted or reaches the provider. Every rejection is counted once in the
+ * server's {@code rejectedCount}, not in its request counters. Every rank a request carries is checked:
  * <ul>
  *   <li>the {@code requester_rank} or {@code initiator_rank} of each unary request;</li>
  *   <li>{@code ViolationBatch.responder_rank} and each {@code BalanceViolation.source_rank} of an

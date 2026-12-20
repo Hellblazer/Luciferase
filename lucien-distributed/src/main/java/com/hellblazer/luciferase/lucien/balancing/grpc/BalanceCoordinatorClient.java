@@ -531,10 +531,12 @@ public class BalanceCoordinatorClient {
             // RDR-005: the caller supplies the credentials (mTLS, or the logged plaintext opt-out); there is no
             // default. endpoint is a host:port target; TlsTransport resolves it with the default name resolver, as
             // ManagedChannelBuilder.forTarget does.
-            return TlsTransport.channelBuilder(endpoint, channelCredentials)
+            return TlsTransport.channelBuilder(endpoint, channelCredentials, clock)
                 .keepAliveTime(30, TimeUnit.SECONDS)
                 .keepAliveTimeout(5, TimeUnit.SECONDS)
                 .keepAliveWithoutCalls(true)
+                .maxInboundMessageSize(com.hellblazer.luciferase.common.grpc.GrpcServerHardening
+                                           .DEFAULT_MAX_INBOUND_MESSAGE_BYTES)
                 .build();
         });
     }

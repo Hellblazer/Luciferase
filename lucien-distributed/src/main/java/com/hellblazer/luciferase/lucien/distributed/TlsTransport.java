@@ -66,24 +66,28 @@ import java.util.concurrent.TimeUnit;
  * Fireflies decides and this module does not bound.
  * <ul>
  *   <li><b>Server side, a new call:</b> rejected at once; the interceptor runs on every call.</li>
- *   <li><b>Server side, an open stream:</b> the interceptor verifies the peer again on the messages the stream
- *       receives, at most once a second, and closes the stream with {@code UNAUTHENTICATED} when the verifier no longer
- *       vouches. A departed member's open stream is closed within a second of its next message. A stream on which the
- *       client sends nothing is not rechecked; it ends with its connection (next bullet).</li>
- *   <li><b>Server side, an idle open stream: connection age.</b> A server built here closes each connection after
- *       {@link #DEFAULT_MAX_CONNECTION_AGE} (five minutes) and allows {@link #DEFAULT_MAX_CONNECTION_AGE_GRACE}
- *       (30 seconds) for calls in flight. grpc-netty-shaded 1.77.0 draws each connection's age uniformly between 90%
- *       and 110% of the configured age (0.9 plus a random 0 to 0.2, read from {@code NettyServer}), so a connection
- *       closes 4.5 to 5.5 minutes after it opened and an idle stream ends {@code UNAVAILABLE} between 5 and 6 minutes
- *       after the connection opened, counted from the connection and not from the departure. Nothing in this module
- *       reconnects a stream. On a server not built here (credentials that hold PEM bytes take the standard gRPC path,
- *       with no age) an idle open stream is not bounded at all.</li>
+ *   <li><b>Server side, an open stream:</b> {@code PeerAuthInterceptor} verifies each open call's peer again at most
+ *       once a second, on the call's messages and on a timer (one task per server, ticking four times a second, running
+ *       only while a call is open), and closes the call with {@code UNAUTHENTICATED} when the verifier no longer
+ *       vouches. A departed member's open stream is closed within 1.25 seconds, with or without traffic; a message that
+ *       arrives inside that window can still be served. The interceptor does this on every server, so it holds on a
+ *       server not built here too. A close that races a handler's own completion shows the handler an
+ *       {@code IllegalStateException} on its response observer.</li>
+ *   <li><b>Server side, connection age (a connection limit, not part of the window).</b> A server built here closes
+ *       each connection after {@link #DEFAULT_MAX_CONNECTION_AGE} (five minutes) and allows
+ *       {@link #DEFAULT_MAX_CONNECTION_AGE_GRACE} (30 seconds) for calls in flight. grpc-netty-shaded 1.77.0 draws each
+ *       connection's age uniformly between 90% and 110% of the configured age (0.9 plus a random 0 to 0.2, read from
+ *       {@code NettyServer}), so a connection closes 4.5 to 5.5 minutes after it opened and a stream still open ends
+ *       {@code UNAVAILABLE} between 5 and 6 minutes after the connection opened. Nothing in this module reconnects a
+ *       stream.</li>
  *   <li><b>Client side, a new call:</b> a channel built here re-runs the client's verifier over the certificate of the
- *       server that last answered ({@link ServerReverifyingInterceptor}) before the call is sent. A server that left
- *       the view is refused with {@code UNAVAILABLE} and nothing is sent to it, whether or not that server closes the
- *       connection. The channel is then put to idle and every call is refused for two seconds, so the following dial
- *       is past the TLS session timeout; the client's cached TLS sessions are invalidated at the refusal and again at
- *       the first call after the hold, so the new connection is a full handshake that verifies whatever answers.</li>
+ *       server the channel's last call went to ({@link ServerReverifyingInterceptor}) before the call is sent. A
+ *       server that left the view is refused with {@code UNAVAILABLE}, whether or not that server closes the
+ *       connection; a call that races a refusal can still send its stream-creation frame before it is cancelled, and
+ *       nothing else is sent. The channel is then put to idle and every call is refused for two seconds, so the
+ *       following dial is past the TLS session timeout; the client's cached TLS sessions are invalidated at the
+ *       refusal and again at the first call after the hold, so the new connection is a full handshake that verifies
+ *       whatever answers.</li>
  *   <li><b>Client side, an open call or stream:</b> one timer task per channel rechecks every open call once a second,
  *       with or without traffic, and cancels it {@code UNAVAILABLE}; the task runs only while a call is open. A
  *       departed server's open streams are therefore cancelled within about a second.</li>
@@ -94,7 +98,7 @@ import java.util.concurrent.TimeUnit;
  *
  * <p><b>Limits of the client check.</b> Each call keeps its own certificate, taken from the transport attributes when
  * gRPC creates its stream (before any header, so a server that answers Trailers-Only or not at all is covered once its
- * stream exists); the pre-call check uses the certificate of the last call on the channel, so use one channel per
+ * stream exists); the pre-call check uses the certificate of the server the channel's last call went to, so use one channel per
  * server (the ghost and balance clients and {@code GrpcBubbleNetworkChannel} do). A call still waiting for a
  * connection, and a connection still in its handshake, are covered by the handshake's verification only. A call that
  * finished before the member left is not undone, and a message already sent is not recalled. A stream whose

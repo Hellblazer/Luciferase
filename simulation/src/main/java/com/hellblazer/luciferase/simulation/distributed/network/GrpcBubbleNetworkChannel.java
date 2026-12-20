@@ -564,7 +564,9 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
             if (creds != null) {
                 log.debug("Creating mTLS gRPC channel to {}:{}", host, port);
                 TransportSecurity.requireChannelCredentials("GrpcBubbleNetworkChannel", creds);
-                return TlsTransport.channelBuilder(host + ":" + port, creds)
+                return TlsTransport.channelBuilder(host + ":" + port, creds, clock)
+                    .maxInboundMessageSize(com.hellblazer.luciferase.common.grpc.GrpcServerHardening
+                                               .DEFAULT_MAX_INBOUND_MESSAGE_BYTES)
                     .executor(executorService)
                     .build();
             }

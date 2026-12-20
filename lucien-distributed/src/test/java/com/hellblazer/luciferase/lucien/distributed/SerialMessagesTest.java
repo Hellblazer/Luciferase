@@ -102,20 +102,62 @@ class SerialMessagesTest {
     }
 
     @Test
-    void aHandlerThatThrowsDoesNotStopTheStream() throws Exception {
-        var handled = new CountDownLatch(1);
+    void aHandlerThatThrowsEndsTheStreamReleasesTheSessionAndDropsTheQueue() throws Exception {
         var observer = new FlowObserver();
+        var released = new AtomicInteger();
+        var handled = Collections.synchronizedList(new ArrayList<Integer>());
+        var firstRunning = new CountDownLatch(1);
+        var proceed = new CountDownLatch(1);
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             var messages = new SerialMessages<Integer>(observer, executor, n -> {
+                handled.add(n);
                 if (n == 0) {
+                    firstRunning.countDown();
+                    try {
+                        proceed.await(30, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
                     throw new IllegalStateException("the first message is bad");
                 }
-                handled.countDown();
+            }, () -> {
+                released.incrementAndGet();
+                return true;
             });
             messages.offer(0);
-            messages.offer(1);
-            assertTrue(handled.await(30, TimeUnit.SECONDS), "the next message is still handled");
+            assertTrue(firstRunning.await(30, TimeUnit.SECONDS));
+            messages.offer(1);   // queued behind the first
+            messages.offer(2);
+            proceed.countDown();
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (observer.errors.isEmpty() && System.nanoTime() < deadline) {
+                Thread.sleep(5);
+            }
+            messages.offer(3);   // after the failure; closing the executor below waits for any task it started
         }
+        assertEquals(1, observer.errors.size(), "the client is told once");
+        assertEquals(io.grpc.Status.Code.INTERNAL,
+                     ((io.grpc.StatusRuntimeException) observer.errors.get(0)).getStatus().getCode());
+        assertEquals(1, released.get(), "the session is released once, before the client is told");
+        assertEquals(List.of(0), handled, "the queued messages are dropped and later ones are ignored");
+    }
+
+    @Test
+    void aStreamThatSomeoneElseAlreadyEndedIsNotTold() throws Exception {
+        var observer = new FlowObserver();
+        var done = new CountDownLatch(1);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var messages = new SerialMessages<Integer>(observer, executor, n -> {
+                try {
+                    throw new IllegalStateException("bad");
+                } finally {
+                    done.countDown();
+                }
+            }, () -> false);
+            messages.offer(0);
+            assertTrue(done.await(30, TimeUnit.SECONDS));
+        }
+        assertTrue(observer.errors.isEmpty(), "release said the stream was not ours to end");
     }
 
     private static class PlainObserver implements StreamObserver<Object> {
@@ -127,6 +169,7 @@ class SerialMessagesTest {
     private static final class FlowObserver extends ServerCallStreamObserver<Object> {
         final AtomicInteger autoRequestDisabled = new AtomicInteger();
         final AtomicInteger requested           = new AtomicInteger();
+        final List<Throwable> errors            = Collections.synchronizedList(new ArrayList<>());
 
         @Override public boolean isReady() { return true; }
         @Override public void setOnReadyHandler(Runnable onReadyHandler) { }
@@ -138,7 +181,7 @@ class SerialMessagesTest {
         @Override public void setOnCancelHandler(Runnable onCancelHandler) { }
         @Override public void setCompression(String compression) { }
         @Override public void onNext(Object value) { }
-        @Override public void onError(Throwable t) { }
+        @Override public void onError(Throwable t) { errors.add(t); }
         @Override public void onCompleted() { }
     }
 }
