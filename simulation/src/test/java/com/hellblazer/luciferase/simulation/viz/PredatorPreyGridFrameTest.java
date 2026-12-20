@@ -199,7 +199,7 @@ class PredatorPreyGridFrameTest {
      */
     @Test
     void anEmptyLeafIsAMarkerWithNoCornerNumbers() throws Exception {
-        var lone = new PredatorPreyGridSimulation.Config(11L, 256f, 1, 0, 0, 1, 1_000_000, 1, 1_000_000, 20, 1, 40);
+        var lone = new PredatorPreyGridSimulation.Config(11L, 256f, 0, 0, 0.05f, 0, 1, 1_000_000, 1, 1_000_000, 20, 1);
         var server = new MultiBubbleVisualizationServer(0);
         try (var sim = new PredatorPreyGridSimulation(lone)) {
             PredatorPreyGridDemo.wire(sim, server);

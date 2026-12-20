@@ -34,7 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * the comparison; a difference fails the test and names the first tick, entity and values.
  * <p>
  * The runs here are the shortest that still pass through a split and a collapse, so that the default build runs them.
- * {@link PredatorPreyGridOracleLongTest} runs the full-length ones (700 ticks, the demo's 1,120 entities).
+ * {@link PredatorPreyGridOracleLongTest} runs the full-length ones (700 ticks, the demo's 2,000 entities).
  * <p>
  * <b>What the oracle cannot see, and where it is covered.</b>
  * <ul>
@@ -77,7 +77,7 @@ class PredatorPreyGridOracleTest {
     /** A world of 256 with 8 predators and 160 prey: denser than the demo, with leaves the clearance check only just allows. */
     @Test
     void theGridRunEqualsTheUnpartitionedRunInADenseWorldOf256() {
-        var config = new PredatorPreyGridSimulation.Config(5L, 256f, 2, 60, 40, 8, 30, 12, 10, 20, 1, 40);
+        var config = new PredatorPreyGridSimulation.Config(5L, 256f, 2, 60, 0.05f, 40, 8, 30, 12, 10, 20, 1);
         var result = OracleHarness.compare("256 world, 8 predators, 160 prey, 300 ticks", config, 300);
         System.out.println("ORACLE " + result);
         OracleHarness.assertCoverage(result);
@@ -90,7 +90,7 @@ class PredatorPreyGridOracleTest {
      */
     @Test
     void aSplitThenACollapseLeavePerceptionAcrossTheNewFacesEqualToTheOracle() {
-        var config = new PredatorPreyGridSimulation.Config(9L, 256f, 2, 40, 10, 4, 15, 8, 5, 10, 1, 20);
+        var config = new PredatorPreyGridSimulation.Config(9L, 256f, 2, 40, 0.05f, 10, 4, 15, 8, 5, 10, 1);
         int ticks = 160;
         var result = OracleHarness.compare("forced split then collapse, 160 ticks", config, ticks);
         System.out.println("ORACLE " + result);
@@ -129,7 +129,7 @@ class PredatorPreyGridOracleTest {
         try (var sim = new PredatorPreyGridSimulation(config)) {
             var target = new TreeSet<String>();
             for (var bubble : sim.grid().getAllBubbles()) {
-                // A predator: herd steering after the behaviour rescales a herd prey's velocity and could absorb one ulp.
+                // A predator; any entity would do.
                 bubble.getAllEntityRecords().stream().filter(r -> r.type() == EntityType.PREDATOR).forEach(r -> target.add(r.id()));
             }
             var entity = target.first();
@@ -194,7 +194,7 @@ class PredatorPreyGridOracleTest {
     /** Entities that move 10 times faster than the demo's: they cross several leaves in a few ticks, and still equal the oracle. */
     @Test
     void entitiesMovingTenTimesFasterThanTheDemosStillEqualTheOracle() {
-        var config = new PredatorPreyGridSimulation.Config(2L, 256f, 2, 60, 40, 8, 30, 12, 10, 20, 1, 40);
+        var config = new PredatorPreyGridSimulation.Config(2L, 256f, 2, 60, 0.05f, 40, 8, 30, 20, 10, 20, 1);
         float k = 10f;
         var fastest = new float[1];
         try (var sim = new PredatorPreyGridSimulation(config)) {
@@ -252,7 +252,7 @@ class PredatorPreyGridOracleTest {
      */
     @Test
     void entitiesHeldByABubbleWhoseLeafDoesNotContainThemStillEqualTheOracle() {
-        var config = new PredatorPreyGridSimulation.Config(3L, 512f, 2, 80, 20, 6, 100_000, 10, 10, 20, 1, 40);
+        var config = new PredatorPreyGridSimulation.Config(3L, 512f, 2, 80, 0.05f, 20, 6, 100_000, 10, 10, 20, 1);
         try (var sim = new PredatorPreyGridSimulation(config)) {
             var misplaced = new int[1];
             sim.setTickHook(() -> misplaced[0] += misplaceEntitiesNearFaces(sim, 12));
@@ -309,7 +309,7 @@ class PredatorPreyGridOracleTest {
      */
     @Test
     void aWorldOf128RunsWithoutSplitsAndEqualsTheOracleAndAWorldOf64IsRefused() {
-        var config = new PredatorPreyGridSimulation.Config(3L, 128f, 2, 40, 20, 4, 20, 8, 10, 20, 1, 40);
+        var config = new PredatorPreyGridSimulation.Config(3L, 128f, 2, 40, 0.05f, 20, 4, 20, 8, 10, 20, 1);
         try (var sim = new PredatorPreyGridSimulation(config)) {
             var result = OracleHarness.compare("world 128, 200 ticks", sim, 200);
             System.out.println("ORACLE " + result + " refused by clearance " + sim.splitsRefusedByClearance());
@@ -319,7 +319,7 @@ class PredatorPreyGridOracleTest {
             assertTrue(result.crossLeafObservations() > 1000, "perception across leaf faces: " + result);
         }
         var refusal = assertThrows(IllegalArgumentException.class,
-                                   () -> new PredatorPreyGridSimulation(new PredatorPreyGridSimulation.Config(3L, 64f, 2, 40, 20, 4, 20, 8, 10, 20, 1, 40)));
+                                   () -> new PredatorPreyGridSimulation(new PredatorPreyGridSimulation.Config(3L, 64f, 2, 40, 0.05f, 20, 4, 20, 8, 10, 20, 1)));
         assertTrue(refusal.getMessage().contains("45.0") && refusal.getMessage().contains("36.95"),
                    "the message names R_max and the clearance: " + refusal.getMessage());
     }

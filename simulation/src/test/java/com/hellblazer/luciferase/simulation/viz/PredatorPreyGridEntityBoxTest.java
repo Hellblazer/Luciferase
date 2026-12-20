@@ -202,7 +202,7 @@ class PredatorPreyGridEntityBoxTest {
      */
     @Test
     void whenTheLastEntityLeavesALeafItsBoxIsEmptyAtTheNextSnapshotAndNothingThrows() {
-        var lone = new PredatorPreyGridSimulation.Config(11L, 256f, 1, 0, 0, 1, 1_000_000, 1, 1_000_000, 20, 1, 40);
+        var lone = new PredatorPreyGridSimulation.Config(11L, 256f, 0, 0, 0.05f, 0, 1, 1_000_000, 1, 1_000_000, 20, 1);
         try (var sim = new PredatorPreyGridSimulation(lone)) {
             assertEquals(1, sim.probe().accountantTotal());
             EnhancedBubble owner = null;

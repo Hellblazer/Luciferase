@@ -78,10 +78,11 @@ import java.util.concurrent.atomic.AtomicLong;
  * sibling leaves with their parent when their summed population is small. The arbitrary two-bubble
  * {@code MergeProposal} is rejected by design (RDR-018 AC-4) and is never sent.
  * <p>
- * Prey spawn in herds. Each herd is steered toward a waypoint that changes every
- * {@link Config#herdHopTicks()} ticks, so a herd fills a cell (split), moves on, and leaves its cell
- * sparse (collapse). The simulation is single-threaded: call {@link #tick()} from one thread. Time for
- * the executor, density monitor and proposals is simulation time ({@code tick * 50 ms}), not wall time.
+ * Prey spawn in loose groups and then flock freely: a group is a Gaussian cloud around a seeded centre, and from then on
+ * nothing but the behaviours (flocking, flight from predators, avoidance of the walls) changes a velocity, so a group fills a
+ * cell (split) and a cell empties (collapse) as the flocks and the predators move. The simulation is single-threaded: call
+ * {@link #tick()} from one thread. Time for the executor, density monitor and proposals is simulation time
+ * ({@code tick * 50 ms}), not wall time.
  * <p>
  * <b>What a tick does with entities</b> (RDR-024 steps 1d, 3b; Luciferase-rfxk9.4, rfxk9.7). Six phases, each finished for
  * every bubble before the next begins:
@@ -129,7 +130,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     private final AtomicLong movesRefusedNonFinite = new AtomicLong();
 
-    /** The world edge the herd waypoints, herd spread and spawn margin below were tuned for. */
+    /** The world edge the spawn margin below is given for; the margin scales with the world. */
     private static final float      REFERENCE_WORLD  = 100f;
     /** The cube edge of level 1, the coarsest level a grid of six leaves can be made at. */
     private static final float      MAX_WORLD_SIZE   = 1 << 20;
@@ -138,27 +139,13 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     private static final float      DELTA_TIME       = TICK_MS / 1000.0f;
     private static final float      SPAWN_MARGIN     = 2.0f;
     private static final float      POSITION_EPSILON = 0.01f;
-    private static final float      HERD_SIGMA       = 6.0f;
-    private static final float      HERD_ACCEL       = 60.0f;
-    private static final int        FAILED_SPLIT_RETRY_TICKS = 200;
-
     /**
-     * Herd waypoints, given for a world of {@link #REFERENCE_WORLD} and multiplied by
-     * {@code worldSize / 100} for the configured world, as are {@link #HERD_SIGMA} and
-     * {@link #SPAWN_MARGIN}. A herd spawns at the waypoint with its own index and moves to the next one
-     * every {@link Config#herdHopTicks()} ticks.
-     * <p>
-     * In the reference world the 12 points are in 12 different level-15 cells over 4 of the 8 cubes, at
-     * least 8 units from a cell face and inside {@code [24,77]^3} (prey turn away from the world wall
-     * within 23.5 units of it), ordered so that consecutive waypoints are far apart. That does not carry
-     * over: the configured world is one cube of six leaves, so there the 12 waypoints share six leaves.
+     * The least distance from a wall at which a group centre is placed, in world units: the prey's own
+     * wall-avoidance zone is {@code 0.67 * 35 = 23.45} units wide, so a group starts outside it. A group with a wide spread
+     * is kept clear by three times its spread instead.
      */
-    private static final Point3f[] HERD_CENTRES = {
-        new Point3f(52f, 24f, 38f), new Point3f(72f, 48f, 30f), new Point3f(24f, 52f, 38f),
-        new Point3f(48f, 30f, 72f), new Point3f(24f, 38f, 52f), new Point3f(30f, 72f, 48f),
-        new Point3f(38f, 24f, 52f), new Point3f(72f, 30f, 48f), new Point3f(38f, 52f, 24f),
-        new Point3f(30f, 48f, 72f), new Point3f(52f, 38f, 24f), new Point3f(48f, 72f, 30f),
-    };
+    static final float              GROUP_WALL_CLEARANCE = 24.0f;
+    private static final int        FAILED_SPLIT_RETRY_TICKS = 200;
 
     /**
      * Simulation parameters.
@@ -172,8 +159,11 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
      *                               also be at least 128: a smaller world has leaves whose clearance (edge over
      *                               the square root of 3) is not above 45, and the simulation constructor fails
      *                               with R_max and the clearance in the message (RDR-024 step 4)
-     * @param herdCount              prey herds, 1 to 12
-     * @param preyPerHerd            prey spawned around each herd centre
+     * @param groupCount             groups of prey, 0 to {@link #MAX_GROUPS}; each is a cloud of prey around a centre drawn
+     *                               from the seed, at least {@code max(3 * groupSpread * worldSize, 24)} from every wall
+     * @param preyPerGroup           prey spawned around each group centre
+     * @param groupSpread            the standard deviation of a group along each axis, as a fraction of {@code worldSize}, above
+     *                               0 and up to {@link #MAX_GROUP_SPREAD}; 0.05 in a world of 512 is 25.6 units
      * @param scatteredPrey          prey spawned uniformly over the world
      * @param predators              predators spawned uniformly over the world
      * @param splitThreshold         a leaf holding more entities than this is split
@@ -181,24 +171,57 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
      * @param topologyCheckInterval  ticks between topology checks
      * @param minAgeTicks            ticks a new leaf set cannot collapse, and a new collapsed leaf cannot split
      * @param maxRefinementLevels    a leaf this many levels below the base partition level is never split
-     * @param herdHopTicks           ticks between herd waypoint changes
      */
-    public record Config(long seed, float worldSize, int herdCount, int preyPerHerd, int scatteredPrey, int predators,
-                         int splitThreshold, int collapseThreshold, int topologyCheckInterval,
-                         int minAgeTicks, int maxRefinementLevels, int herdHopTicks) {
+    public record Config(long seed, float worldSize, int groupCount, int preyPerGroup, float groupSpread, int scatteredPrey,
+                         int predators, int splitThreshold, int collapseThreshold, int topologyCheckInterval,
+                         int minAgeTicks, int maxRefinementLevels) {
+        /** The most groups a run may have. */
+        public static final int   MAX_GROUPS       = 64;
+        /** The most prey (grouped and scattered together) a run may have. */
+        public static final int   MAX_PREY         = 100_000;
+        /** The most predators a run may have. */
+        public static final int   MAX_PREDATORS    = 100_000;
+        /** The widest group spread: three times it on each side of a centre fits inside the world, with the centre clear of the walls. */
+        public static final float MAX_GROUP_SPREAD = 0.1f;
+
         public Config {
             if (!isLevelCubeEdge(worldSize)) {
                 throw new IllegalArgumentException("worldSize must be the cube edge of a Tetree level (a power of two from 1 to "
                                                    + (int) MAX_WORLD_SIZE + ", for example 256, 512 or 1024), got "
                                                    + worldSize);
             }
-            if (herdCount < 1 || herdCount > HERD_CENTRES.length) {
-                throw new IllegalArgumentException("herdCount must be 1.." + HERD_CENTRES.length);
+            if (groupCount < 0 || groupCount > MAX_GROUPS) {
+                throw new IllegalArgumentException("groupCount must be 0.." + MAX_GROUPS + ", got " + groupCount);
+            }
+            if (preyPerGroup < 0) {
+                throw new IllegalArgumentException("preyPerGroup must not be negative, got " + preyPerGroup);
+            }
+            if (scatteredPrey < 0) {
+                throw new IllegalArgumentException("scatteredPrey must not be negative, got " + scatteredPrey);
+            }
+            if (predators < 0) {
+                throw new IllegalArgumentException("predators must not be negative, got " + predators);
+            }
+            if ((long) groupCount * preyPerGroup + scatteredPrey > MAX_PREY) {
+                throw new IllegalArgumentException("prey (groupCount * preyPerGroup + scatteredPrey) must be at most " + MAX_PREY
+                                                   + ", got " + ((long) groupCount * preyPerGroup + scatteredPrey));
+            }
+            if (predators > MAX_PREDATORS) {
+                throw new IllegalArgumentException("predators must be at most " + MAX_PREDATORS + ", got " + predators);
+            }
+            // With no groups the spread is never read, so it is not checked.
+            if (groupCount > 0 && (!(groupSpread > 0f) || groupSpread > MAX_GROUP_SPREAD)) {
+                throw new IllegalArgumentException("groupSpread must be above 0 and at most " + MAX_GROUP_SPREAD
+                                                   + " of the world edge, got " + groupSpread);
+            }
+            if (splitThreshold < 1 || collapseThreshold < 0) {
+                throw new IllegalArgumentException("splitThreshold must be at least 1 and collapseThreshold at least 0, got "
+                                                   + splitThreshold + " and " + collapseThreshold);
             }
             if (collapseThreshold >= splitThreshold) {
                 throw new IllegalArgumentException("collapseThreshold must be below splitThreshold");
             }
-            if (topologyCheckInterval <= 0 || herdHopTicks <= 0 || minAgeTicks < 0 || maxRefinementLevels < 1) {
+            if (topologyCheckInterval <= 0 || minAgeTicks < 0 || maxRefinementLevels < 1) {
                 throw new IllegalArgumentException("intervals must be positive");
             }
             // The base cells have the world's edge, at level 21 - log2(worldSize); level 21 is the deepest.
@@ -211,12 +234,34 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         }
 
         /**
-         * The browser demo: a world of 512, 3 herds of 260 prey, 300 scattered prey, 40 predators; a herd
-         * hops every 20 s.
+         * The browser demo: a world of 1024, 12 groups of 120 prey (spread 0.05 of the edge, 51.2 units), 489 scattered prey,
+         * 71 predators (2,000 entities); a leaf over 330 entities splits and 8 siblings under 130 in total collapse. The world,
+         * the count and the thresholds are the ones the measurements of Luciferase-rfxk9.12 chose (T3 subject simulation-ghost,
+         * "rdr-024-free-flocking-config-measurement-2026-12-20"). What was measured, with ghosts on, on the development
+         * machine under load from other work, timing {@code tick()} only (the demo's frame and status build add 0.4 to 1 ms):
+         * in the first minute the mean tick is about 11 ms, the worst ordinary tick about 20 to 30 ms, and the first split's own tick
+         * 41 to 49 ms. The mean rises as the flocks tighten, to a plateau of 22 to 29 ms by ten minutes, and isolated ticks of
+         * 47 to 170 ms were seen after several minutes (the cause was not isolated). A world of 512 with the same 2,000 entities
+         * averages 31.5 ms with a split tick of 48 to 51 ms; 512 with 1,120 entities also fits (about 12 ms at the start,
+         * 13 to 15 ms flat over 4,000 ticks).
          */
         public static Config defaults() {
-            return new Config(42L, 512f, 3, 260, 300, 40, 150, 60, 20, 300, 1, 400);
+            return new Config(42L, 1024f, 12, 120, 0.05f, 489, 71, 330, 130, 20, 300, 1);
         }
+    }
+
+    /**
+     * R_max of the demo's behaviours: the pack hunters' sensing radius, the largest (the prey's is 35). The behaviours below
+     * are built from it, and the simulation reports it as {@link #maxSensingRadius()}.
+     */
+    static final float R_MAX = 45.0f;
+
+    /**
+     * True when a cell of a world of {@code worldSize} can be split {@code levels} times with a clearance above {@link #R_MAX}
+     * in the smallest leaf (RDR-024 step 4). Below it the simulation still runs, and every crowded leaf is refused a split.
+     */
+    static boolean cellsCanSplit(float worldSize, int levels) {
+        return Clearance.ofEdge(worldSize / (1 << levels)) > R_MAX;
     }
 
     /** True when {@code size} is {@code 2^(21-L)} for a Tetree level {@code L} from 1 to 21. */
@@ -286,13 +331,13 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     private final PackHuntingBehavior      predatorBehavior;
     /**
      * The run-wide binding of an entity type to its behaviour. Velocity, type and sensing radius of an entity
-     * live in its bubble's record, not here; only {@link #herdOf} is still per-entity state kept by the
-     * simulation.
+     * live in its bubble's record, not here: the simulation keeps no per-entity state of its own.
      */
     private final Map<EntityType, EntityBehavior> behaviorOf = new EnumMap<>(EntityType.class);
     /** R_max: the largest sensing radius over the run's behaviours (RDR-024 step 4). */
     private final float                    maxSensingRadius;
-    private final Map<String, Integer>     herdOf     = new HashMap<>();
+    /** Where each group was centred at spawn, in group order. */
+    private final List<Point3f>            groupCentres = new ArrayList<>();
     private final Map<UUID, Long>          noSplitUntil    = new HashMap<>();
     private final Map<UUID, Long>          noCollapseUntil = new HashMap<>();
     private final AtomicInteger            splitsOk        = new AtomicInteger();
@@ -345,7 +390,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         // The behaviours do not depend on the grid or the executor, so R_max is known before the executor is built.
         preyBehavior = new PreyBehavior(35.0f, 18.0f, 25.0f, 0.6f, 1.5f, 1.0f, 1.0f, 3.0f, world,
                                         new Random(config.seed() + 1));
-        predatorBehavior = new PackHuntingBehavior(45.0f, 13.0f, 18.0f, 0.8f, world,
+        predatorBehavior = new PackHuntingBehavior(R_MAX, 13.0f, 18.0f, 0.8f, world,
                                                    new Random(config.seed() + 2));
         behaviorOf.put(EntityType.PREY, preyBehavior);
         behaviorOf.put(EntityType.PREDATOR, predatorBehavior);
@@ -390,8 +435,14 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     /** The world cube, {@code [0, config.worldSize()]} on each axis. */
     public WorldBounds world() { return world; }
 
-    /** Where herd {@code herd} spawns: its first waypoint, scaled to the configured world. */
-    Point3f herdSpawnCentre(int herd) { return herdCentre(herd); }
+    /** The centre each prey group was spawned around, in group order. A copy. */
+    List<Point3f> groupCentres() {
+        var copy = new ArrayList<Point3f>(groupCentres.size());
+        for (var c : groupCentres) {
+            copy.add(new Point3f(c));
+        }
+        return copy;
+    }
 
     public EntityAccountant accountant() { return accountant; }
 
@@ -827,7 +878,6 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         var perception = Perception.of(source, id, position, record.sensingRadius(), tick, config.seed());
         // The behaviour gets its own copy of the velocity: the record is the snapshot's, shared by every query.
         var newVelocity = behavior.computeVelocity(perception, new Vector3f(record.velocity()), DELTA_TIME);
-        steerHerd(id, position, newVelocity);
         return new Decision(snapshot.bubble(), record, newVelocity);
     }
 
@@ -935,29 +985,6 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         return key == null ? null : grid.getBubble(key);
     }
 
-    private void steerHerd(String id, Point3f position, Vector3f velocity) {
-        var herd = herdOf.get(id);
-        if (herd == null) {
-            return;
-        }
-        var target = herdCentre((int) ((herd + tick / config.herdHopTicks()) % HERD_CENTRES.length));
-        var pull = new Vector3f(target.x - position.x, target.y - position.y, target.z - position.z);
-        if (pull.lengthSquared() > 1e-6f) {
-            pull.normalize();
-            velocity.scaleAdd(HERD_ACCEL * DELTA_TIME, pull, velocity);
-        }
-        float limit = preyBehavior.getMaxSpeed() * 1.15f;
-        if (velocity.length() > limit) {
-            velocity.scale(limit / velocity.length());
-        }
-    }
-
-    /** Herd waypoint {@code index}, scaled from the reference world to the configured one. */
-    private Point3f herdCentre(int index) {
-        var c = HERD_CENTRES[index];
-        return new Point3f(c.x * worldScale, c.y * worldScale, c.z * worldScale);
-    }
-
     /**
      * The largest coordinate an entity may have. It is strictly below the world's edge at every world
      * size: the six leaves own {@code [0,worldSize)} and nothing owns a point on an upper face. From a
@@ -986,22 +1013,41 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     // ---------------------------------------------------------------------------------------------
 
     private void spawn() {
-        for (int h = 0; h < config.herdCount(); h++) {
-            var centre = herdCentre(h);
-            float sigma = HERD_SIGMA * worldScale;
-            for (int i = 0; i < config.preyPerHerd(); i++) {
+        float sigma = config.groupSpread() * config.worldSize();
+        // A centre is at least 3 sigma from every wall (so the cloud is not cut by the clamp below) and outside the prey's
+        // own wall-avoidance zone, and its three coordinates are drawn from the seeded stream, group by group.
+        float clear = Math.max(3 * sigma, GROUP_WALL_CLEARANCE);
+        float span = world.max() - world.min() - 2 * clear;
+        // Centres have a stream of their own, seeded through a mixer: the first value of java.util.Random is nearly the same
+        // for consecutive seeds, so seeds 1, 2, 3 would otherwise put their first groups at almost one x. The entities'
+        // own stream is not touched, so a run with no groups spawns exactly what it did before groups existed.
+        var centreStream = new Random(mixSeed(config.seed()));
+        for (int g = 0; g < config.groupCount(); g++) {
+            var centre = new Point3f(world.min() + clear + centreStream.nextFloat() * span,
+                                     world.min() + clear + centreStream.nextFloat() * span,
+                                     world.min() + clear + centreStream.nextFloat() * span);
+            groupCentres.add(centre);
+            for (int i = 0; i < config.preyPerGroup(); i++) {
                 var p = new Point3f(clampSpawn(centre.x + (float) random.nextGaussian() * sigma),
                                     clampSpawn(centre.y + (float) random.nextGaussian() * sigma),
                                     clampSpawn(centre.z + (float) random.nextGaussian() * sigma));
-                spawnEntity(p, EntityType.PREY, h);
+                spawnEntity(p, EntityType.PREY);
             }
         }
         for (int i = 0; i < config.scatteredPrey(); i++) {
-            spawnEntity(uniformPoint(), EntityType.PREY, -1);
+            spawnEntity(uniformPoint(), EntityType.PREY);
         }
         for (int i = 0; i < config.predators(); i++) {
-            spawnEntity(uniformPoint(), EntityType.PREDATOR, -1);
+            spawnEntity(uniformPoint(), EntityType.PREDATOR);
         }
+    }
+
+    /** SplitMix64's finalizer: consecutive seeds give unrelated streams. */
+    private static long mixSeed(long seed) {
+        long z = seed + 0x9E3779B97F4A7C15L;
+        z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+        z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+        return z ^ (z >>> 31);
     }
 
     private Point3f uniformPoint() {
@@ -1017,7 +1063,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         return Math.max(world.min() + margin, Math.min(world.max() - margin, v));
     }
 
-    private void spawnEntity(Point3f position, EntityType type, int herd) {
+    private void spawnEntity(Point3f position, EntityType type) {
         var owner = ownerOf(position);
         if (owner == null) {
             throw new IllegalStateException("No leaf owns spawn point " + position);
@@ -1029,9 +1075,6 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         var velocity = randomVelocity(behavior.getMaxSpeed());
         owner.putRecord(new EnhancedBubble.EntityRecord(id, position, type, 0L, velocity, type, behavior.sensingRadius()));
         accountant.register(owner.id(), uuid);
-        if (herd >= 0) {
-            herdOf.put(id, herd);
-        }
     }
 
     private Vector3f randomVelocity(float maxSpeed) {

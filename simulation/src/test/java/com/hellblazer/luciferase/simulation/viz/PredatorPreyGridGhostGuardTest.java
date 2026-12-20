@@ -92,7 +92,7 @@ class PredatorPreyGridGhostGuardTest {
 
     /** The smallest world the demo's behaviours allow: clearance 73.9, so a slack of 28.9 or more is past the bound. */
     private static final PredatorPreyGridSimulation.Config WORLD_128 =
-        new PredatorPreyGridSimulation.Config(1L, 128f, 1, 0, 0, 0, 100_000, 10, 10, 20, 1, 40);
+        new PredatorPreyGridSimulation.Config(1L, 128f, 0, 0, 0.05f, 0, 0, 100_000, 10, 10, 20, 1);
 
     @Test
     void aBubbleWhoseEntityLiesPastTheClearanceBoundIsCountedAndTheRunGoesOn() {

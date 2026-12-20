@@ -72,6 +72,42 @@ mvn test -pl simulation -Dtest=RegionStreamerBatchingBenchmark
 
 The benchmark classes record no results in the repository.
 
+## Predator/prey grid demo
+
+`PredatorPreyGridDemo` (with `PredatorPreyGridSimulation`) is the browser demo of the partition grid: prey spawn in loose groups, flock freely (nothing steers them toward a point), and the grid splits and collapses its cells as the flocks crowd and leave them. The page is `src/main/resources/web/predator-prey-grid.html`; the walkthrough is `examples/simple/README.md`.
+
+The world, the counts, the group shape and the thresholds are set at start-up with `ppgrid.*` system properties; each defaults to `PredatorPreyGridSimulation.Config.defaults()` (a world of 1024, 2,000 entities in 12 groups of 120 prey plus 489 scattered prey and 71 predators, split above 330 entities, collapse below 130):
+
+```bash
+cd simulation
+mvn exec:java -Dexec.mainClass=com.hellblazer.luciferase.simulation.viz.PredatorPreyGridDemo \
+  -Dppgrid.world=512 -Dppgrid.prey=1000 -Dppgrid.predators=36
+```
+
+| Property | Meaning |
+|---|---|
+| `ppgrid.world` | edge of the world cube, a power of two, 256 or more (below that no cell can split, so the demo refuses it at start-up) |
+| `ppgrid.prey` | prey in all, grouped and scattered, 0 to 100,000 |
+| `ppgrid.predators` | predators, 0 to 100,000 |
+| `ppgrid.groups` | groups of prey, 0 to 64 |
+| `ppgrid.groupShare` | fraction of the prey spawned in groups, 0 to 1; refused with `ppgrid.groups=0` and when a group would be empty |
+| `ppgrid.spread` | spread of a group, as a fraction of the world edge, above 0 and at most 0.1, checked when given or when there are groups |
+| `ppgrid.split`, `ppgrid.collapse` | split and collapse thresholds; collapse must be below split |
+| `ppgrid.checkInterval`, `ppgrid.minAge` | ticks between topology checks; ticks a new leaf set cannot collapse |
+| `ppgrid.seed` | seed |
+
+A bad value, or a `ppgrid.` name that is not listed, stops the demo before it starts with the property and value named and exit status 2. The log line at start-up gives the configuration that is running.
+
+The tick has to fit 50 ms. `PredatorPreyGridExchangeMeasurementTest#measureTheDemoConfiguration` (tagged `performance`) runs the demo's own spawn with the same properties and prints the mean tick, the worst tick, the first split and collapse, the cost of each 100 ticks, and the cost of the tick that makes a split and the tick after it. Run it alone on a quiet machine, a size and a mode at a time:
+
+```bash
+mvn test -pl simulation -Dtest='PredatorPreyGridExchangeMeasurementTest#measureTheDemoConfiguration' \
+  -Dsurefire.failIfNoSpecifiedTests=false -Dsurefire.rerunFailingTestsCount=0 \
+  -Dppgrid.world=1024 -Dppgrid.sizes=2000 -Dppgrid.ghosts=on -Dppgrid.ticks=1200
+```
+
+What was measured with ghosts on, on the development machine under load from other work, is the cost of `sim.tick()` alone (the demo's frame and status build add 0.4 to 1 ms). In the first minute the default (world 1024, 2,000 entities) averages about 11 ms, its worst ordinary tick is about 20 to 30 ms, and the tick of the first split takes 41 to 49 ms. Flocks tighten as a run goes on, so the mean rises to a plateau of 22 to 29 ms by ten minutes, and isolated ticks of 47 to 170 ms were seen after several minutes (the cause was not isolated). A world of 512 with the same 2,000 entities averages 31.5 ms with a split tick of 48 to 51 ms; 512 with 1,120 entities also fits (about 12 ms at the start, 13 to 15 ms flat over 4,000 ticks). Measure over the length a viewer will watch. The figures behind the defaults are in the T3 note `rdr-024-free-flocking-config-measurement-2026-12-20` (subject `simulation-ghost`).
+
 ## Testing patterns
 
 ### Test fakes for WebSocket sessions

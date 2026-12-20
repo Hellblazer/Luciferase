@@ -113,7 +113,7 @@ class PredatorPreyGridStatusTest {
      */
     @Test
     void statusCountsSplitsRefusedByTheClearanceCheckPerLeafPerTickAndInTotal() throws Exception {
-        var crowded = new PredatorPreyGridSimulation.Config(7L, 128f, 1, 80, 0, 0, 40, 16, 10, 20, 1, 40);
+        var crowded = new PredatorPreyGridSimulation.Config(7L, 128f, 1, 80, 0.01f, 0, 0, 40, 16, 10, 20, 1);
         var server = new MultiBubbleVisualizationServer(0);
         try (var sim = new PredatorPreyGridSimulation(crowded)) {
             PredatorPreyGridDemo.wire(sim, server);
@@ -208,7 +208,7 @@ class PredatorPreyGridStatusTest {
     /** An entity lying past the clearance bound is counted once by the simulation and appears once in the status. */
     @Test
     void statusHoldsTheSlackBeyondClearanceCounter() throws Exception {
-        var world128 = new PredatorPreyGridSimulation.Config(1L, 128f, 1, 0, 0, 0, 100_000, 10, 10, 20, 1, 40);
+        var world128 = new PredatorPreyGridSimulation.Config(1L, 128f, 0, 0, 0.05f, 0, 0, 100_000, 10, 10, 20, 1);
         var server = new MultiBubbleVisualizationServer(0);
         try (var sim = new PredatorPreyGridSimulation(world128)) {
             sim.bindBehavior(EntityType.PREY, new GhostWorld.Sensing(R));
@@ -251,7 +251,7 @@ class PredatorPreyGridStatusTest {
     void aLeafsRefusalCountGoesWhenTheLeafIsRemoved() {
         // A world of 256: the base leaves (edge 256) split into children (edge 128, clearance 73.9 above R_max 45), and a
         // crowded child cannot split again (edge 64, clearance 36.95). Two refinement levels are allowed, so it is refused.
-        var crowded = new PredatorPreyGridSimulation.Config(7L, 256f, 1, 80, 0, 0, 40, 16, 10, 20, 2, 40);
+        var crowded = new PredatorPreyGridSimulation.Config(7L, 256f, 1, 80, 0.01f, 0, 0, 40, 16, 10, 20, 2);
         try (var sim = new PredatorPreyGridSimulation(crowded)) {
             com.hellblazer.luciferase.simulation.bubble.EnhancedBubble refused = null;
             for (int t = 1; t <= 80 && refused == null; t++) {

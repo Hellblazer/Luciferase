@@ -44,7 +44,7 @@ class PredatorPreyGridWholeTickMeasurementTest {
         for (var size : System.getProperty("ppgrid.sizes", "1120,5000,10000").split(",")) {
             int entities = Integer.parseInt(size.trim());
             int predators = Math.round(entities / 28f);
-            var config = new PredatorPreyGridSimulation.Config(42L, 256f, 1, 0, entities - predators, predators, 150, 60, 20, 300, 1, 400);
+            var config = new PredatorPreyGridSimulation.Config(42L, 256f, 0, 0, 0.05f, entities - predators, predators, 150, 60, 20, 300, 1);
             try (var sim = new PredatorPreyGridSimulation(config)) {
                 long[] nanos = new long[61];
                 for (int t = 1; t <= 60; t++) {

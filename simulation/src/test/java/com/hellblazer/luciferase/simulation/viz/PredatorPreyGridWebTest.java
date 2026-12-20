@@ -28,9 +28,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * WebSocket clients on a dynamic port: every bubble message carries vertices for every bubble it lists,
  * and every entity frame carries every entity once. The simulation is ticked in the test thread, so the
  * run does not depend on wall-clock pacing. It runs on {@link PredatorPreyGridSimulationTest#SMALL}: the
- * demo's configuration (1120 entities) took 46 to 49 s on CI. At that size an entity frame is still about
- * 28 KB and still arrives in several WebSocket fragments (measured: 18 non-final fragments over 11 frames),
- * so the reassembly in {@link Collector} is exercised; a 1120-entity frame is about 169 KB.
+ * demo's configuration took 46 to 49 s on CI when it had 1120 entities (it has 2,000 now). At SMALL's size an
+ * entity frame is still about 28 KB and still arrives in several WebSocket fragments (measured: 18 non-final fragments
+ * over 11 frames), so the reassembly in {@link Collector} is exercised; a 1120-entity frame was about 169 KB.
  */
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
 class PredatorPreyGridWebTest {

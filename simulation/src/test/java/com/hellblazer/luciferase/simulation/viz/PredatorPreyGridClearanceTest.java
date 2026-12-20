@@ -34,22 +34,22 @@ class PredatorPreyGridClearanceTest {
 
     private static PredatorPreyGridSimulation.Config world(float worldSize) {
         var small = PredatorPreyGridSimulationTest.SMALL;
-        return new PredatorPreyGridSimulation.Config(small.seed(), worldSize, small.herdCount(), small.preyPerHerd(),
-                                                     small.scatteredPrey(), small.predators(), small.splitThreshold(),
-                                                     small.collapseThreshold(), small.topologyCheckInterval(),
-                                                     small.minAgeTicks(), small.maxRefinementLevels(),
-                                                     small.herdHopTicks());
+        return new PredatorPreyGridSimulation.Config(small.seed(), worldSize, small.groupCount(), small.preyPerGroup(),
+                                                     small.groupSpread(), small.scatteredPrey(), small.predators(),
+                                                     small.splitThreshold(), small.collapseThreshold(),
+                                                     small.topologyCheckInterval(), small.minAgeTicks(),
+                                                     small.maxRefinementLevels());
     }
 
-    /** The default demo: six leaves of edge 512 (clearance 295.6), children of edge 256 (147.8): R_max 45 passes. */
+    /** The default demo: six leaves of edge 1024 (clearance 591.2), children of edge 512 (295.6): R_max 45 passes. */
     @Test
     void theDefaultConfigurationPasses() {
         try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulation.Config.defaults())) {
             assertEquals(45f, sim.maxSensingRadius(), "the largest radius over the prey's 42 and the hunters' 45");
             assertEquals(45f, sim.executor().maxSensingRadius(), "the split check uses the same R_max");
             assertEquals(6, sim.grid().getBubbleCount());
-            assertEquals(295.6f, Clearance.ofSmallestLeaf(sim.grid()), 0.05f, "six leaves of edge 512");
-            assertEquals(147.8f, Clearance.ofEdge(256f), 0.05f, "their children, one refinement level");
+            assertEquals(591.2f, Clearance.ofSmallestLeaf(sim.grid()), 0.05f, "six leaves of edge 1024");
+            assertEquals(295.6f, Clearance.ofEdge(512f), 0.05f, "their children, one refinement level");
             assertEquals(0L, sim.splitsRefusedByClearance());
         }
     }
@@ -83,7 +83,7 @@ class PredatorPreyGridClearanceTest {
         int refused = 0;
         int accepted = 0;
         for (float worldSize = 2f; worldSize <= 1048576f; worldSize *= 2) {
-            var empty = new PredatorPreyGridSimulation.Config(7L, worldSize, 1, 0, 0, 0, 40, 16, 10, 20, 1, 40);
+            var empty = new PredatorPreyGridSimulation.Config(7L, worldSize, 0, 0, 0.05f, 0, 0, 40, 16, 10, 20, 1);
             if (worldSize < 128f) {
                 var e = assertThrows(IllegalArgumentException.class, () -> new PredatorPreyGridSimulation(empty),
                                      "world " + worldSize);
@@ -104,14 +104,14 @@ class PredatorPreyGridClearanceTest {
 
     /**
      * A world of 128 accepts R_max 45 for its leaves (clearance 73.9) but not for their children (edge 64,
-     * clearance 36.95). A herd crowds one leaf past the split threshold: at each topology check the demo skips the
+     * clearance 36.95). A group crowds one leaf past the split threshold: at each topology check the demo skips the
      * leaf without building a proposal, so nothing is executed and nothing fails. The sum counter reports those
      * skips; the splitter's own refusal still enforces the bound for a proposal sent to the executor directly.
      */
     @Test
     void aSplitThatWouldBreakTheBoundIsNotProposedAndAProposalIsRefused() {
-        // One herd of 80 prey in a world of 128 and a split threshold of 40; a check every 10 ticks.
-        var crowded = new PredatorPreyGridSimulation.Config(7L, 128f, 1, 80, 0, 0, 40, 16, 10, 20, 1, 40);
+        // One group of 80 prey in a world of 128 and a split threshold of 40; a check every 10 ticks.
+        var crowded = new PredatorPreyGridSimulation.Config(7L, 128f, 1, 80, 0.01f, 0, 0, 40, 16, 10, 20, 1);
         try (var sim = new PredatorPreyGridSimulation(crowded)) {
             int entities = sim.probe().accountantTotal();
             for (int i = 0; i < 30; i++) {
