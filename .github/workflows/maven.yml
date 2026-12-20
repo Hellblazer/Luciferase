@@ -15,6 +15,10 @@ on:
 # earlier merge, and the runs of the earlier merges are cancelled while pending.
 # Every main commit is therefore inside some finished run, but a merge inside a
 # burst has no run of its own (Luciferase-8znoq.62).
+# The documentation-only skip below keeps that promise: on a push, the `changes` job
+# classifies the diff since the last commit whose compile job succeeded (the last commit
+# that was built), not since the previous push, which a replaced pending run may never
+# have built.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -27,19 +31,21 @@ jobs:
   # documentation-only pull request still gets a result instead of a check that never
   # reports. build-status asserts that every test job was skipped in that case, and
   # that none was skipped when code changed.
-  # Documentation files are *.md, .beads/, LICENSE and the markdown lint configuration.
-  # Anything else, an empty diff, or a diff that cannot be computed counts as code.
+  # The rules, the choice of base and their fixtures are in scripts/classify-changes.sh and
+  # scripts/test-classify-changes.sh. Anything that cannot be established counts as code.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
+      # gh api, to find the last run whose compile job succeeded (push events).
+      actions: read
     outputs:
       code: ${{ steps.filter.outputs.code }}
 
     steps:
       # Depth 2: on a pull request the merge commit and its first parent (the base branch
-      # tip). On a push the commit before the push is fetched by sha below.
+      # tip). On a push the last built commit is fetched by sha when it is needed.
       - uses: actions/checkout@v5
         with:
           fetch-depth: 2
@@ -49,42 +55,13 @@ jobs:
         id: filter
         env:
           EVENT: ${{ github.event_name }}
-          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          code=true
-          reason='no comparison base'
-          base=''
-          if [ "$EVENT" = pull_request ]; then
-            base=HEAD^1
-          elif [ "$EVENT" = push ] && [ -n "$BEFORE" ] && [ "${BEFORE//0/}" != "" ]; then
-            if git fetch --no-tags --depth=1 origin "$BEFORE" 2> /dev/null; then
-              base="$BEFORE"
-            else
-              reason="cannot fetch $BEFORE"
-            fi
-          fi
-          if [ -n "$base" ] && git diff --name-only -z --no-renames "$base" HEAD > "$RUNNER_TEMP/changed.z" 2> /dev/null; then
-            total=0
-            nondoc=0
-            while IFS= read -r -d '' f; do
-              total=$((total + 1))
-              case "$f" in
-                *.md | .beads/* | LICENSE | .markdownlintignore | .github/markdownlint-config.json | .github/markdown-link-check-config.json) ;;
-                *) nondoc=$((nondoc + 1)); echo "code file: $f" ;;
-              esac
-            done < "$RUNNER_TEMP/changed.z"
-            if [ "$total" -eq 0 ]; then
-              reason='empty diff'
-            elif [ "$nondoc" -eq 0 ]; then
-              code=false
-              reason="$total documentation file(s), no code"
-            else
-              reason="$nondoc code file(s) of $total"
-            fi
-          fi
-          echo "code=$code ($reason)"
-          echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "changes: code=$code ($reason)" >> "$GITHUB_STEP_SUMMARY"
+          out=$(scripts/classify-changes.sh --event "$EVENT" 2> "$RUNNER_TEMP/why.txt") || out=code=true
+          cat "$RUNNER_TEMP/why.txt"
+          case "$out" in code=true | code=false) ;; *) out=code=true ;; esac
+          echo "$out" >> "$GITHUB_OUTPUT"
+          echo "changes: $out ($(tail -n 1 "$RUNNER_TEMP/why.txt"))" >> "$GITHUB_STEP_SUMMARY"
 
   compile:
     needs: changes
@@ -107,6 +84,9 @@ jobs:
           scripts/test-check-test-floors.sh
           scripts/test-weekly-report-summary.sh
           scripts/test-refcheck.sh
+          scripts/test-classify-changes.sh
+          scripts/test-check-build-status.sh
+          scripts/test-perf-baseline-check.sh
           scripts/check-ci-coverage.sh
 
       - uses: graalvm/setup-graalvm@v1
@@ -209,8 +189,8 @@ jobs:
 
       # Exact key only, and a miss fails the job. surefire:test does not compile, so a
       # fallback entry from another commit (restore-keys) would silently run that commit's
-      # classes against this commit's sources. Re-running a failed job after the entry was
-      # evicted now fails here instead.
+      # classes against this commit's sources. After the entry is evicted, "Re-run failed
+      # jobs" fails here on the cache miss; "Re-run all jobs" rebuilds it and is the remedy.
       - name: Restore Maven cache from compile job
         uses: actions/cache@v5
         with:
@@ -297,8 +277,8 @@ jobs:
 
       # Exact key only, and a miss fails the job. surefire:test does not compile, so a
       # fallback entry from another commit (restore-keys) would silently run that commit's
-      # classes against this commit's sources. Re-running a failed job after the entry was
-      # evicted now fails here instead.
+      # classes against this commit's sources. After the entry is evicted, "Re-run failed
+      # jobs" fails here on the cache miss; "Re-run all jobs" rebuilds it and is the remedy.
       - name: Restore Maven cache from compile job
         uses: actions/cache@v5
         with:
@@ -385,8 +365,8 @@ jobs:
 
       # Exact key only, and a miss fails the job. surefire:test does not compile, so a
       # fallback entry from another commit (restore-keys) would silently run that commit's
-      # classes against this commit's sources. Re-running a failed job after the entry was
-      # evicted now fails here instead.
+      # classes against this commit's sources. After the entry is evicted, "Re-run failed
+      # jobs" fails here on the cache miss; "Re-run all jobs" rebuilds it and is the remedy.
       - name: Restore Maven cache from compile job
         uses: actions/cache@v5
         with:
@@ -471,8 +451,8 @@ jobs:
 
       # Exact key only, and a miss fails the job. surefire:test does not compile, so a
       # fallback entry from another commit (restore-keys) would silently run that commit's
-      # classes against this commit's sources. Re-running a failed job after the entry was
-      # evicted now fails here instead.
+      # classes against this commit's sources. After the entry is evicted, "Re-run failed
+      # jobs" fails here on the cache miss; "Re-run all jobs" rebuilds it and is the remedy.
       - name: Restore Maven cache from compile job
         uses: actions/cache@v5
         with:
@@ -557,8 +537,8 @@ jobs:
 
       # Exact key only, and a miss fails the job. surefire:test does not compile, so a
       # fallback entry from another commit (restore-keys) would silently run that commit's
-      # classes against this commit's sources. Re-running a failed job after the entry was
-      # evicted now fails here instead.
+      # classes against this commit's sources. After the entry is evicted, "Re-run failed
+      # jobs" fails here on the cache miss; "Re-run all jobs" rebuilds it and is the remedy.
       - name: Restore Maven cache from compile job
         uses: actions/cache@v5
         with:
@@ -643,8 +623,8 @@ jobs:
 
       # Exact key only, and a miss fails the job. surefire:test does not compile, so a
       # fallback entry from another commit (restore-keys) would silently run that commit's
-      # classes against this commit's sources. Re-running a failed job after the entry was
-      # evicted now fails here instead.
+      # classes against this commit's sources. After the entry is evicted, "Re-run failed
+      # jobs" fails here on the cache miss; "Re-run all jobs" rebuilds it and is the remedy.
       - name: Restore Maven cache from compile job
         uses: actions/cache@v5
         with:
@@ -702,7 +682,9 @@ jobs:
           # It reaches grpc, common, lucien, lucien-distributed, sentry and portal; render
           # sets its own render.forkCount (2) and ignores test.forks. See the fork-count
           # section of .github/CI_PERFORMANCE_METRICS.md for what was measured.
-          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" ./mvnw -batch-mode surefire:test -pl grpc,common,lucien,lucien-distributed,sentry,render,portal -Dtest.forks=4 "-Drender.excludedGroups= | memory-intensive" "-Dportal.excludedGroups= | javafx" --file pom.xml
+          # tee keeps the Maven log for the timing step below; pipefail keeps Maven's exit code.
+          set -o pipefail
+          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" ./mvnw -batch-mode surefire:test -pl grpc,common,lucien,lucien-distributed,sentry,render,portal -Dtest.forks=4 "-Drender.excludedGroups= | memory-intensive" "-Dportal.excludedGroups= | javafx" --file pom.xml 2>&1 | tee "$RUNNER_TEMP/other-modules.log"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
@@ -720,6 +702,32 @@ jobs:
             render/target/surefire-reports/**
             render/target/hs_err*
           retention-days: 7
+
+      # Evidence for the fork-count decision (Luciferase-aubon). The 15-fork history is five
+      # main runs of 2026-12-20: lucien 4:12, 4:42, 5:33, 6:45 and 7:14 (median 5:33), summed
+      # class time 959 to 1669 s, PyramidNeighborParityTest 241 to 418 s. Rule: if the median
+      # lucien time of the next five main runs at 4 forks is above 5:33, revert -Dtest.forks=4.
+      - name: Report lucien timing
+        if: always()
+        run: |
+          python3 -I - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import glob, os, re
+          import xml.etree.ElementTree as ET
+          log_path = os.path.join(os.environ["RUNNER_TEMP"], "other-modules.log")
+          log = open(log_path, errors="replace").read() if os.path.exists(log_path) else ""
+          m = re.search(r"Lucien - Asset Stewardship[ .]+\w+ \[\s*([^\]]+?)\s*\]", log)
+          total, classes, pole = 0.0, 0, None
+          for f in glob.glob("lucien/target/surefire-reports/TEST-*.xml"):
+              suite = ET.parse(f).getroot()
+              total += float(suite.get("time", "0"))
+              classes += 1
+              if suite.get("name", "").endswith(".PyramidNeighborParityTest"):
+                  pole = float(suite.get("time", "0"))
+          print("### lucien timing at 4 forks (Luciferase-aubon)")
+          print(f"- Reactor Summary, lucien: {m.group(1) if m else 'not found in the log'} (15 forks, median of five runs: 05:33)")
+          print(f"- summed class time over {classes} classes: {total:.0f} s (15 forks: 959 to 1669 s)")
+          print(f"- PyramidNeighborParityTest: {'not run' if pole is None else f'{pole:.0f} s'} (15 forks: 241 to 418 s)")
+          PY
 
       # Per-module executed-test counts for the floor check in build-status
       # (scripts/check_test_floors.py). Runs even when the tests failed; the job
@@ -744,6 +752,7 @@ jobs:
         with:
           fetch-depth: 2
 
+      # The verdict, with its fixtures, is scripts/check-build-status.sh.
       - name: Check Test Results
         env:
           CHANGES: ${{ needs.changes.result }}
@@ -754,51 +763,7 @@ jobs:
           BATCH4: ${{ needs.test-batch-4.result }}
           BATCH5: ${{ needs.test-batch-5.result }}
           OTHER: ${{ needs.test-other-modules.result }}
-        run: |
-          if [ "$CHANGES" != success ]; then
-            echo "❌ Build FAILED: the changes job did not report ($CHANGES), so nothing says whether tests were due"
-            exit 1
-          fi
-          if [ "$CODE" = false ]; then
-            # Non-vacuity: a documentation-only change skips every test job. A test job that
-            # ran or failed here means the skip logic and this check disagree, which must
-            # not pass quietly.
-            for r in "$BATCH1" "$BATCH2" "$BATCH3" "$BATCH4" "$BATCH5" "$OTHER"; do
-              if [ "$r" != skipped ]; then
-                echo "❌ Build FAILED: a documentation-only change but a test job result is '$r', not 'skipped'"
-                exit 1
-              fi
-            done
-            echo "Documentation-only change: no test job was due and none ran."
-            echo "build-status: documentation-only change, tests skipped" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          if [ "$CODE" != true ]; then
-            echo "❌ Build FAILED: the changes job output is '$CODE', expected true or false"
-            exit 1
-          fi
-          if [ "$BATCH1" != "success" ] || \
-             [ "$BATCH2" != "success" ] || \
-             [ "$BATCH3" != "success" ] || \
-             [ "$BATCH4" != "success" ] || \
-             [ "$BATCH5" != "success" ] || \
-             [ "$OTHER" != "success" ]; then
-            echo "❌ Build FAILED: One or more test jobs failed"
-            echo "  test-batch-1 (bubble/behavior/metrics/lifecycle): $BATCH1"
-            echo "  test-batch-2 (von/transport/topology): $BATCH2"
-            echo "  test-batch-3 (causality/migration): $BATCH3"
-            echo "  test-batch-4 (distributed): $BATCH4"
-            echo "  test-batch-5 (consensus/ghost): $BATCH5"
-            echo "  test-other-modules: $OTHER"
-            exit 1
-          fi
-          echo "✅ Build GREEN: All tests passed successfully"
-          echo "  test-batch-1: ✅"
-          echo "  test-batch-2: ✅"
-          echo "  test-batch-3: ✅"
-          echo "  test-batch-4: ✅"
-          echo "  test-batch-5: ✅"
-          echo "  test-other-modules: ✅"
+        run: scripts/check-build-status.sh
 
       # Executed tests (tests minus skipped) per module, summed over the test jobs,
       # against .github/test-floors.json. Catches tests lost by selection (tag,
