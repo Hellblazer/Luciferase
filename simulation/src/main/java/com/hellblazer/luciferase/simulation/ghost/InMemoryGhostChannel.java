@@ -4,6 +4,7 @@
 package com.hellblazer.luciferase.simulation.ghost;
 
 import com.hellblazer.luciferase.lucien.entity.EntityID;
+import com.hellblazer.luciferase.simulation.von.transport.LogText;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -172,7 +173,7 @@ public class InMemoryGhostChannel<ID extends EntityID, Content> implements Ghost
                 handler.accept(targetBubbleId, ghosts);
             } catch (Exception e) {
                 // Log but don't propagate - other handlers must still execute
-                log.warn("Handler threw exception processing ghost batch for target {}", targetBubbleId, e);
+                log.warn("Handler threw exception processing ghost batch for target {}", targetBubbleId, LogText.loggable(e));
             }
         }
     }

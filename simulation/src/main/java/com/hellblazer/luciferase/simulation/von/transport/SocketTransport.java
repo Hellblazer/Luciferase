@@ -330,7 +330,7 @@ public final class SocketTransport implements NetworkTransport {
      * <p>
      * Converts back to Message and dispatches to registered handlers.
      *
-     * @param transportMsg Deserialized message from socket
+     * @param transportMsg Message decoded from a socket frame
      */
     private void handleIncomingMessage(TransportVonMessage transportMsg) {
         log.debug("Received TransportVonMessage type={}", transportMsg.type());
@@ -343,13 +343,13 @@ public final class SocketTransport implements NetworkTransport {
             try {
                 handler.accept(vonMsg);
             } catch (Exception e) {
-                log.error("Handler error for {}: {}", vonMsg.getClass().getSimpleName(), e.getMessage(), e);
+                log.error("Handler error for {}: {}", vonMsg.getClass().getSimpleName(), LogText.bounded(e.getMessage()), LogText.loggable(e));
             }
         }
     }
 
     /**
-     * Convert Message to TransportVonMessage for serialization.
+     * Convert Message to TransportVonMessage for the socket wire.
      * <p>
      * Phase 6A: Simplified conversion with basic field extraction.
      * Phase 6B: Will use full MessageConverter with all message types.

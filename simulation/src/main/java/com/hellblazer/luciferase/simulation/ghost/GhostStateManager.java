@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.simulation.ghost;
 
+import com.hellblazer.luciferase.simulation.von.transport.LogText;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityData;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostEntityHalo;
@@ -277,7 +278,7 @@ public class GhostStateManager {
         synchronized (admissionLock) {
             boolean present = ghostStates.containsKey(entityId);
             if (!present && ghostStates.size() >= maxGhosts) {
-                log.warn("Max ghost limit ({}) reached, dropping update for {}", maxGhosts, entityId);
+                log.warn("Max ghost limit ({}) reached, dropping update for {}", maxGhosts, LogText.bounded(String.valueOf(entityId)));
                 return;
             }
             isNewGhost = !present;
@@ -295,7 +296,7 @@ public class GhostStateManager {
         deadReckoning.onAuthoritativeUpdate(adapter, position);
 
         log.debug("Updated ghost {} from bubble {} at position {} with velocity {}",
-                 entityId, sourceBubbleId, position, velocity);
+                 LogText.bounded(String.valueOf(entityId)), sourceBubbleId, position, velocity);
 
         // Metrics: record latency
         if (metrics != null) {
@@ -323,7 +324,7 @@ public class GhostStateManager {
 
         // Check for null prediction
         if (predictedPosition == null) {
-            log.warn("Dead reckoning returned null for entity {}, using last known position", entityId);
+            log.warn("Dead reckoning returned null for entity {}, using last known position", LogText.bounded(String.valueOf(entityId)));
             return new Point3f(state.ghostEntity.position());
         }
 
@@ -353,7 +354,7 @@ public class GhostStateManager {
             for (var entityId : ghostStates.keySet()) {
                 if (expiredDebugStrings.contains(entityId.toDebugString())) {
                     removeGhost(entityId);
-                    log.debug("Culled stale ghost {} at time {}", entityId, currentTime);
+                    log.debug("Culled stale ghost {} at time {}", LogText.bounded(String.valueOf(entityId)), currentTime);
                 }
             }
         }
@@ -409,7 +410,7 @@ public class GhostStateManager {
         if (removed != null) {
             deadReckoning.clearEntity(entityId);
             lifecycle.remove(entityId.toDebugString());
-            log.debug("Removed ghost {}", entityId);
+            log.debug("Removed ghost {}", LogText.bounded(String.valueOf(entityId)));
         }
 
         // Metrics: record latency

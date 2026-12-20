@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.simulation.von;
 
+import com.hellblazer.luciferase.simulation.von.transport.LogText;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -213,7 +214,7 @@ public class LocalServerTransport implements Transport {
             try {
                 handler.accept(message);
             } catch (Exception e) {
-                log.error("Handler error for {}: {}", message.getClass().getSimpleName(), e.getMessage(), e);
+                log.error("Handler error for {}: {}", message.getClass().getSimpleName(), LogText.bounded(e.getMessage()), LogText.loggable(e));
             }
         }
     }

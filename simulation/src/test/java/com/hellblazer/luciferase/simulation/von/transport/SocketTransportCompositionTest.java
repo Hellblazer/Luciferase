@@ -21,7 +21,6 @@ import com.hellblazer.luciferase.simulation.von.Message;
 import com.hellblazer.luciferase.simulation.von.MessageFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
@@ -56,10 +55,6 @@ class SocketTransportCompositionTest {
      * to enable end-to-end message delivery.
      */
     @Test
-    @DisabledIfEnvironmentVariable(
-        named = "CI",
-        matches = "true",
-        disabledReason = "Flaky: async socket-message receive races the assertion window under CI scheduling pressure (got null where a delivered Message was expected). Local dev coverage retained.")
     void testCompositionIntegration() throws Exception {
         // Create two transports with Fireflies infrastructure
         var uuid1 = UUID.randomUUID();
@@ -93,21 +88,23 @@ class SocketTransportCompositionTest {
 
         // Phase 3: Verify end-to-end messaging works
         var received = new AtomicReference<Message>();
-        transport2.onMessage(received::set);
+        var delivered = new java.util.concurrent.CountDownLatch(1);
+        transport2.onMessage(m -> {
+            received.set(m);
+            delivered.countDown();
+        });
 
         // Register transport1 in transport2's directory so it can send back
         transport2.registerMember(uuid1, addr1);
         transport2.connectTo(addr1);
 
-        // Give connections time to establish
-        Thread.sleep(100);
-
         // Send message from transport1 to transport2
         var testMessage = factory.createAck(uuid1, uuid2);
         transport1.sendToNeighbor(uuid2, testMessage);
 
-        // Wait for message receipt
-        Thread.sleep(100);
+        // Wait for the message with a long deadline. The first frame also pays for the one-time protobuf
+        // descriptor setup, which takes several hundred milliseconds, so a short sleep here raced it.
+        assertTrue(delivered.await(10, java.util.concurrent.TimeUnit.SECONDS), "Message should arrive within 10 s");
 
         // Verify receipt - composition test just needs to verify end-to-end delivery
         assertNotNull(received.get(), "Message should be received via composition of MemberDirectory + ConnectionManager");

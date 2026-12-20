@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.simulation.von;
 
+import com.hellblazer.luciferase.simulation.von.transport.LogText;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.SpatialLevelHeuristic;
 import com.hellblazer.luciferase.common.time.Clock;
@@ -361,7 +362,7 @@ public class Manager {
                         + bubbleDependencies + " (is the persistence adapter registered via "
                         + "NodeBootstrap.assemble() before createBubble()?)", e);
                 }
-                log.warn("Failed to register bubble {} with lifecycle coordinator: {}", id, e.getMessage());
+                log.warn("Failed to register bubble {} with lifecycle coordinator: {}", id, LogText.bounded(e.getMessage()));
                 // Continue - bubble still functional without coordinator (legacy standalone path)
             }
         } else {
@@ -403,7 +404,7 @@ public class Manager {
             log.debug("Sent JOIN request from {} to entry point {}", bubble.id(), entryPoint.id());
             return true;
         } catch (Transport.TransportException e) {
-            log.error("Failed to send JOIN request: {}", e.getMessage());
+            log.error("Failed to send JOIN request: {}", LogText.bounded(e.getMessage()));
             return false;
         }
     }
@@ -486,7 +487,7 @@ public class Manager {
                 log.debug("Bubble {} gracefully departed via lifecycle coordinator", bubble.id());
             } catch (Exception e) {
                 log.warn("Coordinator stop failed for bubble {}, falling back to direct close: {}",
-                         bubble.id(), e.getMessage());
+                         bubble.id(), LogText.bounded(e.getMessage()));
                 // Fallback to direct close (idempotent)
                 bubble.close();
             }
@@ -607,7 +608,7 @@ public class Manager {
             coordinator.stop(5000); // 5 second timeout for shutdown
             log.info("Coordinated shutdown completed");
         } catch (Exception e) {
-            log.warn("Error during coordinated shutdown: {}", e.getMessage());
+            log.warn("Error during coordinated shutdown: {}", LogText.bounded(e.getMessage()));
         }
 
         // Safety net: Close any bubbles directly (idempotent)
@@ -615,7 +616,7 @@ public class Manager {
             try {
                 bubble.close();
             } catch (Exception e) {
-                log.warn("Error closing bubble {}: {}", bubble.id(), e.getMessage());
+                log.warn("Error closing bubble {}: {}", bubble.id(), LogText.bounded(e.getMessage()));
             }
         }
 
@@ -646,7 +647,7 @@ public class Manager {
             try {
                 listener.accept(event);
             } catch (Exception e) {
-                log.warn("Event listener error: {}", e.getMessage());
+                log.warn("Event listener error: {}", LogText.bounded(e.getMessage()));
             }
         }
     }

@@ -34,7 +34,7 @@ Manual benchmarks use class- or method-level `@Disabled` with a reason that says
 
 ## Inventory
 
-The 21 files that carry `@DisabledIfEnvironmentVariable`, relative to `simulation/src/test/java/com/hellblazer/luciferase/simulation/`:
+The 20 files that carry `@DisabledIfEnvironmentVariable`, relative to `simulation/src/test/java/com/hellblazer/luciferase/simulation/`:
 
 ```
 animation/VolumeAnimatorGhostTest.java
@@ -57,7 +57,6 @@ distributed/network/FailureRecoveryTest.java
 ghost/P2PGhostChannelTest.java
 lifecycle/LifecycleCoordinatorTest.java
 viz/render/EntityStreamConsumerTest.java
-von/transport/SocketTransportCompositionTest.java
 ```
 
 Run this to list the exact reasons:
@@ -89,4 +88,4 @@ The last two rows are not manual benchmarks, so each needs a decision: a `@Disab
 
 ## Review
 
-Re-count the annotations when this document is updated. `grep -rn "@DisabledIfEnvironmentVariable" simulation/src/test/java | wc -l` gives 33 on 2026-12-18, because it also counts a javadoc mention (`MultiBubbleSimulationTest`) and the name inside a `disabledReason` string (`P2PGhostChannelTest`, an annotation already counted); the 31 above does not.
+Re-count the annotations when this document is updated. `grep -rn "@DisabledIfEnvironmentVariable" simulation/src/test/java | wc -l` gives 33 on 2026-12-18, because it also counts a javadoc mention (`MultiBubbleSimulationTest`) and the name inside a `disabledReason` string (`P2PGhostChannelTest`, an annotation already counted); the 30 above does not. `SocketTransportCompositionTest` lost its gate under Luciferase-irh: the wait for the delivered message is a latch with a 10 second deadline, not a 100 ms sleep, so the race is gone.
