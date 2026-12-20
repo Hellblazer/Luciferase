@@ -306,6 +306,28 @@ OUT="$(cd "$SP" && bash "$TOOL" Kept 2>"$TMP/err")"; RC=$?; ERR="$(cat "$TMP/err
 if [ "$RC" = 4 ] && [ -z "$OUT" ] && printf '%s\n' "$ERR" | grep -q 'sparse checkout'; then ok "a sparse work tree exits 4 instead of printing a low count"; else fail "sparse checkout" "exit $RC" "$OUT" "$ERR"; fi
 OUT="$(cd "$SP" && bash "$TOOL" --at HEAD Kept 2>&1)"; RC=$?
 if [ "$RC" = 0 ] && printf '%s\n' "$OUT" | grep -q '^| Kept | Kept.java | 1 | 0 | 0 | - | 0 | text-refs |$'; then ok "--at HEAD searches the whole commit in a sparse checkout"; else fail "sparse --at" "exit $RC" "$OUT"; fi
+# a listing larger than the pipe buffer: grep -q would exit at the first S entry and git would
+# die of SIGPIPE, so under pipefail the sparse tree went unnoticed
+BIG="$TMP/sparsebig"; mkdir -p "$BIG"; git -C "$BIG" init -q . 2>/dev/null
+printf 'public class Kept { }\n' > "$BIG/Kept.java"; git -C "$BIG" add Kept.java
+BLOB="$(git -C "$BIG" hash-object -w "$BIG/Kept.java")"
+python3 -I - "$BLOB" > "$BIG/index-info" <<'P'
+import sys
+blob = sys.argv[1]
+for i in range(6000):
+    area = "aa-sparse-area" if i < 4500 else "zz-present-area"
+    print(f"100644 {blob} 0\t{area}/some/deeply/nested/package/directory/with/long/name/LongFileName{i:05d}Test.java")
+P
+git -C "$BIG" update-index --index-info < "$BIG/index-info"
+git -C "$BIG" ls-files | grep '^aa-sparse-area/' | git -C "$BIG" update-index --skip-worktree --stdin
+git -C "$BIG" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m big
+SIZE="$(git -C "$BIG" ls-files -v | wc -c | tr -d ' ')"
+if [ "$SIZE" -gt 200000 ]; then ok "the large sparse fixture lists $SIZE bytes (more than a pipe buffer)"; else fail "large sparse fixture" "only $SIZE bytes"; fi
+for n in 1 2 3 4 5 6; do
+  OUT="$(cd "$BIG" && bash "$TOOL" Kept 2>"$TMP/err")"; RC=$?; ERR="$(cat "$TMP/err")"
+  if [ "$RC" != 4 ] || ! printf '%s\n' "$ERR" | grep -q 'sparse checkout'; then break; fi
+done
+if [ "$RC" = 4 ] && [ "$n" = 6 ]; then ok "a sparse work tree with a listing larger than the pipe buffer exits 4 in 6 of 6 runs"; else fail "large sparse checkout" "run $n: exit $RC" "$OUT" "$ERR"; fi
 run --help
 if printf '%s\n' "$OUT" | grep -q 'nested layout'; then ok "--help says the own-test exclusion is per top-level directory"; else fail "--help nested layout"; fi
 

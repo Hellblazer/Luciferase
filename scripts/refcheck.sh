@@ -138,7 +138,13 @@ fi
 # A sparse checkout leaves files outside the cone out of the work tree, and git grep does not
 # read them: the working-tree counts would be low, and no-text-refs could be printed for a
 # referenced class. ls-files -v tags those entries S (s when also assume-unchanged).
-if [ -z "$rev" ] && git -C "$root" ls-files -v 2>/dev/null | grep -q '^[Ss] '; then
+# grep -c reads all of git's output: grep -q exits at the first match, git then dies of SIGPIPE
+# on a large listing, and under pipefail the pipeline reports failure for a sparse tree.
+sparse_entries=0
+if [ -z "$rev" ]; then
+  sparse_entries="$(git -C "$root" ls-files -v 2>/dev/null | grep -c '^[Ss] ' || true)"
+fi
+if [ -z "$rev" ] && [ "${sparse_entries:-0}" -gt 0 ]; then
   echo "refcheck: this work tree is a sparse checkout: files outside it are not searched, so the counts" >&2
   echo "refcheck: would be low. Search a commit instead (--at HEAD) or disable the sparse checkout." >&2
   exit 4

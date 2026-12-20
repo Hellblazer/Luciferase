@@ -460,6 +460,81 @@ import p1.Base;
 class ImportChildTest extends Base { @Test void t() {} }'
 expectx "an inherited tag is found through the package and the import of the base class" 1 "module 'alpha': 1 test class.*: p2\.PlainChildTest\." check --floors "$D/f.json" --needs "$D/n.json" --src-root "$D/src"
 
+# ---- how a class's tests and tags are read (Luciferase-8y5eb, review round 2) ------------------
+# One healthy run (ATest, S1Test, S2Test, BTest ran); each case adds one source class that has no
+# report and expects it hidden (it is excluded for a reason the script reads) or named.
+build scan; rootpom "$D/src" '${test.excluded.groups}' '**/*$*'
+src "$D/src" alpha ATest with-tests; src "$D/src" simulation S1Test with-tests
+src "$D/src" simulation S2Test with-tests; src "$D/src" beta BTest with-tests; rebuild_needs
+SCAN=(check --floors "$D/f.json" --needs "$D/n.json" --src-root "$D/src")
+hidden_case() {  # hidden_case NAME CLASS CONTENT : CLASS has no report and must not be reported
+  srcc "$D/src" alpha "$2" "$3"
+  expectx "$1" 0 'check-test-floors: OK' "${SCAN[@]}"
+  rm -f "$D/src/alpha/src/test/java/$(echo "$2" | tr . /).java"
+}
+named_case() {  # named_case NAME CLASS CONTENT [REGEX] : CLASS has no report and must be named
+  srcc "$D/src" alpha "$2" "$3"
+  expectx "$1" 1 "module 'alpha': 1 test class.*: ${4:-$2}" "${SCAN[@]}"
+  rm -f "$D/src/alpha/src/test/java/$(echo "$2" | tr . /).java"
+}
+hidden_case "@Tag(value = \"performance\") hides the class" ValueTagTest \
+  '@Tag(value = "performance") class ValueTagTest { @Test void t() {} }'
+hidden_case "a qualified @org.junit.jupiter.api.Tag hides the class" QualTagTest \
+  '@org.junit.jupiter.api.Tag("performance") public class QualTagTest { @Test void t() {} }'
+hidden_case "a qualified @Test with a qualified @Tag on the method hides the class" QualMethodTest \
+  'class QualMethodTest { @org.junit.jupiter.api.Test @org.junit.jupiter.api.Tag("performance") void t() {} }'
+named_case "a qualified @Test with no tag is a test: the class with no report is named" QualPlainTest \
+  'class QualPlainTest { @org.junit.jupiter.api.Test void t() {} }'
+srcc "$D/src" alpha Slow 'import java.lang.annotation.*;
+@Tag("performance") @Retention(RetentionPolicy.RUNTIME) @interface Slow { }'
+hidden_case "an annotation of the module that carries the tag hides the class it is on" MetaTest \
+  '@Slow class MetaTest { @Test void t() {} }'
+hidden_case "the same annotation on every test method hides the class" MetaMethodTest \
+  'class MetaMethodTest { @Test @Slow void a() {} @Test @Slow void b() {} }'
+named_case "the annotation on one of two test methods does not hide the class" MetaOneTest \
+  'class MetaOneTest { @Test @Slow void a() {} @Test void b() {} }'
+srcc "$D/src" alpha Quick '@Tag("fast") @interface Quick { }'
+named_case "an annotation that carries another tag does not hide the class" QuickTest '@Quick class QuickTest { @Test void t() {} }'
+rm -f "$D/src/alpha/src/test/java/Slow.java" "$D/src/alpha/src/test/java/Quick.java"
+hidden_case "a tagged @Nested class that holds every test hides the outer class" NestedTagTest \
+  'class NestedTagTest { @Nested @Tag("performance") class In { @Test void t() {} } }'
+named_case "an untagged @Nested class beside a tagged one does not hide the outer class" NestedMixTest \
+  'class NestedMixTest { @Nested @Tag("performance") class A { @Test void t() {} } @Nested class B { @Test void t() {} } }'
+hidden_case "a @Tag after @CsvSource({...}) on a parameterised method hides the class" CsvTagTest \
+  'class CsvTagTest { @ParameterizedTest @CsvSource({"a,b", "c,d"}) @Tag("performance") void t(String a, String b) {} }'
+named_case "a @CsvSource({...}) method with no tag leaves the class named" CsvPlainTest \
+  'class CsvPlainTest { @ParameterizedTest @CsvSource({"a,b", "c,d"}) void t(String a, String b) {} }'
+hidden_case "an enum named like a test class is not a test class" KindTest \
+  'enum KindTest { A, B; @Test void t() {} }'
+hidden_case "a \"@Test\" inside a string literal does not make a test class" StringTest \
+  'class StringTest { static final String S = "@Test void t() {}"; }'
+hidden_case "a brace inside a string literal does not end the method's annotations" BraceStringTest \
+  'class BraceStringTest { String s = "{"; @Test @Tag("performance") void t() {} }'
+named_case "a class with only a @ParameterizedTest method is a test class" ParamOnlyTest \
+  'class ParamOnlyTest { @ParameterizedTest @ValueSource(ints = {1}) void t(int i) {} }'
+named_case "a class with only a @RepeatedTest method is a test class" RepeatOnlyTest \
+  'class RepeatOnlyTest { @RepeatedTest(3) void t() {} }'
+named_case "a class with only a @TestFactory method is a test class" FactoryOnlyTest \
+  'class FactoryOnlyTest { @TestFactory Object t() { return null; } }'
+named_case "a class with only a @TestTemplate method is a test class" TemplateOnlyTest \
+  'class TemplateOnlyTest { @TestTemplate void t() {} }'
+hidden_case "the verdict comes from the type named after the file: a tagged class named after the file" HelperFirstTest \
+  'class Helper { }
+@Tag("performance") class HelperFirstTest { @Test void t() {} }'
+named_case "the verdict comes from the type named after the file: a tagged helper declared first does not hide it" RealTest \
+  '@Tag("performance") class Aux { }
+class RealTest { @Test void t() {} }'
+named_case "an annotation the module does not define: the class is named and the line says the script cannot tell" UnknownMetaTest \
+  '@Elsewhere class UnknownMetaTest { @Test void t() {} }' 'UnknownMetaTest \[cannot tell: @Elsewhere is not defined in this module'
+named_case "a @Tag with a constant argument: the line says the script cannot tell" ConstTagTest \
+  '@Tag(Tags.PERF) class ConstTagTest { @Test void t() {} }' 'ConstTagTest \[cannot tell: a @Tag argument is not a string literal'
+named_case "a base class outside the module: the line says the script cannot tell" OutsideBaseTest \
+  'class OutsideBaseTest extends ExternalBase { @Test void t() {} }' 'OutsideBaseTest \[cannot tell: extends ExternalBase'
+expectx "the failure text does not offer an allowlist that does not exist" 0 '!EXPECTED_ABSENT' "${SCAN[@]}"
+srcc "$D/src" alpha CannotTellTest 'class CannotTellTest extends ExternalBase { @Test void t() {} }'
+expectx "the failure text lists the reasons a class may have no report" 1 'a surefire exclude, a name the default includes do not select, abstract, interface, enum' "${SCAN[@]}"
+rm -f "$D/src/alpha/src/test/java/CannotTellTest.java"
+
 # non-ASCII path in `git diff --name-status` (quoted by git) is still a pom.xml (strict)
 build quoted; floors "$D/f.json" simulation=10 alpha=8 beta=3; report "$D/j3" alpha XTest 40 0; rebuild_needs
 printf 'M\t"alpha/b\\303\\244/pom.xml"\n' > "$D/chg.txt"
