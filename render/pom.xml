@@ -167,7 +167,11 @@
                     <forkCount>${render.forkCount}</forkCount>
                     <systemPropertyVariables>
                         <java.awt.headless>true</java.awt.headless>
-                        <lwjgl.opencl.explicitInit>true</lwjgl.opencl.explicitInit>
+                        <!-- Per-fork LWJGL native extract directory (Luciferase-8znoq.77, .82): see the
+                             argLine comment below. A system property variable, not a -D in the argLine,
+                             so the performance profile inherits it by merge and cannot lose it;
+                             surefire replaces ${surefire.forkNumber} per fork. -->
+                        <org.lwjgl.system.SharedLibraryExtractPath>${project.build.directory}/lwjgl-natives-${surefire.forkNumber}</org.lwjgl.system.SharedLibraryExtractPath>
                         <!-- Enable LWJGL debug for development -->
                         <org.lwjgl.util.Debug>false</org.lwjgl.util.Debug>
                         <org.lwjgl.util.DebugAllocator>false</org.lwjgl.util.DebugAllocator>
@@ -180,12 +184,12 @@
                          extracts natives from the jars into one shared temp directory per user and
                          does not do it atomically across processes, so two forks loading
                          liblwjgl_opengl.so at once can see a partial file and fail with "Failed to
-                         locate library". Each fork gets its own directory;
-                         surefire replaces ${surefire.forkNumber} per fork.
+                         locate library". Each fork gets its own directory, set above in
+                         systemPropertyVariables (Luciferase-8znoq.82 item 7).
                          -XX:ErrorFile (Luciferase-8znoq.81): a forked JVM that dies with a fatal
                          error (exit 134) writes its hs_err file under target/, where maven.yml
                          uploads it on failure; the JVM replaces %p with its pid. -->
-                    <argLine>${render.surefire.argLine} -Dorg.lwjgl.system.SharedLibraryExtractPath=${project.build.directory}/lwjgl-natives-${surefire.forkNumber} -XX:ErrorFile=${project.build.directory}/hs_err_pid%p.log -Xmx4G -Xms1G --enable-preview --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED</argLine>
+                    <argLine>${render.surefire.argLine} -XX:ErrorFile=${project.build.directory}/hs_err_pid%p.log -Xmx4G -Xms1G --enable-preview --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED</argLine>
                     <!-- Exclude the performance group (root default) plus any
                          module-specific groups. render.excludedGroups is empty by
                          default and, when CI sets it, must begin with a JUnit tag
@@ -235,7 +239,7 @@
                             </systemPropertyVariables>
                             <!-- Keep enable-preview in sync with the root surefire argLine;
                                  this profile fully overrides the inherited argLine string. -->
-                            <argLine>-Dorg.lwjgl.system.SharedLibraryExtractPath=${project.build.directory}/lwjgl-natives-${surefire.forkNumber} -XX:ErrorFile=${project.build.directory}/hs_err_pid%p.log -Xmx4G -Xms1G --enable-preview --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED</argLine>
+                            <argLine>-XX:ErrorFile=${project.build.directory}/hs_err_pid%p.log -Xmx4G -Xms1G --enable-preview --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED</argLine>
                         </configuration>
                     </plugin>
                 </plugins>
