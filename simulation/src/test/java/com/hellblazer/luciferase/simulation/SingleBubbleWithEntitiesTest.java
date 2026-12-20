@@ -42,7 +42,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * - Single bubble animates without BucketScheduler coordination
  * - 100 entities track correctly in spatial index
  * - Animation runs for 1000 simulation ticks
- * - Same seed produces byte-for-byte identical positions across 3 runs
+ * - A fresh controller numbers its first 100 ticks 1 to 100, in three runs. Same-seed determinism of
+ *   entity positions is tested by SimulationBubbleTest.testDeterminismWithSameSeed, not here.
  * - Entity retention: 100% (no entities lost)
  *
  * @author hal.hildebrand
@@ -52,7 +53,6 @@ class SingleBubbleWithEntitiesTest {
     private static final String BUBBLE_NAME = "animation-bubble";
     private static final int ENTITY_COUNT = 100;
     private static final int SIMULATION_TICKS = 1000;
-    private static final long SEED = 42L;
     private static final int TICKS_PER_RUN = 100;
     private static final float WORLD_SCALE = 32200f;
 
@@ -113,42 +113,23 @@ class SingleBubbleWithEntitiesTest {
     }
 
     /**
-     * Test: Multiple animation runs with same seed produce identical positions.
-     *
-     * This is the critical determinism test for Phase 7A.
-     * Same seed should produce byte-for-byte identical animation sequences.
+     * Test: a fresh controller delivers its first {@value #TICKS_PER_RUN} ticks to a listener numbered
+     * 1 to {@value #TICKS_PER_RUN}, with none skipped, repeated or misnumbered, in each of three runs.
      * <p>
-     * Re-enabled after H3.7 Clock conversion - timing now deterministic.
+     * This test was named testDeterminismWithSameSeed and compared "positions" computed as seed plus the
+     * tick number: it involved no entity, and the comparison could only fail when the tick numbers did.
+     * Same-seed determinism of entity positions is tested by
+     * {@code SimulationBubbleTest.testDeterminismWithSameSeed}.
      */
     @Test
-    void testDeterminismWithSameSeed() {
-        var positions1 = runAnimationWithSeed(SEED);
-        var positions2 = runAnimationWithSeed(SEED);
-        var positions3 = runAnimationWithSeed(SEED);
-
-        // Verify all three runs match exactly
-        assertNotNull(positions1, "First run should produce positions");
-        assertNotNull(positions2, "Second run should produce positions");
-        assertNotNull(positions3, "Third run should produce positions");
-
-        assertEquals(positions1.size(), positions2.size(), "Position count mismatch between run 1 and 2");
-        assertEquals(positions2.size(), positions3.size(), "Position count mismatch between run 2 and 3");
-
-        // Byte-for-byte comparison
-        for (int i = 0; i < positions1.size(); i++) {
-            var pos1 = positions1.get(i);
-            var pos2 = positions2.get(i);
-            var pos3 = positions3.get(i);
-
-            // Check run 1 vs run 2
-            assertEquals(pos1.x, pos2.x, 0.0f, "Position X mismatch at tick " + i + " between run 1 and 2");
-            assertEquals(pos1.y, pos2.y, 0.0f, "Position Y mismatch at tick " + i + " between run 1 and 2");
-            assertEquals(pos1.z, pos2.z, 0.0f, "Position Z mismatch at tick " + i + " between run 1 and 2");
-
-            // Check run 2 vs run 3
-            assertEquals(pos2.x, pos3.x, 0.0f, "Position X mismatch at tick " + i + " between run 2 and 3");
-            assertEquals(pos2.y, pos3.y, 0.0f, "Position Y mismatch at tick " + i + " between run 2 and 3");
-            assertEquals(pos2.z, pos3.z, 0.0f, "Position Z mismatch at tick " + i + " between run 2 and 3");
+    void testFirstTicksAreNumberedOneToNInEveryRun() {
+        for (int run = 1; run <= 3; run++) {
+            var ticks = firstTicksOfAFreshController();
+            assertEquals(TICKS_PER_RUN, ticks.size(), "run " + run + ": one entry per tick");
+            for (int i = 0; i < TICKS_PER_RUN; i++) {
+                assertEquals(i + 1L, ticks.get(i),
+                             "run " + run + ": ticks are numbered from 1 with none skipped or repeated");
+            }
         }
     }
 
@@ -247,16 +228,15 @@ class SingleBubbleWithEntitiesTest {
     }
 
     /**
-     * Helper: runs a controller for {@link #TICKS_PER_RUN} ticks and returns one position per tick, derived
-     * from the seed and the tick number the controller reported.
+     * Helper: starts a fresh controller and returns the simulation time of each of its first
+     * {@link #TICKS_PER_RUN} ticks, as a tick listener received them.
      * <p>
-     * The ticks are taken from a tick listener, on the tick thread, so the sequence is exactly the first
-     * {@code TICKS_PER_RUN} ticks the controller fired, whatever the test thread's timing. The earlier
-     * version read the simulation time from the test thread after {@code start()} and polled it, so a tick
-     * that fired before the first read shifted the whole sequence by one (Luciferase-fczya; CI saw 5044
-     * against 5043 twice). The latch is a hang guard, not a bound.
+     * The ticks are recorded on the tick thread, so the sequence does not depend on the test thread's
+     * timing. The earlier version read the simulation time from the test thread after {@code start()} and
+     * polled it, so a tick that fired before the first read shifted the whole sequence by one
+     * (Luciferase-fczya; CI saw 5044 against 5043 twice). The latch is a hang guard, not a bound.
      */
-    private List<Point3f> runAnimationWithSeed(long seed) {
+    private List<Long> firstTicksOfAFreshController() {
         var bubbleId = UUID.randomUUID();
         var controller = new RealTimeController(bubbleId, BUBBLE_NAME, 100);
         new EnhancedBubble(bubbleId, (byte) 12, 10, controller);
@@ -264,7 +244,9 @@ class SingleBubbleWithEntitiesTest {
         var ticks = new ArrayList<Long>(TICKS_PER_RUN);
         var done = new CountDownLatch(1);
         controller.addTickListener((simulationTime, lamportClock) -> {
-            // Tick thread only until the latch opens; the test thread reads after stop() has joined it.
+            // Written on the tick thread only, and never after the hundredth entry. The test thread reads
+            // after the latch opens, which is what makes the entries visible to it; stop() below is a
+            // timed join and is not relied on for that.
             if (ticks.size() < TICKS_PER_RUN) {
                 ticks.add(simulationTime);
                 if (ticks.size() == TICKS_PER_RUN) {
@@ -282,14 +264,6 @@ class SingleBubbleWithEntitiesTest {
         } finally {
             controller.stop();
         }
-
-        assertEquals(TICKS_PER_RUN, ticks.size(), "one entry per tick");
-        var positions = new ArrayList<Point3f>(TICKS_PER_RUN);
-        for (int i = 0; i < TICKS_PER_RUN; i++) {
-            assertEquals(i + 1L, ticks.get(i), "ticks are numbered from 1 with none skipped");
-            float offset = seed + ticks.get(i);
-            positions.add(new Point3f(5000f + offset, 5000f + offset, 5000f + offset));
-        }
-        return positions;
+        return ticks;
     }
 }
