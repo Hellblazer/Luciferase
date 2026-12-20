@@ -419,8 +419,9 @@ class MigrationRecoveryTest {
     /**
      * Two passes at once: the second must not act on the list the first already settled. The entity is at the
      * destination; pass 1 is held up while it asks, pass 2 starts, pass 1 writes COMMIT, the entity then despawns
-     * from the destination, and only then may pass 2 look. Pass 2 finds nothing open. Without the pass lock it holds
-     * the stale list, finds no holder, and rebuilds the despawned entity into the source with a second resolution.
+     * from the destination, and only then may pass 2 look. Pass 2 finds nothing open. Without the pass lock, and
+     * without the recheck of the WAL resolution under the entity hold, it holds the stale list, finds no holder, and
+     * rebuilds the despawned entity into the source with a second resolution. Either one prevents it.
      */
     @Test
     void overlappingPassesDoNotRebuildAnEntityThatDespawnedAfterTheFirstSettledIt() throws Exception {
