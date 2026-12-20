@@ -35,7 +35,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * <ul>
  *   <li>Optimization phase timing (memory, bandwidth, coalescing, traversal)</li>
  *   <li>Memory footprint before/after optimization</li>
- *   <li>Cache efficiency improvements</li>
+ *   <li>Sibling blocks across a cache line, before and after</li>
  *   <li>GPU bandwidth utilization estimates</li>
  *   <li>Tetrahedron type distribution impact</li>
  * </ul>
@@ -190,12 +190,10 @@ public class ESVTOptimizationProfiler {
                 step.optimizerName(), k -> new PhaseProfile());
             profile.recordExecution(
                 (long) (step.executionTimeMs() * 1_000_000),
-                (step.improvementFactor() - 1.0f) * 100
+                (step.improvementFactor() - 1.0f) * 100  // 0: the ESVT stages report a factor of 1.0
             );
         }
 
-        // Calculate improvement metrics
-        metrics.put("overallImprovement", result.report().overallImprovement());
         metrics.putAll(result.performanceMetrics());
 
         var totalDuration = (clock.nanoTime() - startTime) / 1_000_000;
@@ -241,15 +239,14 @@ public class ESVTOptimizationProfiler {
         var outputProfile = analyzeDataProfile(optimizedData);
         results.put("outputProfile", outputProfile);
 
-        // Calculate improvement
-        var inputEfficiency = (Float) inputProfile.getOrDefault("cacheEfficiency", 0.0f);
-        var outputEfficiency = (Float) outputProfile.getOrDefault("cacheEfficiency", 0.0f);
-        var improvement = inputEfficiency > 0 ? (outputEfficiency / inputEfficiency - 1.0f) * 100 : 0.0f;
-        results.put("improvementPercent", improvement);
+        // What is measured of the layout: sibling blocks across a 64 byte line, and the distinct lines a traversal
+        // touches per ray (ESVTLineMeasure); no percentage is derived from them
+        results.put("blocksAcrossCacheLinesBefore", ESVTLayout.blocksStraddling(inputData, 8));
+        results.put("blocksAcrossCacheLinesAfter", ESVTLayout.blocksStraddling(optimizedData, 8));
 
-        // Update phase profile
+        // Update phase profile: no improvement is measured, so none is recorded
         var profile = phaseProfiles.computeIfAbsent(optimizerName, k -> new PhaseProfile());
-        profile.recordExecution(duration, improvement);
+        profile.recordExecution(duration, 0.0f);
 
         return results;
     }
@@ -274,7 +271,6 @@ public class ESVTOptimizationProfiler {
             phaseSummary.put("averageDurationMs", profile.getAverageDurationMs());
             phaseSummary.put("minDurationMs", profile.getMinDurationNanos() / 1_000_000.0f);
             phaseSummary.put("maxDurationMs", profile.getMaxDurationNanos() / 1_000_000.0f);
-            phaseSummary.put("averageImprovement", profile.getAverageImprovement());
 
             phaseSummaries.put(phaseName, phaseSummary);
         }
@@ -351,7 +347,7 @@ public class ESVTOptimizationProfiler {
             sb.append(String.format("    Min/Max: %.2f / %.2f ms\n",
                     profile.getMinDurationNanos() / 1_000_000.0f,
                     profile.getMaxDurationNanos() / 1_000_000.0f));
-            sb.append(String.format("    Avg Improvement: %.1f%%\n\n", profile.getAverageImprovement()));
+            sb.append("\n");
         }
 
         // Recent runs summary
@@ -399,13 +395,6 @@ public class ESVTOptimizationProfiler {
             }
         }
         profile.put("tetTypeDistribution", tetTypeCounts);
-
-        // Estimate cache efficiency (sequential access assumption)
-        var cacheLineSize = 64;
-        var nodeSize = 8;
-        var nodesPerCacheLine = cacheLineSize / nodeSize;
-        var cacheEfficiency = Math.min(1.0f, (float) nodesPerCacheLine / data.nodeCount());
-        profile.put("cacheEfficiency", cacheEfficiency);
 
         return profile;
     }

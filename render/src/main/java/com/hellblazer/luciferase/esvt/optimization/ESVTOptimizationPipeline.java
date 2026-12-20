@@ -75,6 +75,14 @@ public class ESVTOptimizationPipeline extends AbstractOptimizationPipeline<ESVTD
         return "ESVT";
     }
 
+    /**
+     * Run one stage and report what it did to the layout, from the nodes it returned.
+     *
+     * <p>No improvement factor is computed: the step's factor is 1.0 and the report's overall factor is 1.0, because
+     * nothing here measures a stage's effect on a traversal (what does is {@link ESVTLineMeasure}). The step details
+     * hold the node counts, whether the layout changed, for a stage that was meant to reorder and did not the reason,
+     * and for a stage that threw the error (the input goes on unchanged and the failure is logged at warn).
+     */
     @Override
     protected StepResult<ESVTData> executeOptimizerStep(Optimizer<ESVTData> optimizer, ESVTData inputData) {
         var timer = this.clock;  // read the volatile once: start and end of the step use one clock
@@ -82,63 +90,57 @@ public class ESVTOptimizationPipeline extends AbstractOptimizationPipeline<ESVTD
         var optimizerName = optimizer.getName();
 
         try {
-            ESVTData optimizedData = null;
-            var improvementFactor = 1.0f;
-            var stepMetrics = new HashMap<String, Float>();
-
-            // Execute optimizer based on type
-            if (optimizer instanceof ESVTMemoryOptimizer memoryOptimizer) {
-                var profile = memoryOptimizer.analyzeMemoryLayout(inputData);
-                optimizedData = memoryOptimizer.optimizeMemoryLayout(inputData);
-                improvementFactor = 1.0f + profile.getCacheEfficiency() * 0.15f;
-                stepMetrics.put("cacheEfficiency", profile.getCacheEfficiency());
-                stepMetrics.put("spatialLocality", profile.getSpatialLocality());
-
-            } else if (optimizer instanceof ESVTBandwidthOptimizer bandwidthOptimizer) {
-                var profile = bandwidthOptimizer.analyzeBandwidthUsage(inputData, new int[0]);
-                optimizedData = bandwidthOptimizer.optimizeForStreaming(inputData, 1024);
-                improvementFactor = 1.0f + profile.getBandwidthReduction() * 0.25f;
-                stepMetrics.put("bandwidthReduction", profile.getBandwidthReduction());
-
-            } else if (optimizer instanceof ESVTTraversalOptimizer) {
-                // Traversal optimizer returns optimized traversal order, not new data
-                optimizedData = inputData;
-                improvementFactor = 1.05f; // Conservative estimate
-                stepMetrics.put("traversalOptimization", 1.0f);
-
-            } else if (optimizer instanceof ESVTCoalescingOptimizer coalescingOptimizer) {
-                var profile = coalescingOptimizer.analyzeCoalescingOpportunities(inputData);
-                optimizedData = coalescingOptimizer.optimizeForCoalescing(inputData);
-                improvementFactor = 1.0f + profile.getCoalescingEfficiency() * 0.2f;
-                stepMetrics.put("coalescingEfficiency", profile.getCoalescingEfficiency());
-
-            } else {
-                // Generic optimizer - assume no change but record execution
-                optimizedData = inputData;
-                improvementFactor = 1.0f;
-                stepMetrics.put("genericOptimization", 1.0f);
+            var optimizedData = optimizer.optimize(inputData);
+            if (optimizedData == null) {
+                throw new IllegalStateException(optimizerName + " returned no data");
             }
-
             var executionTimeMs = (timer.nanoTime() - stepStartTime) / 1_000_000.0f;
 
             var stepDetails = new HashMap<String, Object>();
             stepDetails.put("inputNodeCount", inputData.nodeCount());
-            stepDetails.put("outputNodeCount", optimizedData != null ? optimizedData.nodeCount() : 0);
+            stepDetails.put("outputNodeCount", optimizedData.nodeCount());
             stepDetails.put("optimizerType", optimizerName);
-            stepDetails.put("tetrahedral", true);
             stepDetails.put("nodeSize", 8); // 8-byte nodes
-            stepDetails.put("tetrahedronTypes", 6); // S0-S5
-            stepMetrics.forEach((k, v) -> stepDetails.put(k, v));
 
-            var step = new OptimizationStep(optimizerName, executionTimeMs, improvementFactor, stepDetails);
+            boolean reorders = optimizer instanceof ESVTMemoryOptimizer || optimizer instanceof ESVTCoalescingOptimizer;
+            boolean same = ESVTLayout.sameLayout(inputData, optimizedData);
+            stepDetails.put("layoutChanged", !same);
+            if (same) {
+                stepDetails.put("layoutLeftAsIs", !reorders ? "this stage does not reorder nodes"
+                                                  : optimizedData == inputData ? ESVTLayout.whyUnchanged(inputData)
+                                                                               : "the nodes were already in the order "
+                                                                                 + "this stage writes");
+            }
+            if (reorders) {
+                stepDetails.put("blocksAcrossCacheLinesBefore", ESVTLayout.blocksStraddling(inputData, LINE_NODES));
+                stepDetails.put("blocksAcrossCacheLinesAfter", ESVTLayout.blocksStraddling(optimizedData, LINE_NODES));
+            }
 
-            return new StepResult<>(optimizedData, step, improvementFactor, stepMetrics);
+            var step = new OptimizationStep(optimizerName, executionTimeMs, 1.0f, stepDetails);
+            return new StepResult<>(optimizedData, step, 1.0f, Map.of());
 
         } catch (Exception e) {
             var executionTimeMs = (timer.nanoTime() - stepStartTime) / 1_000_000.0f;
-            return createErrorResult(optimizer, inputData, e.getMessage(), executionTimeMs);
+            return createErrorResult(optimizer, inputData, e, executionTimeMs);
         }
     }
+
+    /** The summary of a run: counts only, no improvement figure and no ranking of stages by one. */
+    @Override
+    protected Map<String, Object> createOptimizationSummary(java.util.List<OptimizationStep> steps,
+                                                            float cumulativeImprovement) {
+        var summary = new HashMap<String, Object>();
+        summary.put("totalSteps", steps.size());
+        summary.put("totalExecutionTimeMs", steps.stream().map(OptimizationStep::executionTimeMs)
+                                                 .reduce(0.0f, Float::sum));
+        summary.put("stepsThatChangedLayout",
+                    steps.stream().filter(st -> Boolean.TRUE.equals(st.details().get("layoutChanged"))).count());
+        summary.put("stepsThatFailed", steps.stream().filter(OptimizationStep::hasError).count());
+        return summary;
+    }
+
+    /** Nodes in a line of 64 bytes. */
+    private static final int LINE_NODES = 8;
 
     // === Legacy inner classes for backward compatibility ===
     // These delegate to the shared classes in sparse.optimization

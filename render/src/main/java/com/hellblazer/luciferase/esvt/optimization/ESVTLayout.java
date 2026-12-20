@@ -39,13 +39,16 @@ import java.util.LinkedHashMap;
  *   <li>places each block after the block of its parent, by depth first (a block's first child's block follows it) or
  *       breadth first (blocks in level order);</li>
  *   <li>when {@code lineNodes} is above 1, keeps a block inside one run of {@code lineNodes} nodes (a cache line)
- *       where it can. A line is closed by a block that fills it, or by two or more blocks whose sizes add up to it:
- *       after the block the order picks, the largest ready block that fits the rest of the line follows. It adds no
- *       padding node: a padding node would be a node no reader reaches, and {@code ESVTStructureValidator} counts every
- *       node, so padding would make a valid tree fail it. Where no ready block fits the rest of a line, the next
- *       block in the order is placed across the boundary, and {@link #blocksStraddling} counts those. Blocks taken
- *       out of turn are limited to the same level (breadth first) or to the newest 32 ready blocks (depth first, in
- *       a tree too large for every offset to be direct), so a parent does not point far ahead;</li>
+ *       where it can. At the start of a line the order's next block is taken if it fills the line or if a ready block
+ *       of the complementary size exists (a pair of blocks that add up to the line); otherwise a block that closes
+ *       the line that way is taken in its place, and if none does the order's block starts the line anyway. Inside a
+ *       line the largest ready block that fits what is left is placed next (greedy fill), which may leave a gap that
+ *       nothing ready fits. It adds no padding node: a padding node would be a node no reader reaches, and
+ *       {@code ESVTStructureValidator} counts every node, so padding would make a valid tree fail it. Where no ready
+ *       block fits the rest of a line, the next block in the order is placed across the boundary, and
+ *       {@link #blocksStraddling} counts those. Blocks taken out of turn are limited to the same level (breadth
+ *       first) or to the newest 32 ready blocks (depth first, in a tree too large for every offset to be direct), so
+ *       a parent does not point far ahead;</li>
  *   <li>rewrites every child pointer, makes a far pointer for an offset above 32767 (15 bits) and uses no far pointer
  *       for one that fits, so the far table is rebuilt, with equal offsets sharing an entry;</li>
  *   <li>moves {@code leafVoxelCoords} with its leaves. The voxel coordinates are indexed by the ordinal of a leaf
@@ -67,8 +70,11 @@ public final class ESVTLayout {
     /** Largest relative child offset a node holds directly: the child pointer field has 15 bits. */
     public static final int MAX_DIRECT_OFFSET = (1 << 15) - 1;
 
-    /** Far pointer entries: a far node holds an index into the table in the same 15 bit field. */
-    private static final int MAX_FAR_ENTRIES = MAX_DIRECT_OFFSET + 1;
+    /**
+     * Far pointer entries: a far node holds an index into the table in the same 15 bit field. A test lowers the cap
+     * through {@link #relayoutOrNull(ESVTData, Order, int, int)} to reach the table-full path with a small tree.
+     */
+    static final int MAX_FAR_ENTRIES = MAX_DIRECT_OFFSET + 1;
 
     /** A node has at most 8 children. */
     private static final int MAX_BLOCK = 8;
@@ -106,6 +112,11 @@ public final class ESVTLayout {
 
     /** As {@link #relayout}, but null when the pointers cannot be written; a tree of fewer than 2 nodes is returned. */
     static ESVTData relayoutOrNull(ESVTData data, Order order, int lineNodes) {
+        return relayoutOrNull(data, order, lineNodes, MAX_FAR_ENTRIES);
+    }
+
+    /** As {@link #relayoutOrNull(ESVTData, Order, int)} with a far table of at most {@code maxFarEntries} entries. */
+    static ESVTData relayoutOrNull(ESVTData data, Order order, int lineNodes, int maxFarEntries) {
         var nodes = data.nodes();
         int n = nodes.length;
         if (n < 2) {
@@ -182,9 +193,9 @@ public final class ESVTLayout {
                 } else {
                     Integer index = far.get(offset);
                     if (index == null) {
-                        if (far.size() >= MAX_FAR_ENTRIES) {
+                        if (far.size() >= maxFarEntries) {
                             log.warn("Layout needs more than {} far pointers; the 15 bit far index cannot name them, "
-                                     + "layout left as it is", MAX_FAR_ENTRIES);
+                                     + "layout left as it is", maxFarEntries);
                             return null;
                         }
                         index = far.size();
@@ -375,6 +386,43 @@ public final class ESVTLayout {
             }
         }
         return reached == n ? new Blocks(start, size) : null;
+    }
+
+    /**
+     * True when {@code b} is {@code a} or has the same nodes in the same order (the same two descriptors each) and the
+     * same far-pointer table.
+     */
+    public static boolean sameLayout(ESVTData a, ESVTData b) {
+        if (a == b) {
+            return true;
+        }
+        var x = a.nodes();
+        var y = b.nodes();
+        if (x.length != y.length || !java.util.Arrays.equals(a.farPointers(), b.farPointers())) {
+            return false;
+        }
+        for (int i = 0; i < x.length; i++) {
+            if (x[i].getChildDescriptor() != y[i].getChildDescriptor()
+                || x[i].getContourDescriptor() != y[i].getContourDescriptor()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Why {@link #relayout} returns {@code data} itself, for a reader of a report: fewer than two nodes, pointers that
+     * do not form a tree, or (a tree that no order of blocks fits) a far-pointer table that would need more entries
+     * than the 15 bit index holds.
+     */
+    public static String whyUnchanged(ESVTData data) {
+        if (data.nodes().length < 2) {
+            return "fewer than two nodes";
+        }
+        if (blocksOf(data) == null) {
+            return "the pointers do not form a tree";
+        }
+        return "the far-pointer table would need more than " + MAX_FAR_ENTRIES + " entries";
     }
 
     /** True when the nodes are a tree rooted at node 0 whose pointers all resolve: what {@link #relayout} needs. */

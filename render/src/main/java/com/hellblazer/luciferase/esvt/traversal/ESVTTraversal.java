@@ -81,6 +81,9 @@ public final class ESVTTraversal {
     private float contourT;
     private Vector3f contourNormalHit;
 
+    // Receives the node and far-pointer reads when set (layout measurement); null in normal use
+    private ESVTAccessTrace trace;
+
     /**
      * Create a new traversal instance.
      * Each instance has its own scratch space for thread safety.
@@ -93,6 +96,27 @@ public final class ESVTTraversal {
         for (int i = 0; i < 4; i++) {
             scratchVerts[i] = new Point3f();
         }
+    }
+
+    /**
+     * Report every node and far-pointer read of later casts to {@code trace}; null stops it.
+     */
+    public void setAccessTrace(ESVTAccessTrace trace) {
+        this.trace = trace;
+    }
+
+    private ESVTNodeUnified read(ESVTNodeUnified[] nodes, int index) {
+        if (trace != null) {
+            trace.nodeRead(index);
+        }
+        return nodes[index];
+    }
+
+    private int childIndex(ESVTNodeUnified node, int slot, int nodeIdx, int[] farPointers) {
+        if (trace != null && node.isFar()) {
+            trace.farPointerRead(node.getChildPtr());
+        }
+        return node.getChildIndex(slot, nodeIdx, farPointers);
     }
 
     /**
@@ -143,7 +167,7 @@ public final class ESVTTraversal {
         var rayDir = ray.getDirection();
 
         // Get root node and type
-        var rootNode = nodes[rootIdx];
+        var rootNode = read(nodes, rootIdx);
         if (!rootNode.isValid()) {
             return result;
         }
@@ -202,7 +226,7 @@ public final class ESVTTraversal {
             // On first entry to this node: sortedPos == 0, collect all candidates.
             // On resume (after pop): sortedPos > 0, re-derive the next child in order.
             // -----------------------------------------------------------------------
-            var currentNode = nodes[parentIdx];
+            var currentNode = read(nodes, parentIdx);
             if (!currentNode.isValid()) {
                 // Invalid node — pop
                 if (scale >= MAX_DEPTH - 1) break;
@@ -291,9 +315,9 @@ public final class ESVTTraversal {
                     int childEntryFace = tetResult.entryFace;
 
                     if (currentNode.isChildLeaf(childIdx)) {
-                        int childNodeIdx = currentNode.getChildIndex(childIdx, parentIdx, farPointers);
+                        int childNodeIdx = childIndex(currentNode, childIdx, parentIdx, farPointers);
                         var childNode = (childNodeIdx >= 0 && childNodeIdx < nodes.length)
-                            ? nodes[childNodeIdx] : null;
+                            ? read(nodes, childNodeIdx) : null;
 
                         float refinedT = childTEntry;
                         Vector3f refinedNormal = null;
@@ -325,7 +349,7 @@ public final class ESVTTraversal {
                     }
 
                     // Non-leaf: fail loud on OOB before any state mutation
-                    int childNodeIdx = currentNode.getChildIndex(childIdx, parentIdx, farPointers);
+                    int childNodeIdx = childIndex(currentNode, childIdx, parentIdx, farPointers);
                     if (childNodeIdx < 0 || childNodeIdx >= nodes.length) {
                         throw new IllegalStateException(
                             "child pointer out of bounds: " + childNodeIdx
@@ -351,7 +375,7 @@ public final class ESVTTraversal {
                     currentVerts[9] = scratchVerts[3].x; currentVerts[10] = scratchVerts[3].y; currentVerts[11] = scratchVerts[3].z;
 
                     parentIdx = childNodeIdx;
-                    parentType = nodes[childNodeIdx].getTetType();
+                    parentType = read(nodes, childNodeIdx).getTetType();
                     entryFace = childEntryFace >= 0 ? childEntryFace : 0;
                     tMax = tetResult.tExit;
                     scale--;
@@ -388,9 +412,9 @@ public final class ESVTTraversal {
                     }
 
                     if (currentNode.isChildLeaf(childIdx)) {
-                        int childNodeIdx = currentNode.getChildIndex(childIdx, parentIdx, farPointers);
+                        int childNodeIdx = childIndex(currentNode, childIdx, parentIdx, farPointers);
                         var childNode = (childNodeIdx >= 0 && childNodeIdx < nodes.length)
-                            ? nodes[childNodeIdx] : null;
+                            ? read(nodes, childNodeIdx) : null;
 
                         float refinedT = childTEntry;
                         Vector3f refinedNormal = null;
@@ -420,7 +444,7 @@ public final class ESVTTraversal {
                     }
 
                     // Non-leaf: fail loud on OOB before any state mutation
-                    int childNodeIdx = currentNode.getChildIndex(childIdx, parentIdx, farPointers);
+                    int childNodeIdx = childIndex(currentNode, childIdx, parentIdx, farPointers);
                     if (childNodeIdx < 0 || childNodeIdx >= nodes.length) {
                         throw new IllegalStateException(
                             "child pointer out of bounds: " + childNodeIdx
@@ -444,7 +468,7 @@ public final class ESVTTraversal {
                     currentVerts[9] = scratchVerts[3].x; currentVerts[10] = scratchVerts[3].y; currentVerts[11] = scratchVerts[3].z;
 
                     parentIdx = childNodeIdx;
-                    parentType = nodes[childNodeIdx].getTetType();
+                    parentType = read(nodes, childNodeIdx).getTetType();
                     entryFace = childEntryFace >= 0 ? childEntryFace : 0;
                     tMax = tetResult.tExit;
                     scale--;

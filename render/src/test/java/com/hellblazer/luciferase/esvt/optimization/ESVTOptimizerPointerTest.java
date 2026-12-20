@@ -384,6 +384,13 @@ class ESVTOptimizerPointerTest {
 
     // ---------------------------------------------------------------- what the optimizers claim
 
+    /** Blocks across a 64 byte line in the builder's layout: 576 of 958, 875 of 1,457, 8,000 of 155,406. */
+    private static final Map<String, Integer> LINE_STRADDLE_BEFORE = Map.of("sphere", 576, "block", 875, "large", 8000);
+    /** The most the memory and the coalescing layout may leave across a line: observed 27/48, 121/114, 583/335. */
+    private static final Map<String, int[]> LINE_STRADDLE_BOUND = Map.of("sphere", new int[] { 30, 53 },
+                                                                         "block", new int[] { 133, 126 },
+                                                                         "large", new int[] { 640, 370 });
+
     @Test
     void memoryAndCoalescingMoveNodesAndLeaveNoBlockAcrossALine() {
         var memory = new ESVTMemoryOptimizer();
@@ -397,26 +404,30 @@ class ESVTOptimizerPointerTest {
             int blocks = scene.data.internalCount();
             System.out.printf("LINES %s: %d internal nodes (blocks); blocks across a 64 byte line: input %d, memory %d, "
                               + "coalescing %d; nodes whose descriptor changed: memory %d, coalescing %d; "
-                              + "lines per warp of 32 level neighbours (128 byte): input %.3f, coalescing %.3f, memory %.3f%n",
+                              + "lines per warp of 32 level neighbours (64 byte): input %.3f, coalescing %.3f, memory %.3f%n",
                               scene.name,
                               blocks, before, afterMemory, afterCoalescing, movedNodes(scene.data, m),
                               movedNodes(scene.data, c), coalescing.meanWarpLines(scene.data),
                               coalescing.meanWarpLines(c), coalescing.meanWarpLines(m));
             assertTrue(before > 0, scene.name + ": the input has blocks across a line, or the property is vacuous");
             assertTrue(movedNodes(scene.data, m) > 0 && movedNodes(scene.data, c) > 0, scene.name + ": nodes moved");
-            // A block no ready block can replace is placed across a line; they are rare and counted
-            assertTrue(afterMemory * 8 <= blocks, scene.name + ": memory left " + afterMemory + " of " + blocks);
-            assertTrue(afterCoalescing * 8 <= blocks, scene.name + ": coalescing left " + afterCoalescing + " of " + blocks);
-            assertTrue(afterMemory * 4 <= before, scene.name + ": memory " + afterMemory + " from " + before);
-            assertTrue(afterCoalescing * 4 <= before, scene.name + ": coalescing " + afterCoalescing + " from " + before);
+            // A block no ready block can replace is placed across a line. Observed (2026-12-20) and the most each
+            // layout may leave, the observed figure plus a margin of about a tenth: a change that leaves more
+            // blocks across a line than this is a change to the layout, not noise.
+            int[] bound = LINE_STRADDLE_BOUND.get(scene.name);
+            assertEquals(LINE_STRADDLE_BEFORE.get(scene.name), before, scene.name + ": the builder's layout");
+            assertTrue(afterMemory <= bound[0], scene.name + ": memory left " + afterMemory + " of " + blocks
+                                                + ", most allowed " + bound[0]);
+            assertTrue(afterCoalescing <= bound[1], scene.name + ": coalescing left " + afterCoalescing + " of "
+                                                    + blocks + ", most allowed " + bound[1]);
         }
     }
 
     /**
-     * The one measured gain of the breadth-first order, and the limit of it: on a tree whose levels span many lines,
-     * 32 neighbouring nodes of a level lie in fewer lines. On the sphere and the block, whose levels are short, filling
-     * lines takes blocks out of parent order and the figure is a little worse than the builder's; the test pins that
-     * as it is, so the javadoc and the README can say it.
+     * A count over the array, not a ray measurement (that is {@link ESVTLineMeasureTest}): how many 64 byte lines 32
+     * neighbouring nodes of a level lie in. Breadth-first order lowers it on a tree whose levels span many lines
+     * (12.436 to 6.633 on the large block, 10.834 for depth first) and leaves it where it was on the small scenes
+     * (6.113 to 6.096 and 6.136 to 6.107).
      */
     @Test
     void coalescingKeepsAWarpOfLevelNeighboursInFewerLinesOnAWideTree() {
@@ -424,14 +435,14 @@ class ESVTOptimizerPointerTest {
         double input = coalescing.meanWarpLines(large.data);
         double breadthFirst = coalescing.meanWarpLines(coalescing.optimizeForCoalescing(large.data));
         double depthFirst = coalescing.meanWarpLines(new ESVTMemoryOptimizer().optimizeMemoryLayout(large.data));
-        System.out.printf("WARP large: input %.3f, breadth-first %.3f, depth-first %.3f (least possible 2)%n", input,
+        System.out.printf("WARP large: input %.3f, breadth-first %.3f, depth-first %.3f (least possible 4)%n", input,
                           breadthFirst, depthFirst);
         assertTrue(breadthFirst < input * 0.75, "breadth-first " + breadthFirst + " lines per warp, input " + input);
         assertTrue(breadthFirst < depthFirst * 0.75, "breadth-first " + breadthFirst + ", depth-first " + depthFirst);
         for (var scene : List.of(sphere, block)) {
             double before = coalescing.meanWarpLines(scene.data);
             double after = coalescing.meanWarpLines(coalescing.optimizeForCoalescing(scene.data));
-            assertTrue(after < before * 1.25, scene.name + ": " + after + " lines per warp from " + before);
+            assertTrue(after <= before, scene.name + ": " + after + " lines per warp from " + before);
         }
     }
 
@@ -676,6 +687,40 @@ class ESVTOptimizerPointerTest {
         assertFalse(ESVTLayout.isTree(overlapping));
         assertSame(overlapping, new ESVTCoalescingOptimizer().optimizeForCoalescing(overlapping));
         assertSame(overlapping, ESVTOptimizationPipeline.createDefaultPipeline().optimize(overlapping).optimizedData());
+    }
+
+    /**
+     * A far-pointer table that is full: the cap is lowered to reach the path with the large tree. The depth-first
+     * layout needs {@code d} far entries and the breadth-first one {@code b} (more); with a cap of exactly {@code d}
+     * the depth-first layout fits and with {@code d - 1} it does not, so the boundary is the one the code applies.
+     */
+    @Test
+    void aFullFarTableMakesRelayoutReturnNullAndCoalescingFallBackToDepthFirst() {
+        var data = large.data;
+        var depth = ESVTLayout.relayoutOrNull(data, ESVTLayout.Order.DEPTH_FIRST, 8);
+        var breadth = ESVTLayout.relayoutOrNull(data, ESVTLayout.Order.BREADTH_FIRST, 8);
+        int d = depth.farPointers().length;
+        int b = breadth.farPointers().length;
+        System.out.println("FAR large: depth-first " + d + " entries, breadth-first " + b);
+        assertTrue(d > 0 && d < b, "the scene needs fewer far entries depth first (" + d + ") than breadth first (" + b + ")");
+
+        assertNotNull(ESVTLayout.relayoutOrNull(data, ESVTLayout.Order.DEPTH_FIRST, 8, d), "a table of exactly d fits");
+        assertNull(ESVTLayout.relayoutOrNull(data, ESVTLayout.Order.DEPTH_FIRST, 8, d - 1), "d - 1 does not");
+        assertNull(ESVTLayout.relayoutOrNull(data, ESVTLayout.Order.BREADTH_FIRST, 8, b - 1), "b - 1 does not");
+
+        // Coalescing with a table that holds the depth-first layout but not the breadth-first one: the depth-first
+        // layout, with the same rays
+        var coalescing = new ESVTCoalescingOptimizer();
+        var fallback = coalescing.optimizeForCoalescing(data, d);
+        assertTrue(ESVTLayout.sameLayout(depth, fallback), "the depth-first layout, not the breadth-first one");
+        assertFalse(ESVTLayout.sameLayout(breadth, fallback));
+        assertEquals(0, compare(data, fallback).differing, "rays after the fallback");
+        assertValid("coalescing fallback", fallback);
+
+        // And with a table too small for either: the input, as it was
+        assertSame(data, coalescing.optimizeForCoalescing(data, d - 1));
+        // With the format's own cap, both fit
+        assertTrue(ESVTLayout.sameLayout(breadth, coalescing.optimizeForCoalescing(data)));
     }
 
     private static ESVTData randomNonTree() {

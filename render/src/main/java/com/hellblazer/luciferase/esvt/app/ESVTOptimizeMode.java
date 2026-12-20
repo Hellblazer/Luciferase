@@ -22,6 +22,7 @@ import com.hellblazer.luciferase.esvt.io.ESVTDeserializer;
 import com.hellblazer.luciferase.esvt.io.ESVTSerializer;
 import com.hellblazer.luciferase.esvt.io.ESVTCompressedSerializer;
 import com.hellblazer.luciferase.esvt.optimization.*;
+import com.hellblazer.luciferase.sparse.optimization.OptimizationStep;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -43,6 +44,11 @@ import java.util.*;
  * </ul>
  * The memory and coalescing stages rewrite every child pointer, far pointer and voxel coordinate to follow its node;
  * a file whose pointers do not form a tree is written as it was read.
+ *
+ * <p>The output reports what is measured and nothing else: the counts of the file, the sibling blocks that lie across a
+ * 64 byte line, and the distinct 64 byte lines the CPU traversal touches per ray ({@link ESVTLineMeasure}), before and
+ * after. It prints no improvement factor, percentage score or verdict. For every stage it says whether the layout
+ * changed, and when a stage that reorders left it as it is, or threw, it says why.
  *
  * @author hal.hildebrand
  */
@@ -112,6 +118,7 @@ public class ESVTOptimizeMode {
 
             var optimizedData = optimizationResult.optimizedData();
             reportOptimizationResult(optimizationResult, optimizationTimeMs);
+            reportLayoutOutcome(loadResult.data, optimizedData, optimizationResult.report().steps());
 
             // Analyze after optimization
             phase("Post-Optimization Analysis");
@@ -119,7 +126,7 @@ public class ESVTOptimizeMode {
             reportProfile("After", afterProfile);
 
             // Compare before/after
-            phase("Improvement Summary");
+            phase("Before and After");
             reportComparison(beforeProfile, afterProfile);
 
             // Save output
@@ -165,7 +172,8 @@ public class ESVTOptimizeMode {
         progress("Max depth:     " + result.data.maxDepth());
     }
 
-    private ESVTOptimizationPipeline configurePipeline() {
+    /** The pipeline this run uses; a test overrides it to add a stage. */
+    protected ESVTOptimizationPipeline configurePipeline() {
         var pipeline = new ESVTOptimizationPipeline();
         pipeline.setClock(clock);
 
@@ -195,7 +203,6 @@ public class ESVTOptimizeMode {
         progress("Memory optimization:     " + (config.optimizeMemory ? "enabled" : "disabled"));
         progress("Bandwidth optimization:  " + (config.optimizeBandwidth ? "enabled" : "disabled"));
         progress("Coalescing optimization: " + (config.optimizeCoalescing ? "enabled" : "disabled"));
-        progress("Max passes:              " + config.optimizationPasses);
     }
 
     private void reportOptimizationResult(
@@ -204,18 +211,48 @@ public class ESVTOptimizeMode {
         var report = result.report();
 
         progress("Optimization time:   " + String.format("%.2f", timeMs) + " ms");
-        progress("Passes completed:    " + report.steps().size());
-        progress("Overall improvement: " + String.format("%.1f%%", (report.overallImprovement() - 1) * 100));
+        progress("Stages run:          " + report.steps().size());
+        for (var step : report.steps()) {
+            progress(String.format("  %-28s %8.2f ms  %s", step.optimizerName(), step.executionTimeMs(),
+                                   stageOutcome(step)));
+        }
         out.println();
+    }
 
-        if (config.verbose) {
-            progress("Optimization Steps:");
-            for (var step : report.steps()) {
-                out.printf("  %-30s %.2f ms  (%.1fx improvement)%n",
-                        step.optimizerName(),
-                        step.executionTimeMs(),
-                        step.improvementFactor());
+    /** What one stage did to the layout, in words: changed, left as it is (with the reason) or failed. */
+    private static String stageOutcome(OptimizationStep step) {
+        if (step.hasError()) {
+            return "FAILED, its input went on unchanged: " + step.getErrorMessage();
+        }
+        var details = step.details();
+        if (Boolean.TRUE.equals(details.get("layoutChanged"))) {
+            return "layout changed";
+        }
+        return "layout left as it is: " + details.get("layoutLeftAsIs");
+    }
+
+    /**
+     * One plain line when the file's layout is what it was, and why; and one per stage that failed. A stage that does
+     * not reorder (bandwidth, traversal) leaves the layout by design and is not repeated here.
+     */
+    private void reportLayoutOutcome(ESVTData before, ESVTData after, List<OptimizationStep> steps) {
+        for (var step : steps) {
+            if (step.hasError()) {
+                progress("Stage " + step.optimizerName() + " failed: " + step.getErrorMessage()
+                         + "; the layout went on without it.");
             }
+        }
+        if (ESVTLayout.sameLayout(before, after)) {
+            var reasons = new ArrayList<String>();
+            for (var step : steps) {
+                var why = step.details().get("layoutLeftAsIs");
+                if (why != null && !"this stage does not reorder nodes".equals(why)) {
+                    reasons.add(step.optimizerName() + ": " + why);
+                }
+            }
+            progress("The layout was left as it is" + (reasons.isEmpty() ? "; no stage that reorders ran or changed "
+                                                                          + "the order." : ": " + String.join("; ", reasons)
+                                                                                            + "."));
         }
     }
 
@@ -228,34 +265,16 @@ public class ESVTOptimizeMode {
         profile.maxDepth = data.maxDepth();
         profile.contourCount = data.contourCount();
         profile.farPointerCount = data.farPointerCount();
-
-        // Analyze memory layout
-        var memoryOptimizer = new ESVTMemoryOptimizer();
-        var memLayout = memoryOptimizer.analyzeMemoryLayout(data);
-        profile.cacheEfficiency = memLayout.getCacheEfficiency();
-        profile.spatialLocality = memLayout.getSpatialLocality();
-        profile.fragmentation = memLayout.getFragmentation();
-        profile.tetTypeLocality = memLayout.getTetTypeLocality();
-        profile.memoryFootprint = memLayout.getMemoryFootprint();
-        profile.blocksAcrossCacheLines = memoryOptimizer.blocksSplitAcrossCacheLines(data);
-
-        // Analyze bandwidth
-        var bandwidthOptimizer = new ESVTBandwidthOptimizer();
-        var bandwidthProfile = bandwidthOptimizer.analyzeBandwidthUsage(data, new int[0]);
-        profile.bandwidthReduction = bandwidthProfile.getBandwidthReduction();
-
-        // Analyze tet type distribution
-        var typeCounts = new int[6];
-        for (var node : data.nodes()) {
-            if (node.isValid()) {
-                var type = node.getTetType();
-                if (type >= 0 && type < 6) {
-                    typeCounts[type]++;
-                }
-            }
+        profile.memoryFootprint = (long) data.nodeCount() * 8;
+        profile.isTree = ESVTLayout.isTree(data);
+        profile.blocksAcrossCacheLines = new ESVTMemoryOptimizer().blocksSplitAcrossCacheLines(data);
+        try {
+            profile.lines = ESVTLineMeasure.measure(data);
+        } catch (RuntimeException e) {
+            // A file whose pointers lead out of the array cannot be traversed; say so instead of a figure
+            profile.linesError = e.getMessage();
+            log.warn("Lines per ray not measured: {}", e.toString());
         }
-        profile.tetTypeCounts = typeCounts;
-
         return profile;
     }
 
@@ -264,54 +283,38 @@ public class ESVTOptimizeMode {
         out.println("  ─────────────────────────────────────");
         out.println("    Nodes:             " + profile.nodeCount);
         out.println("    Memory:            " + formatBytes(profile.memoryFootprint));
-        out.println("    Cache efficiency:  " + String.format("%.1f%%", profile.cacheEfficiency * 100));
-        out.println("    Spatial locality:  " + String.format("%.1f%%", profile.spatialLocality * 100));
-        out.println("    Tet type locality: " + String.format("%.1f%%", profile.tetTypeLocality * 100));
-        out.println("    Fragmentation:     " + String.format("%.1f%%", profile.fragmentation * 100));
-        out.println("    Sibling blocks across a cache line: " + profile.blocksAcrossCacheLines);
+        out.println("    Far pointers:      " + profile.farPointerCount);
+        out.println("    Pointers form a tree: " + (profile.isTree ? "yes" : "no"));
+        out.println("    Sibling blocks across a 64 byte line: " + profile.blocksAcrossCacheLines);
+        if (profile.lines != null) {
+            out.printf("    Node lines per ray: %.3f over all %d rays, %.3f over the %d rays that hit%n",
+                       profile.lines.nodeLinesPerRay(), profile.lines.rays(), profile.lines.nodeLinesPerHit(),
+                       profile.lines.hits());
+            out.printf("    Far-table lines per ray: %.3f%n", profile.lines.farLinesPerRay());
+        } else {
+            out.println("    Node lines per ray: not measured (" + profile.linesError + ")");
+        }
     }
 
+    /** Before and after, as the measured figures with their difference; no score and no verdict. */
     private void reportComparison(DataProfile before, DataProfile after) {
-        out.println("  Metric             Before      After       Change");
+        out.println("  Measured                         Before      After");
         out.println("  ─────────────────────────────────────────────────");
-
-        // Cache efficiency
-        var cacheChange = (after.cacheEfficiency - before.cacheEfficiency) / before.cacheEfficiency * 100;
-        out.printf("  Cache efficiency   %5.1f%%      %5.1f%%      %+.1f%%%n",
-                before.cacheEfficiency * 100, after.cacheEfficiency * 100, cacheChange);
-
-        // Spatial locality
-        var spatialChange = before.spatialLocality > 0 ?
-                (after.spatialLocality - before.spatialLocality) / before.spatialLocality * 100 : 0;
-        out.printf("  Spatial locality   %5.1f%%      %5.1f%%      %+.1f%%%n",
-                before.spatialLocality * 100, after.spatialLocality * 100, spatialChange);
-
-        // Tet type locality
-        var tetChange = before.tetTypeLocality > 0 ?
-                (after.tetTypeLocality - before.tetTypeLocality) / before.tetTypeLocality * 100 : 0;
-        out.printf("  Tet type locality  %5.1f%%      %5.1f%%      %+.1f%%%n",
-                before.tetTypeLocality * 100, after.tetTypeLocality * 100, tetChange);
-
-        // Fragmentation (lower is better)
-        var fragChange = before.fragmentation > 0 ?
-                (before.fragmentation - after.fragmentation) / before.fragmentation * 100 : 0;
-        out.printf("  Fragmentation      %5.1f%%      %5.1f%%      %+.1f%%%n",
-                before.fragmentation * 100, after.fragmentation * 100, fragChange);
-
+        out.printf("  Sibling blocks across a line   %8d   %8d%n", before.blocksAcrossCacheLines,
+                   after.blocksAcrossCacheLines);
+        out.printf("  Far pointers                   %8d   %8d%n", before.farPointerCount, after.farPointerCount);
+        if (before.lines != null && after.lines != null) {
+            out.printf("  Node lines per ray (all)       %8.3f   %8.3f%n", before.lines.nodeLinesPerRay(),
+                       after.lines.nodeLinesPerRay());
+            out.printf("  Node lines per ray (hits)      %8.3f   %8.3f%n", before.lines.nodeLinesPerHit(),
+                       after.lines.nodeLinesPerHit());
+            out.printf("  Far-table lines per ray        %8.3f   %8.3f%n", before.lines.farLinesPerRay(),
+                       after.lines.farLinesPerRay());
+            out.printf("  Rays that hit                  %8d   %8d%n", before.lines.hits(), after.lines.hits());
+        } else {
+            out.println("  Lines per ray: not measured for one of the two files");
+        }
         out.println("  ─────────────────────────────────────────────────");
-
-        // Overall assessment
-        var improvements = 0;
-        if (cacheChange > 0) improvements++;
-        if (spatialChange > 0) improvements++;
-        if (tetChange > 0) improvements++;
-        if (fragChange > 0) improvements++;
-
-        var assessment = improvements >= 3 ? "Significant improvement" :
-                        improvements >= 2 ? "Moderate improvement" :
-                        improvements >= 1 ? "Minor improvement" : "No significant change";
-
-        out.println("  Assessment: " + assessment);
     }
 
     private void saveOutput(ESVTData data, Path outputPath) throws IOException {
@@ -355,14 +358,11 @@ public class ESVTOptimizeMode {
         int maxDepth;
         int contourCount;
         int farPointerCount;
-        float cacheEfficiency;
-        float spatialLocality;
-        float fragmentation;
-        float tetTypeLocality;
-        float bandwidthReduction;
         long memoryFootprint;
+        boolean isTree;
         int blocksAcrossCacheLines;
-        int[] tetTypeCounts;
+        ESVTLineMeasure.Figures lines;
+        String linesError;
     }
 
     // Formatting helpers
