@@ -333,7 +333,7 @@ class BrowserClientProtocolTest {
      */
     @Test
     void testEsvtPayload_singleNodeLayout() {
-        byte[] payload = esvtPayload1Node(1, 0, 4, 1, 0, 16, 0, 0, 0x800000FF, 0);
+        byte[] payload = esvtPayload1Node(1, 0, 4, 1, 0, 16, 0, 0, 0x000000FF, 0);
         assertEquals(41, payload.length, "1-node ESVT payload = 41 bytes");
 
         var buf = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN);
@@ -348,11 +348,12 @@ class BrowserClientProtocolTest {
         assertEquals(0,  buf.getInt(25),                  "contourCount = 0");
         assertEquals(0,  buf.getInt(29),                  "farPtrCount = 0");
 
-        // Node at offset 33: childDescriptor 0x800000FF → LE [0xFF, 0x00, 0x00, 0x80]
+        // Node at offset 33: childDescriptor 0x000000FF → LE [0xFF, 0x00, 0x00, 0x00]. An ESVT node has no valid flag:
+        // bit 31 is the top bit of its 15-bit child pointer.
         assertEquals((byte) 0xFF, payload[33], "node childDesc[0] = 0xFF (leafMask)");
         assertEquals((byte) 0x00, payload[34], "node childDesc[1] = 0x00 (childMask)");
         assertEquals((byte) 0x00, payload[35], "node childDesc[2] = 0x00");
-        assertEquals((byte) 0x80, payload[36], "node childDesc[3] = 0x80 (valid)");
+        assertEquals((byte) 0x00, payload[36], "node childDesc[3] = 0x00 (child pointer bits 24-31 of the descriptor)");
     }
 
     // ── 5. Complete frame test vectors ────────────────────────────────────────
@@ -421,7 +422,7 @@ class BrowserClientProtocolTest {
      */
     @Test
     void testCompleteEsvtFrame_65bytes() {
-        byte[] esvtPayload = esvtPayload1Node(1, 0, 4, 1, 0, 16, 0, 0, 0x800000FF, 0);
+        byte[] esvtPayload = esvtPayload1Node(1, 0, 4, 1, 0, 16, 0, 0, 0x000000FF, 0);
         assertEquals(41, esvtPayload.length);
 
         var region = makeRegion(KNOWN_MORTON, 4, 0, RegionBuilder.BuildType.ESVT,

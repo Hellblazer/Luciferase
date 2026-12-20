@@ -181,7 +181,7 @@ class ESVTStructureValidatorTest {
         assertNotNull(result.warnings());
     }
 
-    /** A voxel-built tree has a cube root; copy it so a test can corrupt node 0 without touching the original. */
+    /** A fresh voxel-built tree, which has a cube root at node 0. Each call builds its own, so a test may corrupt node 0. */
     private ESVTData cubeRootTree() {
         var data = new ESVTBuilder(ESVTBuilder.NO_CONTOURS)
             .buildFromVoxels(com.hellblazer.luciferase.esvt.builder.ContourFixtures.block(8, 24, 8, 24, 8, 24), 4, 32);

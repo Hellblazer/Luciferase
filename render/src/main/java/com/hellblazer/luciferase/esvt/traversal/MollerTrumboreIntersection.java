@@ -46,8 +46,8 @@ public final class MollerTrumboreIntersection {
     /**
      * Slack on the barycentric bounds of a triangle hit. A ray that lies in a plane two root tetrahedra share crosses
      * a tetrahedron only along edges, where u or v is 0 or u + v is 1, and the CPU reader, the OpenCL kernel and the
-     * GLSL shader round those values differently: the exact bounds let the kernel miss where the CPU hit (up to 13 of
-     * 140 hits on a voxel sphere seen from (1.7, 2.2, 1.7)). The same constant is in the kernel and the shader
+     * GLSL shader round those values differently: with the exact bounds the kernel missed 0 to 13 of the 116 to 236 CPU hits in a view,
+     * and in some views hit a different tetrahedron than the CPU reader did. The same constant is in the kernel and the shader
      * (Luciferase-r8jrw).
      */
     static final float BOUNDARY_TOLERANCE = 1e-5f;

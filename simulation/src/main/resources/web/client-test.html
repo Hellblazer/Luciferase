@@ -190,7 +190,8 @@ const ESVO_FRAME_BYTES = new Uint8Array([
 
 // Complete 65-byte ESVT frame:
 //   mortonCode=7, level=4, lod=0, buildVersion=1, dataSize=41
-//   ESVT payload: 1 node, rootType=0, gridResolution=16
+//   ESVT payload: 1 node, rootType=0, gridResolution=16, childDescriptor=0x000000FF (leafMask=0xFF; an ESVT node has
+//   no valid flag, and bit 31 is the top bit of its 15-bit child pointer)
 const ESVT_FRAME_BYTES = new Uint8Array([
     // Header (24 bytes)
     0x52, 0x56, 0x53, 0x45,              // magic
@@ -211,7 +212,7 @@ const ESVT_FRAME_BYTES = new Uint8Array([
     0x10, 0x00, 0x00, 0x00,              // gridResolution = 16
     0x00, 0x00, 0x00, 0x00,              // contourCount = 0
     0x00, 0x00, 0x00, 0x00,              // farPtrCount = 0
-    0xFF, 0x00, 0x00, 0x80,              // childDescriptor = 0x800000FF
+    0xFF, 0x00, 0x00, 0x00,              // childDescriptor = 0x000000FF (leafMask=0xFF)
     0x00, 0x00, 0x00, 0x00               // contourDescriptor = 0
 ]);
 
@@ -476,11 +477,22 @@ const ESVO_3NODE_FRAME_BYTES = new Uint8Array([
         assertEq(p.farPtrCount,  0, 'farPtrCount');
     });
 
-    s.run('node[0] childDescriptor: valid=1, leafMask=0xFF', () => {
+    s.run('node[0] childDescriptor: valid derived from the masks (no valid flag in ESVT), leafMask=0xFF', () => {
         const p = parseEsvtPayload(esvtPayloadBytes);
         const cd = p.nodes[0].childDescriptor;
-        assertEq(cd.valid,    1,    'valid=1');
+        assertEq(cd.valid,    1,    'valid=1 because leafMask is non-zero');
         assertEq(cd.leafMask, 0xFF, 'leafMask=0xFF');
+    });
+
+    s.run('childPtr has 15 bits in ESVT (bits 17-31) and far is bit 16 alone', () => {
+        // payload: 1 node with childDescriptor = (16384 << 17) | (1 << 16) | (0x01 << 8) = 0x80010100
+        const bytes = new Uint8Array(esvtPayloadBytes);
+        bytes.set([0x00, 0x01, 0x01, 0x80], 33);
+        const cd = parseEsvtPayload(bytes).nodes[0].childDescriptor;
+        assertEq(cd.childPtr,  16384, 'childPtr=16384 keeps bit 31');
+        assertEq(cd.far,       1,     'far=1');
+        assertEq(cd.childMask, 0x01,  'childMask=0x01');
+        assertEq(cd.leafMask,  0,     'leafMask=0');
     });
 
     s.run('contours is Uint32Array of length 0', () => {

@@ -436,6 +436,135 @@ class ESVTGPUIntegrationTest {
         }
     }
 
+    /**
+     * The ESVO compute shader ({@code raycast.comp}) reads its camera from a std140 uniform block of four {@code mat4}.
+     * GLSL stores a {@code mat4} by column, so {@code ComputeShaderRenderer.putMatrixInBuffer} has to write each matrix
+     * column by column; it wrote rows, and the shader got the transpose of every matrix (Luciferase-r8jrw: the same
+     * defect as {@code ESVTComputeRenderer}'s, where the ESVT picture was wrong).
+     *
+     * <p>This runs the repo's own upload ({@code updateCameraUniforms}, reached by reflection because it is private)
+     * and a one-line compute shader that carries the uniform block text out of {@code raycast.comp} unchanged, and
+     * compares {@code camera.viewMatrix * p} and the other three products with the same products computed on the CPU.
+     * A picture would be a better test, but {@code raycast.comp} has no miss colour (it writes the normal as colour for
+     * every pixel), and under Mesa its picture of a solid cube seen from the front is not a square even with the
+     * fix, so there is no pixel oracle; that is a separate matter and is not claimed fixed here.
+     *
+     * <p>Needs a GL 4.3 context, like the other test in this class that carries the RUN_GPU_TESTS gate.
+     */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
+    void testEsvoCameraBlockReachesTheShaderAsTheMatricesWereGiven() throws Exception {
+        var errorCallback = GLFWErrorCallback.createPrint(System.err);
+        glfwSetErrorCallback(errorCallback);
+        boolean glfwInitialized = false;
+        long window = NULL;
+        com.hellblazer.luciferase.esvo.gpu.ComputeShaderRenderer renderer = null;
+        int program = 0, shader = 0, ssbo = 0;
+        try {
+            if (!glfwInit()) {
+                Assumptions.assumeTrue(false, "GLFW initialization failed");
+                return;
+            }
+            glfwInitialized = true;
+            glfwDefaultWindowHints();
+            glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+            glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+            if (Platform.get() == Platform.MACOSX) {
+                glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
+            }
+            window = glfwCreateWindow(64, 64, "ESVO camera block", NULL, NULL);
+            if (window == NULL) {
+                Assumptions.assumeTrue(false, "no OpenGL 4.3 context (macOS stops at 4.1)");
+                return;
+            }
+            glfwMakeContextCurrent(window);
+            GL.createCapabilities();
+
+            renderer = new com.hellblazer.luciferase.esvo.gpu.ComputeShaderRenderer(64, 64);
+            renderer.initialize();
+
+            // Four matrices that are not symmetric, so that a transpose shows
+            var view = new javax.vecmath.Matrix4f(0.6f, 0.0f, -0.8f, 0.3f,  -0.3f, 0.9f, -0.2f, -1.1f,
+                                                  0.7f, 0.4f, 0.5f, -2.0f,   0.0f, 0.0f, 0.0f, 1.0f);
+            var proj = new javax.vecmath.Matrix4f(1.7f, 0.0f, 0.0f, 0.0f,  0.0f, 1.9f, 0.0f, 0.0f,
+                                                  0.0f, 0.0f, -1.2f, -0.6f,  0.0f, 0.0f, -1.0f, 0.0f);
+            var objectToWorld = new javax.vecmath.Matrix4f(2.0f, 0.0f, 0.0f, 1.5f,  0.0f, 0.5f, 0.0f, -0.5f,
+                                                           0.0f, 0.0f, 1.25f, 3.0f,  0.0f, 0.0f, 0.0f, 1.0f);
+            var octreeToObject = new javax.vecmath.Matrix4f(1.0f, 0.2f, 0.0f, 0.1f,  0.0f, 1.0f, 0.3f, 0.2f,
+                                                            0.4f, 0.0f, 1.0f, 0.3f,  0.0f, 0.0f, 0.0f, 1.0f);
+
+            var update = renderer.getClass().getDeclaredMethod("updateCameraUniforms", javax.vecmath.Matrix4f.class,
+                    javax.vecmath.Matrix4f.class, javax.vecmath.Matrix4f.class, javax.vecmath.Matrix4f.class);
+            update.setAccessible(true);
+            update.invoke(renderer, view, proj, objectToWorld, octreeToObject);
+
+            // The uniform block, as raycast.comp declares it
+            var source = new String(getClass().getResourceAsStream("/shaders/raycast.comp").readAllBytes(),
+                                    java.nio.charset.StandardCharsets.UTF_8);
+            int blockStart = source.indexOf("layout(std140, binding = 2) uniform CameraData {");
+            int blockEnd = source.indexOf("} camera;", blockStart) + "} camera;".length();
+            assertTrue(blockStart >= 0 && blockEnd > blockStart, "raycast.comp declares the CameraData block");
+            var probe = "#version 430\nlayout(local_size_x = 1) in;\n" + source.substring(blockStart, blockEnd) + "\n"
+                        + "layout(std430, binding = 5) buffer Out { vec4 result[]; };\n"
+                        + "void main() {\n  vec4 p = vec4(1.0, 2.0, 3.0, 1.0);\n"
+                        + "  result[0] = camera.viewMatrix * p;\n  result[1] = camera.projMatrix * p;\n"
+                        + "  result[2] = camera.objectToWorld * p;\n  result[3] = camera.octreeToObject * p;\n}\n";
+            shader = glCreateShader(GL_COMPUTE_SHADER);
+            glShaderSource(shader, probe);
+            glCompileShader(shader);
+            assertEquals(GL_TRUE, glGetShaderi(shader, GL_COMPILE_STATUS), glGetShaderInfoLog(shader));
+            program = glCreateProgram();
+            glAttachShader(program, shader);
+            glLinkProgram(program);
+            assertEquals(GL_TRUE, glGetProgrami(program, GL_LINK_STATUS), glGetProgramInfoLog(program));
+
+            ssbo = glGenBuffers();
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, ssbo);
+            glBufferData(GL_SHADER_STORAGE_BUFFER, 4 * 16, GL_DYNAMIC_READ);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, ssbo);
+            glUseProgram(program);
+            glDispatchCompute(1, 1, 1);
+            glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
+            var out = ByteBuffer.allocateDirect(4 * 16).order(java.nio.ByteOrder.nativeOrder());
+            glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, out);
+            assertEquals(GL_NO_ERROR, glGetError());
+
+            var matrices = new javax.vecmath.Matrix4f[] { view, proj, objectToWorld, octreeToObject };
+            var names = new String[] { "viewMatrix", "projMatrix", "objectToWorld", "octreeToObject" };
+            for (int m = 0; m < 4; m++) {
+                var expected = new javax.vecmath.Vector4f(1.0f, 2.0f, 3.0f, 1.0f);
+                matrices[m].transform(expected);
+                var got = new float[] { out.getFloat(m * 16), out.getFloat(m * 16 + 4), out.getFloat(m * 16 + 8),
+                                        out.getFloat(m * 16 + 12) };
+                assertArrayEquals(new float[] { expected.x, expected.y, expected.z, expected.w }, got, 1e-4f,
+                                  names[m] + " * (1,2,3,1) in the shader");
+            }
+        } finally {
+            if (ssbo != 0) {
+                glDeleteBuffers(ssbo);
+            }
+            if (program != 0) {
+                glDeleteProgram(program);
+            }
+            if (shader != 0) {
+                glDeleteShader(shader);
+            }
+            if (renderer != null) {
+                renderer.dispose();
+            }
+            if (window != NULL) {
+                glfwDestroyWindow(window);
+            }
+            if (glfwInitialized) {
+                glfwTerminate();
+            }
+            glfwSetErrorCallback(null);
+            errorCallback.free();
+        }
+    }
+
     /** Pixels of the renderer's RGBA8 output texture that are not the shader's background colour, row 0 first. */
     private static boolean[] readLitPixels(int texture, int size) {
         var pixels = ByteBuffer.allocateDirect(size * size * 4);
