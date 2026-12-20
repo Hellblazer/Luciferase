@@ -171,6 +171,30 @@ class TetreeBubbleGridOneCubeTest {
         assertEquals(12, grid.getMaxLeafLevel());
     }
 
+    /**
+     * Luciferase-y1llg: a second creation on a non-empty grid replaces the Tetree spatial index's entries with the new
+     * grid's, so the index does not keep the first grid's six leaves (it held 12 entries after 512 then 2^20).
+     */
+    @Test
+    void aSecondCreationReplacesTheSpatialIndexEntries() {
+        var grid = new TetreeBubbleGrid((byte) 21);
+        grid.createOneCubeBubbles(512f, 10L);
+        assertEquals(6, grid.getSpatialIndex().entityCount());
+
+        grid.createOneCubeBubbles(1048576f, 10L);
+        assertEquals(6, grid.getBubbleCount());
+        assertEquals(6, grid.getSpatialIndex().entityCount(), "only the second grid's leaves are indexed");
+
+        grid.createBubbles(1, new WorldBounds(0f, 512f), 10L);
+        assertEquals(grid.getBubbleCount(), grid.getSpatialIndex().entityCount());
+
+        grid.createBubbles(3, (byte) 1, 10L);
+        assertEquals(grid.getBubbleCount(), grid.getSpatialIndex().entityCount());
+
+        grid.clear();
+        assertEquals(0, grid.getSpatialIndex().entityCount());
+    }
+
     /** Six times the volume: the absolute determinant of the three edge vectors from vertex 0, exact in long. */
     private static long sixTimesVolume(Tet tet) {
         var c = tet.coordinates();

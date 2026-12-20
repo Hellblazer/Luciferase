@@ -1078,8 +1078,17 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     }
 
     private void reflect(Point3f p, Vector3f v) {
-        float lo = world.min() + POSITION_EPSILON;
-        float hi = innerMax();
+        reflect(p, v, world.min(), world.max());
+    }
+
+    /**
+     * The wall: a coordinate below {@code worldMin + epsilon} or above {@link #innerMax(float) innerMax(worldMax)} is put
+     * on that bound and its velocity component made to point back into the world. The move step and the test of the
+     * wall both go through here, so a change to the bound is seen by the test.
+     */
+    static void reflect(Point3f p, Vector3f v, float worldMin, float worldMax) {
+        float lo = worldMin + POSITION_EPSILON;
+        float hi = innerMax(worldMax);
         if (p.x < lo) { p.x = lo; v.x = Math.abs(v.x); } else if (p.x > hi) { p.x = hi; v.x = -Math.abs(v.x); }
         if (p.y < lo) { p.y = lo; v.y = Math.abs(v.y); } else if (p.y > hi) { p.y = hi; v.y = -Math.abs(v.y); }
         if (p.z < lo) { p.z = lo; v.z = Math.abs(v.z); } else if (p.z > hi) { p.z = hi; v.z = -Math.abs(v.z); }

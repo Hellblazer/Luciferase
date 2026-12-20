@@ -152,6 +152,7 @@ public class TetreeBubbleGrid {
         try {
             bubblesByKey.clear();
             keyByBubbleId.clear();
+            spatialIndex.clear();   // its entries are the replaced bubbles' (Luciferase-y1llg)
         } finally {
             indexLock.writeLock().unlock();
         }
@@ -364,7 +365,8 @@ public class TetreeBubbleGrid {
      * overlap, so for the same world it also takes the seven cubes that only touch the world and returns
      * 48 leaves, 42 of them outside it.
      * <p>
-     * Any bubbles already in the grid are replaced. Like the other creation methods this is not
+     * Any bubbles already in the grid are replaced, and so are the entries of the Tetree spatial index (Luciferase-y1llg;
+     * {@link #removeBubble} leaves a removed bubble's entry in place). Like the other creation methods this is not
      * thread-safe: build the grid before exposing it to concurrent readers.
      *
      * @param cubeEdge      the cube edge; it must be the cube edge of a level from 1 to the maximum
@@ -406,6 +408,7 @@ public class TetreeBubbleGrid {
         try {
             bubblesByKey.clear();
             keyByBubbleId.clear();
+            spatialIndex.clear();   // its entries are the replaced bubbles' (Luciferase-y1llg)
         } finally {
             indexLock.writeLock().unlock();
         }
@@ -1072,6 +1075,7 @@ public class TetreeBubbleGrid {
         try {
             bubblesByKey.clear();
             keyByBubbleId.clear();
+            spatialIndex.clear();   // its entries are the replaced bubbles' (Luciferase-y1llg)
         } finally {
             indexLock.writeLock().unlock();
         }
