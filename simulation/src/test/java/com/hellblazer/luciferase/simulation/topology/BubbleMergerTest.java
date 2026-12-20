@@ -117,56 +117,6 @@ class BubbleMergerTest {
     }
 
     @Test
-    @org.junit.jupiter.api.Disabled("EntityAccountant prevents registering same entity in multiple bubbles - duplicate scenario not realistic")
-    void testMergeDetectsDuplicates() {
-        // Create 2 bubbles
-        bubbleGrid.createBubbles(2, (byte) 1, 10);
-        var bubbles = bubbleGrid.getAllBubbles().stream().toList();
-        var bubble1 = bubbles.get(0);
-        var bubble2 = bubbles.get(1);
-
-        // Add 200 unique entities to bubble1
-        addEntities(bubble1, 200);
-
-        // Add 100 unique entities to bubble2
-        addEntities(bubble2, 100);
-
-        // Add 50 duplicate entities (same UUID in both bubbles)
-        var duplicateIds = new java.util.ArrayList<UUID>();
-        for (int i = 0; i < 50; i++) {
-            var entityId = UUID.randomUUID();
-            duplicateIds.add(entityId);
-
-            bubble1.addEntity(entityId.toString(), new Point3f(i * 0.01f, 0.0f, 0.0f), null);
-            accountant.register(bubble1.id(), entityId);
-
-            bubble2.addEntity(entityId.toString(), new Point3f(i * 0.01f, 0.0f, 0.0f), null);
-            // Don't register duplicate in accountant (accountant prevents duplicates)
-        }
-
-        int totalBefore = accountant.entitiesInBubble(bubble1.id()).size() +
-                         accountant.entitiesInBubble(bubble2.id()).size();
-
-        var proposal = new MergeProposal(
-            UUID.randomUUID(),
-            bubble1.id(),
-            bubble2.id(),
-            DigestAlgorithm.DEFAULT.getOrigin(),
-            JC1KH_CLOCK.currentTimeMillis()
-        );
-
-        var result = merger.executeMerge(proposal);
-
-        // Should succeed and skip duplicates
-        assertTrue(result.success(), "Merge should succeed even with duplicates");
-        assertEquals(50, result.duplicatesFound(), "Should detect 50 duplicates");
-
-        // Only unique entities from bubble2 should be moved
-        int bubble1Entities = accountant.entitiesInBubble(bubble1.id()).size();
-        assertEquals(totalBefore, bubble1Entities, "Bubble1 should have all unique entities");
-    }
-
-    @Test
     void testMergeValidatesEntityConservation() {
         // Create 2 bubbles
         bubbleGrid.createBubbles(2, (byte) 1, 10);

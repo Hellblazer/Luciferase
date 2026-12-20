@@ -47,10 +47,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * @author hal.hildebrand
  */
-@org.junit.jupiter.api.Disabled("BubbleMover relocation is deferred / not yet implemented "
-    + "(Luciferase-0frcy.123). These end-to-end move tests assert a successful relocation that "
-    + "does not occur; re-enable when bubble re-keying lands. Unit contract is covered by "
-    + "BubbleMoverTest (deferred-failure assertions).")
+@org.junit.jupiter.api.Disabled("BubbleMover.execute() returns failure until a bubble can be re-keyed in the "
+    + "tetree grid (see its javadoc; Luciferase-0frcy.123 closed with that stub). These end-to-end move tests "
+    + "assert a successful relocation, so they cannot pass; re-enable when relocation is implemented. The "
+    + "failure-path contract is covered by BubbleMoverTest and TopologyExecutorTest.")
 class MoveIntegrationTest {
     private static final TestClock JC1KH_CLOCK = new TestClock(1_000L); // determinism mandate (Luciferase-jc1kh)
 
