@@ -32,11 +32,12 @@ public record RenderingServerConfig(
     PerformanceConfig performance,
     float worldMin,                  // world bounds, applied to all axes
     float worldMax,
-    String bindHost                  // listen address; null or blank = loopback (127.0.0.1)
+    String bindHost,                 // listen address; null or blank = loopback (127.0.0.1)
+    List<String> allowedOrigins      // browser origins that may call POST /api/ws-ticket; empty = none
 )
 ```
 
-The constructor without `bindHost` (the first eleven components) is still available and means loopback.
+The constructor of the first eleven components and the one that adds `bindHost` are still available: `bindHost` null (loopback) and no `allowedOrigins`. **An existing 11-argument construction that was reachable from other machines now binds loopback only.** Add `.withBindHost("0.0.0.0")` (or an interface address) to keep exposing it, with an API key and TLS.
 
 | Field | `secureDefaults` | `testing` | Enforced |
 |-------|------------------|-----------|----------|
@@ -45,14 +46,19 @@ The constructor without `bindHost` (the first eleven components) is still availa
 | `maxEntitiesPerRegion` | 10,000 | 1,000 | Yes. Enforced by `AdaptiveRegionManager.updateEntity`. |
 | `worldMin` / `worldMax` | 0.0 / 1024.0 | 0.0 / 1024.0 | Yes |
 | `bindHost` | null (loopback) | null (loopback) | Yes. See Bind address. |
+| `allowedOrigins` | empty | empty | Yes. See Cross-origin ticket requests. |
 
 ### Bind address
 
 The HTTP and WebSocket listener binds `bindHost`. When it is null or blank the server binds loopback (`127.0.0.1`), so only processes on the same machine can connect. That is the same default the VON socket transport uses. The factory methods do not set it.
 
-To accept connections from other machines, set it: `config.withBindHost("0.0.0.0")` listens on every interface, and an interface address such as `10.0.0.5` listens on that one. Set an API key and TLS at the same time (see [SECURITY.md](SECURITY.md)); `start()` logs a warning when the listener is not loopback and an API key is set without TLS. A TLS listener binds the same host and port as a plain one. `RenderingServerConfig.effectiveBindHost()` returns the address that will be used and `exposedBeyondLoopback()` says whether it accepts other machines.
+To accept connections from other machines, set it: `config.withBindHost("0.0.0.0")` listens on every interface, and an interface address such as `10.0.0.5` listens on that one. Set an API key and TLS at the same time (see [SECURITY.md](SECURITY.md)). `start()` logs a separate warning for each of the two that is missing when the listener is not loopback (no API key; no TLS), and still starts. `validate()` refuses both, so call it where the configuration is built. A TLS listener binds the same host and port as a plain one. `RenderingServerConfig.effectiveBindHost()` returns the address that will be used and `exposedBeyondLoopback()` says whether it accepts other machines.
 
 A loopback bind also keeps another local process from answering in the server's place: on macOS a process holding `127.0.0.1:P` shadows a wildcard listener on `P`, but cannot hold a port the server has already bound on `127.0.0.1`.
+
+### Cross-origin ticket requests
+
+`voxel-viewer.html` is served by the visualization servers as well as by the rendering server, so its ticket request to `POST /api/ws-ticket` is usually cross-origin. List the page's origins in `allowedOrigins`: `config.withAllowedOrigins(List.of("http://localhost:8080"))`. Entries are exact origins (scheme, host, port; no path, no trailing slash, no `*`) and the constructor refuses anything else. The server answers CORS on that one path only. With the list empty, only a page the rendering server serves itself, and non-browser clients, can obtain a ticket. See [API.md](API.md#authentication).
 
 ### Region grid
 
@@ -114,15 +120,17 @@ var security = new SecurityConfig(apiKey, true, true,
 ## CacheConfig
 
 ```java
-public record CacheConfig(long maxCacheMemoryBytes)
+public record CacheConfig(long maxCacheMemoryBytes, long maxPinnedBytes)
 ```
+
+`new CacheConfig(maxCacheMemoryBytes)` leaves `maxPinnedBytes` at 0, which means the default: the 10% of `maxCacheMemoryBytes` that the unpinned tier leaves free. A positive value sets the pinned cap in bytes. A region that would take pinned memory past the cap stays in the unpinned tier, evictable, and is counted in `pinsRefused`.
 
 | Factory | Value |
 |---------|-------|
 | `defaults()` | 256 MiB (268,435,456 bytes) |
 | `testing()` | 16 MiB |
 
-`RegionCache` uses this value as the total memory limit. Its Caffeine tier is weighted to 90% of the limit. Above 90% of the limit the cache evicts down to 75% (emergency eviction). The region cache TTL is `PerformanceConfig.regionCacheTtlMs`.
+`RegionCache` uses this value as the total memory limit. Its Caffeine tier is weighted to 90% of the limit, and pinned regions (those a client views) are capped separately at `maxPinnedBytes`, by default the remaining 10%. Above 90% of the limit the cache evicts down to 75% (emergency eviction). The region cache TTL is `PerformanceConfig.regionCacheTtlMs`.
 
 ## BuildConfig
 
@@ -251,8 +259,10 @@ var config = new RenderingServerConfig(
         new float[]{100f, 300f, 700f}, 3,
         30_000L, 30, true, 100, 65_536),
     PerformanceConfig.defaults(),
-    0.0f, 1024.0f);
-config.validate();
+    0.0f, 1024.0f)
+    .withBindHost("0.0.0.0")                     // reachable from other machines; the default is loopback
+    .withAllowedOrigins(List.of("https://viz.internal:8443"));  // pages that fetch tickets cross-origin
+config.validate();                               // refuses 0.0.0.0 without an API key and TLS
 
 new RenderingServer(config).start();
 ```

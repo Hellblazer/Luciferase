@@ -2,7 +2,7 @@
 
 **Version:** 1.0.0
 **Last Updated**: 2026-12-16
-**Status:** Controls described below are implemented in code. Two startup checks are not enforced by default. Browser clients authenticate with the `Sec-WebSocket-Protocol` header. See [Gaps](#gaps).
+**Status:** Controls described below are implemented in code. Two startup checks are not enforced by default. Browser clients authenticate with a short-lived ticket in the `Sec-WebSocket-Protocol` header; the key itself is never accepted there. See [Gaps](#gaps).
 
 ## Overview
 
@@ -12,7 +12,7 @@ The defaults that matter most are set by `RenderingServerConfig.secureDefaults(a
 
 ## Network exposure
 
-The listener binds loopback (`127.0.0.1`) unless `RenderingServerConfig.bindHost` is set, so a server started with the default configuration cannot be reached from another machine. Exposing it is a deliberate step: set `bindHost` to an interface address, or to `0.0.0.0` for every interface, and turn on TLS and an API key. `start()` logs a warning when the listener is not loopback and an API key is set without TLS, because the key then travels in clear text. See `CONFIGURATION.md`, "Bind address".
+The listener binds loopback (`127.0.0.1`) unless `RenderingServerConfig.bindHost` is set, so a server started with the default configuration cannot be reached from another machine. Exposing it is a deliberate step: set `bindHost` to an interface address, or to `0.0.0.0` for every interface, and turn on TLS and an API key. `start()` logs a warning for each of two cases when the listener is not loopback: no API key (anyone who can connect reads the entity stream and metrics) and no TLS (traffic, and the key if there is one, crosses the network in clear text). `start()` still starts; `RenderingServerConfig.validate()` refuses both, so call it where the configuration is built. The loopback default was chosen in Luciferase-8znoq.67 because the server has no per-client identity: an unconfigured server is for this machine only. See `CONFIGURATION.md`, "Bind address".
 
 ## Layer 1: TLS
 
@@ -56,7 +56,7 @@ const ws = new WebSocket('wss://server:7090/ws/render');
 When `SecurityConfig.apiKey()` is not null, the key is required on REST and on the WebSocket upgrade. Non-browser clients send it as a Bearer token in the upgrade request header.
 
 - Every `/api/` request must carry `Authorization: Bearer <key>`. Otherwise the response is 401 with `{"error":"Unauthorized"}`.
-- Every WebSocket upgrade to `/ws/render` must carry the same header. Otherwise the session closes with 4003 and reason `Unauthorized`.
+- Every WebSocket upgrade to `/ws/render` must carry the same header, or, for a browser, a valid ticket (below). Otherwise the session closes with 4003 and reason `Unauthorized`.
 - The comparison is `MessageDigest.isEqual` between the full header value and `"Bearer " + key`. For equal-length values the comparison does not stop at the first differing byte. For different lengths, `MessageDigest.isEqual` returns false immediately, so the key length is not hidden.
 - A missing header, a malformed header and a wrong key all count as failed attempts for the auth limiter (Layer 3c).
 
@@ -69,26 +69,28 @@ Sec-WebSocket-Protocol: luciferase.ticket, dK3...
 ```
 
 A ticket is 256 random bits, works for one upgrade, expires 30 seconds after issue, and the server holds at most
-10,000 unspent ones. A spent, expired or unknown ticket closes the session with 4003 and counts once toward the
+10,000 unspent ones in insertion order (past that, issuing one drops the oldest, so the newest always redeems). A spent, expired or unknown ticket closes the session with 4003 and counts once toward the
 per-IP lockout (Layer 3c), on the same limiter as wrong keys and the REST path. The marker must be first: the
 server echoes the first offered protocol before authentication runs, and a handshake that offers anything else
 first is refused with 400, so neither key nor ticket is echoed. Neither is read from the URL query.
 
-**Legacy browser form.** `Sec-WebSocket-Protocol: luciferase.bearer, <base64url(key)>` is still accepted so existing
-clients keep working. It carries the long-lived key in a request header, visible to TLS-terminating proxies, to any
-logging that records request headers and in browser developer tools, and in plaintext over `ws://`. The bundled
-`render-client.js` no longer uses it. The server does not refuse it when TLS is off: gating it needs a new
-`SecurityConfig` field (the record has 14 positional call sites), which this change did not add. Use `wss://`.
+The earlier form, `Sec-WebSocket-Protocol: luciferase.bearer, <base64url(key)>`, put the long-lived key in a request header. It is no longer accepted: the handshake is refused with 400 before a session exists, and nothing is echoed. A request that carries both a ticket and an `Authorization` header is judged on the ticket.
 
-**Residual exposure of tickets.** The ticket request carries the key in an `Authorization` header over HTTP(S), as any
-REST call does; over plain `http://` it is visible on the wire. A ticket seen in a log can be used once, within 30
-seconds, and only if it has not already been spent by the real client.
+**The ticket request and CORS.** The page that holds the key is usually served by another server (the visualization servers serve `voxel-viewer.html`), so `POST /api/ws-ticket` is a cross-origin request that the browser preflights. The server answers CORS on that one path only, ahead of the key check, and only for origins in `RenderingServerConfig.allowedOrigins`. The list is empty by default and takes exact origins; `*` is refused. An origin not on the list gets no CORS header, so a page there cannot read a ticket. This is a browser-side protection: a non-browser client is not subject to it.
+
+**What the ticket does and does not protect.**
+
+- It keeps the key out of the WebSocket upgrade request, the one place a proxy or an access log was most likely to record it. It does not hide the key from the ticket request, which carries `Authorization: Bearer <key>` like any REST call.
+- A TLS-terminating proxy, any logging that records request headers, and browser developer tools see the key on that request. Over plain `http://` the key is on the wire; a ticket does not help without TLS.
+- When the key reaches the page as `?apiKey=` in its URL, as `voxel-viewer.html` allows, it is also in browser history, `Referer` headers and the logs of the server that serves the page. A ticket does not change that. Serve the page with the key in a place the URL does not carry, or accept that exposure.
+- A ticket is not bound to a client address or to an `Origin`. A ticket read from a log or from the page can be used once, within 30 seconds, by anyone who has not been beaten to it by the real client.
+- A page the operator did not list in `allowedOrigins` cannot read a ticket in a browser; nothing stops a non-browser client that holds the key.
 
 When the key is null, authentication is skipped. `SecurityConfig.permissive()` sets the key to null. That mode is for local development.
 
 ### Limits
 
-- Browser WebSocket clients cannot send this header. They fetch a ticket from `POST /api/ws-ticket` and offer it in the `Sec-WebSocket-Protocol` header as `luciferase.ticket` followed by the ticket, with the marker first. The legacy `luciferase.bearer` form is still accepted. The server does not read a query parameter.
+- Browser WebSocket clients cannot send this header. They fetch a ticket from `POST /api/ws-ticket` and offer it in the `Sec-WebSocket-Protocol` header as `luciferase.ticket` followed by the ticket, with the marker first. The legacy `luciferase.bearer` form is refused. The server does not read a query parameter.
 - The Origin header of the upgrade request is not checked.
 - There is one shared key. The code has no per-client identity, no key rotation mechanism, and no key hashing. The key sits in the `SecurityConfig` record as plain text.
 - The code does not enforce a minimum key length.
@@ -222,7 +224,7 @@ SecurityConfig.permissive()
 
 ## Gaps
 
-1. Browser clients fetch a ticket from `POST /api/ws-ticket` and offer it in the `Sec-WebSocket-Protocol` header (`luciferase.ticket`, then the ticket); the legacy `luciferase.bearer` form with the base64url key is still accepted. A client that puts the key in a URL is not authenticated.
+1. Browser clients fetch a ticket from `POST /api/ws-ticket` and offer it in the `Sec-WebSocket-Protocol` header (`luciferase.ticket`, then the ticket); the legacy `luciferase.bearer` form is refused. A client that puts the key in a URL is not authenticated.
 2. `RenderingServer` does not call `RenderingServerConfig.validate()`. An API key with TLS off starts without TLS unless the caller validates.
 3. `secureDefaults()` leaves the keystore path null, and `start()` with TLS then fails with `IllegalStateException`.
 4. The keystore check tests existence only.

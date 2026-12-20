@@ -55,7 +55,7 @@ var config = new RenderingServerConfig(
     7090, List.of(), 4, security,
     CacheConfig.defaults(), BuildConfig.defaults(), 10_000,
     StreamingConfig.defaults(), PerformanceConfig.defaults(),
-    0.0f, 1024.0f);
+    0.0f, 1024.0f);   // binds loopback; add .withBindHost("0.0.0.0") to accept other machines
 new RenderingServer(config).start();
 ```
 
@@ -115,7 +115,7 @@ graph TB
 
 Data flow for one client:
 
-1. The client opens a WebSocket to `/ws/render`. If an API key is set, the server checks the key during connect: from the `Authorization` header, or from the `Sec-WebSocket-Protocol` offer for browsers.
+1. The client opens a WebSocket to `/ws/render`. If an API key is set, the server checks the credential during connect: the `Authorization` header for non-browser clients, or a single-use ticket from `POST /api/ws-ticket`, offered in the `Sec-WebSocket-Protocol` header, for browsers.
 2. `RegionStreamer` admits the session if fewer than `maxClientsPerServer` sessions are open. Otherwise it closes the socket with 4001.
 3. The client sends `REGISTER_CLIENT` with a viewport. The session moves to STREAMING.
 4. `ViewportTracker` computes the visible regions with a frustum test.

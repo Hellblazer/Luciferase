@@ -47,7 +47,7 @@ The threshold of 10 and the 50 ms timeout are constants in `RegionStreamer`. The
 
 ### Tiers
 
-- Pinned map: `ConcurrentHashMap`. Entries are not evicted.
+- Pinned map: `ConcurrentHashMap`. Entries are not evicted, up to `maxPinnedBytes` (default 10% of the cache limit).
 - Unpinned cache: Caffeine, with `expireAfterAccess` set to `PerformanceConfig.regionCacheTtlMs()` and a maximum weight of 90% of `CacheConfig.maxCacheMemoryBytes()`.
 
 `put` adds to the unpinned tier. `pin` moves an entry to the pinned map. `unpin` moves it back.
@@ -142,7 +142,7 @@ var build = new BuildConfig(2, 8, 64, 20, 60_000L, 3);
 
 ## Known limitations
 
-1. The pinned tier has no size cap: memory held by pinned regions grows with the number of distinct regions in view.
+1. The pinned tier is capped (`CacheConfig.maxPinnedBytes`, default the 10% of `maxCacheMemoryBytes` that the unpinned tier leaves free). Regions past the cap stay evictable and are counted in `cache.pinsRefused`; a viewer of such a region can see it rebuilt more often.
 2. The streaming interval is global. All sessions are served on the same cycle.
 3. Session buffers are flushed only by the 10-frame rule or the streaming cycle check, with no separate timer.
 4. The production region cache uses system time for TTL.

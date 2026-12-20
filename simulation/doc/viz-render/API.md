@@ -20,7 +20,13 @@ Browser WebSocket clients cannot set headers. They exchange the key for a ticket
 
 A ticket works for one upgrade and expires 30 seconds after it was issued, so what a proxy or a log records on the WebSocket path is useless soon after. A spent, expired or unknown ticket closes the session with 4003 and counts as a failed attempt for the auth limiter. A handshake that offers any other protocol first is refused with 400, so neither key nor ticket is echoed. Neither is ever sent in a URL.
 
-The older browser form, `Sec-WebSocket-Protocol: luciferase.bearer, <base64url(key)>`, is still accepted for existing clients. It puts the long-lived key in a header; new clients use tickets (`render-client.js` does).
+The older browser form, `Sec-WebSocket-Protocol: luciferase.bearer, <base64url(key)>`, is no longer accepted. It put the long-lived key in a header that proxies and logs record. A handshake that offers it is refused with 400 before a session exists, and the key is never echoed. If both a ticket and an `Authorization` header are offered, the ticket decides.
+
+**Where the page and the rendering server differ in origin.** `voxel-viewer.html` is also served by the visualization servers, so the page's origin is usually not the rendering server's. The ticket request is then a cross-origin `fetch` with an `Authorization` header, which the browser preflights. The server answers CORS on `/api/ws-ticket` and nowhere else, and only for origins listed in `RenderingServerConfig.allowedOrigins` (exact origins such as `http://localhost:8080`; empty by default, `*` is refused). A preflight from a listed origin gets 204 with `Access-Control-Allow-Origin`, `-Methods: POST` and `-Headers: Authorization`, ahead of the key check, because a preflight carries no credentials. Any other origin gets no CORS header, so a browser page there cannot read a ticket; a non-browser client is not affected by CORS. A page that the rendering server serves itself needs no setting.
+
+**What the client derives.** `render-client.js` turns `ws://host:port/...` into `http://host:port/api/ws-ticket` (`wss` into `https`) and drops any path and query. A rendering server behind a proxy that mounts it under a path prefix is not supported by the ticket request. A server with no API key has no ticket endpoint: its 404 tells the client to connect with no credential, and the client does not retry.
+
+**What the client can and cannot tell.** The browser's `open` event fires when the upgrade completes. With a ticket the server accepts the upgrade and then closes the session with 4003 if the ticket was expired, spent or unknown, so `open` is not proof that the key was right. `render-client.js` reports `connected` at `open`, then on a 4003 close reports `statusChange` with `authFailed: true` and stops retrying, so a wrong key or a spent ticket shows as a brief connect followed by an auth failure, not as a refused upgrade. The same holds for a client that sends the `Authorization` header and a wrong key.
 
 ### Session states
 
@@ -237,7 +243,9 @@ Present only when an API key is configured. Requires `Authorization: Bearer <key
 { "ticket": "k3J...43 characters of base64url...", "expiresInMs": 30000 }
 ```
 
-The response carries `Cache-Control: no-store`. The ticket is 256 random bits, single-use, valid for `expiresInMs`, and is accepted only in the `Sec-WebSocket-Protocol` offer described under Authentication. The server holds at most 10,000 unspent tickets and drops the oldest past that.
+The response carries `Cache-Control: no-store`. The ticket is 256 random bits, single-use, valid for `expiresInMs`, and is accepted only in the `Sec-WebSocket-Protocol` offer described under Authentication. The server holds at most 10,000 unspent tickets in insertion order under one lock. Past that, issuing a ticket drops the oldest unspent one, so the newest ticket always redeems and a flood of requests can displace an honest client's ticket only by issuing 10,000 more first. Expiry uses the server's clock.
+
+A request without a valid key gets 401 or 429 with no ticket in the body and none is issued. When `allowedOrigins` lists the request's `Origin`, the response also carries `Access-Control-Allow-Origin` and `Vary: Origin`.
 
 ### GET /api/metrics
 

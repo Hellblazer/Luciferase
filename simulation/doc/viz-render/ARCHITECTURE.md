@@ -79,7 +79,7 @@ File: `ViewportTracker.java`. Holds the viewport per client.
 
 File: `RegionCache.java`. Two tiers.
 
-- Pinned tier: a `ConcurrentHashMap`. Entries here are never evicted, and the tier is capped: `pin(key)` refuses a region that would take pinned memory past `maxPinnedBytes` (by default `maxCacheMemoryBytes`) and leaves it in the unpinned tier, evictable. Refusals are counted (`getPinsRefused()`, `cache.pinsRefused` in `/api/metrics`).
+- Pinned tier: a `ConcurrentHashMap`. Entries here are never evicted, and the tier is capped: `pin(key)` refuses a region that would take pinned memory past `maxPinnedBytes` (by default the 10% of `maxCacheMemoryBytes` that the unpinned tier leaves free; `CacheConfig.maxPinnedBytes` sets it) and leaves it in the unpinned tier, evictable. A `put` that replaces a pinned region with a larger build obeys the same cap: if the growth does not fit, the new build goes to the unpinned tier and the old pinned copy is dropped. Refusals are counted (`getPinsRefused()`, `cache.pinsRefused` in `/api/metrics`).
 - Unpinned tier: a Caffeine cache with `expireAfterAccess` set to `regionCacheTtlMs`, weighted by region size, with a maximum weight of 90% of `maxCacheMemoryBytes`.
 - `put` adds to the unpinned tier. `pin(key)` moves an entry to the pinned tier. `unpin` moves it back.
 - Emergency eviction: when total memory is at or above 90% of the limit, the cache evicts down to 75%.
@@ -146,7 +146,7 @@ These classes are in the package. `RenderingServer` and `RegionStreamer` do not 
 
 ```
 1. Client opens ws://<host>:<port>/ws/render
-2. RenderingServer's onConnect checks the key only if an API key is set. The key comes from the Authorization header, or from the Sec-WebSocket-Protocol offer when the first protocol is `luciferase.bearer`
+2. RenderingServer's onConnect checks the key only if an API key is set. The credential is the Authorization header, or a single-use ticket (from POST /api/ws-ticket) offered as `luciferase.ticket, <ticket>` in Sec-WebSocket-Protocol; any other first protocol is refused with 400 before the upgrade
      - MessageDigest.isEqual against "Bearer <key>"
      - failed attempts count per remote IP; blocked hosts close with 4003
 3. RegionStreamer.onConnect admits the session under the session-limit lock (4001 if full)
@@ -255,7 +255,7 @@ Metric definitions are in [PERFORMANCE.md](PERFORMANCE.md#key-metrics).
 
 ### Resource use
 
-- Region cache: bounded by `CacheConfig.maxCacheMemoryBytes` (256 MiB in `defaults()`, 16 MiB in `testing()`). The unpinned tier is capped at 90% of that value. Pinned regions are not evicted; the pinned tier has its own cap, `maxPinnedBytes`, which defaults to the full `maxCacheMemoryBytes`.
+- Region cache: bounded by `CacheConfig.maxCacheMemoryBytes` (256 MiB in `defaults()`, 16 MiB in `testing()`). The unpinned tier is capped at 90% of that value. Pinned regions are not evicted; the pinned tier has its own cap, `maxPinnedBytes`, which defaults to the 10% of `maxCacheMemoryBytes` that the unpinned tier leaves free.
 - Build threads: `BuildConfig.buildPoolSize`, which is 1 in `defaults()` and `testing()`.
 - Streaming: one thread.
 - Upstream connections: one virtual thread per upstream, plus the reconnect scheduler thread.
@@ -273,9 +273,9 @@ These statements are from the code at 2026-12-16.
 
 1. Client timeout is not enforced. `StreamingConfig.clientTimeoutMs` is validated and `lastActivityMs` is written, but no code disconnects idle sessions.
 2. `StreamingConfig.maxViewportUpdatesPerSecond` is validated and never read. `PerformanceConfig.decompressionBufferSize` is validated and never read.
-3. Browser clients authenticate through the `Sec-WebSocket-Protocol` offer (`luciferase.bearer`, then the base64url key), not a URL parameter. See [API.md](API.md#authentication).
+3. Browser clients authenticate with a short-lived single-use ticket from `POST /api/ws-ticket`, offered as `luciferase.ticket, <ticket>` in the `Sec-WebSocket-Protocol` header, not a URL parameter. The key itself is not accepted there. See [API.md](API.md#authentication).
 4. TLS: `SecurityConfig.secure(...)` and `secureDefaults(...)` leave the keystore path null. `start()` then throws `IllegalStateException` ("TLS is enabled but keystorePath is not set") before the port opens. `RenderingServerConfig.validate()` (the check that an API key needs TLS) is called only by `secureDefaults()`. `RenderingServer` does not call it, so a configuration with an API key and TLS off starts without TLS.
-5. `RenderingServer` does not use the injected clock for the Caffeine TTL. `RegionCache` uses the system ticker unless the three-argument constructor is used.
+5. `RenderingServer` does not use the injected clock for the Caffeine TTL. `RegionCache` uses the system ticker unless the three-argument constructor is used. A change to a region that nobody views leaves its cached frame in place until the periodic backfill rebuilds it (every 10 seconds), so a client that starts viewing the region in that window is first offered a frame up to 10 seconds old, and the rebuilt one follows.
 6. The Phase B push protocol (`protocol.ClientMessage` with `Hello`, `SnapshotRequest`, `Subscribe`, `ViewportUpdate`, `Unsubscribe`; and `protocol.ServerMessage` with `HelloAck`, `SnapshotManifest`, `RegionUpdate`, `RegionRemoved`, `SnapshotRequired`, `Error`) is not served on `/ws/render`. The `/ws/render` protocol is the JSON `REGISTER_CLIENT` and `UPDATE_VIEWPORT` messages described in [API.md](API.md).
 7. Horizontal scaling and a shared cache are not implemented.
 
