@@ -23,12 +23,14 @@ import ch.qos.logback.core.read.ListAppender;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
 import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
+import com.hellblazer.luciferase.portal.mesh.octree.OctreeNodeMeshRenderer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.slf4j.LoggerFactory;
 
 import java.util.concurrent.atomic.AtomicLong;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -36,6 +38,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @Timeout(60)
 class OctreeRendererClockTest {
+
+    @Test
+    void rejectsANullClock() {
+        assertThrows(NullPointerException.class,
+                     () -> new OctreeRenderer(4, OctreeNodeMeshRenderer.Strategy.BATCHED,
+                                              OctreeRenderer.ColorScheme.DEPTH_GRADIENT, true, null));
+    }
 
     @Test
     void renderLogsTheElapsedTimeOfTheInjectedClock() {
@@ -54,8 +63,8 @@ class OctreeRendererClockTest {
         var root = new ESVONodeUnified();
         root.setValid(true);
         var data = ESVOOctreeData.fromNodes(new ESVONodeUnified[] {root});
-        var renderer = new OctreeRenderer(4);
-        renderer.setClock(stepping);
+        var renderer = new OctreeRenderer(4, OctreeNodeMeshRenderer.Strategy.BATCHED,
+                                          OctreeRenderer.ColorScheme.DEPTH_GRADIENT, true, stepping);
 
         var logger = (Logger) LoggerFactory.getLogger(OctreeRenderer.class);
         var previousLevel = logger.getLevel();

@@ -61,20 +61,36 @@ public class GpuService {
      * Injecting a TestClock via {@link #setClock} lets tests control elapsed values —
      * this is intentional per Luciferase-7wzml.221.
      */
-    private volatile Clock clock = Clock.system();
+    private volatile Clock clock;
+
+    /**
+     * Creates a service that times renders with the system clock.
+     */
+    public GpuService() {
+        this(Clock.system());
+    }
+
+    /**
+     * Creates a service that times renders and benchmarks with the given clock.
+     *
+     * @param clock the clock for elapsed-time measurement
+     */
+    public GpuService(Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
+    }
 
     /**
      * Replaces the clock used for render/benchmark timing.
      * Default is {@link Clock#system()}. Override in tests for deterministic elapsed values.
      */
     public void setClock(Clock clock) {
-        this.clock = clock;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     /**
-     * The clock that times renders and benchmarks.
+     * The clock that times renders and benchmarks. Package-private: for tests in this package.
      */
-    public Clock getClock() {
+    Clock getClock() {
         return clock;
     }
 

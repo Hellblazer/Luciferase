@@ -29,7 +29,7 @@ import java.time.Instant;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -61,10 +61,11 @@ class SpatialInspectorServerClockTest {
     }
 
     @Test
-    void gpuServiceTimesWithTheServerClock() {
-        var clock = new TestClock(EPOCH_MS);
-        var server = new SpatialInspectorServer(0, clock);
-        assertSame(clock, server.gpuService().getClock());
+    void sessionClockMethodsRejectANullClock() {
+        var session = SpatialSession.create(new TestClock(EPOCH_MS));
+        assertThrows(NullPointerException.class, () -> SpatialSession.create(null));
+        assertThrows(NullPointerException.class, () -> session.touch(null));
+        assertThrows(NullPointerException.class, () -> session.isExpired(1_000L, (com.hellblazer.luciferase.common.time.Clock) null));
     }
 
     @Test

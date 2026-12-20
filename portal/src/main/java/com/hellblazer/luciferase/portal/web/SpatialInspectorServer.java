@@ -59,7 +59,7 @@ public class SpatialInspectorServer {
     private final SpatialIndexService spatialService;
     private final int maxBulkInsert;
     private final RenderService renderService;
-    private final GpuService gpuService = new GpuService();
+    private final GpuService gpuService;
     private final Javalin app;
     private final int port;
     private final Clock clock;
@@ -105,7 +105,7 @@ public class SpatialInspectorServer {
         this.port = port;
         this.clock = clock;
         this.renderService = new RenderService(clock);
-        this.gpuService.setClock(clock);
+        this.gpuService = new GpuService(clock);
         this.maxBulkInsert = maxBulkInsert;
         this.spatialService = new SpatialIndexService(maxSessionEntities);
         this.reaperExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -114,6 +114,18 @@ public class SpatialInspectorServer {
             return t;
         });
         this.app = createApp();
+    }
+
+    /**
+     * The JSON body of an error response. An exception with no message (a bare NoSuchElementException, for example)
+     * reports its class name, so the body is never built from a null.
+     */
+    private Map<String, String> errorBody(Throwable e, String type) {
+        return Map.of(
+            "error", e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName(),
+            "type", type,
+            "timestamp", nowIso()
+        );
     }
 
     /** Current wall-clock time from the injected clock, in ISO-8601 form. */
@@ -131,11 +143,7 @@ public class SpatialInspectorServer {
         // Global exception handler
         javalin.exception(Exception.class, (e, ctx) -> {
             log.error("Request failed: {}", ctx.path(), e);
-            ctx.status(500).json(Map.of(
-                "error", e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName(),
-                "type", e.getClass().getSimpleName(),
-                "timestamp", nowIso()
-            ));
+            ctx.status(500).json(errorBody(e, e.getClass().getSimpleName()));
         });
 
         // Register endpoints
@@ -148,46 +156,26 @@ public class SpatialInspectorServer {
 
         // Exception handlers for specific types
         javalin.exception(EntityCapExceededException.class, (e, ctx) -> {
-            ctx.status(413).json(Map.of(
-                "error", e.getMessage(),
-                "type", "PayloadTooLarge",
-                "timestamp", nowIso()
-            ));
+            ctx.status(413).json(errorBody(e, "PayloadTooLarge"));
         });
 
         // Only a request for a missing session, index, render, GPU state or entity is a 404. A bare
         // NoSuchElementException from inside an index or a builder is a defect and reaches the 500 handler above.
         javalin.exception(NotFoundException.class, (e, ctx) -> {
             log.warn("Not found: {} {}: {}", ctx.method(), ctx.path(), e.getMessage());
-            ctx.status(404).json(Map.of(
-                "error", e.getMessage(),
-                "type", "NotFound",
-                "timestamp", nowIso()
-            ));
+            ctx.status(404).json(errorBody(e, "NotFound"));
         });
 
         javalin.exception(IllegalArgumentException.class, (e, ctx) -> {
-            ctx.status(400).json(Map.of(
-                "error", e.getMessage(),
-                "type", "BadRequest",
-                "timestamp", nowIso()
-            ));
+            ctx.status(400).json(errorBody(e, "BadRequest"));
         });
 
         javalin.exception(IllegalStateException.class, (e, ctx) -> {
-            ctx.status(409).json(Map.of(
-                "error", e.getMessage(),
-                "type", "Conflict",
-                "timestamp", nowIso()
-            ));
+            ctx.status(409).json(errorBody(e, "Conflict"));
         });
 
         javalin.exception(RenderBuildException.class, (e, ctx) -> {
-            ctx.status(422).json(Map.of(
-                "error", e.getMessage(),
-                "type", "BuildFailed",
-                "timestamp", nowIso()
-            ));
+            ctx.status(422).json(errorBody(e, "BuildFailed"));
         });
 
         return javalin;
@@ -269,7 +257,7 @@ public class SpatialInspectorServer {
             "sessionId", session.id(),
             "created", session.created().toString(),
             "lastAccessed", session.lastAccessed().toString(),
-            "expired", session.isExpired(SESSION_TIMEOUT_MS, clock.currentTimeMillis())
+            "expired", session.isExpired(SESSION_TIMEOUT_MS, clock)
         ));
     }
 
@@ -711,9 +699,8 @@ public class SpatialInspectorServer {
      * without waiting for the scheduler period.
      */
     void runReaper() {
-        long now = clock.currentTimeMillis();
         sessions.entrySet().removeIf(entry -> {
-            if (entry.getValue().isExpired(SESSION_TIMEOUT_MS, now)) {
+            if (entry.getValue().isExpired(SESSION_TIMEOUT_MS, clock)) {
                 sessionCount.decrementAndGet();
                 cleanupSessionResources(entry.getKey());
                 log.info("Reaped expired session: {}", entry.getKey());
@@ -737,7 +724,7 @@ public class SpatialInspectorServer {
             throw new NotFoundException("Session not found: " + sessionId);
         }
         // Reject expired sessions rather than silently refreshing them
-        if (session.isExpired(SESSION_TIMEOUT_MS, clock.currentTimeMillis())) {
+        if (session.isExpired(SESSION_TIMEOUT_MS, clock)) {
             // Guard: only decrement (and clean up) when the remove actually succeeds —
             // prevents double-decrement if two threads race to validate the same expired id.
             var removed = sessions.remove(sessionId);

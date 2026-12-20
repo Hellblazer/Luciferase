@@ -16,7 +16,9 @@
  */
 package com.hellblazer.luciferase.portal.web;
 
+import com.hellblazer.luciferase.portal.web.service.EntityCapExceededException;
 import com.hellblazer.luciferase.portal.web.service.NotFoundException;
+import com.hellblazer.luciferase.portal.web.service.RenderBuildException;
 import io.javalin.testtools.JavalinTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -71,6 +73,47 @@ class ErrorMappingTest {
             assertTrue(body.contains("No value present"), body);
             assertTrue(body.contains("\"type\":\"NoSuchElementException\""), body);
         });
+    }
+
+    /** Throws {@code toThrow} from a route and checks the status and that the body names the exception class. */
+    private static void assertMessagelessAnswers(RuntimeException toThrow, int status, String type, String className) {
+        var server = new SpatialInspectorServer(0);
+        server.app().get("/test/nomessage", ctx -> {
+            throw toThrow;
+        });
+        JavalinTest.test(server.app(), (javalin, client) -> {
+            var response = client.get("/test/nomessage");
+            assertEquals(status, response.code());
+            var body = response.body().string();
+            assertTrue(body.contains("\"error\":\"" + className + "\""), body);
+            assertTrue(body.contains("\"type\":\"" + type + "\""), body);
+        });
+    }
+
+    @Test
+    void messagelessNotFoundAnswers404() {
+        assertMessagelessAnswers(new NotFoundException(null), 404, "NotFound", "NotFoundException");
+    }
+
+    @Test
+    void messagelessIllegalArgumentAnswers400() {
+        assertMessagelessAnswers(new IllegalArgumentException(), 400, "BadRequest", "IllegalArgumentException");
+    }
+
+    @Test
+    void messagelessIllegalStateAnswers409() {
+        assertMessagelessAnswers(new IllegalStateException(), 409, "Conflict", "IllegalStateException");
+    }
+
+    @Test
+    void messagelessEntityCapAnswers413() {
+        assertMessagelessAnswers(new EntityCapExceededException(null), 413, "PayloadTooLarge",
+                                 "EntityCapExceededException");
+    }
+
+    @Test
+    void messagelessRenderBuildFailureAnswers422() {
+        assertMessagelessAnswers(new RenderBuildException(null), 422, "BuildFailed", "RenderBuildException");
     }
 
     @Test

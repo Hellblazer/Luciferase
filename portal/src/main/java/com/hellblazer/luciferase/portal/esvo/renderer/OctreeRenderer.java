@@ -67,7 +67,7 @@ public class OctreeRenderer {
     private final int maxDepth;
     private final ColorScheme colorScheme;
     private final boolean wireframe;
-    private volatile Clock clock = Clock.system();
+    private final Clock clock;
     
     /**
      * Create a new octree renderer with specified configuration.
@@ -81,6 +81,24 @@ public class OctreeRenderer {
                          OctreeNodeMeshRenderer.Strategy renderStrategy,
                          ColorScheme colorScheme,
                          boolean wireframe) {
+        this(maxDepth, renderStrategy, colorScheme, wireframe, Clock.system());
+    }
+
+    /**
+     * Create a new octree renderer whose render times come from the given clock.
+     *
+     * @param maxDepth Maximum octree depth (1-15)
+     * @param renderStrategy Rendering strategy (BATCHED recommended)
+     * @param colorScheme Color scheme for visualization
+     * @param wireframe True for wireframe, false for solid
+     * @param clock Clock that times {@link #render}
+     */
+    public OctreeRenderer(int maxDepth,
+                         OctreeNodeMeshRenderer.Strategy renderStrategy,
+                         ColorScheme colorScheme,
+                         boolean wireframe,
+                         Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
         if (maxDepth < 1 || maxDepth > 15) {
             throw new IllegalArgumentException("Max depth must be between 1 and 15, got: " + maxDepth);
         }
@@ -126,8 +144,7 @@ public class OctreeRenderer {
         log.debug("Rendering octree: {} nodes, levels [{}, {}]", 
                  octreeData.getNodeCount(), minLevel, maxLevel);
         
-        var timer = this.clock;  // one read of the volatile field, so both ends of the interval use the same clock
-        var startTime = timer.nanoTime();
+        var startTime = clock.nanoTime();
         
         // Collect visible nodes within level range
         var visibleNodes = collectVisibleNodes(octreeData, minLevel, maxLevel);
@@ -145,7 +162,7 @@ public class OctreeRenderer {
             case LEVEL_BANDS -> renderWithLevelBands(visibleNodes, minLevel, maxLevel);
         };
         
-        var renderTime = (timer.nanoTime() - startTime) / 1_000_000.0;
+        var renderTime = (clock.nanoTime() - startTime) / 1_000_000.0;
         if (log.isDebugEnabled()) {
             // Locale.ROOT: the decimal separator does not depend on the machine's locale
             log.debug("Rendered {} nodes in {} ms", visibleNodes.size(), String.format(Locale.ROOT, "%.2f", renderTime));
@@ -275,15 +292,6 @@ public class OctreeRenderer {
         return renderStrategy;
     }
 
-    /**
-     * Inject the clock that times {@link #render}.
-     *
-     * @param clock the clock to use
-     */
-    public void setClock(Clock clock) {
-        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
-    }
-    
     /**
      * Get the color scheme.
      * 
