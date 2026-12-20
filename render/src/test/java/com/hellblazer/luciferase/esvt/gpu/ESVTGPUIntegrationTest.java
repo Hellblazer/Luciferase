@@ -296,6 +296,9 @@ class ESVTGPUIntegrationTest {
             if (glfwInitialized) {
                 glfwTerminate();
             }
+            // Unregister before free: GLFW keeps the callback pointer after glfwTerminate, so freeing
+            // it first leaves a dangling pointer (Luciferase-8znoq.87).
+            glfwSetErrorCallback(null);
             if (errorCallback != null) {
                 errorCallback.free();
             }

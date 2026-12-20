@@ -73,8 +73,10 @@ void traverseRegion(TreeVisitor<Key, ID, Content> visitor, Spatial region, Trave
 - `traverseRegion` runs `spatialRangeQuery` for the region and starts a traversal at each node the query returns,
   skipping nodes already visited. A region that yields no bounds produces no visits.
 
-`traverseFrom` reports the start node's key level, and each descendant one more. `traverseRegion` reports each region node's
-key level. In all three methods, `getMaxDepth()` counts generations below the start node, not the reported level.
+`traverse` reports depth from the root: level 0 for every root node, whatever the root's key level, and each descendant one
+more. `traverseFrom` reports the start node's key level, and each descendant one more. `traverseRegion` reports each region node's
+key level. So one node can be reported at different levels by different entry points. That is the contract (owner decision
+2026-12-20, bead `y9noe`); `NodeCountVisitor` and depth-limited visitors read the level from `traverse` as a relative depth. In all three methods, `getMaxDepth()` counts generations below the start node, not the reported level.
 
 ## Examples
 
@@ -143,13 +145,6 @@ spatialIndex.traverseRegion(visitor, region, TraversalStrategy.DEPTH_FIRST);
 
 `tetree/TetreeIterator` has its own order enum, `TetreeIterator.TraversalOrder`, with the values `DEPTH_FIRST_PRE`,
 `DEPTH_FIRST_POST`, `BREADTH_FIRST` and `SFC_ORDER`. This enum is separate from the visitor API above.
-
-## Known defects
-
-These are defects in the code at HEAD, not in this document. They are not fixed here.
-
-1. `traverse()` reports level 0 for every root node, whatever the root's key level (bead `y9noe`). `traverseFrom` and
-   `traverseRegion` report the key level, as described above.
 
 ## Thread safety
 
