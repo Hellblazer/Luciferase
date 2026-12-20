@@ -63,6 +63,12 @@ public class TetreeGhostSyncAdapter {
      */
     private static final float AOI_RADIUS = 10.0f;
 
+    /** Cartesian to RDG: each RDG coordinate is a signed sum of the three, over sqrt(2). */
+    private static final double RDG_SCALE = 1.0 / Math.sqrt(2.0);
+
+    /** The most an RDG coordinate moves per unit of Cartesian displacement: sqrt(3) / sqrt(2). */
+    private static final double RDG_STRETCH = Math.sqrt(1.5);
+
     private final TetreeBubbleGrid bubbleGrid;
     /**
      * Retained for constructor-API compatibility only — NOT used for neighbour resolution (RDR-018 AC-6).
@@ -148,6 +154,8 @@ public class TetreeGhostSyncAdapter {
      * @param currentBucket Current bucket number (simulation time)
      */
     public void processBoundaryEntities(long currentBucket) {
+        // A bubble the grid gained since the last call (a split's child) has no ghost sync yet
+        registerNewBubbles();
         for (var bubble : bubbleGrid.getAllBubbles()) {
             processBubbleBoundaryEntities(bubble, currentBucket);
         }
@@ -240,29 +248,75 @@ public class TetreeGhostSyncAdapter {
 
     private void initializeGhostSync() {
         for (var bubble : bubbleGrid.getAllBubbles()) {
-            var bubbleId = bubble.id();
-
-            // Create infrastructure for this bubble
-            var tracker = new ExternalBubbleTracker();
-            var health = new GhostLayerHealth();
-
-            // Get actual neighbor count for this bubble
-            var neighbors = findBoundaryNeighbors(bubble);
-            health.setExpectedNeighbors(neighbors.size());
-
-            // Create ghost sender callback (in-memory channel to neighbor bubble)
-            var ghostSender = createGhostSender(bubbleId);
-
-            var ghostSync = new GhostBoundarySync<StringEntityID, Object>(tracker, health, ghostSender);
-
-            // Store instances
-            ghostSyncByBubble.put(bubbleId, ghostSync);
-            trackerByBubble.put(bubbleId, tracker);
-            healthByBubble.put(bubbleId, health);
-            ghostsByBubble.put(bubbleId, new ConcurrentHashMap<>());
-
-            log.debug("Initialized ghost sync for bubble {} with {} neighbors", bubbleId, neighbors.size());
+            registerBubble(bubble);
         }
+    }
+
+    /**
+     * Give a bubble its ghost sync: a tracker, a health record, a ghost sender and a ghost store. Does nothing for a
+     * bubble that already has one.
+     * <p>
+     * The adapter used to build these only in its constructor, for the bubbles the grid held then. A simulation that
+     * built the adapter before its bubbles had a sync for none of them, and a split's children never got one
+     * (Luciferase-pq144).
+     *
+     * @param bubble the bubble to register
+     * @return true if the bubble was registered now, false if it already was
+     */
+    public synchronized boolean registerBubble(EnhancedBubble bubble) {
+        Objects.requireNonNull(bubble, "bubble cannot be null");
+        var bubbleId = bubble.id();
+        if (ghostSyncByBubble.containsKey(bubbleId)) {
+            return false;
+        }
+
+        // Create infrastructure for this bubble
+        var tracker = new ExternalBubbleTracker();
+        var health = new GhostLayerHealth();
+
+        // Get actual neighbor count for this bubble
+        var neighbors = findBoundaryNeighbors(bubble);
+        health.setExpectedNeighbors(neighbors.size());
+
+        // Create ghost sender callback (in-memory channel to neighbor bubble)
+        var ghostSender = createGhostSender(bubbleId);
+
+        var ghostSync = new GhostBoundarySync<StringEntityID, Object>(tracker, health, ghostSender);
+
+        // Store instances. The ghost store goes first: a sender that targets this bubble finds it once the sync exists
+        ghostsByBubble.put(bubbleId, new ConcurrentHashMap<>());
+        trackerByBubble.put(bubbleId, tracker);
+        healthByBubble.put(bubbleId, health);
+        ghostSyncByBubble.put(bubbleId, ghostSync);
+
+        log.debug("Initialized ghost sync for bubble {} with {} neighbors", bubbleId, neighbors.size());
+        return true;
+    }
+
+    /**
+     * Register every bubble the grid holds that has no ghost sync yet, and drop the ghost sync of a bubble the grid
+     * no longer holds. Called by {@link #processBoundaryEntities}, and by a simulation once its bubbles exist.
+     *
+     * @return the number of bubbles registered now
+     */
+    public synchronized int registerNewBubbles() {
+        int registered = 0;
+        var present = new HashSet<UUID>();
+        for (var bubble : bubbleGrid.getAllBubbles()) {
+            present.add(bubble.id());
+            if (registerBubble(bubble)) {
+                registered++;
+            }
+        }
+        for (var id : new ArrayList<>(ghostSyncByBubble.keySet())) {
+            if (!present.contains(id)) {
+                ghostSyncByBubble.remove(id);
+                trackerByBubble.remove(id);
+                healthByBubble.remove(id);
+                ghostsByBubble.remove(id);
+            }
+        }
+        return registered;
     }
 
     /**
@@ -270,7 +324,12 @@ public class TetreeGhostSyncAdapter {
      * <p>
      * Key Change from GridGhostSyncAdapter:
      * - OLD: distance(myCenter, neighborCenter) < AOI_RADIUS
-     * - NEW: myBounds.overlaps(neighborBounds)
+     * - NEW: the bounds of the two bubbles are within AOI_RADIUS of each other ({@link #boundsWithinAoi})
+     * <p>
+     * A bubble's bounds are the box of its entities (Luciferase-59ui2), so the boxes of adjacent bubbles seldom
+     * overlap: requiring an overlap found no neighbour for a sparse population. An entity of this bubble can be within
+     * AOI_RADIUS of a neighbour's box only when the two boxes are within AOI_RADIUS of each other, so this is the
+     * set that can need a ghost.
      *
      * @param bubble Bubble to find neighbors for
      * @return Set of neighbor bubble UUIDs
@@ -313,7 +372,7 @@ public class TetreeGhostSyncAdapter {
                 var neighborBubble = bubbleGrid.getBubble(neighborKey);
                 var neighborBounds = neighborBubble.bounds();
 
-                if (neighborBounds != null && myBounds.overlaps(neighborBounds)) {
+                if (neighborBounds != null && boundsWithinAoi(myBounds, neighborBounds)) {
                     neighbors.add(neighborBubble.id());
                 }
             } catch (NoSuchElementException e) {
@@ -335,6 +394,11 @@ public class TetreeGhostSyncAdapter {
 
         // Find neighbors that need ghosts
         var neighbors = findBoundaryNeighbors(bubble);
+        // The neighbour count follows the bounds, which follow the entities
+        var health = healthByBubble.get(bubbleId);
+        if (health != null) {
+            health.setExpectedNeighbors(neighbors.size());
+        }
 
         // Snapshot physics manager (volatile read; consistent for this call)
         var pm = this.physicsManager;
@@ -420,7 +484,9 @@ public class TetreeGhostSyncAdapter {
     /**
      * Check if a position is near (within radius) of a bounds.
      * <p>
-     * Conservative check: if position is contained or within radius of centroid.
+     * Conservative check: true when the position is in the bounds or within radius of them. It used to measure the
+     * distance to the centroid of the bounds' root tetrahedron, which says nothing about where the box is
+     * (Luciferase-pq144).
      *
      * @param position Position to check
      * @param bounds   Bounds to check against
@@ -428,22 +494,36 @@ public class TetreeGhostSyncAdapter {
      * @return true if position is near bounds
      */
     private boolean isNearBounds(Point3f position, BubbleBounds bounds, float radius) {
-        // First check: is position contained in bounds?
-        if (bounds.contains(position)) {
-            return true;
-        }
+        // The ball of radius around the position, as a box in the bounds' own (RDG) coordinates: a displacement of
+        // length d moves an RDG coordinate by at most d * sqrt(3/2), and the box holds rounded coordinates, so one more
+        // unit covers the rounding. A conservative test: it never misses an entity within radius of the bounds.
+        double reach = radius * RDG_STRETCH + 1.0;
+        double sx = position.x, sy = position.y, sz = position.z;
+        double rx = (-sx + sy + sz) * RDG_SCALE;
+        double ry = (sx - sy + sz) * RDG_SCALE;
+        double rz = (sx + sy - sz) * RDG_SCALE;
+        var lo = bounds.rdgMin();
+        var hi = bounds.rdgMax();
+        return rx + reach >= lo.x && rx - reach <= hi.x
+               && ry + reach >= lo.y && ry - reach <= hi.y
+               && rz + reach >= lo.z && rz - reach <= hi.z;
+    }
 
-        // Second check: distance to centroid
-        var centroid = bounds.centroid();
-        if (centroid != null) {
-            var dx = position.x - centroid.getX();
-            var dy = position.y - centroid.getY();
-            var dz = position.z - centroid.getZ();
-            var distSq = dx * dx + dy * dy + dz * dz;
-            return distSq <= radius * radius;
-        }
-
-        return false;
+    /**
+     * True when two bounds are within {@link #AOI_RADIUS} of each other. One RDG unit is at most a unit of length,
+     * and a displacement of length d moves an RDG coordinate by at most d * sqrt(3/2), so growing one box by
+     * {@code AOI_RADIUS * sqrt(3/2)} RDG units on every side (one more for the rounding of the box's coordinates)
+     * covers every point within AOI_RADIUS of it. Conservative.
+     */
+    private static boolean boundsWithinAoi(BubbleBounds mine, BubbleBounds other) {
+        int margin = (int) Math.ceil(AOI_RADIUS * RDG_STRETCH) + 1;
+        var lo = mine.rdgMin();
+        var hi = mine.rdgMax();
+        var olo = other.rdgMin();
+        var ohi = other.rdgMax();
+        return !(hi.x + margin < olo.x || lo.x - margin > ohi.x
+                 || hi.y + margin < olo.y || lo.y - margin > ohi.y
+                 || hi.z + margin < olo.z || lo.z - margin > ohi.z);
     }
 
     /**
