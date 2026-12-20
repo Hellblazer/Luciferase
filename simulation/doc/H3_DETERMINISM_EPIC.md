@@ -72,7 +72,7 @@ void testTimeAdvancement() {
 }
 ```
 
-`TestClock` has a no-argument constructor and one that takes an initial time in milliseconds.
+`TestClock` has one constructor, `TestClock(long)`, which takes the start time in milliseconds.
 
 ---
 

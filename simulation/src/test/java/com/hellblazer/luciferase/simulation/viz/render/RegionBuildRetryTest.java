@@ -47,7 +47,7 @@ class RegionBuildRetryTest {
 
     @BeforeEach
     void setUp() {
-        clock = new TestClock();
+        clock = new TestClock(1_000_000L);
         clock.setTime(1000L);
         cache = new RegionCache(16 * 1024 * 1024L, Duration.ofMillis(5000L));
     }

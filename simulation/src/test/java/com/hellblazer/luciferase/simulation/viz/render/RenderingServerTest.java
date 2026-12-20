@@ -496,7 +496,7 @@ class RenderingServerTest {
         server = new RenderingServer(config);
 
         // Inject TestClock for deterministic time control
-        var testClock = new com.hellblazer.luciferase.common.time.TestClock();
+        var testClock = new com.hellblazer.luciferase.common.time.TestClock(1_000_000L);
         testClock.setTime(1000L);
         server.setClock(testClock);
 
@@ -657,7 +657,7 @@ class RenderingServerTest {
             1024.0f
         );
 
-        var testClock = new TestClock();
+        var testClock = new TestClock(1_000_000L);
         testClock.setTime(1000L);
 
         server = new RenderingServer(config);

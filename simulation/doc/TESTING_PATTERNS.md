@@ -44,7 +44,7 @@ void testTimeBasedBehavior() {
 
 `TestClock` API:
 
-- `new TestClock()` (starts at the system time) and `new TestClock(long initialTime)`
+- `new TestClock(long initialTime)`: the only constructor; there is no wall-clock one
 - `setTime(long)`: set absolute milliseconds; `nanoTime()` becomes `millis * 1_000_000`
 - `advance(long deltaMs)`: move forward by a delta; both counters move
 - `advanceNanos(long)` and `setNanos(long)`: move `nanoTime()` only

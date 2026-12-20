@@ -167,7 +167,7 @@ class TopologyExecutorTest {
         // Execute
         var result = executor.execute(proposal);
 
-        // Bubble relocation is deferred (Luciferase-0frcy.123): the executor must NOT
+        // Bubble relocation is not implemented, and nothing plans it: the executor must NOT
         // report success for an unimplemented no-op move. It rolls back and reports failure.
         assertFalse(result.success(), "Move must report failure while relocation is unimplemented");
         assertTrue(result.message().contains("not yet implemented"),

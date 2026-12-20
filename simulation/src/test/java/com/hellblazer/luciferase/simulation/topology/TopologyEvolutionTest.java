@@ -188,7 +188,7 @@ class TopologyEvolutionTest {
         // Execute move
         var result = executor.execute(proposal);
 
-        // Bubble relocation is deferred (Luciferase-0frcy.123): a no-op move must report
+        // Bubble relocation is not implemented, and nothing plans it: a no-op move must report
         // failure (and roll back), not silently succeed. Entity conservation must hold.
         assertFalse(result.success(), "Move must report failure while relocation is unimplemented");
         assertTrue(result.message().contains("not yet implemented"),
