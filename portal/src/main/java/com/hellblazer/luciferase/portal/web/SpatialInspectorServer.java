@@ -54,6 +54,9 @@ public class SpatialInspectorServer {
      */
     static final int DEFAULT_MAX_BULK_INSERT = 100_000;
 
+    /** Address the listener binds unless one is named: loopback, since the server has no authentication. */
+    public static final String DEFAULT_BIND_HOST = "127.0.0.1";
+
     private final Map<String, SpatialSession> sessions = new ConcurrentHashMap<>();
     private final AtomicInteger sessionCount = new AtomicInteger(0);
     private final SpatialIndexService spatialService;
@@ -62,6 +65,7 @@ public class SpatialInspectorServer {
     private final GpuService gpuService = new GpuService();
     private final Javalin app;
     private final int port;
+    private final String bindHost;
     private final Clock clock;
     private final ScheduledExecutorService reaperExecutor;
 
@@ -90,7 +94,7 @@ public class SpatialInspectorServer {
     }
 
     /**
-     * Full constructor allowing cap configuration.
+     * Constructor with cap configuration, listening on loopback ({@value #DEFAULT_BIND_HOST}).
      * Use in tests to lower caps without modifying defaults.
      *
      * @param port             listening port (0 = dynamic)
@@ -99,6 +103,25 @@ public class SpatialInspectorServer {
      * @param maxSessionEntities maximum total entities per session (→ 413 if exceeded)
      */
     public SpatialInspectorServer(int port, Clock clock, int maxBulkInsert, int maxSessionEntities) {
+        this(DEFAULT_BIND_HOST, port, clock, maxBulkInsert, maxSessionEntities);
+    }
+
+    /**
+     * Full constructor.
+     * The server has no authentication, so it listens on loopback unless the caller names another address:
+     * a port-only bind would accept connections on every interface (Luciferase-8znoq.67).
+     *
+     * @param bindHost         address to listen on; {@code 0.0.0.0} listens on every interface
+     * @param port             listening port (0 = dynamic)
+     * @param clock            injectable clock for deterministic tests
+     * @param maxBulkInsert    maximum entities in a single bulk-insert request (→ 413 if exceeded)
+     * @param maxSessionEntities maximum total entities per session (→ 413 if exceeded)
+     */
+    public SpatialInspectorServer(String bindHost, int port, Clock clock, int maxBulkInsert, int maxSessionEntities) {
+        if (bindHost == null || bindHost.isBlank()) {
+            throw new IllegalArgumentException("bindHost must name an address; use " + DEFAULT_BIND_HOST + " for loopback");
+        }
+        this.bindHost = bindHost;
         this.port = port;
         this.clock = clock;
         this.maxBulkInsert = maxBulkInsert;
@@ -745,10 +768,10 @@ public class SpatialInspectorServer {
      */
     public void start() {
         reaperExecutor.scheduleAtFixedRate(this::runReaper, REAPER_PERIOD_MS, REAPER_PERIOD_MS, TimeUnit.MILLISECONDS);
-        app.start(port);
+        app.start(bindHost, port);
         var actualPort = app.port();
         log.info("=".repeat(70));
-        log.info("Luciferase Spatial Inspector Server started on http://localhost:{}", actualPort);
+        log.info("Luciferase Spatial Inspector Server started on http://{}:{}", bindHost, actualPort);
         log.info("Endpoints:");
         log.info("  - Health:    GET  /api/health");
         log.info("  - Info:      GET  /api/info");
@@ -829,12 +852,21 @@ public class SpatialInspectorServer {
         return sessionCount.get();
     }
 
+    /** Address of the listener: the host it binds, {@code 127.0.0.1} unless the constructor names another. */
+    String bindHost() {
+        return bindHost;
+    }
+
     /**
      * Main entry point for standalone server.
+     * Arguments: {@code [port [bindHost]]}. The host defaults to {@value #DEFAULT_BIND_HOST}; pass
+     * {@code 0.0.0.0} to listen on every interface, which exposes an unauthenticated server.
      */
     public static void main(String[] args) {
         var port = args.length > 0 ? Integer.parseInt(args[0]) : DEFAULT_PORT;
-        var server = new SpatialInspectorServer(port);
+        var host = args.length > 1 ? args[1] : DEFAULT_BIND_HOST;
+        var server = new SpatialInspectorServer(host, port, Clock.system(), DEFAULT_MAX_BULK_INSERT,
+                                                SpatialIndexService.DEFAULT_MAX_SESSION_ENTITIES);
         server.start();
 
         // Add shutdown hook

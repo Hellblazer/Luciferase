@@ -234,7 +234,7 @@ class SpatialInspectorServerTest {
         int port = server.port();
         // Create session
         var createResp = okClient.newCall(new Request.Builder()
-                .url("http://localhost:" + port + "/api/session/create")
+                .url("http://127.0.0.1:" + port + "/api/session/create")
                 .post(RequestBody.create(MediaType.parse(JSON), ""))
                 .build()).execute();
         sessionId = extractSessionId(createResp.body().string());
@@ -242,7 +242,7 @@ class SpatialInspectorServerTest {
 
         // Create spatial index
         var idxResp = okClient.newCall(new Request.Builder()
-                .url("http://localhost:" + port + "/api/spatial/create?sessionId=" + sessionId)
+                .url("http://127.0.0.1:" + port + "/api/spatial/create?sessionId=" + sessionId)
                 .post(RequestBody.create(MediaType.parse(JSON), CREATE_OCTREE_BODY))
                 .build()).execute();
         assertEquals(201, idxResp.code(), "Expected 201 creating index");
@@ -254,6 +254,51 @@ class SpatialInspectorServerTest {
 
         assertFalse(server.spatialService().hasIndex(sessionId),
                     "spatialService must be empty after stop()");
+    }
+
+    // ========== Bind address (Luciferase-8znoq.67) ==========
+
+    private static java.net.InetSocketAddress boundAddress(SpatialInspectorServer server) throws Exception {
+        for (var connector : server.app().jettyServer().server().getConnectors()) {
+            if (connector instanceof org.eclipse.jetty.server.ServerConnector sc
+                && sc.getTransport() instanceof java.nio.channels.ServerSocketChannel ch) {
+                return (java.net.InetSocketAddress) ch.getLocalAddress();
+            }
+        }
+        return null;
+    }
+
+    /** The server has no authentication, so a port-only configuration must not listen on every interface. */
+    @Test
+    void defaultServer_listensOnLoopbackOnly() throws Exception {
+        var server = new SpatialInspectorServer(0);
+        server.start();
+        try {
+            var bound = boundAddress(server);
+            assertNotNull(bound);
+            assertTrue(bound.getAddress().isLoopbackAddress(), "bound to " + bound);
+            assertFalse(bound.getAddress().isAnyLocalAddress(), "must not be the wildcard: " + bound);
+            assertEquals("127.0.0.1", server.bindHost());
+        } finally {
+            server.stop();
+        }
+    }
+
+    @Test
+    void namedBindHost_isUsed() throws Exception {
+        var server = new SpatialInspectorServer("0.0.0.0", 0, Clock.system(), 100, 100);
+        server.start();
+        try {
+            assertTrue(boundAddress(server).getAddress().isAnyLocalAddress(), "bound to " + boundAddress(server));
+        } finally {
+            server.stop();
+        }
+    }
+
+    @Test
+    void blankBindHost_isRefused() {
+        assertThrows(IllegalArgumentException.class, () -> new SpatialInspectorServer(" ", 0, Clock.system(), 100, 100));
+        assertThrows(IllegalArgumentException.class, () -> new SpatialInspectorServer(null, 0, Clock.system(), 100, 100));
     }
 
     // ========== .48: Session Cap Tests ==========
