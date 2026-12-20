@@ -49,6 +49,7 @@ import javax.vecmath.Point3f;
 import javax.vecmath.Tuple3f;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumMap;
@@ -105,7 +106,11 @@ import java.util.concurrent.atomic.AtomicLong;
  *       its ghost of that id in the same operation. A non-finite new position or velocity is
  *       refused: the entity keeps its old state, the refusal is counted ({@link #movesRefusedNonFinite()}) and its id is
  *       logged once at error, so one bad value costs one entity's move.</li>
- *   <li><b>Topology</b>: split and collapse checks.</li>
+ *   <li><b>Topology</b>: split and collapse checks. A leaf they make holds entities and has taken no snapshot, so when
+ *       the checks end each such leaf records a snapshot of the records it holds: its entity box is the tight box of
+ *       those records, and the tick hook never sees a populated leaf with the empty box. The leaves the spawn fills do
+ *       the same at construction. This changes no trajectory: the next tick's snapshot phase takes every box again
+ *       before any advert reads one.</li>
  * </ol>
  * Every entity therefore senses the state at the start of the tick, whichever entity or leaf is visited first, and
  * no order in the tick can change the trajectory ({@code PredatorPreyGridVisitOrderTest}). Ghosts are valid for the
@@ -293,6 +298,8 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     private final AtomicInteger            splitsOk        = new AtomicInteger();
     private final AtomicInteger            splitsFailed    = new AtomicInteger();
     private final AtomicInteger            splitsNotProposed = new AtomicInteger();
+    /** Per leaf, the topology checks at which a split of it was refused by the clearance check (not proposed, or refused by the splitter). */
+    private final Map<UUID, Long>          splitsRefusedByLeaf = new java.util.concurrent.ConcurrentHashMap<>();
     private final AtomicInteger            collapsesOk     = new AtomicInteger();
     private final AtomicInteger            collapsesFailed = new AtomicInteger();
     private final AtomicInteger            mergeEvents     = new AtomicInteger();
@@ -363,6 +370,8 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         densityMonitor.setClock(simClock);
 
         spawn();
+        // The spawned entities are in the leaves; take each leaf's box so none holds entities and reports EMPTY before the first tick.
+        recordSnapshots(grid.getAllBubbles());
         densityMonitor.update(accountant.getDistribution());
         displayStates = computeDisplayStates(accountant.getDistribution());
         log.info("Spawned {} entities in {} base cells (partition level {}), seed {}", accountant.getDistribution()
@@ -410,6 +419,14 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     public long splitsRefusedByClearance() {
         return splitsNotProposed.get() + metrics.splitsRefusedByClearance();
     }
+
+    /**
+     * RDR-024 Day 2 counter, per leaf: the topology checks at which a split of leaf {@code bubbleId} was refused by the
+     * clearance check, as {@link #splitsRefusedByClearance()} counts them for the whole run. The count lives as long
+     * as the leaf: a split or collapse that removes the leaf removes its count, so the leaves' counts add to the run's
+     * only while no leaf has been removed after being refused. Zero for a leaf never refused.
+     */
+    public long splitsRefusedByClearance(UUID bubbleId) { return splitsRefusedByLeaf.getOrDefault(bubbleId, 0L); }
 
     /**
      * Times a leaf above the split threshold was skipped because its children's clearance would not be above R_max:
@@ -484,8 +501,8 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     /**
      * Day 2 counter (RDR-024 step 3b): the ghosts bubble {@code bubbleId} held after the send phase of the last tick,
-     * counting an entity once for each sender that sent it; zero for a bubble that did not exist then. Demo status
-     * wiring is step 6a.
+     * counting an entity once for each sender that sent it; zero for a bubble that did not exist then. The demo's status
+     * ({@code GET /api/status}) reports it per leaf.
      */
     public int ghostsHeld(UUID bubbleId) { return ghostsHeld.getOrDefault(bubbleId, 0); }
 
@@ -631,6 +648,20 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         listener.started(Phase.TOPOLOGY);
         if (tick % config.topologyCheckInterval() == 0) {
             checkTopology();
+            // A leaf the check made holds entities and has taken no snapshot. Record one now, so its box is the tight
+            // box of the records it holds and not EMPTY while the tick hook runs. The next tick's snapshot takes the
+            // box again before any advert reads it, so no trajectory depends on this one.
+            var known = new HashSet<UUID>();
+            for (var snapshot : snapshots) {
+                known.add(snapshot.bubble().id());
+            }
+            var made = new ArrayList<EnhancedBubble>();
+            for (var bubble : grid.getAllBubbles()) {
+                if (!known.contains(bubble.id())) {
+                    made.add(bubble);
+                }
+            }
+            recordSnapshots(made);
         }
         listener.finished(Phase.TOPOLOGY);
         tickHook.run();
@@ -641,6 +672,18 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
                      p.tick(), p.bubbles(), p.accountantTotal(), p.bubbleSideTotal(), p.distinctIds(),
                      p.accountantValid(), splitsOk.get(), splitsOk.get() + splitsFailed.get(),
                      collapsesOk.get(), collapsesOk.get() + collapsesFailed.get(), mergeEvents.get());
+        }
+    }
+
+    /**
+     * Records, for each of {@code bubbles}, a snapshot of the records it holds now, so its entity box is the tight box
+     * of those records. The demo does this for the leaves it has spawned into, and for the leaves a split or collapse
+     * made at the end of the topology phase; every other box is taken by the next tick's snapshot phase.
+     */
+    private void recordSnapshots(Collection<EnhancedBubble> bubbles) {
+        float cellSide = snapshotCellSide();
+        for (var bubble : bubbles) {
+            bubble.recordSnapshot(BubbleSnapshot.forBubble(bubble.id(), new ArrayList<>(bubble.getAllEntityRecords()), cellSide));
         }
     }
 
@@ -1037,6 +1080,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
             var childLevel = (byte) (Tet.tetrahedron(key).l() + 1);
             if (!Clearance.allows(maxSensingRadius, Clearance.ofLevel(childLevel))) {
                 splitsNotProposed.incrementAndGet();
+                splitsRefusedByLeaf.merge(bubble.id(), 1L, Long::sum);
                 continue;
             }
             // The Bey splitter ignores the plane; it only has to be non-null.
@@ -1048,6 +1092,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
             if (!result.success() && metrics.splitsRefusedByClearance() > refusedBefore) {
                 // Refused by the splitter, not executed: not a failed split. Unreachable while the check above
                 // agrees with the splitter's.
+                splitsRefusedByLeaf.merge(bubble.id(), 1L, Long::sum);
                 noSplitUntil.put(bubble.id(), tick + FAILED_SPLIT_RETRY_TICKS);
                 log.warn("SPLIT refused tick={} bubble={}: {}", tick, bubble.id(), result.message());
             } else if (result.success()) {
@@ -1102,6 +1147,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     private void pruneRemovedBubbles() {
         noSplitUntil.keySet().removeIf(id -> grid.getBubbleById(id) == null);
         noCollapseUntil.keySet().removeIf(id -> grid.getBubbleById(id) == null);
+        splitsRefusedByLeaf.keySet().removeIf(id -> grid.getBubbleById(id) == null);
     }
 
     private Map<UUID, String> computeDisplayStates(Map<UUID, Integer> counts) {

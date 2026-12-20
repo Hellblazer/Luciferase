@@ -1,0 +1,65 @@
+/**
+ * The pure parts of the entity-box drawing and the status rows of predator-prey-grid.js. No import, no DOM and no
+ * Three.js, so the functions run under any JavaScript engine.
+ */
+
+const isNumber = (value) => typeof value === 'number' && Number.isFinite(value);
+
+const isPoint = (p) => p !== null && typeof p === 'object' && isNumber(p.x) && isNumber(p.y) && isNumber(p.z);
+
+/**
+ * Reads the entityBoxes of an entity frame. An entry is {id, empty:true} for a leaf whose box is empty, which has no
+ * corners, or {id, empty:false, min, max, r}. An entry that is neither (a missing or non-finite corner or R) is left
+ * out, so one bad entry does not stop the others from being drawn. Anything but an array gives no entries.
+ */
+export function readEntityBoxes(entityBoxes) {
+    if (!Array.isArray(entityBoxes)) {
+        return [];
+    }
+    const entries = [];
+    for (const entry of entityBoxes) {
+        if (!entry || typeof entry.id !== 'string') {
+            continue;
+        }
+        if (entry.empty === true) {
+            entries.push({ id: entry.id, empty: true });
+        } else if (entry.empty === false && isPoint(entry.min) && isPoint(entry.max) && isNumber(entry.r)) {
+            entries.push({ id: entry.id, empty: false, min: entry.min, max: entry.max, r: entry.r });
+        }
+    }
+    return entries;
+}
+
+/**
+ * Where to put and how to scale a unit cube so it draws the box [min, max] grown by `grow` on every side. An edge
+ * shorter than `minEdge` is drawn at `minEdge`, centred on the box, so a box around one entity still shows.
+ */
+export function boxPlacement(min, max, grow, minEdge) {
+    const edge = (lo, hi) => Math.max(hi - lo + 2 * grow, minEdge);
+    return {
+        cx: (min.x + max.x) / 2, cy: (min.y + max.y) / 2, cz: (min.z + max.z) / 2,
+        sx: edge(min.x, max.x), sy: edge(min.y, max.y), sz: edge(min.z, max.z)
+    };
+}
+
+/**
+ * The rows of the status panel, [label, text] pairs, from the JSON of /api/status: the sums over the leaves of the
+ * ghosts held and sent, the leaves with an empty box, and the run's counters. Returns no rows for anything else.
+ */
+export function statusRows(status) {
+    if (!status || !Array.isArray(status.bubbles)) {
+        return [];
+    }
+    const sum = (field) => status.bubbles.reduce((total, leaf) => total + (leaf[field] || 0), 0);
+    const refused = status.splitsRefusedByClearance || {};
+    return [
+        ['Tick', String(status.tick)],
+        ['Ghosts held', String(sum('ghostsHeld'))],
+        ['Ghosts sent', String(sum('ghostsSent'))],
+        ['Empty boxes', String(status.bubbles.filter(leaf => leaf.entityBoxEmpty).length)],
+        ['Splits refused (clearance)', `${refused.total} (+${refused.thisTick})`],
+        ['Moves refused (non-finite)', String(status.movesRefusedNonFinite)],
+        ['Slack beyond clearance', String(status.slackBeyondClearance)],
+        ['Adverts, non-candidate', String(status.advertsFromNonCandidates)]
+    ];
+}

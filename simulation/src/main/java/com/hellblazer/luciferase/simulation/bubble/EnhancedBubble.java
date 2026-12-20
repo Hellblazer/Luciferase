@@ -243,9 +243,12 @@ public class EnhancedBubble implements AutoCloseable {
      * <p>
      * <b>EMPTY does not always mean "owns nothing".</b> The box is {@link EntityBox#EMPTY} (it is never null, and
      * this call never throws) in three cases: the bubble owned nothing at its last snapshot; no snapshot of it has
-     * been taken yet; and it is a leaf made by a split or collapse, which has no snapshot until the next tick's
-     * snapshot phase even though it already holds entities. A reader that runs outside the tick's phases (a tick
-     * hook, a frame publisher) must not read EMPTY as "this bubble owns nothing": compare {@link #entityCount()}.
+     * been taken yet; and entities have come to the bubble since its last snapshot (a move in the apply phase, an
+     * add). The demo takes a snapshot of every leaf it has spawned into, at construction, and of every leaf a split or
+     * collapse made, when the topology phase ends, so no demo leaf is EMPTY for lack of a snapshot. A leaf that was
+     * empty at the tick's snapshot and took its first entity in the apply phase is still EMPTY at the tick hook, as
+     * every box lags the apply phase by one tick. A reader that must know whether the bubble holds entities compares
+     * {@link #entityCount()}; a caller that makes a leaf another way has no snapshot of it until it records one.
      * <p>
      * <b>Not {@link #bounds()}.</b> {@code bounds()} is a box in RDG coordinates, which is skewed in Cartesian
      * space, and is rebuilt from the live positions on read; its values and readers are unchanged by this method.

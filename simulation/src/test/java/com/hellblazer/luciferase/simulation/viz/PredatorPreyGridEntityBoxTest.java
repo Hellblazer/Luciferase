@@ -92,15 +92,20 @@ class PredatorPreyGridEntityBoxTest {
             sim.setPhaseListener(listener);
             int comparedNonEmpty = 0;
             int boxesThatTheMovesLeftBehind = 0;
+            int newLeavesSeen = 0;
             for (int t = 1; t <= 30; t++) {
                 sim.tick();
                 boolean topologyTick = t % PredatorPreyGridSimulationTest.SMALL.topologyCheckInterval() == 0;
                 for (var bubble : sim.grid().getAllBubbles()) {
                     var atSnapshot = listener.expected.get(bubble.id());
                     if (atSnapshot == null) {
-                        // A leaf this tick's topology phase made: no snapshot of it has been taken.
+                        // A leaf this tick's topology phase made. The phase recorded a snapshot of it when it ended, and
+                        // nothing has moved since, so its box is the tight box of the records it holds now, and a leaf
+                        // that holds entities is never EMPTY.
                         assertTrue(topologyTick, "a leaf with no snapshot only appears in a topology phase, tick " + t);
-                        assertSame(EntityBox.EMPTY, bubble.entityBox(), "not yet snapshotted, tick " + t);
+                        assertEquals(boxOfLiveRecords(bubble), bubble.entityBox(), "snapshotted at the end of the topology phase, tick " + t);
+                        assertEquals(bubble.entityCount() == 0, bubble.entityBox().empty(), "tick " + t);
+                        newLeavesSeen++;
                         continue;
                     }
                     assertEquals(atSnapshot, bubble.entityBox(), "box of " + bubble.id() + " at the snapshot of tick " + t);
@@ -113,9 +118,49 @@ class PredatorPreyGridEntityBoxTest {
                 }
             }
             assertTrue(comparedNonEmpty >= 6 * 30, "every non-empty bubble of every tick was compared: " + comparedNonEmpty);
+            assertTrue(newLeavesSeen >= 8, "the run made leaves by a split, and they were checked: " + newLeavesSeen);
             assertTrue(boxesThatTheMovesLeftBehind > comparedNonEmpty / 2,
                        "after the tick the entities have moved and the box has not, in most bubbles: " + boxesThatTheMovesLeftBehind
                        + " of " + comparedNonEmpty);
+        }
+    }
+
+    /**
+     * A leaf made by a split or collapse is snapshotted when the topology phase ends, so a populated new leaf is not
+     * EMPTY while the tick hook runs; the next tick's snapshot then takes its box again before any advert reads it. The
+     * spawned leaves are snapshotted at construction, so no populated leaf is EMPTY before the first tick either.
+     */
+    @Test
+    void aLeafMadeByTheTopologyPhaseOrBySpawningHasItsBoxBeforeTheNextSnapshot() {
+        try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
+            int populated = 0;
+            for (var bubble : sim.grid().getAllBubbles()) {
+                assertEquals(boxOfLiveRecords(bubble), bubble.entityBox(), "spawned leaf before the first tick");
+                if (bubble.entityCount() > 0) {
+                    populated++;
+                    assertFalse(bubble.entityBox().empty());
+                }
+            }
+            assertTrue(populated >= 2, "the spawn fills leaves: " + populated);
+
+            var before = new java.util.HashSet<UUID>();
+            for (int t = 1; t <= 12 && sim.splitsSucceeded() == 0; t++) {
+                before.clear();
+                for (var bubble : sim.grid().getAllBubbles()) {
+                    before.add(bubble.id());
+                }
+                sim.tick();
+            }
+            assertTrue(sim.splitsSucceeded() > 0, "a split happened");
+            int fresh = 0;
+            for (var bubble : sim.grid().getAllBubbles()) {
+                if (!before.contains(bubble.id())) {
+                    fresh++;
+                    assertEquals(boxOfLiveRecords(bubble), bubble.entityBox());
+                    assertEquals(bubble.entityCount() == 0, bubble.entityBox().empty());
+                }
+            }
+            assertEquals(8 * sim.splitsSucceeded(), fresh, "each split made eight children");
         }
     }
 

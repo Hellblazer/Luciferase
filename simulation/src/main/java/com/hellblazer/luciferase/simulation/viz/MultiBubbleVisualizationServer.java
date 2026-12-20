@@ -33,12 +33,14 @@ import java.util.function.Function;
  * pack hunting predators, and flocking prey.
  * <p>
  * Endpoints:
- * - WebSocket /ws/entities - Real-time entity position stream from all bubbles
+ * - WebSocket /ws/entities - Real-time entity position stream from all bubbles, with each bubble's entity box and R
+ *   (see {@link #publishEntityFrame(long)})
  * - WebSocket /ws/bubbles - Bubble boundary updates
  * - WebSocket /ws/topology - Real-time topology change events (split/merge/move)
  * - GET /api/health - Health check
  * - GET /api/bubbles - Bubble metadata (boundaries, entity counts)
  * - GET /api/density - Density metrics (entity counts, states, ratios)
+ * - GET /api/status - The producer's counters, as last given to {@link #publishStatus}; 404 until it gives one
  * <p>
  * Static files served from /web:
  * - predator-prey-grid.html - Three.js visualization
@@ -78,6 +80,8 @@ public class MultiBubbleVisualizationServer {
     // that read the old snapshot cannot write it back over a newer one. Readers take no lock.
     private final Object snapshotLock = new Object();
     private volatile EntityFrame publishedFrame;
+    // The status last published by the producer ({@link #publishStatus}); null until then.
+    private volatile Map<String, Object> publishedStatus;
     private long lastBroadcastSequence = -1;
     private long frameSequence;
     private ScheduledFuture<?> streamTask;
@@ -192,6 +196,16 @@ public class MultiBubbleVisualizationServer {
                 return;
             }
             ctx.json(formatDensityMetrics());
+        });
+
+        // The producer's status (counters), as the producer last published it
+        javalin.get("/api/status", ctx -> {
+            var status = publishedStatus;
+            if (status == null) {
+                ctx.status(404).json(Map.of("error", "No status published yet"));
+                return;
+            }
+            ctx.json(status);
         });
 
         // WebSocket for entity streaming
@@ -316,11 +330,49 @@ public class MultiBubbleVisualizationServer {
      * frame the stream sends. Call it from the thread that moves the entities, between ticks: the frame
      * then holds each entity exactly once, at its position at the end of that tick. Without a published
      * frame the stream reads the bubbles from its own thread every 33 ms, which can catch a tick or a
-     * topology change half done.
+     * topology change half done. The frame carries no tick number.
+     *
+     * @see #publishEntityFrame(long)
      */
     public void publishEntityFrame() {
-        var json = entityListToJson(getAllEntityDTOs(snapshot.bubbles()));
+        publishFrame(null);
+    }
+
+    /**
+     * Like {@link #publishEntityFrame()}, and the frame carries {@code tick} as {@code "tick"}.
+     * <p>
+     * <b>The frame.</b> {@code {"tick":N,"entities":[...],"entityBoxes":[...]}}. {@code entityBoxes} has one entry for
+     * each bubble of the current list. An entry is {@code {"id":bubbleId,"empty":true}} when the bubble's
+     * {@link EnhancedBubble#entityBox()} is empty, with no corner numbers (the empty box has infinite corners, which
+     * JSON cannot hold), and otherwise {@code {"id":bubbleId,"empty":false,"min":{x,y,z},"max":{x,y,z},"r":R}}: the
+     * box's corners and R, the largest sensing radius of the entities the bubble holds. The reach of the bubble is that
+     * box grown by R; it is not sent.
+     * <p>
+     * <b>How current the boxes are.</b> A box is the one taken at the bubble's last snapshot, so unless the caller
+     * records a snapshot afterwards it lags the entities' positions by the moves made since: in the demo, by the
+     * tick's apply phase. "Empty" means the box is empty at this publish, read once for the entry, and does not mean
+     * the bubble holds no entity: a bubble that took its first entity in the apply phase of this tick still has the
+     * empty box. The caller says when the boxes are taken; the demo takes the box of a leaf made by a split or
+     * collapse before it publishes. Call from the thread that ticks, as for {@link #publishEntityFrame()}: the
+     * boxes and the entities are read on the calling thread.
+     */
+    public void publishEntityFrame(long tick) {
+        publishFrame(tick);
+    }
+
+    private void publishFrame(Long tick) {
+        var json = frameToJson(snapshot.bubbles(), tick);
         publishedFrame = new EntityFrame(++frameSequence, json);
+    }
+
+    /**
+     * Makes {@code status} the body of {@code GET /api/status}. The caller builds the map on the thread that changes
+     * the numbers in it and does not change it afterwards: it is read from the server's threads, as it was handed over.
+     *
+     * @param status a map Jackson can write; null removes the status
+     */
+    public void publishStatus(Map<String, Object> status) {
+        this.publishedStatus = status;
     }
 
     /**
@@ -522,7 +574,7 @@ public class MultiBubbleVisualizationServer {
             lastBroadcastSequence = frame.sequence();
             json = frame.json();
         } else {
-            json = entityListToJson(getAllEntityDTOs(snapshot.bubbles()));
+            json = frameToJson(snapshot.bubbles(), null);
         }
 
         var disconnected = new ArrayList<WsContext>();
@@ -540,7 +592,7 @@ public class MultiBubbleVisualizationServer {
 
     private void sendEntities(WsContext ctx) {
         var frame = publishedFrame;
-        var json = frame != null ? frame.json() : entityListToJson(getAllEntityDTOs(snapshot.bubbles()));
+        var json = frame != null ? frame.json() : frameToJson(snapshot.bubbles(), null);
         try {
             ctx.send(json);
         } catch (Exception e) {
@@ -575,51 +627,55 @@ public class MultiBubbleVisualizationServer {
 
     // ========== JSON Serialization ==========
 
-    private List<Map<String, Object>> getAllEntityDTOs(List<EnhancedBubble> bubbles) {
-        var entities = new ArrayList<Map<String, Object>>();
-
-        for (var bubble : bubbles) {
+    /**
+     * The entity frame for {@code bubbles}: every entity once, and one entity-box entry per bubble (see
+     * {@link #publishEntityFrame(long)}). Each bubble's records are read once, and its box is read once, so the entry
+     * for a bubble is one value: "empty" and the corners come from the same read.
+     */
+    private String frameToJson(List<EnhancedBubble> bubbles, Long tick) {
+        var entities = new StringBuilder();
+        var boxes = new StringBuilder();
+        boolean firstEntity = true;
+        for (int i = 0; i < bubbles.size(); i++) {
+            var bubble = bubbles.get(i);
             var records = bubble.getAllEntityRecords();
+            var box = bubble.entityBox(); // one read: the entry below is this value
+            float radius = 0f;
             for (var record : records) {
-                var dto = new HashMap<String, Object>();
-                dto.put("id", record.id());
-                dto.put("x", record.position().x);
-                dto.put("y", record.position().y);
-                dto.put("z", record.position().z);
-                dto.put("bubbleId", bubble.id().toString());
-
-                // Entity type
-                if (record.content() instanceof EntityType entityType) {
-                    dto.put("type", entityType.name());
-                } else {
-                    dto.put("type", "DEFAULT");
+                if (!firstEntity) entities.append(",");
+                firstEntity = false;
+                var type = record.content() instanceof EntityType entityType ? entityType.name() : "DEFAULT";
+                entities.append("{\"id\":\"").append(record.id()).append("\",")
+                        .append("\"x\":").append(record.position().x).append(",")
+                        .append("\"y\":").append(record.position().y).append(",")
+                        .append("\"z\":").append(record.position().z).append(",")
+                        .append("\"type\":\"").append(type).append("\",")
+                        .append("\"bubbleId\":\"").append(bubble.id()).append("\"}");
+                // A radius is never negative or NaN (EntityRecord refuses both); an infinite one is left out of R
+                // because JSON cannot hold it.
+                if (Float.isFinite(record.sensingRadius())) {
+                    radius = Math.max(radius, record.sensingRadius());
                 }
-
-                entities.add(dto);
+            }
+            if (i > 0) boxes.append(",");
+            boxes.append("{\"id\":\"").append(bubble.id()).append("\",");
+            if (box.empty()) {
+                boxes.append("\"empty\":true}");
+            } else {
+                var min = box.min();
+                var max = box.max();
+                boxes.append("\"empty\":false,")
+                     .append("\"min\":{\"x\":").append(min.x).append(",\"y\":").append(min.y).append(",\"z\":").append(min.z).append("},")
+                     .append("\"max\":{\"x\":").append(max.x).append(",\"y\":").append(max.y).append(",\"z\":").append(max.z).append("},")
+                     .append("\"r\":").append(radius).append("}");
             }
         }
-
-        return entities;
-    }
-
-    private String entityListToJson(List<Map<String, Object>> entities) {
-        var sb = new StringBuilder();
-        sb.append("{\"entities\":[");
-
-        for (int i = 0; i < entities.size(); i++) {
-            if (i > 0) sb.append(",");
-            var e = entities.get(i);
-            sb.append("{");
-            sb.append("\"id\":\"").append(e.get("id")).append("\",");
-            sb.append("\"x\":").append(e.get("x")).append(",");
-            sb.append("\"y\":").append(e.get("y")).append(",");
-            sb.append("\"z\":").append(e.get("z")).append(",");
-            sb.append("\"type\":\"").append(e.get("type")).append("\",");
-            sb.append("\"bubbleId\":\"").append(e.get("bubbleId")).append("\"");
-            sb.append("}");
+        var sb = new StringBuilder(entities.length() + boxes.length() + 64);
+        sb.append("{");
+        if (tick != null) {
+            sb.append("\"tick\":").append(tick).append(",");
         }
-
-        sb.append("]}");
+        sb.append("\"entities\":[").append(entities).append("],\"entityBoxes\":[").append(boxes).append("]}");
         return sb.toString();
     }
 
