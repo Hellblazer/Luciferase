@@ -17,7 +17,8 @@
 # BASE
 #   pull_request  HEAD^1, the tip of the base branch the merge commit was made from.
 #   push          the head sha of the most recent run of the workflow on main whose `compile`
-#                 job succeeded, other than this run: the last commit that was built. It is NOT
+#                 and `build-status` jobs both succeeded, other than this run: the last commit that
+#                 was built and passed. It is NOT
 #                 the previous push. Pushes queue (only the newest pending run is kept), so the
 #                 previous push may never have been built; diffing from it would let a documentation
 #                 push hide the code in the commit it replaced. Documentation-only runs skip
@@ -43,7 +44,7 @@ case "$EVENT" in pull_request|push) ;; *) echo "classify-changes: --event must b
 
 result() { echo "classify-changes: code=$1 ($2)" >&2; echo "code=$1"; exit 0; }
 
-# last_built_sha: the head sha of the newest other run whose compile job succeeded.
+# last_built_sha: the head sha of the newest other run whose compile and build-status jobs both succeeded.
 last_built_sha() {
   local runs ids id sha jobs
   [ -n "$REPO" ] || return 1
@@ -53,7 +54,9 @@ last_built_sha() {
   while read -r id sha; do
     [ -n "$id" ] || continue
     jobs=$(gh api "repos/$REPO/actions/runs/$id/jobs?per_page=30") || return 1
-    if printf '%s' "$jobs" | jq -e '.jobs[] | select(.name == "compile" and .conclusion == "success")' > /dev/null; then
+    # Built AND judged green: compile succeeded and so did build-status. A red main run must not
+    # become the base, or the next documentation-only push would hide its failure.
+    if printf '%s' "$jobs" | jq -e '[.jobs[] | select(.conclusion == "success") | .name] | (index("compile") != null and index("build-status") != null)' > /dev/null; then
       printf '%s' "$sha"
       return 0
     fi
@@ -65,7 +68,7 @@ base=""
 if [ "$EVENT" = pull_request ]; then
   base=$(git rev-parse --verify -q "$HEAD_REV^1") || result true "the merge commit has no first parent"
 else
-  base=$(last_built_sha) || result true "no earlier run of $WORKFLOW with a successful compile job could be found"
+  base=$(last_built_sha) || result true "no earlier run of $WORKFLOW with successful compile and build-status jobs could be found"
   if ! git cat-file -e "$base^{commit}" 2> /dev/null; then
     git fetch --no-tags --depth=1 "$ORIGIN" "$base" > /dev/null 2>&1 || result true "cannot fetch the last built commit $base"
     git cat-file -e "$base^{commit}" 2> /dev/null || result true "the last built commit $base is not available"

@@ -45,8 +45,13 @@ runs() {
     for e in "$@"; do out+="$sep{\"id\":${e%%:*},\"head_sha\":\"${e#*:}\"}"; sep=','; done
     echo "$out]}" > "$stub/runs.json"
 }
-# jobs <id> <conclusion of compile>: the stubbed jobs of a run.
-jobs_of() { echo "{\"jobs\":[{\"name\":\"changes\",\"conclusion\":\"success\"},{\"name\":\"compile\",\"conclusion\":\"$2\"}]}" > "$stub/jobs-$1.json"; }
+# the stubbed jobs of a run.
+# jobs_of <id> <compile conclusion> [build-status conclusion, default success; "absent" leaves the job out]
+jobs_of() {
+    local bs=${3:-success} extra=''
+    [ "$bs" = absent ] || extra=",{\"name\":\"build-status\",\"conclusion\":\"$bs\"}"
+    echo "{\"jobs\":[{\"name\":\"changes\",\"conclusion\":\"success\"},{\"name\":\"compile\",\"conclusion\":\"$2\"}$extra]}" > "$stub/jobs-$1.json"
+}
 
 expect() {  # expect <case name> <wanted> <args...>: runs the script in $repo
     local name=$1 want=$2; shift 2
@@ -125,6 +130,18 @@ runs "999:$C" "30:$B" "20:$A"; jobs_of 30 skipped; jobs_of 20 success
 push "B's run skipped compile as a documentation run: the base stays A and B's code shows" true
 runs "999:$C" "30:$B" "20:$A"; jobs_of 30 failure; jobs_of 20 success
 push "B's compile failed: the base stays A" true
+runs "999:$C" "30:$B" "20:$A"; jobs_of 30 success failure; jobs_of 20 success
+push "B compiled but its build-status failed (a red run): the base stays A and B's code shows" true
+runs "999:$C" "30:$B" "20:$A"; jobs_of 30 success cancelled; jobs_of 20 success
+push "B compiled but its build-status was cancelled: the base stays A" true
+runs "999:$C" "30:$B" "20:$A"; jobs_of 30 success absent; jobs_of 20 success
+push "B compiled but has no build-status job (still running): the base stays A" true
+runs "999:$C" "30:$B" "20:$A"; jobs_of 30 success skipped; jobs_of 20 success
+push "B compiled but its build-status was skipped: the base stays A" true
+runs "999:$C" "30:$B"; jobs_of 30 success failure
+push "the only earlier run is red: no base, so code" true
+runs "999:$C" "30:$B" "20:$A"; jobs_of 30 success failure; jobs_of 20 failure success
+push "a red run, behind it a run whose compile failed: no base" true
 runs "999:$C" "20:$A"; jobs_of 20 success
 push "this run is skipped even if its compile succeeded, and the base is A" true
 runs "999:$C"; jobs_of 999 success
@@ -180,4 +197,4 @@ if (cd "$repo" && "$script" --event nonsense > /dev/null 2>&1); then bad=$((bad 
 if (cd "$repo" && "$script" --bogus > /dev/null 2>&1); then bad=$((bad + 1)); echo "not ok - an unknown argument is rejected"; else pass=$((pass + 1)); echo "ok - an unknown argument is rejected"; fi
 
 echo "$pass passed, $bad failed"
-[ "$bad" -eq 0 ] && [ "$pass" -ge 30 ]
+[ "$bad" -eq 0 ] && [ "$pass" -ge 40 ]
