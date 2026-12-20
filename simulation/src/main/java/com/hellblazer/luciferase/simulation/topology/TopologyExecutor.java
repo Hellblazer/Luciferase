@@ -594,6 +594,16 @@ public class TopologyExecutor implements OperationTracker {
                             if (outcome.reported) {
                                 unrestored.add(entityId);
                             }
+                            if (outcome == RecordMove.REFUSED) {
+                                // The record is in the bubble it came from (Luciferase-fy4fu): the accountant
+                                // entry follows it, so that the accountant names the bubble that holds the record
+                                // and the entity stays findable. That bubble may be a discarded child; it is not
+                                // empty in the accountant, so the purge below leaves it.
+                                if (!accountant.moveBetweenBubbles(entityId, snapBubble, current)) {
+                                    log.error("ROLLBACK: the record of entity {} is in bubble {} but the accountant would not "
+                                              + "move its entry back from bubble {}", entityId, current, snapBubble);
+                                }
+                            }
                         }
                     } else {
                         log.error("ROLLBACK: moveBetweenBubbles({}, {} → {}) failed — entity may be orphaned",
@@ -655,10 +665,13 @@ public class TopologyExecutor implements OperationTracker {
          */
         DUPLICATE_AT_DESTINATION(false, true),
         /**
-         * The destination refused the record for another reason. The record went back into the bubble it came from;
-         * no bubble in the grid can take it, so it is not reachable from the grid.
+         * The destination refused the record for another reason. The record went back into the bubble it came from,
+         * which may be a bubble the grid has discarded. The rollback moves the accountant entry to that bubble
+         * (Luciferase-fy4fu), so the accountant names where the record is.
          */
         REFUSED(false, true),
+        /** The destination refused the record and the bubble it came from would not take it back: no bubble holds it. */
+        LOST(false, true),
         /** The move failed with an unexpected error. */
         FAILED(false, true);
 
@@ -688,8 +701,8 @@ public class TopologyExecutor implements OperationTracker {
     /**
      * {@link #moveRecordBack} with the reason it did not move the record. If the destination already holds the id,
      * the taken copy is dropped. If it refuses the record for another reason the record goes back into the bubble
-     * it came from, so it is not lost, but the accountant then names a bubble that does not hold it; no consistent
-     * state exists for that record (no bubble in the grid can take it), so the caller reports it.
+     * it came from ({@link RecordMove#REFUSED}), and the caller moves the accountant entry there; if that bubble
+     * will not take it back either, the record is {@link RecordMove#LOST}. Both are reported.
      */
     RecordMove moveRecord(UUID entityId, UUID fromId, EnhancedBubble from, UUID toId, EnhancedBubble to) {
         if (from == null || to == null) {
@@ -725,6 +738,7 @@ public class TopologyExecutor implements OperationTracker {
                 } catch (RuntimeException again) {
                     log.error("ROLLBACK: the record of entity {} is lost: neither bubble {} nor bubble {} would take it",
                               entityId, toId, fromId, again);
+                    return RecordMove.LOST;
                 }
                 return RecordMove.REFUSED;
             }

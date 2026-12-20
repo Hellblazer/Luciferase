@@ -7,6 +7,7 @@ import com.hellblazer.luciferase.simulation.bubble.TetreeBubbleGrid;
 import com.hellblazer.luciferase.simulation.distributed.integration.EntityAccountant;
 import com.hellblazer.luciferase.simulation.distributed.integration.EntityValidationResult;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
+import com.hellblazer.luciferase.simulation.topology.events.SplitEvent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -213,9 +214,10 @@ class DuplicateIdRefusalRollbackTest {
     }
 
     /**
-     * A record that the destination refuses for another reason cannot be moved back to the grid at all. No
-     * bubble in the grid can take it, so there is no consistent state to restore: the failure is counted, logged
-     * and put in the result, and the record stays in the discarded child it came from.
+     * A record that the destination refuses for another reason cannot be moved back to the grid at all: it stays
+     * in the discarded child it came from. The owner's rule (Luciferase-fy4fu): the accountant entry moves to
+     * where the record is, so the entity stays findable, and the result names it. The forced refusal is a spy
+     * source whose put of one record throws.
      */
     @Test
     void split_lateRollback_whenAPutThrows_theResultNamesTheRecordThatWasNotRestored() {
@@ -229,6 +231,14 @@ class DuplicateIdRefusalRollbackTest {
         doThrow(new RuntimeException("put refused")).doCallRealMethod().when(spySource)
             .putRecord(argThat(r -> r != null && r.id().equals(victim)));
         accountant.failValidation(1);
+        var children = new AtomicReference<List<UUID>>();
+        executor.addListener(event -> {
+            if (event instanceof SplitEvent split) {
+                children.set(split.childBubbleIds());
+            }
+        });
+        var atFailure = new ArrayList<EnhancedBubble>();
+        accountant.onValidationFailure(() -> atFailure.addAll(grid.getAllBubbles()));
 
         var result = executor.execute(splitProposal(spySource));
 
@@ -236,6 +246,20 @@ class DuplicateIdRefusalRollbackTest {
         assertEquals(List.of(UUID.fromString(victim)), result.unrestoredEntities());
         assertTrue(result.message().contains(victim), "the message names the entity: " + result.message());
         assertEquals(ENTITIES - 1, spySource.entityCount(), "every other record is back in the source");
+
+        // The record is in exactly one child the grid has dropped, and the accountant names that child.
+        var holders = atFailure.stream().filter(b -> b != spySource && b.getEntities().contains(victim)).toList();
+        assertEquals(1, holders.size(), "the refused record is held once");
+        var holder = holders.get(0);
+        assertNull(grid.getBubbleById(holder.id()), "the holder is no longer in the grid");
+        assertTrue(children.get().contains(holder.id()), "and it is one of the split's children");
+        assertEquals(holder.id(), accountant.getLocationOfEntity(UUID.fromString(victim)),
+                     "the accountant names the bubble that holds the record");
+        assertEquals(Set.of(UUID.fromString(victim)), accountant.entitiesInBubble(holder.id()));
+        assertEquals(ENTITIES - 1, accountant.entitiesInBubble(spySource.id()).size());
+        assertTrue(accountant.validate().success(), "the accountant is consistent");
+        assertEquals(ENTITIES, accountant.getDistribution().values().stream().mapToInt(Integer::intValue).sum(),
+                     "no entity is dropped from the accountant");
     }
 
     // ---- differing copies: the copy in the bubble the accountant names survives ----

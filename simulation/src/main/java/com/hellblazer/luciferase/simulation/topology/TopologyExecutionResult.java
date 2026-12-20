@@ -29,10 +29,12 @@ import java.util.UUID;
  * @param entitiesAfter   entity count after operation
  * @param unrestoredEntities each entity once whose record a rollback could not move back to the bubble the
  *                        accountant restored it to: the destination refused it, already held a copy of the id, or
- *                        the move failed. For these entities the accountant and the stores can disagree, and the
- *                        record may sit in a bubble the grid no longer holds (a discarded split child or collapse
- *                        parent); the repair is tracked in Luciferase-fy4fu. Where the destination already held
- *                        the id, its copy stays and the other is dropped (logged at error with both records).
+ *                        the move failed. Where the destination refused the record, the record stays in the bubble it came from, which may
+ *                        be a bubble the grid no longer holds (a discarded split child or collapse parent), and the
+ *                        accountant entry moves there so the accountant names the bubble that holds the record
+ *                        (Luciferase-fy4fu). Where the destination already held the id, its copy stays and the other
+ *                        is dropped (logged at error with both records). Where neither bubble would take the
+ *                        record it is lost, and the accountant keeps naming the bubble it restored the entity to.
  *                        An entity the rollback found with no record to move, or with no bubble object to move
  *                        it between, is counted in the log only and is not listed here. Empty when the
  *                        operation succeeded or every record went back. The message names the listed entities too.

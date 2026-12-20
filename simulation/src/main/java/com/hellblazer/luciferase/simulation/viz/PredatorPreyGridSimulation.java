@@ -34,6 +34,7 @@ import com.hellblazer.luciferase.simulation.topology.Clearance;
 import com.hellblazer.luciferase.simulation.topology.CollapseProposal;
 import com.hellblazer.luciferase.simulation.topology.SplitPlane;
 import com.hellblazer.luciferase.simulation.topology.SplitProposal;
+import com.hellblazer.luciferase.simulation.topology.TopologyExecutionResult;
 import com.hellblazer.luciferase.simulation.topology.TopologyExecutor;
 import com.hellblazer.luciferase.simulation.topology.TopologyMetrics;
 import com.hellblazer.luciferase.simulation.topology.events.CollapseEvent;
@@ -348,6 +349,8 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     private final AtomicInteger            collapsesOk     = new AtomicInteger();
     private final AtomicInteger            collapsesFailed = new AtomicInteger();
     private final AtomicInteger            mergeEvents     = new AtomicInteger();
+    /** Entities a rollback could not move back, counted over the run (Luciferase-fy4fu); see {@link #entitiesUnrestored()}. */
+    private final AtomicInteger            unrestored      = new AtomicInteger();
     private final Clock                    simClock        = () -> tick * TICK_MS;
     private volatile Runnable              topologyChangeHook = () -> {};
     private volatile Runnable              tickHook           = () -> {};
@@ -492,6 +495,14 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     public int collapsesSucceeded() { return collapsesOk.get(); }
 
     public int collapsesFailed() { return collapsesFailed.get(); }
+
+    /**
+     * Entities whose record a topology rollback could not move back to the bubble it restored the entity to, counted
+     * over the run, once per entity per failed execution ({@link TopologyExecutionResult#unrestoredEntities()}). Each
+     * sits in a bubble the grid no longer holds, and the accountant names that bubble, so the probe's accountant total
+     * exceeds its bubble-side total by the entities in such bubbles. Zero in a healthy run.
+     */
+    public int entitiesUnrestored() { return unrestored.get(); }
 
     /** MergeEvents the executor fired. A MergeProposal produces one, so this stays 0: none is ever sent. */
     public int mergeEventsSeen() { return mergeEvents.get(); }
@@ -721,10 +732,10 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         if (tick % PROBE_INTERVAL == 0) {
             var p = probe();
             log.info("PPDEMO tick={} bubbles={} accountantTotal={} bubbleSideTotal={} distinctIds={} "
-                     + "accountantValid={} splits={}/{} collapses={}/{} mergeEvents={}",
+                     + "accountantValid={} splits={}/{} collapses={}/{} mergeEvents={} unrestored={}",
                      p.tick(), p.bubbles(), p.accountantTotal(), p.bubbleSideTotal(), p.distinctIds(),
                      p.accountantValid(), splitsOk.get(), splitsOk.get() + splitsFailed.get(),
-                     collapsesOk.get(), collapsesOk.get() + collapsesFailed.get(), mergeEvents.get());
+                     collapsesOk.get(), collapsesOk.get() + collapsesFailed.get(), mergeEvents.get(), unrestored.get());
         }
     }
 
@@ -1213,6 +1224,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
                 noSplitUntil.put(bubble.id(), tick + FAILED_SPLIT_RETRY_TICKS);
                 log.warn("SPLIT failed tick={} bubble={}: {}", tick, bubble.id(), result.message());
             }
+            noteUnrestored(result, "SPLIT", bubble.id());
         }
 
         counts = accountant.getDistribution();
@@ -1240,6 +1252,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
                 }
                 log.warn("COLLAPSE failed tick={}: {}", tick, result.message());
             }
+            noteUnrestored(result, "COLLAPSE", group.get(0));
         }
 
         counts = accountant.getDistribution();
@@ -1248,6 +1261,16 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         pruneRemovedBubbles();
         if (changed) {
             topologyChangeHook.run();
+        }
+    }
+
+    /** Counts and logs the entities a failed execution's rollback could not restore (Luciferase-fy4fu). */
+    private void noteUnrestored(TopologyExecutionResult result, String what, UUID bubbleId) {
+        if (!result.unrestoredEntities().isEmpty()) {
+            unrestored.addAndGet(result.unrestoredEntities().size());
+            log.error("{} rollback left {} entit{} outside the grid tick={} bubble={}: {}", what,
+                      result.unrestoredEntities().size(), result.unrestoredEntities().size() == 1 ? "y" : "ies", tick,
+                      bubbleId, result.unrestoredEntities());
         }
     }
 
