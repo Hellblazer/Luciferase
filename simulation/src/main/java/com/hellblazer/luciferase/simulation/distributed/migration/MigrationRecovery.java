@@ -40,8 +40,11 @@ import java.util.function.Supplier;
  * <p>
  * The WAL says where the migration stopped, not where the entity is, so for each open transaction recovery asks
  * <em>every</em> local bubble's store whether it holds the entity, under the same per-entity hold that a
- * migration takes and under the mutation lock of every store's bubble (so a grid migration, a split or a merge of
- * the entity cannot be half done while it looks), and acts on the answers:
+ * migration takes and under the mutation lock of every bubble in the stores map, for each transaction, not only the
+ * source and the destination (so a grid migration, a split or a merge of the entity cannot be half done while it
+ * looks), and acts on the answers. The WAL write that settles the transaction is an fsync'd append and happens inside
+ * that hold, so store operations on those bubbles wait for it; a migration's own WAL write can in turn wait behind a
+ * pass that is scanning the whole file (the WAL has no compaction):
  * <ul>
  *   <li>the transaction already has a resolution record (another pass or the migration itself wrote it since this
  *       pass read the WAL): nothing is done, the outcome is ALREADY_RESOLVED</li>

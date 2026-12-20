@@ -227,8 +227,26 @@ class MultiDirectionalMigrationTest {
                                                           && e.getFormattedMessage().contains(LOST)
                                                           && e.getFormattedMessage().contains("payload")),
                        "the whole record is logged at error: " + errors.list);
+
+            // The cooldown entry goes with the entity too. A failed pass never leaves one (the cooldown is set last),
+            // so seed one and declare the entity lost again: delete the remove in declareLost and this fails.
+            @SuppressWarnings("unchecked")
+            var cooldowns = (java.util.Map<String, Long>) cooldownMap(migration);
+            cooldowns.put(LOST, 1_000L);
+            migration.declareLost(record, "second declaration, to see the cooldown entry dropped");
+            assertFalse(cooldowns.containsKey(LOST), "the cooldown entry is dropped with the entity");
         } finally {
             release(errors);
+        }
+    }
+
+    private static Object cooldownMap(MultiDirectionalMigration migration) {
+        try {
+            var field = MultiDirectionalMigration.class.getDeclaredField("migrationCooldowns");
+            field.setAccessible(true);
+            return field.get(migration);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
         }
     }
 

@@ -89,7 +89,7 @@ PREPARE (`NO_ENTITY_STORE`, `UNREACHABLE`, `ALREADY_APPLIED`, `WAL_PREPARE_FAILE
 `ALREADY_MIGRATING`) write nothing, and without a WAL nothing is written at all. A WAL write that fails leaves
 the PREPARE open and is counted in `CrossProcessMigration.getUnresolvedWalEntities()`.
 `MigrationRecovery` takes the coordinator's hold on the entity first (a migration in flight is left alone), then
-takes the mutation locks of the local bubbles and asks every local store where the entity is. A store that cannot
+takes the mutation locks of every local bubble in the stores map and asks every local store where the entity is. A store that cannot
 answer, or answers UNKNOWN, leaves the transaction open and nothing is written. One holder gives COMMIT (the
 destination), ABORT (the source) or SUPERSEDED (another bubble); two holders give ORPHANED (an operator decides);
 none rebuilds the entity from the PREPARE snapshot into the source and records ABORT, or ORPHANED when that

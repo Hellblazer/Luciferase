@@ -422,7 +422,7 @@ public class MultiDirectionalMigration {
      * drop the entity's entries from the velocity map and the cooldowns so the books agree with the bubbles, and
      * remember the id for {@link #getLostEntities()} and the {@link PassResult}.
      */
-    private void declareLost(EnhancedBubble.EntityRecord record, String why) {
+    void declareLost(EnhancedBubble.EntityRecord record, String why) {  // package-private: a test seeds a cooldown entry
         log.error("Entity {} declared LOST: {}; record={}", record.id(), why, record);
         try {
             velocities.remove(record.id());

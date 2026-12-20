@@ -141,12 +141,12 @@ class LifecycleCoordinatorShutdownBudgetTest {
     }
 
     /**
-     * A component whose start never completes fails start() at the configured layer timeout (one component, so the
-     * layer timeout is the 200 ms configured). Whether the configured value, and not the 5000 ms default, was used
+     * A component whose start never completes makes start() fail. This shows that it fails, not that the configured
+     * 200 ms was the limit: the 5000 ms default would fail it too, only later. Whether the configured value was used
      * is the wall-clock half and stays in {@code LifecycleCoordinatorTest.testConfigurableComponentTimeout}.
      */
     @Test
-    void aStartThatNeverCompletesFailsAtTheConfiguredTimeout() {
+    void aStartThatNeverCompletesFails() {
         var gate = new CountDownLatch(1);
         var stuck = new GatedComponent("Stuck", gate);
         var coordinator = new LifecycleCoordinator(200L);
