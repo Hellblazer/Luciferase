@@ -12,6 +12,7 @@ import ch.qos.logback.core.read.ListAppender;
 import org.slf4j.LoggerFactory;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -153,6 +154,121 @@ class PredatorPreyGridDuplicateIdTest {
                 sim.tick();
             }
             assertEquals(0, sim.refusalKeysHeld(), "the entity moved again and its keys were cleared");
+        }
+    }
+
+    /**
+     * Acts at the moment the refusal is logged, which is between the owner's refusal and the put-back into the source: puts a
+     * record of the id into the source, so the put-back finds the id already there and fails. With {@code removeOwnerCopy} it
+     * also takes the planted copy out of the owner, so the owner holds nothing when the put-back's failure is handled. This is
+     * the seam: no production code is changed.
+     */
+    private static final class PutBackBreaker extends ch.qos.logback.core.AppenderBase<ILoggingEvent> {
+        final PlantingAccountant accountant;
+        final boolean removeOwnerCopy;
+        boolean fired;
+
+        PutBackBreaker(PlantingAccountant accountant, boolean removeOwnerCopy) {
+            this.accountant = accountant;
+            this.removeOwnerCopy = removeOwnerCopy;
+        }
+
+        @Override
+        protected void append(ILoggingEvent event) {
+            if (fired || event.getLevel() != Level.ERROR || !event.getFormattedMessage().contains("it already holds that id")) {
+                return;
+            }
+            fired = true;
+            var id = accountant.entityId.toString();
+            var from = accountant.grid.getBubbleById(accountant.from);
+            var to = accountant.grid.getBubbleById(accountant.to);
+            if (removeOwnerCopy) {
+                to.takeRecord(id);
+            }
+            from.putRecord(accountant.before);
+        }
+    }
+
+    private static List<String> errors(ListAppender<ILoggingEvent> appender) {
+        return appender.list.stream().filter(e -> e.getLevel() == Level.ERROR).map(ILoggingEvent::getFormattedMessage).toList();
+    }
+
+    /**
+     * The source will not take its record back and the owner holds no copy: the record is held by no bubble. That is logged and
+     * rethrown, with the owner's refusal suppressed on it, and not dropped quietly.
+     */
+    @Test
+    void aFailedPutBackWithNoCopyInTheOwnerIsLoggedAndRethrown() {
+        var accountant = new PlantingAccountant();
+        var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(PredatorPreyGridSimulation.class);
+        var seen = new ListAppender<ILoggingEvent>();
+        seen.start();
+        logger.addAppender(seen);
+        var breaker = new PutBackBreaker(accountant, true);
+        breaker.start();
+        logger.addAppender(breaker);
+        try (var sim = new PredatorPreyGridSimulation(NO_TOPOLOGY, accountant)) {
+            accountant.grid = sim.grid();
+            RuntimeException thrown = null;
+            try {
+                for (int tick = 0; tick < 150 && thrown == null; tick++) {
+                    sim.tick();
+                }
+            } catch (RuntimeException e) {
+                thrown = e;
+            }
+            assertNotNull(thrown, "the failure reaches the caller");
+            assertTrue(breaker.fired, "the put-back was broken");
+            assertTrue(thrown.getMessage().contains("already in this store"), "the put-back's own failure: " + thrown);
+            assertTrue(java.util.Arrays.stream(thrown.getSuppressed())
+                                       .anyMatch(x -> x instanceof IllegalStateException && x.getMessage().contains("already in this store")),
+                       "the owner's refusal is suppressed on it");
+            var id = accountant.entityId.toString();
+            assertTrue(errors(seen).stream().anyMatch(m -> m.contains(id) && m.contains("is held by no bubble")), errors(seen).toString());
+            assertTrue(errors(seen).stream().noneMatch(m -> m.contains("is dropped")), "not reported as a drop: " + errors(seen));
+        } finally {
+            logger.detachAppender(breaker);
+            logger.detachAppender(seen);
+        }
+    }
+
+    /**
+     * The source will not take its record back but the owner holds a copy: the record is dropped, logged in full, and nothing
+     * is thrown; the owner's copy is the one record that is left. Later, a successful move of the entity clears the refusal keys
+     * of both log lines, the {@code refused:} one and the {@code putback:} one.
+     */
+    @Test
+    void aFailedPutBackWithACopyInTheOwnerIsDroppedAndTheKeysClearOnALaterMove() {
+        var accountant = new PlantingAccountant();
+        var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(PredatorPreyGridSimulation.class);
+        var seen = new ListAppender<ILoggingEvent>();
+        seen.start();
+        logger.addAppender(seen);
+        var breaker = new PutBackBreaker(accountant, false);
+        breaker.start();
+        logger.addAppender(breaker);
+        try (var sim = new PredatorPreyGridSimulation(NO_TOPOLOGY, accountant)) {
+            accountant.grid = sim.grid();
+            for (int tick = 0; tick < 150 && !breaker.fired; tick++) {
+                sim.tick();   // nothing is thrown
+            }
+            assertTrue(breaker.fired, "the put-back was broken");
+            var id = accountant.entityId.toString();
+            assertTrue(errors(seen).stream().anyMatch(m -> m.contains(id) && m.contains("is dropped")), errors(seen).toString());
+            assertTrue(errors(seen).stream().noneMatch(m -> m.contains("is held by no bubble")), errors(seen).toString());
+            assertTrue(sim.grid().getBubbleById(accountant.to).hasEntity(id), "the owner's copy is the record that is left");
+            assertEquals(2, sim.refusalKeysHeld(), "the refused: and putback: keys are held");
+
+            // The entity is the owner's now. The record the breaker put into the source is removed, so the run is as a real
+            // drop would leave it; the entity's next successful move to another leaf clears both keys.
+            sim.grid().getBubbleById(accountant.from).takeRecord(id);
+            for (int tick = 0; tick < 2_000 && sim.refusalKeysHeld() > 0; tick++) {
+                sim.tick();
+            }
+            assertEquals(0, sim.refusalKeysHeld(), "both keys were cleared by a later move");
+        } finally {
+            logger.detachAppender(breaker);
+            logger.detachAppender(seen);
         }
     }
 
