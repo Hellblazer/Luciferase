@@ -332,22 +332,22 @@ Actions at all. The commands and the numbers below come from the same commands r
 - 60 minutes (`timeout-minutes`): each of the two baseline runs took 9 minutes of test time on hellmini after
   a build, and a first run starts with an empty Maven repository.
 
-**Baseline.** Two runs on hellmini at lab-mac-m, 2026-12-20, 16:28 and 16:40 UTC, the workflow's command
-(`-Dtest.forks=4`), through `lab-remote --host hellmini -c lab-mac-m`: 3582 tests executed, 19 skipped, 9 min 16 s and
-9 min 17 s. The one-minute load at the start was 7.98 in the first run and 2.49 in the second. The
-summed test time was 1128 s and 1132 s, and no test above one second differed by more than a factor 1.23
-between the runs, so the load of 8 against 2.5 did not move the times; the threshold of 12 is twice the
-grant's six cores and beyond anything measured. 13 tests failed in both runs (the known timing bounds, for
-example `OptimisticMigratorTest.testPerformanceQueueing1000Updates`, `EntityMigrationTimeoutIntegrationTest.testTimeoutPerformanceScalingCheck`,
-`TetreeLocateMethodTest.testPerformanceImprovement`, the `DSOCPerformance*` tests), two failed only in the first
-run and two only in the second (`TetreeCreationPerformanceTest.testCreationMemoryUsage`,
-`PerformanceRegressionTest.testPerformance1000QueueOps`), so a test that fails once is not by itself a new
-regression of the code. The committed baseline therefore lists the 17 tests that failed in either run as known
-failing and takes the larger of the two times per test. It was written with
-`scripts/perf_baseline_check.py --root RUN1 --root RUN2 --write-baseline FILE` (the script accepts several
-roots) and carries its host, class, command, commit and dates in its `about` text. It is valid for hellmini at
-lab-mac-m only: do not replace it with a baseline from another host or class. Compared with either run, the
-baseline reports `findings: none`.
+**Baseline.** Two runs of the workflow itself on hellmini at lab-mac-m, 2026-12-20 (runs 50666711196 and 50668572780,
+manual dispatch): the same 477 tests executed in both, 12 skipped, about 14 minutes of Maven time in the first.
+The one-minute load at the start was 3.14 and 2.49, and the summed test time 1269 s and 1257 s. 18 tests failed in
+both runs (the known timing bounds, for example the `DSOCPerformance*` tests, `MultiBubbleLoadTest`'s latency bounds and
+`PerformanceBenchmark` in simulation), two only in the first (`OptimisticMigratorTest.testPerformanceQueueing1000Updates`,
+one `DSOCPerformanceRegressionTest.testEntityUpdatePerformance` case) and one only in the second
+(`PerformanceBenchmark.benchmarkMemoryUsage`), so a test that fails once is not by itself a new regression of the code.
+The committed baseline lists the 21 tests that failed in either run as known failures. The file is written by
+`scripts/perf_baseline_check.py --root RUN1 --root RUN2 --write-baseline FILE` (the script accepts several roots) and
+carries its host, class, runs and dates in its `about` text. It is valid for hellmini at lab-mac-m only: do not replace
+it with a baseline from another host or class. Compared with either run, the baseline reports `findings: none`.
+
+The first baseline (3582 tests, taken through `lab-remote` on the branch of PR 384) was wrong: 409 of its 534 test
+classes carry no `performance` tag, so default-suite reports had been collected with the performance ones, and it
+predated the performance tests that later pull requests added. No workflow run could reach its 90% minimum; run
+50666711196 failed on exactly that. The sentence above that each baseline run took 9 minutes refers to those runs.
 
 The beads that own the failing bounds (uudjf, zxgkf) are not fixed by this change; the weekly run lists them
 as known failing every week. `scripts/perf_baseline_check.py` (36 fixture cases) exits 1 below
