@@ -25,6 +25,7 @@ import io.grpc.MethodDescriptor;
 import io.grpc.ServerCall;
 import io.grpc.ServerCallHandler;
 import io.grpc.Status;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -36,6 +37,8 @@ import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -60,6 +63,18 @@ class PeerAuthRecheckTest {
     private final AtomicBoolean member   = new AtomicBoolean(true);
     private final AtomicBoolean throwing = new AtomicBoolean();
     private final AtomicInteger verified = new AtomicInteger();
+
+    private final ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(1, runnable -> {
+        var thread = new Thread(runnable);
+        thread.setDaemon(true);
+        return thread;
+    });
+    private PeerAuthInterceptor interceptor;
+
+    @AfterEach
+    void shutDown() {
+        scheduler.shutdownNow();
+    }
 
     private final PeerVerifier verifier = certificate -> {
         verified.incrementAndGet();
@@ -126,6 +141,100 @@ class PeerAuthRecheckTest {
     }
 
     @Test
+    void anIdleStreamOfAMemberWhoLeftTheViewIsClosedByTheTimedRecheckWithNoMessage() {
+        var open = open();
+        member.set(false);
+
+        interceptor.recheckOpenCalls();
+        assertNull(open.call.closed, "inside the interval the peer is not asked");
+
+        clock.advance(INTERVAL_MILLIS);
+        interceptor.recheckOpenCalls();
+
+        assertEquals(Status.Code.UNAUTHENTICATED, open.call.closed.getCode());
+        assertTrue(open.received.isEmpty(), "no message moved on the stream");
+        assertTrue(!interceptor.timerRunning(), "the closed call was the last open one");
+    }
+
+    @Test
+    void anIdleStreamOfAMemberWhoStaysIsNotClosedByTheTimedRecheck() {
+        var open = open();
+        int atStart = verified.get();
+
+        for (int i = 0; i < 5; i++) {
+            clock.advance(INTERVAL_MILLIS);
+            interceptor.recheckOpenCalls();
+        }
+
+        assertNull(open.call.closed);
+        assertEquals(atStart + 5, verified.get(), "one verification per interval, none inside it");
+        open.listener.onMessage(new byte[] { 1 });
+        assertEquals(1, open.received.size(), "and the stream still serves");
+    }
+
+    @Test
+    void oneTimedPassAsksTheVerifierOnceForEveryCallOfTheSameCertificate() {
+        var one = open();
+        var two = open();
+        var three = open();
+        int atStart = verified.get();
+        member.set(false);
+        clock.advance(INTERVAL_MILLIS);
+
+        interceptor.recheckOpenCalls();
+
+        assertEquals(atStart + 1, verified.get(), "three calls on one certificate cost one verifier answer");
+        assertEquals(Status.Code.UNAUTHENTICATED, one.call.closed.getCode());
+        assertEquals(Status.Code.UNAUTHENTICATED, two.call.closed.getCode());
+        assertEquals(Status.Code.UNAUTHENTICATED, three.call.closed.getCode());
+    }
+
+    @Test
+    void theTimerRunsOnlyWhileACallIsOpen() {
+        var one = open();
+        var two = open();
+        assertTrue(interceptor.timerRunning(), "a call is open");
+
+        one.listener.onComplete();
+        assertTrue(interceptor.timerRunning(), "one call is still open");
+
+        two.listener.onCancel();
+        assertTrue(!interceptor.timerRunning(), "the last call ended, so the task is cancelled");
+
+        open();
+        assertTrue(interceptor.timerRunning(), "a new call starts it again");
+    }
+
+    @Test
+    void aCloseThatRacesTheHandlersOwnCloseDoesNotThrow() {
+        var open = open();
+        open.call.close(Status.OK, new Metadata());      // the handler finished the call first
+        member.set(false);
+        clock.advance(INTERVAL_MILLIS);
+
+        interceptor.recheckOpenCalls();
+        open.listener.onMessage(new byte[] { 1 });
+
+        assertEquals(Status.Code.OK, open.call.closed.getCode(), "the handler's status stands");
+        assertTrue(open.received.isEmpty());
+    }
+
+    @Test
+    void theScheduledTaskClosesAnIdleStreamOfADepartedMemberWithinAPolledDeadline() throws Exception {
+        var real = new PeerAuthInterceptor(verifier, com.hellblazer.luciferase.common.time.Clock.system(),
+                                           TimeUnit.MILLISECONDS.toNanos(100), scheduler);
+        var call = new FakeServerCall();
+        real.interceptCall(call, new Metadata(), (c, h) -> new ServerCall.Listener<>() { });
+        member.set(false);
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (call.closed == null && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        assertEquals(Status.Code.UNAUTHENTICATED, call.closed.getCode(), "closed by the timer with no traffic");
+        assertTrue(!real.timerRunning(), "and the task stopped with the last call");
+    }
+
+    @Test
     void theClientTrustManagerTurnsAVerifierThatThrowsIntoACertificateException() throws Exception {
         throwing.set(true);
         var credentials = (io.grpc.TlsChannelCredentials) GrpcCredentialFactory.mtlsChannel(
@@ -164,8 +273,10 @@ class PeerAuthRecheckTest {
                 halfCloses.incrementAndGet();
             }
         };
-        var listener = new PeerAuthInterceptor(verifier, clock, INTERVAL_MILLIS * 1_000_000L)
-            .interceptCall(call, new Metadata(), handler);
+        if (interceptor == null) {
+            interceptor = new PeerAuthInterceptor(verifier, clock, INTERVAL_MILLIS * 1_000_000L, scheduler);
+        }
+        var listener = interceptor.interceptCall(call, new Metadata(), handler);
         return new Open(call, listener, received, halfCloses);
     }
 
@@ -176,7 +287,7 @@ class PeerAuthRecheckTest {
     private static final class FakeServerCall extends ServerCall<byte[], byte[]> {
         private final Attributes attributes = Attributes.newBuilder().set(Grpc.TRANSPORT_ATTR_SSL_SESSION,
                                                                           session(FixtureCertificates.a())).build();
-        Status closed;
+        volatile Status closed;
 
         @Override
         public Attributes getAttributes() {
@@ -197,6 +308,9 @@ class PeerAuthRecheckTest {
 
         @Override
         public void close(Status status, Metadata trailers) {
+            if (closed != null) {
+                throw new IllegalStateException("call already closed");   // as ServerCallImpl does
+            }
             closed = status;
         }
 

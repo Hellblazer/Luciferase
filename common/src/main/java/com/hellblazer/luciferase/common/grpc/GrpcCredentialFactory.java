@@ -200,6 +200,16 @@ public final class GrpcCredentialFactory {
     }
 
     /**
+     * As {@link #serverAuth(PrivateKey, X509Certificate, PeerVerifier)}, with the interceptor's recheck interval run
+     * on {@code clock} instead of the system clock.
+     */
+    public static ServerAuth serverAuth(PrivateKey key, X509Certificate certificate, PeerVerifier verifier,
+                                        com.hellblazer.luciferase.common.time.Clock clock) {
+        return new ServerAuth(mtlsServer(key, certificate),
+                              new PeerAuthInterceptor(verifier, clock, PeerAuthInterceptor.DEFAULT_RECHECK_NANOS));
+    }
+
+    /**
      * Plaintext server credentials for in-process / test transports.
      */
     public static ServerCredentials insecureServer() {

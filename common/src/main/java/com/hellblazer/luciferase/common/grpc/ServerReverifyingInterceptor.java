@@ -58,9 +58,10 @@ import java.util.concurrent.atomic.AtomicReference;
  *   <li><b>Each call keeps its own certificate.</b> A call takes the server's certificate from the transport
  *       attributes of its stream the moment gRPC creates the stream ({@link ClientStreamTracer#streamCreated}), which
  *       is before any header is written or read, so a server that never answers, or answers Trailers-Only, is
- *       remembered as well. The certificate of the last call is also what the next call is checked against.</li>
+ *       remembered as well. The certificate of the server the channel's last call went to is also what the next call is checked against.</li>
  *   <li><b>Before a call is sent</b> the verifier runs again over the remembered certificate. A server it no longer
- *       vouches for is refused with {@code UNAVAILABLE} and nothing is sent to it.</li>
+ *       vouches for is refused with {@code UNAVAILABLE}. A call that races the refusal can still send its stream-creation
+ *       frame before it is cancelled; nothing else is sent to the server.</li>
  *   <li><b>Calls that are open</b> are rechecked by one timer task per channel, every
  *       {@link #DEFAULT_STREAM_RECHECK_NANOS} (one second), whether or not any message moves on them. The task runs
  *       only while a call is open and is cancelled when the last one ends; there is no thread per call.</li>
@@ -129,7 +130,7 @@ public final class ServerReverifyingInterceptor implements ClientInterceptor {
      */
     public ServerReverifyingInterceptor(PeerVerifier verifier, Clock clock, long streamRecheckNanos,
                                         long refusalHoldNanos, Runnable sessionReset) {
-        this(verifier, clock, streamRecheckNanos, refusalHoldNanos, sessionReset, Timer.SHARED);
+        this(verifier, clock, streamRecheckNanos, refusalHoldNanos, sessionReset, RecheckTimer.SHARED);
     }
 
     /** @param scheduler runs the timed recheck; a test passes its own and drives {@link #recheckOpenCalls()} */
@@ -164,9 +165,7 @@ public final class ServerReverifyingInterceptor implements ClientInterceptor {
             if (clock.nanoTime() - holdUntil < 0) {
                 return new RefusedCall<>();
             }
-            if (holding.compareAndSet(true, false)) {
-                sessionReset.run();     // tickets sent during the hold must not seed a resumption
-            }
+            endHold();
         }
         var known = peer.get();
         if (known != null && !verifies(known)) {
@@ -177,6 +176,26 @@ public final class ServerReverifyingInterceptor implements ClientInterceptor {
         var tracked = callOptions.withStreamTracerFactory(call.tracerFactory());
         call.attach(next.newCall(method, tracked));
         return call;
+    }
+
+    /**
+     * Ends the hold once its time has passed. The reset of the TLS sessions (tickets sent during the hold must not seed
+     * a resumption) runs under the lock, and the hold is cleared only after it, so a call that arrives while another
+     * thread is still resetting waits for the reset instead of dialling past it.
+     */
+    private void endHold() {
+        synchronized (lock) {
+            if (!holding.get()) {
+                return;
+            }
+            try {
+                sessionReset.run();
+            } catch (RuntimeException e) {
+                // a failed reset must not keep the channel closed for good
+            } finally {
+                holding.set(false);
+            }
+        }
     }
 
     /**
@@ -307,23 +326,6 @@ public final class ServerReverifyingInterceptor implements ClientInterceptor {
             return chain.length > 0 && chain[0] instanceof X509Certificate certificate ? certificate : null;
         } catch (SSLPeerUnverifiedException e) {
             return null;
-        }
-    }
-
-    /** The shared daemon scheduler for the timed rechecks of every channel; its thread ends when idle. */
-    private static final class Timer {
-        static final ScheduledThreadPoolExecutor SHARED = create();
-
-        private static ScheduledThreadPoolExecutor create() {
-            var executor = new ScheduledThreadPoolExecutor(1, runnable -> {
-                var thread = new Thread(runnable, "server-reverifier");
-                thread.setDaemon(true);
-                return thread;
-            });
-            executor.setRemoveOnCancelPolicy(true);
-            executor.setKeepAliveTime(10, TimeUnit.SECONDS);
-            executor.allowCoreThreadTimeOut(true);
-            return executor;
         }
     }
 

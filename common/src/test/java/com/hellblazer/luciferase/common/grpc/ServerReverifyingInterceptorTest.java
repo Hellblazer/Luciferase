@@ -202,6 +202,53 @@ class ServerReverifyingInterceptorTest {
     }
 
     @Test
+    void aCallThatArrivesWhileTheResetAfterTheHoldRunsWaitsForItAndDoesNotDialPast() throws Exception {
+        var resetEntered = new java.util.concurrent.CountDownLatch(2);   // the refusal's reset, then the post-hold one
+        var releaseReset = new java.util.concurrent.CountDownLatch(1);
+        var blocking = new java.util.concurrent.atomic.AtomicBoolean();
+        var guarded = new ServerReverifyingInterceptor(c -> vouched.contains(c) ? Optional.of("member") : Optional.empty(),
+                                                       clock, 3_600_000_000_000L, HOLD_MILLIS * 1_000_000L, () -> {
+            resetEntered.countDown();
+            if (blocking.get()) {
+                try {
+                    releaseReset.await(30, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }, scheduler);
+        guarded.bind(channel);
+        var first = guarded.interceptCall(METHOD, CallOptions.DEFAULT, channel);
+        first.start(new Recorder(), new Metadata());
+        channel.calls.getLast().createStream(attributes(a));
+        vouched.remove(a);
+        guarded.recheckOpenCalls();                    // refusal: hold, reset (not blocking yet)
+        clock.advance(HOLD_MILLIS);
+        vouched.add(a);
+        blocking.set(true);
+        int dialedBefore = channel.calls.size();
+
+        var winner = new Thread(() -> guarded.interceptCall(METHOD, CallOptions.DEFAULT, channel));
+        winner.start();
+        // wait until the winner is inside the post-hold reset
+        var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+        while (resetEntered.getCount() > 0 && System.nanoTime() < deadline) {
+            Thread.sleep(2);
+        }
+        assertEquals(0, resetEntered.getCount(), "the winner is resetting");
+        var loser = new Thread(() -> guarded.interceptCall(METHOD, CallOptions.DEFAULT, channel));
+        loser.start();
+        loser.join(200);
+        assertTrue(loser.isAlive(), "the second caller waits for the reset instead of dialling past it");
+        assertEquals(dialedBefore, channel.calls.size(), "nothing was dialled while the reset runs");
+
+        releaseReset.countDown();
+        winner.join(30_000);
+        loser.join(30_000);
+        assertEquals(dialedBefore + 2, channel.calls.size(), "both calls go out once the reset is done");
+    }
+
+    @Test
     void aVerifierThatThrowsIsARefusal() {
         var first = start();
         first.stream(a);
@@ -383,7 +430,7 @@ class ServerReverifyingInterceptorTest {
     }
 
     private static final class FakeChannel extends ManagedChannel {
-        final List<FakeCall> calls     = new ArrayList<>();
+        final List<FakeCall> calls     = new java.util.concurrent.CopyOnWriteArrayList<>();
         final AtomicInteger  enterIdle = new AtomicInteger();
 
         @Override
