@@ -58,9 +58,9 @@ class PredatorPreyGridVisitOrderTest {
     }
 
     /**
-     * The order the store holds a bubble's entities in does not matter either: the tick sorts them by id. Each run
-     * shuffles the records the store returns, with a different seed, before the tick sorts them; the shuffle is the
-     * same as a store that was filled in another order.
+     * The order the store holds a bubble's entities in does not matter either: the tick senses a snapshot and
+     * sorts nothing. Each run shuffles the records the store returns, with a different seed, before the snapshot is
+     * taken; the shuffle is the same as a store that was filled in another order.
      */
     @Test
     void theTrajectoryDoesNotChangeWhenTheStoreHoldsEntitiesInAnotherOrder() {

@@ -236,6 +236,156 @@ class BubbleSnapshotTest {
         assertTrue(snapshot.records().isEmpty());
     }
 
+
+    // ---- The slack on the cube range (float rounding across a cube face) ---------------------------------------------
+
+    /**
+     * The substantive critic's case. The query is at y = 6.9999995; p is at y = 21, on the face between cubes 2 and 3
+     * of side 7, and 21 - 6.9999995 rounds to exactly 14 in single precision, so p passes the distance test although
+     * it is 14.0000005 away. Without slack on the range the cubes visited end below p's. The 80 fillers keep the
+     * number of cubes touched below the number occupied, so the scan-all fallback cannot hide a miss.
+     */
+    @Test
+    void aRecordWhoseRoundedDistanceEqualsTheRadiusAcrossACubeFaceIsFound() {
+        var records = new ArrayList<EntityRecord>();
+        records.add(record("o", 0f, 0f, 0f));
+        records.add(record("p", 175f, 21f, 28f));
+        for (int k = 1; k <= 80; k++) {
+            records.add(record("f" + k, 7f * k + 3f, 1f, 1f));
+        }
+        var c = new Point3f(175f, 6.9999995f, 28f);
+        float dy = 21f - c.y;
+        assertEquals(14f, dy, "21 - 6.9999995 rounds to exactly 14 in single precision");
+        var expected = bruteForce(records, c, 14f);
+        assertTrue(expected.contains("p"), "the distance test accepts p: " + expected);
+        assertEquals(expected, ids(BubbleSnapshot.of(records, 7f).within(c, 14f)));
+    }
+
+    /** The code reviewer's probe: the same rounding on a face of side 1, with the query below the origin. */
+    @Test
+    void aRecordOnACubeFaceThatRoundsIntoTheRadiusIsFoundWithSideOne() {
+        var records = List.of(record("a", 0f, 0f, 0f), record("b", 2f, 0f, 0f));
+        var c = new Point3f(-0.5705339f, 0f, 0f);
+        float r = 2.5705338f;
+        float dx = 2f - c.x;
+        assertTrue(dx * dx <= r * r, "the float test accepts b");
+        assertTrue((double) c.x + r < 2.0, "yet c + r lies below the face x = 2");
+        assertEquals(Set.of("a", "b"), ids(BubbleSnapshot.of(records, 1f).within(c, r)));
+    }
+
+    /** The reviewer's lattice: records on cube faces, centres near faces, radii that are whole cube sides; 20,000 cases. */
+    @Test
+    void aLatticeOfRecordsOnCubeFacesAgreesWithTheScan() {
+        var rnd = new Random(99);
+        int cases = 0;
+        for (int t = 0; t < 20000; t++) {
+            float side = 45f;
+            float org = rnd.nextFloat() * 200f - 100f;
+            var records = new ArrayList<EntityRecord>();
+            for (int i = 0; i < 40; i++) {
+                records.add(record("e" + i, org + side * rnd.nextInt(8), org + side * rnd.nextInt(8), org + side * rnd.nextInt(8)));
+            }
+            var c = new Point3f(org + side * (rnd.nextInt(10) - 1), org + side * (rnd.nextInt(10) - 1),
+                                org + side * (rnd.nextInt(10) - 1));
+            c.x += (rnd.nextFloat() - 0.5f) * 0.01f;
+            float r = side * (1 + rnd.nextInt(4));
+            assertEquals(bruteForce(records, c, r), ids(BubbleSnapshot.of(records, side).within(c, r)), "case " + t);
+            cases++;
+        }
+        assertEquals(20000, cases);
+    }
+
+    /**
+     * A seeded fuzz over records snapped to cube faces, with the radius at the exact float distance to a record and at
+     * the float either side of it, and centres a few ulps off the faces. Every population occupies at least 50 cubes,
+     * so the index (not the scan-all fallback) answers.
+     */
+    @Test
+    void recordsOnFacesWithRadiiAtAndAroundTheExactDistanceAgreeWithTheScan() {
+        var rnd = new Random(2024);
+        int cases = 0;
+        int fewestOccupied = Integer.MAX_VALUE;
+        for (int t = 0; t < 400; t++) {
+            float side = new float[] { 1f, 7f, 10f, 45f }[rnd.nextInt(4)];
+            float org = (rnd.nextInt(41) - 20) * side * 0.5f + (rnd.nextBoolean() ? 0f : rnd.nextFloat());
+            var records = new ArrayList<EntityRecord>();
+            var occupied = new java.util.HashSet<String>();
+            for (int i = 0; i < 160; i++) {
+                int ix = rnd.nextInt(7), iy = rnd.nextInt(7), iz = rnd.nextInt(7);
+                // On a face, or one ulp either side of it.
+                float x = nudge(org + side * ix, rnd), y = nudge(org + side * iy, rnd), z = nudge(org + side * iz, rnd);
+                records.add(record("e" + i, x, y, z));
+            }
+            float lowX = Float.MAX_VALUE, lowY = Float.MAX_VALUE, lowZ = Float.MAX_VALUE;
+            for (var r : records) {
+                lowX = Math.min(lowX, r.position().x);
+                lowY = Math.min(lowY, r.position().y);
+                lowZ = Math.min(lowZ, r.position().z);
+            }
+            for (var r : records) {
+                occupied.add((int) Math.floor((r.position().x - lowX) / side) + "," + (int) Math.floor((r.position().y - lowY) / side)
+                             + "," + (int) Math.floor((r.position().z - lowZ) / side));
+            }
+            fewestOccupied = Math.min(fewestOccupied, occupied.size());
+            var snapshot = BubbleSnapshot.of(records, side);
+            for (int q = 0; q < 12; q++) {
+                var c = new Point3f(nudge(org + side * (rnd.nextInt(9) - 1), rnd), nudge(org + side * (rnd.nextInt(9) - 1), rnd),
+                                    nudge(org + side * (rnd.nextInt(9) - 1), rnd));
+                var target = records.get(rnd.nextInt(records.size())).position();
+                float dx = target.x - c.x, dy = target.y - c.y, dz = target.z - c.z;
+                float exact = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+                if (!(exact > 0f)) {
+                    continue;
+                }
+                for (float r : new float[] { Math.nextDown(exact), exact, Math.nextUp(exact), side, 2 * side }) {
+                    assertEquals(bruteForce(records, c, r), ids(snapshot.within(c, r)),
+                                 "case " + t + " query " + q + " side " + side + " radius " + r + " at " + c);
+                    cases++;
+                }
+            }
+        }
+        assertTrue(fewestOccupied >= 50, "every population occupies at least 50 cubes, fewest " + fewestOccupied);
+        assertTrue(cases > 15000, "cases " + cases);
+    }
+
+    /** {@code v}, or the float one step either side of it. */
+    private static float nudge(float v, Random rnd) {
+        return switch (rnd.nextInt(3)) {
+            case 0 -> Math.nextDown(v);
+            case 1 -> Math.nextUp(v);
+            default -> v;
+        };
+    }
+
+    // ---- Positions must be finite ----------------------------------------------------------------------------------
+
+    @Test
+    void aRecordWithANonFinitePositionIsRefusedNamingTheEntity() {
+        for (float bad : new float[] { Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY }) {
+            var bx = List.of(record("fine", 1f, 1f, 1f), record("bad-x", bad, 1f, 1f));
+            var by = List.of(record("fine", 1f, 1f, 1f), record("bad-y", 1f, bad, 1f));
+            var bz = List.of(record("bad-z", 1f, 1f, bad));
+            for (var records : List.of(bx, by, bz)) {
+                var badId = records.get(records.size() - 1).id();
+                var viaOf = assertThrows(IllegalArgumentException.class, () -> BubbleSnapshot.of(records, 45f));
+                assertTrue(viaOf.getMessage().contains(badId), viaOf.getMessage());
+                var viaOwned = assertThrows(IllegalArgumentException.class, () -> BubbleSnapshot.ofOwned(new ArrayList<>(records), 45f));
+                assertTrue(viaOwned.getMessage().contains(badId), viaOwned.getMessage());
+            }
+        }
+    }
+
+    /** What the store does with such a position, so the snapshot is where it is caught. */
+    @Test
+    void theBubbleStoreDoesNotCheckPositionsOnEntry() {
+        try (var bubble = new EnhancedBubble(UUID.randomUUID(), (byte) 10, 100L)) {
+            bubble.putRecord(record("nan", Float.NaN, 1f, 1f));   // the store takes it: it does not check positions
+            assertEquals(1, bubble.getAllEntityRecords().size());
+            var e = assertThrows(IllegalArgumentException.class, () -> BubbleSnapshot.ofOwned(bubble.getAllEntityRecords(), 45f));
+            assertTrue(e.getMessage().contains("nan"), "the snapshot is where it is caught: " + e.getMessage());
+        }
+    }
+
     // ---- Frozen --------------------------------------------------------------------------------------------------
 
     @Test
@@ -264,7 +414,7 @@ class BubbleSnapshotTest {
         try (var bubble = new EnhancedBubble(UUID.randomUUID(), (byte) 10, 100L)) {
             bubble.putRecord(record("a", 10f, 10f, 10f));
             bubble.putRecord(record("b", 20f, 10f, 10f));
-            var snapshot = bubble.snapshot(45f);
+            var snapshot = BubbleSnapshot.of(bubble.getAllEntityRecords(), 45f);
 
             bubble.updateEntityPosition("a", new Point3f(300f, 300f, 300f), new Vector3f(7, 7, 7));
             bubble.takeRecord("b");
@@ -276,7 +426,7 @@ class BubbleSnapshotTest {
                 assertEquals(new Vector3f(1, 2, 3), r.velocity(), "velocity as it was at the snapshot");
                 assertEquals(42f, r.sensingRadius());
             }
-            assertEquals(Set.of("a"), ids(bubble.snapshot(45f).records()), "a new snapshot sees the new state (a moved, b left)");
+            assertEquals(Set.of("a"), ids(BubbleSnapshot.of(bubble.getAllEntityRecords(), 45f).records()), "a new snapshot sees the new state (a moved, b left)");
         }
     }
 }

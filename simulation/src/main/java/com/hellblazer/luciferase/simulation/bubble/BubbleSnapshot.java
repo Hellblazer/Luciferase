@@ -30,9 +30,11 @@ import java.util.Map;
  * <p>
  * <b>Grid index.</b> Space is cut into cubes of side {@link #cellSide()}, anchored at the lowest corner of the
  * records, and each record sits in the cube that holds its position. A range query visits the cubes its sphere
- * can touch and tests each record in them against the sphere, so with a cell side no smaller than the query radius
- * it visits at most 27 cubes however many records the bubble holds. The store it replaces tests every record of the
- * leaf for every query, which makes a tick quadratic in the leaf's population.
+ * can touch and tests each record in them against the sphere. With a cell side no smaller than the query radius that
+ * is 3 cubes along an axis, 27 in all, and 4 along an axis (64 in all) when the sphere's slack (below) reaches
+ * over a face; it is the same however many records the bubble holds. The cubes only bound the work: a query whose
+ * sphere covers a large part of the snapshot still tests those records. The store it replaces tests every record of
+ * the leaf for every query, which makes a tick quadratic in the leaf's population.
  * <p>
  * <b>Cell side.</b> The side asked for is the run's largest sensing radius, R_max. It is raised to
  * {@link #MIN_CELL_SIDE} when it is smaller (R_max is zero when every behaviour senses its own bubble only, and a
@@ -44,6 +46,10 @@ import java.util.Map;
  * precision as {@link Perception} computes it, is at most the squared radius. The grid only decides which records
  * are tested; its range is widened by a few units in the last place, so no record that passes the test falls
  * outside the cubes visited, a radius that ends exactly on a cube face included.
+ * <p>
+ * <b>Positions</b> must be finite: a record whose position has a NaN or infinite coordinate is refused when the
+ * snapshot is built, with an {@link IllegalArgumentException} that names the entity id. (The bubble's store does
+ * not check positions on entry, so a bad position would otherwise reach the cube numbers.)
  * <p>
  * Immutable, and safe to read from any number of threads.
  *
@@ -80,6 +86,9 @@ public final class BubbleSnapshot implements Perception.Source {
         double highX = Double.NEGATIVE_INFINITY, highY = Double.NEGATIVE_INFINITY, highZ = Double.NEGATIVE_INFINITY;
         for (var r : records) {
             var p = r.position();
+            if (!Float.isFinite(p.x) || !Float.isFinite(p.y) || !Float.isFinite(p.z)) {
+                throw new IllegalArgumentException("Entity " + r.id() + " has a position that is not finite: " + p);
+            }
             lowX = Math.min(lowX, p.x);
             lowY = Math.min(lowY, p.y);
             lowZ = Math.min(lowZ, p.z);

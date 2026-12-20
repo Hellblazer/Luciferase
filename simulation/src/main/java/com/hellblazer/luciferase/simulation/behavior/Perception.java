@@ -102,7 +102,13 @@ public final class Perception {
 
     /**
      * A perception for {@code entityId} at {@code position} on {@code tick} of the run seeded with {@code seed},
-     * sensing the entities of {@code bubble}.
+     * sensing the entities of {@code bubble}'s live store.
+     * <p>
+     * The perception reports {@link #sensesRecordVelocities()} as true, so prey alignment then reads the neighbours'
+     * velocities as the live store holds them at the time of the query, which is not a frozen state. The demo's tick
+     * does not use this factory: it builds its perceptions over a
+     * {@link com.hellblazer.luciferase.simulation.bubble.BubbleSnapshot} with {@link #of(Source, String, Point3f,
+     * float, long, long)}, and a caller that wants every entity to sense the same instant does the same.
      *
      * @param sensingRadius the entity's declared radius; zero means its own bubble only
      */

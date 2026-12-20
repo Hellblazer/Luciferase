@@ -468,7 +468,11 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         listener.finished(Phase.SENSE);
 
         // Apply: positions and velocities are written, and an entity that left its leaf moves, with its record, to
-        // the leaf that owns its new position. Each decision touches its own entity only, so the order does not matter.
+        // the leaf that owns its new position. Each decision touches its own entity only, so the order does not matter,
+        // as long as every id is held by one bubble. An id held by two (a state a bug can cause; see
+        // PredatorPreyGridDuplicateIdTest) has two decisions, and whether a move into a bubble that holds the id is
+        // refused can depend on which decision was applied first. The 1c crossings, applied in id order, depended on
+        // the order in the same way.
         listener.started(Phase.APPLY);
         for (var decision : decisions) {
             apply(decision);
@@ -518,7 +522,8 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         // What the entity senses: its own bubble as it was when the tick began, out to the radius its record
         // carries, with a random stream that depends on the run seed, its id and this tick only.
         var perception = Perception.of(snapshot.frozen(), id, position, record.sensingRadius(), tick, config.seed());
-        var newVelocity = behavior.computeVelocity(perception, record.velocity(), DELTA_TIME);
+        // The behaviour gets its own copy of the velocity: the record is the snapshot's, shared by every query.
+        var newVelocity = behavior.computeVelocity(perception, new Vector3f(record.velocity()), DELTA_TIME);
         steerHerd(id, position, newVelocity);
         return new Decision(snapshot.bubble(), record, newVelocity);
     }
