@@ -35,8 +35,9 @@ public class LevelSelector {
     // The deepest level selectOptimalLevel returns
     private static final int MAX_LEVEL = 15;
 
-    // A batch whose largest extent is under this fraction of a deepest-level cell is one location: a float cannot
-    // tell its points apart at the scale of that cell
+    // A batch whose largest extent is under this fraction of a deepest-level cell is treated as one location. The
+    // fraction is a chosen cut-off, not a float resolution, and no measurement ties it to the batches this method
+    // sees. At the default Octree domain it is about 3.8e-6 units.
     private static final double SAME_LOCATION_FRACTION = 0x1p-24;
 
     /**
@@ -67,9 +68,10 @@ public class LevelSelector {
      * Select optimal level for bulk insertion based on data characteristics.
      *
      * <p>{@code rootDomainSize} is the edge of the level-0 cell. It sets the size of a cell at the deepest level this
-     * method returns, {@code rootDomainSize / 2^15}, and a batch whose largest extent is below 2^-24 of that cell is
-     * one location to the resolution of a float, however its coordinates differ in the last bits, and gets the deepest
-     * level, as an exactly coincident batch does. Without the domain size such a cluster was sized from its count
+     * method returns, {@code rootDomainSize / 2^15}. A batch whose largest extent is below 2^-24 of that cell is
+     * treated as one location, however its coordinates differ in the last bits, and gets the deepest level, as an
+     * exactly coincident batch does. The 2^-24 is a chosen cut-off, not a measured float resolution; it is far below
+     * the size of any cell the index can split into. Without the domain size such a cluster was sized from its count
      * alone and landed at the coarsest level, where all of it sits in one cell that cannot be split.
      *
      * @param rootDomainSize the edge length of the level-0 cell of the index the batch goes into
