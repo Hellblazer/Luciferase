@@ -158,6 +158,35 @@ class SplitProposalClearanceTest {
         assertThrows(IllegalArgumentException.class, () -> coordinator.setMaxSensingRadius(Float.NaN));
     }
 
+    /**
+     * A source bubble at the finest level (21) has no children to check: validation with a radius does not throw (the children's
+     * level, 22, has no clearance) and leaves the decision to the ordinary checks, which here pass; the splitter then fails the
+     * split for its own reason (cannot refine at max level).
+     */
+    @Test
+    void aSourceAtTheFinestLevelIsLeftToTheOrdinaryChecks() {
+        var fine = new TetreeBubbleGrid((byte) 21);
+        try {
+            var bubble = new EnhancedBubble(UUID.randomUUID(), (byte) 21, 10L);
+            fine.addBubble(bubble, com.hellblazer.luciferase.lucien.tetree.TetreeKey.create((byte) 21, 0L, 0L));
+            assertEquals(21, fine.getKeyForBubble(bubble.id()).getLevel());
+            for (int i = 0; i < 5001; i++) {
+                bubble.addEntity(new UUID(0xC06FFL, i).toString(), new Point3f(i * 0.01f, i * 0.01f, i * 0.01f), null);
+            }
+            var splitProposal = new SplitProposal(UUID.randomUUID(), bubble.id(), new SplitPlane(new Point3f(1f, 0f, 0f), 25f),
+                                                  DigestAlgorithm.DEFAULT.getOrigin(), 1_000L);
+            assertTrue(splitProposal.validate(fine).isValid(), "the ordinary checks pass");
+
+            var result = splitProposal.validate(fine, 200f);
+
+            assertTrue(result.isValid(), "no clearance check at the finest level: " + result.reason());
+        } finally {
+            for (var bubble : new ArrayList<>(fine.getAllBubbles())) {
+                bubble.close();
+            }
+        }
+    }
+
     private SplitProposal proposal() {
         return proposal(source.id());
     }
