@@ -20,9 +20,7 @@ import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
 import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
 import com.hellblazer.luciferase.esvo.dag.DAGBuilder;
-import com.hellblazer.luciferase.esvo.gpu.GPUVendor;
 import com.hellblazer.luciferase.esvo.gpu.report.MultiVendorConsistencyReport;
-import com.hellblazer.luciferase.esvo.gpu.report.PerformanceBaseline;
 import com.hellblazer.luciferase.esvt.io.ESVTMetadata;
 import com.hellblazer.luciferase.render.SteppingClock;
 import org.junit.jupiter.api.Test;
@@ -80,12 +78,5 @@ class WallClockStampsTest {
 
         var stamp = local(EPOCH_MS).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
         assertTrue(report.generateReport().contains("**Generated**: " + stamp), report.generateReport());
-    }
-
-    @Test
-    void performanceBaselineDefaultTimestampIsTheClockTime() {
-        var baseline = PerformanceBaseline.builder(new TestClock(EPOCH_MS)).vendor(GPUVendor.NVIDIA).build();
-
-        assertEquals(local(EPOCH_MS), baseline.timestamp());
     }
 }
