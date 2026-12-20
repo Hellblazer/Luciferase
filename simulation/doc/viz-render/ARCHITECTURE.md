@@ -1,7 +1,7 @@
 # Multi-Client WebSocket Streaming Architecture
 
 **Version:** 1.0.0
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
 **Status:** Implemented in `simulation/src/main/java/com/hellblazer/luciferase/simulation/viz/render/`. Not production-deployed. Gaps are listed under [Known gaps](#known-gaps).
 
 ## Overview
@@ -84,7 +84,7 @@ File: `RegionCache.java`. Two tiers.
 - `put` adds to the unpinned tier. `pin(key)` moves an entry to the pinned tier. `unpin` moves it back.
 - Emergency eviction: when total memory is at or above 90% of the limit, the cache evicts down to 75%.
 - `RegionStreamer` pins a region while at least one session views it, and unpins it when the last viewer leaves. Viewer sets change under each session's `pinLock`, so a closing session cannot pin.
-- The three-argument constructor accepts a Caffeine `Ticker`. `RenderingServer` uses the two-argument constructor, which uses the system ticker, so TTL expiry in production follows system time.
+- The three-argument constructor accepts a Caffeine `Ticker`. `RenderingServer` passes a ticker built from its injected clock (`clock.nanoTime()`, read on every call), so TTL expiry follows `setClock`: a test advances a `TestClock` past `regionCacheTtlMs` and sees the entry expire. A clock that cannot report elapsed time (`Clock.fixed`) leaves expiry on the system ticker. Set the clock before `start()`.
 
 ### AdaptiveRegionManager
 
@@ -221,7 +221,7 @@ Authentication, the three rate limits, size and count limits, input checks, and 
 
 ### Test classes
 
-Counts as of 2026-12-16 (47 Java files under `simulation/src/test/java/com/hellblazer/luciferase/simulation/viz/render/`, 40 of them `*Test` classes, 3 `*Benchmark` classes, and 4 fixtures or helpers):
+The classes below are in `simulation/src/test/java/com/hellblazer/luciferase/simulation/viz/render/`. No file or test counts are kept here, since they go stale with every change; see the Testing section of [README.md](README.md) for how to count them:
 
 - Unit: `RegionStreamerTest`, `ViewportTrackerTest`, `RegionCacheTest`, `RegionBuilderTest`, `AdaptiveRegionManagerTest`
 - Integration: `RenderingServerIntegrationTest`, `RenderingServerStreamingTest`, `BuildIntegrationTest`, `StreamingE2ETest`
@@ -275,11 +275,12 @@ These statements are from the code at 2026-12-16.
 2. `StreamingConfig.maxViewportUpdatesPerSecond` is validated and never read. `PerformanceConfig.decompressionBufferSize` is validated and never read.
 3. Browser clients authenticate with a short-lived single-use ticket from `POST /api/ws-ticket`, offered as `luciferase.ticket, <ticket>` in the `Sec-WebSocket-Protocol` header, not a URL parameter. The key itself is not accepted there. See [API.md](API.md#authentication).
 4. TLS: `SecurityConfig.secure(...)` and `secureDefaults(...)` leave the keystore path null. `start()` then throws `IllegalStateException` ("TLS is enabled but keystorePath is not set") before the port opens. `RenderingServerConfig.validate()` (the check that an API key needs TLS) is called only by `secureDefaults()`. `RenderingServer` does not call it, so a configuration with an API key and TLS off starts without TLS.
-5. `RenderingServer` does not use the injected clock for the Caffeine TTL. `RegionCache` uses the system ticker unless the three-argument constructor is used. A change to a region that nobody views leaves its cached frame in place until the periodic backfill rebuilds it (every 10 seconds), so a client that starts viewing the region in that window is first offered a frame up to 10 seconds old, and the rebuilt one follows.
+5. A change to a region that nobody views leaves its cached frame in place until the periodic backfill rebuilds it (every 10 seconds), so a client that starts viewing the region in that window is first offered a frame up to 10 seconds old, and the rebuilt one follows.
 6. The Phase B push protocol (`protocol.ClientMessage` with `Hello`, `SnapshotRequest`, `Subscribe`, `ViewportUpdate`, `Unsubscribe`; and `protocol.ServerMessage` with `HelloAck`, `SnapshotManifest`, `RegionUpdate`, `RegionRemoved`, `SnapshotRequired`, `Error`) is not served on `/ws/render`. The `/ws/render` protocol is the JSON `REGISTER_CLIENT` and `UPDATE_VIEWPORT` messages described in [API.md](API.md).
 7. Horizontal scaling and a shared cache are not implemented.
+8. Build retries. A region whose build request ends without a build (queue full, circuit open, error) is asked for again at 100 ms doubling to 10 s, twelve times, then left to the backfill. The retry state of a region is kept while the last failure is younger than 10 s, even when no client views it, so a client that looks away and back cannot restart the backoff; a new viewer starts a fresh run only after that. The circuit breaker's timeout is configured apart from this schedule (see [CONFIGURATION.md](CONFIGURATION.md#buildconfig)).
 
 ---
 
 **Document Version:** 1.0.0
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20

@@ -1,7 +1,7 @@
 # Multi-Client WebSocket Streaming Documentation
 
 **Version:** 1.0.0
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
 **Status:** Implemented and unit/integration tested in the repository. No production deployment is documented here. Known gaps are listed in [ARCHITECTURE.md](ARCHITECTURE.md#known-gaps).
 
 ## Quick links
@@ -39,7 +39,7 @@ int port = server.port();   // actual listening port
 
 ### Production-style configuration (API key and TLS)
 
-`RenderingServerConfig.secureDefaults(apiKey)` leaves the keystore fields null, and `RenderingServer.start()` then fails with a `NullPointerException`. Until that is fixed, build the security record with a keystore path:
+`RenderingServerConfig.secureDefaults(apiKey)` leaves the keystore fields null, and `RenderingServer.start()` then fails with an `IllegalStateException` ("TLS is enabled but keystorePath is not set"). Until that is fixed, build the security record with a keystore path:
 
 ```java
 var security = new SecurityConfig(
@@ -171,7 +171,7 @@ Details, including what is not enforced, are in [SECURITY.md](SECURITY.md).
 
 ## Testing
 
-Tests are in `simulation/src/test/java/com/hellblazer/luciferase/simulation/viz/render/`. Counts as of 2026-12-16: 47 Java files (40 `*Test` classes, 3 `*Benchmark` classes, and 4 shared fixtures or helpers), including three in the `protocol/` subpackage. The `@Test` annotation appears 371 times in that tree.
+Tests are in `simulation/src/test/java/com/hellblazer/luciferase/simulation/viz/render/`. The tree holds `*Test` classes, `*Benchmark` classes, and shared fixtures and helpers, and a `protocol/` subpackage. Counts go stale with every change, so none are kept here: count the files with `ls simulation/src/test/java/com/hellblazer/luciferase/simulation/viz/render | wc -l` and the tests with `grep -rhcE '^\s*@(Test|ParameterizedTest|RepeatedTest)' simulation/src/test/java/com/hellblazer/luciferase/simulation/viz/render`, or read the executed count per module from `.github/test-floors.json`.
 
 Notable classes:
 
@@ -190,4 +190,4 @@ The full list is in [ARCHITECTURE.md](ARCHITECTURE.md#known-gaps). The short ver
 ---
 
 **Document Version:** 1.0.0
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20

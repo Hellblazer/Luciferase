@@ -1,7 +1,7 @@
 # Configuration Guide
 
 **Version:** 1.0.0
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
 
 ## Overview
 
@@ -58,7 +58,7 @@ A loopback bind also keeps another local process from answering in the server's 
 
 ### Cross-origin ticket requests
 
-`voxel-viewer.html` is served by the visualization servers as well as by the rendering server, so its ticket request to `POST /api/ws-ticket` is usually cross-origin. List the page's origins in `allowedOrigins`: `config.withAllowedOrigins(List.of("http://localhost:8080"))`. Entries are exact origins (scheme, host, port; no path, no trailing slash, no `*`) and the constructor refuses anything else. The server answers CORS on that one path only. With the list empty, only a page the rendering server serves itself, and non-browser clients, can obtain a ticket. See [API.md](API.md#authentication).
+The rendering server serves no pages. `voxel-viewer.html` comes from the visualization servers (or any static host), so its ticket request to `POST /api/ws-ticket` is cross-origin; it is same-origin only behind a reverse proxy that puts both under one origin. List the page's origins in `allowedOrigins`: `config.withAllowedOrigins(List.of("http://localhost:8080"))`. Entries are exact origins (scheme, host, port; no path, no trailing slash, no `*`) and the constructor refuses anything else. The server answers CORS on that one path only. With the list empty, a browser page on another origin cannot read a ticket (its `fetch` fails as a network error) and only non-browser clients, or a page behind a same-origin proxy, can obtain one. See [API.md](API.md#authentication).
 
 ### Region grid
 
@@ -154,7 +154,7 @@ public record BuildConfig(
 | `circuitBreakerTimeoutMs` | 60,000 | 10,000 |
 | `circuitBreakerFailureThreshold` | 3 | 3 |
 
-Used by `RegionBuilder`. A full queue rejects an invisible build. A visible build evicts the lowest-priority invisible build if one is queued. A region whose failure count is at or above the threshold is blocked for `circuitBreakerTimeoutMs` after its last failure.
+Used by `RegionBuilder`. **If you raise `circuitBreakerTimeoutMs` above about 62 s**, note that `RegionStreamer` asks again for a region whose build was refused only twelve times, over 62.7 s (100 ms doubling to a 10 s cap, not derived from this setting); it then leaves the region to the 10-second backfill, which builds it once the breaker allows. The region is late, not lost, but clients wait for the backfill. A full queue rejects an invisible build. A visible build evicts the lowest-priority invisible build if one is queued. A region whose failure count is at or above the threshold is blocked for `circuitBreakerTimeoutMs` after its last failure.
 
 `secureDefaults()` uses `BuildConfig.defaults()`, so the build pool has one thread unless the caller sets a larger value.
 
@@ -280,4 +280,4 @@ Staging or production: build the record as in the example above. An API key requ
 ---
 
 **Document Version:** 1.0.0
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20

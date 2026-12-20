@@ -1,7 +1,7 @@
 # Security Architecture
 
 **Version:** 1.0.0
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
 **Status:** Controls described below are implemented in code. Two startup checks are not enforced by default. Browser clients authenticate with a short-lived ticket in the `Sec-WebSocket-Protocol` header; the key itself is never accepted there. See [Gaps](#gaps).
 
 ## Overview
@@ -80,11 +80,13 @@ The earlier form, `Sec-WebSocket-Protocol: luciferase.bearer, <base64url(key)>`,
 
 **What the ticket does and does not protect.**
 
-- It keeps the key out of the WebSocket upgrade request, the one place a proxy or an access log was most likely to record it. It does not hide the key from the ticket request, which carries `Authorization: Bearer <key>` like any REST call.
+- The bundled client sends no key on the upgrade request, the one place a proxy or an access log was most likely to record it. The server still accepts `Authorization` there from non-browser clients. It does not hide the key from the ticket request, which carries `Authorization: Bearer <key>` like any REST call.
 - A TLS-terminating proxy, any logging that records request headers, and browser developer tools see the key on that request. Over plain `http://` the key is on the wire; a ticket does not help without TLS.
 - When the key reaches the page as `?apiKey=` in its URL, as `voxel-viewer.html` allows, it is also in browser history, `Referer` headers and the logs of the server that serves the page. A ticket does not change that. Serve the page with the key in a place the URL does not carry, or accept that exposure.
 - A ticket is not bound to a client address or to an `Origin`. A ticket read from a log or from the page can be used once, within 30 seconds, by anyone who has not been beaten to it by the real client.
 - A page the operator did not list in `allowedOrigins` cannot read a ticket in a browser; nothing stops a non-browser client that holds the key.
+- **What a listed origin can do.** `allowedOrigins` decides which pages a browser lets read the ticket response. It is not authentication. A listed page that holds the key, or any script running in it, can mint tickets freely; list only origins you trust with the key.
+- **Unlisted origins and the lockout.** A preflight or a cross-origin request from an unlisted origin carries no credentials, reaches the `/api/*` key check, and counts as a failed attempt on the per-IP limiter (Layer 3c). A misconfigured page, or any site that makes the browser send such requests to a server on the visitor's own machine, can trip the lockout for that address. A simple GET did the same before CORS existed, so this is not new, but it is now documented.
 
 When the key is null, authentication is skipped. `SecurityConfig.permissive()` sets the key to null. That mode is for local development.
 
@@ -250,4 +252,4 @@ SecurityConfig.permissive()
 ---
 
 **Document Version:** 1.0.0
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20

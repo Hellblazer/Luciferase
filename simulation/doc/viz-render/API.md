@@ -1,7 +1,7 @@
 # WebSocket Streaming API Documentation
 
 **Version:** 1.1.0
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
 
 ## WebSocket endpoint
 
@@ -22,7 +22,9 @@ A ticket works for one upgrade and expires 30 seconds after it was issued, so wh
 
 The older browser form, `Sec-WebSocket-Protocol: luciferase.bearer, <base64url(key)>`, is no longer accepted. It put the long-lived key in a header that proxies and logs record. A handshake that offers it is refused with 400 before a session exists, and the key is never echoed. If both a ticket and an `Authorization` header are offered, the ticket decides.
 
-**Where the page and the rendering server differ in origin.** `voxel-viewer.html` is also served by the visualization servers, so the page's origin is usually not the rendering server's. The ticket request is then a cross-origin `fetch` with an `Authorization` header, which the browser preflights. The server answers CORS on `/api/ws-ticket` and nowhere else, and only for origins listed in `RenderingServerConfig.allowedOrigins` (exact origins such as `http://localhost:8080`; empty by default, `*` is refused). A preflight from a listed origin gets 204 with `Access-Control-Allow-Origin`, `-Methods: POST` and `-Headers: Authorization`, ahead of the key check, because a preflight carries no credentials. Any other origin gets no CORS header, so a browser page there cannot read a ticket; a non-browser client is not affected by CORS. A page that the rendering server serves itself needs no setting.
+**Where the page and the rendering server differ in origin.** The rendering server serves no pages of its own: `voxel-viewer.html` comes from the visualization servers (or any static host), so the page's origin is not the rendering server's, and the ticket request is a cross-origin `fetch` with an `Authorization` header, which the browser preflights. The server answers CORS on `/api/ws-ticket` and nowhere else, and only for origins listed in `RenderingServerConfig.allowedOrigins` (exact origins such as `http://localhost:8080`; empty by default, `*` is refused). A preflight from a listed origin gets 204 with `Access-Control-Allow-Origin`, `-Methods: POST` and `-Headers: Authorization`, ahead of the key check, because a preflight carries no credentials. Any other origin gets no CORS header, so a browser page there cannot read a ticket; a non-browser client is not affected by CORS. The same-origin case, where no setting is needed, exists only when a reverse proxy puts the page and the rendering server under one origin.
+
+**A missing `allowedOrigins` entry looks like a network error.** A browser blocks a response without the CORS headers, so the page's `fetch` fails with a network error and not with a status; `render-client.js` treats that like a lost connection and reconnects with backoff. A viewer that never connects and a console CORS message mean the page's origin is not listed.
 
 **What the client derives.** `render-client.js` turns `ws://host:port/...` into `http://host:port/api/ws-ticket` (`wss` into `https`) and drops any path and query. A rendering server behind a proxy that mounts it under a path prefix is not supported by the ticket request. A server with no API key has no ticket endpoint: its 404 tells the client to connect with no credential, and the client does not retry.
 
@@ -42,7 +44,7 @@ The server tracks each session in one of three states (`RegionStreamer.ClientSes
 |------|---------|-------------|
 | 4001 | Session limit reached (`maxClientsPerServer`) | `Server full` |
 | 4002 | Text message larger than `maxMessageSizeBytes` (UTF-8 bytes) | `Message size limit exceeded` |
-| 4003 | Missing or wrong `Authorization` header, or the host is blocked | `Unauthorized` or `Too many failed authentication attempts` |
+| 4003 | Missing or wrong `Authorization` header, a missing, expired, spent or unknown ticket, or the host is blocked | `Unauthorized` or `Too many failed authentication attempts` |
 | 1001 | Server stopping | `Server shutdown` |
 | 1011 | An ERROR message could not be serialized | `Internal error` |
 
@@ -427,4 +429,4 @@ client.connect();
 ---
 
 **Document Version:** 1.1.0
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
