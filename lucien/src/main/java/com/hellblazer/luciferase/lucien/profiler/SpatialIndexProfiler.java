@@ -304,8 +304,8 @@ public class SpatialIndexProfiler<Key extends SpatialKey<Key>, ID extends Entity
             if (report.count > 0) {
                 report.totalTimeMillis = TimeUnit.NANOSECONDS.toMillis(totalTimeNanos.get());
                 report.avgTimeMillis = report.totalTimeMillis / (double) report.count;
-                report.minTimeMillis = TimeUnit.NANOSECONDS.toMillis(minTimeNanos.get());
-                report.maxTimeMillis = TimeUnit.NANOSECONDS.toMillis(maxTimeNanos.get());
+                report.minTimeMillis = minTimeNanos.get() / 1_000_000.0;
+                report.maxTimeMillis = maxTimeNanos.get() / 1_000_000.0;
                 
                 // Copy the samples ONCE under the wrapper's monitor, then test emptiness on the copy (eu4dc).
                 // The real fix is making check+copy atomic: the prior code called !samples.isEmpty() and then, in

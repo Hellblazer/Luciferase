@@ -368,11 +368,21 @@ public class DynamicForestManagerTest {
         // Refresh statistics so auto-management can see the entity count
         trees.get(0).refreshStatistics();
         
-        // Wait for auto-management
-        Thread.sleep(500);
-        
+        // Wait for auto-management to record a split. The final tree count is not the evidence: with the default
+        // strategies a split into eight trees of about 1700 entities is followed in the same pass by a merge of
+        // seven of them, so the count at any instant is 1 or 8 depending on where in that cycle the check falls.
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        var splits = 0;
+        while (splits == 0 && System.nanoTime() < deadline) {
+            splits = dynamicManager.getOperationStatistics().values().stream()
+                                   .mapToInt(stats -> (Integer) stats.get("splitCount")).sum();
+            if (splits == 0) {
+                Thread.sleep(20);
+            }
+        }
+
         // Check that forest was managed
-        assertTrue(forest.getTreeCount() > 1, "Forest should have been auto-managed");
+        assertTrue(splits > 0, "Forest should have been auto-managed");
         
         dynamicManager.disableAutoManagement();
     }
