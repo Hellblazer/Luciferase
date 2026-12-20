@@ -282,34 +282,86 @@ class is now 143 s; splitting the next slowest classes would be the remaining le
 The "Report lucien timing" step prints lucien's Reactor Summary time, the summed class time and the slowest
 class in each run's job summary; no pass or fail threshold is attached to it.
 
-Not run: the lab comparison of 15, 6 and 4 forks on a 4-CPU class (summed class time and wall time of the
-lucien module for `-Dtest.forks=15`, `6` and `4`, with the vertex split in place). The command is
-`lab-remote --host qwent -c lab-4c8g -- ./mvnw -B -pl lucien -am test -Dtest.forks=<N>` once per count, run
-by hand. Until it is run, what is known is the 15-fork history of five runs and the 4-fork runs of the pull
-request's own CI, nothing more, and bead Luciferase-aubon stays open.
+**15, 6 and 4 forks on hellmini (Luciferase-aubon).** One run of the lucien module's tests per fork count,
+serial, in one lab grant (`scripts/lucien-fork-comparison.sh`, worktree at 7e75ccea plus that script (committed afterwards as 962f2cb3), 2026-12-20 16:20 to 16:27 UTC,
+`lab-remote --host hellmini -c lab-mac-m`; the grant is 6 cores and 10 GB, the host reports 15 CPUs and was
+busy with other jobs: load average 4.6, 8.3 and 8.4 at the start of the three runs). This is not the 4-vCPU
+class of a GitHub runner, and each count was run once, so a difference of a few seconds is noise.
 
-### Performance-tagged tests have no scheduled run (Luciferase-8znoq.71)
+| Forks | lucien wall (Reactor Summary) | whole command wall | summed class time | longest class |
+|-------|-------------------------------|--------------------|-------------------|---------------|
+| 15 | 1:25 | 88 s | 478 s | `PyramidNeighborVertexReciprocityType7Test` 81 s |
+| 6 | 1:23 | 86 s | 388 s | `PyramidNeighborVertexReciprocityType7Test` 76 s |
+| 4 | 1:31 | 94 s | 359 s | `PyramidNeighborVertexReciprocityType6Test` 70 s |
 
-`git grep -o '@Tag("performance")' -- '*.java'` finds 163 occurrences in 139 files (2026-12-20).
-The default build and CI exclude the tag. No workflow runs `-Pperformance`: `weekly-integration.yml`
-runs failsafe and one oracle class only. So the tagged bounds are unwatched, and some already fail
-(beads uudjf and zxgkf; on a 2-core host five failed: queue ops 193 ms against 50, timeout scaling
-619 ms against 50, topology cycle 1.218 ms against 1, two in `OptimisticMigratorTest`).
+The wall time does not depend on the fork count: 85, 83 and 91 s are inside the noise of a shared host, and
+the module cannot finish before its longest class (70 to 81 s here). The summed class time, which is CPU work
+the 15 forks do while they wait for each other, falls from 478 s to 388 s to 359 s, 25% lower from 15 to 4
+forks. That is the result the lab host gave on 2026-12-19 for the simulation batches (357 s, 185 s, 163 s,
+Luciferase-8rfa8), now for lucien. It supports keeping `-Dtest.forks=4` for the CPU cost and shows no wall-time
+reason for a larger count. It does not give a wall-time gain for a smaller one either. The pull request
+runs of this change measured the runner: lucien 5:11 and 5:02 before the vertex split and 2:40 and 3:37 after it.
 
-Nothing is scheduled by this change. A schedule needs the owner's decision on the host and the
-cadence: the bounds are host-dependent, so a GitHub-hosted runner would produce failures that mean
-nothing, and the owner's rule keeps this off chas. Until that decision, run the group by hand on a lab
-host with the wrapper, from a worktree, and diff the failure list against the previous run:
+### Weekly run of the performance-tagged tests on hellmini (Luciferase-8znoq.71)
+
+`git grep -o '@Tag("performance")' -- '*.java'` finds 163 occurrences in 139 files (2026-12-20). The default
+build and `maven.yml` exclude the tag, and `weekly-integration.yml` runs failsafe and one oracle class only,
+so before this change nothing ran the tagged bounds.
+
+`.github/workflows/weekly-performance.yml` runs them: `./mvnw test -Pperformance -Dtest.forks=4` on the
+self-hosted pool runner (`runs-on: lab-mac-m`, host hellmini, 6 cores and 10 GB, one job at a time),
+Sundays 12:00 UTC and on `workflow_dispatch`, then `scripts/perf_baseline_check.py` against
+`.github/perf-baseline-hellmini.json`. GitHub runs a schedule only from the default branch, so the first run
+happens after the merge to main; no job has run on the pool yet, and the workflow has not run in GitHub
+Actions at all. The commands and the numbers below come from the same commands run through `lab-remote`.
+
+- Triggers are `schedule` and `workflow_dispatch` only, the job has `if: github.repository ==
+  'Hellblazer/Luciferase'` and `permissions: contents: read`, and the default token is the only secret.
+  The repository is public and the runner is self-hosted, so a pull request must not be able to start the
+  job. `scripts/check_selfhosted_workflows.py` fails the compile job of `maven.yml` when any workflow with a
+  self-hosted job has another trigger, no repository condition or other permissions (21 fixture cases in
+  `scripts/test-check-selfhosted-workflows.sh`; it exits 1 when it finds no self-hosted job at all).
+- The job cleans its checkout, uses a Maven repository inside the workspace (`-Dmaven.repo.local`) so it
+  neither reads nor writes the runner user's `~/.m2/repository` that other jobs share, and installs Java
+  through `setup-graalvm` into the tool cache like the other workflows.
+- It records `uptime`, `vm.loadavg`, `memory_pressure` and `vm_stat` at the start into the job summary and
+  into the uploaded artifact (30 days), with the surefire reports, `performance.log` and the comparison
+  output. If the one-minute load at the start is above 12 (`LOAD_ADVISORY_ABOVE`), the comparison is
+  advisory: a slower test is reported and does not fail the run. A new failing test, fewer than 90% of the
+  baseline's executed tests, or a build that does not compile fails the run whatever the load.
+- 60 minutes (`timeout-minutes`): each of the two baseline runs took 9 minutes of test time on hellmini after
+  a build, and a first run starts with an empty Maven repository.
+
+**Baseline.** Two runs on hellmini at lab-mac-m, 2026-12-20, 16:28 and 16:40 UTC, the workflow's command
+(`-Dtest.forks=4`), through `lab-remote --host hellmini -c lab-mac-m`: 3582 tests executed, 19 skipped, 9 min 16 s and
+9 min 17 s. The one-minute load at the start was 7.98 in the first run and 2.49 in the second. The
+summed test time was 1128 s and 1132 s, and no test above one second differed by more than a factor 1.23
+between the runs, so the load of 8 against 2.5 did not move the times; the threshold of 12 is twice the
+grant's six cores and beyond anything measured. 13 tests failed in both runs (the known timing bounds, for
+example `OptimisticMigratorTest.testPerformanceQueueing1000Updates`, `EntityMigrationTimeoutIntegrationTest.testTimeoutPerformanceScalingCheck`,
+`TetreeLocateMethodTest.testPerformanceImprovement`, the `DSOCPerformance*` tests), two failed only in the first
+run and two only in the second (`TetreeCreationPerformanceTest.testCreationMemoryUsage`,
+`PerformanceRegressionTest.testPerformance1000QueueOps`), so a test that fails once is not by itself a new
+regression of the code. The committed baseline therefore lists the 17 tests that failed in either run as known
+failing and takes the larger of the two times per test. It was written with
+`scripts/perf_baseline_check.py --root RUN1 --root RUN2 --write-baseline FILE` (the script accepts several
+roots) and carries its host, class, command, commit and dates in its `about` text. It is valid for hellmini at
+lab-mac-m only: do not replace it with a baseline from another host or class. Compared with either run, the
+baseline reports `findings: none`.
+
+The beads that own the failing bounds (uudjf, zxgkf) are not fixed by this change; the weekly run lists them
+as known failing every week. `scripts/perf_baseline_check.py` (36 fixture cases) exits 1 below
+`ceil(0.9 * the baseline's test count)` executed tests, so a run that selected little cannot pass; `--fail` makes a new failing or
+a slower test exit 1.
+
+Run it by hand the same way:
 
 ```
-lab-remote --host hellmini -c lab-mac-m --fetch performance-reports -- sh -c './mvnw -batch-mode test -Pperformance -Dsurefire.rerunFailingTestsCount=0 -Dmaven.test.failure.ignore=true > performance.log 2>&1; mkdir -p performance-reports && for d in */target/surefire-reports; do mkdir -p performance-reports/$d && cp $d/TEST-*.xml performance-reports/$d/; done'
+lab-remote --host hellmini -c lab-mac-m --fetch performance-reports -- sh -c './mvnw -batch-mode test -Pperformance -Dtest.forks=4 -Dsurefire.rerunFailingTestsCount=0 -Dmaven.test.failure.ignore=true > performance.log 2>&1; mkdir -p performance-reports && for d in */target/surefire-reports; do mkdir -p performance-reports/$d && cp $d/TEST-*.xml performance-reports/$d/; done'
 ```
 
-`--host hellmini` is explicit on purpose: with `--host` left off the run can land on chas.
-
-`scripts/perf_baseline_check.py` reads the reports of such a run (`--root performance-reports`) and compares each test's time with a committed baseline taken on the same host. It is report-only by default; `--fail` makes a new failing test or a slower test exit 1. It exits 1 whatever the flag when fewer than `--min-executed` tests executed. With `--baseline` the default minimum is 90% of the baseline's test count (rounded up), so a run of 1 test against a baseline of 500 fails; without a baseline it is 1, and an explicit `--min-executed` overrides both. `--write-baseline FILE` writes the baseline from a run. Fixtures: `scripts/test-perf-baseline-check.sh` (33 cases). No baseline is committed yet: it needs one run on the chosen host.
-
-A scheduled run waits for the owner's choice of host and cadence.
+`--host hellmini` is explicit on purpose: with `--host` left off the run can land on chas, and the class is
+`lab-mac-m` because `lab-m` is a Linux class.
 
 ### Workflow changes of 2026-12-20
 
@@ -323,6 +375,7 @@ A scheduled run waits for the owner's choice of host and cadence.
   is set), so the merge-push is the only run of the merged tree, and it seeds the cache that pull requests
   restore from.
 - `cache-cleanup.yml`: deletes a pull request's caches when it closes (`actions: write`, nothing else).
+- `weekly-performance.yml` (new): the weekly `-Pperformance` run on the self-hosted hellmini pool, described in the section above. It runs once a week on the pool, which is outside GitHub's runner minutes.
 - `gpu-shader-validation.yml`: no run on pushes to feature branches (the pull request run tests the same
   tree); concurrency group; the best-effort ESVT step failed with "No tests matching pattern" in module
   `common` in each of the four runs read (2026-12-18 and 19), so those runs never executed the test; it now
