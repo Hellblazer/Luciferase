@@ -34,9 +34,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * in {@link TetreeConnectivity#FACE_CORNERS}).
  *
  * <p>This guards against the latent defect documented in RDR-014 F4: the {@code TetreeNeighborFinder}
- * previously carried a WRONG inline edge->face table (e.g. edge 0 -> {0,2} instead of {2,3}). Both
- * {@code TetreeNeighborFinder} and {@code TetreeNeighborDetector} now consume {@code TetreeConnectivity.EDGE_FACES};
- * this test pins it to the geometry.
+ * previously carried a WRONG inline edge->face table (e.g. edge 0 -> {0,2} instead of {2,3}). Since
+ * Luciferase-bhofo no production code reads {@code TetreeConnectivity.EDGE_FACES}; the two table tests
+ * ({@code edgeFacesMatchesGeometricDerivation}, {@code edgeFacesEqualsAuthoritativeF4Table}) are the table's only
+ * guard. {@code findEdgeNeighborFanContainsTheBoundingFaceNeighboursAndEveryMemberCarriesTheEdge} does not read it.
  *
  * @author hal.hildebrand
  */
@@ -107,17 +108,14 @@ class EdgeFaceTableParityTest {
     }
 
     /**
-     * Behavioral tripwire for the LIVE same-level edge-neighbor path (RDR-014 F4). Phase 0 corrects the
-     * table that {@code findEdgeNeighbors} actually consumes on the production same-level path (the
-     * cross-level helpers are still empty stubs in this phase, so the method's output is exactly the
-     * same-level face-neighbor set across the edge's two bounding faces). This test re-derives the two
-     * bounding faces INDEPENDENTLY from {@code FACE_CORNERS} and asserts the live method's output equals
-     * the face neighbors across those geometrically-correct faces. It FAILS against the old, wrong inline
-     * table (e.g. edge 0 there used faces {0,2} instead of {2,3}), so it is a real guard for the behavior
-     * change this phase introduces — not a tautology against the table.
+     * What this checks: the face neighbours across the two faces that bound an edge (derived here from
+     * {@code FACE_CORNERS}) are members of {@code findEdgeNeighbors}' same-level fan, and every member of the fan
+     * carries both endpoints of the edge. It does NOT guard the {@code EDGE_FACES} table: the finder no longer
+     * reads it (the fan comes from {@code TetLatticeStar}), so a wrong table would not fail this test. The two
+     * table tests above are that guard. The exact fan is pinned by {@code TetreeFinderLatticeStarTest}.
      */
     @Test
-    void findEdgeNeighborsUsesGeometricallyCorrectFaces() {
+    void findEdgeNeighborFanContainsTheBoundingFaceNeighboursAndEveryMemberCarriesTheEdge() {
         var finder = new TetreeNeighborFinder();
         // Interior tet (all 4 faces have distinct same-level neighbors — cf. TetreeNeighborFinderTest).
         int cellSize = Constants.lengthAtLevel((byte) 3);
@@ -140,19 +138,26 @@ class EdgeFaceTableParityTest {
                 }
             }
 
-            // This test validates the same-level edge->face mapping. Since RDR-014 Phase 2, findEdgeNeighbors
-            // also returns the ±1 cross-level adjacency ring; restrict to the same-level slice so the assertion
-            // still pins exactly the edge->face table (the cross-level ring is covered by TetreeEdgeNeighborTest).
+            // Restrict to the same-level slice: findEdgeNeighbors also returns the +-1 cross-level rings.
             Set<Object> actual = new HashSet<>();
             for (var k : finder.findEdgeNeighbors(tet.tmIndex(), e)) {
                 if (Tet.tetrahedron(k).l() == tet.l()) {
                     actual.add(k);
                 }
             }
-            assertEquals(expected, actual,
-                         "findEdgeNeighbors(edge " + e + ", v" + va + "-v" + vb + ") same-level slice must equal "
-                         + "the face neighbors across the geometrically-derived bounding faces; a mismatch means "
-                         + "the live path is using a wrong edge->face mapping");
+            // The bounding-face neighbours (edge faces derived from FACE_CORNERS above) are in the fan.
+            assertTrue(actual.containsAll(expected),
+                       "findEdgeNeighbors(edge " + e + ", v" + va + "-v" + vb + ") same-level slice must contain "
+                       + "the face neighbors across the geometrically-derived bounding faces");
+            // Every member of the fan carries both endpoints of the edge.
+            var pa = tet.coordinates()[va];
+            var pb = tet.coordinates()[vb];
+            for (var k : actual) {
+                var member = Tet.tetrahedron((TetreeKey<?>) k);
+                assertTrue(CrossLevelNeighborOracle.hasVertex(member, pa)
+                           && CrossLevelNeighborOracle.hasVertex(member, pb),
+                           "edge " + e + " neighbor " + k + " does not carry both endpoints of the edge");
+            }
             anyNonEmpty |= !actual.isEmpty();
         }
         assertTrue(anyNonEmpty,
