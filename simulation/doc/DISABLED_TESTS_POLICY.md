@@ -8,7 +8,7 @@
 
 On 2026-12-18 the simulation test tree had:
 
-- 31 `@DisabledIfEnvironmentVariable(named = "CI", ...)` annotations in 21 test files, counted with the pattern `scripts/check_ci_coverage.py` uses (`CI_GATE`, applied to the source with comments removed). `TwoNodeExampleTest` lost its gate under Luciferase-8znoq.59. These tests run locally and are skipped in CI.
+- 27 `@DisabledIfEnvironmentVariable(named = "CI", ...)` annotations in 19 test files, counted with the pattern `scripts/check_ci_coverage.py` uses (`CI_GATE`, applied to the source with comments removed). `TwoNodeExampleTest` lost its gate under Luciferase-8znoq.59. These tests run locally and are skipped in CI.
 - 3 `@Disabled` annotations, all on manual benchmarks. They run through `main()` or with JUnit's condition override.
 
 ## Policy
@@ -34,7 +34,7 @@ Manual benchmarks use class- or method-level `@Disabled` with a reason that says
 
 ## Inventory
 
-The 21 files that carry `@DisabledIfEnvironmentVariable`, relative to `simulation/src/test/java/com/hellblazer/luciferase/simulation/`:
+The 19 files that carry `@DisabledIfEnvironmentVariable`, relative to `simulation/src/test/java/com/hellblazer/luciferase/simulation/`:
 
 ```
 animation/VolumeAnimatorGhostTest.java
@@ -46,11 +46,9 @@ bubble/SimulationBubbleTest.java
 causality/EntityMigrationStateMachineConcurrencyTest.java
 causality/EntityMigrationTimeoutIntegrationTest.java
 distributed/grid/GridMultiBubbleSimulationTest.java
-distributed/grid/MultiBubbleGhostSyncTest.java
 distributed/grid/MultiBubbleLoadTest.java
 distributed/grid/PerformanceBenchmark.java
 distributed/integration/GCPauseMeasurementTest.java
-distributed/integration/HeapMonitorTest.java
 distributed/migration/MigrationOracleTest.java
 distributed/migration/OptimisticMigratorTest.java
 distributed/network/FailureRecoveryTest.java

@@ -9,9 +9,9 @@
 package com.hellblazer.luciferase.simulation.distributed.grid;
 
 import com.hellblazer.luciferase.simulation.config.WorldBounds;
+import com.hellblazer.luciferase.simulation.ghost.GhostBoundarySync;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -27,10 +27,6 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * @author hal.hildebrand
  */
-@DisabledIfEnvironmentVariable(
-    named = "CI",
-    matches = "true",
-    disabledReason = "Class-level gate: every test uses Thread.sleep(<small-ms>) waiting for ghost-sync propagation. Simulation ticks at 16ms but CI scheduling can starve them, breaking timing-bounded ghost-arrival assertions. testDiagonalGhostSync has already failed once; the rest of the class shares the same shape and is preemptively gated to break the per-round whack-a-mole cycle. Local dev coverage retained.")
 class MultiBubbleGhostSyncTest {
 
     private static final Logger log = LoggerFactory.getLogger(MultiBubbleGhostSyncTest.class);
@@ -57,16 +53,7 @@ class MultiBubbleGhostSyncTest {
         var bubble = simulation.getBubble(new BubbleCoordinate(0, 0));
         bubble.addEntity("entity-1", new Point3f(95f, 50f, 50f), null);
 
-        simulation.start();
-
-        // Run for a few ticks to allow ghost sync
-        try {
-            Thread.sleep(100);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-
-        simulation.stop();
+        driveTicks(6);  // about 100 ms at 16 ms per tick
 
         // Verify ghost count > 0 (entity near boundary should generate ghosts)
         int ghostCount = simulation.getGhostCount();
@@ -86,13 +73,7 @@ class MultiBubbleGhostSyncTest {
         var bubble = simulation.getBubble(new BubbleCoordinate(0, 0));
         bubble.addEntity("entity-1", new Point3f(95f, 50f, 50f), null);
 
-        simulation.start();
-        try {
-            Thread.sleep(100);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-        simulation.stop();
+        driveTicks(6);  // about 100 ms at 16 ms per tick
 
         // Verify neighbor bubble (0,1) received ghosts
         var entities = simulation.getAllEntities();
@@ -118,13 +99,7 @@ class MultiBubbleGhostSyncTest {
         var bubble = simulation.getBubble(new BubbleCoordinate(0, 0));
         bubble.addEntity("corner-entity", new Point3f(95f, 95f, 50f), null);
 
-        simulation.start();
-        try {
-            Thread.sleep(100);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-        simulation.stop();
+        driveTicks(6);  // about 100 ms at 16 ms per tick
 
         // Count ghosts in the 3 neighbors
         var entities = simulation.getAllEntities();
@@ -152,13 +127,7 @@ class MultiBubbleGhostSyncTest {
         var bubble = simulation.getBubble(new BubbleCoordinate(1, 0));
         bubble.addEntity("edge-entity", new Point3f(95f, 150f, 50f), null);
 
-        simulation.start();
-        try {
-            Thread.sleep(100);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-        simulation.stop();
+        driveTicks(6);  // about 100 ms at 16 ms per tick
 
         var entities = simulation.getAllEntities();
         long ghostCount = entities.stream()
@@ -184,13 +153,7 @@ class MultiBubbleGhostSyncTest {
         var bubble = simulation.getBubble(new BubbleCoordinate(1, 1));
         bubble.addEntity("interior-entity", new Point3f(150f, 150f, 50f), null);
 
-        simulation.start();
-        try {
-            Thread.sleep(100);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-        simulation.stop();
+        driveTicks(6);  // about 100 ms at 16 ms per tick
 
         // Center entity not near any boundary - no ghosts expected
         int ghostCount = simulation.getGhostCount();
@@ -209,14 +172,7 @@ class MultiBubbleGhostSyncTest {
         var bubble = simulation.getBubble(new BubbleCoordinate(0, 0));
         bubble.addEntity("temp-entity", new Point3f(95f, 50f, 50f), null);
 
-        simulation.start();
-
-        // Run for 100ms (about 6 ticks @ 16.67ms/tick)
-        try {
-            Thread.sleep(100);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        driveTicks(1);   // the ghost is created in this tick's bucket
 
         int initialGhosts = simulation.getGhostCount();
         assertTrue(initialGhosts > 0, "Should have ghosts initially");
@@ -224,19 +180,15 @@ class MultiBubbleGhostSyncTest {
         // Remove entity
         bubble.removeEntity("temp-entity");
 
-        // Wait for TTL to expire (GhostBoundarySync.GHOST_TTL_BUCKETS = 5 buckets)
-        // At 100ms/bucket, 5 buckets = 500ms
-        // We use bucket-based TTL, so wait ~600ms to ensure expiration
-        try {
-            Thread.sleep(600);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-
-        simulation.stop();
+        // A tick is one bucket. Removing the entity does not remove its ghost: the ghost is held until the TTL has
+        // passed, so it is still there one bucket short of GHOST_TTL_BUCKETS after the first tick that made it.
+        driveTicks(GhostBoundarySync.GHOST_TTL_BUCKETS - 2);
+        assertTrue(simulation.getGhostCount() > 0, "A ghost outlives its entity until the TTL has passed");
+        driveTicks(4);
 
         // Ghosts should have expired
         int finalGhosts = simulation.getGhostCount();
+        assertEquals(0, finalGhosts, "Ghosts should expire after TTL");
         assertTrue(finalGhosts < initialGhosts,
             "Ghosts should expire after TTL (initial=" + initialGhosts + ", final=" + finalGhosts + ")");
 
@@ -258,13 +210,7 @@ class MultiBubbleGhostSyncTest {
             bubble.addEntity("entity-" + i, new Point3f(95f, 50f + i * 0.01f, 50f), null);
         }
 
-        simulation.start();
-        try {
-            Thread.sleep(200);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-        simulation.stop();
+        driveTicks(12);  // about 200 ms at 16 ms per tick
 
         // Total ghosts should not exceed MAX_GHOSTS_PER_NEIGHBOR (1000) per neighbor
         int ghostCount = simulation.getGhostCount();
@@ -277,10 +223,6 @@ class MultiBubbleGhostSyncTest {
     }
 
     @Test
-    @DisabledIfEnvironmentVariable(
-        named = "CI",
-        matches = "true",
-        disabledReason = "Flaky: 100ms Thread.sleep is too tight for diagonal ghost propagation under GitHub Actions Ubuntu runner load (simulation ticks every 16ms but CI scheduler can starve them). Local dev coverage retained.")
     void testDiagonalGhostSync() {
         var config = GridConfiguration.DEFAULT_2X2;
         var worldBounds = new WorldBounds(0f, 400f);
@@ -291,13 +233,7 @@ class MultiBubbleGhostSyncTest {
         var bubble = simulation.getBubble(new BubbleCoordinate(0, 0));
         bubble.addEntity("diagonal-entity", new Point3f(100f, 100f, 50f), null);
 
-        simulation.start();
-        try {
-            Thread.sleep(100);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-        simulation.stop();
+        driveTicks(6);  // about 100 ms at 16 ms per tick
 
         // Check diagonal neighbor (1,1) for ghosts
         var entities = simulation.getAllEntities();
@@ -329,13 +265,7 @@ class MultiBubbleGhostSyncTest {
             }
         }
 
-        simulation.start();
-        try {
-            Thread.sleep(150);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-        simulation.stop();
+        driveTicks(9);  // about 150 ms at 16 ms per tick
 
         // Verify ghosts exist
         int ghostCount = simulation.getGhostCount();
@@ -366,13 +296,7 @@ class MultiBubbleGhostSyncTest {
         var bubble = simulation.getBubble(new BubbleCoordinate(0, 0));
         bubble.addEntity("test-entity", new Point3f(95f, 50f, 50f), null);
 
-        simulation.start();
-        try {
-            Thread.sleep(100);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-        simulation.stop();
+        driveTicks(6);  // about 100 ms at 16 ms per tick
 
         int ghostCount = simulation.getGhostCount();
         assertTrue(ghostCount > 0, "Ghost count should be > 0 after adding boundary entity");
@@ -391,13 +315,7 @@ class MultiBubbleGhostSyncTest {
         var bubble = simulation.getBubble(new BubbleCoordinate(0, 0));
         bubble.addEntity("center-entity", new Point3f(50f, 50f, 50f), null);
 
-        simulation.start();
-        try {
-            Thread.sleep(100);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-        simulation.stop();
+        driveTicks(6);  // about 100 ms at 16 ms per tick
 
         int ghostCount = simulation.getGhostCount();
         assertEquals(0, ghostCount, "Center entity should not generate ghosts");
@@ -415,13 +333,7 @@ class MultiBubbleGhostSyncTest {
         var bubble = simulation.getBubble(new BubbleCoordinate(0, 0));
         bubble.addEntity("health-test", new Point3f(95f, 50f, 50f), null);
 
-        simulation.start();
-        try {
-            Thread.sleep(100);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-        simulation.stop();
+        driveTicks(6);  // about 100 ms at 16 ms per tick
 
         // GhostLayerHealth tracks discovered neighbors
         // In 2x2 grid, corner cell (0,0) has 3 neighbors
@@ -443,13 +355,7 @@ class MultiBubbleGhostSyncTest {
         var bubble = simulation.getBubble(new BubbleCoordinate(0, 0));
         bubble.addEntity("tracker-test", new Point3f(95f, 50f, 50f), null);
 
-        simulation.start();
-        try {
-            Thread.sleep(100);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-        simulation.stop();
+        driveTicks(6);  // about 100 ms at 16 ms per tick
 
         // ExternalBubbleTracker records ghost interactions
         // (Full verification requires exposing tracker, this test ensures no crashes)
@@ -469,16 +375,7 @@ class MultiBubbleGhostSyncTest {
         var bubble = simulation.getBubble(new BubbleCoordinate(0, 0));
         bubble.addEntity("long-run-entity", new Point3f(95f, 50f, 50f), null);
 
-        simulation.start();
-
-        // Run for ~60 ticks (1 second @ 16.67ms/tick)
-        try {
-            Thread.sleep(1000);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-
-        simulation.stop();
+        driveTicks(62);  // about 1000 ms at 16 ms per tick
 
         // Verify no ghost accumulation (should stay bounded by TTL)
         int ghostCount = simulation.getGhostCount();
@@ -504,12 +401,7 @@ class MultiBubbleGhostSyncTest {
         // Add entity in center (no ghosts initially)
         bubble.addEntity("moving-entity", new Point3f(50f, 50f, 50f), null);
 
-        simulation.start();
-        try {
-            Thread.sleep(50);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        driveTicks(3);
 
         int initialGhosts = simulation.getGhostCount();
         assertEquals(0, initialGhosts, "Center entity should have no ghosts");
@@ -517,17 +409,18 @@ class MultiBubbleGhostSyncTest {
         // Move entity to boundary
         bubble.updateEntityPosition("moving-entity", new Point3f(95f, 50f, 50f));
 
-        try {
-            Thread.sleep(100);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-
-        simulation.stop();
+        driveTicks(6);
 
         int finalGhosts = simulation.getGhostCount();
         assertTrue(finalGhosts > 0, "Moving to boundary should create ghosts");
 
         log.info("testGhostUpdateOnEntityMove: initial={}, final={}", initialGhosts, finalGhosts);
+    }
+
+    /** Drive {@code ticks} ticks on this thread: no timer, no sleeping (a tick is one ghost bucket). */
+    private void driveTicks(int ticks) {
+        for (int i = 0; i < ticks; i++) {
+            simulation.tick();
+        }
     }
 }

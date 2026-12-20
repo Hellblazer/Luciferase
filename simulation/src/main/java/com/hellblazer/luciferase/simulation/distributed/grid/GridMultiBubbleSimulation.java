@@ -458,7 +458,12 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
         );
     }
 
-    private void tick() {
+    /**
+     * Run one tick now, on the calling thread. {@link #start()} schedules this at a fixed rate; a test drives it
+     * directly to get a reproducible number of ticks without a timer or a sleep. It does not start the simulation
+     * and does not give the entities their initial velocities ({@code start()} does).
+     */
+    void tick() {
         try {
             long startNs = clock.nanoTime();
             float deltaTime = DEFAULT_TICK_INTERVAL_MS / 1000.0f;

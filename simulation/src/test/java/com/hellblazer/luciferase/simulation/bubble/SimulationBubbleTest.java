@@ -128,6 +128,51 @@ class SimulationBubbleTest {
         assertTrue(anyMoved, "At least one entity should have moved");
     }
 
+    /**
+     * The store refuses a position it cannot index (Luciferase-bh09s). The tick must isolate that per entity, as
+     * EntityPhysicsManager does: the refused entity stays where it was and the others move.
+     */
+    @Test
+    void aRefusedPositionStopsOnlyThatEntity() throws Exception {
+        // World bounds that allow negative coordinates, which the index refuses
+        var worldBounds = new WorldBounds(-100.0f, 300.0f);
+        var pushLeft = new EntityBehavior() {
+            @Override
+            public javax.vecmath.Vector3f computeVelocity(String entityId, Point3f position,
+                                                          javax.vecmath.Vector3f velocity, EnhancedBubble b,
+                                                          float deltaTime) {
+                return new javax.vecmath.Vector3f(-50f, 0f, 0f);
+            }
+
+            @Override
+            public float getAoiRadius() {
+                return 10f;
+            }
+
+            @Override
+            public float getMaxSpeed() {
+                return 50f;
+            }
+        };
+        var small = new EnhancedBubble(java.util.UUID.randomUUID(), (byte) 10, 16L);
+        try {
+            small.addEntity("edge", new Point3f(5f, 100f, 100f), null);     // moves to x = -20: refused
+            small.addEntity("inner", new Point3f(150f, 100f, 100f), null);
+            simulation = new SimulationBubble(small, pushLeft, 16, worldBounds);
+
+            simulation.step(0.5f);   // moves each entity 25 to the left: edge to -20 (refused), inner to 125
+
+            var positions = capturePositions(small);
+            assertEquals(new Point3f(5f, 100f, 100f), positions.get("edge"), "the refused entity stays where it was");
+            assertEquals(new Point3f(125f, 100f, 100f), positions.get("inner"), "the other entity still moves");
+            assertEquals(1, simulation.getMetrics().getTotalTicks(), "the tick completed");
+        } finally {
+            simulation.shutdown();
+            simulation = null;
+            small.close();
+        }
+    }
+
     @Test
     void testEntitiesStayInBounds() throws Exception {
         var worldBounds = new WorldBounds(0.0f, 200.0f);  // [0, 200] bounds
@@ -263,10 +308,6 @@ class SimulationBubbleTest {
     }
 
     @Test
-    @DisabledIfEnvironmentVariable(
-        named = "CI",
-        matches = "true",
-        disabledReason = "Flaky: tick-count assertion depends on wall-clock scheduling; CI runners cannot guarantee multi-tick progress in the test's polling window. Local dev coverage retained.")
     void testFlockingBehaviorIntegration() throws Exception {
         // Create bubble with more entities for flocking
         var flockBubble = TestBubbleFactory.createTestBubble(20, new Random(42));
@@ -284,19 +325,20 @@ class SimulationBubbleTest {
 
         simulation = new SimulationBubble(flockBubble, behavior);
 
-        simulation.start();
-        Thread.sleep(300);  // Let flocking behavior evolve
-        simulation.stop();
+        var initialPositions = capturePositions(flockBubble);
+
+        // Drive the ticks (about 300 ms at 16 ms per tick) instead of starting the timer and sleeping
+        for (int i = 0; i < 20; i++) {
+            simulation.step(0.016f);
+        }
 
         // Verify entities moved (flocking should cause movement)
         var entities = flockBubble.getAllEntityRecords();
-        assertTrue(entities.size() > 0, "Should have entities");
+        assertEquals(20, entities.size(), "Should still have its entities");
+        assertNotEquals(initialPositions, capturePositions(flockBubble), "flocking should have moved the entities");
 
         // Verify tick count
-        assertTrue(simulation.getTickCount() > 10, "Should have executed multiple ticks");
-
-        System.out.println("Flocking simulation: " + simulation.getTickCount() +
-                           " ticks, " + entities.size() + " entities");
+        assertEquals(20, simulation.getMetrics().getTotalTicks(), "Should have executed the 20 ticks driven");
     }
 
     @Test
@@ -433,7 +475,7 @@ class SimulationBubbleTest {
         }
 
         simulation.start();
-        Thread.sleep(100);  // Let simulation run for a bit
+        awaitTicks(simulation, 3);  // Let simulation run for a bit
 
         // Simulate entity churn: remove old entities and add new ones
         for (int cycle = 0; cycle < 5; cycle++) {
@@ -449,7 +491,8 @@ class SimulationBubbleTest {
                                 new Point3f(100 + i * 10, 100, 100), null);
             }
 
-            Thread.sleep(100);  // Let entities be processed
+            // Let entities be processed: at least two ticks run on this cycle's entities
+            awaitTicks(simulation, simulation.getMetrics().getTotalTicks() + 2);
         }
 
         simulation.stop();
