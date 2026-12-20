@@ -1,49 +1,70 @@
-# Disabled Tests Policy - Simulation Module
+# Disabled Tests Policy
 
 **Last Updated**: 2026-12-20
-**Status**: Current. The inventory is `.github/ci-gated-tests.json`, generated from the test sources and checked by `scripts/check_ci_coverage.py`.
-**Scope**: Simulation module. The project-wide policy is in [TEST_FRAMEWORK_GUIDE.md](../../TEST_FRAMEWORK_GUIDE.md#flaky-test-handling).
+**Status**: Current. The inventory is `.github/ci-gated-tests.json`, generated from the test sources and checked by `scripts/check_ci_coverage.py` (check 13).
+**Scope**: Every module. The project-wide policy is in [TEST_FRAMEWORK_GUIDE.md](../../TEST_FRAMEWORK_GUIDE.md#flaky-test-handling) and in CLAUDE.md, "Timing-Dependent and Flaky Tests".
 
 ## Summary
 
-On 2026-12-20 the simulation test tree had 36 `@DisabledIfEnvironmentVariable(named = "CI", ...)` annotations in 26 test files, and one more file that reads the `CI` environment variable itself. Across all modules the inventory holds 76 files: simulation 27, render 23, lucien 15, portal 10, common 1 (78 annotations and 46 reads of `CI` or `GITHUB_ACTIONS`). These tests run locally and are skipped in CI. 3 `@Disabled` annotations remain, all on manual benchmarks; they run through `main()` or with JUnit's condition override.
+A test does not execute in CI when it carries a `@DisabledIfEnvironmentVariable(named = "CI")`, an unconditional `@Disabled`, an `@EnabledIfEnvironmentVariable` for a variable CI does not set (`RUN_GPU_TESTS`), or `@RequiresJavaFX`, or when it reads `CI` or `GITHUB_ACTIONS` itself and returns early. On 2026-12-20 the inventory held 72 files: render 42, simulation 13, portal 10, lucien 6, common 1. They carry 23 `@DisabledIfEnvironmentVariable(named = "CI")` annotations, 8 reads of `CI`, 30 `@Disabled`, 160 `@EnabledIfEnvironmentVariable` (almost all in the GPU classes of render) and 3 `@RequiresJavaFX`.
+
+Every entry has a `decision` that starts with `accepted:` and says why the test may stay out of CI. A test that can run in CI is fixed and leaves the list: a timing bound takes `@Tag("performance")`, a sleep becomes a latch or a long poll, a random failure source gets a seed. Luciferase-8znoq.61 fixed the ones the 2026-12-20 review named and removed 24 gates that the tag or an exclude already made redundant.
 
 ## Inventory and its check
 
-`.github/ci-gated-tests.json` lists every test source file, in every module, that skips itself under CI, with the number of annotations, the number of reads of `CI` or `GITHUB_ACTIONS`, and each annotation's `disabledReason`. `scripts/check_ci_coverage.py` (run first in the compile job of `maven.yml`) regenerates the list from the sources and fails when a file is missing from the inventory, is listed but no longer gated, or has a different count or reason, and when a `@DisabledIfEnvironmentVariable(named = "CI")` has no `disabledReason`. After adding or changing a gate run:
+`.github/ci-gated-tests.json` lists every test source file, in every module, with a test that does not execute in CI. Each entry has the counts per kind (`annotations`, `env_reads`, `disabled`, `enabled_if_env`, `requires_javafx`), the reason text of each annotation in source order, and the hand-written `decision`. `scripts/check_ci_coverage.py` (run first in the compile job of `maven.yml`) regenerates the facts from the sources and fails when a file is missing from the inventory, is listed but has nothing left to skip, has a different count or reason, has no decision, or has a `@DisabledIfEnvironmentVariable(named = "CI")` without a `disabledReason`. After adding or changing a gate run:
 
 ```bash
 scripts/check-ci-coverage.sh --write-ci-gates
 ```
 
-and commit the file. The list is also how to find the reasons: read the `reasons` of an entry, or `grep -rn -A3 "@DisabledIfEnvironmentVariable" simulation/src/test/java`.
+It keeps the decision of each entry, drops entries whose tests no longer skip, and lists the entries that still need a decision. Add the decision (`"accepted: <why>"`) by hand and commit the file.
 
 ## Policy
 
-A test may be skipped in CI with `@DisabledIfEnvironmentVariable` when its result depends on the runner: probabilistic failure injection or GC behavior. The `disabledReason` must say which of these applies.
+A test may be skipped in CI with `@DisabledIfEnvironmentVariable` when it needs something the runner cannot supply (a GPU, a display, child JVMs the weekly run covers) or when its failure comes from inherent non-determinism that is not a timing bound, such as random failure injection or packet loss. The `disabledReason` says which. Seed the generator first: a seeded `Random` or `FakeNetworkChannel.setSeed` makes the failure sequence reproducible and the test runs everywhere.
 
-An assertion on wall-clock time, throughput or a heap or other host-dependent resource bound carries `@Tag("performance")`, which the default build and CI exclude and `-Pperformance` runs (Luciferase-8znoq.56, owner decision of 2026-12-17). It needs no CI skip: the tag already keeps it out of the PR build (`maven.yml`); the weekly workflow runs one tagged class by name. A test that also checks correctness is split in two: the correctness half stays in the default run and in CI, the timing half is tagged. A `@Timeout` that only guards against a hang is not a performance assertion; give it a limit far above the expected run time (60 s for the 5 s guards).
+An assertion on wall-clock time, throughput or a heap or other host-dependent resource figure, including a heap or GC figure, carries `@Tag("performance")`, which the default build and CI exclude and `-Pperformance` runs (Luciferase-8znoq.56, owner decision of 2026-12-17). It needs no CI skip. A test that also checks correctness is split in two: the correctness half stays in the default run and in CI, the timing half is tagged. A `@Timeout` that only guards against a hang is not a performance assertion; give it 60 s.
 
-Eight tests that were already CI-skipped for a timing or heap reason now carry both the tag and the skip, and the skip is redundant there: `VolumeAnimatorGhostTest.testNoPerformanceRegression`, `FourBubbleGridMigrationTest.testGridPerformance`, `GridMultiBubbleSimulationTest.testRunFor100Ticks`, `SimulationBubblePerformanceTest.benchmarkSingleBubblePerformance`, `MultiBubbleSimulationTest.testMemoryStability_1000Ticks_Under100mbGrowth`, `MultiBubbleSimulationTest.testLargePopulation_500Entities_deterministicConservation`, `EntityMigrationTimeoutIntegrationTest.testTimeoutPerformanceScalingCheck`, and `EntityRetentionTest.testPerformance1000Entities` (its class is skipped in CI for a hang reason as well, so that gate stays).
+A test that waits for another thread polls with a deadline of 10 s or uses a latch; it does not sleep a fixed interval and then assert. A test that needs a fixed clock uses `TestClock` ([H3_DETERMINISM_EPIC.md](H3_DETERMINISM_EPIC.md)).
 
-```java
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-    disabledReason = "Flaky: probabilistic test with 30% packet loss")
-@Test
-void testFailureRecovery() {
-    // Runs locally, skipped in CI
-}
+The multiprocess integration tests (`simulation/src/integration-test`) are skipped in the PR build and run once a week by `.github/workflows/weekly-integration.yml` through failsafe with `CI=false`. A failure there fails the weekly run.
+
+## `@Disabled` sites
+
+Unconditional `@Disabled` annotations are listed here with their reasons; the inventory holds the same text. List them with the scan that the inventory uses (comments and string contents ignored):
+
+```bash
+python3 -I -c "import json; d = json.load(open('.github/ci-gated-tests.json'))['files']; print(sum(v['disabled'] for v in d.values()), 'sites in', sum(1 for v in d.values() if v['disabled']), 'files')"
 ```
 
-A test that only needs a fixed clock should use `TestClock` instead of a CI skip. Clock injection is described in [H3_DETERMINISM_EPIC.md](H3_DETERMINISM_EPIC.md).
+or, for a rough text search that also finds imports and comments: `git grep -nE '@(org\.junit\.jupiter\.api\.)?Disabled\b' -- '*.java'`.
 
-Manual benchmarks use class- or method-level `@Disabled` with a reason that says how to run them.
+On 2026-12-20 there were 30 sites in 22 files:
 
-The three `@Disabled` benchmarks:
-
-- `von/SpatialNeighborIndexBaselineBenchmark.java` (JMH benchmark, run manually)
-- `von/TetreeKNearestColdCacheBenchmark.java` (JMH benchmark, run manually)
-- `animation/VolumeAnimatorBenchmark.java` (performance benchmark, run manually)
+| Module | File | Sites | Reason |
+| --- | --- | --- | --- |
+| lucien | `PhaseA2FaultTolerantDistributedForestTest.java` | 1 | Failover coordinator not yet implemented |
+| lucien | `DSOCBenchmarkRunner.java` | 1 | Manual benchmark - run explicitly when needed |
+| lucien | `DSOCPerformanceBenchmark.java` | 1 | JMH benchmark - run manually |
+| lucien | `BeyRefinementValidationTest.java` | 1 | t8code has known parent-child consistency issues |
+| lucien | `TetGeometricSubdivisionTest.java` | 2 | t8code geometric subdivision has known containment issues |
+| lucien | `TetreeSFCRayTraversalTest.java` | 1 | Performance tests disabled in CI - enable manually for benchmarking |
+| portal | `ConcurrentAccessTest.java` | 1 | Flaky concurrent test: Race condition where one of five concurrent sessions intermittently fails under load |
+| render | `BatchKernelValidationTest.java` | 1 | ByteBuffer epsilon tolerance comparison needs refinement - skipping for now |
+| render | `DAGTraversalCorrectnessTest.java` | 2 | Tree depth calculation has issues with complex tree structures in test infrastructure |
+| render | `GPUAddressingModeTest.java` | 4 | GPU tests require OpenGL context and OpenCL hardware not available in CI; GPU tests require OpenCL hardware not available in CI |
+| render | `ESVOAlgorithmValidationTest.java` | 1 | Pending gpu-framework integration - OpenCL not functional on Apple Silicon |
+| render | `ESVOCrossValidationTest.java` | 3 | GPU context methods not available in base class |
+| render | `Phase5a5BenchmarkTest.java` | 2 | CameraMovementScene generates identical static frames — cache-hit/invalidation assertions require real camera movement; see CameraMovementScene.generateFrames() TODO |
+| simulation | `VolumeAnimatorBenchmark.java` | 1 | Performance benchmarks - run manually |
+| simulation | `MultiBubbleSimulationGhostSyncTest.java` | 2 | Long-running memory test - enable manually for performance validation; Large-scale performance test - enable manually for stress testing |
+| simulation | `BubbleMergerTest.java` | 1 | EntityAccountant prevents registering same entity in multiple bubbles - duplicate scenario not realistic |
+| simulation | `BubbleMoverTest.java` | 1 | Empty bubble handling not implemented in MVP - TODO for Phase 9D |
+| simulation | `MoveIntegrationTest.java` | 1 | BubbleMover relocation is deferred / not yet implemented (Luciferase-0frcy.123). These end-to-end move tests assert a successful relocation that does not occur; re-enable when bubble re-keying lands. Unit contract is covered by BubbleMoverTest (deferred-failure assertions). |
+| simulation | `RegionStreamerValidationTest.java` | 1 | TODO: Investigate session state interaction between tests |
+| simulation | `SpatialNeighborIndexBaselineBenchmark.java` | 1 | JMH benchmark — run manually via main() or -Djunit.jupiter.conditions.deactivate=* |
+| simulation | `TetreeKNearestColdCacheBenchmark.java` | 1 | JMH benchmark — run manually via main() or -Djunit.jupiter.conditions.deactivate=* |
 
 ## Review
 

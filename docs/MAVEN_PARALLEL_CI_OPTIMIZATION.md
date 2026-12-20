@@ -1,6 +1,6 @@
 # Maven Parallel Test Execution and CI Optimization
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
 **Status**: Active
 **Owner**: Project Maintainers
 
@@ -88,19 +88,20 @@ The render and portal overrides add `memory-intensive` (render) and `javafx` (po
 
 ## Timings
 
-The figures below come from `.github/CI_PERFORMANCE_METRICS.md`, which records five runs on 2026-01-13. They describe that earlier workflow, whose batch contents differed from the current profiles. No run newer than that file is recorded in the repository.
+The figures are the job times of the run of `main` at commit 8892c807 on 2026-12-20 (workflow run 50617075626). One run is one sample; the batch times vary with the runner.
 
-| Job | Typical duration (2026-01-13 runs) |
-|-----|-------------------------------------|
-| compile | about 54 s |
-| test-batch-1 | about 1 min |
-| test-batch-2 | about 8.5 min (longest, with batch 4) |
-| test-batch-3 | about 4.5 min |
-| test-batch-4 | about 8.5 min (longest, with batch 2) |
-| test-batch-5 | about 50 s |
-| test-other-modules | about 3.5 min |
+| Job | Duration (2026-12-20 run) |
+|-----|---------------------------|
+| compile | 105 s |
+| test-batch-1 | 113 s |
+| test-batch-2 | 72 s |
+| test-batch-3 | 189 s |
+| test-batch-4 | 49 s |
+| test-batch-5 | 39 s |
+| test-other-modules | 546 s (the long pole) |
+| build-status | 7 s |
 
-Total wall-clock time in those runs was about 10 to 12 minutes. The batch-2 and batch-4 jobs set the critical path.
+The test jobs run in parallel after compile, so the wall-clock time is the compile job plus `test-other-modules`, about 11 minutes. The batch times in `.github/CI_PERFORMANCE_METRICS.md` (January 2026) describe an older split of the tests and no longer apply.
 
 ---
 
@@ -142,4 +143,4 @@ The root `pom.xml` lists Maven Central first, then the three GitHub Packages rep
 - `.github/workflows/maven.yml`: the workflow described here
 - `simulation/pom.xml`: the `ci-batch-1` to `ci-batch-5` profiles
 - `pom.xml`: `excludedGroups` default and repository order
-- `.github/CI_PERFORMANCE_METRICS.md`: the January 2026 timing record
+- `.github/CI_PERFORMANCE_METRICS.md`: the January 2026 timing record (older batch split)
