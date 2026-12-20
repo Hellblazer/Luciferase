@@ -364,7 +364,10 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
     }
 
     /**
-     * Find all neighbors that share a specific edge with the given tetrahedron.
+     * Find all neighbors that share a specific edge with the given tetrahedron, restricted to nodes present in the
+     * tree. The set before the restriction is {@link TetreeNeighborFinder#findEdgeNeighbors}: the complete edge fan
+     * at the tet's own level, the level-(L+1) tets along the edge (children of the fan members) and the level-(L-1)
+     * tets with an edge containing the queried edge. A neighbor absent from the sparse tree is not returned.
      *
      * @param tetIndex  The SFC index of the tetrahedron
      * @param edgeIndex The edge index (0-5)
@@ -543,7 +546,10 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
     }
 
     /**
-     * Find all neighbors that share a specific vertex with the given tetrahedron.
+     * Find all neighbors that share a specific vertex with the given tetrahedron, restricted to nodes present in the
+     * tree. The set before the restriction is {@link TetreeNeighborFinder#findVertexNeighbors}: the complete vertex
+     * star at the tet's own level and at levels L+1 and L-1 (RDR-014), none at other levels. A neighbor absent from
+     * the sparse tree is not returned.
      *
      * @param tetIndex    The SFC index of the tetrahedron
      * @param vertexIndex The vertex index (0-3)
@@ -1382,7 +1388,10 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
             }
         }
         
-        // Strategy 2: Add edge neighbors (secondary adjacency)
+        // Strategy 2: Add edge neighbors (secondary adjacency). Same level this is the whole edge fan
+        // (Luciferase-bhofo), which includes tets of the node's own cube that strategy 3 skips (it leaves out the
+        // centre cell). At levels L+1 and L-1 it is the ring of tets along each edge; strategy 4 adds only the
+        // parent and the children, so the rest of that ring comes from here.
         for (int edge = 0; edge < 6; edge++) {
             List<TetreeKey<? extends TetreeKey<?>>> edgeNeighbors = findEdgeNeighbors(tetIndex, edge);
             for (TetreeKey<? extends TetreeKey<?>> neighborKey : edgeNeighbors) {

@@ -48,7 +48,9 @@ public final class TetreeConnectivity {
     /**
      * Canonical edge -> vertex-pair table (RDR-014 AC2). Edge e is bounded by the two local vertices
      * {@code EDGE_VERTICES[e]}. Type-independent (the local vertex numbering is shared by all 6 types).
-     * [edge_index] -> {vertexA, vertexB}.
+     * The pairs are the six {@code (i, j), i < j}, in lexicographic order. Production readers:
+     * {@code TetreeNeighborFinder} and {@code TetLatticeStar} (they map an edge index to two entries of
+     * {@code Tet.coordinates()}). [edge_index] -> {vertexA, vertexB}.
      */
     public static final int[][] EDGE_VERTICES = { { 0, 1 }, // Edge 0
                                                   { 0, 2 }, // Edge 1
@@ -61,9 +63,10 @@ public final class TetreeConnectivity {
     /**
      * Canonical edge -> bounding-face table (RDR-014 F4 / AC2). Edge e is bounded by exactly the two
      * faces that contain both of its vertices, where face i is opposite vertex i (see {@link #FACE_CORNERS}).
-     * This is the single authoritative source consumed by both {@code TetreeNeighborFinder} and
-     * {@code TetreeNeighborDetector}; it replaces the (incorrect) inline table previously in the Finder.
-     * Type-independent because {@code FACE_CORNERS} is identical across all 6 types.
+     * No production code reads this table since Luciferase-bhofo: both neighbor classes enumerate an edge's fan
+     * from the lattice ({@code TetLatticeStar}) and no longer go through the two bounding faces. It remains as the
+     * RDR-014 F4 record of which faces bound each edge, guarded by the two table tests in
+     * {@code EdgeFaceTableParityTest}. Type-independent because {@code FACE_CORNERS} is identical across all 6 types.
      * {@code EdgeFaceTableParityTest} asserts this equals the geometric derivation from {@code FACE_CORNERS}.
      * [edge_index] -> {faceA, faceB}.
      */
