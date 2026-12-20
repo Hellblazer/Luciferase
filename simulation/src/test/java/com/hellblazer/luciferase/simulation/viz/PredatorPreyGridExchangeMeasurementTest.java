@@ -25,15 +25,24 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * RDR-024 step 3c (Luciferase-rfxk9.8), the exchange cost (Performance Expectations; the assumption at RDR line 252 that the
- * exchange costs little next to sensing): the tick at 1,120, 5,000 and 10,000 entities with ghosts on and off, split into
- * all six phases, ADVERTISE and SEND included ({@link PredatorPreyGridTickMeasurementTest} stops at four), with the ghosts
- * each bubble holds and the copies sent per tick.
+ * exchange costs little next to sensing): the tick with ghosts on or off, split into all six phases, ADVERTISE and SEND
+ * included ({@link PredatorPreyGridTickMeasurementTest} stops at four), with the ghosts each bubble holds and the copies sent
+ * per tick, before the split (ticks 1 to 19, six cells), on the tick after it (21) and after it (ticks 21 to 60, 48 leaves).
  * <p>
- * The condition is the one {@link PredatorPreyGridTickMeasurementTest} uses: world 256, the configuration of its
- * {@code uniform(entities)}, seed 42, all six cells split at tick 20 into 48 leaves, mean of ticks 21 to 60. The figures
- * are printed, not asserted; the test asserts the run reached the condition. Run one size and one mode per JVM for
- * a figure that is not warmed by the other: {@code -Dppgrid.sizes=5000 -Dppgrid.ghosts=on} (or {@code off}; both runs one
- * after the other when unset). {@code ppgrid.out} names a file to write the report to as well as standard output.
+ * The condition is the one {@link PredatorPreyGridTickMeasurementTest} uses: the configuration of its {@code uniform(entities)}
+ * (seed 42, all prey scattered, a split threshold of 150, so all six cells split at the check on tick 20), in a world of
+ * {@code ppgrid.world} (256, the default, or 512; the RDR's copies per entity of 0.8 before a split and 2.6 after are for 512).
+ * The figures are printed, not asserted; the test asserts the run reached the condition.
+ * <p>
+ * <b>One size and one mode per JVM.</b> With no property the test runs 1,120 entities with ghosts on. Select with
+ * {@code -Dppgrid.sizes=5000 -Dppgrid.ghosts=on|off|both -Dppgrid.world=256|512}; several sizes or {@code both} run in one
+ * JVM, and the later run is warmed by the earlier one. {@code ppgrid.out} names a file to write the report to as well as
+ * standard output.
+ * <p>
+ * <b>The two modes do not do the same work.</b> With ghosts off an entity senses its own leaf only, so its sense phase is a
+ * different workload from the ghosts-on one: a reviewer counted 18.2 neighbours per decision with ghosts off against 43.0 with
+ * them at 1,120 entities, and 55.8 against 139.2 at 5,000, in the 256 world. The sense column is not a like-for-like cost of
+ * the exchange; advertise and send are.
  * <p>
  * It also times what {@code receiveBatches} does per bubble per tick that is not the exchange: {@code bubble.getEntities()},
  * an O(n) copy of the bubble's ids, taken once for every bubble each tick with ghosts on. The same call is timed here, over
@@ -45,6 +54,7 @@ class PredatorPreyGridExchangeMeasurementTest {
 
     private static final int TICKS = 60;
     private static final int FIRST = 21;
+    private static final int LAST_BEFORE = 19;
 
     /** Per-tick time of each phase, in nanoseconds. */
     private static final class Timer implements PhaseListener {
@@ -78,29 +88,30 @@ class PredatorPreyGridExchangeMeasurementTest {
             }
         }
 
-        double meanMs(long[] series) {
+        static double meanMs(long[] series, int from, int to) {
             long sum = 0;
-            for (int t = FIRST; t <= TICKS; t++) {
+            for (int t = from; t <= to; t++) {
                 sum += series[t];
             }
-            return sum / 1e6 / (TICKS - FIRST + 1);
+            return sum / 1e6 / (to - from + 1);
         }
 
-        double meanMs(Phase p) {
-            return meanMs(phase.get(p));
+        double meanMs(Phase p, int from, int to) {
+            return meanMs(phase.get(p), from, to);
         }
     }
 
     @Test
-    void measureTheExchangeAt1120And5000And10000Entities() throws IOException {
+    void measureTheExchange() throws IOException {
         var report = new StringBuilder();
         var os = ManagementFactory.getOperatingSystemMXBean();
-        report.append(String.format("%nExchange cost, world 256, uniform prey, seed 42, ticks 21-60 (RDR-024 step 3c, Luciferase-rfxk9.8)%n"
-                                    + "host: %d processors, load average %.2f before the run%n", os.getAvailableProcessors(),
+        float world = Float.parseFloat(System.getProperty("ppgrid.world", "256"));
+        report.append(String.format("%nExchange cost, world %.0f, uniform prey, seed 42 (RDR-024 step 3c, Luciferase-rfxk9.8)%n"
+                                    + "host: %d processors, load average %.2f before the run%n", world, os.getAvailableProcessors(),
                                     os.getSystemLoadAverage()));
         for (var mode : modes()) {
-            for (int entities : PredatorPreyGridTickMeasurementTest.sizes()) {
-                measure(entities, mode, report);
+            for (int entities : sizes()) {
+                measure(world, entities, mode, report);
             }
         }
         report.append(String.format("load average %.2f after the run%n", os.getSystemLoadAverage()));
@@ -111,30 +122,39 @@ class PredatorPreyGridExchangeMeasurementTest {
         }
     }
 
+    private static int[] sizes() {
+        return java.util.Arrays.stream(System.getProperty("ppgrid.sizes", "1120").split(",")).map(String::trim)
+                               .mapToInt(Integer::parseInt).toArray();
+    }
+
     private static boolean[] modes() {
-        return switch (System.getProperty("ppgrid.ghosts", "both")) {
-            case "on" -> new boolean[] {true};
+        return switch (System.getProperty("ppgrid.ghosts", "on")) {
             case "off" -> new boolean[] {false};
-            default -> new boolean[] {false, true};
+            case "both" -> new boolean[] {false, true};
+            default -> new boolean[] {true};
         };
     }
 
-    private static void measure(int entities, boolean ghosts, StringBuilder report) {
-        try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridTickMeasurementTest.uniform(entities))) {
+    private static void measure(float world, int entities, boolean ghosts, StringBuilder report) {
+        int predators = Math.round(entities / 28f);
+        var config = new PredatorPreyGridSimulation.Config(42L, world, 1, 0, entities - predators, predators, 150, 60, 20, 300, 1, 400);
+        try (var sim = new PredatorPreyGridSimulation(config)) {
             sim.setGhostsEnabled(ghosts);
             var timer = new Timer();
             sim.setPhaseListener(timer);
-            long held = 0, sent = 0, bubbleTicks = 0, getEntitiesNanos = 0;
+            long[] sent = new long[TICKS + 1], held = new long[TICKS + 1];
             int maxHeld = 0;
+            long getEntitiesNanos = 0;
             for (int t = 1; t <= TICKS; t++) {
                 sim.tick();
-                if (t >= FIRST) {
-                    for (var bubble : sim.grid().getAllBubbles()) {
-                        held += sim.ghostsHeld(bubble.id());
-                        sent += sim.ghostsSent(bubble.id());
+                for (var bubble : sim.grid().getAllBubbles()) {
+                    held[t] += sim.ghostsHeld(bubble.id());
+                    sent[t] += sim.ghostsSent(bubble.id());
+                    if (t >= FIRST) {
                         maxHeld = Math.max(maxHeld, sim.ghostsHeld(bubble.id()));
-                        bubbleTicks++;
                     }
+                }
+                if (t >= FIRST) {
                     long start = System.nanoTime();
                     for (var bubble : sim.grid().getAllBubbles()) {
                         bubble.getEntities();
@@ -144,16 +164,34 @@ class PredatorPreyGridExchangeMeasurementTest {
             }
             assertEquals(6, sim.splitsSucceeded(), "entities " + entities + ": all six cells split");
             assertEquals(48, sim.grid().getBubbleCount(), "entities " + entities + ": 48 leaves after the split");
-            int ticks = TICKS - FIRST + 1;
-            double all = timer.meanMs(timer.whole);
-            report.append(String.format("N=%5d ghosts %-3s: tick %8.2f ms = snapshot %6.2f + advertise %6.2f + send %7.2f + sense %8.2f + apply %7.2f + topology %5.2f%n"
-                                        + "                   ghosts held per bubble: mean %6.1f, max %d; copies sent per tick: %9.0f (%.2f per entity); "
-                                        + "bubble.getEntities() over all bubbles: %.3f ms per tick (%.1f%% of the tick)%n",
-                                        entities, ghosts ? "on" : "off", all, timer.meanMs(Phase.SNAPSHOT), timer.meanMs(Phase.ADVERTISE),
-                                        timer.meanMs(Phase.SEND), timer.meanMs(Phase.SENSE), timer.meanMs(Phase.APPLY),
-                                        timer.meanMs(Phase.TOPOLOGY), (double) held / bubbleTicks, maxHeld, (double) sent / ticks,
-                                        (double) sent / ticks / entities, getEntitiesNanos / 1e6 / ticks,
-                                        100.0 * getEntitiesNanos / 1e6 / ticks / all));
+            int after = TICKS - FIRST + 1;
+            double all = Timer.meanMs(timer.whole, FIRST, TICKS);
+            report.append(String.format("N=%5d ghosts %-3s, ticks %d-%d (48 leaves): tick %8.2f ms = snapshot %6.2f + advertise %6.2f + send %7.2f"
+                                        + " + sense %8.2f + apply %7.2f + topology %5.2f%n", entities, ghosts ? "on" : "off", FIRST, TICKS,
+                                        all, timer.meanMs(Phase.SNAPSHOT, FIRST, TICKS), timer.meanMs(Phase.ADVERTISE, FIRST, TICKS),
+                                        timer.meanMs(Phase.SEND, FIRST, TICKS), timer.meanMs(Phase.SENSE, FIRST, TICKS),
+                                        timer.meanMs(Phase.APPLY, FIRST, TICKS), timer.meanMs(Phase.TOPOLOGY, FIRST, TICKS)));
+            report.append(String.format("                   before the split, ticks 1-%d (6 cells): tick %8.2f ms = snapshot %6.2f + advertise %6.2f + send %7.2f"
+                                        + " + sense %8.2f + apply %7.2f%n", LAST_BEFORE, Timer.meanMs(timer.whole, 1, LAST_BEFORE),
+                                        timer.meanMs(Phase.SNAPSHOT, 1, LAST_BEFORE), timer.meanMs(Phase.ADVERTISE, 1, LAST_BEFORE),
+                                        timer.meanMs(Phase.SEND, 1, LAST_BEFORE), timer.meanMs(Phase.SENSE, 1, LAST_BEFORE),
+                                        timer.meanMs(Phase.APPLY, 1, LAST_BEFORE)));
+            report.append(String.format("                   tick %d, the tick after the split: %8.2f ms%n", FIRST, timer.whole[FIRST] / 1e6));
+            report.append(String.format("                   copies sent per entity: before the split %.2f, tick %d %.2f, after %.2f; "
+                                        + "ghosts held per bubble after the split: mean %.1f, max %d%n",
+                                        (double) sum(sent, 1, LAST_BEFORE) / LAST_BEFORE / entities, FIRST, (double) sent[FIRST] / entities,
+                                        (double) sum(sent, FIRST, TICKS) / after / entities,
+                                        (double) sum(held, FIRST, TICKS) / after / 48, maxHeld));
+            report.append(String.format("                   bubble.getEntities() over all bubbles: %.3f ms per tick (%.1f%% of the tick)%n",
+                                        getEntitiesNanos / 1e6 / after, 100.0 * getEntitiesNanos / 1e6 / after / all));
         }
+    }
+
+    private static long sum(long[] series, int from, int to) {
+        long total = 0;
+        for (int t = from; t <= to; t++) {
+            total += series[t];
+        }
+        return total;
     }
 }

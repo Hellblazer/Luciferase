@@ -60,6 +60,14 @@ import java.util.function.UnaryOperator;
  * perception returns (ids, then each one's position and velocity as bits, then {@code nearest(6, R)}, then a query of
  * {@code R/2}); then every entity's velocity; then every entity's position. Floats are compared by their bits.
  * A difference is a defect to find, never a tolerance: there is none here.
+ * <p>
+ * <b>What it cannot see, and where that is covered.</b> {@code Perception} is shared, so a defect in the radius filter, the
+ * id order or the random stream is common to both runs ({@code PerceptionTest}); the harness recomputes {@code nearest(6, R)}
+ * from the sensed set itself. An entity at exactly R, a tie at the {@code nearest(6)} cutoff and a hit on the world wall are
+ * rare or absent in the runs (a reviewer counted 0 and 0 in 113,800 decisions, and 2 wall hits): {@code GhostRuleTest},
+ * {@code PerceptionTest} and the wall test in {@code PredatorPreyGridSimulationTest} rest them. A grid that sends too many ghosts
+ * changes cost, not results (the perception filters them out), so this does not see it. A neighbour's sensing radius, content
+ * and time stamp are not compared; the demo's behaviours read a neighbour's id, position, velocity and type only.
  */
 final class OracleHarness {
 
@@ -369,12 +377,21 @@ final class OracleHarness {
 
     private static final String[] AXES = {"velocity.x", "velocity.y", "velocity.z", "position.x", "position.y", "position.z"};
 
+    /**
+     * One change of the leaf set, by the tick whose topology phase made it: {@code kind} is "split", "collapse" or "split+collapse",
+     * and {@code crossLeafNextTick} is what the entities sensed on the following tick across a face of a leaf that change created
+     * (the sensing entity's bubble or the sensed entity's bubble is a new leaf, and they are different bubbles); -1 when the run
+     * ended with the change.
+     */
+    record EventCheck(long tick, String kind, long crossLeafNextTick) {
+    }
+
     /** What a run covered, for the test to assert it was not vacuous and for the report. */
     record Result(String name, long ticks, int entities, int splits, int collapses, int minBubbles, int maxBubbles,
                   int maxLevel, long sensingQueries, long neighbourObservations, long crossLeafObservations,
                   long ticksAfterEventWithCrossLeaf, long ticksAfterEvent, int maxGhostsHeld, long ghostsSent,
                   double maxLeafSlack, long slackBeyondClearance, long firstSplitTick, long firstCollapseTick,
-                  List<Long> eventTicks, java.util.Set<Long> crossLeafTicks) {
+                  List<Long> eventTicks, java.util.Set<Long> crossLeafTicks, List<EventCheck> events) {
         @Override
         public String toString() {
             return name + ": ticks=" + ticks + " entities=" + entities + " splits=" + splits + " collapses=" + collapses
@@ -404,14 +421,23 @@ final class OracleHarness {
      * the oracle's), for a run whose entities move differently from the demo's. The wrapper must hold no state.
      */
     static Result compare(String name, PredatorPreyGridSimulation sim, int ticks, UnaryOperator<EntityBehavior> wrap) {
+        return compare(name, sim, ticks, wrap, wrap);
+    }
+
+    /**
+     * As above with a different wrapper on each side. Only a negative control gives them different functions: the runs must
+     * then differ, and the comparison must say where.
+     */
+    static Result compare(String name, PredatorPreyGridSimulation sim, int ticks, UnaryOperator<EntityBehavior> gridWrap,
+                          UnaryOperator<EntityBehavior> oracleWrap) {
         var config = sim.config();
         var initial = new ArrayList<EntityRecord>();
         for (var bubble : sim.grid().getAllBubbles()) {
             initial.addAll(bubble.getAllEntityRecords());
         }
-        var oracle = new Oracle(config, initial, herdsOf(sim), wrap);
-        var gridPrey = new Recorder(wrap.apply(sim.behaviorFor(EntityType.PREY)));
-        var gridPredator = new Recorder(wrap.apply(sim.behaviorFor(EntityType.PREDATOR)));
+        var oracle = new Oracle(config, initial, herdsOf(sim), oracleWrap);
+        var gridPrey = new Recorder(gridWrap.apply(sim.behaviorFor(EntityType.PREY)));
+        var gridPredator = new Recorder(gridWrap.apply(sim.behaviorFor(EntityType.PREDATOR)));
         sim.bindBehavior(EntityType.PREY, gridPrey);
         sim.bindBehavior(EntityType.PREDATOR, gridPredator);
         // After every phase of every tick, no bubble holds an id as owned and as a ghost.
@@ -430,6 +456,9 @@ final class OracleHarness {
         long lastChange = -1, firstSplit = -1, firstCollapse = -1;
         var eventTicks = new ArrayList<Long>();
         var crossLeafTicks = new java.util.TreeSet<Long>();
+        var events = new ArrayList<EventCheck>();
+        java.util.Set<UUID> newLeaves = java.util.Set.of();
+        int pendingEvent = -1;
         int splits = 0, collapses = 0, leafCount = sim.grid().getBubbleCount();
 
         for (int t = 1; t <= ticks; t++) {
@@ -439,6 +468,10 @@ final class OracleHarness {
                 for (var id : bubble.getEntities()) {
                     ownerAtStart.put(id, bubble.id());
                 }
+            }
+            var leavesAtStart = new java.util.HashSet<UUID>();
+            for (var bubble : sim.grid().getAllBubbles()) {
+                leavesAtStart.add(bubble.id());
             }
             sim.tick();
             oracle.step();
@@ -460,6 +493,22 @@ final class OracleHarness {
                 observations += entry.getValue().ids().length;
             }
             crossLeaf += crossThisTick;
+            if (pendingEvent >= 0) {
+                // The tick after a change of the leaf set: what crossed a face of a leaf the change made.
+                long viaNewLeaf = 0;
+                for (var entry : gridSensed.entrySet()) {
+                    var own = ownerAtStart.get(entry.getKey());
+                    for (var id : entry.getValue().ids()) {
+                        var other = ownerAtStart.get(id);
+                        if (!other.equals(own) && (newLeaves.contains(own) || newLeaves.contains(other))) {
+                            viaNewLeaf++;
+                        }
+                    }
+                }
+                var e = events.get(pendingEvent);
+                events.set(pendingEvent, new EventCheck(e.tick(), e.kind(), viaNewLeaf));
+                pendingEvent = -1;
+            }
             if (crossThisTick > 0) {
                 crossLeafTicks.add(tickNow);
             }
@@ -485,6 +534,15 @@ final class OracleHarness {
                 || sim.grid().getBubbleCount() != leafCount) {
                 lastChange = tickNow;
                 eventTicks.add(tickNow);
+                newLeaves = new java.util.HashSet<>();
+                for (var bubble : sim.grid().getAllBubbles()) {
+                    if (!leavesAtStart.contains(bubble.id())) {
+                        newLeaves.add(bubble.id());
+                    }
+                }
+                boolean split = sim.splitsSucceeded() != splits, collapse = sim.collapsesSucceeded() != collapses;
+                events.add(new EventCheck(tickNow, split && collapse ? "split+collapse" : split ? "split" : "collapse", -1L));
+                pendingEvent = events.size() - 1;
                 if (firstSplit < 0 && sim.splitsSucceeded() > 0) {
                     firstSplit = tickNow;
                 }
@@ -523,7 +581,7 @@ final class OracleHarness {
                           maxLevel, gridPrey.queries + gridPredator.queries, gridPrey.neighbourObservations
                                                                              + gridPredator.neighbourObservations,
                           crossLeaf, ticksAfterEventCross, ticksAfterEvent, maxGhostsHeld, ghostsSent, slack[0],
-                          sim.slackBeyondClearance(), firstSplit, firstCollapse, eventTicks, crossLeafTicks);
+                          sim.slackBeyondClearance(), firstSplit, firstCollapse, eventTicks, crossLeafTicks, events);
     }
 
     @SuppressWarnings("unchecked")
@@ -556,9 +614,12 @@ final class OracleHarness {
                 while (g.bits()[i] == o.bits()[i]) {
                     i++;
                 }
+                int field = i % 7;
+                String[] names = {"position.x", "position.y", "position.z", "velocity.x", "velocity.y", "velocity.z", "type"};
+                String gridValue = field == 6 ? typeName(g.bits()[i]) : String.valueOf(Float.intBitsToFloat(g.bits()[i]));
+                String oracleValue = field == 6 ? typeName(o.bits()[i]) : String.valueOf(Float.intBitsToFloat(o.bits()[i]));
                 throw new AssertionError("tick " + tick + ", entity " + id + ": neighbour " + g.ids()[i / 7] + " is sensed with "
-                                         + "different state (field " + (i % 7) + "): grid " + Float.intBitsToFloat(g.bits()[i])
-                                         + " oracle " + Float.intBitsToFloat(o.bits()[i]));
+                                         + "different state (" + names[field] + "): grid " + gridValue + " oracle " + oracleValue);
             }
             if (!Arrays.equals(g.nearestIds(), o.nearestIds())) {
                 throw new AssertionError("tick " + tick + ", entity " + id + ": nearest(6) differs. grid "
@@ -569,6 +630,10 @@ final class OracleHarness {
                                          + Arrays.toString(g.halfIds()) + " oracle " + Arrays.toString(o.halfIds()));
             }
         }
+    }
+
+    private static String typeName(int ordinal) {
+        return ordinal < 0 ? "none" : EntityType.values()[ordinal].name();
     }
 
     private static List<String> minus(String[] a, String[] b) {

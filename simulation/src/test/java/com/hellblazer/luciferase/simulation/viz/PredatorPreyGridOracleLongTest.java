@@ -22,8 +22,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * RDR-024 step 3c (Luciferase-rfxk9.8): the full-length oracle runs. Each one takes seconds to minutes (the default
  * configuration's 620 ticks take about two minutes: its 1,120 entities sense 130 million neighbours between them), so
  * the default build runs the shorter {@link PredatorPreyGridOracleTest} and these are tagged {@code performance} and
- * {@code performance-long}: {@code mvn test -pl simulation -Pperformance-long -Dtest=PredatorPreyGridOracleLongTest}.
- * The comparison is the same: bit for bit, every tick, sensed set then velocity then position, no tolerance.
+ * {@code performance-long}, which the default build excludes.
+ * <p>
+ * <b>How to run it:</b> {@code ./mvnw -o test -pl simulation -am -Dtest=PredatorPreyGridOracleLongTest
+ * -Dsurefire.failIfNoSpecifiedTests=false -Dsurefire.rerunFailingTestsCount=0} (naming the class overrides the group exclusion),
+ * or {@code mvn test -pl simulation -Pperformance-long}. It took about three minutes for all eight on a laptop.
+ * <b>Nothing in CI runs it:</b> no workflow selects the {@code performance-long} group, so a defect only these runs show is
+ * found only when someone runs them (a bead to add a scheduled run is to follow).
+ * The comparison is the same as the default one: bit for bit, every tick, sensed set then velocity then position, no tolerance.
  */
 @Tag("performance")
 @Tag("performance-long")

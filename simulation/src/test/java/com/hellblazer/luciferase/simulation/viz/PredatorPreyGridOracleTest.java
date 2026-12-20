@@ -18,7 +18,6 @@ import org.junit.jupiter.api.Timeout;
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -36,6 +35,23 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>
  * The runs here are the shortest that still pass through a split and a collapse, so that the default build runs them.
  * {@link PredatorPreyGridOracleLongTest} runs the full-length ones (700 ticks, the demo's 1,120 entities).
+ * <p>
+ * <b>What the oracle cannot see, and where it is covered.</b>
+ * <ul>
+ *   <li>It shares {@code Perception} with the grid, so a defect in the radius filter, the id order of results or the
+ *       per-entity random stream is common to both runs: {@code PerceptionTest} covers them. The harness recomputes
+ *       {@code nearest(6, R)} from the sensed set on its own, which covers that query.</li>
+ *   <li>An entity at exactly R, a tie in distance at the {@code nearest(6)} cutoff and a hit on the world wall occur rarely or
+ *       never in these runs (a reviewer counted 0 neighbours at exactly R and 0 cutoff ties in 113,800 decisions, and 2
+ *       wall hits): {@code GhostRuleTest} (the tolerance at R), {@code PerceptionTest}, the harness's own
+ *       {@code nearest} recomputation, and the wall test in {@code PredatorPreyGridSimulationTest} rest those.</li>
+ *   <li>A grid that sends more ghosts than it needs changes the cost, not the results: a ghost beyond the radius is filtered
+ *       out by the perception, so the oracle cannot see it. The exchange measurement reports the copies sent.</li>
+ *   <li>A neighbour's sensing radius, content and time stamp are not compared: a ghost record carries zero for the radius and
+ *       the time stamp, and the demo's behaviours read only a neighbour's id, position, velocity and type.</li>
+ * </ul>
+ * Two negative controls ({@link #aGridThatDecidesOneVelocityDifferentlyIsReportedAtThatTickAndEntity},
+ * {@link #aGridWithoutGhostsIsReportedAsADifferentSensedSetOnTheFirstTick}) show the comparison does fail, and where.
  */
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
 class PredatorPreyGridOracleTest {
@@ -83,12 +99,95 @@ class PredatorPreyGridOracleTest {
         assertTrue(result.firstCollapseTick() < ticks, "the collapse is inside the run: " + result);
         assertTrue(result.eventTicks().contains(result.firstSplitTick()) && result.eventTicks().contains(result.firstCollapseTick()),
                    "both events are leaf-set changes: " + result);
-        // On the tick after every leaf-set change the entities sensed across leaf faces, and that tick was compared.
-        for (long event : result.eventTicks()) {
-            if (event < ticks) {
-                assertTrue(result.crossLeafTicks().contains(event + 1),
-                           "tick " + (event + 1) + " (after the change at " + event + ") had perception across leaf faces: " + result);
+        OracleHarness.assertCoverage(result);
+        // On the tick after each change of the leaf set, entities sensed across a face of a leaf that change created, and
+        // that tick was compared with the oracle. (Cross-leaf sensing as such occurs on every tick: the six base leaves face
+        // each other. This counts only sensing in which the sensing or the sensed entity's bubble is a new leaf.)
+        int splitsChecked = 0, collapsesChecked = 0;
+        for (var event : result.events()) {
+            System.out.println("ORACLE event tick " + event.tick() + " " + event.kind() + ": " + event.crossLeafNextTick()
+                               + " observations across the new leaves' faces on the next tick");
+            if (event.tick() < ticks) {
+                assertTrue(event.crossLeafNextTick() > 0, "the tick after the " + event.kind() + " at tick " + event.tick()
+                                                         + " had perception across a face of a new leaf: " + event);
+                if (event.kind().contains("split")) {
+                    splitsChecked++;
+                }
+                if (event.kind().contains("collapse")) {
+                    collapsesChecked++;
+                }
             }
+        }
+        assertTrue(splitsChecked >= 1 && collapsesChecked >= 1,
+                   "a split and a collapse were each followed by a compared tick: " + splitsChecked + ", " + collapsesChecked);
+    }
+
+    /** Negative control: one entity's velocity differs by one ulp on one tick on the grid side only; the comparison must say where. */
+    @Test
+    void aGridThatDecidesOneVelocityDifferentlyIsReportedAtThatTickAndEntity() {
+        var config = OracleHarness.small(7L, 1);
+        try (var sim = new PredatorPreyGridSimulation(config)) {
+            var target = new TreeSet<String>();
+            for (var bubble : sim.grid().getAllBubbles()) {
+                // A predator: herd steering after the behaviour rescales a herd prey's velocity and could absorb one ulp.
+                bubble.getAllEntityRecords().stream().filter(r -> r.type() == EntityType.PREDATOR).forEach(r -> target.add(r.id()));
+            }
+            var entity = target.first();
+            long tick = 5;
+            var failure = assertThrows(AssertionError.class, () -> OracleHarness.compare(
+                "negative control", sim, 10, b -> new OneUlp(b, entity, tick), b -> b));
+            var message = failure.getMessage();
+            assertTrue(message.startsWith("tick " + tick + ", entity " + entity + ": velocity.x differs"),
+                       "the failure names the tick, the entity and the first comparison to differ (velocity before position): " + message);
+        }
+    }
+
+    /** Negative control: the grid runs without ghosts, the oracle senses everything; the sensed sets differ on tick 1. */
+    @Test
+    void aGridWithoutGhostsIsReportedAsADifferentSensedSetOnTheFirstTick() {
+        try (var sim = new PredatorPreyGridSimulation(OracleHarness.small(7L, 1))) {
+            sim.setGhostsEnabled(false);
+            var failure = assertThrows(AssertionError.class, () -> OracleHarness.compare("negative control", sim, 10));
+            var message = failure.getMessage();
+            assertTrue(message.startsWith("tick 1, entity ") && message.contains(": sensed set differs"),
+                       "the failure names tick 1, an entity and the sensed set: " + message);
+        }
+    }
+
+    /** Moves one entity's x velocity one float up on one tick, after the real behaviour decided it. */
+    private static final class OneUlp implements EntityBehavior {
+        private final EntityBehavior real;
+        private final String entity;
+        private final long tick;
+
+        OneUlp(EntityBehavior real, String entity, long tick) {
+            this.real = real;
+            this.entity = entity;
+            this.tick = tick;
+        }
+
+        @Override
+        public Vector3f computeVelocity(Perception perception, Vector3f velocity, float deltaTime) {
+            var v = real.computeVelocity(perception, velocity, deltaTime);
+            if (perception.tick() == tick && perception.entityId().equals(entity)) {
+                v.x = Math.nextUp(v.x);
+            }
+            return v;
+        }
+
+        @Override
+        public float getAoiRadius() {
+            return real.getAoiRadius();
+        }
+
+        @Override
+        public float sensingRadius() {
+            return real.sensingRadius();
+        }
+
+        @Override
+        public float getMaxSpeed() {
+            return real.getMaxSpeed();
         }
     }
 
