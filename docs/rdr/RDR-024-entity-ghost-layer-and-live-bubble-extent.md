@@ -250,8 +250,15 @@ assumptions below).
   ghost code listed under Alternative 2; prey query at 42 while
   `getAoiRadius()` returns 35; pack hunters take the 20 nearest with no radius;
   velocities and behaviour bindings are simulation-wide maps.
-- **Assumed**: the exchange costs little next to sensing. Needs a measurement
-  at step 3.
+- **Measured** (step 3c, `Luciferase-rfxk9.8`; amended 2026-12-20, this line
+  first read "Assumed: the exchange costs little next to sensing"): the
+  assumption holds for large populations and fails at demo size. Advertise plus
+  send is about half the tick at 1,120 entities in a world of 512 (3.4 of
+  6.6 ms) and a quarter at 5,000 (7.6 of 30 ms). In a world of 256 it is 36,
+  12 and 5 percent at 1,120, 5,000 and 10,000 entities. With ghosts on the
+  whole tick is 2.7 times the ghosts-off tick at 1,120 entities and 2.0 times
+  at 5,000 (world 512), because sensing also reads the ghosts. One loaded
+  machine; the ratios are the evidence.
 
 ### Critical Assumptions
 
@@ -261,7 +268,7 @@ assumptions below).
 | A2 | Sensing from a tick-start snapshot is independent of iteration order | Verified on one bubble with the real behaviours, on condition that neighbour sums run in id order. The two-bubble tick is not built yet | Spike |
 | A3 | Behaviours' random draws can be made independent of how space is partitioned | Fails as the code stands; holds with a stream derived from seed, entity id and tick | Source search and a draw count |
 | A4 | The in-memory channel can route by target with no change to `GhostChannel` | Withdrawn. Routing was verified, but the channel has no message for an extent, so the design uses a new exchange interface | Source search |
-| A5 | A snapshot grid index makes sensing cost follow local density, not leaf population | Unverified | Measure at step 1 |
+| A5 | A snapshot grid index makes sensing cost follow local density, not leaf population | Not met where tested (amended 2026-12-20; was "Unverified"). With one cube for the whole leaf in place of the grid, sense time was the same: 27.2 against 27.0 ms at 5,000 entities and 123.5 against 123.2 ms at 10,000 (world 256). A prey query there returns about half its leaf, so sensing stays quadratic. The index was not tested off at 1,120 entities | Step 1d measurement, `Luciferase-rfxk9.4` |
 
 ## Proposed Solution
 
@@ -538,7 +545,13 @@ both the channel and the per-bubble store.
   edge 256: 2,500 uniform entities take 25 ms a tick and 5,000 take 77 ms.
   **Mitigation**: the snapshot index is expected to remove the sensing
   share of the quadratic cost (A5, unverified) and the tracker change the
-  per-move rebuild; step 1 measures both shares. World size and count are settings, and edge 256 is the fallback.
+  per-move rebuild; step 1 measures both shares. (Amended 2026-12-20 with the
+  results. The tracker change cut the tick 19, 41 and 41 percent at 1,120,
+  5,000 and 10,000 entities. The index did not remove the sensing share (A5).
+  The tick still fell, from 77 to about 33 ms at 5,000 entities by step 1d,
+  because perceptions read the snapshot's flat records and not the live store;
+  ordering results by a snapshot rank in place of a UUID-string sort then cut
+  it by about 40 percent more, `Luciferase-ewa3t`.) World size and count are settings, and edge 256 is the fallback.
 - **Risk**: bit-equal positions against the unpartitioned run are not reached
   because of an order effect not yet found. **Mitigation**: the test compares
   sensed sets first, then velocities, then positions, so the first difference
@@ -561,7 +574,7 @@ both the channel and the per-bubble store.
 
 Done: the adjacent-leaf lookup is complete and symmetric (PR 361, bead
 `Luciferase-nasdz`). Step 0 comes first because steps 1, 3 and 4 need a world
-whose leaves have a clearance above 45; at today's world of 100 it is 36.95. Not yet measured: the cost of the exchange, a second level
+whose leaves have a clearance above 45; at today's world of 100 it is 36.95. Not yet measured: the cost of the exchange (measured since at step 3c; see Research Findings), a second level
 of refinement, and collapse at levels 12 to 14.
 
 ### Minimum Viable Validation
@@ -713,8 +726,8 @@ Research records 024-research-1 to 7. Verified by spike: the clearance, the
 lookup defect and its fix, snapshot order independence on one bubble, the scale
 table and the no-ghost tick cost. Read in source: random draws, the behaviours'
 actual queries, the earlier ghost code's limits. Not yet measured: the exchange
-end to end on two bubbles, its cost, a second level of refinement, and collapse
-at levels 12 to 14.
+end to end on two bubbles, its cost (measured since at step 3c; see Research
+Findings), a second level of refinement, and collapse at levels 12 to 14.
 
 #### API Verification
 
@@ -749,3 +762,4 @@ VON uses, and deleting unused ghost code.
 - 2026-12-19: Gate round 3 — PASSED (0 Critical, 3 Significant, 0 ship-blocker(s)); blob `180511bc90ec`; critique `Luciferase_rdr/024-gate-critique-2026-12-19-r3`.
 - 2026-12-19: Accepted by the owner. Round 3 residuals dispositioned by bead: S-A, S-B and the zero-default, record-field, move-site and tracker residuals on `Luciferase-086w7` (step 1); S-C and the world-size-reader and test-step residuals on `Luciferase-ah9fi` (step 0); the Scope Verification residual on `Luciferase-gkvo7`.
 - 2026-12-20: Amended after acceptance, on the owner's decision ("keep leafSlack, merge and amend the RDR"), to match step 3b as reviewed (PR 372, `Luciferase-rfxk9.7`): the ghost rule's leaf test adds the receiver's leaf slack, `Advert` carries the leaf slack, and the candidate-neighbour condition states the slack term and that it is not enforced (`Luciferase-dfwrc`).
+- 2026-12-20: Amended after acceptance, on the owner's decision ("amend"), to state two measured results in place of the assumptions they contradict: A5 (the snapshot grid index gave no measurable gain in sense time; step 1d, `Luciferase-rfxk9.4`) and the exchange cost (about half the tick at 1,120 entities in a world of 512; step 3c, `Luciferase-rfxk9.8`). The risk mitigation that cites A5 carries the results, including `Luciferase-ewa3t`. No design or code change. Sources: T3 `simulation-ghost`, "RDR-024 step 1d: tick cost after the snapshot" and "rdr-024-exchange-cost-measurement-2026-12-20".
