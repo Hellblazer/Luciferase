@@ -28,6 +28,8 @@ Root `pom.xml` `<properties>`:
 |----------|-------|
 | `junit.version` | 5.11.4 |
 | `logback.version` | 1.5.13 |
+| `jackson.version` | 2.17.2 |
+| `jetty.version` | 11.0.23 |
 | `grpc.version` | 1.77.0 |
 | `protobuf.version` | 4.28.3 |
 | `javafx.version` | `${java.target.version}` (25) |
@@ -54,14 +56,19 @@ Root `pom.xml` `<properties>`:
 | `janus` | 1.0.1-SNAPSHOT |
 | `vecmath` | 1.5.2 |
 | `guava` | 32.0.1-jre |
-| `commons-lang3` | 3.18.0 |
+| `commons-lang3` | 3.18.0 (transitive only: render tests, simulation run time) |
 | `panama-gl-ui-javafx` | 1.2.0-SNAPSHOT |
 | `testfx-core`, `testfx-junit5` | 4.0.18 |
 | `mockito-core` | 4.8.1 |
 | `assertj-core` | 3.27.4 |
 | `awaitility` | 4.2.0 |
 | `slf4j-api` | 2.0.16 |
-| `jackson-databind`, `jackson-datatype-jsr310` | 2.17.2 |
+| `jackson-databind`, `jackson-core`, `jackson-annotations`, `jackson-datatype-jsr310` | `jackson.version` (2.17.2) |
+| `jetty-server`, `jetty-util`, `websocket-jetty-api` | `jetty.version` (11.0.23) |
+| `jetty-jakarta-servlet-api` | 5.0.2 |
+| `joou` | 0.9.4 |
+| `micrometer-core` | 1.9.5 |
+| `okhttp` | 4.12.0 |
 
 ---
 
@@ -91,6 +98,7 @@ See `docs/PRIMEMOVER_1_0_6_UPGRADE.md`.
 |----------|------------------|
 | `fireflies` | `delos.version` (0.5.1) |
 | `memberships` | `delos.version` (0.5.1) |
+| `grpc`, `cryptography`, `stereotomy` (`com.hellblazer.delos`) | `delos.version` (0.5.1) |
 
 ### gRPC and Protobuf
 
@@ -108,7 +116,7 @@ The root pom does not pin a `protoc` artifact version. The `protobuf-maven-plugi
 
 ### JavaFX
 
-`javafx-graphics`, `javafx-controls`, `javafx-fxml` and `javafx-swing` are all at `javafx.version`, which is 25 because it follows `java.target.version`.
+`javafx-graphics`, `javafx-controls` and `javafx-swing` are all at `javafx.version`, which is 25 because it follows `java.target.version`.
 
 ### Web (Javalin)
 
@@ -123,7 +131,7 @@ The root pom does not pin a `protoc` artifact version. The `protobuf-maven-plugi
 
 ### Logging
 
-`slf4j-api` is pinned at 2.0.16. `logback-classic` is at `logback.version` (1.5.13).
+`slf4j-api` is pinned at 2.0.16. `logback-classic` and `logback-core` are at `logback.version` (1.5.13).
 
 ---
 

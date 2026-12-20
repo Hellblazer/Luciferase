@@ -22,6 +22,8 @@
              child module declares its own surefire <configuration>. -->
         <test.excluded.groups>performance</test.excluded.groups>
         <logback.version>1.5.13</logback.version>
+        <jackson.version>2.17.2</jackson.version>
+        <jetty.version>11.0.23</jetty.version>
         <grpc.version>1.77.0</grpc.version>
         <protobuf.version>4.28.3</protobuf.version>
         <javafx.version>${java.target.version}</javafx.version>
@@ -150,6 +152,21 @@
             <dependency>
                 <groupId>com.hellblazer.delos</groupId>
                 <artifactId>memberships</artifactId>
+                <version>${delos.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.hellblazer.delos</groupId>
+                <artifactId>grpc</artifactId>
+                <version>${delos.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.hellblazer.delos</groupId>
+                <artifactId>cryptography</artifactId>
+                <version>${delos.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.hellblazer.delos</groupId>
+                <artifactId>stereotomy</artifactId>
                 <version>${delos.version}</version>
             </dependency>
 
@@ -292,11 +309,6 @@
             </dependency>
             <dependency>
                 <groupId>org.openjfx</groupId>
-                <artifactId>javafx-fxml</artifactId>
-                <version>${javafx.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>org.openjfx</groupId>
                 <artifactId>javafx-swing</artifactId>
                 <version>${javafx.version}</version>
             </dependency>
@@ -326,6 +338,8 @@
                 <version>32.0.1-jre</version>
             </dependency>
             <dependency>
+                <!-- No module declares it. It arrives transitively (render tests, simulation run time), and this
+                     entry sets the version that resolves; without it an older release would. -->
                 <groupId>org.apache.commons</groupId>
                 <artifactId>commons-lang3</artifactId>
                 <version>3.18.0</version>
@@ -423,6 +437,11 @@
                 <version>${logback.version}</version>
             </dependency>
             <dependency>
+                <groupId>ch.qos.logback</groupId>
+                <artifactId>logback-core</artifactId>
+                <version>${logback.version}</version>
+            </dependency>
+            <dependency>
                 <groupId>org.assertj</groupId>
                 <artifactId>assertj-core</artifactId>
                 <version>3.27.4</version>
@@ -463,12 +482,64 @@
             <dependency>
                 <groupId>com.fasterxml.jackson.core</groupId>
                 <artifactId>jackson-databind</artifactId>
-                <version>2.17.2</version>
+                <version>${jackson.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.fasterxml.jackson.core</groupId>
+                <artifactId>jackson-core</artifactId>
+                <version>${jackson.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.fasterxml.jackson.core</groupId>
+                <artifactId>jackson-annotations</artifactId>
+                <version>${jackson.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.fasterxml.jackson.datatype</groupId>
                 <artifactId>jackson-datatype-jsr310</artifactId>
-                <version>2.17.2</version>
+                <version>${jackson.version}</version>
+            </dependency>
+
+            <!-- Jetty: simulation's REST/WebSocket server code imports these directly. The versions are
+                 the ones Javalin 6.3.0 already resolved; declared here so dependency:analyze can see
+                 the direct use. -->
+            <dependency>
+                <groupId>org.eclipse.jetty</groupId>
+                <artifactId>jetty-server</artifactId>
+                <version>${jetty.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.eclipse.jetty</groupId>
+                <artifactId>jetty-util</artifactId>
+                <version>${jetty.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.eclipse.jetty.websocket</groupId>
+                <artifactId>websocket-jetty-api</artifactId>
+                <version>${jetty.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.eclipse.jetty.toolchain</groupId>
+                <artifactId>jetty-jakarta-servlet-api</artifactId>
+                <version>5.0.2</version>
+            </dependency>
+
+            <!-- Direct uses of artifacts that arrive through Delos and Javalin; versions as resolved
+                 when they were still transitive. -->
+            <dependency>
+                <groupId>org.jooq</groupId>
+                <artifactId>joou</artifactId>
+                <version>0.9.4</version>
+            </dependency>
+            <dependency>
+                <groupId>io.micrometer</groupId>
+                <artifactId>micrometer-core</artifactId>
+                <version>1.9.5</version>
+            </dependency>
+            <dependency>
+                <groupId>com.squareup.okhttp3</groupId>
+                <artifactId>okhttp</artifactId>
+                <version>4.12.0</version>
             </dependency>
         </dependencies>
     </dependencyManagement>
@@ -484,6 +555,23 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
+            </plugin>
+            <plugin>
+                <!-- 8znoq.66: dependency:analyze fails the build on an undeclared used dependency, an unused
+                     declared one, or a compile-scope dependency only tests use. analyze-only reads the
+                     compiled classes, so it runs at verify, after test-compile. Exceptions are the lists in
+                     pluginManagement; docs/DEPENDENCY_ANALYZE_ALLOWLIST.md says why each is there. -->
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-dependency-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>analyze-dependencies</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>analyze-only</goal>
+                        </goals>
+                    </execution>
+                </executions>
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -551,6 +639,61 @@
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-dependency-plugin</artifactId>
                     <version>3.9.0</version>
+                    <configuration>
+                        <!-- dependency:analyze must report nothing outside these lists (8znoq.66). The
+                             analyzer reads bytecode references, so each entry below is a dependency that is
+                             needed without a bytecode reference from the module that declares it, or whose
+                             classes sit in a jar other than the one Maven resolves from the declaration.
+                             The bound run is analyze-only in the root <build><plugins>. -->
+                        <failOnWarning>true</failOnWarning>
+                        <ignoredUnusedDeclaredDependencies>
+                            <!-- JUnit aggregator: brings api, engine and params; the analyzer sees only the
+                                 api and params classes. -->
+                            <ignoredUnusedDeclaredDependency>org.junit.jupiter:junit-jupiter</ignoredUnusedDeclaredDependency>
+                            <!-- Annotation processor; no source references it. -->
+                            <ignoredUnusedDeclaredDependency>org.openjdk.jmh:jmh-generator-annprocess</ignoredUnusedDeclaredDependency>
+                            <!-- SLF4J backend, bound at run time by the ServiceLoader. -->
+                            <ignoredUnusedDeclaredDependency>ch.qos.logback:logback-classic</ignoredUnusedDeclaredDependency>
+                            <!-- JavaFX: the classes sit in the platform-classifier jar, the declaration
+                                 resolves the plain one, so the analyzer reports the plain jar unused. -->
+                            <ignoredUnusedDeclaredDependency>org.openjfx:*</ignoredUnusedDeclaredDependency>
+                            <!-- LWJGL natives are unpacked and loaded at run time. -->
+                            <ignoredUnusedDeclaredDependency>org.lwjgl:*</ignoredUnusedDeclaredDependency>
+                            <!-- gRPC transport, found through ManagedChannelProvider and NameResolverProvider
+                                 service files. -->
+                            <ignoredUnusedDeclaredDependency>io.grpc:grpc-netty-shaded</ignoredUnusedDeclaredDependency>
+                            <!-- Declared for Java 9+ generated code (comment in grpc/pom.xml). -->
+                            <ignoredUnusedDeclaredDependency>org.apache.tomcat:annotations-api</ignoredUnusedDeclaredDependency>
+                            <!-- Javalin run-time dependency, pinned for convergence. -->
+                            <ignoredUnusedDeclaredDependency>org.jetbrains.kotlin:kotlin-stdlib</ignoredUnusedDeclaredDependency>
+                            <!-- Pulled in by testfx-junit5; declared so the managed version applies. -->
+                            <ignoredUnusedDeclaredDependency>org.testfx:testfx-core</ignoredUnusedDeclaredDependency>
+                            <!-- GraalJS language pack: a pom-type dependency that supplies the JS engine at run time. -->
+                            <ignoredUnusedDeclaredDependency>org.graalvm.polyglot:js-community</ignoredUnusedDeclaredDependency>
+                        </ignoredUnusedDeclaredDependencies>
+                        <ignoredUsedUndeclaredDependencies>
+                            <!-- Reached through the junit-jupiter aggregator, which every module with tests declares. -->
+                            <ignoredUsedUndeclaredDependency>org.junit.jupiter:*</ignoredUsedUndeclaredDependency>
+                            <ignoredUsedUndeclaredDependency>org.junit.platform:*</ignoredUsedUndeclaredDependency>
+                            <!-- Platform-classifier jars of JavaFX and LWJGL; the declaration is the plain artifact. -->
+                            <ignoredUsedUndeclaredDependency>org.openjfx:*</ignoredUsedUndeclaredDependency>
+                            <ignoredUsedUndeclaredDependency>org.lwjgl:*</ignoredUsedUndeclaredDependency>
+                        </ignoredUsedUndeclaredDependencies>
+                        <ignoredNonTestScopedDependencies>
+                            <!-- gpu-support brings JUnit at compile scope. -->
+                            <ignoredNonTestScopedDependency>org.junit.jupiter:*</ignoredNonTestScopedDependency>
+                            <ignoredNonTestScopedDependency>org.junit.platform:*</ignoredNonTestScopedDependency>
+                            <!-- Logging backend, needed on the main run-time classpath of the demos. -->
+                            <ignoredNonTestScopedDependency>ch.qos.logback:*</ignoredNonTestScopedDependency>
+                            <!-- Javalin ctx.json(...) needs jackson-databind at run time; only tests name its classes. -->
+                            <ignoredNonTestScopedDependency>com.fasterxml.jackson.core:jackson-databind</ignoredNonTestScopedDependency>
+                            <!-- render and portal: ESVTInteractiveMode loads org.lwjgl.glfw.GLFW with Class.forName. -->
+                            <ignoredNonTestScopedDependency>org.lwjgl:*</ignoredNonTestScopedDependency>
+                            <!-- Delos needs these at run time; only simulation's tests name their classes. -->
+                            <ignoredNonTestScopedDependency>org.jooq:joou</ignoredNonTestScopedDependency>
+                            <ignoredNonTestScopedDependency>io.micrometer:micrometer-core</ignoredNonTestScopedDependency>
+                        </ignoredNonTestScopedDependencies>
+                    </configuration>
                 </plugin>
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
