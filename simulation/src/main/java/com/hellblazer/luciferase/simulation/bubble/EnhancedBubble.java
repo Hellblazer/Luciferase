@@ -396,6 +396,16 @@ public class EnhancedBubble implements AutoCloseable {
     }
 
     /**
+     * Whether this bubble holds {@code entityId} as an owned entity, without the copy {@link #getEntities()} makes.
+     *
+     * @param entityId the entity id
+     * @return true when the bubble holds the id
+     */
+    public boolean hasEntity(String entityId) {
+        return entityStore.hasEntity(entityId);
+    }
+
+    /**
      * Get all entity IDs in this bubble.
      *
      * @return Set of entity IDs

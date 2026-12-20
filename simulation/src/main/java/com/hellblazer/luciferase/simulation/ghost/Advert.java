@@ -35,10 +35,13 @@ import java.util.Objects;
  * entity to its nearest child.
  * <p>
  * <b>The slack has a bound.</b> It widens the receiver's leaf test, not the set of candidate neighbours, which is the
- * leaves that touch the sender's. That set is sound only while {@code R_max + leafSlack} is below the clearance of the
- * sender's leaf (the cube edge over the square root of 3): past it, an entity of the sender that sits outside its leaf
- * can sense one in a leaf that does not touch, and no ghost goes there. The demo counts a bubble at or past the bound
- * ({@code PredatorPreyGridSimulation#slackBeyondClearance()}) and logs it; it does not stop.
+ * leaves that touch the sender's. For two leaves A and B that is sound only while
+ * {@code R + slackA + slackB} is below the clearance of the smaller of the two (the cube edge over the square root of 3):
+ * past it, an entity of A that sits outside its leaf can sense one in a leaf that does not touch, and no ghost goes there.
+ * The demo checks a weaker form and counts a bubble at or past it: its own {@code R_max + leafSlack} against the clearance of
+ * the smallest leaf present in the grid ({@code PredatorPreyGridSimulation#slackBeyondClearance()}), and logs it; it
+ * does not stop. It does not add the neighbour's slack, so two slacks that are each below that bound and sum past the
+ * pairwise bound are not counted.
  *
  * @param leafKey   the sender's leaf key; the leaf is the tetrahedron the key names
  * @param entityBox the tight box around the sender's entities at the tick's snapshot; never empty (an empty

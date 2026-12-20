@@ -561,10 +561,11 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     public int ghostsSent(UUID bubbleId) { return ghostsSent.getOrDefault(bubbleId, 0); }
 
     /**
-     * Times a bubble advertised with {@code R_max + leafSlack} at or above the clearance of its leaf, counted once per
-     * bubble per tick, over the whole run. Past that bound the candidate set (the leaves that touch the sender's) can
-     * miss a neighbour that one of the bubble's entities outside its leaf senses; see {@link Advert}. Zero in an
-     * ordinary run. The first time for each bubble is logged at error.
+     * Times a bubble advertised with {@code R_max + leafSlack} at or above the clearance of the smallest leaf present in
+     * the grid, counted once per bubble per tick, over the whole run. Past that bound the candidate set (the leaves that
+     * touch the sender's) can miss a neighbour that one of the bubble's entities outside its leaf senses; see {@link Advert}.
+     * The slack is the bubble's own: the neighbour's slack is not added, so two slacks that are each below the bound and sum
+     * past it are not counted. Zero in an ordinary run. The first time for each bubble is logged at error.
      */
     public long slackBeyondClearance() { return slackBeyondClearance.get(); }
 
@@ -757,12 +758,23 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     // ---------------------------------------------------------------------------------------------
 
     /**
+     * The test the {@link #slackBeyondClearance()} counter applies: {@code rMax + leafSlack} at or past {@code clearance}.
+     * Equality counts, so a sum equal to the clearance is past the bound, as {@link Clearance#allows} refuses a radius equal
+     * to it. The caller passes the clearance of the smallest leaf present in the grid.
+     */
+    static boolean slackPastClearance(float rMax, double leafSlack, float clearance) {
+        return rMax + leafSlack >= clearance;
+    }
+
+    /**
      * The advertise phase: every bubble whose entity box is not empty tells each leaf that touches its own where its
      * entities are and how far they sense. "Not empty" is the entity box recorded from the same snapshot as the
      * entities, not a count read now. The candidate leaves are read from the grid here, so a leaf made by a split or
      * collapse of the last tick is an ordinary candidate and a removed one is not.
      */
     private void advertise(List<Snapshot> snapshots, BubbleExchange exchanged) {
+        // Read once per tick: the smallest leaf present, as Clearance.require reads it for the sensing radius.
+        float smallestClearance = Clearance.ofSmallestLeaf(grid);
         for (var snapshot : snapshots) {
             var box = snapshot.bubble().entityBox();
             if (box.empty()) {
@@ -776,13 +788,13 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
                 leafSlack = Math.max(leafSlack, TetPointDistance.distance(leaf, r.position().x, r.position().y, r.position().z));
             }
             // The slack widens the receiver's leaf test, not the candidate set, which is sound only below the clearance.
-            float clearance = Clearance.ofLevel(leaf.l());
-            if (maxSensingRadius + leafSlack >= clearance) {
+            if (slackPastClearance(maxSensingRadius, leafSlack, smallestClearance)) {
                 slackBeyondClearance.incrementAndGet();
                 if (slackLogged.add(snapshot.bubble().id())) {
                     log.error("Bubble {} (leaf {}): an entity lies {} outside its leaf, and R_max {} + that slack is at or past the "
-                              + "leaf's clearance {}; a neighbour whose leaf does not touch this one may be missed (logged once for "
-                              + "this bubble)", snapshot.bubble().id(), snapshot.key(), leafSlack, maxSensingRadius, clearance);
+                              + "clearance {} of the smallest leaf present; a neighbour whose leaf does not touch this one may be "
+                              + "missed (logged once for this bubble)", snapshot.bubble().id(), snapshot.key(), leafSlack,
+                              maxSensingRadius, smallestClearance);
                 }
             }
             var advert = new Advert(snapshot.key(), box, radius, leafSlack, tick);
@@ -835,9 +847,9 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
             var store = snapshot.bubble().ghostStore();
             // A ghost of an id this bubble owns is left out as the batch is stored (a state only a duplicate id causes).
             var bubble = snapshot.bubble();
-            var owned = bubble.getEntities();
+            // hasEntity reads the store's id map: no copy of the id set per bubble per tick (getEntities() made one).
             for (var batch : exchanged.batches(snapshot.key())) {
-                int skipped = store.accept(batch, owned::contains);
+                int skipped = store.accept(batch, bubble::hasEntity);
                 if (skipped > 0) {
                     log.error("Bubble {} refused {} ghost(s) of ids it owns from leaf {}: one id is held by two bubbles",
                               bubble.id(), skipped, batch.leafKey());
