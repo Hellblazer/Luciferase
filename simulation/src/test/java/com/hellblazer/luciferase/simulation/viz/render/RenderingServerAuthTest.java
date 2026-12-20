@@ -830,6 +830,36 @@ class RenderingServerAuthTest {
         assertEquals(1, requestCount(), "control: an authorized call issues exactly one");
     }
 
+    /** A 401 carries the refusal only: none of the endpoint's data, for each REST endpoint, with no key and a wrong one. */
+    @Test
+    void testRefusedRestRequests_carryNoEndpointBody() throws Exception {
+        var client = HttpClient.newHttpClient();
+        // A marker that only each endpoint's own answer contains.
+        var endpointMarkers = java.util.Map.of("/api/health", "uptime", "/api/info", "regionLevel",
+                                               "/api/metrics", "builder");
+        for (var entry : endpointMarkers.entrySet()) {
+            for (var auth : new String[]{null, "Bearer " + WRONG_API_KEY}) {
+                var request = HttpRequest.newBuilder().uri(URI.create("http://localhost:" + port + entry.getKey())).GET();
+                if (auth != null) {
+                    request.header("Authorization", auth);
+                }
+                var response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+
+                assertEquals(401, response.statusCode(), entry.getKey());
+                assertFalse(response.body().contains(entry.getValue()), entry.getKey() + " leaked its data: " + response.body());
+                assertTrue(response.body().contains("Unauthorized"), entry.getKey() + ": " + response.body());
+            }
+        }
+        // Control: the same endpoints answer with their data for the right key.
+        for (var entry : endpointMarkers.entrySet()) {
+            var request = HttpRequest.newBuilder().uri(URI.create("http://localhost:" + port + entry.getKey()))
+                                     .header("Authorization", "Bearer " + API_KEY).GET().build();
+            var response = client.send(request, HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, response.statusCode(), entry.getKey());
+            assertTrue(response.body().contains(entry.getValue()), entry.getKey() + ": " + response.body());
+        }
+    }
+
     private long requestCount() throws Exception {
         obtainTicket();
         return server.outstandingTickets();

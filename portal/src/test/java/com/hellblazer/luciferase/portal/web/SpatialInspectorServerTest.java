@@ -284,6 +284,22 @@ class SpatialInspectorServerTest {
         }
     }
 
+    /**
+     * The endpoint test classes start the app with {@code JavalinTest.test(server.app(), ...)}, which calls
+     * {@code start(0)}, not {@code start(host, port)}. The listener must still be loopback.
+     */
+    @Test
+    void appStartedByJavalinTest_listensOnLoopbackOnly() {
+        var server = new SpatialInspectorServer(0);
+        JavalinTest.test(server.app(), (app, client) -> {
+            var bound = boundAddress(server);
+            assertNotNull(bound);
+            assertTrue(bound.getAddress().isLoopbackAddress(), "bound to " + bound);
+            assertFalse(bound.getAddress().isAnyLocalAddress(), "must not be the wildcard: " + bound);
+            assertEquals(200, client.get("/api/health").code());
+        });
+    }
+
     @Test
     void namedBindHost_isUsed() throws Exception {
         var server = new SpatialInspectorServer("0.0.0.0", 0, Clock.system(), 100, 100);

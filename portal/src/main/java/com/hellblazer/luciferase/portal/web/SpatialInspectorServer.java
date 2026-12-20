@@ -136,6 +136,9 @@ public class SpatialInspectorServer {
 
     private Javalin createApp() {
         var javalin = Javalin.create(config -> {
+            // start(port) and JavalinTest.test(app, ...) both start the app with this host, so every way of
+            // starting this server binds the address the constructor named (loopback by default).
+            config.jetty.defaultHost = bindHost;
             config.staticFiles.add("/web");
             config.http.defaultContentType = "application/json";
             config.http.maxRequestSize = 10_000_000L; // 10MB for large meshes like bunny

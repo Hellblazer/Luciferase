@@ -257,6 +257,23 @@ public class RenderingServer implements AutoCloseable {
         }
     }
 
+    /**
+     * The cache's expiry time source, read from the server's clock on every call so that {@link #setClock} before
+     * or after start moves it. A test that advances a {@code TestClock} past {@code regionCacheTtlMs} sees the
+     * expiry. A clock that cannot report elapsed time ({@code Clock.fixed}) leaves expiry on the system ticker.
+     * Set the clock before {@code start()}: entries stamped on one clock's time base and read on another's do not
+     * expire at the right moment.
+     */
+    private com.github.benmanes.caffeine.cache.Ticker clockTicker() {
+        return () -> {
+            try {
+                return clock.nanoTime();
+            } catch (UnsupportedOperationException e) {
+                return System.nanoTime();
+            }
+        };
+    }
+
     private void startResources() {
         // Create Phase 2 components
         var ttl = java.time.Duration.ofMillis(config.performance().regionCacheTtlMs());
@@ -266,7 +283,7 @@ public class RenderingServer implements AutoCloseable {
         regionCache = new RegionCache(
             config.cache().maxCacheMemoryBytes(),
             ttl,
-            com.github.benmanes.caffeine.cache.Ticker.systemTicker(),
+            clockTicker(),
             config.cache().effectiveMaxPinnedBytes()
         );
 

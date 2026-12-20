@@ -1089,4 +1089,41 @@ class RenderingServerTest {
 
         server.stop();
     }
+
+    /** The cache expires entries on the server's clock, so a test advances a TestClock instead of waiting. */
+    @Test
+    void testRegionCacheTtl_followsTheInjectedClock() {
+        var ttlMs = RenderingServerConfig.testing().performance().regionCacheTtlMs();
+        server = new RenderingServer(RenderingServerConfig.testing());
+        var testClock = new TestClock();
+        testClock.setTime(1_000L);
+        server.setClock(testClock);
+        server.start();
+        var key = new RegionCache.CacheKey(new RegionId(1L, 0), 0);
+        var built = new RegionBuilder.BuiltRegion(key.regionId(), 0, RegionBuilder.BuildType.ESVO,
+                                                  new byte[100], false, 1L, 1_000L, 1L);
+        server.getRegionCache().put(key, RegionCache.CachedRegion.from(built, 1_000L));
+
+        testClock.advance(ttlMs - 1);
+        assertTrue(server.getRegionCache().get(key).isPresent(), "inside the TTL the entry is served");
+        // The read above counts as an access, so the TTL (expireAfterAccess) starts again from it.
+        testClock.advance(ttlMs + 1);
+
+        assertTrue(server.getRegionCache().get(key).isEmpty(), "past the TTL on the injected clock the entry has expired");
+    }
+
+    /** A clock with no elapsed-time reading must not break the cache: expiry stays on the system ticker. */
+    @Test
+    void testRegionCache_withAClockThatCannotMeasureElapsedTime_stillWorks() {
+        server = new RenderingServer(RenderingServerConfig.testing());
+        server.setClock(com.hellblazer.luciferase.common.time.Clock.fixed(1_000L));
+        server.start();
+        var key = new RegionCache.CacheKey(new RegionId(1L, 0), 0);
+        var built = new RegionBuilder.BuiltRegion(key.regionId(), 0, RegionBuilder.BuildType.ESVO,
+                                                  new byte[100], false, 1L, 1_000L, 1L);
+
+        server.getRegionCache().put(key, RegionCache.CachedRegion.from(built, 1_000L));
+
+        assertTrue(server.getRegionCache().get(key).isPresent());
+    }
 }
