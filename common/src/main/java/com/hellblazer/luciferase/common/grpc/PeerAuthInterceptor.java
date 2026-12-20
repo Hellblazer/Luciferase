@@ -17,12 +17,14 @@
 
 package com.hellblazer.luciferase.common.grpc;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import io.grpc.Context;
 import io.grpc.Contexts;
 import io.grpc.Grpc;
 import io.grpc.Metadata;
 import io.grpc.ServerCall;
 import io.grpc.ServerCallHandler;
+import io.grpc.ForwardingServerCallListener;
 import io.grpc.ServerInterceptor;
 import io.grpc.Status;
 
@@ -41,6 +43,11 @@ import java.util.Optional;
  * On a verified call the resolved member identity is placed in {@link #PEER_IDENTITY} for downstream
  * handlers (none in {@code src/main} reads it yet). A call with no TLS session, no peer certificate, or a certificate the verifier rejects is
  * closed with {@link Status#UNAUTHENTICATED}.
+ * <p>
+ * The verifier runs when a call starts, and again on the messages a call receives, at most once per
+ * {@link #DEFAULT_RECHECK_NANOS} (one second) per call: a member that has left the active view has its open stream
+ * closed with {@code UNAUTHENTICATED} within a second of its next message. A stream on which the client sends nothing
+ * is not rechecked; it ends when the connection does (for a server built by {@code TlsTransport}, at connection age).
  *
  * @author hal.hildebrand
  */
@@ -54,10 +61,28 @@ public final class PeerAuthInterceptor implements ServerInterceptor {
      */
     public static final Context.Key<String> PEER_IDENTITY = Context.key("luciferase-peer-identity");
 
+    /** The least time between two verifications of one call on its inbound messages: one second. */
+    public static final long DEFAULT_RECHECK_NANOS = 1_000_000_000L;
+
     private final PeerVerifier verifier;
+    private final Clock        clock;
+    private final long         recheckNanos;
 
     public PeerAuthInterceptor(PeerVerifier verifier) {
+        this(verifier, Clock.system(), DEFAULT_RECHECK_NANOS);
+    }
+
+    /**
+     * @param clock        the time source of the recheck interval
+     * @param recheckNanos the least time between two verifications of one call on its inbound messages, non-negative
+     */
+    public PeerAuthInterceptor(PeerVerifier verifier, Clock clock, long recheckNanos) {
         this.verifier = Objects.requireNonNull(verifier, "verifier");
+        this.clock = Objects.requireNonNull(clock, "clock");
+        if (recheckNanos < 0) {
+            throw new IllegalArgumentException("recheckNanos must not be negative: " + recheckNanos);
+        }
+        this.recheckNanos = recheckNanos;
     }
 
     @Override
@@ -72,7 +97,61 @@ public final class PeerAuthInterceptor implements ServerInterceptor {
             return deny(call, "peer certificate failed verification");
         }
         var context = Context.current().withValue(PEER_IDENTITY, identity.get());
-        return Contexts.interceptCall(context, call, headers, next);
+        return new Rechecking<>(Contexts.interceptCall(context, call, headers, next), call, peerCertificate.get());
+    }
+
+    /** Verifies the peer again on inbound messages, and ends the call when the verifier no longer vouches. */
+    private final class Rechecking<ReqT, RespT> extends ForwardingServerCallListener.SimpleForwardingServerCallListener<ReqT> {
+        private final ServerCall<ReqT, RespT> call;
+        private final X509Certificate         certificate;
+        private long                          lastCheck = clock.nanoTime();
+        private boolean                       closed;
+
+        Rechecking(ServerCall.Listener<ReqT> delegate, ServerCall<ReqT, RespT> call, X509Certificate certificate) {
+            super(delegate);
+            this.call = call;
+            this.certificate = certificate;
+        }
+
+        @Override
+        public void onMessage(ReqT message) {
+            if (!stillMember()) {
+                return;
+            }
+            super.onMessage(message);
+        }
+
+        @Override
+        public void onHalfClose() {
+            if (closed) {
+                return;
+            }
+            super.onHalfClose();
+        }
+
+        // listener callbacks of one call run one at a time, so no field here is shared between threads
+        private boolean stillMember() {
+            if (closed) {
+                return false;
+            }
+            var now = clock.nanoTime();
+            if (now - lastCheck < recheckNanos) {
+                return true;
+            }
+            lastCheck = now;
+            boolean vouched;
+            try {
+                vouched = verifier.verifiedIdentity(certificate).isPresent();
+            } catch (RuntimeException e) {
+                vouched = false;    // fail closed
+            }
+            if (!vouched) {
+                closed = true;
+                call.close(Status.UNAUTHENTICATED.withDescription("peer is no longer verified as an active member"),
+                           new Metadata());
+            }
+            return vouched;
+        }
     }
 
     private static <ReqT, RespT> ServerCall.Listener<ReqT> deny(ServerCall<ReqT, RespT> call, String reason) {

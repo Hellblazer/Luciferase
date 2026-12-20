@@ -248,7 +248,17 @@ public final class GrpcCredentialFactory {
         }
 
         private void verify(X509Certificate[] chain) throws CertificateException {
-            if (chain == null || chain.length == 0 || verifier.verifiedIdentity(chain[0]).isEmpty()) {
+            if (chain == null || chain.length == 0 || chain[0] == null) {
+                throw new CertificateException("server certificate failed peer verification");
+            }
+            boolean verified;
+            try {
+                verified = verifier.verifiedIdentity(chain[0]).isPresent();
+            } catch (RuntimeException e) {
+                // a verifier that throws is a refusal, and the JDK sees a CertificateException, not an unchecked one
+                throw new CertificateException("server certificate failed peer verification: " + e, e);
+            }
+            if (!verified) {
                 throw new CertificateException("server certificate failed peer verification");
             }
         }

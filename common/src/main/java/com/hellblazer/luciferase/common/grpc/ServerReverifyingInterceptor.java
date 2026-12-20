@@ -18,10 +18,12 @@
 package com.hellblazer.luciferase.common.grpc;
 
 import com.hellblazer.luciferase.common.time.Clock;
+import io.grpc.Attributes;
 import io.grpc.CallOptions;
 import io.grpc.Channel;
 import io.grpc.ClientCall;
 import io.grpc.ClientInterceptor;
+import io.grpc.ClientStreamTracer;
 import io.grpc.ForwardingClientCall;
 import io.grpc.ForwardingClientCallListener;
 import io.grpc.Grpc;
@@ -31,8 +33,17 @@ import io.grpc.MethodDescriptor;
 import io.grpc.Status;
 
 import javax.net.ssl.SSLPeerUnverifiedException;
+import javax.net.ssl.SSLSession;
 import java.security.cert.X509Certificate;
+import java.util.HashMap;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -41,56 +52,93 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>The client's trust manager verifies a server's certificate once, when a connection is made. Left there, a client
  * that holds a connection to a server that has since left the active view keeps trusting it for as long as the server
  * keeps the connection open, and an evicted or compromised server decides that, not the client. This interceptor
- * closes that gap on the client's side: it remembers the certificate of the server that last answered on the channel
- * and runs the {@link PeerVerifier} again over it <b>before each call is sent</b>. A server the verifier no longer
- * vouches for is refused with {@code UNAVAILABLE} and nothing is sent to it. The channel is then put to idle
- * ({@link ManagedChannel#enterIdle()}) and every call is refused for a hold period
- * ({@link #DEFAULT_REFUSAL_HOLD_NANOS}), which is longer than the client's TLS session timeout: a connection dialed
- * inside that timeout would resume the session and skip the trust manager, so the departed server would be sent the
- * first call it never should. After the hold the next call dials again, the session has expired, and the trust manager
- * verifies whatever answers with a full handshake. A call that is already open is rechecked on the messages it sends
- * and receives, at most once per {@link #DEFAULT_STREAM_RECHECK_NANOS} nanoseconds, and is cancelled with
- * {@code UNAVAILABLE} when the verifier no longer vouches.
+ * closes that gap on the client's side.
  *
- * <p>What it does not do. The first call on a new connection has no remembered certificate yet; that connection was
- * verified at its handshake, and the certificate is remembered from the first response headers on. A server that
- * stops answering never gives a certificate to recheck, but then nothing is sent through it either. A channel to
- * several servers at once remembers only the last to answer, so use one channel per server (the ghost and balance
- * clients do).
+ * <ul>
+ *   <li><b>Each call keeps its own certificate.</b> A call takes the server's certificate from the transport
+ *       attributes of its stream the moment gRPC creates the stream ({@link ClientStreamTracer#streamCreated}), which
+ *       is before any header is written or read, so a server that never answers, or answers Trailers-Only, is
+ *       remembered as well. The certificate of the last call is also what the next call is checked against.</li>
+ *   <li><b>Before a call is sent</b> the verifier runs again over the remembered certificate. A server it no longer
+ *       vouches for is refused with {@code UNAVAILABLE} and nothing is sent to it.</li>
+ *   <li><b>Calls that are open</b> are rechecked by one timer task per channel, every
+ *       {@link #DEFAULT_STREAM_RECHECK_NANOS} (one second), whether or not any message moves on them. The task runs
+ *       only while a call is open and is cancelled when the last one ends; there is no thread per call.</li>
+ *   <li><b>A refusal</b> is for the whole channel. It starts a hold of {@link #DEFAULT_REFUSAL_HOLD_NANOS} (longer
+ *       than the client's TLS session timeout) during which every call is refused, forgets the remembered
+ *       certificate, cancels every open call with {@code UNAVAILABLE}, invalidates the client's cached TLS sessions
+ *       and puts the channel to idle ({@link ManagedChannel#enterIdle()}). The hold is set before the certificate is
+ *       forgotten, so no call slips between the two. The sessions are invalidated again at the first call after the
+ *       hold: a server that kept a stream open during the hold could send a TLS 1.3 session ticket, and a resumed
+ *       session skips the trust manager. After the hold the next call dials, the cache holds no session, and the
+ *       trust manager verifies whatever answers with a full handshake.</li>
+ *   <li><b>Refusal epoch.</b> Each refusal starts a new epoch. A call remembers the epoch it started in; a call from
+ *       an older epoch never writes its certificate back (a late response from the connection that was dropped cannot
+ *       re-arm a refusal against a valid replacement server) and is cancelled by the next recheck.</li>
+ * </ul>
+ *
+ * <p><b>Missing certificate fails closed.</b> A call whose stream was created but whose transport attributes carry no
+ * TLS session, or no X.509 peer certificate, cannot be verified; the recheck refuses it as it would a departed
+ * server. A channel built by {@code TlsTransport} always has both, so that case is a defect, not a state to serve.
+ * A call that is still waiting for a connection has no stream yet and is not checked.
+ *
+ * <p>What it does not do. Whatever the verifier decides is as fresh as the verifier's own source (in production the
+ * Fireflies view); a call that has already completed is not undone. One certificate is remembered per channel for the
+ * pre-call check, so use one channel per server (the ghost and balance clients and {@code GrpcBubbleNetworkChannel}
+ * do); open calls keep their own, so a channel that reaches several servers still cancels each call that is on a
+ * departed one, but the pre-call check follows the last. A server that has not answered, or has not accepted the
+ * stream, is covered from the moment its stream exists; until then the handshake is the only check.
  *
  * @author hal.hildebrand
  */
 public final class ServerReverifyingInterceptor implements ClientInterceptor {
 
-    /** How often an open call rechecks the server on its messages: one second. */
+    /** How often open calls are rechecked: one second. */
     public static final long DEFAULT_STREAM_RECHECK_NANOS = 1_000_000_000L;
 
     /** How long every call is refused after a server is refused: two seconds, past a one-second TLS session timeout. */
     public static final long DEFAULT_REFUSAL_HOLD_NANOS = 2_000_000_000L;
 
-    private final PeerVerifier                      verifier;
-    private final Clock                             clock;
-    private final long                              streamRecheckNanos;
-    private final long                              refusalHoldNanos;
-    private final AtomicReference<X509Certificate> peer    = new AtomicReference<>();
-    private volatile ManagedChannel                 channel;
-    private volatile boolean                        holding;
-    private volatile long                           holdUntil;
+    private final PeerVerifier                     verifier;
+    private final Clock                            clock;
+    private final long                             streamRecheckNanos;
+    private final long                             refusalHoldNanos;
+    private final Runnable                         sessionReset;
+    private final ScheduledThreadPoolExecutor      scheduler;
+    private final Object                           lock       = new Object();
+    private final AtomicReference<X509Certificate> peer       = new AtomicReference<>();
+    private final AtomicLong                       epoch      = new AtomicLong();
+    private final AtomicBoolean                    holding    = new AtomicBoolean();
+    private final Set<ReverifyingCall<?, ?>>       open       = ConcurrentHashMap.newKeySet();
+    private volatile long                          holdUntil;
+    private volatile ManagedChannel                channel;
+    private ScheduledFuture<?>                     timer;     // guarded by lock
 
     public ServerReverifyingInterceptor(PeerVerifier verifier) {
-        this(verifier, Clock.system(), DEFAULT_STREAM_RECHECK_NANOS, DEFAULT_REFUSAL_HOLD_NANOS);
+        this(verifier, Clock.system(), DEFAULT_STREAM_RECHECK_NANOS, DEFAULT_REFUSAL_HOLD_NANOS, () -> {
+        });
     }
 
     /**
-     * @param clock              the time source of the message recheck interval and the refusal hold
-     * @param streamRecheckNanos the least time between rechecks of one open call, non-negative
+     * @param clock              the time source of the refusal hold
+     * @param streamRecheckNanos the time between rechecks of the open calls, non-negative
      * @param refusalHoldNanos   how long every call is refused after a server is refused; it must exceed the TLS
      *                           session timeout of the channel's credentials, non-negative
+     * @param sessionReset       invalidates the client's cached TLS sessions; run on a refusal and at the first call
+     *                           after the hold
      */
     public ServerReverifyingInterceptor(PeerVerifier verifier, Clock clock, long streamRecheckNanos,
-                                        long refusalHoldNanos) {
+                                        long refusalHoldNanos, Runnable sessionReset) {
+        this(verifier, clock, streamRecheckNanos, refusalHoldNanos, sessionReset, Timer.SHARED);
+    }
+
+    /** @param scheduler runs the timed recheck; a test passes its own and drives {@link #recheckOpenCalls()} */
+    ServerReverifyingInterceptor(PeerVerifier verifier, Clock clock, long streamRecheckNanos, long refusalHoldNanos,
+                                 Runnable sessionReset, ScheduledThreadPoolExecutor scheduler) {
         this.verifier = Objects.requireNonNull(verifier, "verifier");
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.sessionReset = Objects.requireNonNull(sessionReset, "sessionReset");
+        this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
         if (streamRecheckNanos < 0) {
             throw new IllegalArgumentException("streamRecheckNanos must not be negative: " + streamRecheckNanos);
         }
@@ -112,29 +160,80 @@ public final class ServerReverifyingInterceptor implements ClientInterceptor {
     @Override
     public <ReqT, RespT> ClientCall<ReqT, RespT> interceptCall(MethodDescriptor<ReqT, RespT> method,
                                                                CallOptions callOptions, Channel next) {
-        if (holding && clock.nanoTime() - holdUntil < 0) {
-            return new RefusedCall<>();
+        if (holding.get()) {
+            if (clock.nanoTime() - holdUntil < 0) {
+                return new RefusedCall<>();
+            }
+            if (holding.compareAndSet(true, false)) {
+                sessionReset.run();     // tickets sent during the hold must not seed a resumption
+            }
         }
         var known = peer.get();
-        if (known != null && refuse(known)) {
+        if (known != null && !verifies(known)) {
+            refuse();
             return new RefusedCall<>();
         }
-        return new ReverifyingCall<>(next.newCall(method, callOptions));
+        var call = new ReverifyingCall<ReqT, RespT>(epoch.get());
+        var tracked = callOptions.withStreamTracerFactory(call.tracerFactory());
+        call.attach(next.newCall(method, tracked));
+        return call;
     }
 
-    /** True, and the server forgotten and the connection dropped, when the verifier no longer vouches for it. */
-    private boolean refuse(X509Certificate server) {
-        if (verifies(server)) {
-            return false;
+    /**
+     * Refuses the server: sets the hold, then forgets the certificate, starts a new epoch, resets the TLS sessions,
+     * drops the connection and cancels every open call.
+     */
+    private void refuse() {
+        Set<ReverifyingCall<?, ?>> victims;
+        synchronized (lock) {
+            holdUntil = clock.nanoTime() + refusalHoldNanos;
+            holding.set(true);                  // before the certificate is forgotten
+            epoch.incrementAndGet();
+            peer.set(null);
+            victims = Set.copyOf(open);
         }
-        peer.compareAndSet(server, null);
-        holdUntil = clock.nanoTime() + refusalHoldNanos;
-        holding = true;
+        try {
+            sessionReset.run();
+        } catch (RuntimeException e) {
+            // a failed reset must not leave open calls running on the refused server
+        }
         var bound = channel;
         if (bound != null) {
             bound.enterIdle();
         }
-        return true;
+        victims.forEach(ReverifyingCall::cancelRefused);
+    }
+
+    /**
+     * One pass over the open calls: a call from an older epoch, a call whose stream exists but whose certificate is
+     * unknown, and every call on a certificate the verifier no longer vouches for refuses the channel. The timer calls
+     * this once per interval; a test calls it directly.
+     */
+    void recheckOpenCalls() {
+        try {
+            var verdicts = new HashMap<X509Certificate, Boolean>();
+            for (var call : open) {
+                var current = epoch.get();
+                if (call.epoch != current) {
+                    call.cancelRefused();
+                    continue;
+                }
+                var certificate = call.certificate;
+                if (certificate == null) {
+                    if (call.established) {
+                        refuse();
+                        return;
+                    }
+                    continue;
+                }
+                if (!verdicts.computeIfAbsent(certificate, this::verifies)) {
+                    refuse();
+                    return;
+                }
+            }
+        } catch (RuntimeException e) {
+            // a failing pass must not end the periodic task
+        }
     }
 
     private boolean verifies(X509Certificate server) {
@@ -145,8 +244,87 @@ public final class ServerReverifyingInterceptor implements ClientInterceptor {
         }
     }
 
+    /** Registers a call that has been started; a call that already ended is not registered. */
+    private void opened(ReverifyingCall<?, ?> call) {
+        boolean stale;
+        synchronized (lock) {
+            if (call.ended) {
+                return;
+            }
+            open.add(call);
+            if (timer == null) {
+                var period = Math.max(1L, streamRecheckNanos);
+                timer = scheduler.scheduleWithFixedDelay(this::recheckOpenCalls, period, period, TimeUnit.NANOSECONDS);
+            }
+            stale = call.epoch != epoch.get() || holding.get() && clock.nanoTime() - holdUntil < 0;
+        }
+        if (stale) {
+            call.cancelRefused();       // created before a refusal, or started during its hold
+        }
+    }
+
+    private void closed(ReverifyingCall<?, ?> call) {
+        synchronized (lock) {
+            call.ended = true;
+            open.remove(call);
+            if (open.isEmpty() && timer != null) {
+                timer.cancel(false);
+                timer = null;
+            }
+        }
+    }
+
+    /** True while the timed recheck is scheduled, which is while a call is open. */
+    boolean timerRunning() {
+        synchronized (lock) {
+            return timer != null;
+        }
+    }
+
+    private void remember(ReverifyingCall<?, ?> call, X509Certificate certificate) {
+        call.certificate = certificate;
+        synchronized (lock) {
+            if (call.epoch == epoch.get()) {
+                peer.set(certificate);
+            }
+        }
+    }
+
     private static Status refusal() {
         return Status.UNAVAILABLE.withDescription("the server is no longer verified as an active member");
+    }
+
+    private static X509Certificate certificateOf(Attributes attributes) {
+        if (attributes == null) {
+            return null;
+        }
+        SSLSession session = attributes.get(Grpc.TRANSPORT_ATTR_SSL_SESSION);
+        if (session == null) {
+            return null;
+        }
+        try {
+            var chain = session.getPeerCertificates();
+            return chain.length > 0 && chain[0] instanceof X509Certificate certificate ? certificate : null;
+        } catch (SSLPeerUnverifiedException e) {
+            return null;
+        }
+    }
+
+    /** The shared daemon scheduler for the timed rechecks of every channel; its thread ends when idle. */
+    private static final class Timer {
+        static final ScheduledThreadPoolExecutor SHARED = create();
+
+        private static ScheduledThreadPoolExecutor create() {
+            var executor = new ScheduledThreadPoolExecutor(1, runnable -> {
+                var thread = new Thread(runnable, "server-reverifier");
+                thread.setDaemon(true);
+                return thread;
+            });
+            executor.setRemoveOnCancelPolicy(true);
+            executor.setKeepAliveTime(10, TimeUnit.SECONDS);
+            executor.allowCoreThreadTimeOut(true);
+            return executor;
+        }
     }
 
     /** A call that sends nothing: it closes with {@code UNAVAILABLE} as soon as it is started. */
@@ -173,12 +351,47 @@ public final class ServerReverifyingInterceptor implements ClientInterceptor {
         }
     }
 
-    private final class ReverifyingCall<ReqT, RespT> extends ForwardingClientCall.SimpleForwardingClientCall<ReqT, RespT> {
+    private final class ReverifyingCall<ReqT, RespT> extends ForwardingClientCall<ReqT, RespT> {
+        private volatile ClientCall<ReqT, RespT> delegate;
+        volatile X509Certificate certificate;
+        volatile boolean         established;   // the stream exists, so its certificate should be known
+        final long               epoch;         // the refusal epoch the call was created in
+        volatile boolean         ended;         // guarded by the interceptor's lock
         private volatile boolean refused;
-        private volatile long    lastCheck = clock.nanoTime();
 
-        ReverifyingCall(ClientCall<ReqT, RespT> delegate) {
-            super(delegate);
+        ReverifyingCall(long epoch) {
+            this.epoch = epoch;
+        }
+
+        void attach(ClientCall<ReqT, RespT> delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        protected ClientCall<ReqT, RespT> delegate() {
+            return delegate;
+        }
+
+        ClientStreamTracer.Factory tracerFactory() {
+            return new ClientStreamTracer.Factory() {
+                @Override
+                public ClientStreamTracer newClientStreamTracer(ClientStreamTracer.StreamInfo info, Metadata headers) {
+                    return new ClientStreamTracer() {
+                        @Override
+                        public void streamCreated(Attributes transportAttrs, Metadata headers) {
+                            established = true;
+                            capture(transportAttrs);
+                        }
+                    };
+                }
+            };
+        }
+
+        private void capture(Attributes attributes) {
+            var found = certificateOf(attributes);
+            if (found != null) {
+                remember(this, found);
+            }
         }
 
         @Override
@@ -186,65 +399,67 @@ public final class ServerReverifyingInterceptor implements ClientInterceptor {
             super.start(new ForwardingClientCallListener.SimpleForwardingClientCallListener<>(listener) {
                 @Override
                 public void onHeaders(Metadata headers) {
-                    remember();
+                    if (certificate == null) {
+                        established = true;
+                        capture(getAttributes());
+                    }
                     super.onHeaders(headers);
                 }
 
                 @Override
-                public void onMessage(RespT message) {
-                    if (recheck()) {
-                        return;
-                    }
-                    super.onMessage(message);
-                }
-
-                @Override
                 public void onClose(Status status, Metadata trailers) {
+                    closed(ReverifyingCall.this);
                     super.onClose(refused ? refusal() : status, refused ? new Metadata() : trailers);
                 }
             }, headers);
+            opened(this);
         }
 
         @Override
         public void sendMessage(ReqT message) {
-            if (recheck()) {
-                return;
-            }
-            super.sendMessage(message);
-        }
-
-        /** Rechecks the server when the interval has passed; true when the call has been cancelled because of it. */
-        private boolean recheck() {
             if (refused) {
-                return true;
-            }
-            var now = clock.nanoTime();
-            if (now - lastCheck < streamRecheckNanos) {
-                return false;
-            }
-            lastCheck = now;
-            var known = peer.get();
-            if (known != null && refuse(known)) {
-                refused = true;
-                super.cancel("the server is no longer verified as an active member", null);
-                return true;
-            }
-            return false;
-        }
-
-        private void remember() {
-            var session = getAttributes().get(Grpc.TRANSPORT_ATTR_SSL_SESSION);
-            if (session == null) {
                 return;
             }
             try {
-                var chain = session.getPeerCertificates();
-                if (chain.length > 0 && chain[0] instanceof X509Certificate certificate) {
-                    peer.set(certificate);
+                super.sendMessage(message);
+            } catch (IllegalStateException e) {
+                if (!refused) {
+                    throw e;
                 }
-            } catch (SSLPeerUnverifiedException e) {
-                // no peer certificate on this connection: nothing to remember
             }
+        }
+
+        @Override
+        public void halfClose() {
+            if (refused) {
+                return;
+            }
+            try {
+                super.halfClose();
+            } catch (IllegalStateException e) {
+                if (!refused) {
+                    throw e;
+                }
+            }
+        }
+
+        @Override
+        public void request(int numMessages) {
+            if (refused) {
+                return;
+            }
+            try {
+                super.request(numMessages);
+            } catch (IllegalStateException e) {
+                if (!refused) {
+                    throw e;
+                }
+            }
+        }
+
+        void cancelRefused() {
+            refused = true;
+            delegate.cancel("the server is no longer verified as an active member", null);
         }
     }
 }
