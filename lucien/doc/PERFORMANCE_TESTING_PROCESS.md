@@ -73,7 +73,9 @@ This runs only the `performance-long` classes, with a 4 hour timeout.
 mvn clean verify -pl lucien -Pperformance-full
 ```
 
-This profile is known not to produce metrics (bead `ro3k6`).
+The profile runs three steps: the `performance` group without `performance-long` (a failing test does not stop the build), then `OctreeVsTetreeVsPrismBenchmark` alone, whose printed tables `TestResultExtractor` parses, then the extraction to `lucien/target/performance-output/performance-data.csv`. The benchmark is bounded by `performance.max.entities` (default 10000). `-Dperformance.max.entities=100` makes a smoke run. Test output goes to `*-output.txt` files in `target/surefire-reports`, which is where the extractor reads it.
+
+The profile does not rewrite `doc/PERFORMANCE_METRICS_MASTER.md`: that file holds dated figures from a known host, and a shared lab host or a loaded laptop would overwrite them. Add `-Dperformance.docs.skip=false` to let `RobustPerformanceUpdater` rewrite it, and review the diff. The extractor drops a memory figure that is negative (a GC during the measurement can make the heap shrink), so that row can be missing from the CSV.
 
 **Option D: separate steps**
 

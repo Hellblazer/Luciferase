@@ -57,8 +57,9 @@ mvn test -Pperformance-long
 # Run one tagged performance class by name, with no profile
 mvn test -pl lucien -Dtest=OctreeVsTetreeBenchmark
 
-# Full verify with metrics extraction (profile defined in lucien/pom.xml); known not to produce metrics (bead ro3k6)
-mvn clean verify -Pperformance-full
+# Full verify with metrics extraction (profile defined in lucien/pom.xml); writes lucien/target/performance-output/performance-data.csv
+# -Dperformance.max.entities=100 makes a smoke run; the doc rewrite is opt-in with -Dperformance.docs.skip=false
+mvn clean verify -pl lucien -Pperformance-full
 ```
 
 ### Test Output
