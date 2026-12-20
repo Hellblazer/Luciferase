@@ -47,7 +47,7 @@
              renderers, which simulation's code path never touches. RDR-006 PR2 excludes those so
              the headless simulation/distributed classpath carries no JavaFX/LWJGL via render.
              The exclusions below are what keep simulation free of JavaFX and LWJGL; common carries
-             neither. -->
+             neither. The ban-ui-toolkits enforcer rule in this pom fails the build if either appears. -->
         <dependency>
             <groupId>${project.groupId}</groupId>
             <artifactId>render</artifactId>
@@ -142,6 +142,35 @@
     </dependencies>
     <build>
         <plugins>
+            <plugin>
+                <!-- RDR-006: simulation is headless. It reaches render, which declares JavaFX and LWJGL, and
+                     keeps them off its classpath only through the exclusions on that dependency. This rule
+                     fails the build if org.openjfx or org.lwjgl appears anywhere in the dependency graph,
+                     so a dropped exclusion or a new transitive path is caught. Same rule as common's
+                     ban-ui-toolkits (SU-4.1). -->
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-enforcer-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>ban-ui-toolkits</id>
+                        <goals>
+                            <goal>enforce</goal>
+                        </goals>
+                        <configuration>
+                            <rules>
+                                <bannedDependencies>
+                                    <excludes>
+                                        <exclude>org.openjfx:*</exclude>
+                                        <exclude>org.lwjgl:*</exclude>
+                                    </excludes>
+                                    <searchTransitive>true</searchTransitive>
+                                    <message>simulation must stay headless: no JavaFX (org.openjfx) or LWJGL (org.lwjgl) dependencies (RDR-006).</message>
+                                </bannedDependencies>
+                            </rules>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <!-- Add integration-test source directory -->
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
