@@ -1,11 +1,11 @@
 # Dynamic Topology Adaptation
 
 **Last Updated**: 2026-12-16
-**Status**: Implemented in `src/main/java/com/hellblazer/luciferase/simulation/topology/`. Tests in this directory. Multi-node operation is not production-ready (see open beads).
+**Status**: Split and merge are implemented in `src/main/java/com/hellblazer/luciferase/simulation/topology/`. Tests in this directory. Multi-node operation is not production-ready (see open beads).
 
-Bubble boundaries adapt to the entity distribution. A bubble splits when it is overcrowded, merges when it is underpopulated, and moves its boundary to follow entity clusters. Each change is proposed, voted on through the committee consensus in `consensus/committee`, and executed with a snapshot and rollback.
+Bubble boundaries adapt to the entity distribution. A bubble splits when it is overcrowded and merges when it is underpopulated. Moving a bubble's boundary to follow an entity cluster is not implemented: `BubbleMover.execute()` returns failure, nothing in `src/main` creates a `MoveProposal`. Each split or merge is proposed, voted on through the committee consensus in `consensus/committee`, and executed with a snapshot and rollback.
 
-Counts as of 2026-12-16: 43 main Java files in the `topology` package tree; 264 `@Test` annotations in 31 test files under this directory.
+Counts as of 2026-12-20: 43 main Java files in the `topology` package tree (counted 2026-12-16); 318 `@Test` annotations in 37 test files under this directory (`git grep -c @Test` over it).
 
 ## Quick start: running the demos
 
@@ -34,7 +34,8 @@ mvn test -pl simulation -Dtest=TopologyEvolutionTest
 
 ### Execution (`topology`)
 
-- `BubbleSplitter`, `BubbleMerger`, `BubbleMover`: perform the entity redistribution for each operation.
+- `BubbleSplitter`, `BubbleMerger`: perform the entity redistribution for a split and a merge.
+- `BubbleMover`: a stub. `execute()` returns failure ("not yet implemented") for every proposal that passes its validation.
 - `TopologyExecutor`: orchestrates an operation with snapshot and rollback. `TopologyExecutionResult` reports the outcome.
 - `SplitCooldownTracker`: per-bubble cooldown after a failed split.
 - `topology/events`: `TopologyEvent` types and `TopologyEventStream`.

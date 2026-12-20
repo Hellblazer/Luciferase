@@ -1,15 +1,15 @@
 # Disabled Tests Policy - Simulation Module
 
-**Last Updated**: 2026-12-20
-**Status**: Current. Inventory counted from `simulation/src/test` on 2026-12-20.
+**Last Updated**: 2026-12-18
+**Status**: Current. Inventory counted from `simulation/src/test` on 2026-12-18.
 **Scope**: Simulation module. The project-wide policy is in [TEST_FRAMEWORK_GUIDE.md](../../TEST_FRAMEWORK_GUIDE.md#flaky-test-handling).
 
 ## Summary
 
-On 2026-12-20 the simulation test tree had:
+On 2026-12-18 the simulation test tree had:
 
 - 31 `@DisabledIfEnvironmentVariable(named = "CI", ...)` annotations in 21 test files, counted with the pattern `scripts/check_ci_coverage.py` uses (`CI_GATE`, applied to the source with comments removed). `TwoNodeExampleTest` lost its gate under Luciferase-8znoq.59. These tests run locally and are skipped in CI.
-- 4 `@Disabled` annotations (a grep for `@Disabled` alone misses `MoveIntegrationTest`, which writes `@org.junit.jupiter.api.Disabled`). Three are on manual benchmarks, which run through `main()` or with JUnit's condition override. The fourth is class-level on `topology/MoveIntegrationTest`: `BubbleMover.execute()` returns failure until a bubble can be re-keyed in the tetree grid, and these end-to-end tests assert a successful relocation. They come back when relocation is implemented; `BubbleMoverTest` and `TopologyExecutorTest` hold the failure-path contract meanwhile.
+- `@Disabled` annotations: see [@Disabled sites](#disabled-sites).
 
 ## Policy
 
@@ -30,7 +30,7 @@ void testFailureRecovery() {
 
 A test that only needs a fixed clock should use `TestClock` instead of a CI skip. Clock injection is described in [H3_DETERMINISM_EPIC.md](H3_DETERMINISM_EPIC.md).
 
-Manual benchmarks use class- or method-level `@Disabled` with a reason that says how to run them. A `@Disabled` on anything else says which missing feature blocks the test; a test that is disabled for a reason that has gone stale gets enabled or deleted. Luciferase-e1pb1 did that for `BubbleMoverTest.testMoveRejectsEmptyBubble` (enabled, with the assertion corrected: a grid-created bubble has bounds before it holds an entity, so an empty bubble gets the unimplemented-relocation failure, not the "no bounds" one) and `BubbleMergerTest.testMergeDetectsDuplicates` (deleted: `EntityAccountant` cannot register one entity in two bubbles, so the scenario cannot be built through the public API).
+Manual benchmarks use class- or method-level `@Disabled` with a reason that says how to run them.
 
 ## Inventory
 
@@ -66,12 +66,26 @@ Run this to list the exact reasons:
 grep -rn -A3 "@DisabledIfEnvironmentVariable" simulation/src/test/java
 ```
 
-The `@Disabled` sites:
+## @Disabled sites
 
-- `von/SpatialNeighborIndexBaselineBenchmark.java` (JMH benchmark, run manually)
-- `von/TetreeKNearestColdCacheBenchmark.java` (JMH benchmark, run manually)
-- `animation/VolumeAnimatorBenchmark.java` (performance benchmark, run manually)
-- `topology/MoveIntegrationTest.java` (class-level, blocked on bubble relocation, see above)
+Counted on 2026-12-20 with a pattern that matches both spellings, `@Disabled(` and the fully qualified `@org.junit.jupiter.api.Disabled(`. A grep for `@Disabled` alone misses four of the seven.
+
+```bash
+git grep -nE "@(org\.junit\.jupiter\.api\.)?Disabled\(" -- simulation/src/test/java
+```
+
+Paths are relative to `simulation/src/test/java/com/hellblazer/luciferase/simulation/`.
+
+| Site | Level | Reason on the annotation | State |
+|------|-------|--------------------------|-------|
+| `animation/VolumeAnimatorBenchmark.java` | class | Performance benchmarks, run manually | manual benchmark |
+| `bubble/MultiBubbleSimulationGhostSyncTest.java` (two tests) | method | Long-running memory test, and large-scale performance test; enable manually | manual benchmarks |
+| `von/SpatialNeighborIndexBaselineBenchmark.java` | method | JMH benchmark, run through `main()` or with `-Djunit.jupiter.conditions.deactivate=*` | manual benchmark |
+| `von/TetreeKNearestColdCacheBenchmark.java` | method | JMH benchmark, run through `main()` or with `-Djunit.jupiter.conditions.deactivate=*` | manual benchmark |
+| `topology/BubbleMergerTest.java` (`testMergeDetectsDuplicates`) | method | "EntityAccountant prevents registering same entity in multiple bubbles" | the reason is wrong: `EntityAccountant.register` accepts one entity id under two bubbles, and the test only skips registering the duplicate. The test and `BubbleMerger` belong to PR 388 |
+| `viz/render/RegionStreamerValidationTest.java` (`testValidMessage_NoError`) | method | "TODO: Investigate session state interaction between tests" | no bead named; Luciferase-8znoq.39 covers disabled reasons without an owner |
+
+The last two rows are not manual benchmarks, so each needs a decision: a `@Disabled` that names a missing feature says which, and a stale reason means the test is enabled or deleted. Luciferase-e1pb1 enabled `BubbleMoverTest.testMoveOfEmptyBubbleFailsAsNotYetImplemented`, whose disabled reason had gone stale. `topology/MoveIntegrationTest` was deleted under Luciferase-e1pb1 (owner decision 2026-12-20): relocation is not implemented and nothing plans it, so its six tests could not pass. The other modules have their own `@Disabled` sites; this list covers simulation only.
 
 ## Review
 

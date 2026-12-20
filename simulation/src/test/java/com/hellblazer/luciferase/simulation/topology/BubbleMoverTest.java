@@ -125,7 +125,7 @@ class BubbleMoverTest {
     }
 
     @Test
-    void testMoveRejectsEmptyBubble() {
+    void testMoveOfEmptyBubbleFailsAsNotYetImplemented() {
         // Create bubble with no entities
         bubbleGrid.createBubbles(1, (byte) 1, 10);
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
