@@ -404,17 +404,70 @@ class RegionBuildRetryTest {
         assertTrue(rig.ctx.sentBinaryFrames.isEmpty());
     }
 
-    /** Retry state of a region nobody sees is dropped; a new viewer starts a fresh run anyway. */
+    /**
+     * Retry state of a region nobody views is dropped once its last failure is older than the longest backoff, so
+     * the map holds no entry for a region that stopped failing or stopped being viewed.
+     */
     @Test
-    void retryState_ofARegionNobodyViews_isSweptAway() {
+    void retryState_ofARegionNobodyViews_isSweptAwayOnceItsLastFailureIsOld() {
         rigWithScriptedBuilder(ScriptedBuilder.Failure.QUEUE_FULL, Integer.MAX_VALUE);
         rig.cycleAfter(60L);
         assertEquals(1, rig.streamer.buildRetryStateCount(), "control: the failed request left retry state");
 
         rig.lookAway();
+        rig.cycleAfter(RegionStreamer.BUILD_RETRY_MAX_MS + 1);
+
+        assertEquals(0, rig.streamer.buildRetryStateCount(), "nobody sees the region and its last failure is old");
+    }
+
+    /**
+     * A client that looks away from a failing region and back must not restart its backoff: that would let a
+     * camera move drive the build rate. The state stays while the last failure is younger than the longest backoff,
+     * and a look-back inside the window is held to the schedule.
+     */
+    @Test
+    void lookingAwayAndBack_doesNotRestartTheBackoffOfAFailingRegion() {
+        rigWithScriptedBuilder(ScriptedBuilder.Failure.QUEUE_FULL, Integer.MAX_VALUE);
+        rig.cycleAfter(60L);                       // t=60: the first request fails
+        assertEquals(1, scripted().calls.get());
+        rig.cycleAfter(60L);
+        rig.cycleAfter(60L);                       // t=180: due, the second request fails
+        assertEquals(2, scripted().calls.get());
+
+        rig.lookAway();
+        rig.cycleAfter(60L);
+        assertEquals(1, rig.streamer.buildRetryStateCount(), "a young failure keeps its state when nobody views the region");
+        rig.lookBack();
         rig.cycleAfter(60L);
 
-        assertEquals(0, rig.streamer.buildRetryStateCount(), "nobody sees the region, so its retry state is gone");
+        assertEquals(2, scripted().calls.get(), "the look-back did not ask again: the 200 ms backoff has not passed");
+        assertEquals(1, rig.streamer.buildRetryStateCount());
+
+        rig.cycleAfter(200L);                      // the backoff has passed
+        assertEquals(3, scripted().calls.get(), "and the region is asked for again on schedule");
+    }
+
+    /** An exhausted region stays exhausted for a client that looks back within the window; after it, a fresh run. */
+    @Test
+    void lookingBackAfterExhaustion_restartsTheRunOnlyOutsideTheWindow() {
+        rigWithScriptedBuilder(ScriptedBuilder.Failure.QUEUE_FULL, Integer.MAX_VALUE);
+        for (int cycle = 0; cycle < 2 * RegionStreamer.MAX_BUILD_RETRIES && rig.streamer.buildRetriesExhaustedCount() == 0; cycle++) {
+            rig.cycleAfter(RegionStreamer.BUILD_RETRY_MAX_MS + 1);
+        }
+        assertEquals(1L, rig.streamer.buildRetriesExhaustedCount(), "control: the run is exhausted, in the cycle just run");
+        int exhaustedCalls = scripted().calls.get();
+
+        rig.lookAway();
+        rig.cycleAfter(60L);
+        rig.lookBack();
+        rig.cycleAfter(60L);
+        assertEquals(exhaustedCalls, scripted().calls.get(), "inside the window the exhausted region is not asked for again");
+
+        rig.lookAway();
+        rig.cycleAfter(RegionStreamer.BUILD_RETRY_MAX_MS + 1);
+        rig.lookBack();
+        rig.cycleAfter(60L);
+        assertTrue(scripted().calls.get() > exhaustedCalls, "outside the window a new look starts a fresh run");
     }
 
     /**

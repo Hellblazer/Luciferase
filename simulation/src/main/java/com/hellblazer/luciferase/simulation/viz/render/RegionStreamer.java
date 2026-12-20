@@ -71,7 +71,9 @@ public class RegionStreamer implements AutoCloseable {
 
     /**
      * Times one region is asked for again after its build request ended without a build (queue full,
-     * circuit open, build error), counted from the last success or the last new viewer
+     * circuit open, build error), counted from the last success or from a new viewer more than
+     * {@link #BUILD_RETRY_MAX_MS} after the last failure (a client that looks away and back sooner does not
+     * restart the run)
      * (Luciferase-8znoq.89, Luciferase-n4pik). The wait before each ask grows from
      * {@link #BUILD_RETRY_BASE_MS} (one default streaming interval) and doubles up to
      * {@link #BUILD_RETRY_MAX_MS}, so the twelve asks span 62.7 s (100 ms doubling to the cap: 12.7 s for
@@ -94,17 +96,19 @@ public class RegionStreamer implements AutoCloseable {
 
     /**
      * Where one region stands in its run of failed build requests: how many ended without a build, and
-     * the time before which it is not asked for again. At {@code attempts > MAX_BUILD_RETRIES} the run is
-     * exhausted.
+     * the time before which it is not asked for again, and when the last request ended. At
+     * {@code attempts > MAX_BUILD_RETRIES} the run is exhausted. The last-attempt time keeps a client from
+     * restarting the run by looking away and back: see {@link #restartRetriesOnNewViewer}.
      */
-    private record RetryState(int attempts, long notBeforeMs) {
+    private record RetryState(int attempts, long notBeforeMs, long lastAttemptMs) {
         boolean exhausted() {
             return attempts > MAX_BUILD_RETRIES;
         }
     }
 
-    // Failed build requests per region; removed on success, on a cached frame being sent, and when a new
-    // viewer or an occupancy change gives the region a fresh reason to be built.
+    // Failed build requests per region; removed on success, on a cached frame being sent, on an occupancy
+    // change, and for a new viewer or an unviewed region only once the last failure is BUILD_RETRY_MAX_MS old.
+    // Bounded: a region has an entry only while it fails, and an unviewed one loses it within BUILD_RETRY_MAX_MS.
     private final ConcurrentHashMap<RegionId, RetryState> buildRetries = new ConcurrentHashMap<>();
 
     // Regions whose build requests failed MAX_BUILD_RETRIES times in a row and were left to the backfill.
@@ -585,8 +589,11 @@ public class RegionStreamer implements AutoCloseable {
     void streamingCycle() {
         var now = clock.currentTimeMillis();
 
-        // Retry state for a region nobody sees any more is dead weight: a new viewer starts a fresh run anyway.
-        buildRetries.keySet().removeIf(id -> !viewedByAnyClient(id));
+        // Retry state for a region nobody sees is dead weight once its last failure is older than the longest
+        // backoff: a new viewer then starts a fresh run anyway. Younger state stays, so a client that looks away
+        // and back cannot restart the backoff of a region that keeps failing.
+        buildRetries.entrySet().removeIf(e -> now - e.getValue().lastAttemptMs() >= BUILD_RETRY_MAX_MS
+                                              && !viewedByAnyClient(e.getKey()));
 
         for (var session : sessions.values()) {
             if (session.state != ClientSessionState.STREAMING) {
@@ -629,9 +636,10 @@ public class RegionStreamer implements AutoCloseable {
         }
 
         // A client that newly sees a region gives it a fresh run of build retries: an earlier client's
-        // failures must not leave this one without any (Luciferase-n4pik).
+        // failures must not leave this one without any (Luciferase-n4pik). Not within BUILD_RETRY_MAX_MS of the
+        // last failure, so looking away and back cannot restart the backoff of a region that keeps failing.
         for (var added : diff.added()) {
-            buildRetries.remove(added.regionId());
+            restartRetriesOnNewViewer(added.regionId());
         }
 
         // Regions skipped under backpressure earlier are retried first: the viewport diff reports a region
@@ -746,6 +754,17 @@ public class RegionStreamer implements AutoCloseable {
             }
         }
         return false;
+    }
+
+    /**
+     * Give a region a fresh run of build retries because a client newly sees it, unless its last failed
+     * request is younger than {@link #BUILD_RETRY_MAX_MS}: the state then stays, with its backoff, so a client
+     * cannot drive the build rate of a failing region by moving its camera.
+     */
+    private void restartRetriesOnNewViewer(RegionId regionId) {
+        var now = clock.currentTimeMillis();
+        buildRetries.computeIfPresent(regionId,
+            (id, state) -> now - state.lastAttemptMs() >= BUILD_RETRY_MAX_MS ? null : state);
     }
 
     /**
@@ -1068,7 +1087,7 @@ public class RegionStreamer implements AutoCloseable {
             int before = previous == null ? 0 : previous.attempts();
             justExhausted[0] = before == MAX_BUILD_RETRIES;
             int attempt = Math.min(before + 1, MAX_BUILD_RETRIES + 1);
-            return new RetryState(attempt, now + retryDelayMs(attempt));
+            return new RetryState(attempt, now + retryDelayMs(attempt), now);
         });
         if (state.exhausted()) {
             if (justExhausted[0]) {
