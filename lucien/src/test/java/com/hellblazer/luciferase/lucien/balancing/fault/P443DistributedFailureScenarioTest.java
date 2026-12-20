@@ -357,8 +357,10 @@ class P443DistributedFailureScenarioTest {
             assertThat(recoveryStates.get(p1).currentPhase()).isNotEqualTo(RecoveryPhase.COMPLETE);
         }
 
-        // Elapsed time is what the phases cost, within the worst case the retry budget allows:
-        // every attempt fails on its last phase, then one more phase to complete
+        // Elapsed time is what the phases cost. The bound is (maxRetries * phases + 1) * PHASE_MS = 7800 ms, the most
+        // this loop can spend: two attempts that fail on their last phase (4 phases each), one full attempt (4) and
+        // one completion phase (1) is 13 phases. It is arithmetic on this loop and the TestClock, so it checks the
+        // fixture, not production code; the exact-equality assertion above is the one that ties elapsed to phases run.
         assertThat(elapsed).as("elapsed simulated time").isEqualTo(phasesRun * PHASE_MS);
         assertThat(elapsed).as("worst case for %d attempts of %d phases", maxRetries, phases.size())
                            .isLessThanOrEqualTo((maxRetries * phases.size() + 1) * PHASE_MS);

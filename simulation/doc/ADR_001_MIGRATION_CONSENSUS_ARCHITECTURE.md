@@ -80,14 +80,22 @@ ABORT Phase (on failure, 100ms timeout):
 4. Entity restored to original location
 ```
 
-**WAL resolution** (Luciferase-jv5rh): every ending writes a resolution record. COMMIT: the entity is at the
-destination. ABORT: it is at the source, including when it never left. ORPHANED: it may be in no bubble (the
-rollback failed, or the outcome of the removal or the add is unknown); the PREPARE record's snapshot is kept for
-`MigrationRecovery`, and `loadIncomplete()` does not return the transaction while `loadOrphaned()` does.
-`MigrationRecovery` settles open transactions by asking the two stores where the entity is: the destination
-holds it (COMMIT), the source holds it (ABORT), neither holds it (rebuild from the WAL snapshot and re-add to the
-source), both hold it (ORPHANED, an operator decides). A WAL write that fails leaves the PREPARE open and is
-counted in `CrossProcessMigration.getUnresolvedWalEntities()`.
+**WAL resolution** (Luciferase-jv5rh): every migration that wrote a PREPARE record ends in one resolution record.
+COMMIT: the entity is at the destination. ABORT: it is at the source, including when it never left. ORPHANED: it
+may be in no bubble (the rollback failed, or the outcome of the removal or the add is unknown); the PREPARE
+record's snapshot is kept for `MigrationRecovery`, and `loadIncomplete()` does not return the transaction while
+`loadOrphaned()` does. SUPERSEDED: written by recovery when the entity has moved to a third bubble. Endings before
+PREPARE (`NO_ENTITY_STORE`, `UNREACHABLE`, `ALREADY_APPLIED`, `WAL_PREPARE_FAILED`, `WAL_UNRESOLVED`,
+`ALREADY_MIGRATING`) write nothing, and without a WAL nothing is written at all. A WAL write that fails leaves
+the PREPARE open and is counted in `CrossProcessMigration.getUnresolvedWalEntities()`.
+`MigrationRecovery` takes the coordinator's hold on the entity first (a migration in flight is left alone), then
+takes the mutation locks of the local bubbles and asks every local store where the entity is. A store that cannot
+answer, or answers UNKNOWN, leaves the transaction open and nothing is written. One holder gives COMMIT (the
+destination), ABORT (the source) or SUPERSEDED (another bubble); two holders give ORPHANED (an operator decides);
+none rebuilds the entity from the PREPARE snapshot into the source and records ABORT, or ORPHANED when that
+fails. A transaction with a bubble in another process is not guessed: it stays open and is reported on each
+pass that reaches it. The WAL has no compaction, and a pass reads it once; "bounded per pass" bounds the
+transactions processed, not the I/O. Details: `ARCHITECTURE_DISTRIBUTED.md`, "WAL resolution and recovery".
 
 **Not yet built**: a remote 2PC participant. The wire messages exist (`MigrationProtocolMessages`) but nothing
 answers them, `RemoteBubbleProxy` has no add or remove, and the transport message cannot carry velocity, type,

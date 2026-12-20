@@ -315,6 +315,14 @@ public class SimulationBubble {
         return velocities.size();
     }
 
+    /**
+     * Package-private seam: place the timer-driven tick counter, so that a test reaches the cleanup tick
+     * ({@link #CLEANUP_INTERVAL_TICKS}) on the first tick of the real timer path instead of after 1800 of them.
+     */
+    void setTickCountForTesting(long ticks) {
+        entity.setTickCountForTesting(ticks);
+    }
+
     /** True when the periodic velocity-cache cleanup runs on this tick: every {@link #CLEANUP_INTERVAL_TICKS} ticks. */
     static boolean cleanupDue(long tickCount) {
         return tickCount > 0 && tickCount % CLEANUP_INTERVAL_TICKS == 0;
@@ -439,6 +447,11 @@ public class SimulationBubble {
         @NonEvent
         public long getTickCount() {
             return tickCount;
+        }
+
+        @NonEvent
+        void setTickCountForTesting(long ticks) {
+            tickCount = ticks;
         }
 
         /**

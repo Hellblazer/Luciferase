@@ -13,8 +13,8 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
@@ -722,11 +722,6 @@ class LifecycleCoordinatorTest {
      * - If start() wins: component registers but doesn't start until next start()
      */
     @Test
-    @org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable(
-        named = "CI",
-        matches = "true",
-        disabledReason = "Flaky: Race condition test with timing assumptions. Component A expected to reach RUNNING but stays CREATED under CI contention. Test itself documents 'non-deterministic outcome' (line 671) but line 716 assumes deterministic Component A state."
-    )
     void testRegisterAndStart_concurrentWithStart_handlesRace() throws InterruptedException {
         // Arrange
         var startOrder = Collections.synchronizedList(new ArrayList<String>());
@@ -763,9 +758,12 @@ class LifecycleCoordinatorTest {
         startThread.start();
         registerThread.start();
 
-        assertTrue(latch.await(5, TimeUnit.SECONDS), "Threads should complete");
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Threads should complete");
 
         // Assert - Document non-deterministic outcome
+        // start() must not fail: it used to throw "circular dependency" when registerAndStart() added B while the
+        // layers were being computed, which left A CREATED (the recorded CI failure)
+        assertNull(exception.get(), "start() must not fail when a component registers during it: " + exception.get());
         // Component A should always reach RUNNING (registered before race)
         assertEquals(LifecycleState.RUNNING, coordinator.getState("A"));
 
@@ -773,6 +771,37 @@ class LifecycleCoordinatorTest {
         var stateB = coordinator.getState("B");
         assertTrue(stateB == LifecycleState.RUNNING || stateB == LifecycleState.CREATED,
                    "Component B in race should be RUNNING or CREATED, was: " + stateB);
+    }
+
+    /**
+     * The layers are computed from the components the computation saw. A component registered while it runs (by
+     * registerAndStart() on another thread) is not an unprocessed one, and must not read as a circular dependency.
+     * The late component is registered from inside the computation, while it reads the only component's
+     * dependencies. A ConcurrentHashMap iterator has already advanced past the last entry by then, so the late one
+     * is never seen by the computation, whatever its hash.
+     */
+    @Test
+    void computeLayersIgnoresAComponentRegisteredWhileItRuns() {
+        var order = Collections.synchronizedList(new ArrayList<String>());
+        var late = new MockComponent("P", order, order);
+        var registering = new MockComponent("A", order, order) {
+            private boolean done;
+
+            @Override
+            public List<String> dependencies() {
+                if (!done) {
+                    done = true;
+                    coordinator.register(late);
+                }
+                return super.dependencies();
+            }
+        };
+        coordinator.register(registering);
+
+        var layers = coordinator.computeLayers();
+
+        assertEquals(List.of(List.of("A")), layers, "the layers are those of the components computeLayers saw");
+        assertEquals(LifecycleState.CREATED, coordinator.getState("P"), "the late component is registered");
     }
 
     /**
@@ -1185,11 +1214,7 @@ class LifecycleCoordinatorTest {
      * Setup: Create coordinator with custom 1000ms timeout per component
      * Expected: Timeout calculation uses configured value instead of default 5000ms
      */
-    @DisabledIfEnvironmentVariable(
-        named = "CI",
-        matches = "true",
-        disabledReason = "Timing-sensitive test: parallel component startup timing varies with CI runner load (expected <2s, CI sees 2.7s)"
-    )
+    @Tag("performance")  // asserts a wall-clock bound on real component start times
     @Test
     void testConfigurableComponentTimeout() {
         // Arrange - Create coordinator with 1000ms per component (instead of default 5000ms)
@@ -1229,10 +1254,7 @@ class LifecycleCoordinatorTest {
      * <p>
      * Ensures backward compatibility when using default constructor.
      */
-    @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Wall-clock: a 4500ms component start against the 5000ms default budget leaves only a "
-                         + "500ms margin that CI runner contention exceeds (Luciferase-h8gm8). Start-path timing, "
-                         + "unrelated to shutdown-budget logic.")
+    @Tag("performance")  // a 4500ms start against the 5000ms budget: a wall-clock margin (Luciferase-h8gm8)
     @Test
     void testDefaultComponentTimeout() {
         // Arrange - Use default constructor (should use 5000ms per component)
@@ -1325,8 +1347,7 @@ class LifecycleCoordinatorTest {
      * one layer each get the whole layer's wall-clock budget rather than {@code timeoutMs / componentCount}, which
      * collapses at scale (at k=20, the old per-component budget was 250ms).
      */
-    @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Wall-clock: real component stop delays vs orTimeout enforcement; large margin but timing-based")
+    @Tag("performance")  // the barrier's orTimeout runs on the JVM scheduler, not the injected clock, so real stop delays matter
     @Test
     void budgetIsLayerBoundNotComponentBound() {
         int k = 20;
@@ -1345,8 +1366,7 @@ class LifecycleCoordinatorTest {
      * Phase 3 (Luciferase-bqrdk) scenarios (b)+(d): a layer that overruns its budget does not block the lower
      * layers — the coordinator stops waiting near the layer budget and the lower layer still stops.
      */
-    @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Wall-clock: barrier orTimeout is real-time; uses a generous outer bound")
+    @Tag("performance")  // real-time barrier timeout and an elapsed-time bound
     @Test
     void lowerLayersRunAfterUpperLayerTimeout() {
         var stopOrder = Collections.synchronizedList(new ArrayList<String>());
@@ -1374,8 +1394,7 @@ class LifecycleCoordinatorTest {
      * per-component slice and not after the component's full 30s stop. A single-layer stop(1000) must return near
      * 1000ms, bounding the regression-escape window that a loose multi-second assertion would leave open.
      */
-    @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Wall-clock: barrier orTimeout is real-time; asserts a tight timing window")
+    @Tag("performance")  // asserts a tight wall-clock window
     @Test
     void layerBarrierTimesOutAtLayerBudget() {
         var slow = new SlowComponent("Slow", 0, 30_000); // one layer -> budget == full timeout
@@ -1399,8 +1418,7 @@ class LifecycleCoordinatorTest {
      * component's 1500ms stop completes ONLY because the near-instant upper layer donates its unused budget. If the
      * budget were a fixed even split, the lower component would time out instead of reaching STOPPED.
      */
-    @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Wall-clock: rolling-slack transfer measured against real component stop time")
+    @Tag("performance")  // slack transfer measured against real component stop times
     @Test
     void rollingSlackPassedToLowerLayer() {
         var stopOrder = Collections.synchronizedList(new ArrayList<String>());

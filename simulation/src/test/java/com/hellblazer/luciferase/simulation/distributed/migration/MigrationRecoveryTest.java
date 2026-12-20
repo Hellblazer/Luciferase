@@ -26,12 +26,17 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import javax.vecmath.Point3d;
+import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -341,8 +346,7 @@ class MigrationRecoveryTest {
 
         var resolutions = recovery.recover();
 
-        assertEquals(Outcome.ESCALATED, resolutions.getFirst().outcome());
-        assertTrue(resolutions.getFirst().detail().startsWith("IN_FLIGHT"), resolutions.getFirst().detail());
+        assertEquals(Outcome.IN_FLIGHT, resolutions.getFirst().outcome(), "a running migration is not 'needs attention'");
         assertTrue(wal.loadResolutions().isEmpty());
         assertEquals(1, wal.loadIncomplete().size());
         assertEquals(0, source.addCalls.get());
@@ -373,5 +377,238 @@ class MigrationRecoveryTest {
 
         assertEquals(Outcome.ESCALATED, resolutions.getFirst().outcome());
         assertEquals(1, wal.loadIncomplete().size());
+    }
+
+    // ---- overlapping passes (round 4) ----
+
+    /** A store whose holder check can be held up, to freeze a pass in the middle of its work. */
+    private static final class GatedStore implements EntityStoreOperations {
+        final EntityStoreOperations inner;
+        final CountDownLatch        entered = new CountDownLatch(1);
+        final CountDownLatch        release = new CountDownLatch(1);
+
+        GatedStore(EntityStoreOperations inner) {
+            this.inner = inner;
+        }
+
+        @Override public boolean removeEntity(String entityId) { return inner.removeEntity(entityId); }
+        @Override public boolean addEntity(EntitySnapshot snapshot) { return inner.addEntity(snapshot); }
+        @Override public EntitySnapshot getEntitySnapshot(String entityId) { return inner.getEntitySnapshot(entityId); }
+        @Override public boolean isReachable() { return inner.isReachable(); }
+
+        @Override
+        public Holding holding(String entityId) {
+            entered.countDown();
+            try {
+                if (!release.await(60, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("the gate was not opened");
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+            return inner.holding(entityId);
+        }
+    }
+
+    private static long resolutionLines(MigrationLogPersistence wal, UUID txn) throws Exception {
+        return Files.readAllLines(wal.getWalFile()).stream()
+                    .filter(l -> l.contains(txn.toString()) && !l.contains("\"phase\":\"PREPARE\"")).count();
+    }
+
+    /**
+     * Two passes at once: the second must not act on the list the first already settled. The entity is at the
+     * destination; pass 1 is held up while it asks, pass 2 starts, pass 1 writes COMMIT, the entity then despawns
+     * from the destination, and only then may pass 2 look. Pass 2 finds nothing open. Without the pass lock it holds
+     * the stale list, finds no holder, and rebuilds the despawned entity into the source with a second resolution.
+     */
+    @Test
+    void overlappingPassesDoNotRebuildAnEntityThatDespawnedAfterTheFirstSettledIt() throws Exception {
+        var txn = prepare(fullSnapshot("payload"));
+        dest.entities.put(ENTITY, fullSnapshot("payload"));
+        var gated = new GatedStore(dest);
+        stores.put(dest.id, gated);
+        var secondInTryHold = new CountDownLatch(1);
+        var secondMayHold   = new CountDownLatch(1);
+        var holds           = new AtomicInteger();
+        var holding = new MigrationRecovery.Coordinator() {
+            @Override
+            public AutoCloseable tryHold(String entityId) {
+                if (holds.incrementAndGet() > 1) {
+                    // a pass that reaches this with a list read before the first pass settled: wait until it has
+                    secondInTryHold.countDown();
+                    try {
+                        secondMayHold.await(60, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return () -> { };
+            }
+
+            @Override public boolean retryUnresolvedWal() { return true; }
+            @Override public void markWalResolved(UUID transactionId) { }
+        };
+        var overlapping = new MigrationRecovery(wal, () -> new HashMap<>(stores), holding);
+
+        var first  = new Thread(() -> {
+            try {
+                overlapping.recover();
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }, "pass-1");
+        var second = new Thread(() -> {
+            try {
+                overlapping.recover();
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }, "pass-2");
+        first.start();
+        assertTrue(gated.entered.await(60, TimeUnit.SECONDS), "pass 1 is asking the destination");
+        second.start();
+        // pass 2 is either parked on the pass lock (fixed) or has read the WAL and is at the hold (not fixed)
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (secondInTryHold.getCount() > 0 && second.getState() != Thread.State.WAITING
+               && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+        }
+
+        gated.release.countDown();
+        first.join(60_000);
+        dest.entities.remove(ENTITY);  // the entity despawns after pass 1 settled it
+        secondMayHold.countDown();
+        second.join(60_000);
+
+        assertFalse(first.isAlive() || second.isAlive(), "both passes finished");
+        assertFalse(source.entities.containsKey(ENTITY), "the despawned entity was not rebuilt");
+        assertEquals(0, source.addCalls.get());
+        assertEquals(1, resolutionLines(wal, txn), "one resolution record, not two");
+        assertEquals(TransactionState.MigrationPhase.COMMIT, wal.loadResolutions().get(txn));
+    }
+
+    /**
+     * A migration that finished between the pass's read of the WAL and its hold wrote the resolution already: the
+     * pass does nothing, whatever the stores say (here no store holds the entity, which would trigger a rebuild).
+     */
+    @Test
+    void aTransactionResolvedBetweenTheReadAndTheHoldIsLeftAlone() throws Exception {
+        var txn = prepare(fullSnapshot("payload"));
+        var resolvedByTheMigration = new MigrationRecovery.Coordinator() {
+            @Override
+            public AutoCloseable tryHold(String entityId) {
+                try {
+                    wal.recordCommit(txn);
+                } catch (java.io.IOException e) {
+                    throw new IllegalStateException(e);
+                }
+                return () -> { };
+            }
+
+            @Override public boolean retryUnresolvedWal() { return true; }
+            @Override public void markWalResolved(UUID transactionId) { }
+        };
+        var racing = new MigrationRecovery(wal, () -> new HashMap<>(stores), resolvedByTheMigration);
+
+        var resolutions = racing.recover();
+
+        assertEquals(Outcome.ALREADY_RESOLVED, resolutions.getFirst().outcome());
+        assertEquals(0, source.addCalls.get(), "nothing is rebuilt from a resolved transaction");
+        assertEquals(1, resolutionLines(wal, txn));
+    }
+
+    /** An orphaned transaction that an operator resolved since the pass read the WAL is left alone too. */
+    @Test
+    void anOrphanResolvedSinceTheReadIsLeftAlone() throws Exception {
+        var txn = prepare(fullSnapshot("payload"));
+        wal.recordOrphaned(txn, "test");
+        var operator = new MigrationRecovery.Coordinator() {
+            @Override
+            public AutoCloseable tryHold(String entityId) {
+                try {
+                    wal.recordAbort(txn);  // written after the pass read the orphan list
+                } catch (java.io.IOException e) {
+                    throw new IllegalStateException(e);
+                }
+                return () -> { };
+            }
+
+            @Override public boolean retryUnresolvedWal() { return true; }
+            @Override public void markWalResolved(UUID transactionId) { }
+        };
+        var racing = new MigrationRecovery(wal, () -> new HashMap<>(stores), operator);
+
+        var resolutions = racing.retryOrphaned();
+
+        assertEquals(Outcome.ALREADY_RESOLVED, resolutions.getFirst().outcome());
+        assertEquals(0, source.addCalls.get(), "nothing is rebuilt from a resolved transaction");
+        assertEquals(TransactionState.MigrationPhase.ABORT, wal.loadResolutions().get(txn));
+    }
+
+    /** A transaction the open half orphans is reported once by a pass, not again by its orphaned half. */
+    @Test
+    void aPassReportsANewlyOrphanedTransactionOnce() throws Exception {
+        prepare(fullSnapshot("payload"));
+        source.entities.put(ENTITY, fullSnapshot("payload"));
+        dest.entities.put(ENTITY, fullSnapshot("payload"));  // two copies: ORPHANED
+
+        var first = recovery.pass(10);
+
+        assertEquals(1, first.size(), "one transaction, one resolution: " + first);
+        assertEquals(Outcome.ESCALATED, first.getFirst().outcome());
+        var again = recovery.pass(10);
+        assertEquals(1, again.size(), "the next pass looks at the orphan once");
+        assertEquals(Outcome.ESCALATED, again.getFirst().outcome());
+    }
+
+    /**
+     * Recovery holds the mutation lock of the stores' bubbles while it asks and acts: a grid move that has taken the
+     * entity out of one bubble and not yet put it in the next is not mistaken for a lost entity.
+     */
+    @Test
+    void recoveryWaitsForABubbleMutationLock() throws Exception {
+        var bubbleA = new com.hellblazer.luciferase.simulation.von.Bubble(UUID.randomUUID(), (byte) 12, 10L,
+                                                                         org.mockito.Mockito.mock(
+                                                                         com.hellblazer.luciferase.simulation.von.Transport.class));
+        var bubbleB = new com.hellblazer.luciferase.simulation.von.Bubble(UUID.randomUUID(), (byte) 12, 10L,
+                                                                         org.mockito.Mockito.mock(
+                                                                         com.hellblazer.luciferase.simulation.von.Transport.class));
+        var a = new LocalBubbleReference(bubbleA, clock);
+        var b = new LocalBubbleReference(bubbleB, clock);
+        bubbleA.addEntity(ENTITY, new Point3f(1, 2, 3), "payload");
+        var txn = UUID.randomUUID();
+        wal.recordPrepare(new TransactionState(txn, ENTITY, a.getBubbleId(), b.getBubbleId(), a.getBubbleId(),
+                                               b.getBubbleId(),
+                                               TransactionState.SerializedSnapshot.from(fullSnapshot("payload")),
+                                               UUID.randomUUID(), TransactionState.MigrationPhase.PREPARE, 1_000L));
+        var local = new MigrationRecovery(wal, () -> Map.of(a.getBubbleId(), a, b.getBubbleId(), b), coordinator);
+        var lock = bubbleA.getMutationLock();
+        var done = new java.util.concurrent.atomic.AtomicReference<List<MigrationRecovery.Resolution>>();
+        var worker = new Thread(() -> {
+            try {
+                done.set(local.recover());
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }, "recovery");
+
+        lock.lock();  // a grid move of the entity is in progress
+        try {
+            worker.start();
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (!lock.hasQueuedThreads() && worker.isAlive() && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+            assertTrue(worker.isAlive() && lock.hasQueuedThreads(), "recovery waits for the bubble's mutation lock");
+            assertEquals(1, wal.loadIncomplete().size(), "nothing was decided while the lock was held");
+        } finally {
+            lock.unlock();
+        }
+        worker.join(60_000);
+
+        assertNotNull(done.get());
+        assertEquals(Outcome.ALREADY_AT_SOURCE, done.get().getFirst().outcome());
+        assertTrue(wal.loadIncomplete().isEmpty());
     }
 }

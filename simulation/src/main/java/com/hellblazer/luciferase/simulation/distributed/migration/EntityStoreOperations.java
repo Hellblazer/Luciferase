@@ -17,6 +17,8 @@
 
 package com.hellblazer.luciferase.simulation.distributed.migration;
 
+import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
+
 /**
  * Entity-store operations a {@link BubbleReference} may expose to the cross-process migration
  * 2PC state machine: removing/adding entities, snapshotting current state, and reporting
@@ -92,6 +94,19 @@ public interface EntityStoreOperations {
      */
     default Holding holding(String entityId) {
         return getEntitySnapshot(entityId) != null ? Holding.HELD : Holding.UNKNOWN;
+    }
+
+    /**
+     * The in-process bubble whose entity set this store is, or {@code null} when there is none (a remote bubble, or
+     * a store that is not a bubble). The coordinator and {@link MigrationRecovery} hold this bubble's
+     * {@linkplain EnhancedBubble#getMutationLock() mutation lock}, through
+     * {@link com.hellblazer.luciferase.simulation.bubble.MutationLocks}, around the removes, adds and holder checks
+     * that must not interleave with a grid migration, a split or a merge of the same entity (Luciferase-jv5rh).
+     *
+     * @return the bubble to lock, or {@code null}
+     */
+    default EnhancedBubble mutationScope() {
+        return null;
     }
 
     /**

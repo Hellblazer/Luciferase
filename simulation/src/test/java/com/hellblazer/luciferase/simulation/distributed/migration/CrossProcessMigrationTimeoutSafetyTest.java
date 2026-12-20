@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.TimeUnit;
 
+import static com.hellblazer.luciferase.simulation.distributed.migration.MigrationAwait.await;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -71,7 +72,7 @@ class CrossProcessMigrationTimeoutSafetyTest {
     void prepareTimeoutRestoresEntityToSource() throws Exception {
         source.removeCostMs = 150; // > 100ms phase timeout
 
-        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, source, dest));
 
         assertFalse(result.success());
         assertEquals("TIMEOUT", result.reason());
@@ -84,11 +85,11 @@ class CrossProcessMigrationTimeoutSafetyTest {
     @Test
     void retryAfterPrepareTimeoutMigratesTheEntity() throws Exception {
         source.removeCostMs = 150;
-        var first = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var first = await(migration.migrate(ENTITY, source, dest));
         assertFalse(first.success());
 
         source.removeCostMs = 0;
-        var retry = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var retry = await(migration.migrate(ENTITY, source, dest));
 
         assertTrue(retry.success(), "retry after a PREPARE timeout must proceed, got " + retry.reason());
         assertTrue(dest.holds(ENTITY));
@@ -102,7 +103,7 @@ class CrossProcessMigrationTimeoutSafetyTest {
         source.removeCostMs = 150;
         source.rejectAdds = true;
 
-        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, source, dest));
 
         assertFalse(result.success());
         assertTrue(migration.getOrphanedEntities().contains(ENTITY),
@@ -117,7 +118,7 @@ class CrossProcessMigrationTimeoutSafetyTest {
         source.removeCostMs = 150;
         source.rejectRemoves = true; // removeEntity returns false and keeps the entity
 
-        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, source, dest));
 
         assertFalse(result.success());
         assertEquals("TIMEOUT", result.reason());
@@ -136,7 +137,7 @@ class CrossProcessMigrationTimeoutSafetyTest {
     void commitTimeoutAfterCompletedAddLeavesExactlyOneHolder() throws Exception {
         dest.addCostMs = 150; // > 100ms phase timeout, but the add succeeds
 
-        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, source, dest));
 
         assertExactlyOneHolder("after a COMMIT that completed at the destination but exceeded the phase timeout");
         assertTrue(result.success(), "a completed destination add commits the migration, got " + result.reason());
@@ -152,7 +153,7 @@ class CrossProcessMigrationTimeoutSafetyTest {
         dest.addCostMs = 150;
         dest.rejectAdds = true;
 
-        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, source, dest));
 
         assertFalse(result.success());
         assertEquals("COMMIT_TIMEOUT", result.reason());
@@ -175,7 +176,7 @@ class CrossProcessMigrationTimeoutSafetyTest {
         source.removeCostMs = 90;
         dest.addCostMs = 90;
 
-        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, source, dest));
 
         assertTrue(result.success(), "a committed migration is not failed by totalTimeoutMs, got " + result.reason());
         assertEquals(330L, result.latencyMs(), "end-to-end latency spans the snapshot, PREPARE and COMMIT");
@@ -193,7 +194,7 @@ class CrossProcessMigrationTimeoutSafetyTest {
         source.snapshotCostMs = 350; // > 300ms total timeout before COMMIT even starts
         dest.rejectAdds = true;
 
-        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, source, dest));
 
         assertFalse(result.success());
         assertEquals("COMMIT_FAILED", result.reason());
@@ -214,7 +215,7 @@ class CrossProcessMigrationTimeoutSafetyTest {
     void destinationAppliesAddThenFailsCompletesForwardWithOneCopy() throws Exception {
         dest.throwAfterAdd = true;
 
-        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, source, dest));
 
         assertTrue(result.success(), "the add was applied, so the migration is a success: " + result.reason());
         assertTrue(dest.holds(ENTITY), "the destination applied the add");
@@ -233,7 +234,7 @@ class CrossProcessMigrationTimeoutSafetyTest {
         dest.snapshotThrowsAfterRemoveAttempt = true;
         dest.removeEntity("arms-the-throw");
 
-        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, source, dest));
 
         assertFalse(result.success());
         assertEquals("COMMIT_FAILED", result.reason());

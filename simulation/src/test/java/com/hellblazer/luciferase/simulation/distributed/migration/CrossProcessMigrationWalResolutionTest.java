@@ -34,6 +34,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static com.hellblazer.luciferase.simulation.distributed.migration.MigrationAwait.await;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -109,7 +110,7 @@ class CrossProcessMigrationWalResolutionTest {
         startPlain();
         source.rejectRemoves = true;
 
-        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, source, dest));
 
         assertEquals("PREPARE_FAILED", result.reason());
         assertTrue(source.holds(ENTITY));
@@ -121,7 +122,7 @@ class CrossProcessMigrationWalResolutionTest {
         startPlain();
         source.throwOnRemove = true;
 
-        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, source, dest));
 
         assertEquals("PREPARE_FAILED", result.reason());
         assertTrue(source.holds(ENTITY));
@@ -135,7 +136,7 @@ class CrossProcessMigrationWalResolutionTest {
         source.throwOnRemove = true;
         source.removeBeforeThrow = true;
 
-        migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        await(migration.migrate(ENTITY, source, dest));
 
         assertTrue(source.holds(ENTITY), "restored");
         assertResolvedAsAbort();
@@ -147,7 +148,7 @@ class CrossProcessMigrationWalResolutionTest {
         source.throwOnRemove = true;
         source.untracked = true;
 
-        migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        await(migration.migrate(ENTITY, source, dest));
 
         assertEquals(0, source.addCalls.get());
         assertTrue(wal.loadIncomplete().isEmpty());
@@ -162,6 +163,7 @@ class CrossProcessMigrationWalResolutionTest {
     private static final class FailingWal extends MigrationLogPersistence {
         final AtomicInteger commitFailuresLeft = new AtomicInteger();
         volatile boolean    failAbort;
+        volatile boolean    failReads;
 
         FailingWal(UUID processId, Path dir) throws IOException {
             super(processId, dir);
@@ -182,6 +184,14 @@ class CrossProcessMigrationWalResolutionTest {
             }
             super.recordAbort(transactionId);
         }
+
+        @Override
+        public RecoveryView loadRecoveryView() throws IOException {
+            if (failReads) {
+                throw new IOException("injected WAL read failure");
+            }
+            return super.loadRecoveryView();
+        }
     }
 
     @Test
@@ -190,7 +200,7 @@ class CrossProcessMigrationWalResolutionTest {
         failing.commitFailuresLeft.set(1);
         start(failing);
 
-        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, source, dest));
 
         assertTrue(result.success());
         assertTrue(wal.loadIncomplete().isEmpty(), "the retry wrote COMMIT");
@@ -203,7 +213,7 @@ class CrossProcessMigrationWalResolutionTest {
         failing.commitFailuresLeft.set(3);  // the migration's two attempts and the retry recovery runs first
         start(failing);
 
-        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, source, dest));
 
         assertTrue(result.success(), "the entity is at the destination: success");
         assertTrue(dest.holds(ENTITY) && !source.holds(ENTITY));
@@ -228,7 +238,7 @@ class CrossProcessMigrationWalResolutionTest {
         failing.commitFailuresLeft.set(2);
         start(failing);
 
-        assertTrue(migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS).success());
+        assertTrue(await(migration.migrate(ENTITY, source, dest)).success());
         assertEquals(Set.of(ENTITY), migration.getUnresolvedWalEntities());
 
         assertTrue(migration.retryUnresolvedWal(), "the WAL takes the record now");
@@ -245,11 +255,11 @@ class CrossProcessMigrationWalResolutionTest {
         var failing = new FailingWal(processId, tempDir);
         failing.commitFailuresLeft.set(2);
         start(failing);
-        assertTrue(migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS).success());
+        assertTrue(await(migration.migrate(ENTITY, source, dest)).success());
         assertEquals(Set.of(ENTITY), migration.getUnresolvedWalEntities());
         failing.commitFailuresLeft.set(Integer.MAX_VALUE);  // the WAL still refuses
 
-        var back = migration.migrate(ENTITY, dest, source).get(5, TimeUnit.SECONDS);
+        var back = await(migration.migrate(ENTITY, dest, source));
 
         assertFalse(back.success());
         assertEquals("WAL_UNRESOLVED", back.reason());
@@ -257,7 +267,7 @@ class CrossProcessMigrationWalResolutionTest {
         assertEquals(1, wal.loadIncomplete().size(), "no second PREPARE was written");
 
         failing.commitFailuresLeft.set(0);
-        var again = migration.migrate(ENTITY, dest, source).get(5, TimeUnit.SECONDS);
+        var again = await(migration.migrate(ENTITY, dest, source));
 
         assertTrue(again.success(), "the retry wrote the old COMMIT first: " + again.reason());
         assertTrue(migration.getUnresolvedWalEntities().isEmpty());
@@ -272,7 +282,7 @@ class CrossProcessMigrationWalResolutionTest {
         start(failing);
         dest.rejectAdds = true;
 
-        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, source, dest));
 
         assertEquals("COMMIT_FAILED", result.reason());
         assertTrue(source.holds(ENTITY), "restored");
@@ -318,7 +328,7 @@ class CrossProcessMigrationWalResolutionTest {
         startPlain();
         var failing = new ErrorOnRemove(source);
 
-        var result = migration.migrate(ENTITY, failing, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, failing, dest));
 
         assertFalse(result.success());
         assertEquals("INTERNAL_ERROR", result.reason());
@@ -330,7 +340,7 @@ class CrossProcessMigrationWalResolutionTest {
         assertTrue(orphaned.getFirst().reason().startsWith("INTERNAL_ERROR"));
 
         // the entity can be migrated again: the lock was released
-        var retry = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var retry = await(migration.migrate(ENTITY, source, dest));
         assertTrue(retry.success(), retry.reason());
     }
 
@@ -351,7 +361,7 @@ class CrossProcessMigrationWalResolutionTest {
         };
         startWith(dedup, () -> clock);
 
-        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, source, dest));
 
         assertFalse(result.success());
         assertEquals("INTERNAL_ERROR", result.reason());
@@ -360,7 +370,7 @@ class CrossProcessMigrationWalResolutionTest {
         assertTrue(wal.loadIncomplete().isEmpty());
         assertEquals(0, migration.getActiveEntityCount());
 
-        var retry = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var retry = await(migration.migrate(ENTITY, source, dest));
         assertTrue(retry.success(), "the lock was released: " + retry.reason());
     }
 
@@ -379,7 +389,7 @@ class CrossProcessMigrationWalResolutionTest {
         startWith(new IdempotencyStore(), () -> throwingClock);
         dest.onAdd = () -> throwsLeft.set(1);  // the first clock read after the add throws
 
-        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, source, dest));
 
         assertTrue(result.success(), "the destination acknowledged the add: " + result.reason());
         assertTrue(dest.holds(ENTITY) && !source.holds(ENTITY), "exactly one holder, the destination");
@@ -394,7 +404,7 @@ class CrossProcessMigrationWalResolutionTest {
         source.rejectRemoves = true;
         source.removeCostMs = MigrationConfig.defaults().phaseTimeoutMs() + 1;
 
-        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, source, dest));
 
         assertEquals("TIMEOUT", result.reason());
         assertTrue(source.holds(ENTITY));
@@ -432,8 +442,7 @@ class CrossProcessMigrationWalResolutionTest {
         var resolutions = recovery.recover();
 
         assertEquals(1, resolutions.size(), "the open PREPARE was seen");
-        assertEquals(MigrationRecovery.Outcome.ESCALATED, resolutions.getFirst().outcome());
-        assertTrue(resolutions.getFirst().detail().startsWith("IN_FLIGHT"), resolutions.getFirst().detail());
+        assertEquals(MigrationRecovery.Outcome.IN_FLIGHT, resolutions.getFirst().outcome());
         assertEquals(0, source.addCalls.get(), "nothing was rebuilt at the source");
         assertTrue(wal.loadResolutions().isEmpty(), "nothing was written");
 
@@ -454,7 +463,7 @@ class CrossProcessMigrationWalResolutionTest {
         var failing = new FailingWal(processId, tempDir);
         failing.commitFailuresLeft.set(2);
         start(failing);
-        assertTrue(migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS).success());
+        assertTrue(await(migration.migrate(ENTITY, source, dest)).success());
         var txn = wal.loadIncomplete().getFirst().transactionId();
         dest.entities.remove(ENTITY);  // the entity despawned
         var recovery = new MigrationRecovery(wal, () -> Map.of(source.id, source, dest.id, dest), migration);
@@ -474,7 +483,7 @@ class CrossProcessMigrationWalResolutionTest {
         source.untracked = true;     // getEntitySnapshot returns null although the entity is held
         source.throwOnRemove = true;
 
-        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, source, dest));
 
         assertEquals("PREPARE_FAILED", result.reason());
         assertEquals(0, source.addCalls.get(), "a null snapshot is not proof of absence: nothing is re-added");
@@ -527,21 +536,38 @@ class CrossProcessMigrationWalResolutionTest {
         assertEquals(new javax.vecmath.Vector3f(0.25f, -0.5f, 4f), source.entities.get(ENTITY).velocity());
     }
 
-    /** Each pass looks at no more than the bound, and the next pass starts where it stopped. */
+    /**
+     * Each pass looks at no more than the bound, and the next pass starts where it stopped. The transaction that
+     * cannot be settled (its destination bubble is outside this process) is at the head of the list the WAL
+     * returns, so a pass that always started at the head would look at it forever and never reach the other one.
+     */
     @Test
     void maintenancePassIsBoundedAndRotates() throws Exception {
         startPlain();
         migration.enableRecovery(bothStores(), 1);
         source.entities.remove(ENTITY);
-        openTransaction(UUID.randomUUID(), "orphan-a", source.id, dest.id, true);
-        openTransaction(UUID.randomUUID(), "orphan-b", source.id, dest.id, true);
+        // The WAL lists transactions in the iteration order of a HashMap keyed by the transaction id; find which of
+        // two fixed ids comes first and make that one the stuck transaction
+        var one = new UUID(0L, 1L);
+        var two = new UUID(0L, 2L);
+        var order = new java.util.HashMap<UUID, String>();
+        order.put(one, "");
+        order.put(two, "");
+        var stuck = order.keySet().iterator().next();
+        var settleable = stuck.equals(one) ? two : one;
+        openTransaction(stuck, "stuck", source.id, UUID.randomUUID(), true);  // its destination is outside this process
+        openTransaction(settleable, "settleable", source.id, dest.id, true);
+        assertEquals(stuck, wal.loadOrphaned().getFirst().state().transactionId(), "the stuck one heads the list");
 
         migration.triggerMaintenanceForTesting();
-        assertEquals(1, wal.loadOrphaned().size(), "one transaction per pass");
+        assertFalse(source.holds("settleable"), "pass 1 looked at the stuck transaction only");
+        assertEquals(2, wal.loadOrphaned().size());
 
         migration.triggerMaintenanceForTesting();
-        assertTrue(wal.loadOrphaned().isEmpty(), "the second pass took the other one");
-        assertTrue(source.holds("orphan-a") && source.holds("orphan-b"));
+        assertTrue(source.holds("settleable"), "pass 2 started after where pass 1 stopped, and settled the other one");
+        assertFalse(source.holds("stuck"), "the stuck one is never settled by guessing");
+        assertEquals(1, wal.loadOrphaned().size());
+        assertEquals(stuck, wal.loadOrphaned().getFirst().state().transactionId());
     }
 
     /**
@@ -598,14 +624,14 @@ class CrossProcessMigrationWalResolutionTest {
         };
         startWith(new IdempotencyStore(), () -> throwingClock);
 
-        var result = migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, source, dest));
 
         assertFalse(result.success());
         assertEquals("INTERNAL_ERROR", result.reason());
         assertEquals(0, metrics.getConcurrentMigrations(), "the gauge is back to zero");
         assertEquals(0, migration.getActiveEntityCount());
         assertTrue(source.holds(ENTITY), "nothing moved");
-        assertTrue(migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS).success(), "the lock was released");
+        assertTrue(await(migration.migrate(ENTITY, source, dest)).success(), "the lock was released");
     }
 
     /** The start itself throws (seam): the future completes exceptionally and the claim, slot and lock are free. */
@@ -627,7 +653,7 @@ class CrossProcessMigrationWalResolutionTest {
         assertTrue(source.holds(ENTITY), "nothing moved");
 
         migration.setEntityStarterForTesting(entity -> entity.startMigration());
-        assertTrue(migration.migrate(id, ENTITY, source, dest).get(5, TimeUnit.SECONDS).success(),
+        assertTrue(await(migration.migrate(id, ENTITY, source, dest)).success(),
                    "the same id runs afterwards: the claim and the lock were free");
     }
 
@@ -638,9 +664,183 @@ class CrossProcessMigrationWalResolutionTest {
         startPlain();
         dest.rejectAdds = true;
 
-        migration.migrate(ENTITY, source, dest).get(5, TimeUnit.SECONDS);
+        await(migration.migrate(ENTITY, source, dest));
 
         assertEquals(1, metrics.getFailedMigrations());
         assertEquals(1, metrics.getAborts());
+    }
+
+    // ---- the gauge says what is true (round 4) ----
+
+    /** A migration running at the pass is not a transaction that needs attention: its own count, not the gauge. */
+    @Test
+    void aMigrationRunningAtThePassIsCountedInFlightNotEscalated() throws Exception {
+        startPlain();
+        migration.enableRecovery(bothStores(), 10);
+        var inAdd = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        dest.onAdd = () -> {
+            inAdd.countDown();
+            try {
+                release.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        var running = java.util.concurrent.CompletableFuture.supplyAsync(
+        () -> migration.migrate(ENTITY, source, dest).join());
+        assertTrue(inAdd.await(10, TimeUnit.SECONDS), "the migration reached the destination's add");
+
+        migration.triggerMaintenanceForTesting();
+
+        assertEquals(0, metrics.getRecoveryEscalated(), "a running migration does not need attention");
+        assertEquals(1, metrics.getRecoveryInFlight());
+        release.countDown();
+        assertTrue(running.get(10, TimeUnit.SECONDS).success());
+        migration.triggerMaintenanceForTesting();
+        assertEquals(0, metrics.getRecoveryInFlight(), "the next pass finds it done");
+    }
+
+    /** A transaction the pass orphans is one transaction needing attention, however many halves of the pass meet it. */
+    @Test
+    void aTransactionOrphanedAndRetriedInOnePassCountsOnce() throws Exception {
+        startPlain();
+        migration.enableRecovery(bothStores(), 10);
+        // two copies of the entity: the open half records it ORPHANED, and the orphaned half would meet it again
+        dest.put(ENTITY);
+        openTransaction(UUID.randomUUID(), ENTITY, source.id, dest.id, false);
+
+        migration.triggerMaintenanceForTesting();
+
+        assertEquals(1, metrics.getRecoveryEscalated(), "one transaction, counted once");
+        assertEquals(1, wal.loadOrphaned().size());
+    }
+
+    /** A pass that cannot read the WAL says so; the figure of the last good pass stays, flagged as not current. */
+    @Test
+    void aPassThatCannotReadTheWalSetsTheFailedFlag() throws Exception {
+        var failing = new FailingWal(processId, tempDir);
+        start(failing);
+        migration.enableRecovery(() -> Map.of(source.id, source, dest.id, dest), 10);
+        openTransaction(UUID.randomUUID(), "stuck", source.id, UUID.randomUUID(), false);
+        migration.triggerMaintenanceForTesting();
+        assertEquals(1, metrics.getRecoveryEscalated());
+        assertFalse(metrics.isRecoveryPassFailed());
+
+        failing.failReads = true;
+        migration.triggerMaintenanceForTesting();
+
+        assertTrue(metrics.isRecoveryPassFailed(), "the pass failed and the gauge says so");
+        assertEquals(1, metrics.getRecoveryEscalated(), "the escalated figure is the last completed pass's");
+
+        failing.failReads = false;
+        migration.triggerMaintenanceForTesting();
+        assertFalse(metrics.isRecoveryPassFailed(), "a completed pass clears it");
+    }
+
+    // ---- request ids are released on every way out (round 4) ----
+
+    /** A RuntimeException between the claim and the start (here a null metrics sink) frees the request id. */
+    @Test
+    void aThrowBeforeTheStartFreesTheRequestId() throws Exception {
+        var dedup = new IdempotencyStore();
+        migration = new CrossProcessMigration(dedup, null, MigrationConfig.defaults());
+        migration.setClock(clock);
+        var id = UUID.randomUUID();
+
+        var future = migration.migrate(id, ENTITY, source, dest);
+
+        assertTrue(future.isCompletedExceptionally(), "the failure is reported through the future");
+        assertEquals(0, dedup.requestCount(), "the request id was freed");
+        assertEquals(0, migration.getActiveEntityCount());
+        assertTrue(dedup.claimRequest(id, ENTITY, source.id, dest.id).owner(), "the same id is a new request");
+        assertTrue(source.holds(ENTITY), "nothing moved");
+    }
+
+    private static final class FailingMetrics extends MigrationMetrics {
+        volatile boolean failAlreadyMigrating;
+        volatile boolean failRollbackFailure;
+
+        @Override
+        public void recordAlreadyMigrating() {
+            if (failAlreadyMigrating) {
+                throw new IllegalStateException("injected metrics failure");
+            }
+            super.recordAlreadyMigrating();
+        }
+
+        @Override
+        public void recordRollbackFailure() {
+            if (failRollbackFailure) {
+                throw new IllegalStateException("injected metrics failure");
+            }
+            super.recordRollbackFailure();
+        }
+    }
+
+    /** A RuntimeException in the lock-retry branch (the entity is held elsewhere) frees the request id too. */
+    @Test
+    void aThrowWhileWaitingForTheEntityLockFreesTheRequestId() throws Exception {
+        var failing = new FailingMetrics();
+        failing.failAlreadyMigrating = true;
+        var dedup = new IdempotencyStore();
+        migration = new CrossProcessMigration(dedup, failing, new MigrationConfig(100L, 300L, 1_000_000L, 1));
+        migration.setClock(clock);
+        var id = UUID.randomUUID();
+
+        // The lock is held by another thread: the same thread would take a reentrant lock again
+        var held = new java.util.concurrent.CountDownLatch(1);
+        var releaseHold = new java.util.concurrent.CountDownLatch(1);
+        var holder = new Thread(() -> {
+            try (var hold = migration.tryHold(ENTITY)) {
+                if (hold != null) {
+                    held.countDown();
+                    releaseHold.await(60, TimeUnit.SECONDS);
+                }
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }, "entity-holder");
+        holder.start();
+        try {
+            assertTrue(held.await(30, TimeUnit.SECONDS), "the entity lock is held");
+
+            var result = await(migration.migrate(id, ENTITY, source, dest));
+
+            assertFalse(result.success());
+            assertEquals("INTERNAL_ERROR", result.reason(), "the throw is reported, not lost");
+        } finally {
+            releaseHold.countDown();
+            holder.join(60_000);
+        }
+
+        assertEquals(0, dedup.requestCount(), "the request id was freed");
+        assertEquals(0, migration.getActiveEntityCount());
+        assertTrue(dedup.claimRequest(id, ENTITY, source.id, dest.id).owner(), "the same id is a new request");
+    }
+
+    /**
+     * The add threw and the destination cannot say whether it holds the entity, and then the orphan bookkeeping
+     * itself throws (here the metrics sink). The migration still fails with the transaction left for an operator;
+     * it is not read as "the commit failed" and rolled back into the source on a guess.
+     */
+    @Test
+    void anOrphanThatThrowsInAnUnknownAddIsNotAbortedOnAGuess() throws Exception {
+        var failing = new FailingMetrics();
+        failing.failRollbackFailure = true;
+        wal = new MigrationLogPersistence(processId, tempDir);
+        migration = new CrossProcessMigration(new IdempotencyStore(), failing, MigrationConfig.defaults(), wal);
+        migration.setClock(clock);
+        dest.throwAfterAdd = true;
+        dest.untracked = true;  // cannot say whether the add landed
+
+        var result = await(migration.migrate(ENTITY, source, dest));
+
+        assertFalse(result.success());
+        assertEquals("COMMIT_FAILED", result.reason());
+        assertEquals(0, source.addCalls.get(), "nothing was re-added to the source on a guess");
+        assertEquals(Set.of(ENTITY), migration.getOrphanedEntities(), "the entity is remembered as orphaned");
+        assertEquals(1, wal.loadOrphaned().size(), "the transaction is recorded for an operator");
+        assertEquals(0, failing.getConcurrentMigrations(), "the lock and the gauge were released");
     }
 }

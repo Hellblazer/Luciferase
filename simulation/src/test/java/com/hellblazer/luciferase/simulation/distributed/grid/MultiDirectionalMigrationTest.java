@@ -142,6 +142,148 @@ class MultiDirectionalMigrationTest {
         assertNull(targetBubble.takeRecord("predator-2"), "the target holds nothing");
     }
 
+    // ========== A record that cannot be put back is declared lost (round 4) ==========
+
+    /** A bubble whose puts and takes can be made to fail, to drive the double faults. */
+    private static final class FaultyBubble extends EnhancedBubble {
+        volatile boolean failPuts;
+        volatile boolean failTakes;
+
+        FaultyBubble(java.util.UUID id) {
+            super(id, (byte) 10, 16);
+        }
+
+        @Override
+        public void putRecord(EntityRecord record) {
+            if (failPuts) {
+                throw new IllegalStateException("injected put failure in " + id());
+            }
+            super.putRecord(record);
+        }
+
+        @Override
+        public EntityRecord takeRecord(String entityId) {
+            if (failTakes) {
+                throw new IllegalStateException("injected take failure in " + id());
+            }
+            return super.takeRecord(entityId);
+        }
+    }
+
+    private static final String LOST = "lost-prey";
+
+    private FaultyBubble install(BubbleCoordinate coord) {
+        var faulty = new FaultyBubble(java.util.UUID.randomUUID());
+        bubbleGrid.setBubble(coord, faulty);
+        return faulty;
+    }
+
+    /** An entity just past the north boundary of (0,1), so it migrates to (1,1). */
+    private EnhancedBubble.EntityRecord northBoundRecord(BubbleCoordinate sourceCoord) {
+        float boundaryY = gridConfig.cellMax(sourceCoord).y;
+        var position = new Point3f(150f, boundaryY + MultiDirectionalMigration.HYSTERESIS_DISTANCE + 0.1f, 50f);
+        return new EnhancedBubble.EntityRecord(LOST, position, "payload", 5L, new Vector3f(0.5f, 1f, 0f),
+                                               com.hellblazer.luciferase.simulation.entity.EntityType.PREY, 4f);
+    }
+
+    private ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> captureErrors() {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(MultiDirectionalMigration.class);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        return appender;
+    }
+
+    private void release(ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender) {
+        ((ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(MultiDirectionalMigration.class))
+        .detachAppender(appender);
+    }
+
+    /** The target refuses the record and so does the source: no bubble holds it. */
+    @Test
+    void aRefusedMoveWhoseRestoreIsRefusedTooLosesTheEntityAndSaysSo() {
+        var sourceCoord = new BubbleCoordinate(0, 1);
+        var source = install(sourceCoord);
+        var target = install(new BubbleCoordinate(1, 1));
+        var record = northBoundRecord(sourceCoord);
+        source.putRecord(record);
+        velocities.put(LOST, new Vector3f(0f, 1f, 0f));
+        source.failPuts = true;
+        target.failPuts = true;
+        var errors = captureErrors();
+        try {
+            var result = migration.checkMigrations(1);
+
+            assertEquals(java.util.List.of(LOST), result.lostEntities(), "the pass reports the lost id");
+            assertEquals(java.util.List.of(LOST), migration.getLostEntities());
+            assertEquals(1, result.failed());
+            assertEquals(0, result.migrated());
+            assertFalse(source.getEntities().contains(LOST), "the source does not hold it");
+            assertFalse(target.getEntities().contains(LOST), "the target does not hold it");
+            assertFalse(velocities.containsKey(LOST), "the velocity entry is gone: the books agree with the bubbles");
+            assertTrue(errors.list.stream().anyMatch(e -> e.getLevel() == ch.qos.logback.classic.Level.ERROR
+                                                          && e.getFormattedMessage().contains("declared LOST")
+                                                          && e.getFormattedMessage().contains("record=")
+                                                          && e.getFormattedMessage().contains(LOST)
+                                                          && e.getFormattedMessage().contains("payload")),
+                       "the whole record is logged at error: " + errors.list);
+        } finally {
+            release(errors);
+        }
+    }
+
+    /** A failure after the target took the record: the rollback takes it out of the target, the source refuses it. */
+    @Test
+    void aRollbackThatTheSourceRefusesLosesTheEntityAndSaysSo() {
+        var throwing = new ConcurrentHashMap<String, Vector3f>() {
+            @Override
+            public Vector3f put(String key, Vector3f value) {
+                throw new IllegalStateException("injected velocity map failure");
+            }
+        };
+        var failing = new MultiDirectionalMigration(gridConfig, bubbleGrid, throwing);
+        var sourceCoord = new BubbleCoordinate(0, 1);
+        var source = install(sourceCoord);
+        var target = install(new BubbleCoordinate(1, 1));
+        source.putRecord(northBoundRecord(sourceCoord));
+        throwing.putIfAbsent(LOST, new Vector3f(0f, 1f, 0f));
+        source.failPuts = true;  // the rollback's put back into the source is refused
+
+        var result = failing.checkMigrations(1);
+
+        assertEquals(java.util.List.of(LOST), result.lostEntities());
+        assertFalse(source.getEntities().contains(LOST));
+        assertFalse(target.getEntities().contains(LOST), "the rollback took it out of the target");
+        assertFalse(throwing.containsKey(LOST), "the velocity entry is gone");
+        assertEquals(java.util.List.of(LOST), failing.getLostEntities());
+    }
+
+    /** The rollback cannot take the record out of the target: it stays there and is not lost. */
+    @Test
+    void aRollbackThatCannotTakeFromTheTargetLeavesTheEntityInTheTargetNotLost() {
+        var throwing = new ConcurrentHashMap<String, Vector3f>() {
+            @Override
+            public Vector3f put(String key, Vector3f value) {
+                throw new IllegalStateException("injected velocity map failure");
+            }
+        };
+        var failing = new MultiDirectionalMigration(gridConfig, bubbleGrid, throwing);
+        var sourceCoord = new BubbleCoordinate(0, 1);
+        var source = install(sourceCoord);
+        var target = install(new BubbleCoordinate(1, 1));
+        source.putRecord(northBoundRecord(sourceCoord));
+        throwing.putIfAbsent(LOST, new Vector3f(0f, 1f, 0f));
+        target.failTakes = true;
+
+        var result = failing.checkMigrations(1);
+
+        assertTrue(result.lostEntities().isEmpty(), "a bubble holds it: nothing is lost");
+        assertTrue(target.getEntities().contains(LOST), "the entity stays in the target");
+        assertFalse(source.getEntities().contains(LOST));
+        assertTrue(failing.getLostEntities().isEmpty());
+        assertTrue(throwing.containsKey(LOST), "its velocity entry stays");
+    }
+
     // ========== Cardinal Direction Tests ==========
 
     @Test

@@ -175,6 +175,12 @@ public class LocalBubbleReference implements BubbleReference, EntityStoreOperati
         return bubble.hasEntity(entityId) ? Holding.HELD : Holding.NOT_HELD;
     }
 
+    /** The wrapped bubble: a cross-process commit or a recovery rebuild holds its mutation lock. */
+    @Override
+    public EnhancedBubble mutationScope() {
+        return bubble;
+    }
+
     /** A bubble in this process is always reachable. */
     @Override
     public boolean isReachable() {

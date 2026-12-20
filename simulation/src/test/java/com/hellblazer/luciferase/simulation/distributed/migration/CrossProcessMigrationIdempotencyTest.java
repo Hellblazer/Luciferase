@@ -21,6 +21,7 @@ import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import javax.vecmath.Point3d;
 import java.util.ArrayList;
@@ -30,6 +31,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
+import static com.hellblazer.luciferase.simulation.distributed.migration.MigrationAwait.await;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -39,6 +41,7 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * @author hal.hildebrand
  */
+@Timeout(60)
 class CrossProcessMigrationIdempotencyTest {
 
     private static final String ENTITY = "idem-entity";
@@ -74,15 +77,15 @@ class CrossProcessMigrationIdempotencyTest {
     /** A->B, B->A, A->B: the third hop repeats the first hop's key and must not be rejected. */
     @Test
     void sequentialMigrationsBetweenTheSamePairSucceed() throws Exception {
-        var first = migration.migrate(ENTITY, a, b).get(5, TimeUnit.SECONDS);
+        var first = await(migration.migrate(ENTITY, a, b));
         assertTrue(first.success(), "A->B: " + first.reason());
         assertTrue(b.holds(ENTITY) && !a.holds(ENTITY));
 
-        var back = migration.migrate(ENTITY, b, a).get(5, TimeUnit.SECONDS);
+        var back = await(migration.migrate(ENTITY, b, a));
         assertTrue(back.success(), "B->A: " + back.reason());
         assertTrue(a.holds(ENTITY) && !b.holds(ENTITY));
 
-        var again = migration.migrate(ENTITY, a, b).get(5, TimeUnit.SECONDS);
+        var again = await(migration.migrate(ENTITY, a, b));
         assertTrue(again.success(), "second A->B must not be rejected by the first A->B's key: " + again.reason());
         assertTrue(b.holds(ENTITY) && !a.holds(ENTITY), "entity must end at B only");
         assertEquals(3, metrics.getSuccessfulMigrations());
@@ -104,7 +107,7 @@ class CrossProcessMigrationIdempotencyTest {
         b.onAdd = () -> {
             for (int i = 0; i < 2; i++) {
                 try {
-                    var dup = peer.migrate(ENTITY, a, b).get(5, TimeUnit.SECONDS);
+                    var dup = await(peer.migrate(ENTITY, a, b));
                     duplicateReasons.add(dup.success() ? "SUCCESS" : dup.reason());
                 } catch (Exception e) {
                     duplicateReasons.add(e.toString());
@@ -112,7 +115,7 @@ class CrossProcessMigrationIdempotencyTest {
             }
         };
 
-        var result = migration.migrate(ENTITY, a, b).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, a, b));
 
         assertTrue(result.success(), "the original migration must still succeed: " + result.reason());
         assertEquals(List.of("ALREADY_APPLIED", "ALREADY_APPLIED"), duplicateReasons,
@@ -128,8 +131,8 @@ class CrossProcessMigrationIdempotencyTest {
     void retryWithTheSameRequestIdReturnsTheStoredSuccessWithoutReExecuting() throws Exception {
         var id = UUID.randomUUID();
 
-        var first = migration.migrate(id, ENTITY, a, b).get(5, TimeUnit.SECONDS);
-        var retry = migration.migrate(id, ENTITY, a, b).get(5, TimeUnit.SECONDS);
+        var first = await(migration.migrate(id, ENTITY, a, b));
+        var retry = await(migration.migrate(id, ENTITY, a, b));
 
         assertTrue(first.success(), first.reason());
         assertSame(first, retry, "a retry gets the first request's own result");
@@ -147,9 +150,9 @@ class CrossProcessMigrationIdempotencyTest {
         var forward = UUID.randomUUID();
         var backward = UUID.randomUUID();
 
-        assertTrue(migration.migrate(forward, ENTITY, a, b).get(5, TimeUnit.SECONDS).success());
-        assertTrue(migration.migrate(backward, ENTITY, b, a).get(5, TimeUnit.SECONDS).success());
-        var delayed = migration.migrate(forward, ENTITY, a, b).get(5, TimeUnit.SECONDS);
+        assertTrue(await(migration.migrate(forward, ENTITY, a, b)).success());
+        assertTrue(await(migration.migrate(backward, ENTITY, b, a)).success());
+        var delayed = await(migration.migrate(forward, ENTITY, a, b));
 
         assertTrue(delayed.success(), "the duplicate gets the stored answer");
         assertTrue(a.holds(ENTITY) && !b.holds(ENTITY), "the entity must stay at A");
@@ -159,9 +162,9 @@ class CrossProcessMigrationIdempotencyTest {
     /** A to B, B to A, A to B with three distinct ids are three migrations. */
     @Test
     void threeHopsWithDistinctIdsAllRun() throws Exception {
-        assertTrue(migration.migrate(UUID.randomUUID(), ENTITY, a, b).get(5, TimeUnit.SECONDS).success());
-        assertTrue(migration.migrate(UUID.randomUUID(), ENTITY, b, a).get(5, TimeUnit.SECONDS).success());
-        assertTrue(migration.migrate(UUID.randomUUID(), ENTITY, a, b).get(5, TimeUnit.SECONDS).success());
+        assertTrue(await(migration.migrate(UUID.randomUUID(), ENTITY, a, b)).success());
+        assertTrue(await(migration.migrate(UUID.randomUUID(), ENTITY, b, a)).success());
+        assertTrue(await(migration.migrate(UUID.randomUUID(), ENTITY, a, b)).success());
 
         assertTrue(b.holds(ENTITY) && !a.holds(ENTITY));
         assertEquals(3, metrics.getSuccessfulMigrations());
@@ -173,12 +176,12 @@ class CrossProcessMigrationIdempotencyTest {
         var id = UUID.randomUUID();
         b.rejectAdds = true;
 
-        var failed = migration.migrate(id, ENTITY, a, b).get(5, TimeUnit.SECONDS);
+        var failed = await(migration.migrate(id, ENTITY, a, b));
         assertFalse(failed.success());
         assertTrue(a.holds(ENTITY), "the failed migration was rolled back");
 
         b.rejectAdds = false;
-        var retried = migration.migrate(id, ENTITY, a, b).get(5, TimeUnit.SECONDS);
+        var retried = await(migration.migrate(id, ENTITY, a, b));
 
         assertTrue(retried.success(), "the failure must not be stored under the id: " + retried.reason());
         assertTrue(b.holds(ENTITY) && !a.holds(ENTITY));
@@ -193,14 +196,14 @@ class CrossProcessMigrationIdempotencyTest {
         var m = new CrossProcessMigration(store, new MigrationMetrics(), MigrationConfig.defaults());
         m.setClock(clock);
         try {
-            assertTrue(m.migrate(id, ENTITY, a, b).get(5, TimeUnit.SECONDS).success());
+            assertTrue(await(m.migrate(id, ENTITY, a, b)).success());
             clock.advance(59_000L);
-            assertSame(m.migrate(id, ENTITY, a, b).get(5, TimeUnit.SECONDS),
-                       m.migrate(id, ENTITY, a, b).get(5, TimeUnit.SECONDS), "within the TTL it is stored");
+            assertSame(await(m.migrate(id, ENTITY, a, b)),
+                       await(m.migrate(id, ENTITY, a, b)), "within the TTL it is stored");
             assertEquals(1, b.addCalls.get());
 
             clock.advance(2_000L);
-            var again = m.migrate(id, ENTITY, b, a).get(5, TimeUnit.SECONDS);
+            var again = await(m.migrate(id, ENTITY, b, a));
 
             assertTrue(again.success(), "past the TTL the id is a new request: " + again.reason());
             assertTrue(a.holds(ENTITY) && !b.holds(ENTITY), "and it ran");
@@ -218,15 +221,15 @@ class CrossProcessMigrationIdempotencyTest {
         var m = new CrossProcessMigration(store, new MigrationMetrics(), MigrationConfig.defaults());
         m.setClock(clock);
         try {
-            var first = m.migrate(id, ENTITY, a, b).get(5, TimeUnit.SECONDS);
+            var first = await(m.migrate(id, ENTITY, a, b));
             assertTrue(first.success());
 
             clock.advance(60_000L);
-            assertSame(first, m.migrate(id, ENTITY, a, b).get(5, TimeUnit.SECONDS), "at exactly the TTL it is stored");
+            assertSame(first, await(m.migrate(id, ENTITY, a, b)), "at exactly the TTL it is stored");
             assertEquals(1, b.addCalls.get());
 
             clock.advance(1L);
-            var again = m.migrate(id, ENTITY, b, a).get(5, TimeUnit.SECONDS);
+            var again = await(m.migrate(id, ENTITY, b, a));
             assertNotSame(first, again, "one millisecond past the TTL the id is a new request");
             assertTrue(a.holds(ENTITY) && !b.holds(ENTITY), "and it ran");
         } finally {
@@ -239,16 +242,16 @@ class CrossProcessMigrationIdempotencyTest {
     void requestIdReusedForAnotherMigrationIsRefused() throws Exception {
         var id = UUID.randomUUID();
         a.put("other-entity");
-        var first = migration.migrate(id, ENTITY, a, b).get(5, TimeUnit.SECONDS);
+        var first = await(migration.migrate(id, ENTITY, a, b));
         assertTrue(first.success());
 
-        var reuse = migration.migrate(id, "other-entity", a, b).get(5, TimeUnit.SECONDS);
+        var reuse = await(migration.migrate(id, "other-entity", a, b));
 
         assertFalse(reuse.success());
         assertEquals("REQUEST_ID_REUSED", reuse.reason());
         assertEquals("other-entity", reuse.entityId());
         assertTrue(a.holds("other-entity"), "the other entity did not move");
-        assertSame(first, migration.migrate(id, ENTITY, a, b).get(5, TimeUnit.SECONDS),
+        assertSame(first, await(migration.migrate(id, ENTITY, a, b)),
                    "the first migration's stored result is unchanged");
         assertEquals(1, metrics.getSuccessfulMigrations());
     }
@@ -300,7 +303,7 @@ class CrossProcessMigrationIdempotencyTest {
         var m = new CrossProcessMigration(store, new MigrationMetrics(), MigrationConfig.defaults());
         m.setClock(clock);  // also the store's clock
         try {
-            assertTrue(m.migrate(UUID.randomUUID(), ENTITY, a, b).get(5, TimeUnit.SECONDS).success());
+            assertTrue(await(m.migrate(UUID.randomUUID(), ENTITY, a, b)).success());
             assertEquals(1, store.requestCount());
 
             m.triggerMaintenanceForTesting();
@@ -340,11 +343,11 @@ class CrossProcessMigrationIdempotencyTest {
         var plain = new PlainBubble();
         var id = UUID.randomUUID();
 
-        var result = migration.migrate(id, ENTITY, plain, b).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(id, ENTITY, plain, b));
         assertFalse(result.success());
         assertEquals("NO_ENTITY_STORE", result.reason());
 
-        var retry = migration.migrate(id, ENTITY, a, b).get(5, TimeUnit.SECONDS);
+        var retry = await(migration.migrate(id, ENTITY, a, b));
         assertTrue(retry.success(), "the failed request left nothing under its id: " + retry.reason());
     }
 
@@ -358,5 +361,36 @@ class CrossProcessMigrationIdempotencyTest {
         @Override public UUID getBubbleId() { return id; }
         @Override public Point3d getPosition() { return new Point3d(); }
         @Override public Set<UUID> getNeighbors() { return new HashSet<>(); }
+    }
+
+    /**
+     * Cleanup forgets finished requests and keeps one that is still running, however old: forgetting it would let
+     * a retry of the same id start a second migration of the entity beside the first.
+     */
+    @Test
+    void cleanupKeepsAnInFlightRequest() {
+        var store = new IdempotencyStore(60_000L);
+        store.setClock(clock);
+        var id = UUID.randomUUID();
+        var first = store.claimRequest(id, ENTITY, a.id, b.id);
+        assertTrue(first.owner(), "the first claim owns the request");
+
+        store.cleanup();
+        var second = store.claimRequest(id, ENTITY, a.id, b.id);
+        assertFalse(second.owner(), "the request is still running: a repeat gets its future");
+        assertSame(first.future(), second.future());
+
+        clock.advance(10 * 60_000L);  // far past the time to live
+        store.cleanup();
+        var third = store.claimRequest(id, ENTITY, a.id, b.id);
+        assertFalse(third.owner(), "age does not matter to a request that has not finished");
+        assertSame(first.future(), third.future());
+        assertEquals(1, store.requestCount());
+
+        // finished with a failure: cleanup forgets it (a failure is not stored at all)
+        first.future().complete(MigrationResult.failure(ENTITY, "FAILED"));
+        store.cleanup();
+        assertEquals(0, store.requestCount());
+        assertTrue(store.claimRequest(id, ENTITY, a.id, b.id).owner(), "after it finished the id is free again");
     }
 }

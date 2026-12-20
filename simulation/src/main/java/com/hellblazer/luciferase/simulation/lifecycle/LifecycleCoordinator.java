@@ -497,7 +497,7 @@ public class LifecycleCoordinator {
                 // Start all components in this layer in parallel
                 // FIX Luciferase-g4ww: Skip components already starting/running to avoid double-start race
                 // Each name is resolved ONCE: a component unregistered after computeLayers() is skipped, not
-                // dereferenced as null (Luciferase-8znoq.72 review: the filter and the map each read the map)
+                // dereferenced as null (Luciferase-8znoq.75, Luciferase-uxsji: the filter and the map each read the map)
                 var futures = layer.stream()
                                    .map(name -> Map.entry(name, Optional.ofNullable(components.get(name))))
                                    .filter(entry -> entry.getValue().isPresent())
@@ -886,10 +886,12 @@ public class LifecycleCoordinator {
             currentLayer = nextLayer;
         }
 
-        // Check for circular dependencies
-        if (processed.size() != components.size()) {
+        // Check for circular dependencies. Against the components this computation saw (inDegree), not the live map:
+        // a component registered by registerAndStart() while the layers were being computed is not in them, and
+        // comparing with the live size made start() fail with a "circular dependency" that did not exist
+        if (processed.size() != inDegree.size()) {
             var unprocessed = new ArrayList<String>();
-            for (var name : components.keySet()) {
+            for (var name : inDegree.keySet()) {
                 if (!processed.contains(name)) {
                     unprocessed.add(name);
                 }

@@ -19,6 +19,7 @@ package com.hellblazer.luciferase.simulation.distributed.migration;
 
 import com.hellblazer.luciferase.simulation.distributed.migration.EntityStoreOperations.Holding;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import javax.vecmath.Point3d;
 import java.util.UUID;
@@ -32,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * @author hal.hildebrand
  */
+@Timeout(60)
 class EntityStoreOperationsHoldingTest {
 
     private static EntityStoreOperations store(Function<String, EntitySnapshot> snapshots) {

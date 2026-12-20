@@ -17,6 +17,8 @@
 
 package com.hellblazer.luciferase.simulation.distributed.migration;
 
+import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
+import com.hellblazer.luciferase.simulation.bubble.MutationLocks;
 import com.hellblazer.luciferase.simulation.distributed.migration.EntityStoreOperations.Holding;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -27,6 +29,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 
 /**
@@ -36,9 +40,12 @@ import java.util.function.Supplier;
  * <p>
  * The WAL says where the migration stopped, not where the entity is, so for each open transaction recovery asks
  * <em>every</em> local bubble's store whether it holds the entity, under the same per-entity hold that a
- * migration takes, and acts on the answers:
+ * migration takes and under the mutation lock of every store's bubble (so a grid migration, a split or a merge of
+ * the entity cannot be half done while it looks), and acts on the answers:
  * <ul>
- *   <li>a migration of the entity is in flight: nothing is written, the transaction is ESCALATED as IN_FLIGHT</li>
+ *   <li>the transaction already has a resolution record (another pass or the migration itself wrote it since this
+ *       pass read the WAL): nothing is done, the outcome is ALREADY_RESOLVED</li>
+ *   <li>a migration of the entity is in flight: nothing is written, the outcome is IN_FLIGHT</li>
  *   <li>a store cannot be asked, or cannot say (UNKNOWN), or the transaction's source or destination is not among
  *       the stores: nothing is written and the transaction is ESCALATED; run recovery again when they can</li>
  *   <li>two or more stores hold it: ORPHANED (TWO_COPIES), for an operator</li>
@@ -52,10 +59,19 @@ import java.util.function.Supplier;
  * migration that completed with its COMMIT record refused is closed by a COMMIT and not mistaken for a lost entity
  * that despawned later.
  * <p>
+ * Passes do not overlap: {@link #recover(int)}, {@link #retryOrphaned(int)} and {@link #pass(int)} take one lock, so
+ * each reads the WAL after the previous one finished and never acts on a list that a pass before it already settled.
+ * <p>
  * The stores supplier must name every bubble in this process that can hold the entity. A bubble outside this
- * process cannot be asked; the entity may be there, and recovery cannot know. Recovery after a crash only makes
- * sense when the stores survive the crash, as persistent bubbles do; with in-memory bubbles, a rebuild after a
- * restart repopulates the source from the snapshot and nothing else.
+ * process cannot be asked; the entity may be there, and recovery cannot know. The bubble stores in this tree
+ * ({@code BubbleEntityStore}) are in memory, so after a process restart no store holds anything, and a rebuild from
+ * the PREPARE snapshot repopulates the source and nothing else; recovery after a restart is meaningful only for a
+ * store that survived it. For the same reason {@link #retryOrphaned} cannot tell, once the process has restarted, an
+ * entity that was lost from one that despawned after the orphaning: both look like "no store holds it" and the
+ * entity is rebuilt.
+ * <p>
+ * Each pass reads the whole WAL once ({@link #pass}) and the WAL has no compaction: the per-pass limit bounds the
+ * transactions processed, not the I/O.
  * <p>
  * Stores must answer {@link EntityStoreOperations#holding} truthfully; a store that does not track entity state
  * answers UNKNOWN, and recovery then leaves the transaction open.
@@ -63,15 +79,20 @@ import java.util.function.Supplier;
  * <h2>A bubble outside this process</h2>
  * A bubble in another process has no store in this process, and nothing here can ask it whether it holds the entity.
  * A transaction whose source or destination is such a bubble is ESCALATED on every pass and nothing is written: it
- * stays open in the WAL, and it is never guessed. What an operator sees:
+ * stays open in the WAL, and it is never guessed. What an operator sees, on each pass that reaches the transaction
+ * (with no more stuck transactions than the per-pass limit that is every pass; with more, each is reported once per
+ * rotation):
  * <ul>
  *   <li>a WARN line from this class for each such transaction on each pass:
  *       {@code Recovery: transaction <txn> entity <id> left open: no entity store in this process for ... bubble
  *       <uuid>}</li>
  *   <li>a WARN line from {@link CrossProcessMigration}'s maintenance pass, once per pass:
  *       {@code Migration recovery: <n> transaction(s) need attention}</li>
- *   <li>the gauge {@link MigrationMetrics#getRecoveryEscalated()}, set to the number of transactions the last pass
- *       could not settle (zero when none)</li>
+ *   <li>the gauge {@link MigrationMetrics#getRecoveryEscalated()}, set to the number of distinct transactions the
+ *       last pass looked at and could not settle (zero when none). A non-zero gauge means a transaction is open in
+ *       the WAL or recorded ORPHANED and needs a store that is not here or an operator; it does not say that the
+ *       bubble is outside this process (a store that cannot answer, or two copies, also count). A migration that
+ *       was running at the pass is not counted: see {@link MigrationMetrics#getRecoveryInFlight()}</li>
  * </ul>
  * It is resolved by making the answer available: host that bubble's store in this process (the stores supplier names
  * it), after which the next pass settles the transaction from the stores; or an operator checks the other process by
@@ -94,8 +115,12 @@ public final class MigrationRecovery {
         SUPERSEDED_BY_LATER_MOVE,
         /** No bubble held the entity; it was rebuilt from the WAL and added to the source; ABORT written. */
         RESTORED_TO_SOURCE,
-        /** Needs an operator, or a store that is not here yet, or a migration to finish; see {@link Resolution#detail()}. */
-        ESCALATED
+        /** Needs an operator or a store that is not here yet; see {@link Resolution#detail()}. */
+        ESCALATED,
+        /** A migration of the entity was running at the pass; nothing was written and the next pass looks again. */
+        IN_FLIGHT,
+        /** The transaction was resolved by another pass or by its migration since this pass read the WAL; nothing was done. */
+        ALREADY_RESOLVED
     }
 
     /**
@@ -131,8 +156,10 @@ public final class MigrationRecovery {
     private final Supplier<Map<UUID, EntityStoreOperations>> stores;
     private final Coordinator                              coordinator;
     // Where the next bounded pass starts, so that transactions that cannot be settled do not starve the others
-    private final java.util.concurrent.atomic.AtomicInteger openCursor     = new java.util.concurrent.atomic.AtomicInteger();
-    private final java.util.concurrent.atomic.AtomicInteger orphanedCursor = new java.util.concurrent.atomic.AtomicInteger();
+    private final AtomicInteger                            openCursor      = new AtomicInteger();
+    private final AtomicInteger                            orphanedCursor  = new AtomicInteger();
+    // One pass at a time: a pass reads the WAL after the one before it finished
+    private final ReentrantLock                            passLock        = new ReentrantLock();
 
     /**
      * @param wal         the WAL to read and to write resolution records to
@@ -166,15 +193,47 @@ public final class MigrationRecovery {
      * @throws IOException if the WAL cannot be read
      */
     public List<Resolution> recover(int limit) throws IOException {
-        coordinator.retryUnresolvedWal();
-        var resolutions = new ArrayList<Resolution>();
-        for (var state : window(wal.loadIncomplete(), limit, openCursor)) {
-            resolutions.add(resolveOne(state, true));
+        passLock.lock();
+        try {
+            coordinator.retryUnresolvedWal();
+            var resolutions = new ArrayList<Resolution>();
+            for (var state : window(wal.loadIncomplete(), limit, openCursor)) {
+                resolutions.add(resolveOne(state, true));
+            }
+            return resolutions;
+        } finally {
+            passLock.unlock();
         }
-        return resolutions;
     }
 
-    private static <T> List<T> window(List<T> all, int limit, java.util.concurrent.atomic.AtomicInteger cursor) {
+    /**
+     * One maintenance pass: {@link #recover(int)} and {@link #retryOrphaned(int)} from a single read of the WAL,
+     * each transaction looked at once. A transaction that the open half orphans is not met again by the orphaned
+     * half in the same pass, so it is reported once.
+     *
+     * @param limit the most transactions of each kind to look at
+     * @return one resolution per transaction looked at
+     * @throws IOException if the WAL cannot be read
+     */
+    public List<Resolution> pass(int limit) throws IOException {
+        passLock.lock();
+        try {
+            coordinator.retryUnresolvedWal();
+            var view = wal.loadRecoveryView();
+            var resolutions = new ArrayList<Resolution>();
+            for (var state : window(view.incomplete(), limit, openCursor)) {
+                resolutions.add(resolveOne(state, true));
+            }
+            for (var orphan : window(view.orphaned(), limit, orphanedCursor)) {
+                resolutions.add(resolveOne(orphan.state(), false));
+            }
+            return resolutions;
+        } finally {
+            passLock.unlock();
+        }
+    }
+
+    private static <T> List<T> window(List<T> all, int limit, AtomicInteger cursor) {
         if (limit <= 0 || all.isEmpty()) {
             return List.of();
         }
@@ -210,12 +269,17 @@ public final class MigrationRecovery {
      * @throws IOException if the WAL cannot be read
      */
     public List<Resolution> retryOrphaned(int limit) throws IOException {
-        coordinator.retryUnresolvedWal();
-        var resolutions = new ArrayList<Resolution>();
-        for (var orphan : window(wal.loadOrphaned(), limit, orphanedCursor)) {
-            resolutions.add(resolveOne(orphan.state(), false));
+        passLock.lock();
+        try {
+            coordinator.retryUnresolvedWal();
+            var resolutions = new ArrayList<Resolution>();
+            for (var orphan : window(wal.loadOrphaned(), limit, orphanedCursor)) {
+                resolutions.add(resolveOne(orphan.state(), false));
+            }
+            return resolutions;
+        } finally {
+            passLock.unlock();
         }
-        return resolutions;
     }
 
     /** One transaction; a failure in it never stops the others. */
@@ -229,7 +293,9 @@ public final class MigrationRecovery {
             return escalate(txn, entityId, "could not hold the entity: " + e, e);
         }
         if (hold == null) {
-            return escalate(txn, entityId, "IN_FLIGHT: a migration of the entity is running", null);
+            log.debug("Recovery: transaction {} entity {} skipped: a migration of the entity is running", txn,
+                      entityId);
+            return new Resolution(txn, entityId, Outcome.IN_FLIGHT, "a migration of the entity is running");
         }
         try {
             return resolveHeld(state, recordOrphan);
@@ -248,6 +314,16 @@ public final class MigrationRecovery {
         var txn = state.transactionId();
         var entityId = state.entityId();
 
+        // The pass read the WAL before it took the entity; a migration or another pass may have resolved the
+        // transaction since, and then the stores no longer say what this transaction's PREPARE did. An open
+        // transaction that has any resolution is done; an orphaned one is done unless it is still ORPHANED.
+        var recorded = wal.resolutionOf(txn);
+        if (recorded != null && (recordOrphan || recorded != TransactionState.MigrationPhase.ORPHANED)) {
+            log.info("Recovery: transaction {} entity {} was resolved ({}) since the pass read the WAL; left alone",
+                     txn, entityId, recorded);
+            return new Resolution(txn, entityId, Outcome.ALREADY_RESOLVED, "recorded " + recorded);
+        }
+
         Map<UUID, EntityStoreOperations> all;
         try {
             all = stores.get();
@@ -262,6 +338,28 @@ public final class MigrationRecovery {
                                            + (source == null && dest == null ? " and " : "")
                                            + (dest == null ? "destination bubble " + state.destBubble() : ""), null);
         }
+
+        // Every store's bubble is locked while recovery asks and acts, in the helper's ascending order: a grid
+        // migration, split or merge of the entity (which takes the entity out of one bubble before it puts it in
+        // the next) is finished or not started, so "no store holds it" is never a move caught half way. No path
+        // that holds a bubble lock waits for the per-entity hold, which is only ever tried.
+        var bubbles = new ArrayList<EnhancedBubble>();
+        for (var store : all.values()) {
+            var scope = store.mutationScope();
+            if (scope != null) {
+                bubbles.add(scope);
+            }
+        }
+        try (var ignored = MutationLocks.lock(bubbles)) {
+            return resolveLocked(state, recordOrphan, all, source);
+        }
+    }
+
+    private Resolution resolveLocked(TransactionState state, boolean recordOrphan,
+                                     Map<UUID, EntityStoreOperations> all, EntityStoreOperations source)
+    throws IOException {
+        var txn = state.transactionId();
+        var entityId = state.entityId();
 
         // Ask every store; an answer that is missing is not a "no"
         var holders = new ArrayList<UUID>();

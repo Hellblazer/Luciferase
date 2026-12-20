@@ -19,6 +19,7 @@ package com.hellblazer.luciferase.simulation.distributed.migration;
 
 import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
+import com.hellblazer.luciferase.simulation.bubble.MutationLocks;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.simulation.von.Bubble;
 import com.hellblazer.luciferase.simulation.von.Transport;
@@ -32,6 +33,7 @@ import javax.vecmath.Vector3f;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
+import static com.hellblazer.luciferase.simulation.distributed.migration.MigrationAwait.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
 
@@ -91,7 +93,7 @@ class LocalBubbleReferenceMigrationTest {
 
     @Test
     void migrationKeepsVelocityTypeSensingRadiusAndAddedBucket() throws Exception {
-        var result = migration.migrate(ENTITY, a, b).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, a, b));
 
         assertTrue(result.success(), result.reason());
         assertNull(record(bubbleA, ENTITY), "the source no longer holds the entity");
@@ -106,7 +108,7 @@ class LocalBubbleReferenceMigrationTest {
                                                        EntityType.PREY, 0f);
         bubbleB.putRecord(squatter);
 
-        var result = migration.migrate(ENTITY, a, b).get(5, TimeUnit.SECONDS);
+        var result = await(migration.migrate(ENTITY, a, b));
 
         assertFalse(result.success());
         assertEquals("COMMIT_FAILED", result.reason());
@@ -117,8 +119,8 @@ class LocalBubbleReferenceMigrationTest {
 
     @Test
     void roundTripKeepsTheWholeRecord() throws Exception {
-        assertTrue(migration.migrate(UUID.randomUUID(), ENTITY, a, b).get(5, TimeUnit.SECONDS).success());
-        assertTrue(migration.migrate(UUID.randomUUID(), ENTITY, b, a).get(5, TimeUnit.SECONDS).success());
+        assertTrue(await(migration.migrate(UUID.randomUUID(), ENTITY, a, b)).success());
+        assertTrue(await(migration.migrate(UUID.randomUUID(), ENTITY, b, a)).success());
 
         assertSameRecord(original, record(bubbleA, ENTITY));
         assertNull(record(bubbleB, ENTITY));
@@ -145,5 +147,40 @@ class LocalBubbleReferenceMigrationTest {
         assertEquals(7.5f, snapshot.sensingRadius());
         assertEquals(42L, snapshot.addedBucket());
         assertEquals(1_000L, snapshot.timestamp());
+    }
+
+    /**
+     * A grid move, a split or a merge of the entity takes the entity out of one bubble and puts it in the next
+     * under both bubbles' mutation locks. A cross-process commit of the same entity takes the same locks, so it
+     * waits for the move and then finds the entity gone: the two cannot both succeed, and exactly one bubble ends
+     * up holding the entity.
+     */
+    @Test
+    void aCrossProcessCommitWaitsForAGridMoveOfTheSameEntity() throws Exception {
+        var bubbleC = new Bubble(UUID.randomUUID(), (byte) 12, 10L, mock(Transport.class));
+        java.util.concurrent.CompletableFuture<MigrationResult> commit;
+        try (var ignored = MutationLocks.lock(bubbleA, bubbleC)) {
+            var taken = bubbleA.takeRecord(ENTITY);  // the grid move has the record in hand
+            assertNotNull(taken);
+            // another thread: the locks are reentrant, so the test thread would walk straight through them
+            commit = java.util.concurrent.CompletableFuture.supplyAsync(() -> migration.migrate(ENTITY, a, b).join());
+
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (!bubbleA.getMutationLock().hasQueuedThreads() && !commit.isDone() && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+            assertFalse(commit.isDone(), "the commit waits for the move; it did not run beside it");
+            assertTrue(bubbleA.getMutationLock().hasQueuedThreads(), "the commit is queued on the source's lock");
+
+            bubbleC.putRecord(taken);  // the move completes: the entity is in C
+        }
+
+        var result = await(commit);
+
+        assertFalse(result.success(), "the entity is not where the commit expected it");
+        assertEquals("PREPARE_FAILED", result.reason());
+        assertNotNull(record(bubbleC, ENTITY), "the grid move stands");
+        assertNull(record(bubbleA, ENTITY));
+        assertNull(record(bubbleB, ENTITY), "the commit did not put a second copy in B");
     }
 }

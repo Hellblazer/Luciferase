@@ -494,6 +494,42 @@ class SimulationBubbleTest {
                      "cleanup drops exactly the removed entities' entries");
     }
 
+    /**
+     * The timer path itself calls cleanup: the tick counter is placed one tick before the cleanup tick, the
+     * controller runs the real {@code physicsTick}, and the entries of removed entities are gone after it. A
+     * physicsTick that no longer called cleanup leaves them, and this test fails at its deadline. The counter is
+     * placed through a package-private seam; there is no sleep for 1800 ticks and no clock to inject (the bubble
+     * is driven by a wall-clock controller).
+     */
+    @Test
+    void testTimerPathRunsCleanupOnTheCleanupTick() throws Exception {
+        var behavior = new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f, WorldBounds.DEFAULT);
+        simulation = new SimulationBubble(bubble, behavior);
+        simulation.step(0.016f);
+        var total = bubble.entityCount();
+        assertEquals(total, simulation.velocityCacheSize());
+        var records = bubble.getAllEntityRecords();
+        var removed = records.size() / 2;
+        for (int i = 0; i < removed; i++) {
+            bubble.removeEntity(records.get(i).id());
+        }
+        assertEquals(total, simulation.velocityCacheSize(), "removal alone leaves stale entries");
+        simulation.setTickCountForTesting(1799L);  // the next tick is tick 1800
+
+        simulation.start();
+        try {
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (simulation.velocityCacheSize() != total - removed && System.nanoTime() < deadline) {
+                Thread.sleep(2);
+            }
+            assertEquals(total - removed, simulation.velocityCacheSize(),
+                         "the timer-driven tick 1800 ran the cleanup");
+            assertTrue(simulation.getTickCount() >= 1800L);
+        } finally {
+            simulation.stop();
+        }
+    }
+
     /** The periodic trigger: every 1800 ticks, never at tick 0. */
     @Test
     void testCleanupIsDueEvery1800Ticks() {

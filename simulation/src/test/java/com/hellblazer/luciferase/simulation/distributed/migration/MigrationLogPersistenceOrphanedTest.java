@@ -167,4 +167,69 @@ class MigrationLogPersistenceOrphanedTest {
 
         assertNull(serialized.toEntitySnapshot());
     }
+
+    /** resolutionOf reads the WAL once, then follows the instance's own records without reading it again. */
+    @Test
+    void resolutionOfFollowsTheRecordsWrittenAfterItsFirstRead() throws Exception {
+        var wal = new MigrationLogPersistence(UUID.randomUUID(), tempDir);
+        var txn = UUID.randomUUID();
+        wal.recordPrepare(prepareRecord(txn, new EntitySnapshot("e", new Point3d(1, 2, 3), "c", UUID.randomUUID(), 1L,
+                                                                1L, 1L)));
+        assertNull(wal.resolutionOf(txn), "a PREPARE alone is no resolution");  // builds the index
+
+        wal.recordOrphaned(txn, "why");
+        assertEquals(TransactionState.MigrationPhase.ORPHANED, wal.resolutionOf(txn));
+        wal.recordAbort(txn);
+        assertEquals(TransactionState.MigrationPhase.ABORT, wal.resolutionOf(txn), "the last record wins");
+        var other = UUID.randomUUID();
+        wal.recordPrepare(prepareRecord(other, new EntitySnapshot("f", new Point3d(1, 2, 3), "c", UUID.randomUUID(),
+                                                                  1L, 1L, 1L)));
+        wal.recordCommit(other);
+        assertEquals(TransactionState.MigrationPhase.COMMIT, wal.resolutionOf(other));
+        wal.recordSuperseded(other, "moved on");
+        assertEquals(TransactionState.MigrationPhase.SUPERSEDED, wal.resolutionOf(other));
+        wal.close();
+    }
+
+    /** A reopened WAL answers resolutionOf from the file. */
+    @Test
+    void resolutionOfReadsRecordsWrittenBeforeTheInstanceExisted() throws Exception {
+        var processId = UUID.randomUUID();
+        var wal = new MigrationLogPersistence(processId, tempDir);
+        var txn = UUID.randomUUID();
+        wal.recordPrepare(prepareRecord(txn, new EntitySnapshot("e", new Point3d(1, 2, 3), "c", UUID.randomUUID(), 1L,
+                                                                1L, 1L)));
+        wal.recordCommit(txn);
+        wal.close();
+
+        var reopened = new MigrationLogPersistence(processId, tempDir);
+
+        assertEquals(TransactionState.MigrationPhase.COMMIT, reopened.resolutionOf(txn));
+        assertNull(reopened.resolutionOf(UUID.randomUUID()));
+        reopened.close();
+    }
+
+    /** loadRecoveryView gives the open and the orphaned transactions that loadIncomplete and loadOrphaned give. */
+    @Test
+    void recoveryViewHoldsTheOpenAndTheOrphanedTransactions() throws Exception {
+        var wal = new MigrationLogPersistence(UUID.randomUUID(), tempDir);
+        var open = UUID.randomUUID();
+        var orphan = UUID.randomUUID();
+        var done = UUID.randomUUID();
+        for (var txn : new UUID[] { open, orphan, done }) {
+            wal.recordPrepare(prepareRecord(txn, new EntitySnapshot("e-" + txn, new Point3d(1, 2, 3), "c",
+                                                                    UUID.randomUUID(), 1L, 1L, 1L)));
+        }
+        wal.recordOrphaned(orphan, "why");
+        wal.recordCommit(done);
+
+        var view = wal.loadRecoveryView();
+
+        assertEquals(java.util.List.of(open), view.incomplete().stream().map(TransactionState::transactionId).toList());
+        assertEquals(java.util.List.of(orphan),
+                     view.orphaned().stream().map(o -> o.state().transactionId()).toList());
+        assertEquals(wal.loadIncomplete().size(), view.incomplete().size());
+        assertEquals(wal.loadOrphaned().size(), view.orphaned().size());
+        wal.close();
+    }
 }
