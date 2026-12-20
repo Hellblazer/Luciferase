@@ -33,6 +33,7 @@
         <lwjgl.natives>natives-linux</lwjgl.natives>
         <gpu-support.version>1.0.8</gpu-support.version>
         <javalin.version>6.3.0</javalin.version>
+        <jetty.version>11.0.23</jetty.version>
         <graalvm.polyglot.version>25.0.3</graalvm.polyglot.version>
         <test.forks>15</test.forks>
         <!-- One version for surefire and failsafe (simulation). -->
@@ -444,6 +445,11 @@
                 <artifactId>javalin-testtools</artifactId>
                 <version>${javalin.version}</version>
                 <scope>test</scope>
+            </dependency>
+            <dependency>
+                <groupId>org.eclipse.jetty</groupId>
+                <artifactId>jetty-server</artifactId>
+                <version>${jetty.version}</version>
             </dependency>
 
             <!-- GraalJS from JUnit: runs the demo page's ES modules in the simulation tests (TEST_FRAMEWORK_GUIDE.md) -->
