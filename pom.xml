@@ -338,8 +338,10 @@
                 <version>32.0.1-jre</version>
             </dependency>
             <dependency>
-                <!-- No module declares it. It arrives transitively (render tests, simulation run time), and this
-                     entry sets the version that resolves; without it an older release would. -->
+                <!-- No module declares it. It arrives transitively and this entry sets the version that resolves
+                     (checked with dependency:tree -Dverbose on 2026-12-20): render test scope, from
+                     gpu-test-framework, managed from 3.12.0; simulation run time, from delos cryptography via
+                     teku bls, managed from 3.17.0. -->
                 <groupId>org.apache.commons</groupId>
                 <artifactId>commons-lang3</artifactId>
                 <version>3.18.0</version>
@@ -654,11 +656,16 @@
                             <ignoredUnusedDeclaredDependency>org.openjdk.jmh:jmh-generator-annprocess</ignoredUnusedDeclaredDependency>
                             <!-- SLF4J backend, bound at run time by the ServiceLoader. -->
                             <ignoredUnusedDeclaredDependency>ch.qos.logback:logback-classic</ignoredUnusedDeclaredDependency>
-                            <!-- JavaFX: the classes sit in the platform-classifier jar, the declaration
-                                 resolves the plain one, so the analyzer reports the plain jar unused. -->
-                            <ignoredUnusedDeclaredDependency>org.openjfx:*</ignoredUnusedDeclaredDependency>
-                            <!-- LWJGL natives are unpacked and loaded at run time. -->
-                            <ignoredUnusedDeclaredDependency>org.lwjgl:*</ignoredUnusedDeclaredDependency>
+                            <!-- JavaFX in render and portal: the classes sit in the platform-classifier jar, the
+                                 declaration resolves the plain one, so the analyzer reports the plain jar unused.
+                                 Patterns have no classifier, so each also covers the other jars of that artifact. -->
+                            <ignoredUnusedDeclaredDependency>org.openjfx:javafx-controls</ignoredUnusedDeclaredDependency>
+                            <ignoredUnusedDeclaredDependency>org.openjfx:javafx-swing</ignoredUnusedDeclaredDependency>
+                            <!-- LWJGL natives (the ${lwjgl.natives} classifier jars of render) are unpacked and
+                                 loaded at run time. -->
+                            <ignoredUnusedDeclaredDependency>org.lwjgl:lwjgl</ignoredUnusedDeclaredDependency>
+                            <ignoredUnusedDeclaredDependency>org.lwjgl:lwjgl-opengl</ignoredUnusedDeclaredDependency>
+                            <ignoredUnusedDeclaredDependency>org.lwjgl:lwjgl-glfw</ignoredUnusedDeclaredDependency>
                             <!-- gRPC transport, found through ManagedChannelProvider and NameResolverProvider
                                  service files. -->
                             <ignoredUnusedDeclaredDependency>io.grpc:grpc-netty-shaded</ignoredUnusedDeclaredDependency>
@@ -675,9 +682,16 @@
                             <!-- Reached through the junit-jupiter aggregator, which every module with tests declares. -->
                             <ignoredUsedUndeclaredDependency>org.junit.jupiter:*</ignoredUsedUndeclaredDependency>
                             <ignoredUsedUndeclaredDependency>org.junit.platform:*</ignoredUsedUndeclaredDependency>
-                            <!-- Platform-classifier jars of JavaFX and LWJGL; the declaration is the plain artifact. -->
-                            <ignoredUsedUndeclaredDependency>org.openjfx:*</ignoredUsedUndeclaredDependency>
-                            <ignoredUsedUndeclaredDependency>org.lwjgl:*</ignoredUsedUndeclaredDependency>
+                            <!-- Platform-classifier jars of JavaFX and LWJGL, and the modules that render's
+                                 declarations pull in (javafx-base and -graphics; lwjgl-opencl from gpu-support). -->
+                            <ignoredUsedUndeclaredDependency>org.openjfx:javafx-base</ignoredUsedUndeclaredDependency>
+                            <ignoredUsedUndeclaredDependency>org.openjfx:javafx-graphics</ignoredUsedUndeclaredDependency>
+                            <ignoredUsedUndeclaredDependency>org.openjfx:javafx-controls</ignoredUsedUndeclaredDependency>
+                            <ignoredUsedUndeclaredDependency>org.openjfx:javafx-swing</ignoredUsedUndeclaredDependency>
+                            <ignoredUsedUndeclaredDependency>org.lwjgl:lwjgl</ignoredUsedUndeclaredDependency>
+                            <ignoredUsedUndeclaredDependency>org.lwjgl:lwjgl-opengl</ignoredUsedUndeclaredDependency>
+                            <ignoredUsedUndeclaredDependency>org.lwjgl:lwjgl-glfw</ignoredUsedUndeclaredDependency>
+                            <ignoredUsedUndeclaredDependency>org.lwjgl:lwjgl-opencl</ignoredUsedUndeclaredDependency>
                         </ignoredUsedUndeclaredDependencies>
                         <ignoredNonTestScopedDependencies>
                             <!-- gpu-support brings JUnit at compile scope. -->
@@ -687,8 +701,8 @@
                             <ignoredNonTestScopedDependency>ch.qos.logback:*</ignoredNonTestScopedDependency>
                             <!-- Javalin ctx.json(...) needs jackson-databind at run time; only tests name its classes. -->
                             <ignoredNonTestScopedDependency>com.fasterxml.jackson.core:jackson-databind</ignoredNonTestScopedDependency>
-                            <!-- render and portal: ESVTInteractiveMode loads org.lwjgl.glfw.GLFW with Class.forName. -->
-                            <ignoredNonTestScopedDependency>org.lwjgl:*</ignoredNonTestScopedDependency>
+                            <!-- render: ESVTInteractiveMode loads org.lwjgl.glfw.GLFW with Class.forName. -->
+                            <ignoredNonTestScopedDependency>org.lwjgl:lwjgl-glfw</ignoredNonTestScopedDependency>
                             <!-- Delos needs these at run time; only simulation's tests name their classes. -->
                             <ignoredNonTestScopedDependency>org.jooq:joou</ignoredNonTestScopedDependency>
                             <ignoredNonTestScopedDependency>io.micrometer:micrometer-core</ignoredNonTestScopedDependency>
