@@ -4,6 +4,7 @@ import com.hellblazer.luciferase.simulation.bubble.*;
 
 import javax.vecmath.Point3d;
 
+import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -63,7 +64,7 @@ public class JoinProtocol {
      * <p>
      * Steps:
      * 1. Find acceptor (closest existing bubble)
-     * 2. Get neighbor list from acceptor
+     * 2. Get neighbor list: the acceptor, the bubbles within the AOI radius, and the bubbles with overlapping bounds
      * 3. Add neighbors to joiner
      * 4. Notify neighbors of new joiner
      * 5. Add joiner to index
@@ -90,7 +91,7 @@ public class JoinProtocol {
             Node acceptor = findAcceptor(joiner, position);
 
             // Step 2: Get neighbor list from acceptor
-            Set<Node> neighbors = getNeighborList(joiner, acceptor);
+            Set<Node> neighbors = getNeighborList(joiner, acceptor, position);
 
             // Step 3 & 4: Establish bidirectional neighbor relationships
             for (Node neighbor : neighbors) {
@@ -134,21 +135,37 @@ public class JoinProtocol {
     /**
      * Get neighbor list for joiner from acceptor.
      * <p>
-     * Returns bubbles whose bounds overlap with joiner's bounds.
-     * This replaces Voronoi "enclosing neighbors" calculation.
+     * A joiner's neighbours are the acceptor (the closest existing bubble, always), every bubble whose centroid lies
+     * within the index's AOI radius of the join position (the rule {@link MoveProtocol} keeps), and every bubble whose
+     * bounds overlap the joiner's. This replaces Voronoi "enclosing neighbors" calculation.
+     * <p>
+     * Bounds are the box of a bubble's entities (Luciferase-59ui2), so overlap alone links a joiner only to bubbles
+     * that share space with it. Bounds used to start at the level root cell, so every pair overlapped and a joiner
+     * linked to every bubble, near or far. A joiner that holds no entity has no bounds and links by the acceptor and
+     * the AOI rule alone.
      *
      * @param joiner   Joining bubble
      * @param acceptor Acceptor bubble
-     * @return Set of neighbors (overlapping bounds)
+     * @param position Join position
+     * @return Set of neighbors
      */
-    private Set<Node> getNeighborList(Node joiner, Node acceptor) {
+    private Set<Node> getNeighborList(Node joiner, Node acceptor, Point3d position) {
         // If joiner is solo (acceptor == joiner), return empty set
         if (acceptor.id().equals(joiner.id())) {
             return Set.of();
         }
 
+        var neighbors = new HashSet<Node>();
+        neighbors.add(acceptor);
+        neighbors.addAll(index.findWithinRadius(position, index.aoiRadius()));
+
         // Find all bubbles with overlapping bounds
-        return index.findOverlapping(joiner.bounds());
+        var joinerBounds = joiner.bounds();
+        if (joinerBounds != null) {
+            neighbors.addAll(index.findOverlapping(joinerBounds));
+        }
+        neighbors.removeIf(n -> n.id().equals(joiner.id()));
+        return neighbors;
     }
 
     @Override

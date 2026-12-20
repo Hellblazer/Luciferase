@@ -51,7 +51,7 @@ public class EnhancedBubbleTest {
         assertNotNull(bubble, "Bubble should not be null");
         assertEquals(bubbleId, bubble.id(), "Bubble ID should match");
         assertEquals(0, bubble.entityCount(), "New bubble should have no entities");
-        assertNotNull(bubble.bounds(), "Bubble should have bounds");
+        assertNull(bubble.bounds(), "A bubble with no entities has no bounds (Luciferase-59ui2)");
         assertNotNull(bubble.getVonNeighbors(), "VON neighbors set should exist");
         assertTrue(bubble.getVonNeighbors().isEmpty(), "New bubble should have no VON neighbors");
     }

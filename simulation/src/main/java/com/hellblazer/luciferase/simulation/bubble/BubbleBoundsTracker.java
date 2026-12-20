@@ -41,17 +41,17 @@ public class BubbleBoundsTracker implements EntityChangeListener {
     private long rebuildCount;  // guarded by monitor; counts rebuilds from all entity positions
 
     /**
-     * Create a bounds tracker at the specified spatial level.
+     * Create a bounds tracker at the specified spatial level. A new tracker holds no entity and so has no bounds:
+     * {@link #bounds()} is {@code null} until the first entity is added, and then is the box of that entity
+     * (Luciferase-59ui2). It used to start at the level root tetrahedron at the origin, which every later bounds
+     * only grew, so the bounds of any two bubbles overlapped.
      *
      * @param spatialLevel Tetree refinement level
      */
     public BubbleBoundsTracker(byte spatialLevel) {
         this.spatialLevel = spatialLevel;
         this.entityPositions = new ConcurrentHashMap<>();
-
-        // Initialize bounds to root tetrahedron at specified level
-        var rootKey = com.hellblazer.luciferase.lucien.tetree.TetreeKey.create(spatialLevel, 0L, 0L);
-        this.bounds = BubbleBounds.fromTetreeKey(rootKey);
+        this.bounds = null;
     }
 
     /**
@@ -134,7 +134,8 @@ public class BubbleBoundsTracker implements EntityChangeListener {
             rebuildIfStale();
             entityPositions.put(entityId, position);
 
-            // Update bounds atomically with the position write
+            // Update bounds atomically with the position write. The first entity of an empty tracker (new, or emptied
+            // by removes) starts the box; later ones expand it.
             if (bounds == null) {
                 bounds = BubbleBounds.fromEntityPositions(List.of(position), spatialLevel);
             } else {

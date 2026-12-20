@@ -56,7 +56,7 @@ public class MoveProtocol {
      * Execute MOVE protocol for a bubble's position update.
      * <p>
      * Steps:
-     * 1. Update position in index
+     * 1. (none: the index reads the mover's position from the node, so there is nothing to update in it)
      * 2. Notify all current neighbors
      * 3. Check for boundary crossing
      * 4. Discover new neighbors via k-NN
@@ -70,8 +70,8 @@ public class MoveProtocol {
         Objects.requireNonNull(mover, "mover cannot be null");
         Objects.requireNonNull(newPosition, "newPosition cannot be null");
 
-        // Step 1: Update position in index
-        index.updatePosition(mover.id(), newPosition);
+        // Step 1: the index scans its nodes and reads each node's position as it is now, so there is nothing to
+        // update in it (Luciferase-ilong).
 
         // Step 2: Notify all current neighbors of position change
         List<UUID> currentNeighbors = new ArrayList<>(mover.neighbors());

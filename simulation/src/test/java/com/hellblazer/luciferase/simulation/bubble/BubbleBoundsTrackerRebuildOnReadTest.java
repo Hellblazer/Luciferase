@@ -132,13 +132,32 @@ class BubbleBoundsTrackerRebuildOnReadTest {
     // ---- value: same bounds() as before ----
 
     @Test
-    void freshTrackerStartsAtTheRootCellAndAddKeepsItsKey() {
+    void freshTrackerHasNoBoundsTheFirstAddStartsThemAndLaterAddsKeepTheirKey() {
+        // Luciferase-59ui2: a fresh tracker used to start at the level root cell, so every bubble's bounds shared it
         var tracker = new BubbleBoundsTracker(COARSE);
-        var root = BubbleBounds.fromTetreeKey(TetreeKey.create(COARSE, 0L, 0L));
-        assertEquals(root, tracker.bounds());
+        assertNull(tracker.bounds(), "no entity, no bounds");
+        assertNull(tracker.centroid());
         var p = new Point3f(100, 200, 300);
         tracker.onEntityAdded("a", p);
-        assertEquals(root.expand(p), tracker.bounds());
+        var first = BubbleBounds.fromEntityPositions(java.util.List.of(p), COARSE);
+        assertEquals(first, tracker.bounds(), "the first entity's box");
+        var q = new Point3f(150, 220, 330);
+        tracker.onEntityAdded("b", q);
+        assertEquals(first.expand(q), tracker.bounds(), "a later add expands the box and keeps its root key");
+    }
+
+    @Test
+    void boundsOfTwoSeparatedBubblesDoNotOverlap() {
+        // Luciferase-59ui2: before, both started at the level-10 root cell and overlapped whatever they held
+        var a = new BubbleBoundsTracker(COARSE);
+        var b = new BubbleBoundsTracker(COARSE);
+        a.onEntityAdded("a1", new Point3f(10, 10, 10));
+        a.onEntityAdded("a2", new Point3f(20, 20, 20));
+        b.onEntityAdded("b1", new Point3f(500, 500, 500));
+        b.onEntityAdded("b2", new Point3f(520, 520, 520));
+        assertFalse(a.bounds().overlaps(b.bounds()), "boxes of entities 480 units apart must not overlap");
+        assertTrue(a.bounds().contains(new Point3f(15, 15, 15)));
+        assertFalse(a.bounds().contains(new Point3f(500, 500, 500)));
     }
 
     @Test
@@ -151,6 +170,7 @@ class BubbleBoundsTrackerRebuildOnReadTest {
                 tracker.onEntityAdded(e, p);
                 ref.add(e, p);
             }
+            var keptKey = tracker.bounds().rootKey();  // the key the adds kept: that of the first entity's box
             // a move far enough that the rebuilt box has another root key than the one the adds kept
             var far = new Point3f(level == FINE ? 390 : 5000, level == FINE ? 390 : 5000, level == FINE ? 390 : 5000);
             tracker.onEntityMoved("c", null, far);
@@ -161,8 +181,7 @@ class BubbleBoundsTrackerRebuildOnReadTest {
 
             assertMatches(ref, tracker, "move then add, level " + level);
             if (level == FINE) {
-                assertNotEquals(BubbleBounds.fromTetreeKey(TetreeKey.create(level, 0L, 0L)).rootKey(),
-                                tracker.bounds().rootKey(), "premise: the move changed the root key");
+                assertNotEquals(keptKey, tracker.bounds().rootKey(), "premise: the move changed the root key");
             }
         }
     }
@@ -293,7 +312,7 @@ class BubbleBoundsTrackerRebuildOnReadTest {
             var freshRef = new Reference(level);
             fresh.onEntityRemoved("nobody");
             freshRef.remove("nobody");
-            assertNull(freshRef.expected(), "premise: the eager rule empties the root-cell box");
+            assertNull(freshRef.expected(), "premise: a rebuild from no entities is null");
             assertMatches(freshRef, fresh, "unknown-id remove on a fresh tracker, level " + level);
 
             var tracker = new BubbleBoundsTracker(level);
@@ -607,7 +626,7 @@ class BubbleBoundsTrackerRebuildOnReadTest {
 
         Reference(byte level) {
             this.level = level;
-            this.expected = BubbleBounds.fromTetreeKey(TetreeKey.create(level, 0L, 0L));
+            this.expected = null;  // a tracker with no entity has no bounds (Luciferase-59ui2)
         }
 
         void add(String id, Point3f p) {
