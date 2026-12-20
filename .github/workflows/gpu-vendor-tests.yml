@@ -37,6 +37,12 @@ on:
           - 'true'
           - 'false'
 
+# One run per ref at a time; a new push to a pull request cancels the run in flight,
+# any other run finishes (Luciferase-8znoq.54, ci-cost-discipline).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # ==================== Tier 1: CI Compilation Tests (Always runs, no GPU needed) ====================
 

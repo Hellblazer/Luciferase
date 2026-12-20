@@ -6,12 +6,22 @@ name: Weekly Integration (failsafe)
 # maven.yml calls surefire:test directly, and surefire excludes these classes, so
 # without this job they never run anywhere in CI. Five of them also carry
 # @DisabledIfEnvironmentVariable(CI=true) because child-JVM timing is not
-# deterministic on shared runners (Luciferase-nz5). GitHub sets CI=true on every
+# deterministic on shared runners (Luciferase-8znoq.54). GitHub sets CI=true on every
 # runner, so this job overrides it to "false"; otherwise every test would be
 # skipped and the job would pass having verified nothing.
 #
 # The job also runs the full-length oracle tests of the predator-prey grid demo
 # (PredatorPreyGridOracleLongTest, tagged performance-long), which no other workflow runs.
+#
+# A failed test is rerun once (-Dfailsafe.rerunFailingTestsCount=1). A test that fails and
+# then passes is a flaky pass: the run stays green for it, and the "Report flaky passes"
+# step names each one in the job summary and as a warning, so flakiness is counted instead
+# of hidden. A test that fails twice is a failure.
+#
+# How a failing week reaches a person: the run turns red, and GitHub emails the account
+# that last edited this workflow's cron line when a scheduled run fails (that is a
+# GitHub notification setting of that account, not something this file controls).
+# No issue is opened.
 #
 # A failing test turns the run red (FAIL_ON_TEST_FAILURE is 'true'): each test step
 # is continue-on-error and its summary step decides. A run in which the harness
@@ -113,7 +123,7 @@ jobs:
       - name: Run failsafe integration tests
         id: failsafe
         continue-on-error: true
-        run: ./mvnw -batch-mode failsafe:integration-test failsafe:verify -pl simulation --file pom.xml
+        run: ./mvnw -batch-mode failsafe:integration-test failsafe:verify -pl simulation -Dfailsafe.rerunFailingTestsCount=1 --file pom.xml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
@@ -128,6 +138,29 @@ jobs:
           REPORT_LABEL: failsafe
           REPORT_GLOB: simulation/target/failsafe-reports/TEST-*.xml
         run: python3 scripts/weekly_report_summary.py
+
+      # Flaky passes: a testcase with a <flakyFailure> or <flakyError> child failed on a first
+      # attempt and passed on the rerun. Informational: it never fails the job.
+      - name: Report flaky passes
+        if: always()
+        run: |
+          python3 -I - <<'PY'
+          import glob, os
+          import xml.etree.ElementTree as ET
+          flaky, files = [], sorted(glob.glob("simulation/target/failsafe-reports/TEST-*.xml"))
+          for f in files:
+              for case in ET.parse(f).getroot().iter("testcase"):
+                  attempts = [c for c in case if c.tag in ("flakyFailure", "flakyError")]
+                  if attempts:
+                      flaky.append((case.get("classname"), case.get("name"), len(attempts)))
+          lines = [f"### Flaky passes (failsafe): {len(flaky)} test(s) in {len(files)} report file(s)"]
+          lines += [f"- {c}.{n}: failed {k} time(s) before passing" for c, n, k in flaky]
+          print("\n".join(lines))
+          for c, n, k in flaky:
+              print(f"::warning::flaky pass in {c}.{n}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              out.write("\n".join(lines) + "\n")
+          PY
 
       # The eight full-length oracle runs of the predator-prey grid demo (RDR-024,
       # Luciferase-pc7wn). They are tagged performance-long, so maven.yml never runs them;

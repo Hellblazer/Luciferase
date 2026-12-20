@@ -39,7 +39,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @Tag("integration")
 @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-    disabledReason = "Multi-process integration test: spawns child JVMs and asserts entity-count preservation across network partitions. CI scheduling makes the assertion non-deterministic. Tracked: Luciferase-nz5.")
+    disabledReason = "Multi-process integration test: spawns child JVMs and asserts entity-count preservation across network partitions. CI scheduling makes the assertion non-deterministic. Tracked: Luciferase-8znoq.54.")
 public class NetworkPartitionTest {
 
     private final List<Process> processes = new ArrayList<>();
