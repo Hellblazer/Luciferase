@@ -58,7 +58,7 @@ public abstract class AbstractOptimizationPipeline<D extends SparseVoxelData<? e
      * @param clock the clock to use
      */
     public void setClock(Clock clock) {
-        this.clock = clock;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     /**
@@ -106,7 +106,8 @@ public abstract class AbstractOptimizationPipeline<D extends SparseVoxelData<? e
      * @return optimization result containing optimized data and report
      */
     public OptimizationResult<D> optimize(D inputData) {
-        var startTime = clock.nanoTime();
+        var timer = this.clock;  // read the volatile once: start and end of the run use one clock
+        var startTime = timer.nanoTime();
 
         var steps = new ArrayList<OptimizationStep>();
         var currentData = inputData;
@@ -141,7 +142,7 @@ public abstract class AbstractOptimizationPipeline<D extends SparseVoxelData<? e
             }
         }
 
-        var totalTimeNs = clock.nanoTime() - startTime;
+        var totalTimeNs = timer.nanoTime() - startTime;
         var totalTimeMs = totalTimeNs / 1_000_000.0f;
         totalOptimizationTimeNs.addAndGet(totalTimeNs);
 

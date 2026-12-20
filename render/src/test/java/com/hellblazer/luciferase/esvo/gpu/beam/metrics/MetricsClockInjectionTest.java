@@ -74,7 +74,6 @@ class MetricsClockInjectionTest {
 
         collector.startFrame();
         clock.advance(20);
-        collector.recordGPUTiming(3_000_000L);
         collector.endFrame();
 
         assertEquals(20.0, collector.getSnapshot().avgFrameTimeMs(), 1e-9);

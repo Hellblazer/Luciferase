@@ -158,7 +158,7 @@ public class ESVTPerformanceBenchmark {
 
     public ESVTPerformanceBenchmark(BenchmarkConfig config, Clock clock) {
         this.config = config;
-        this.clock = clock;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
         this.traversal = new ESVTTraversal();
     }
 

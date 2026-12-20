@@ -21,6 +21,7 @@ import com.hellblazer.luciferase.esvo.dag.DAGOctreeData;
 import com.hellblazer.luciferase.esvo.gpu.beam.BeamTree;
 import com.hellblazer.luciferase.esvo.gpu.beam.Ray;
 
+import java.util.Objects;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -138,9 +139,7 @@ public class HybridTileDispatcher {
                                  CoherenceAnalyzer coherenceAnalyzer,
                                  BeamTreeFactory beamTreeFactory,
                                  Clock clock) {
-        if (clock == null) {
-            throw new IllegalArgumentException("Clock cannot be null");
-        }
+        Objects.requireNonNull(clock, "clock cannot be null");
         if (tileConfig == null) {
             throw new IllegalArgumentException("Tile config cannot be null");
         }

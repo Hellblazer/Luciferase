@@ -93,7 +93,7 @@ class TileDispatchClockTest {
     @Test
     void rejectsANullClock() {
         var tileConfig = TileConfiguration.from(SIZE, SIZE, SIZE);
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(NullPointerException.class,
                      () -> new TileBasedDispatcher(tileConfig, 0.7, (rays, dag) -> 0.5,
                                                    (rays, indices, dag, coherence) -> null, null));
     }

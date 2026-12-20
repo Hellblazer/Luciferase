@@ -2,6 +2,7 @@ package com.hellblazer.luciferase.esvo.gpu.beam.metrics;
 
 import com.hellblazer.luciferase.common.time.Clock;
 
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -45,7 +46,7 @@ public class GPUMetricsCollector {
      * @param clock      Clock that times frames and stamps snapshots
      */
     public GPUMetricsCollector(int windowSize, Clock clock) {
-        this.clock = clock;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
         this.aggregator = new MetricsAggregator(windowSize, clock);
     }
 

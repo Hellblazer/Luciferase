@@ -18,6 +18,8 @@ package com.hellblazer.luciferase.esvo.gpu.beam.metrics;
 
 import com.hellblazer.luciferase.common.time.Clock;
 
+import java.util.Objects;
+
 /**
  * Default implementation of MetricsCollector that delegates to GPUMetricsCollector.
  * Provides thread-safe metrics collection from GPU rendering pipeline.
@@ -55,7 +57,7 @@ public class DefaultMetricsCollector implements MetricsCollector {
      * @param clock      Clock that times frames and stamps snapshots
      */
     public DefaultMetricsCollector(int windowSize, Clock clock) {
-        this.clock = clock;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
         this.delegate = new GPUMetricsCollector(windowSize, clock);
     }
 

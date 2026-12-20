@@ -2,6 +2,7 @@ package com.hellblazer.luciferase.esvo.gpu.beam.metrics;
 
 import com.hellblazer.luciferase.common.time.Clock;
 
+import java.util.Objects;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -48,7 +49,7 @@ public class MetricsAggregator {
             throw new IllegalArgumentException("windowSize must be positive: " + windowSize);
         }
         this.windowSize = windowSize;
-        this.clock = clock;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     /**

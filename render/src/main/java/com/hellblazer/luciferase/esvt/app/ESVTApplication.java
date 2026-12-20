@@ -25,6 +25,7 @@ import com.hellblazer.luciferase.esvt.traversal.ESVTTraversal;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Objects;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.concurrent.ExecutorService;
@@ -75,7 +76,7 @@ public class ESVTApplication {
      */
     public ESVTApplication(ESVTCommandLine.Config config, Clock clock) {
         this.config = config;
-        this.clock = clock;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
         this.performanceMonitor = new PerformanceMonitor(clock);
     }
 
@@ -283,7 +284,7 @@ public class ESVTApplication {
         }
 
         public PerformanceMonitor(Clock clock) {
-            this.clock = clock;
+            this.clock = Objects.requireNonNull(clock, "clock cannot be null");
             this.lastResetTime = clock.nanoTime();
         }
 

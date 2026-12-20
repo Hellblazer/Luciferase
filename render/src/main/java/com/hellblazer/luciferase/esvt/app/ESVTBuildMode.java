@@ -24,6 +24,7 @@ import com.hellblazer.luciferase.esvt.io.ESVTCompressedSerializer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Objects;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Files;
@@ -70,7 +71,7 @@ public class ESVTBuildMode {
     public ESVTBuildMode(ESVTCommandLine.Config config, PrintStream out, Clock clock) {
         this.config = config;
         this.out = out;
-        this.clock = clock;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     /**

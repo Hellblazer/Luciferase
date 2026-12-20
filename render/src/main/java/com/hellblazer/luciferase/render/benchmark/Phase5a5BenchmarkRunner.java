@@ -50,7 +50,7 @@ public class Phase5a5BenchmarkRunner {
 
     public Phase5a5BenchmarkRunner(BenchmarkConfig config, Clock clock) {
         this.config = config;
-        this.clock = clock;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
         this.coherenceAnalyzer = new SimpleRayCoherenceAnalyzer();
         this.comparator = new NodeReductionComparator(coherenceAnalyzer);
     }

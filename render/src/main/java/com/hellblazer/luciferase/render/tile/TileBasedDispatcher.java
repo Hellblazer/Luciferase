@@ -6,6 +6,7 @@ import com.hellblazer.luciferase.esvo.gpu.beam.BeamTree;
 import com.hellblazer.luciferase.esvo.gpu.beam.BeamTreeBuilder;
 import com.hellblazer.luciferase.esvo.gpu.beam.Ray;
 
+import java.util.Objects;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -73,9 +74,7 @@ public class TileBasedDispatcher {
     public TileBasedDispatcher(TileConfiguration config, double coherenceThreshold,
                                 CoherenceAnalyzer coherenceAnalyzer,
                                 BeamTreeFactory beamTreeFactory, Clock clock) {
-        if (clock == null) {
-            throw new IllegalArgumentException("Clock cannot be null");
-        }
+        Objects.requireNonNull(clock, "clock cannot be null");
         if (config == null) {
             throw new IllegalArgumentException("Config cannot be null");
         }

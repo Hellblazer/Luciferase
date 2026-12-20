@@ -87,6 +87,7 @@ public record MetricsSnapshot(
      * @param clock source of the timestamp
      */
     public static MetricsSnapshot empty(Clock clock) {
+        Objects.requireNonNull(clock, "clock cannot be null");
         return new MetricsSnapshot(
             0.0, 0.0, 0.0, 0.0,
             CoherenceSnapshot.empty(),

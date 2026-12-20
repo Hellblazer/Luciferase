@@ -20,16 +20,20 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvo.gpu.GPUVendor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Objects;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.Map;
 
 /**
@@ -271,7 +275,14 @@ public record PerformanceBaseline(
      * Create a builder for constructing baselines
      */
     public static Builder builder() {
-        return new Builder();
+        return new Builder(Clock.system());
+    }
+
+    /**
+     * Create a builder whose default timestamp is read from the given clock
+     */
+    public static Builder builder(Clock clock) {
+        return new Builder(clock);
     }
 
     /**
@@ -282,9 +293,15 @@ public record PerformanceBaseline(
         private String deviceName;
         private String driverVersion;
         private String openCLVersion;
-        private LocalDateTime timestamp = LocalDateTime.now();
+        private LocalDateTime timestamp;
         private TestParameters testParameters = TestParameters.defaults();
         private Map<String, KernelMetrics> metrics = Map.of();
+
+        private Builder(Clock clock) {
+            Objects.requireNonNull(clock, "clock cannot be null");
+            this.timestamp = LocalDateTime.ofInstant(Instant.ofEpochMilli(clock.currentTimeMillis()),
+                                                     ZoneId.systemDefault());
+        }
 
         public Builder vendor(GPUVendor vendor) {
             this.vendor = vendor;

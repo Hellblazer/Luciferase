@@ -2,6 +2,7 @@ package com.hellblazer.luciferase.esvo.app;
 
 import com.hellblazer.luciferase.common.time.Clock;
 
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -46,7 +47,7 @@ public class ESVOPerformanceMonitor {
      * Creates a monitor whose frame timing reads the given clock.
      */
     public ESVOPerformanceMonitor(Clock clock) {
-        this.clock = clock;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
         reset();
     }
     

@@ -61,7 +61,7 @@ public class ESVTOptimizationProfiler {
      * Create a profiler whose durations and run timestamps come from the given clock.
      */
     public ESVTOptimizationProfiler(Clock clock) {
-        this.clock = clock;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     /**

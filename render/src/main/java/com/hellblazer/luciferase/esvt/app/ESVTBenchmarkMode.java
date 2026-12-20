@@ -71,7 +71,7 @@ public class ESVTBenchmarkMode {
     public ESVTBenchmarkMode(ESVTCommandLine.Config config, PrintStream out, Clock clock) {
         this.config = config;
         this.out = out;
-        this.clock = clock;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     /**

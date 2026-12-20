@@ -478,6 +478,7 @@ public class StackBasedRayTraversal {
      * Performance measurement timed by the given clock
      */
     public static double measureDeepTraversalPerformance(MultiLevelOctree octree, int rayCount, Clock clock) {
+        java.util.Objects.requireNonNull(clock, "clock cannot be null");
         var startTime = clock.nanoTime();
 
         // Camera outside [0,1] octree looking in along -Z

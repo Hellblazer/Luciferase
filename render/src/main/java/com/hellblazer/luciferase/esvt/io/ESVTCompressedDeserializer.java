@@ -22,6 +22,7 @@ import com.hellblazer.luciferase.esvt.core.ESVTNodeUnified;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Objects;
 import java.io.*;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -51,7 +52,7 @@ public class ESVTCompressedDeserializer implements AutoCloseable {
      * Creates a deserializer whose log line reports elapsed time measured by the given clock.
      */
     public ESVTCompressedDeserializer(Clock clock) {
-        this.clock = clock;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     /**

@@ -22,6 +22,7 @@ import com.hellblazer.luciferase.esvo.cpu.ESVOCPUTraversal.IntersectionResult;
 import com.hellblazer.luciferase.esvo.cpu.ESVOCPUTraversal.OctreeNode;
 import com.hellblazer.luciferase.esvo.gpu.beam.Ray;
 
+import java.util.Objects;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -94,9 +95,7 @@ public class ESVOCPURenderer implements HybridKernelExecutor {
      */
     public ESVOCPURenderer(OctreeNode[] octree, float[] sceneMin, float[] sceneMax, int maxDepth, double cpuGpuRatio,
                            Clock clock) {
-        if (clock == null) {
-            throw new IllegalArgumentException("Clock cannot be null");
-        }
+        Objects.requireNonNull(clock, "clock cannot be null");
         if (octree == null || octree.length == 0) {
             throw new IllegalArgumentException("Octree cannot be null or empty");
         }
