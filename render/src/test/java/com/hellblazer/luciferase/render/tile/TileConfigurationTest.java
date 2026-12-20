@@ -78,4 +78,23 @@ class TileConfigurationTest {
         assertEquals(2, small.tilesY());
         assertEquals(4, small.totalTiles());
     }
+
+    @Test
+    void testFrameSmallerThanOneTileIsOneTile() {
+        // 8x8 frame with 16x16 tiles: one partial tile that holds every pixel (Luciferase-nvfus)
+        var config = TileConfiguration.from(8, 8, 16);
+
+        assertEquals(1, config.totalTiles(), "a frame smaller than a tile is one tile");
+        assertEquals(64, config.getTileRayCount(0, 0, 8, 8), "the single tile has 8*8 = 64 rays");
+    }
+
+    @Test
+    void testFourKFrameTileCount() {
+        // 3840x2160 with 16x16 tiles: 240 x 135 = 32,400 tiles (Luciferase-nvfus)
+        var config = TileConfiguration.from(3840, 2160, 16);
+
+        assertEquals(240, config.tilesX());
+        assertEquals(135, config.tilesY());
+        assertEquals(32_400, config.totalTiles());
+    }
 }
