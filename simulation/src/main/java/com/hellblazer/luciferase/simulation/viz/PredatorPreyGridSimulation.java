@@ -16,6 +16,7 @@ import com.hellblazer.luciferase.simulation.behavior.EntityBehavior;
 import com.hellblazer.luciferase.simulation.behavior.PackHuntingBehavior;
 import com.hellblazer.luciferase.simulation.behavior.Perception;
 import com.hellblazer.luciferase.simulation.behavior.PreyBehavior;
+import com.hellblazer.luciferase.simulation.bubble.BubbleSnapshot;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.TetreeBubbleGrid;
 import com.hellblazer.luciferase.simulation.config.WorldBounds;
@@ -71,14 +72,21 @@ import java.util.concurrent.atomic.AtomicInteger;
  * sparse (collapse). The simulation is single-threaded: call {@link #tick()} from one thread. Time for
  * the executor, density monitor and proposals is simulation time ({@code tick * 50 ms}), not wall time.
  * <p>
- * <b>What a tick does with entities.</b> Each entity senses through a {@link Perception} built from its record
- * (its own bubble, out to the record's sensing radius, with a random stream that depends on the run seed, its id
- * and the tick). Entities move in id order within a bubble, and an entity that stays in its leaf is updated in
- * place, so a later entity senses an earlier one at its new position. An entity whose new position is in another
- * leaf is not moved at once: it stays in its bubble, as it was, and every crossing is applied in id order after
- * all entities have decided. The order the tick visits leaves in therefore does not change the trajectory
- * ({@code PredatorPreyGridVisitOrderTest}). This is not a snapshot: step 1d of RDR-024 (Luciferase-rfxk9.4)
- * replaces the in-place updates with a snapshot taken at the start of the tick.
+ * <b>What a tick does with entities</b> (RDR-024 step 1d, Luciferase-rfxk9.4). Four phases, each finished for every
+ * bubble before the next begins:
+ * <ol>
+ *   <li><b>Snapshot</b>: every bubble freezes its records into a {@link BubbleSnapshot} with a grid index whose cell
+ *       side is R_max, the largest sensing radius over the run's behaviours.</li>
+ *   <li><b>Sense</b>: every entity computes its next velocity through a {@link Perception} over its bubble's
+ *       snapshot, with a random stream that depends on the run seed, its id and the tick. Nothing is written: not a
+ *       position, not a velocity, not an owner.</li>
+ *   <li><b>Apply</b>: positions and velocities are written, and an entity whose new position is in another leaf
+ *       moves, with its record, to that leaf (the accountant is asked first).</li>
+ *   <li><b>Topology</b>: split and collapse checks.</li>
+ * </ol>
+ * Every entity therefore senses the state at the start of the tick, whichever entity or leaf is visited first, and
+ * no order in the tick can change the trajectory ({@code PredatorPreyGridVisitOrderTest}). Sensing sees the
+ * entities of the entity's own leaf only; ghosts from the neighbouring leaves are step 3.
  */
 public final class PredatorPreyGridSimulation implements AutoCloseable {
 
@@ -193,14 +201,21 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         }
     }
 
-    private record Work(EnhancedBubble bubble, List<EnhancedBubble.EntityRecord> records) {}
+    /** A leaf and its records as the tick began. */
+    private record Snapshot(EnhancedBubble bubble, BubbleSnapshot frozen) {}
 
-    /**
-     * An entity that decided to move into the leaf {@code owner}: its record as the tick began, and where it is
-     * going. It is applied after every entity has decided, in id order; see the class comment.
-     */
-    private record Crossing(EnhancedBubble source, EnhancedBubble owner, EnhancedBubble.EntityRecord record,
-                            Point3f newPosition, Vector3f newVelocity) {}
+    /** What the sense phase decided for one entity: its record as the tick began, and the velocity it computed. */
+    private record Decision(EnhancedBubble bubble, EnhancedBubble.EntityRecord record, Vector3f velocity) {}
+
+    /** The phases of a tick, in order. */
+    enum Phase { SNAPSHOT, SENSE, APPLY, TOPOLOGY }
+
+    /** Told when each phase of a tick starts and finishes. For tests and measurement; the default does nothing. */
+    interface PhaseListener {
+        default void started(Phase phase) {}
+
+        default void finished(Phase phase) {}
+    }
 
     private volatile long                 tick;
     private final Config                   config;
@@ -234,10 +249,13 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     private final Clock                    simClock        = () -> tick * TICK_MS;
     private volatile Runnable              topologyChangeHook = () -> {};
     private volatile Runnable              tickHook           = () -> {};
-    /** The order the tick visits leaves in; null is the grid's own order. Set by a test that shows the order does not matter. */
+    /** The order the tick visits leaves in, in every phase; null is the grid's own order. Set by a test that shows the order does not matter. */
     private volatile Comparator<EnhancedBubble> visitOrder;
-    /** When set, the records the store returns are shuffled before the tick sorts them by id. Set by a test. */
+    /** When set, the records the store returns are shuffled before the snapshot is taken. Set by a test. */
     private volatile Random storeOrderShuffle;
+    /** When set, the entities of each bubble are visited in this order in the sense and apply phases. Set by a test. */
+    private volatile Comparator<EnhancedBubble.EntityRecord> entityOrder;
+    private volatile PhaseListener phaseListener = new PhaseListener() {};
     private volatile Map<UUID, String>     displayStates      = Map.of();
 
     public PredatorPreyGridSimulation(Config config) {
@@ -357,10 +375,23 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     /**
      * Makes the tick shuffle each bubble's records, as the store returned them, with a stream seeded by
-     * {@code seed} before it sorts them by id: the same as a store that holds the entities in another order.
+     * {@code seed} before the snapshot is taken: the same as a store that holds the entities in another order.
      * For tests; the tick must give the same result.
      */
     void setStoreOrderShuffle(long seed) { this.storeOrderShuffle = new Random(seed); }
+
+    /**
+     * Makes the tick visit the entities of each bubble in this order, in the sense phase and so in the apply phase
+     * too, which applies decisions in the order they were made; null restores the store's order. For tests; the
+     * tick must give the same result.
+     */
+    void setEntityOrder(Comparator<EnhancedBubble.EntityRecord> order) { this.entityOrder = order; }
+
+    /** Listens for the start and end of each phase of the tick; null restores the listener that does nothing. For tests and measurement. */
+    void setPhaseListener(PhaseListener listener) { this.phaseListener = listener != null ? listener : new PhaseListener() {}; }
+
+    /** The cell side of the snapshot index: R_max, raised to {@link BubbleSnapshot#MIN_CELL_SIDE} when R_max is smaller. */
+    float snapshotCellSide() { return Math.max(maxSensingRadius, BubbleSnapshot.MIN_CELL_SIDE); }
 
     /** The behaviour bound to {@code type}. */
     EntityBehavior behaviorFor(EntityType type) { return behaviorOf.get(type); }
@@ -399,44 +430,60 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     // Tick
     // ---------------------------------------------------------------------------------------------
 
-    /** Advances the simulation by one 50 ms step. */
+    /** Advances the simulation by one 50 ms step: snapshot, sense, apply, topology (see the class comment). */
     public void tick() {
         tick++;
-        preyBehavior.swapVelocityBuffers();
+        var listener = phaseListener;
 
-        // Snapshot first so an entity that migrates into a bubble not yet visited is not moved twice. Within a
-        // bubble the entities move in id order, so no part of the trajectory depends on the order the store
-        // holds them in; the order the leaves are visited in is the grid's map order unless a test sets one.
-        var work = new ArrayList<Work>();
+        // Snapshot: every bubble freezes its records. Nothing has moved yet, so all snapshots are of the same instant.
+        listener.started(Phase.SNAPSHOT);
+        var shuffle = storeOrderShuffle;
+        var entities = entityOrder;
+        var cellSide = snapshotCellSide();
+        var snapshots = new ArrayList<Snapshot>();
         for (var bubble : grid.getAllBubbles()) {
             var records = new ArrayList<>(bubble.getAllEntityRecords());
-            var shuffle = storeOrderShuffle;
             if (shuffle != null) {
                 Collections.shuffle(records, shuffle);
             }
-            records.sort(Comparator.comparing(EnhancedBubble.EntityRecord::id));
-            work.add(new Work(bubble, records));
+            if (entities != null) {
+                records.sort(entities);
+            }
+            snapshots.add(new Snapshot(bubble, BubbleSnapshot.ofOwned(records, cellSide)));
         }
         var order = visitOrder;
         if (order != null) {
-            work.sort((a, b) -> order.compare(a.bubble(), b.bubble()));
+            snapshots.sort((a, b) -> order.compare(a.bubble(), b.bubble()));
         }
-        // An entity whose new position lies in another leaf does not move yet: it stays in its bubble, as it was,
-        // until every entity has decided, so which leaf is visited first cannot change what a neighbour senses.
-        var crossings = new ArrayList<Crossing>();
-        for (var w : work) {
-            for (var record : w.records()) {
-                moveEntity(w.bubble(), record, crossings);
+        listener.finished(Phase.SNAPSHOT);
+
+        // Sense: every entity decides its next velocity from its bubble's snapshot. Nothing is written.
+        listener.started(Phase.SENSE);
+        var decisions = new ArrayList<Decision>();
+        for (var snapshot : snapshots) {
+            for (var record : snapshot.frozen().records()) {
+                decisions.add(sense(snapshot, record));
             }
         }
-        crossings.sort(Comparator.comparing(c -> c.record().id()));
-        for (var crossing : crossings) {
-            changeOwner(crossing);
-        }
+        listener.finished(Phase.SENSE);
 
+        // Apply: positions and velocities are written, and an entity that left its leaf moves, with its record, to
+        // the leaf that owns its new position. Each decision touches its own entity only, so the order does not matter,
+        // as long as every id is held by one bubble. An id held by two (a state a bug can cause; see
+        // PredatorPreyGridDuplicateIdTest) has two decisions, and whether a move into a bubble that holds the id is
+        // refused can depend on which decision was applied first. The 1c crossings, applied in id order, depended on
+        // the order in the same way.
+        listener.started(Phase.APPLY);
+        for (var decision : decisions) {
+            apply(decision);
+        }
+        listener.finished(Phase.APPLY);
+
+        listener.started(Phase.TOPOLOGY);
         if (tick % config.topologyCheckInterval() == 0) {
             checkTopology();
         }
+        listener.finished(Phase.TOPOLOGY);
         tickHook.run();
         if (tick % PROBE_INTERVAL == 0) {
             var p = probe();
@@ -466,16 +513,28 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     // Movement and ownership
     // ---------------------------------------------------------------------------------------------
 
-    private void moveEntity(EnhancedBubble bubble, EnhancedBubble.EntityRecord record, List<Crossing> crossings) {
+    /** One entity's decision: its velocity from what it senses in its bubble's snapshot. Reads the snapshot only. */
+    private Decision sense(Snapshot snapshot, EnhancedBubble.EntityRecord record) {
         var id       = record.id();
         var position = record.position();
         var behavior = behaviorOf.get(record.type());
 
-        // What the entity senses: its own bubble, out to the radius its record carries, with a random stream that
-        // depends on the run seed, its id and this tick only.
-        var perception = Perception.of(bubble, id, position, record.sensingRadius(), tick, config.seed());
-        var newVelocity = behavior.computeVelocity(perception, record.velocity(), DELTA_TIME);
+        // What the entity senses: its own bubble as it was when the tick began, out to the radius its record
+        // carries, with a random stream that depends on the run seed, its id and this tick only.
+        var perception = Perception.of(snapshot.frozen(), id, position, record.sensingRadius(), tick, config.seed());
+        // The behaviour gets its own copy of the velocity: the record is the snapshot's, shared by every query.
+        var newVelocity = behavior.computeVelocity(perception, new Vector3f(record.velocity()), DELTA_TIME);
         steerHerd(id, position, newVelocity);
+        return new Decision(snapshot.bubble(), record, newVelocity);
+    }
+
+    /** Writes one decision: the new position and velocity, in the same leaf or, if the entity left it, in the leaf that owns it. */
+    private void apply(Decision decision) {
+        var bubble      = decision.bubble();
+        var record      = decision.record();
+        var id          = record.id();
+        var position    = record.position();
+        var newVelocity = decision.velocity();
 
         var newPosition = new Point3f(position.x + newVelocity.x * DELTA_TIME,
                                       position.y + newVelocity.y * DELTA_TIME,
@@ -494,18 +553,14 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         if (owner.id().equals(bubble.id())) {
             bubble.updateEntityPosition(id, newPosition, newVelocity);
         } else {
-            crossings.add(new Crossing(bubble, owner, record, newPosition, newVelocity));
+            changeOwner(bubble, owner, record, newPosition, newVelocity);
         }
     }
 
     /** Moves an entity's record into the leaf that owns its new position, asking the accountant first. */
-    private void changeOwner(Crossing crossing) {
-        var bubble      = crossing.source();
-        var owner       = crossing.owner();
-        var record      = crossing.record();
-        var id          = record.id();
-        var newPosition = crossing.newPosition();
-        var newVelocity = crossing.newVelocity();
+    private void changeOwner(EnhancedBubble bubble, EnhancedBubble owner, EnhancedBubble.EntityRecord record,
+                             Point3f newPosition, Vector3f newVelocity) {
+        var id = record.id();
         if (accountant.moveBetweenBubbles(UUID.fromString(id), bubble.id(), owner.id())) {
             // The accountant agreed: the record leaves one bubble and arrives in the other whole, with its
             // new position and velocity. A refusal (below) has taken nothing out of the source.
