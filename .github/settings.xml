@@ -7,5 +7,12 @@
             <username>${env.GITHUB_ACTOR}</username>
             <password>${env.GITHUB_TOKEN}</password>
         </server>
+        <!-- The PrimeMover plugin's repository id in the root pom. Without this entry the request is
+             anonymous and GitHub Packages answers 401 (weekly performance run 50659537034). -->
+        <server>
+            <id>github-prime-mover</id>
+            <username>${env.GITHUB_ACTOR}</username>
+            <password>${env.GITHUB_TOKEN}</password>
+        </server>
     </servers>
 </settings>
