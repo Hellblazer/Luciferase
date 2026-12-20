@@ -55,7 +55,7 @@ public class MyClass {
 - **Prefer concurrent collections over `synchronized`**. `synchronized` appears in about 150 main-source lines (grep on 2026-12-16), so existing code is not a model to copy for new shared state.
 - **ConcurrentSkipListMap**: For ordered concurrent access (used by `AbstractSpatialIndex`)
 - **CopyOnWriteArrayList**: For thread-safe iteration
-- **volatile**: For visibility of injected collaborators such as `Clock`
+- **volatile**: For a field other threads read after another thread sets it. An injected `Clock` is a `final` field (see Standard Clock Injection Pattern); `volatile` with a setter is the exception described there
 - **ObjectPools** (`lucien/internal`): Reuse of lists and sets on hot paths
 
 ---
@@ -154,7 +154,7 @@ public class MyService {
 
 **Why a constructor overload?** The `final` field needs no `volatile`, the clock is never unset, and the existing constructor keeps its signature, so existing callers do not change.
 
-**When a setter instead?** Where a class hierarchy or a framework-constructed object cannot take the clock in a constructor (`AbstractOptimizationPipeline`, `OctreeRenderer`), use `private volatile Clock clock = Clock.system();` with `setClock(Clock)`, and read the field once into a local for each timed interval. `DAGBuilder.withClock` is the builder form. Existing setter-style classes keep their setter.
+**When a setter instead?** Only where a class hierarchy cannot take the clock in a constructor (`AbstractOptimizationPipeline`): use `private volatile Clock clock = Clock.system();` with `setClock(Clock)`, and read the field once into a local for each timed interval. `DAGBuilder.withClock` is the builder form. Existing setter-style classes keep their setter.
 
 ### Record Classes
 
@@ -173,7 +173,7 @@ The real `PrepareRequest` in `MigrationProtocolMessages` has more components. Th
 
 ### Test Clock Usage
 
-There is one `TestClock`, `com.hellblazer.luciferase.common.time.TestClock`, in the `common` test-jar (`common/src/test/java/com/hellblazer/luciferase/common/time/TestClock.java`). A module uses it by adding `common` with `<type>test-jar</type>` and `<scope>test</scope>` to its test dependencies. It has the constructors `TestClock()` and `TestClock(long)`, and `advance(long)`, `setTime(long)`, `advanceNanos(long)` and `setNanos(long)`.
+There is one `TestClock`, `com.hellblazer.luciferase.common.time.TestClock`, in the `common` test-jar (`common/src/test/java/com/hellblazer/luciferase/common/time/TestClock.java`). A module uses it by adding `common` with `<type>test-jar</type>` and `<scope>test</scope>` to its test dependencies. Construct it with `TestClock(long)`, a start time in milliseconds; it also has `advance(long)`, `setTime(long)`, `advanceNanos(long)` and `setNanos(long)`.
 
 ```java
 @Test
