@@ -87,7 +87,12 @@ public final class GrpcCredentialFactory {
      * endpoint address being trusted (e.g. resolved from the Fireflies view). Symmetric client-side
      * verification is {@link #mtlsChannel(PrivateKey, X509Certificate, PeerVerifier)}; use this overload only
      * where "encrypt + present my identity" is enough, not "authenticate the server."
+     *
+     * @deprecated this channel encrypts and presents an identity but accepts any server; a client built on it can be
+     *             answered by whatever listens at the address. Use
+     *             {@link #mtlsChannel(PrivateKey, X509Certificate, PeerVerifier)}.
      */
+    @Deprecated
     public static ChannelCredentials mtlsChannel(PrivateKey key, X509Certificate certificate) {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(certificate, "certificate");

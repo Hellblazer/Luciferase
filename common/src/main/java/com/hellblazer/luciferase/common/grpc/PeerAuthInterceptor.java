@@ -39,14 +39,19 @@ import java.util.Optional;
  * <em>policy</em> (KERL signature check + Fireflies view membership) lives in the injected verifier.
  * <p>
  * On a verified call the resolved member identity is placed in {@link #PEER_IDENTITY} for downstream
- * handlers. A call with no TLS session, no peer certificate, or a certificate the verifier rejects is
+ * handlers (none in {@code src/main} reads it yet). A call with no TLS session, no peer certificate, or a certificate the verifier rejects is
  * closed with {@link Status#UNAUTHENTICATED}.
  *
  * @author hal.hildebrand
  */
 public final class PeerAuthInterceptor implements ServerInterceptor {
 
-    /** Context key carrying the verified peer member identity to downstream handlers. */
+    /**
+     * Context key carrying the verified peer member identity to downstream handlers. It is set on every verified call
+     * and read by no code in {@code src/main}: the ghost and balance servers do not consult it, so a rank in a request
+     * is not compared with the caller's identity. The key is kept, and tested in {@code GrpcAuthTest}, for the identity
+     * and certificate work in Luciferase-ah3, which is where a rank would be bound to the authenticated member.
+     */
     public static final Context.Key<String> PEER_IDENTITY = Context.key("luciferase-peer-identity");
 
     private final PeerVerifier verifier;
