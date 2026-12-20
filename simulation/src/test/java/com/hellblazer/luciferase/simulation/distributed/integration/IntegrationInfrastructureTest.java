@@ -38,7 +38,7 @@ class IntegrationInfrastructureTest {
 
     @BeforeEach
     void setUp() {
-        testClock = new TestClock();
+        testClock = new TestClock(1_000_000L);
         accountant = new EntityAccountant();
         heapMonitor = new HeapMonitor();
     }
