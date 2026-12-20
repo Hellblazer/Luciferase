@@ -93,13 +93,34 @@ class BubbleJoinRoutingTest {
         verify(transport).sendToNeighbor(any(UUID.class), any(Message.class));
     }
 
+    /** A coordinate past the Tetree's domain routes to the nearest cell, the one at its edge, as a negative one routes to 0. */
     @Test
-    void aPositionWithNoCellFailsTheJoinWithoutThrowing() {
+    void aTargetBeyondTheDomainRoutesToTheEdgeCell() {
         var transport = mock(Transport.class);
+        when(transport.routeToKey(any())).thenReturn(new Transport.MemberInfo(UUID.randomUUID(), "acceptor:1"));
         var bubble = new Bubble(UUID.randomUUID(), LEVEL, 16L, transport);
 
-        assertFalse(bubble.initiateJoin(new Point3d(Double.NaN, 1, 1)), "NaN has no cell");
-        assertFalse(bubble.initiateJoin(new Point3d(2.5e9, 1, 1)), "a coordinate beyond the Tetree's range has no cell");
+        assertTrue(bubble.initiateJoin(new Point3d(2.5e9, 1, 1)), "routed, not refused");
+
+        var key = ArgumentCaptor.forClass(TetreeKey.class);
+        verify(transport).routeToKey(key.capture());
+        float edge = Math.nextDown((float) com.hellblazer.luciferase.lucien.Constants.lengthAtLevel((byte) 0));
+        var expected = BubbleBounds.fromEntityPositions(List.of(new Point3f(edge, 1f, 1f)), LEVEL).rootKey();
+        assertEquals(expected, key.getValue(), "the cell at the edge of the domain on that axis");
+        var root = BubbleBounds.fromEntityPositions(List.of(new Point3f(0f, 0f, 0f)), LEVEL).rootKey();
+        assertNotEquals(root, key.getValue(), "not the fallback root cell the unclamped position fell back to");
+    }
+
+    @Test
+    void aNonFinitePositionHasNoAcceptor() {
+        var transport = mock(Transport.class);
+        when(transport.routeToKey(any())).thenReturn(new Transport.MemberInfo(UUID.randomUUID(), "acceptor:1"));
+        var bubble = new Bubble(UUID.randomUUID(), LEVEL, 16L, transport);
+
+        assertFalse(bubble.initiateJoin(new Point3d(Double.NaN, 1, 1)), "NaN has no nearest cell");
+        assertFalse(bubble.initiateJoin(new Point3d(1, Double.POSITIVE_INFINITY, 1)), "infinity has none");
+        assertFalse(bubble.initiateJoin(new Point3d(1, 1, Double.NEGATIVE_INFINITY)), "nor does negative infinity");
+        verify(transport, org.mockito.Mockito.never()).routeToKey(any());
         verify(transport, org.mockito.Mockito.never()).sendToNeighbor(any(UUID.class), any(Message.class));
     }
 }
