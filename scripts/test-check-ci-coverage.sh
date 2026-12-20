@@ -134,7 +134,18 @@ expect() {
   echo "ok - $name"; pass=$((pass + 1))
 }
 # write_gates DIR : record the CI gates of the fixture tree in its inventory.
-write_gates() { bash "$CHECK" --root "$1" --exclusions-json "$1/lists.json" "${SMALL[@]}" --write-ci-gates >/dev/null 2>&1; }
+write_gates() { bash "$CHECK" --root "$1" --exclusions-json "$1/lists.json" "${SMALL[@]}" --write-ci-gates >/dev/null 2>&1; decide_gates "$1"; }
+# decide_gates DIR : give every inventory entry a decision, as the owner does by hand.
+decide_gates() {
+  python3 -I - "$1/.github/ci-gated-tests.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+for v in d["files"].values():
+    v["decision"] = v.get("decision") or "accepted: the fixture gate stays out of CI on purpose"
+json.dump(d, open(p, "w"), indent=1)
+PY
+}
 new() { D="$TMP/$1"; make_fixture "$D"; S="$D/simulation/src/test/java/p"; W="$D/.github/workflows/maven.yml"; SP="$D/simulation/pom.xml"; RP="$D/pom.xml"; }
 
 new base;      expect "baseline fixture passes" 0 "$D" "check-ci-coverage: OK"
@@ -455,7 +466,7 @@ class GateTest {
   @Test void t() {}
 }'
 new gnone;     printf '%s\n' "$GATE_A" > "$S/bubble/GateTest.java"
-expect "a gated test file missing from the inventory fails" 1 "$D" "bubble/GateTest.java' skips itself under CI \\(1 annotation\\(s\\), 0 CI read\\(s\\)\\) but is not in .github/ci-gated-tests.json"
+expect "a gated test file missing from the inventory fails" 1 "$D" "bubble/GateTest.java' has a test that does not execute in CI \\(1 CI gate annotation\\(s\\), 0 CI read\\(s\\), 0 @Disabled, 0 @EnabledIfEnvironmentVariable, 0 @RequiresJavaFX\\) but is not in .github/ci-gated-tests.json: run .scripts/check-ci-coverage.sh --write-ci-gates."
 new grec;      printf '%s\n' "$GATE_A" > "$S/bubble/GateTest.java"; add_packages "$D"; write_gates "$D"
 expect "after the inventory is written the gate passes" 0 "$D" "CI gates: files=1 annotations=1 CI reads=0"
 if grep -q '"flaky: packet loss"' "$D/.github/ci-gated-tests.json"; then echo "ok - the inventory holds the joined disabledReason"; pass=$((pass + 1)); else echo "not ok - inventory reason"; cat "$D/.github/ci-gated-tests.json"; bad=$((bad + 1)); fi
@@ -464,11 +475,11 @@ edit "$S/bubble/GateTest.java" "packet loss" "heap growth"
 expect "a changed reason fails until the inventory is regenerated" 1 "$D" "GateTest.java': the gate changed"
 new gstale;    printf '%s\n' "$GATE_A" > "$S/bubble/GateTest.java"; add_packages "$D"; write_gates "$D"
 printf 'class GateTest {\n  @Test void t() {}\n}\n' > "$S/bubble/GateTest.java"
-expect "a recorded file that lost its gate is stale" 1 "$D" "GateTest.java' is in .github/ci-gated-tests.json but no longer skips itself under CI"
+expect "a recorded file that lost its gate is stale" 1 "$D" "GateTest.java' is in .github/ci-gated-tests.json but no test in it skips itself any more \\(stale\\): run .scripts/check-ci-coverage.sh --write-ci-gates."
 new gnoreason; printf 'class GateTest {\n  @DisabledIfEnvironmentVariable(named = "CI", matches = "true")\n  @Test void t() {}\n}\n' > "$S/bubble/GateTest.java"; add_packages "$D"; write_gates "$D"
 expect "a CI gate without a disabledReason fails even when recorded" 1 "$D" "1 @DisabledIfEnvironmentVariable\\(named = \"CI\"\\) without a disabledReason"
 new gread;     printf 'class ReadTest {\n  @Test void t() { org.junit.jupiter.api.Assumptions.assumeFalse("true".equals(System.getenv("CI"))); }\n}\n' > "$S/bubble/ReadTest.java"
-expect "a read of the CI environment variable is a gate that has to be recorded" 1 "$D" "ReadTest.java' skips itself under CI \\(0 annotation\\(s\\), 1 CI read"
+expect "a read of the CI environment variable is a gate that has to be recorded" 1 "$D" "ReadTest.java' has a test that does not execute in CI \\(0 CI gate annotation\\(s\\), 1 CI read"
 new gcmt;      printf 'class CmtTest {\n  // System.getenv("CI")\n  @Test void t() {}\n}\n' > "$S/bubble/CmtTest.java"
 expect "a CI read inside a comment is not a gate" 0 "$D" "CI reads=0"
 new gmiss;     rm "$D/.github/ci-gated-tests.json"
@@ -477,6 +488,55 @@ new gother;    printf 'class GateTest {\n  @DisabledIfEnvironmentVariable(named 
 expect "a gate on another variable than CI is not an inventory entry" 0 "$D" "CI gates: files=0"
 new gfloor;    out="$(bash "$CHECK" --root "$D" --exclusions-json "$D/lists.json" --min-modules 1 --min-modules-with-tests 1 --min-batches 1 --min-sim-tests 1 --min-pkg-files 1 --min-ci-gate-files 5 2>&1)"; got=$?
 if [ "$got" = 2 ] && printf '%s' "$out" | grep -q 'ci gate files, floor is 5'; then echo "ok - the CI gate floor is a non-vacuity floor"; pass=$((pass + 1)); else echo "not ok - ci gate floor: exit $got"; echo "$out"; bad=$((bad + 1)); fi
+
+new gdec;      printf '%s\n' "$GATE_A" > "$S/bubble/GateTest.java"; add_packages "$D"; write_gates "$D"
+python3 -I - "$D/.github/ci-gated-tests.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+for v in d["files"].values():
+    v["decision"] = ""
+json.dump(d, open(sys.argv[1], "w"), indent=1)
+PY
+expect "an inventory entry without a decision fails" 1 "$D" "GateTest.java' has no decision in .github/ci-gated-tests.json"
+new gdec2;     printf '%s\n' "$GATE_A" > "$S/bubble/GateTest.java"; add_packages "$D"; write_gates "$D"
+edit "$S/bubble/GateTest.java" "packet loss" "heap growth"
+bash "$CHECK" --root "$D" --exclusions-json "$D/lists.json" "${SMALL[@]}" --write-ci-gates >/dev/null 2>&1
+if grep -q 'the fixture gate stays out of CI on purpose' "$D/.github/ci-gated-tests.json" && grep -q 'heap growth' "$D/.github/ci-gated-tests.json"; then echo "ok - regenerating keeps the decision and takes the new reason"; pass=$((pass + 1)); else echo "not ok - decision lost on regenerate"; cat "$D/.github/ci-gated-tests.json"; bad=$((bad + 1)); fi
+new gdec3;     printf 'class GateTest {\n  @Test void t() {}\n}\n' > "$S/bubble/GateTest.java"; add_packages "$D"
+python3 -I - "$D/.github/ci-gated-tests.json" <<'PY'
+import json, sys
+json.dump({"files": {"simulation/src/test/java/p/bubble/Gone.java": {"decision": "accepted: it was there once"}}}, open(sys.argv[1], "w"))
+PY
+bash "$CHECK" --root "$D" --exclusions-json "$D/lists.json" "${SMALL[@]}" --write-ci-gates >/dev/null 2>&1
+if grep -q 'Gone.java' "$D/.github/ci-gated-tests.json"; then echo "not ok - a stale entry survived regeneration"; bad=$((bad + 1)); else echo "ok - regenerating drops an entry whose test no longer skips"; pass=$((pass + 1)); fi
+new gchg2;     printf '%s\n' "$GATE_A" > "$S/bubble/GateTest.java"; add_packages "$D"; write_gates "$D"
+edit "$S/bubble/GateTest.java" "packet loss" "heap growth"
+expect "the changed-gate message names the regenerate command and what changed" 1 "$D" "reasons: \\['flaky: packet loss'\\] recorded, \\['flaky: heap growth'\\] in the source\\): run .scripts/check-ci-coverage.sh --write-ci-gates. and commit the file"
+new gdis;      printf 'import org.junit.jupiter.api.Disabled;\nclass GateTest {\n  @org.junit.jupiter.api.Disabled("not built yet")\n  @Test void t() {}\n  @Disabled\n  @Test void u() {}\n}\n' > "$S/bubble/GateTest.java"
+expect "a @Disabled test (qualified or not) is an inventory entry" 1 "$D" "GateTest.java' has a test that does not execute in CI \\(0 CI gate annotation\\(s\\), 0 CI read\\(s\\), 2 @Disabled"
+add_packages "$D"; write_gates "$D"
+expect "the recorded @Disabled passes, with the reason text" 0 "$D" "@Disabled=2"
+if grep -q '"not built yet"' "$D/.github/ci-gated-tests.json"; then echo "ok - the @Disabled reason is recorded"; pass=$((pass + 1)); else echo "not ok - @Disabled reason"; bad=$((bad + 1)); fi
+new gdisc;     printf 'class GateTest {\n  // @Disabled("x")\n  String s = "@Disabled";\n  @Test void t() {}\n}\n' > "$S/bubble/GateTest.java"
+expect "@Disabled in a comment or a string is not a gate" 0 "$D" "@Disabled=0"
+new gen;       printf 'class GateTest {\n  @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true", disabledReason = "needs a GPU")\n  @Test void t() {}\n}\n' > "$S/bubble/GateTest.java"
+expect "an @EnabledIfEnvironmentVariable test is an inventory entry" 1 "$D" "1 @EnabledIfEnvironmentVariable, 0 @RequiresJavaFX\\) but is not in"
+new gfx;       printf 'class GateTest {\n  @RequiresJavaFX\n  @Test void t() {}\n}\n' > "$S/bubble/GateTest.java"
+expect "a @RequiresJavaFX test is an inventory entry" 1 "$D" "0 @EnabledIfEnvironmentVariable, 1 @RequiresJavaFX\\) but is not in"
+new gqual;     printf 'class GateTest {\n  @org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable(named = "CI", matches = "true", disabledReason = "r")\n  @Test void t() {}\n}\n' > "$S/bubble/GateTest.java"
+expect "a fully qualified CI gate is recognised" 1 "$D" "GateTest.java' has a test that does not execute in CI \\(1 CI gate annotation"
+
+# --- surefire settings set outside a run: line are refused (Luciferase-8znoq.61) ---
+new envargs;   edit "$W" "      - run: ./mvnw -batch-mode clean test-compile install -DskipTests --file pom.xml" "      - env:
+          MAVEN_ARGS: -DexcludedGroups=performance,flaky
+        run: ./mvnw -batch-mode clean test-compile install -DskipTests --file pom.xml"
+expect "MAVEN_ARGS in an env: entry fails" 1 "$D" "sets MAVEN_ARGS or an excludedGroups argument outside a .run:. command line"
+new envargs2;  edit "$W" "      - run: ./mvnw -batch-mode clean test-compile install -DskipTests --file pom.xml" "      - with:
+          args: -DexcludedGroups=x
+        run: ./mvnw -batch-mode clean test-compile install -DskipTests --file pom.xml"
+expect "-DexcludedGroups in a with: input fails" 1 "$D" "outside a .run:. command line"
+new runargs;   edit "$W" "      - run: ./mvnw -batch-mode clean test-compile install -DskipTests --file pom.xml" "      - run: MAVEN_ARGS=-Dx=y ./mvnw -batch-mode clean test-compile install -DskipTests --file pom.xml"
+expect "MAVEN_ARGS on a run: line is read by the guards and passes" 0 "$D" "MAVEN_ARGS outside run:=0"
 
 # --- non-vacuity ----------------------------------------------------------------
 new nobatch;   edit "$SP" "ci-batch-1" "other-profile"

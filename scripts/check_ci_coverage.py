@@ -66,7 +66,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # python3 -I does not add the script's directory
-from ci_config import (NESTED_EXCLUDE, children, top_level_types, descend, effective_surefire, glob_to_regex, local,  # noqa: E402
+from ci_config import (NESTED_EXCLUDE, blank_string_literals, maven_args_outside_run, run_scripts, children, top_level_types, descend, effective_surefire, glob_to_regex, local,  # noqa: E402
                        parse_xml, pom_properties, strip_java_comments, surefire_config, text,
                        workflow_properties)
 
@@ -123,8 +123,10 @@ UNNAMED_TEST_ALLOWLIST = [
 # removes a module, or deletes many tests, may have to change both.
 # modules in the root pom: 8; of those with test sources: 7; ci-batch profiles: 5;
 # simulation *Test.java: 419 (floor 400 leaves room for deletions); test source files
-# whose package is compared with their directory: 1302, 2026-12-19 (floor 1200); test files that carry a
-# CI gate (annotation or CI read): 86, 2026-12-20 (floor 60). A change that
+# whose package is compared with their directory: 1302, 2026-12-19 (floor 1200); test source files with a
+# test that does not execute in CI (CI gate, CI read, @Disabled, @EnabledIfEnvironmentVariable,
+# @RequiresJavaFX): 72, 2026-12-20, after the fix round of Luciferase-8znoq.61 removed 24 redundant
+# gates and ungated or tagged the wrongly treated ones (floor 60). A change that
 # legitimately lowers one of these (SU-4.1 merged geometry into common: modules
 # 10 to 9, with tests 9 to 8; SU-4.4 moved dyada-java to its own repository:
 # modules 9 to 8, with tests 8 to 7) lowers the floor in the same PR; raise a
@@ -155,30 +157,6 @@ def sim_pom_rules(path):
     for cfg in surefire_config(root):
         global_excl += [text(e) for e in descend(cfg, "excludes", "exclude")]
     return batches, global_excl, batch_excl
-
-
-RUN_KEY = re.compile(r"^(\s*)(-\s+)?run:[ \t]*(.*)$")
-BLOCK_HEADER = re.compile(r"^[|>][+-]?[0-9]?[ \t]*(#.*)?$")
-
-
-def run_scripts(raw):
-    """The text of every `run:` value of a workflow, one list of lines per value (inline
-    value plus any more-indented continuation lines, or a | / > block). Nothing else is
-    returned, so a step's `name:` or `env:` text that mentions mvnw is not a command."""
-    lines, out, i = raw.splitlines(), [], 0
-    while i < len(lines):
-        m = RUN_KEY.match(lines[i])
-        if not m:
-            i += 1
-            continue
-        key_col = len(m.group(1)) + len(m.group(2) or "")
-        rest = m.group(3)
-        i += 1
-        cont = []
-        while i < len(lines) and (not lines[i].strip() or len(lines[i]) - len(lines[i].lstrip()) > key_col):
-            cont.append(lines[i]); i += 1
-        out.append(cont if BLOCK_HEADER.match(rest) else [rest] + cont)
-    return out
 
 
 def joined_lines(body):
@@ -309,7 +287,7 @@ TEST_ANNOTATION = re.compile(
     r"@(?:org\.junit\.jupiter\.api\.)?(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b")
 
 # @DisabledIfEnvironmentVariable( ... named = "CI" ... ), allowing a long disabledReason before or after.
-CI_GATE = re.compile(r'@DisabledIfEnvironmentVariable\s*\((?:[^()"]|"[^"]*")*?named\s*=\s*"CI"')
+CI_GATE = re.compile(r'@(?:[\w.]+\.)?DisabledIfEnvironmentVariable\s*\((?:[^()"]|"[^"]*")*?named\s*=\s*"CI"')
 
 
 def has_tests(module_dir):
@@ -362,16 +340,31 @@ def class_name_mismatches(module_dir):
     return examined, bad
 
 
-DISABLED_ENV = re.compile(r'@DisabledIfEnvironmentVariable\s*\(((?:[^()"]|"(?:[^"\\]|\\.)*")*)\)')
+ARGS = r'\s*\(((?:[^()"]|"(?:[^"\\]|\\.)*")*)\)'
+DISABLED_ENV = re.compile(r'@(?:[\w.]+\.)?DisabledIfEnvironmentVariable' + ARGS)
+ENABLED_ENV = re.compile(r'@(?:[\w.]+\.)?EnabledIfEnvironmentVariable' + ARGS)
+DISABLED = re.compile(r'@(?:[\w.]+\.)?Disabled\b(?!\w)(?:' + ARGS + r')?')
+REQUIRES_FX = re.compile(r'@(?:[\w.]+\.)?RequiresJavaFX\b')
 CI_ENV_READ = re.compile(r'getenv\(\s*(?:"(?:CI|GITHUB_ACTIONS)"|CI_ENV)\s*\)')
 REASON = re.compile(r'disabledReason\s*=\s*((?:"(?:[^"\\]|\\.)*"\s*\+\s*)*(?:"(?:[^"\\]|\\.)*"|[\w.]+))')
+LITERAL = re.compile(r'"((?:[^"\\]|\\.)*)"')
+# the ways a test source skips itself (or is skipped) so that its tests do not execute in CI
+INVENTORY_KINDS = ("annotations", "env_reads", "disabled", "enabled_if_env", "requires_javafx")
+
+
+def unescape(lits):
+    return "".join(lits).replace('\\"', '"').replace("\\\\", "\\")
 
 
 def ci_gate_inventory(root, modules):
-    """-> {path relative to root: {"annotations": n, "env_reads": m, "reasons": [str], "no_reason": k}}
-    for every test source file that skips itself under CI: n @DisabledIfEnvironmentVariable(named = "CI")
-    annotations with their disabledReason texts, m reads of the CI or GITHUB_ACTIONS environment
-    variable (an assumption or an early return)."""
+    """-> {path relative to root: {"annotations": n, "env_reads": m, "disabled": d, "enabled_if_env": e,
+    "requires_javafx": f, "reasons": [str], "no_reason": k}} for every test source file in which a test
+    does not execute in CI: n @DisabledIfEnvironmentVariable(named = "CI") annotations (qualified or not),
+    m reads of the CI or GITHUB_ACTIONS environment variable (an assumption or an early return), d
+    @Disabled annotations (unconditional), e @EnabledIfEnvironmentVariable annotations (a test that
+    needs a variable CI does not set, such as RUN_GPU_TESTS) and f @RequiresJavaFX annotations (a
+    display the runner lacks). reasons holds each annotation's reason text in source order; no_reason
+    counts the CI gate annotations that give none."""
     inv = {}
     for m in modules:
         for sub in ("src/test/java", "src/integration-test/java"):
@@ -380,33 +373,55 @@ def ci_gate_inventory(root, modules):
                 continue
             for f in sorted(base.rglob("*.java")):
                 src = strip_java_comments(f.read_text(errors="replace"))
-                reasons, ann, no_reason = [], 0, 0
-                for a in DISABLED_ENV.finditer(src):
-                    if not CI_GATE.search(a.group(0)):
+                # annotations are found in the text with the string contents blanked (so an annotation
+                # name inside a string is not one); the arguments are read from src, which has the same offsets
+                blank = blank_string_literals(src)
+                found, counts, no_reason = [], dict.fromkeys(INVENTORY_KINDS, 0), 0
+                for a in DISABLED_ENV.finditer(blank):
+                    if not CI_GATE.search(src[a.start():a.end()]):
                         continue
-                    ann += 1
-                    r = REASON.search(a.group(1))
+                    counts["annotations"] += 1
+                    r = REASON.search(src[a.start(1):a.end(1)])
                     if not r:
                         no_reason += 1
                         continue
-                    lits = re.findall(r'"((?:[^"\\]|\\.)*)"', r.group(1))
-                    reasons.append("".join(lits).replace('\\"', '"').replace("\\\\", "\\") if lits else r.group(1))
-                reads = len(CI_ENV_READ.findall(src))
-                if ann or reads:
-                    inv[(root / m / sub / f.relative_to(base)).relative_to(root).as_posix()] = {
-                        "annotations": ann, "env_reads": reads, "reasons": reasons, "no_reason": no_reason}
+                    lits = LITERAL.findall(r.group(1))
+                    found.append((a.start(), unescape(lits) if lits else r.group(1)))
+                for a in ENABLED_ENV.finditer(blank):
+                    counts["enabled_if_env"] += 1
+                    r = REASON.search(src[a.start(1):a.end(1)])
+                    if r:
+                        lits = LITERAL.findall(r.group(1))
+                        found.append((a.start(), unescape(lits) if lits else r.group(1)))
+                for a in DISABLED.finditer(blank):
+                    counts["disabled"] += 1
+                    lits = LITERAL.findall(src[a.start(1):a.end(1)] if a.group(1) is not None else "")
+                    if lits:
+                        found.append((a.start(), unescape(lits)))
+                counts["requires_javafx"] = len(REQUIRES_FX.findall(blank))
+                counts["env_reads"] = len(CI_ENV_READ.findall(src))
+                if any(counts.values()):
+                    path = (root / m / sub / f.relative_to(base)).relative_to(root).as_posix()
+                    inv[path] = {**counts, "reasons": [t for _, t in sorted(found)], "no_reason": no_reason}
     return inv
 
 
-INVENTORY_ABOUT = ("Test source files that skip themselves when CI is set: a @DisabledIfEnvironmentVariable(named = "
-                   "\"CI\") annotation, with its disabledReason, or a read of the CI or GITHUB_ACTIONS environment "
-                   "variable (an assumption or an early return). Generated by `scripts/check-ci-coverage.sh "
-                   "--write-ci-gates` and verified by scripts/check_ci_coverage.py, so a new gate has to be "
-                   "recorded here in the same change. Policy: simulation/doc/DISABLED_TESTS_POLICY.md.")
+INVENTORY_ABOUT = ("Test source files with a test that does not execute in CI: a @DisabledIfEnvironmentVariable(named = "
+                   "\"CI\") annotation, a read of the CI or GITHUB_ACTIONS environment variable (an assumption or an "
+                   "early return), a @Disabled, an @EnabledIfEnvironmentVariable (RUN_GPU_TESTS and the like) or a "
+                   "@RequiresJavaFX, each with its reason text. The counts and reasons are generated by "
+                   "`scripts/check-ci-coverage.sh --write-ci-gates` and verified by scripts/check_ci_coverage.py, so a "
+                   "new gate, or a changed gate reason, has to be recorded here in the same change: regenerate with "
+                   "that command and commit the file. `decision` is written by hand and kept across regenerations: "
+                   "every file here stays only with `accepted: <why this test may stay out of CI>`; a test that can run "
+                   "in CI is fixed and leaves this list, and a measurement carries @Tag(\"performance\") instead. "
+                   "Policy: simulation/doc/DISABLED_TESTS_POLICY.md.")
+DECISION_PREFIX = "accepted: "
 
 
-def inventory_document(inv):
-    files = {p: {"annotations": v["annotations"], "env_reads": v["env_reads"], "reasons": v["reasons"]}
+def inventory_document(inv, decisions=None):
+    decisions = decisions or {}
+    files = {p: {**{k: v[k] for k in INVENTORY_KINDS}, "reasons": v["reasons"], "decision": decisions.get(p, "")}
              for p, v in sorted(inv.items())}
     return {"about": INVENTORY_ABOUT, "files": files}
 
@@ -640,36 +655,73 @@ def main(argv):
                                  f"`rm -rf {mod}/target/surefire-reports` in the same step: the job saves "
                                  "**/target/ for the test jobs, and their summaries would count this report")
 
-    # 13. the CI gates (skipped under CI) are recorded with their reasons (Luciferase-8znoq.61, Luciferase-8znoq.85)
+    # 13. every test source with a test that does not execute in CI is recorded with its reasons and
+    #     a decision (Luciferase-8znoq.61, Luciferase-8znoq.85)
     inv = ci_gate_inventory(root, modules)
     inv_path = root / ".github/ci-gated-tests.json"
+    regenerate = "scripts/check-ci-coverage.sh --write-ci-gates"
+    try:
+        recorded = json.loads(inv_path.read_text())["files"]
+        if not isinstance(recorded, dict):
+            raise TypeError("files is not an object")
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        if not a.write_ci_gates:
+            print(f"ERROR: cannot read the CI gate inventory {inv_path}: {e} (write it with {regenerate})",
+                  file=sys.stderr)
+            return 2
+        recorded = {}
     if a.write_ci_gates:
-        inv_path.write_text(json.dumps(inventory_document(inv), indent=1, sort_keys=False) + "\n")
-        print(f"wrote {inv_path}: {len(inv)} files, {sum(v['annotations'] for v in inv.values())} annotations, "
-              f"{sum(v['env_reads'] for v in inv.values())} CI reads")
+        decisions = {p: v.get("decision", "") for p, v in recorded.items() if isinstance(v, dict)}
+        inv_path.write_text(json.dumps(inventory_document(inv, decisions), indent=1, sort_keys=False) + "\n")
+        todo = [p for p in inv if not decisions.get(p)]
+        print(f"wrote {inv_path}: {len(inv)} files, {sum(v['annotations'] for v in inv.values())} CI gate annotations, "
+              f"{sum(v['env_reads'] for v in inv.values())} CI reads, {sum(v['disabled'] for v in inv.values())} @Disabled, "
+              f"{sum(v['enabled_if_env'] for v in inv.values())} @EnabledIfEnvironmentVariable, "
+              f"{sum(v['requires_javafx'] for v in inv.values())} @RequiresJavaFX")
+        for p in todo:
+            print(f"  no decision yet: {p} (add \"decision\": \"{DECISION_PREFIX}<why it may stay out of CI>\" to its "
+                  "entry, or make the test run in CI and regenerate)")
         return 0
     for path, v in sorted(inv.items()):
         if v["no_reason"]:
             fail(f"'{path}': {v['no_reason']} @DisabledIfEnvironmentVariable(named = \"CI\") without a disabledReason "
                  "(the policy needs the reason: simulation/doc/DISABLED_TESTS_POLICY.md)")
-    try:
-        recorded = json.loads(inv_path.read_text())["files"]
-    except (OSError, ValueError, KeyError, TypeError) as e:
-        print(f"ERROR: cannot read the CI gate inventory {inv_path}: {e} "
-              "(write it with scripts/check-ci-coverage.sh --write-ci-gates)", file=sys.stderr)
-        return 2
     want = inventory_document(inv)["files"]
+    facts = lambda v: {k: v.get(k) for k in (*INVENTORY_KINDS, "reasons")}   # noqa: E731  (the decision is hand-written)
     for path in sorted(set(want) | set(recorded)):
         if path not in recorded:
-            fail(f"'{path}' skips itself under CI ({want[path]['annotations']} annotation(s), "
-                 f"{want[path]['env_reads']} CI read(s)) but is not in .github/ci-gated-tests.json: record it "
-                 "with scripts/check-ci-coverage.sh --write-ci-gates and say why in the disabledReason")
+            fail(f"'{path}' has a test that does not execute in CI ({want[path]['annotations']} CI gate annotation(s), "
+                 f"{want[path]['env_reads']} CI read(s), {want[path]['disabled']} @Disabled, "
+                 f"{want[path]['enabled_if_env']} @EnabledIfEnvironmentVariable, {want[path]['requires_javafx']} "
+                 f"@RequiresJavaFX) but is not in .github/ci-gated-tests.json: run `{regenerate}`, then add a "
+                 f"decision (\"{DECISION_PREFIX}<why>\") to its entry, or make the test run in CI")
         elif path not in want:
-            fail(f"'{path}' is in .github/ci-gated-tests.json but no longer skips itself under CI (stale): "
-                 "regenerate with scripts/check-ci-coverage.sh --write-ci-gates")
-        elif want[path] != recorded[path]:
-            fail(f"'{path}': the gate changed ({recorded[path]} recorded, {want[path]} in the source); "
-                 "regenerate .github/ci-gated-tests.json with scripts/check-ci-coverage.sh --write-ci-gates")
+            fail(f"'{path}' is in .github/ci-gated-tests.json but no test in it skips itself any more (stale): run "
+                 f"`{regenerate}` and commit the file")
+        else:
+            rec = recorded[path] if isinstance(recorded[path], dict) else {}
+            changes = [f"{k}: {rec.get(k)!r} recorded, {want[path][k]!r} in the source"
+                       for k in (*INVENTORY_KINDS, "reasons") if rec.get(k) != want[path][k]]
+            if changes:
+                fail(f"'{path}': the gate changed since .github/ci-gated-tests.json was written ({'; '.join(changes)}): "
+                     f"run `{regenerate}` and commit the file (it keeps the decision of each entry)")
+            dec = rec.get("decision")
+            if not (isinstance(dec, str) and dec.startswith(DECISION_PREFIX) and len(dec) > len(DECISION_PREFIX) + 8):
+                fail(f"'{path}' has no decision in .github/ci-gated-tests.json: add \"decision\": "
+                     f"\"{DECISION_PREFIX}<why this test may stay out of CI>\" to its entry (or make the test run "
+                     "in CI)")
+
+    # 14. surefire settings reach the build only through command lines the guards parse
+    hidden_args = 0
+    for wf in (".github/workflows/maven.yml", ".github/workflows/weekly-integration.yml"):
+        if not (root / wf).is_file():
+            continue
+        for n, text_line in maven_args_outside_run(read_workflow(root / wf)):
+            hidden_args += 1
+            fail(f"{wf}:{n}: `{text_line}` sets MAVEN_ARGS or an excludedGroups argument outside a `run:` "
+                 "command line (an env: entry, a with: input): the guards read -D arguments only from run: "
+                 "commands, so this would change which tests run without them seeing it; put the argument "
+                 "on the mvnw command line")
 
     # non-vacuity floors
     for key, have in (("modules", len(modules)), ("modules_with_tests", len(with_tests)),
@@ -685,8 +737,10 @@ def main(argv):
           f"in-two-batches={duplicated}; test files package-checked={pkg_examined} "
           f"package-mismatches={pkg_bad}; test classes name-checked={name_examined} name-mismatches={name_bad}; "
           f"surefire configurations checked={excl_checked} failsafe plugins checked={failsafe_checked} "
-          f"test jobs={len(test_jobs)} targeted runs checked={warm_checked}; CI gates: files={len(inv)} "
-          f"annotations={sum(v['annotations'] for v in inv.values())} CI reads={sum(v['env_reads'] for v in inv.values())}; "
+          f"test jobs={len(test_jobs)} targeted runs checked={warm_checked}; MAVEN_ARGS outside run:={hidden_args}; CI gates: files={len(inv)} "
+          f"annotations={sum(v['annotations'] for v in inv.values())} CI reads={sum(v['env_reads'] for v in inv.values())} "
+          f"@Disabled={sum(v['disabled'] for v in inv.values())} "
+          f"@EnabledIf={sum(v['enabled_if_env'] for v in inv.values())} @RequiresJavaFX={sum(v['requires_javafx'] for v in inv.values())}; "
           f"unnamed @Test files found={unnamed_found}; skipped-in-CI entries checked={skipped_checked}")
     for m in errors:
         print("ERROR:", m, file=sys.stderr)

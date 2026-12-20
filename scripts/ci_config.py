@@ -179,6 +179,49 @@ def group_tags(expr):
     return {t for t in re.split(r"[\s|,&()!]+", expr or "") if t}
 
 
+RUN_KEY = re.compile(r"^(\s*)(-\s+)?run:[ \t]*(.*)$")
+BLOCK_HEADER = re.compile(r"^[|>][+-]?[0-9]?[ \t]*(#.*)?$")
+MAVEN_ARGS_USE = re.compile(r"\bMAVEN_ARGS\b|-D[\w.]*excludedGroups\b")
+
+
+def run_values(raw):
+    """-> [(first line index, last line index + 1, text lines)] for every `run:` value of a
+    workflow: the inline value plus any more-indented continuation lines, or a | / > block."""
+    lines, out, i = raw.splitlines(), [], 0
+    while i < len(lines):
+        m = RUN_KEY.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        first = i
+        key_col = len(m.group(1)) + len(m.group(2) or "")
+        rest = m.group(3)
+        i += 1
+        cont = []
+        while i < len(lines) and (not lines[i].strip() or len(lines[i]) - len(lines[i].lstrip()) > key_col):
+            cont.append(lines[i]); i += 1
+        out.append((first, i, cont if BLOCK_HEADER.match(rest) else [rest] + cont))
+    return out
+
+
+def run_scripts(raw):
+    """The text of every `run:` value of a workflow, one list of lines per value. Nothing else
+    is returned, so a step's `name:` or `env:` text that mentions mvnw is not a command."""
+    return [body for _, _, body in run_values(raw)]
+
+
+def maven_args_outside_run(raw):
+    """-> [(line number, line)] of the workflow lines that name MAVEN_ARGS or a
+    -D...excludedGroups argument outside a `run:` value (an `env:` entry, a `with:` input).
+    workflow_properties() and the scripts' command parsing read only command lines, so a
+    surefire setting passed that way would change what CI runs without the guards seeing it."""
+    inside = set()
+    for first, last, _ in run_values(raw):
+        inside.update(range(first, last))
+    return [(n + 1, l.strip()) for n, l in enumerate(raw.splitlines())
+            if n not in inside and not l.lstrip().startswith("#") and MAVEN_ARGS_USE.search(l)]
+
+
 def workflow_properties(workflow_path):
     """-Dname=value pairs given on any command line of the workflow (quoted or not)."""
     try:
