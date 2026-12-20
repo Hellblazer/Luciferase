@@ -687,9 +687,12 @@
                             <ignoredUnusedDeclaredDependency>org.graalvm.polyglot:js-community</ignoredUnusedDeclaredDependency>
                         </ignoredUnusedDeclaredDependencies>
                         <ignoredUsedUndeclaredDependencies>
-                            <!-- Reached through the junit-jupiter aggregator, which every module with tests declares. -->
-                            <ignoredUsedUndeclaredDependency>org.junit.jupiter:*</ignoredUsedUndeclaredDependency>
-                            <ignoredUsedUndeclaredDependency>org.junit.platform:*</ignoredUsedUndeclaredDependency>
+                            <!-- JUnit artifacts reached through the junit-jupiter aggregator, which every module
+                                 with tests declares. Named, not a wildcard: the analyzer reports exactly these
+                                 three. -->
+                            <ignoredUsedUndeclaredDependency>org.junit.jupiter:junit-jupiter-api</ignoredUsedUndeclaredDependency>
+                            <ignoredUsedUndeclaredDependency>org.junit.jupiter:junit-jupiter-params</ignoredUsedUndeclaredDependency>
+                            <ignoredUsedUndeclaredDependency>org.junit.platform:junit-platform-commons</ignoredUsedUndeclaredDependency>
                             <!-- Structural: the JavaFX classes sit in the platform-classifier jar, while the declaration
                                  resolves the plain jar, so the analyzer sees the classifier jar as undeclared.
                                  javafx-base arrives through javafx-graphics. -->
@@ -699,18 +702,11 @@
                             <ignoredUsedUndeclaredDependency>org.openjfx:javafx-swing</ignoredUsedUndeclaredDependency>
                         </ignoredUsedUndeclaredDependencies>
                         <ignoredNonTestScopedDependencies>
-                            <!-- gpu-support brings JUnit at compile scope. -->
-                            <ignoredNonTestScopedDependency>org.junit.jupiter:*</ignoredNonTestScopedDependency>
-                            <ignoredNonTestScopedDependency>org.junit.platform:*</ignoredNonTestScopedDependency>
-                            <!-- Logging backend, needed on the main run-time classpath of the demos. -->
-                            <ignoredNonTestScopedDependency>ch.qos.logback:*</ignoredNonTestScopedDependency>
-                            <!-- Javalin ctx.json(...) needs jackson-databind at run time; only tests name its classes. -->
-                            <ignoredNonTestScopedDependency>com.fasterxml.jackson.core:jackson-databind</ignoredNonTestScopedDependency>
-                            <!-- render: ESVTInteractiveMode loads org.lwjgl.glfw.GLFW with Class.forName. -->
-                            <ignoredNonTestScopedDependency>org.lwjgl:lwjgl-glfw</ignoredNonTestScopedDependency>
-                            <!-- Delos needs these at run time; only simulation's tests name their classes. -->
-                            <ignoredNonTestScopedDependency>org.jooq:joou</ignoredNonTestScopedDependency>
-                            <ignoredNonTestScopedDependency>io.micrometer:micrometer-core</ignoredNonTestScopedDependency>
+                            <!-- gpu-support brings these two at compile scope into render and portal
+                                 (junit-jupiter-api) and render (junit-platform-commons). A compile-scope dependency
+                                 that only tests use otherwise gets <scope>runtime</scope> or <scope>test</scope>. -->
+                            <ignoredNonTestScopedDependency>org.junit.jupiter:junit-jupiter-api</ignoredNonTestScopedDependency>
+                            <ignoredNonTestScopedDependency>org.junit.platform:junit-platform-commons</ignoredNonTestScopedDependency>
                         </ignoredNonTestScopedDependencies>
                     </configuration>
                 </plugin>

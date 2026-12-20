@@ -43,7 +43,7 @@
         </dependency>
         <!-- simulation.viz.render uses ONLY render's pure-data ESVT types
              (esvt.core.ESVTData/ESVTNodeUnified, esvt.builder.ESVTBuilder — none of which import
-             javafx or lwjgl). render itself declares javafx-controls + lwjgl for its GPU/UI
+             javafx or lwjgl). render itself declares javafx-graphics + lwjgl for its GPU/UI
              renderers, which simulation's code path never touches. RDR-006 PR2 excludes those so
              the headless simulation/distributed classpath carries no JavaFX/LWJGL via render.
              The exclusions below are what keep simulation free of JavaFX and LWJGL; common carries
@@ -115,9 +115,12 @@
             <groupId>org.slf4j</groupId>
             <artifactId>slf4j-api</artifactId>
         </dependency>
+        <!-- Logging backend: src/main/resources/logback.xml configures it, so it is needed at run time; only
+             tests name its classes (ListAppender and others). -->
         <dependency>
             <groupId>ch.qos.logback</groupId>
             <artifactId>logback-core</artifactId>
+            <scope>runtime</scope>
         </dependency>
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
@@ -155,19 +158,23 @@
             <groupId>com.hellblazer.delos</groupId>
             <artifactId>stereotomy</artifactId>
         </dependency>
+        <!-- Delos needs these at run time; only simulation's tests name their classes. -->
         <dependency>
             <groupId>org.jooq</groupId>
             <artifactId>joou</artifactId>
+            <scope>runtime</scope>
         </dependency>
         <dependency>
             <groupId>io.micrometer</groupId>
             <artifactId>micrometer-core</artifactId>
+            <scope>runtime</scope>
         </dependency>
 
         <!-- Test Only Dependencies Below This Line-->
         <dependency>
             <groupId>ch.qos.logback</groupId>
             <artifactId>logback-classic</artifactId>
+            <scope>runtime</scope>
         </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>

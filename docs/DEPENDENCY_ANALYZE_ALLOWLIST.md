@@ -11,7 +11,7 @@ The root `pom.xml` binds `analyze-only` (execution `analyze-dependencies`) to th
 - a declared dependency no class uses,
 - a compile-scope dependency that only tests use.
 
-The exceptions are the `ignored*Dependencies` lists in the root `pluginManagement` entry for the plugin, written as `groupId:artifactId` patterns. The table below says why each is there. The lists live in the root, so every pattern applies to every module: `ch.qos.logback:*` silences the check for logback in all of them, not only in simulation and portal. A pattern has no classifier, so `org.lwjgl:lwjgl` covers the plain jar and the `${lwjgl.natives}` jar alike. To check one module by hand:
+The exceptions are the `ignored*Dependencies` lists in the root `pluginManagement` entry for the plugin, written as `groupId:artifactId` patterns. The table below says why each is there. The lists live in the root, so every pattern applies to every module: `ch.qos.logback:*` silences the check for logback in all of them, not only in simulation and portal. The plugin documents the pattern syntax as `[groupId]:[artifactId]:[type]:[version]`, each segment optional with `*` wildcards (the parameter description in `maven-dependency-plugin` 3.9.0's `plugin.xml`), so there is no classifier segment and `org.lwjgl:lwjgl` matches the plain jar and the `${lwjgl.natives}` jar alike. To check one module by hand:
 
 ```bash
 ./mvnw -B -DskipTests verify -pl <module> -am
@@ -27,7 +27,7 @@ The analyzer reads bytecode references. It misses a dependency that is used only
 | `org.openjdk.jmh:jmh-generator-annprocess` | Annotation processor; no source references it. |
 | `ch.qos.logback:logback-classic` | SLF4J backend, bound at run time by the `ServiceLoader`. |
 | `org.openjfx:javafx-graphics` (render), `org.openjfx:javafx-controls`, `org.openjfx:javafx-swing` (portal) | The classes sit in the platform-classifier jar; the declaration resolves the plain jar, which the analyzer reports unused. Render declares `javafx-graphics` because it imports only `javafx.scene.shape`. |
-| `org.lwjgl:lwjgl`, `org.lwjgl:lwjgl-opengl`, `org.lwjgl:lwjgl-glfw` | render's `${lwjgl.natives}` jars hold native libraries that LWJGL unpacks and loads at run time; the analyzer reports them unused. The pattern has no classifier, so it also covers the plain jars. |
+| `org.lwjgl:lwjgl`, `org.lwjgl:lwjgl-opengl`, `org.lwjgl:lwjgl-glfw` | render's `${lwjgl.natives}` jars hold native libraries that LWJGL unpacks and loads at run time; the analyzer reports them unused. The pattern has no classifier segment, so it also covers the plain jars. |
 | `io.grpc:grpc-netty-shaded` | gRPC transport, found through `ManagedChannelProvider` and `NameResolverProvider` service files. |
 | `org.apache.tomcat:annotations-api` | Declared for Java 9+ generated code (comment in `grpc/pom.xml`). |
 | `org.jetbrains.kotlin:kotlin-stdlib` | Javalin run-time dependency, pinned in portal for convergence. |
@@ -38,7 +38,7 @@ The analyzer reads bytecode references. It misses a dependency that is used only
 
 | Pattern | Why |
 |---|---|
-| `org.junit.jupiter:*`, `org.junit.platform:*` | Reached through the `junit-jupiter` aggregator. |
+| `org.junit.jupiter:junit-jupiter-api`, `org.junit.jupiter:junit-jupiter-params`, `org.junit.platform:junit-platform-commons` | Reached through the `junit-jupiter` aggregator, which every module with tests declares. These are the three artifacts the analyzer reported when the wildcards were removed. |
 | `org.openjfx:javafx-base`, `javafx-graphics`, `javafx-controls`, `javafx-swing` | Structural, in render and portal: the JavaFX classes sit in the platform-classifier jar, the declaration resolves the plain jar, so the analyzer sees the classifier jar as undeclared (`javafx-base` arrives through `javafx-graphics`). Declaring more does not clear it. |
 
 There is no used-undeclared entry for LWJGL. Portal declares `lwjgl`, `lwjgl-opengl`, `lwjgl-glfw` and `lwjgl-opencl` because `ESVTGPURenderBridge` and `GpuService` import them, and render declares `lwjgl-opencl` because six of its main classes import `org.lwjgl.opencl`. An earlier version of the list hid those direct uses.
@@ -47,11 +47,16 @@ There is no used-undeclared entry for LWJGL. Portal declares `lwjgl`, `lwjgl-ope
 
 | Pattern | Why |
 |---|---|
-| `org.junit.jupiter:*`, `org.junit.platform:*` | `gpu-support` brings JUnit at compile scope. |
-| `ch.qos.logback:*` | The logging backend is on the main run-time classpath of the demos (simulation, portal). |
-| `com.fasterxml.jackson.core:jackson-databind` | Javalin `ctx.json(...)` needs it at run time; only tests name its classes. Portal declares it at runtime scope. |
-| `org.lwjgl:lwjgl-glfw` | `ESVTInteractiveMode` loads `org.lwjgl.glfw.GLFW` with `Class.forName`. |
-| `org.jooq:joou`, `io.micrometer:micrometer-core` | Delos needs them at run time; only simulation's tests name their classes. A test scope would remove them from the run-time classpath. |
+| `org.junit.jupiter:junit-jupiter-api`, `org.junit.platform:junit-platform-commons` | `gpu-support` brings them at compile scope into render (both) and portal (`junit-jupiter-api`); they are external, so the scope cannot be changed there. |
+
+These entries were removed when the module poms moved the artifacts to `<scope>runtime</scope>`, the scope for something needed at run time that only tests name:
+
+- `org.jooq:joou` and `io.micrometer:micrometer-core` in simulation (Delos needs them at run time).
+- `ch.qos.logback:logback-classic` and `logback-core` in simulation (`src/main/resources/logback.xml` configures them).
+- `org.lwjgl:lwjgl-glfw` in render (`ESVTInteractiveMode` loads `org.lwjgl.glfw.GLFW` with `Class.forName`; portal declares it at compile scope for its own use).
+- `com.fasterxml.jackson.core:jackson-databind` needed no entry: analyze reports nothing for it.
+
+Runtime scope keeps the artifact on the test classpath, so test code still compiles.
 
 ## When dependency:analyze fails
 
@@ -59,9 +64,9 @@ The build prints the artifact. Pick the case:
 
 - **Used undeclared** (`Used undeclared dependencies found`): the module's classes reference the artifact and its pom does not declare it. Add it to the module's `pom.xml` without a version; the root `dependencyManagement` sets the version, and the root gets a new entry if there is none. Use `<scope>test</scope>` when only tests use it. Worked example: a merge from main brought in `GLInitFailurePolicyTest`, which imports `org.opentest4j.TestAbortedException`. The gate reported `org.opentest4j:opentest4j` as used undeclared and as non-test scoped. The fix was a managed `opentest4j` entry in the root and a versionless `<scope>test</scope>` declaration in `render/pom.xml`, with no ignore entry.
 - **Unused declared** (`Unused declared dependencies found`): no class of the module references the artifact. Remove the declaration. If the dependency is needed at run time without a bytecode reference (a `ServiceLoader` provider, an annotation processor, native libraries), it may go on the ignore list instead.
-- **Non-test scoped** (`Non-test scoped test only dependencies found`): only tests use a compile-scope dependency. Give it `<scope>test</scope>`. If it is needed on the main run-time classpath anyway, use `<scope>runtime</scope>` (portal's `jackson-databind` does) before reaching for the ignore list.
+- **Non-test scoped** (`Non-test scoped test only dependencies found`): only tests use a compile-scope dependency. Give it `<scope>test</scope>`. If it is needed on the main run-time classpath anyway, use `<scope>runtime</scope>` (portal's `jackson-databind`, simulation's `joou`, `micrometer-core` and logback, and render's `lwjgl-glfw` do) before reaching for the ignore list.
 
-Add an ignore entry only for a run-time-only need that no scope can express. Name the artifact, not a group wildcard, put the reason in a comment in the root `pom.xml` and a row in the table above in the same change. Remember that the entry applies to every module.
+Add an ignore entry only for a need that no scope can express, as with a dependency an external artifact brings in at the wrong scope. Name the artifact, not a group wildcard (the JUnit and logback wildcards were replaced by named artifacts in this change), put the reason in a comment in the root `pom.xml` and a row in the table above in the same change. Remember that the entry applies to every module.
 
 Do not build with `-Dmaven.test.skip=true`. It skips compiling the tests, so a clean build reports every test-scope dependency as unused and `verify`, `install` and `deploy` fail (a stale `target/test-classes` hides this). Use `-DskipTests`, which compiles the tests and skips running them. `-Dmdep.analyze.skip=true` skips only this check.
 

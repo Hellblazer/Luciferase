@@ -85,9 +85,12 @@
         </dependency>
 
         <!-- LWJGL GLFW for windowing -->
+        <!-- Runtime scope: ESVTInteractiveMode loads org.lwjgl.glfw.GLFW with Class.forName, and only
+             render's tests name its classes. -->
         <dependency>
             <groupId>org.lwjgl</groupId>
             <artifactId>lwjgl-glfw</artifactId>
+            <scope>runtime</scope>
         </dependency>
         <dependency>
             <groupId>org.lwjgl</groupId>

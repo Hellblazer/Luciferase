@@ -1,6 +1,6 @@
 # Dependency Versions - Consolidated Guide
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
 **Status**: Active
 **Owner**: Project Maintainers
 
@@ -199,4 +199,5 @@ To add a dependency, put its version in the root `<dependencyManagement>` (using
 ## Verification Record
 
 - 2026-12-16: every version above was compared against the root `pom.xml` and `grpc/pom.xml`. Versions not listed here (for example transitive dependencies and the Maven wrapper) were not checked.
+- 2026-12-20: the rows added with Luciferase-8znoq.66 (jackson-core and jackson-annotations, the Jetty artifacts, joou, micrometer-core, okhttp, the Delos grpc, cryptography and stereotomy artifacts, logback-core, opentest4j) were compared against the root `pom.xml`. The `commons-lang3` entry was checked with `dependency:tree -Dverbose`.
 - The enforcer result and build status were not re-run for this revision.
