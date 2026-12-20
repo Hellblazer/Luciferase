@@ -412,6 +412,10 @@ The H3 epic plan (`simulation/doc/H3_DETERMINISM_EPIC.md`) has its own phase cou
 3. **Default to Clock.system()**: Production defaults to system clock
 4. **For records**: Take the timestamp from a `Clock` passed to the constructor (see CONTRIBUTING.md)
 
+### Testing Page Scripts (GraalJS)
+
+The demo page's logic is tested without a browser: `PageScript` (in the `viz` test package) runs the ES modules from `simulation/src/main/resources/web` under GraalJS (`org.graalvm.polyglot`, a test-scope dependency of simulation) from JUnit, and the test calls the module's exports with fakes for `fetch`, the timers, the checkbox and the scene (`PredatorPreyGridPageBoxesTest`, `PredatorPreyGridPageStatusPollTest`). There is no DOM, no `window`, no `fetch` and no Three.js, so a module that touches them at its top level (`predator-prey-grid.js`) cannot be loaded; put the logic in `predator-prey-grid-boxes.js`, which imports nothing, take what it needs as arguments, and keep the page script to wiring. The engine runs interpreter-only on any JDK (`truffle.TruffleRuntime=DefaultTruffleRuntime` and `engine.WarnInterpreterOnly=false`, set by `PageScript`), so no JDK needs to match the GraalJS version. A test of CSS or of the page script's wiring is a text check on the served file and says so. Close each `PageScript` in the test that opened it.
+
 ---
 
 ## Concurrent Test Constraints

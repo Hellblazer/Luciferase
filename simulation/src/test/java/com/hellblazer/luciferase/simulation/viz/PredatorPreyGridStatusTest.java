@@ -301,10 +301,6 @@ class PredatorPreyGridStatusTest {
             assertEquals(200, script.statusCode());
             assertTrue(script.body().contains("entityBoxes"), "the page reads the frame's boxes");
             assertTrue(script.body().contains("toggle-reach"), "and wires the toggle");
-            // The script's default for the reach is the checkbox's own state, and nothing in it sets the reach on by itself.
-            assertTrue(script.body().contains("let reachVisible = document.getElementById('toggle-reach').checked;"),
-                       "the script reads the default from the checkbox");
-            assertFalse(Pattern.compile("reachVisible\\s*=\\s*true").matcher(script.body()).find(), "no script path turns the reach on");
             assertFalse(Pattern.compile("\\bimport\\s[^;]*from\\s*['\"]https?:").matcher(script.body()).find(),
                         "the page imports nothing from the network by itself (Three.js comes through the import map)");
             assertFalse(Pattern.compile("(?m)^\\s*import\\b").matcher(get(server.port(), "/predator-prey-grid-boxes.js").body()).find(),
@@ -312,15 +308,41 @@ class PredatorPreyGridStatusTest {
             var boxes = get(server.port(), "/predator-prey-grid-boxes.js");
             assertEquals(200, boxes.statusCode());
             assertTrue(boxes.body().contains("export function boxPlacement"), "the pure functions are served");
-            // Source-text pins, the only kind of page test the repository has (no JavaScript runs in a test): the status poll
-            // aborts a request that never answers, and clears its timer whichever way the request ends (Luciferase-tdfpz).
-            var body = script.body();
-            assertTrue(body.contains("new AbortController()") && body.contains("{ signal: controller.signal }")
-                       && body.contains("controller.abort()"), "the status fetch carries an abort signal");
-            assertTrue(Pattern.compile("(?s)\\.finally\\(\\(\\) => \\{\\s*clearTimeout\\(timeout\\);\\s*statusPollInFlight = false;")
-                              .matcher(body).find(), "the timer is cleared and the in-flight flag released in finally");
-            assertTrue(body.contains("reachGrowth(entry, worldSize)") && boxes.body().contains("rUnbounded"),
-                       "the page reads and draws an unbounded reach");
+        } finally {
+            server.stop();
+        }
+    }
+
+    /**
+     * Text checks on the served files. They do not run the page; they pin what the JavaScript tests
+     * ({@link PredatorPreyGridPageBoxesTest}, {@link PredatorPreyGridPageStatusPollTest}) cannot reach: that the page
+     * script hands the tested module its collaborators (the checkbox, the abort controller, the 5 s timeout, the real
+     * timers) and calls it on a frame and on a socket close, and the legend's CSS width (the legend is CSS, which no
+     * JavaScript test sees).
+     */
+    @Test
+    void theServedPageHandsTheTestedModuleItsCollaboratorsAndTheLegendIsNarrow() throws Exception {
+        var server = new MultiBubbleVisualizationServer(0);
+        server.start();
+        try {
+            var html = get(server.port(), "/predator-prey-grid.html").body();
+            var legend = Pattern.compile("(?s)\\.legend\\s*\\{[^}]*\\}").matcher(html);
+            assertTrue(legend.find(), "a .legend rule");
+            assertTrue(legend.group().contains("max-width: 260px;"), "TEXT CHECK of the CSS, not a rendering: " + legend.group());
+
+            var page = get(server.port(), "/predator-prey-grid.js").body();
+            assertTrue(page.contains("import { createEntityBoxes, createStatusPoller } from './predator-prey-grid-boxes.js';"),
+                       "the page runs the module the tests run");
+            assertTrue(page.contains("toggle: document.getElementById('toggle-reach'),"), "the checkbox is the source of the reach default");
+            assertTrue(page.contains("createAbortController: () => new AbortController(),")
+                       && page.contains("timeoutMs: STATUS_FETCH_TIMEOUT_MS")
+                       && page.contains("const STATUS_FETCH_TIMEOUT_MS = 5000;"),
+                       "the status fetch carries an abort signal and the 5 s timeout");
+            assertTrue(page.contains("setInterval(statusPoller.poll, STATUS_POLL_MS);"), "the poll runs on the interval");
+            assertTrue(Pattern.compile("(?s)entityWs\\.onclose = \\(\\) => \\{[^}]*entityBoxes\\.clear\\(\\);").matcher(page).find(),
+                       "the entity socket's close clears the boxes");
+            assertTrue(Pattern.compile("(?s)entityWs\\.onmessage = (?:(?!entityWs\\.onclose).)*?entityBoxes\\.update\\(data\\.entityBoxes\\);").matcher(page).find(),
+                       "a frame updates the boxes");
         } finally {
             server.stop();
         }

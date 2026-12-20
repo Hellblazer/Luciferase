@@ -1,6 +1,8 @@
 /**
- * The pure parts of the entity-box drawing and the status rows of predator-prey-grid.js. No import, no DOM and no
- * Three.js, so the functions run under any JavaScript engine.
+ * The parts of predator-prey-grid.js that do not need a browser: the reading and placing of entity boxes, the status rows,
+ * and two small controllers (the entity boxes on screen, the status poll) whose collaborators are passed in, so the
+ * page gives them Three.js, `fetch` and the timers and a test gives them fakes. No import, no DOM and no Three.js here, so
+ * the module runs under any JavaScript engine (the tests run it under GraalJS; see TEST_FRAMEWORK_GUIDE.md).
  */
 
 const DASH = '\u2013';
@@ -83,4 +85,125 @@ export function statusRows(status) {
         ['Slack beyond clearance', show(status.slackBeyondClearance)],
         ['Adverts, non-candidate', show(status.advertsFromNonCandidates)]
     ];
+}
+
+/** Colour of the entity boxes. */
+export const ENTITY_BOX_COLOR = 0xffffff;
+
+/** Colour of the reach, the box grown by R: saturated orange, clearly not the white of the entity boxes. */
+export const REACH_COLOR = 0xff7a00;
+
+/** A box around one entity or a flat group is drawn at least this fraction of the world on an edge. */
+export const MIN_BOX_EDGE_FRACTION = 0.004;
+
+/**
+ * The entity boxes on screen. Every entity frame carries each leaf's entity box and R; the box is drawn clearly and the
+ * reach (the box grown by R) only when it is switched on, so it is an explanation of where ghosts come from and not the
+ * ghost set.
+ *
+ * Collaborators, all passed in:
+ *  - toggle: the reach checkbox, {checked, addEventListener(type, listener)}. Its state when this is created is the
+ *    initial one (unchecked in the HTML, so off), and a `change` event, whose `target.checked` is the new state, applies to
+ *    the reach of every box drawn and of every box drawn later.
+ *  - worldSize(): the size of the world, 0 or less while unknown.
+ *  - createLines(color, opacity): a new box outline, an object with a `visible` property.
+ *  - show(lines) and hide(lines): put an outline in the scene and take it out of it.
+ *  - place(lines, placement): position and scale an outline with a placement from boxPlacement().
+ *
+ * `update(entityBoxes)` draws the boxes of one frame: a leaf whose box is empty has none drawn, and a leaf that is not in
+ * the frame loses the one it had. A frame without entityBoxes (another server) clears them all, and so does `clear()`,
+ * which the page calls when the entity socket closes, so the boxes do not stay on screen frozen.
+ */
+export function createEntityBoxes({ toggle, worldSize, createLines, show, hide, place }) {
+    const drawn = new Map();   // leaf id -> { box, reach }
+    let reachVisible = toggle.checked === true;
+
+    toggle.addEventListener('change', (event) => {
+        reachVisible = event.target.checked === true;
+        for (const objects of drawn.values()) {
+            objects.reach.visible = reachVisible;
+        }
+    });
+
+    function update(entityBoxes) {
+        const entries = readEntityBoxes(entityBoxes);
+        const size = worldSize();
+        const minEdge = size > 0 ? MIN_BOX_EDGE_FRACTION * size : 1;
+        const live = new Set();
+        for (const entry of entries) {
+            if (entry.empty) {
+                continue;
+            }
+            live.add(entry.id);
+            let objects = drawn.get(entry.id);
+            if (!objects) {
+                objects = { box: createLines(ENTITY_BOX_COLOR, 0.95), reach: createLines(REACH_COLOR, 0.9) };
+                show(objects.box);
+                show(objects.reach);
+                drawn.set(entry.id, objects);
+            }
+            place(objects.box, boxPlacement(entry.min, entry.max, 0, minEdge));
+            place(objects.reach, boxPlacement(entry.min, entry.max, reachGrowth(entry, size), minEdge));
+            objects.reach.visible = reachVisible;
+        }
+        for (const [id, objects] of drawn) {
+            if (!live.has(id)) {
+                hide(objects.box);
+                hide(objects.reach);
+                drawn.delete(id);
+            }
+        }
+    }
+
+    return { update, clear: () => update(undefined), count: () => drawn.size };
+}
+
+/**
+ * The poll of the demo's counters (GET /api/status). One request is in flight at a time: a poll while the previous
+ * request has not ended does nothing. A request that does not end within `timeoutMs` is aborted, so the flag is
+ * released and polling goes on. The flag is released, and the timer cleared, whichever way the request ends. A failed
+ * poll leaves the rows as they were, and is reported once through `warn` until a poll succeeds again.
+ *
+ * Collaborators, all passed in:
+ *  - fetchStatus(signal): starts the request, returns a promise of a response {ok, json()}.
+ *  - render(rows): shows the rows of statusRows().
+ *  - warn(error): reports a failure.
+ *  - createAbortController(): {signal, abort()}.
+ *  - setTimer(callback, ms) and clearTimer(timer).
+ *
+ * `poll()` returns true when it started a request and false when it was skipped.
+ */
+export function createStatusPoller({ fetchStatus, render, warn, createAbortController, setTimer, clearTimer, timeoutMs }) {
+    let inFlight = false;
+    let failing = false;
+
+    function poll() {
+        if (inFlight) {
+            return false;
+        }
+        inFlight = true;
+        const controller = createAbortController();
+        const timer = setTimer(() => controller.abort(), timeoutMs);
+        fetchStatus(controller.signal)
+            .then(response => response.ok ? response.json() : null)
+            .then(status => {
+                failing = false;
+                if (status) {
+                    render(statusRows(status));
+                }
+            })
+            .catch(error => {
+                if (!failing) {
+                    warn(error);
+                }
+                failing = true;
+            })
+            .finally(() => {
+                clearTimer(timer);
+                inFlight = false;
+            });
+        return true;
+    }
+
+    return { poll, inFlight: () => inFlight };
 }

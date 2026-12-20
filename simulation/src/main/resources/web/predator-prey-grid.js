@@ -8,7 +8,7 @@
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { boxPlacement, reachGrowth, readEntityBoxes, statusRows } from './predator-prey-grid-boxes.js';
+import { createEntityBoxes, createStatusPoller } from './predator-prey-grid-boxes.js';
 
 // ============================================================================
 // Constants
@@ -712,12 +712,12 @@ function connectWebSockets() {
         if (data.entities) {
             updateEntities(data.entities);
         }
-        updateEntityBoxes(data.entityBoxes);
+        entityBoxes.update(data.entityBoxes);
     };
 
     entityWs.onclose = () => {
         console.log('Entity WebSocket disconnected');
-        updateEntityBoxes(undefined);  // the boxes would otherwise stay on screen, frozen
+        entityBoxes.clear();  // the boxes would otherwise stay on screen, frozen
         updateStatus(false);
         attemptReconnect();
     };
@@ -1099,125 +1099,62 @@ function updateEntities(entities) {
 // Entity boxes and reach (RDR-024)
 // ============================================================================
 
-// Every entity frame carries each leaf's entity box (the tight box around the entities it owned at its last snapshot)
-// and R (the largest distance at which one of its entities senses another). The box is drawn clearly. The reach, the
-// box grown by R, is drawn only when the toggle is on: it is an explanation of where ghosts come from and it covers
-// more space than the ghost set does, because the ghost rule also looks at each receiving leaf and its entities.
-const ENTITY_BOX_COLOR = 0xffffff;
-const REACH_COLOR = 0xff7a00;  // saturated orange: clearly not the white of the entity boxes
-const MIN_BOX_EDGE_FRACTION = 0.004;  // a box around one entity or a flat group is drawn at least this fraction of the world
+// The logic (what is drawn, the reach toggle, what is cleared, the status poll) is in predator-prey-grid-boxes.js, which a
+// test runs under GraalJS; the code here gives it Three.js, the DOM, `fetch` and the timers.
 const unitBoxEdges = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
-const entityBoxObjects = new Map();   // bubble id -> { box, reach }
-// The checkbox is the one source of the default (unchecked in the HTML, autocomplete off), so the script cannot disagree with it.
-let reachVisible = document.getElementById('toggle-reach').checked;
 
-function createBoxLines(color, opacity) {
-    return new THREE.LineSegments(
+const entityBoxes = createEntityBoxes({
+    // The checkbox is the one source of the default (unchecked in the HTML, autocomplete off), so the script cannot disagree with it.
+    toggle: document.getElementById('toggle-reach'),
+    worldSize: () => worldSize,
+    createLines: (color, opacity) => new THREE.LineSegments(
         unitBoxEdges,
         new THREE.LineBasicMaterial({ color: color, opacity: opacity, transparent: true, depthWrite: false })
-    );
-}
-
-function placeBox(object, placement) {
-    object.position.set(placement.cx, placement.cy, placement.cz);
-    object.scale.set(placement.sx, placement.sy, placement.sz);
-}
-
-function removeEntityBoxObjects(objects) {
-    for (const line of [objects.box, objects.reach]) {
-        scene.remove(line);
-        line.material.dispose();  // the geometry is shared and stays
+    ),
+    show: (lines) => scene.add(lines),
+    hide: (lines) => {
+        scene.remove(lines);
+        lines.material.dispose();  // the geometry is shared and stays
+    },
+    place: (lines, placement) => {
+        lines.position.set(placement.cx, placement.cy, placement.cz);
+        lines.scale.set(placement.sx, placement.sy, placement.sz);
     }
-}
-
-// Draws the boxes of one frame. A leaf whose box is empty has none drawn, and a leaf that is not in the frame loses
-// the one it had. A frame without entityBoxes (another server) clears them all.
-function updateEntityBoxes(entityBoxes) {
-    const entries = readEntityBoxes(entityBoxes);
-    const minEdge = worldSize > 0 ? MIN_BOX_EDGE_FRACTION * worldSize : 1;
-    const live = new Set();
-    for (const entry of entries) {
-        if (entry.empty) {
-            continue;
-        }
-        live.add(entry.id);
-        let objects = entityBoxObjects.get(entry.id);
-        if (!objects) {
-            objects = { box: createBoxLines(ENTITY_BOX_COLOR, 0.95), reach: createBoxLines(REACH_COLOR, 0.9) };
-            scene.add(objects.box);
-            scene.add(objects.reach);
-            entityBoxObjects.set(entry.id, objects);
-        }
-        placeBox(objects.box, boxPlacement(entry.min, entry.max, 0, minEdge));
-        placeBox(objects.reach, boxPlacement(entry.min, entry.max, reachGrowth(entry, worldSize), minEdge));
-        objects.reach.visible = reachVisible;
-    }
-    for (const [id, objects] of entityBoxObjects) {
-        if (!live.has(id)) {
-            removeEntityBoxObjects(objects);
-            entityBoxObjects.delete(id);
-        }
-    }
-}
-
-document.getElementById('toggle-reach').addEventListener('change', (event) => {
-    reachVisible = event.target.checked;
-    entityBoxObjects.forEach(objects => {
-        objects.reach.visible = reachVisible;
-    });
 });
 
 // The demo's counters (GET /api/status), polled once a second: the leaves' ghosts and refused splits, and the
 // run's refusals. Rows are built by statusRows() from the JSON; a failed poll leaves the last rows as they were.
 const STATUS_POLL_MS = 1000;
-let statusPollInFlight = false;   // a poll is skipped while the previous fetch has not answered
-let statusPollFailing = false;    // a failure is logged once, until a poll succeeds again
-// A request that never answers is aborted after this long, so the in-flight flag is cleared and polling goes on. It is
+// A request that never answers is aborted after this long, so a poll is not stuck for good and polling goes on. It is
 // longer than the poll interval: a slow answer is still taken, a missing one is given up on.
 const STATUS_FETCH_TIMEOUT_MS = 5000;
 
-function refreshStatus() {
-    if (statusPollInFlight) {
-        return;
-    }
-    statusPollInFlight = true;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), STATUS_FETCH_TIMEOUT_MS);
-    fetch(`${window.location.protocol}//${window.location.host}/api/status`, { signal: controller.signal })
-        .then(response => response.ok ? response.json() : null)
-        .then(status => {
-            statusPollFailing = false;
-            if (!status) {
-                return;
-            }
-            const container = document.getElementById('status-rows');
-            container.innerHTML = '';
-            statusRows(status).forEach(([label, text]) => {
-                const row = document.createElement('div');
-                row.className = 'stat-row';
-                const name = document.createElement('span');
-                name.className = 'stat-label';
-                name.textContent = label;
-                const value = document.createElement('span');
-                value.className = 'stat-value';
-                value.textContent = text;
-                row.appendChild(name);
-                row.appendChild(value);
-                container.appendChild(row);
-            });
-        })
-        .catch(error => {
-            if (!statusPollFailing) {
-                console.warn('Status poll failed (logged once until it recovers):', error);
-            }
-            statusPollFailing = true;
-        })
-        .finally(() => {
-            clearTimeout(timeout);
-            statusPollInFlight = false;
+const statusPoller = createStatusPoller({
+    fetchStatus: (signal) => fetch(`${window.location.protocol}//${window.location.host}/api/status`, { signal: signal }),
+    render: (rows) => {
+        const container = document.getElementById('status-rows');
+        container.innerHTML = '';
+        rows.forEach(([label, text]) => {
+            const row = document.createElement('div');
+            row.className = 'stat-row';
+            const name = document.createElement('span');
+            name.className = 'stat-label';
+            name.textContent = label;
+            const value = document.createElement('span');
+            value.className = 'stat-value';
+            value.textContent = text;
+            row.appendChild(name);
+            row.appendChild(value);
+            container.appendChild(row);
         });
-}
-setInterval(refreshStatus, STATUS_POLL_MS);
+    },
+    warn: (error) => console.warn('Status poll failed (logged once until it recovers):', error),
+    createAbortController: () => new AbortController(),
+    setTimer: (callback, ms) => setTimeout(callback, ms),
+    clearTimer: (timer) => clearTimeout(timer),
+    timeoutMs: STATUS_FETCH_TIMEOUT_MS
+});
+setInterval(statusPoller.poll, STATUS_POLL_MS);
 
 // ============================================================================
 // UI Controls
