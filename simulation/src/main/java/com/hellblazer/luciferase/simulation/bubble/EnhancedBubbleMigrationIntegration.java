@@ -418,7 +418,12 @@ public class EnhancedBubbleMigrationIntegration implements MigrationStateListene
      */
     @Override
     public void onViewChangeRollback(int rolledBackCount, int ghostCount) {
-        log.warn("View change: rolled back {} migrations, {} ghosts", rolledBackCount, ghostCount);
+        // A view change that rolls nothing back is routine; only one that undoes migrations is worth a warning
+        if (rolledBackCount > 0 || ghostCount > 0) {
+            log.warn("View change: rolled back {} migrations, {} ghosts", rolledBackCount, ghostCount);
+        } else {
+            log.debug("View change: no migrations in flight to roll back");
+        }
 
         // Clear stability tracking for rolled-back entities
         entityStabilityTicks.clear();

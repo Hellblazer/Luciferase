@@ -103,7 +103,7 @@ public class GhostBoundaryDetector<Key extends SpatialKey<Key>, ID extends Entit
         this.processedElements = ConcurrentHashMap.newKeySet();
         this.elementOwners = new ConcurrentHashMap<>();
 
-        log.info("Created GhostBoundaryDetector: element-level={}, algorithm={}",
+        log.debug("Created GhostBoundaryDetector: element-level={}, algorithm={}",
                 spatialIndex != null, ghostAlgorithm);
     }
 
