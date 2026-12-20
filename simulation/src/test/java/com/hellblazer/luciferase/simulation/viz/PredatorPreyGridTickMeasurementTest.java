@@ -30,15 +30,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * uniform entities in a world of edge 256, split into the snapshot (which builds the grid index), sensing, apply and
  * topology, with the scale spike's figures beside it.
  * <p>
- * The condition is the spike's after-split condition (RDR-024 Performance Expectations): seed 42, one herd of no prey
+ * The condition is the spike's after-split condition (RDR-024 Performance Expectations): seed 42, no groups
  * and all prey scattered, predators one for every 28 entities, a split threshold of 150 that splits all six cells at
  * the first check (tick 20) into 48 leaves of edge 128. The report gives the mean of ticks 21 to 60, and separately
  * the mean of ticks 1 to 19, which are before the split (6 cells). Those are cold JIT only for the first size run in a
  * JVM: a later size follows a warmed JIT. Run one size per JVM ({@code -Dppgrid.sizes=5000}) for a cold figure each.
  * <p>
  * <b>How the buckets map to the spike's.</b> The spike's "prey sense" timed {@code computeVelocity} of prey only. This
- * SENSE phase also holds the predators, the construction of each perception, the id sort of every result, and herd
- * steering. The spike's "other" held {@code getAllEntityRecords}, the bounds tracker's rebuild, owner resolution and
+ * SENSE phase also holds the predators, the construction of each perception and the id sort of every result. The spike's "other" held {@code getAllEntityRecords}, the bounds tracker's rebuild, owner resolution and
  * the store updates; here those are SNAPSHOT (reading the records and building the index), APPLY (integration, owner
  * resolution, store updates) and TOPOLOGY. So SENSE here is larger than the spike's prey-sense bucket for the same
  * work, and the two shares are not like for like. The totals are.
@@ -74,7 +73,7 @@ class PredatorPreyGridTickMeasurementTest {
 
     static PredatorPreyGridSimulation.Config uniform(int entities) {
         int predators = Math.round(entities / 28f);
-        return new PredatorPreyGridSimulation.Config(42L, 256f, 1, 0, entities - predators, predators, 150, 60, 20, 300, 1, 400);
+        return new PredatorPreyGridSimulation.Config(42L, 256f, 0, 0, 0.05f, entities - predators, predators, 150, 60, 20, 300, 1);
     }
 
     /** Per-tick time of each phase, in nanoseconds, and of the whole tick. */

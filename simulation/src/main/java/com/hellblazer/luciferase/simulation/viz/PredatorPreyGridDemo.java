@@ -34,6 +34,28 @@ import java.util.concurrent.TimeUnit;
  * then open {@code http://localhost:7081/predator-prey-grid.html}; the counters are at {@code /api/status}. The port is the first argument or the
  * {@code predatorprey.port} system property (default 7081). {@code predatorprey.runSeconds} stops the
  * demo after that many seconds (default: run until interrupted).
+ * <p>
+ * <b>The run is set with {@code ppgrid.*} system properties</b> (Luciferase-rfxk9.12), for example
+ * {@code mvn exec:java -Dexec.mainClass=... -Dppgrid.world=1024 -Dppgrid.prey=4000}. Each defaults to the value of
+ * {@link PredatorPreyGridSimulation.Config#defaults()}. A bad value, or a {@code ppgrid.} name that is not in this list, stops the
+ * demo before it starts with a message that names the property and the value (exit status 2).
+ * <table>
+ *   <caption>The ppgrid properties</caption>
+ *   <tr><th>property</th><th>meaning</th></tr>
+ *   <tr><td>{@code ppgrid.world}</td><td>edge of the world cube: a power of two, 256 or more for splits to be allowed (a leaf
+ *       must be wider than R_max times the square root of 3 after a split; at 128 every split is refused)</td></tr>
+ *   <tr><td>{@code ppgrid.prey}</td><td>prey in all, grouped and scattered</td></tr>
+ *   <tr><td>{@code ppgrid.predators}</td><td>predators, scattered uniformly</td></tr>
+ *   <tr><td>{@code ppgrid.groups}</td><td>prey groups, 0 to {@value PredatorPreyGridSimulation.Config#MAX_GROUPS}</td></tr>
+ *   <tr><td>{@code ppgrid.groupShare}</td><td>fraction of the prey spawned in groups, 0 to 1; the rest are scattered uniformly</td></tr>
+ *   <tr><td>{@code ppgrid.spread}</td><td>spread of a group along each axis, as a fraction of the world edge, above 0 and at most
+ *       {@value PredatorPreyGridSimulation.Config#MAX_GROUP_SPREAD}</td></tr>
+ *   <tr><td>{@code ppgrid.split}</td><td>a leaf holding more entities than this is split</td></tr>
+ *   <tr><td>{@code ppgrid.collapse}</td><td>8 sibling leaves holding fewer entities than this in total collapse; below {@code ppgrid.split}</td></tr>
+ *   <tr><td>{@code ppgrid.checkInterval}</td><td>ticks between topology checks</td></tr>
+ *   <tr><td>{@code ppgrid.minAge}</td><td>ticks a new leaf set cannot collapse and a collapsed leaf cannot split</td></tr>
+ *   <tr><td>{@code ppgrid.seed}</td><td>the seed of every random source</td></tr>
+ * </table>
  */
 public final class PredatorPreyGridDemo {
 
@@ -77,12 +99,148 @@ public final class PredatorPreyGridDemo {
         int port = args.length > 0 ? Integer.parseInt(args[0])
                                    : Integer.getInteger("predatorprey.port", DEFAULT_PORT);
         long runSeconds = Long.getLong("predatorprey.runSeconds", 0L);
-        try (var demo = start(port, PredatorPreyGridSimulation.Config.defaults())) {
+        PredatorPreyGridSimulation.Config config;
+        try {
+            config = configFrom(systemProperties());
+        } catch (IllegalArgumentException refused) {
+            log.error("Not starting: {}", refused.getMessage());
+            System.err.println("Not starting: " + refused.getMessage());
+            System.exit(2);
+            return;
+        }
+        try (var demo = start(port, config)) {
             if (runSeconds > 0) {
                 Thread.sleep(runSeconds * 1000L);
             } else {
                 Thread.currentThread().join();
             }
+        }
+    }
+
+    private static Map<String, String> systemProperties() {
+        var all = new HashMap<String, String>();
+        for (var name : System.getProperties().stringPropertyNames()) {
+            all.put(name, System.getProperty(name));
+        }
+        return all;
+    }
+
+    /** The {@code ppgrid.*} property names {@link #configFrom} reads. */
+    static final java.util.List<String> PROPERTIES = java.util.List.of("ppgrid.seed", "ppgrid.world", "ppgrid.prey", "ppgrid.predators",
+                                                                      "ppgrid.groups", "ppgrid.groupShare", "ppgrid.spread",
+                                                                      "ppgrid.split", "ppgrid.collapse", "ppgrid.checkInterval",
+                                                                      "ppgrid.minAge");
+
+    /**
+     * The run's configuration: {@link PredatorPreyGridSimulation.Config#defaults()} with each {@code ppgrid.*} entry of
+     * {@code properties} applied. Entries whose name does not start with {@code ppgrid.} are ignored; a {@code ppgrid.} name
+     * that is not in {@link #PROPERTIES}, a value that does not parse, and a configuration that
+     * {@link PredatorPreyGridSimulation.Config} refuses are all refused with an {@link IllegalArgumentException} that names the
+     * property and quotes the value. The refinement depth is not settable: it is 1.
+     * <p>
+     * {@code ppgrid.prey} is the total of grouped and scattered prey. {@code ppgrid.groupShare} of it is spread over the groups, each
+     * getting the same whole number, and the rest are scattered. With neither given, the default's own counts result.
+     */
+    static PredatorPreyGridSimulation.Config configFrom(Map<String, String> properties) {
+        for (var name : properties.keySet()) {
+            if (name.startsWith("ppgrid.") && !PROPERTIES.contains(name)) {
+                throw new IllegalArgumentException("unknown property " + name + "; the ppgrid properties are " + PROPERTIES);
+            }
+        }
+        var d = PredatorPreyGridSimulation.Config.defaults();
+        long seed = longOf(properties, "ppgrid.seed", d.seed());
+        float world = floatOf(properties, "ppgrid.world", d.worldSize());
+        int defaultPrey = d.groupCount() * d.preyPerGroup() + d.scatteredPrey();
+        int prey = intOf(properties, "ppgrid.prey", defaultPrey);
+        int predators = intOf(properties, "ppgrid.predators", d.predators());
+        int groups = intOf(properties, "ppgrid.groups", d.groupCount());
+        double defaultShare = defaultPrey == 0 ? 0.0 : (double) (d.groupCount() * d.preyPerGroup()) / defaultPrey;
+        double share = doubleOf(properties, "ppgrid.groupShare", defaultShare);
+        float spread = floatOf(properties, "ppgrid.spread", d.groupSpread());
+        int split = intOf(properties, "ppgrid.split", d.splitThreshold());
+        int collapse = intOf(properties, "ppgrid.collapse", d.collapseThreshold());
+        int interval = intOf(properties, "ppgrid.checkInterval", d.topologyCheckInterval());
+        int minAge = intOf(properties, "ppgrid.minAge", d.minAgeTicks());
+
+        if (!(share >= 0.0 && share <= 1.0)) {
+            throw bad("ppgrid.groupShare", properties, "a fraction from 0 to 1");
+        }
+        if (prey < 0) {
+            throw bad("ppgrid.prey", properties, "a count of 0 or more");
+        }
+        if (collapse >= split && split >= 1) {
+            throw new IllegalArgumentException("ppgrid.collapse (" + collapse + ") must be below ppgrid.split (" + split + ")");
+        }
+        int perGroup = groups == 0 ? 0 : (int) Math.floor(prey * share / groups + 1e-9);
+        int scattered = prey - groups * perGroup;
+        try {
+            return new PredatorPreyGridSimulation.Config(seed, world, groups, perGroup, spread, scattered, predators, split, collapse,
+                                                         interval, minAge, d.maxRefinementLevels());
+        } catch (IllegalArgumentException refused) {
+            throw new IllegalArgumentException(refused.getMessage() + " (" + describe(properties) + ")", refused);
+        }
+    }
+
+    /** The ppgrid entries given, for an error message: the name and value of each. */
+    private static String describe(Map<String, String> properties) {
+        var given = new java.util.TreeMap<String, String>();
+        for (var e : properties.entrySet()) {
+            if (e.getKey().startsWith("ppgrid.")) {
+                given.put(e.getKey(), "'" + e.getValue() + "'");
+            }
+        }
+        return given.isEmpty() ? "no ppgrid properties set" : "set: " + given;
+    }
+
+    private static IllegalArgumentException bad(String name, Map<String, String> properties, String expected) {
+        return new IllegalArgumentException(name + " must be " + expected + ", got '" + properties.get(name) + "'");
+    }
+
+    private static int intOf(Map<String, String> properties, String name, int fallback) {
+        var raw = properties.get(name);
+        if (raw == null) {
+            return fallback;
+        }
+        try {
+            return Integer.parseInt(raw.trim());
+        } catch (NumberFormatException e) {
+            throw bad(name, properties, "a whole number");
+        }
+    }
+
+    private static long longOf(Map<String, String> properties, String name, long fallback) {
+        var raw = properties.get(name);
+        if (raw == null) {
+            return fallback;
+        }
+        try {
+            return Long.parseLong(raw.trim());
+        } catch (NumberFormatException e) {
+            throw bad(name, properties, "a whole number");
+        }
+    }
+
+    private static double doubleOf(Map<String, String> properties, String name, double fallback) {
+        var raw = properties.get(name);
+        if (raw == null) {
+            return fallback;
+        }
+        try {
+            return Double.parseDouble(raw.trim());
+        } catch (NumberFormatException e) {
+            throw bad(name, properties, "a number");
+        }
+    }
+
+    private static float floatOf(Map<String, String> properties, String name, float fallback) {
+        var raw = properties.get(name);
+        if (raw == null) {
+            return fallback;
+        }
+        try {
+            return Float.parseFloat(raw.trim());
+        } catch (NumberFormatException e) {
+            throw bad(name, properties, "a number");
         }
     }
 
@@ -94,8 +252,12 @@ public final class PredatorPreyGridDemo {
         wire(simulation, server);
         server.start();
 
-        log.info("Predator/prey demo: http://localhost:{}/predator-prey-grid.html ({} cells, {} entities)",
-                 server.port(), simulation.grid().getBubbleCount(), simulation.probe().accountantTotal());
+        log.info("Predator/prey demo: http://localhost:{}/predator-prey-grid.html (world {}, {} cells, {} entities: {} prey in {} groups of {} "
+                 + "and {} scattered, {} predators; split above {}, collapse below {}, check every {} ticks; seed {})",
+                 server.port(), config.worldSize(), simulation.grid().getBubbleCount(), simulation.probe().accountantTotal(),
+                 config.groupCount() * config.preyPerGroup() + config.scatteredPrey(), config.groupCount(), config.preyPerGroup(),
+                 config.scatteredPrey(), config.predators(), config.splitThreshold(), config.collapseThreshold(),
+                 config.topologyCheckInterval(), config.seed());
 
         var ticker = Executors.newSingleThreadScheduledExecutor(r -> {
             var t = new Thread(r, "predator-prey-ticker");

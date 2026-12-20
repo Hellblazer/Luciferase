@@ -39,7 +39,7 @@ final class GhostWorld {
 
     /** The demo's world of 512 (six leaves, clearance 295 against R_max 45) with no entity and no topology change. */
     static final PredatorPreyGridSimulation.Config EMPTY =
-        new PredatorPreyGridSimulation.Config(1L, 512f, 1, 0, 0, 0, 100_000, 10, 10, 20, 1, 40);
+        new PredatorPreyGridSimulation.Config(1L, 512f, 0, 0, 0.05f, 0, 0, 100_000, 10, 10, 20, 1);
 
     /** The sensing radius of prey in the demo: 1.2 x 35. */
     static final float PREY_RADIUS = 42f;

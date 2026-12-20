@@ -36,8 +36,9 @@ import java.util.function.UnaryOperator;
  * <b>What the oracle is.</b> A flat array of every entity's state, with no bubble, no leaf, no snapshot index, no
  * exchange, no ghost and no topology change. Each tick every entity senses the state as the tick began through a
  * {@link Perception} over a one-dimensional sweep of the whole store, decides its velocity with a fresh instance of the
- * same behaviour the demo binds, and every decision is then applied. The oracle writes the integration, the herd
- * steering and the wall reflection itself, from the demo's specification; it does not call the simulation's.
+ * same behaviour the demo binds, and every decision is then applied. The oracle writes the integration and the wall
+ * reflection itself, from the demo's specification; it does not call the simulation's. Neither run steers a prey toward a point:
+ * a pull added to the simulation alone is a trajectory difference.
  * <p>
  * <b>What it shares with the run under test, and why that cannot hide a defect.</b>
  * <ul>
@@ -48,7 +49,7 @@ import java.util.function.UnaryOperator;
  *       per-entity random stream. It is the semantics both runs must agree on; it has its own tests. The harness
  *       checks {@code nearest(6, R)} against a computation of its own from the sensed set, so a bug in {@code nearest}
  *       is caught here, not only a difference between runs.</li>
- *   <li>The initial state (ids, positions, velocities, types, radii, and which herd a prey belongs to), read from the
+ *   <li>The initial state (ids, positions, velocities, types and radii), read from the
  *       grid run before its first tick. Spawning is not under test: it is the same input to both runs.</li>
  *   <li>The data types {@code EntityRecord}, {@code EntityType} and {@code WorldBounds}.</li>
  * </ul>
@@ -73,22 +74,14 @@ final class OracleHarness {
 
     /** The demo's tick, 50 ms. */
     private static final float DELTA_TIME = PredatorPreyGridSimulation.TICK_MS / 1000.0f;
-    private static final float HERD_ACCEL = 60.0f;
     private static final float POSITION_EPSILON = 0.01f;
-    private static final float REFERENCE_WORLD = 100f;
-
-    /** The demo's herd waypoints in a world of 100, written out again: a mistake here is a trajectory difference. */
-    private static final float[][] HERD_CENTRES = {
-        {52f, 24f, 38f}, {72f, 48f, 30f}, {24f, 52f, 38f}, {48f, 30f, 72f}, {24f, 38f, 52f}, {30f, 72f, 48f},
-        {38f, 24f, 52f}, {72f, 30f, 48f}, {38f, 52f, 24f}, {30f, 48f, 72f}, {52f, 38f, 24f}, {48f, 72f, 30f},
-    };
 
     private OracleHarness() {
     }
 
     /** {@link PredatorPreyGridSimulationTest#SMALL} with another seed and refinement depth: 186 entities in a world of 512. */
     static PredatorPreyGridSimulation.Config small(long seed, int refinementLevels) {
-        return new PredatorPreyGridSimulation.Config(seed, 512f, 2, 80, 20, 6, 40, 16, 10, 20, refinementLevels, 40);
+        return new PredatorPreyGridSimulation.Config(seed, 512f, 2, 80, 0.05f, 20, 6, 40, 16, 10, 20, refinementLevels);
     }
 
     /** The coverage every full run must show: it split, it collapsed, and entities sensed across leaf faces. */
@@ -208,15 +201,13 @@ final class OracleHarness {
         final String id;
         final EntityType type;
         final float radius;
-        final int herd;
         Point3f position;
         Vector3f velocity;
 
-        Entity(String id, EntityType type, float radius, int herd, Point3f position, Vector3f velocity) {
+        Entity(String id, EntityType type, float radius, Point3f position, Vector3f velocity) {
             this.id = id;
             this.type = type;
             this.radius = radius;
-            this.herd = herd;
             this.position = position;
             this.velocity = velocity;
         }
@@ -225,7 +216,6 @@ final class OracleHarness {
     /** The unpartitioned run: one array holding every entity. */
     static final class Oracle {
         private final PredatorPreyGridSimulation.Config config;
-        private final float worldScale;
         private final float worldMax;
         private final PreyBehavior preyBehavior;
         private final PackHuntingBehavior predatorBehavior;
@@ -234,10 +224,9 @@ final class OracleHarness {
         private final Entity[] entities;
         private long tick;
 
-        Oracle(PredatorPreyGridSimulation.Config config, List<EntityRecord> initial, Map<String, Integer> herdOf,
+        Oracle(PredatorPreyGridSimulation.Config config, List<EntityRecord> initial,
                UnaryOperator<EntityBehavior> wrap) {
             this.config = config;
-            this.worldScale = config.worldSize() / REFERENCE_WORLD;
             this.worldMax = config.worldSize();
             var world = new WorldBounds(0f, config.worldSize());
             // The demo's parameters (PredatorPreyGridSimulation's constructor), written out again.
@@ -249,7 +238,7 @@ final class OracleHarness {
             this.predator = new Recorder(wrap.apply(predatorBehavior));
             var all = new ArrayList<Entity>();
             for (var r : initial) {
-                all.add(new Entity(r.id(), r.type(), r.sensingRadius(), herdOf.getOrDefault(r.id(), -1),
+                all.add(new Entity(r.id(), r.type(), r.sensingRadius(),
                                    new Point3f(r.position()), new Vector3f(r.velocity())));
             }
             all.sort(Comparator.comparing(e -> e.id));
@@ -301,7 +290,6 @@ final class OracleHarness {
                 var behavior = e.type == EntityType.PREY ? prey : predator;
                 var perception = Perception.of(everyone, e.id, e.position, e.radius, tick, config.seed());
                 var v = behavior.computeVelocity(perception, new Vector3f(e.velocity), DELTA_TIME);
-                steerHerd(e, v);
                 velocities[i] = v;
             }
             for (int i = 0; i < entities.length; i++) {
@@ -333,23 +321,6 @@ final class OracleHarness {
                 }
             }
             return lo;
-        }
-
-        private void steerHerd(Entity e, Vector3f velocity) {
-            if (e.herd < 0) {
-                return;
-            }
-            var c = HERD_CENTRES[(int) ((e.herd + tick / config.herdHopTicks()) % HERD_CENTRES.length)];
-            var pull = new Vector3f(c[0] * worldScale - e.position.x, c[1] * worldScale - e.position.y,
-                                    c[2] * worldScale - e.position.z);
-            if (pull.lengthSquared() > 1e-6f) {
-                pull.normalize();
-                velocity.scaleAdd(HERD_ACCEL * DELTA_TIME, pull, velocity);
-            }
-            float limit = preyBehavior.getMaxSpeed() * 1.15f;
-            if (velocity.length() > limit) {
-                velocity.scale(limit / velocity.length());
-            }
         }
 
         private void reflect(Point3f p, Vector3f v) {
@@ -435,7 +406,7 @@ final class OracleHarness {
         for (var bubble : sim.grid().getAllBubbles()) {
             initial.addAll(bubble.getAllEntityRecords());
         }
-        var oracle = new Oracle(config, initial, herdsOf(sim), oracleWrap);
+        var oracle = new Oracle(config, initial, oracleWrap);
         var gridPrey = new Recorder(gridWrap.apply(sim.behaviorFor(EntityType.PREY)));
         var gridPredator = new Recorder(gridWrap.apply(sim.behaviorFor(EntityType.PREDATOR)));
         sim.bindBehavior(EntityType.PREY, gridPrey);
@@ -582,17 +553,6 @@ final class OracleHarness {
                                                                              + gridPredator.neighbourObservations,
                           crossLeaf, ticksAfterEventCross, ticksAfterEvent, maxGhostsHeld, ghostsSent, slack[0],
                           sim.slackBeyondClearance(), firstSplit, firstCollapse, eventTicks, crossLeafTicks, events);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Map<String, Integer> herdsOf(PredatorPreyGridSimulation sim) {
-        try {
-            var field = PredatorPreyGridSimulation.class.getDeclaredField("herdOf");
-            field.setAccessible(true);
-            return (Map<String, Integer>) field.get(sim);
-        } catch (ReflectiveOperationException e) {
-            throw new AssertionError("the simulation no longer keeps herdOf; the oracle needs the herd of each prey", e);
-        }
     }
 
     private static void compareSensed(long tick, Map<String, Sensed> grid, Map<String, Sensed> oracle) {

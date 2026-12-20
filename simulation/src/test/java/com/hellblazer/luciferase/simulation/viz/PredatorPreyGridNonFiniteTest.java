@@ -188,13 +188,13 @@ class PredatorPreyGridNonFiniteTest {
     }
 
     /**
-     * A predator has no herd, so nothing steers its velocity after the behaviour. An infinite component makes the new
+     * Nothing changes a velocity between the behaviour and the apply phase. An infinite component makes the new
      * position infinite on that axis, which {@code reflect} clamps to the world's edge; the position is finite and
      * only the velocity (which reflect leaves infinite) is bad. So only the velocity half of the apply guard stops this
      * one: a guard on the position alone lets it through, and the next tick's snapshot refuses the record.
      */
     @Test
-    void anInfiniteVelocityOnAnEntityWithNoHerdIsStoppedByTheVelocityCheckAlone() {
+    void anInfiniteVelocityIsStoppedByTheVelocityCheckAlone() {
         run(EntityType.PREDATOR, new Vector3f[] { new Vector3f(Float.POSITIVE_INFINITY, 0f, 0f) });
         run(EntityType.PREDATOR, new Vector3f[] { new Vector3f(0f, Float.NEGATIVE_INFINITY, 0f),
                                                   new Vector3f(1f, 1f, Float.POSITIVE_INFINITY) });

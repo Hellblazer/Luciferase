@@ -59,14 +59,19 @@ class PredatorPreyGridExchangeMeasurementTest {
     /** Per-tick time of each phase, in nanoseconds. */
     private static final class Timer implements PhaseListener {
         final EnumMap<Phase, long[]> phase = new EnumMap<>(Phase.class);
-        final long[] whole = new long[TICKS + 1];
+        final long[] whole;
         private final long[] startedAt = new long[Phase.values().length];
         private long tickStart;
         int tick;
 
         Timer() {
+            this(TICKS);
+        }
+
+        Timer(int ticks) {
+            whole = new long[ticks + 1];
             for (var p : Phase.values()) {
-                phase.put(p, new long[TICKS + 1]);
+                phase.put(p, new long[ticks + 1]);
             }
         }
 
@@ -137,7 +142,7 @@ class PredatorPreyGridExchangeMeasurementTest {
 
     private static void measure(float world, int entities, boolean ghosts, StringBuilder report) {
         int predators = Math.round(entities / 28f);
-        var config = new PredatorPreyGridSimulation.Config(42L, world, 1, 0, entities - predators, predators, 150, 60, 20, 300, 1, 400);
+        var config = new PredatorPreyGridSimulation.Config(42L, world, 0, 0, 0.05f, entities - predators, predators, 150, 60, 20, 300, 1);
         try (var sim = new PredatorPreyGridSimulation(config)) {
             sim.setGhostsEnabled(ghosts);
             var timer = new Timer();
@@ -184,6 +189,140 @@ class PredatorPreyGridExchangeMeasurementTest {
                                         (double) sum(held, FIRST, TICKS) / after / 48, maxHeld));
             report.append(String.format("                   bubble.getEntities() over all bubbles: %.3f ms per tick (%.1f%% of the tick)%n",
                                         getEntitiesNanos / 1e6 / after, 100.0 * getEntitiesNanos / 1e6 / after / all));
+        }
+    }
+
+    /**
+     * RDR-024 step 6b (Luciferase-rfxk9.12): the demo's own spawn configuration, which the uniform runs above are not. The
+     * configuration is {@link PredatorPreyGridDemo#configFrom} of the {@code ppgrid.*} properties given to this JVM (the demo's
+     * defaults for any not given), with {@code ppgrid.prey} and {@code ppgrid.predators} taken from each of
+     * {@code ppgrid.sizes} (a total of entities, one predator in 28 as above) when {@code ppgrid.prey} is not given. So
+     * {@code -Dppgrid.world=1024 -Dppgrid.sizes=3000 -Dppgrid.ghosts=on} measures the demo at a world of 1024 with 3,000 entities, its
+     * groups and its thresholds; {@code -Dppgrid.groups}, {@code -Dppgrid.spread}, {@code -Dppgrid.groupShare}, {@code -Dppgrid.split}
+     * and {@code -Dppgrid.collapse} change them. {@code ppgrid.ticks} (default 60) is the length of the run.
+     * <p>
+     * Per run it prints: the mean tick over ticks 21 to 60 (the window of the uniform runs) and over the whole run, the worst tick
+     * of the run and which tick it was, the first split and first collapse, the splits and collapses and leaves at the end, and the
+     * worst tick right after a split (the split's own tick, the next, and the worst of the five after it). Where no split fell in the run the
+     * post-split figures say so. The figures are printed, not asserted.
+     * <p>
+     * Run it one at a time and on a machine doing nothing else: the load average before and after is in the report.
+     */
+    @Test
+    void measureTheDemoConfiguration() throws IOException {
+        var report = new StringBuilder();
+        var os = ManagementFactory.getOperatingSystemMXBean();
+        report.append(String.format("%nDemo configuration, seed per ppgrid.seed (RDR-024 step 6b, Luciferase-rfxk9.12)%n"
+                                    + "host: %d processors, load average %.2f before the run%n", os.getAvailableProcessors(),
+                                    os.getSystemLoadAverage()));
+        for (var mode : modes()) {
+            for (int entities : sizes()) {
+                measureDemo(entities, mode, report);
+            }
+        }
+        report.append(String.format("load average %.2f after the run%n", os.getSystemLoadAverage()));
+        System.out.println(report);
+        var out = System.getProperty("ppgrid.out");
+        if (out != null) {
+            Files.writeString(Path.of(out), report.toString());
+        }
+    }
+
+    private static void measureDemo(int entities, boolean ghosts, StringBuilder report) {
+        var properties = new java.util.HashMap<String, String>();
+        for (var name : System.getProperties().stringPropertyNames()) {
+            if (name.startsWith("ppgrid.") && PredatorPreyGridDemo.PROPERTIES.contains(name)) {
+                properties.put(name, System.getProperty(name));
+            }
+        }
+        int predators = properties.containsKey("ppgrid.predators") ? Integer.parseInt(properties.get("ppgrid.predators"))
+                                                                   : Math.round(entities / 28f);
+        properties.putIfAbsent("ppgrid.predators", Integer.toString(predators));
+        properties.putIfAbsent("ppgrid.prey", Integer.toString(entities - predators));
+        int ticks = Integer.getInteger("ppgrid.ticks", TICKS);
+        var config = PredatorPreyGridDemo.configFrom(properties);
+        try (var sim = new PredatorPreyGridSimulation(config)) {
+            sim.setGhostsEnabled(ghosts);
+            var timer = new Timer(ticks);
+            sim.setPhaseListener(timer);
+            var splitTicks = new java.util.ArrayList<Integer>();
+            var collapseTicks = new java.util.ArrayList<Integer>();
+            sim.addTopologyListener(e -> {
+                if (e instanceof com.hellblazer.luciferase.simulation.topology.events.SplitEvent s && s.success()) {
+                    splitTicks.add((int) sim.currentTick());
+                } else if (e instanceof com.hellblazer.luciferase.simulation.topology.events.CollapseEvent c && c.success()) {
+                    collapseTicks.add((int) sim.currentTick());
+                }
+            });
+            long[] sent = new long[ticks + 1];
+            var leavesEvery100 = new StringBuilder();
+            int minLeaves = sim.grid().getBubbleCount(), maxLeaves = minLeaves;
+            int total = sim.probe().accountantTotal();
+            for (int t = 1; t <= ticks; t++) {
+                sim.tick();
+                minLeaves = Math.min(minLeaves, sim.grid().getBubbleCount());
+                maxLeaves = Math.max(maxLeaves, sim.grid().getBubbleCount());
+                if (t % 100 == 0) {
+                    leavesEvery100.append(' ').append(sim.grid().getBubbleCount());
+                }
+                for (var bubble : sim.grid().getAllBubbles()) {
+                    sent[t] += sim.ghostsSent(bubble.id());
+                }
+            }
+            int to = Math.min(ticks, TICKS);
+            int worstTick = FIRST;
+            for (int t = FIRST; t <= ticks; t++) {
+                if (timer.whole[t] > timer.whole[worstTick]) {
+                    worstTick = t;
+                }
+            }
+            report.append(String.format("%nN=%5d (prey %d in %d groups of %d + %d scattered, %d predators) world %.0f ghosts %-3s, split %d collapse %d, %d ticks%n",
+                                        total, config.groupCount() * config.preyPerGroup() + config.scatteredPrey(), config.groupCount(),
+                                        config.preyPerGroup(), config.scatteredPrey(), config.predators(), config.worldSize(),
+                                        ghosts ? "on" : "off", config.splitThreshold(), config.collapseThreshold(), ticks));
+            report.append(String.format("   ticks %d-%d mean %.2f ms; ticks %d-%d mean %.2f ms; ticks 1-%d mean %.2f ms%n", FIRST, to,
+                                        Timer.meanMs(timer.whole, FIRST, to), FIRST, ticks, Timer.meanMs(timer.whole, FIRST, ticks), ticks,
+                                        Timer.meanMs(timer.whole, 1, ticks)));
+            report.append(String.format("   worst tick from %d on: %.2f ms at tick %d%n", FIRST, timer.whole[worstTick] / 1e6, worstTick));
+            report.append(String.format("   first split %s, first collapse %s; %d splits, %d collapses, %d leaves at the end%n",
+                                        splitTicks.isEmpty() ? "none" : "tick " + splitTicks.get(0),
+                                        collapseTicks.isEmpty() ? "none" : "tick " + collapseTicks.get(0), splitTicks.size(),
+                                        collapseTicks.size(), sim.grid().getBubbleCount()));
+            double worstSplit = -1, worstNext = -1, worstFive = -1;
+            int at = -1;
+            for (int k : splitTicks) {
+                if (k + 1 > ticks) {
+                    continue;
+                }
+                worstSplit = Math.max(worstSplit, timer.whole[k] / 1e6);
+                if (timer.whole[k + 1] / 1e6 > worstNext) {
+                    worstNext = timer.whole[k + 1] / 1e6;
+                    at = k;
+                }
+                for (int t = k + 1; t <= Math.min(ticks, k + 5); t++) {
+                    worstFive = Math.max(worstFive, timer.whole[t] / 1e6);
+                }
+            }
+            if (at < 0) {
+                report.append("   no split with a tick after it in this run: no post-split figure%n".formatted());
+            } else {
+                report.append(String.format("   post-split: the split's own tick worst %.2f ms; the tick right after worst %.2f ms (split at tick %d);"
+                                            + " worst of the five after a split %.2f ms%n", worstSplit, worstNext, at, worstFive));
+            }
+            report.append(String.format("   leaves: min %d, max %d; at every 100th tick:%s%n", minLeaves, maxLeaves, leavesEvery100));
+            var meansEvery100 = new StringBuilder();
+            for (int from = 1; from + 99 <= ticks; from += 100) {
+                meansEvery100.append(String.format(" %.1f", Timer.meanMs(timer.whole, from, from + 99)));
+            }
+            report.append(String.format("   mean tick ms for each 100 ticks:%s%n", meansEvery100));
+            var perSplit = new StringBuilder();
+            for (int k : splitTicks) {
+                perSplit.append(String.format(" [tick %d: %.1f, next %s]", k, timer.whole[k] / 1e6,
+                                              k + 1 <= ticks ? String.format("%.1f", timer.whole[k + 1] / 1e6) : "-"));
+            }
+            report.append(String.format("   each split: the split's own tick ms, and the next:%s%n", perSplit));
+            report.append(String.format("   copies sent per entity per tick over ticks %d-%d: %.2f%n", FIRST, ticks,
+                                        (double) sum(sent, FIRST, ticks) / (ticks - FIRST + 1) / total));
         }
     }
 

@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * RDR-024 step 3c (Luciferase-rfxk9.8): the full-length oracle runs. Each one takes seconds to minutes (the default
- * configuration's 620 ticks take about two minutes: its 1,120 entities sense 130 million neighbours between them), so
+ * configuration's 900 ticks take about one minute: its 2,000 entities sense 64 million neighbours between them), so
  * the default build runs the shorter {@link PredatorPreyGridOracleTest} and these are tagged {@code performance} and
  * {@code performance-long}, which the default build excludes.
  * <p>
@@ -55,16 +55,16 @@ class PredatorPreyGridOracleLongTest {
 
     @Test
     void aWorldOf256With8PredatorsAnd160Prey() {
-        var config = new PredatorPreyGridSimulation.Config(5L, 256f, 2, 60, 40, 8, 30, 12, 10, 20, 1, 40);
+        var config = new PredatorPreyGridSimulation.Config(5L, 256f, 2, 60, 0.05f, 40, 8, 30, 12, 10, 20, 1);
         var result = OracleHarness.compare("256 world, 8 predators, 160 prey", config, 500);
         System.out.println("ORACLE " + result);
         OracleHarness.assertCoverage(result);
     }
 
-    /** The browser demo's configuration: 1,120 entities, 620 ticks, six splits and two collapses. */
+    /** The browser demo's configuration: 2,000 entities, 900 ticks, which pass the first collapse (tick 780). */
     @Test
     void theDefaultConfiguration() {
-        var result = OracleHarness.compare("default, 1,120 entities", PredatorPreyGridSimulation.Config.defaults(), 620);
+        var result = OracleHarness.compare("default, 2,000 entities", PredatorPreyGridSimulation.Config.defaults(), 900);
         System.out.println("ORACLE " + result);
         OracleHarness.assertCoverage(result);
     }

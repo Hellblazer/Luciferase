@@ -54,7 +54,7 @@ class PredatorPreyGridRefusalOrderTest {
 
     /** Entities move between leaves within 150 ticks, topology never runs, as in the duplicate-id test. */
     private static final PredatorPreyGridSimulation.Config NO_TOPOLOGY =
-        new PredatorPreyGridSimulation.Config(7L, 512f, 2, 80, 20, 6, 40, 16, 1_000_000, 20, 1, 40);
+        new PredatorPreyGridSimulation.Config(7L, 512f, 2, 80, 0.05f, 20, 6, 40, 16, 1_000_000, 20, 1);
     private static final int TICKS = 150;
     private static final int PLANTED_TWO_OR_THREE = 60;
 

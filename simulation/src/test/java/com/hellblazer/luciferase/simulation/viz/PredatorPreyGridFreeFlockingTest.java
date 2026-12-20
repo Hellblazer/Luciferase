@@ -1,0 +1,256 @@
+/*
+ * Copyright (c) 2025, Hal Hildebrand. All rights reserved.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as
+ * published by the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+package com.hellblazer.luciferase.simulation.viz;
+
+import com.hellblazer.luciferase.simulation.behavior.Perception;
+import com.hellblazer.luciferase.simulation.behavior.PreyBehavior;
+import com.hellblazer.luciferase.simulation.config.WorldBounds;
+import com.hellblazer.luciferase.simulation.entity.EntityType;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
+import java.util.List;
+import java.util.Random;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * RDR-024 step 6b (Luciferase-rfxk9.12): the demo's prey flock freely. They spawn in loose groups around seeded
+ * centres, and nothing in the simulation pulls them toward a fixed point.
+ * <p>
+ * The pull test ({@link #aLonePreyIsMovedByItsBehaviourAndNothingElse}) shows that the simulation adds nothing to the
+ * velocity the behaviour returns: a lone prey senses nothing, so the behaviour returns its velocity at the speed it had
+ * (or scaled up to the minimum speed), and any force the simulation added after the behaviour would turn it. What it does
+ * not show is a pull that depends on other entities, or one that acts only near a wall; those are covered by the bit-for-bit
+ * comparison with the unpartitioned oracle in {@link PredatorPreyGridOracleTest}, which computes the integration itself.
+ */
+@Timeout(value = 60, unit = TimeUnit.SECONDS)
+class PredatorPreyGridFreeFlockingTest {
+
+    private static final float SPREAD = 0.05f;
+
+    private static PredatorPreyGridSimulation.Config groups(long seed, float world, int groups, int perGroup, float spread,
+                                                            int scattered, int predators) {
+        return new PredatorPreyGridSimulation.Config(seed, world, groups, perGroup, spread, scattered, predators, 1_000_000, 10, 20, 20,
+                                                     1);
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Validation of the spawn parameters
+    // -----------------------------------------------------------------------------------------
+
+    @Test
+    void groupCountMustBeBetweenZeroAndTheLimit() {
+        for (int refused : new int[] { -1, PredatorPreyGridSimulation.Config.MAX_GROUPS + 1, Integer.MIN_VALUE }) {
+            var e = assertThrows(IllegalArgumentException.class, () -> groups(1L, 512f, refused, 10, SPREAD, 0, 0),
+                                 "groupCount " + refused + " must be refused");
+            assertTrue(e.getMessage().contains("groupCount") && e.getMessage().contains(Integer.toString(refused)),
+                       "the message names the field and the value: " + e.getMessage());
+        }
+        assertEquals(0, groups(1L, 512f, 0, 10, SPREAD, 5, 0).groupCount(), "no groups: every prey is scattered");
+        assertEquals(PredatorPreyGridSimulation.Config.MAX_GROUPS,
+                     groups(1L, 512f, PredatorPreyGridSimulation.Config.MAX_GROUPS, 1, SPREAD, 0, 0).groupCount());
+    }
+
+    @Test
+    void preyPerGroupAndTheOtherCountsMayNotBeNegative() {
+        var e = assertThrows(IllegalArgumentException.class, () -> groups(1L, 512f, 2, -1, SPREAD, 0, 0));
+        assertTrue(e.getMessage().contains("preyPerGroup") && e.getMessage().contains("-1"), e.getMessage());
+        e = assertThrows(IllegalArgumentException.class, () -> groups(1L, 512f, 2, 5, SPREAD, -3, 0));
+        assertTrue(e.getMessage().contains("scatteredPrey") && e.getMessage().contains("-3"), e.getMessage());
+        e = assertThrows(IllegalArgumentException.class, () -> groups(1L, 512f, 2, 5, SPREAD, 0, -2));
+        assertTrue(e.getMessage().contains("predators") && e.getMessage().contains("-2"), e.getMessage());
+    }
+
+    @Test
+    void groupSpreadMustBeAFractionOfTheWorldEdgeInsideTheLimit() {
+        for (float refused : new float[] { 0f, -0.01f, Float.NaN, Float.POSITIVE_INFINITY,
+                                           Math.nextUp(PredatorPreyGridSimulation.Config.MAX_GROUP_SPREAD), 1f }) {
+            var e = assertThrows(IllegalArgumentException.class, () -> groups(1L, 512f, 2, 10, refused, 0, 0),
+                                 "groupSpread " + refused + " must be refused");
+            assertTrue(e.getMessage().contains("groupSpread") && e.getMessage().contains(Float.toString(refused)),
+                       "the message names the field and the value: " + e.getMessage());
+        }
+        assertEquals(PredatorPreyGridSimulation.Config.MAX_GROUP_SPREAD,
+                     groups(1L, 512f, 2, 10, PredatorPreyGridSimulation.Config.MAX_GROUP_SPREAD, 0, 0).groupSpread());
+        assertEquals(0.001f, groups(1L, 512f, 2, 10, 0.001f, 0, 0).groupSpread());
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Spawn in loose groups
+    // -----------------------------------------------------------------------------------------
+
+    /** Centres are inside the world and clear of the walls by 3 spread and by the prey's wall-avoidance margin; same seed, same centres. */
+    @Test
+    void groupCentresAreSeededInsideTheWorldAndClearOfTheWalls() {
+        for (float world : new float[] { 256f, 512f, 1024f }) {
+            for (float spread : new float[] { 0.01f, SPREAD, PredatorPreyGridSimulation.Config.MAX_GROUP_SPREAD }) {
+                float clear = Math.max(3 * spread * world, PredatorPreyGridSimulation.GROUP_WALL_CLEARANCE);
+                var config = groups(7L, world, 12, 5, spread, 0, 0);
+                List<Point3f> centres;
+                try (var sim = new PredatorPreyGridSimulation(config)) {
+                    centres = sim.groupCentres();
+                }
+                assertEquals(12, centres.size());
+                for (var c : centres) {
+                    for (float v : new float[] { c.x, c.y, c.z }) {
+                        assertTrue(v >= clear && v <= world - clear,
+                                   "centre " + c + " is closer than " + clear + " to a wall of a world of " + world);
+                    }
+                }
+                try (var again = new PredatorPreyGridSimulation(config)) {
+                    assertEquals(centres, again.groupCentres(), "same seed, same centres");
+                }
+                try (var other = new PredatorPreyGridSimulation(groups(8L, world, 12, 5, spread, 0, 0))) {
+                    assertNotEquals(centres, other.groupCentres(), "another seed, other centres");
+                }
+            }
+        }
+    }
+
+    /** Members scatter around their own centre with the configured spread, scaled to the world, and every one is inside the world. */
+    @Test
+    void groupMembersScatterAroundTheirCentreWithTheConfiguredSpread() {
+        for (float world : new float[] { 256f, 512f, 1024f }) {
+            var config = groups(7L, world, 1, 600, SPREAD, 0, 0);
+            try (var sim = new PredatorPreyGridSimulation(config)) {
+                var centre = sim.groupCentres().get(0);
+                double sx = 0, sy = 0, sz = 0, sq = 0;
+                int n = 0;
+                for (var bubble : sim.grid().getAllBubbles()) {
+                    for (var record : bubble.getAllEntityRecords()) {
+                        var p = record.position();
+                        assertEquals(EntityType.PREY, record.type());
+                        assertTrue(p.x > 0 && p.x < world && p.y > 0 && p.y < world && p.z > 0 && p.z < world, "inside the world: " + p);
+                        sx += p.x;
+                        sy += p.y;
+                        sz += p.z;
+                        sq += (p.x - centre.x) * (p.x - centre.x) + (p.y - centre.y) * (p.y - centre.y)
+                        + (p.z - centre.z) * (p.z - centre.z);
+                        n++;
+                    }
+                }
+                assertEquals(600, n);
+                float sigma = SPREAD * world;
+                // The mean of 600 draws is within 0.2 sigma of the centre (its standard error is 0.04 sigma), and the root mean square
+                // distance in three axes is sigma times the square root of 3 (3 sigma clear of the wall means no clamping).
+                assertEquals(centre.x, sx / n, 0.2 * sigma, "mean x in a world of " + world);
+                assertEquals(centre.y, sy / n, 0.2 * sigma, "mean y in a world of " + world);
+                assertEquals(centre.z, sz / n, 0.2 * sigma, "mean z in a world of " + world);
+                assertEquals(Math.sqrt(3) * sigma, Math.sqrt(sq / n), 0.1 * Math.sqrt(3) * sigma, "spread in a world of " + world);
+            }
+        }
+    }
+
+    /** Groups, scattered prey and predators are all spawned, once each; groups of different centres are apart. */
+    @Test
+    void everyEntityIsSpawnedOnceAndPredatorsAreNotInGroups() {
+        var config = groups(3L, 512f, 3, 40, SPREAD, 17, 6);
+        try (var sim = new PredatorPreyGridSimulation(config)) {
+            assertEquals(3 * 40 + 17 + 6, sim.probe().accountantTotal());
+            assertTrue(sim.probe().consistent());
+            int prey = 0, predators = 0;
+            for (var bubble : sim.grid().getAllBubbles()) {
+                for (var record : bubble.getAllEntityRecords()) {
+                    if (record.type() == EntityType.PREY) {
+                        prey++;
+                    } else {
+                        predators++;
+                    }
+                }
+            }
+            assertEquals(3 * 40 + 17, prey);
+            assertEquals(6, predators);
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // No waypoint pull
+    // -----------------------------------------------------------------------------------------
+
+    /**
+     * One prey and nothing else, in a world of 1024, away from every wall for the whole run: it senses nothing, so the
+     * behaviour hands back its velocity (scaled up once to the behaviour's minimum speed) and the prey flies straight. The
+     * velocity after each tick is compared, bit for bit, with what a separate {@link PreyBehavior} with the demo's parameters returns for a
+     * prey that senses nothing. A force added by the simulation after the behaviour, toward a waypoint or anywhere, makes the two differ.
+     */
+    @Test
+    void aLonePreyIsMovedByItsBehaviourAndNothingElse() {
+        var config = groups(5L, 1024f, 1, 1, SPREAD, 0, 0);
+        try (var sim = new PredatorPreyGridSimulation(config)) {
+            var record = sim.grid().getAllBubbles().stream().flatMap(b -> b.getAllEntityRecords().stream()).findFirst().orElseThrow();
+            var id = record.id();
+            var position = new Point3f(record.position());
+            var velocity = new Vector3f(record.velocity());
+            var first = new Vector3f(velocity);
+            // The demo's prey behaviour (PredatorPreyGridSimulation's constructor), written out again.
+            var world = new WorldBounds(0f, 1024f);
+            var behaviour = new PreyBehavior(35.0f, 18.0f, 25.0f, 0.6f, 1.5f, 1.0f, 1.0f, 3.0f, world, new Random(config.seed() + 1));
+            float dt = PredatorPreyGridSimulation.TICK_MS / 1000.0f;
+            Perception.Source nothing = (centre, radius) -> List.of();
+            float travelled = 0;
+            for (int t = 1; t <= 100; t++) {
+                sim.tick();
+                var expected = behaviour.computeVelocity(Perception.of(nothing, id, position, record.sensingRadius(), sim.currentTick(),
+                                                                       config.seed()), new Vector3f(velocity), dt);
+                position = new Point3f(position.x + expected.x * dt, position.y + expected.y * dt, position.z + expected.z * dt);
+                velocity = expected;
+                var now = sim.grid().getAllBubbles().stream().flatMap(b -> b.getAllEntityRecords().stream()).findFirst().orElseThrow();
+                assertEquals(expected, now.velocity(), "velocity at tick " + t);
+                assertEquals(position, now.position(), "position at tick " + t);
+                travelled += expected.length() * dt;
+            }
+            // 100 ticks at under 18 per second is under 90 units; the run never came within the wall margin, so no wall touched it.
+            assertTrue(travelled < 91f);
+            for (float v : new float[] { position.x, position.y, position.z }) {
+                assertTrue(v > 100f && v < 924f, "the prey stayed clear of the walls: " + position);
+            }
+            // It flew straight: a lone prey's direction never changes.
+            var a = new Vector3f(first);
+            a.normalize();
+            var b = new Vector3f(velocity);
+            b.normalize();
+            assertTrue(a.dot(b) > 0.9999f, "the direction at the start " + a + " and at the end " + b);
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Determinism
+    // -----------------------------------------------------------------------------------------
+
+    /** Two runs of a grouped configuration: the same centres, the same entities, bit-equal positions and velocities after 150 ticks. */
+    @Test
+    void sameSeedGivesTheSameGroupedRun() {
+        var config = groups(9L, 512f, 3, 60, SPREAD, 30, 6);
+        try (var a = new PredatorPreyGridSimulation(config); var b = new PredatorPreyGridSimulation(config)) {
+            assertEquals(a.groupCentres(), b.groupCentres());
+            for (int t = 0; t < 150; t++) {
+                a.tick();
+                b.tick();
+            }
+            assertEquals(state(a), state(b));
+            assertTrue(a.probe().consistent());
+        }
+    }
+
+    private static java.util.Map<String, String> state(PredatorPreyGridSimulation sim) {
+        var all = new java.util.TreeMap<String, String>();
+        for (var bubble : sim.grid().getAllBubbles()) {
+            for (var r : bubble.getAllEntityRecords()) {
+                all.put(r.id(), Float.floatToRawIntBits(r.position().x) + "," + Float.floatToRawIntBits(r.position().y) + ","
+                                + Float.floatToRawIntBits(r.position().z) + "," + Float.floatToRawIntBits(r.velocity().x) + ","
+                                + Float.floatToRawIntBits(r.velocity().y) + "," + Float.floatToRawIntBits(r.velocity().z));
+            }
+        }
+        return all;
+    }
+}

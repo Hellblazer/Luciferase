@@ -29,7 +29,7 @@ class PredatorPreyGridDuplicateIdTest {
 
     /** The small configuration with the topology check pushed out of the run, so only entity moves happen. */
     private static final PredatorPreyGridSimulation.Config NO_TOPOLOGY =
-        new PredatorPreyGridSimulation.Config(7L, 512f, 2, 80, 20, 6, 40, 16, 1_000_000, 20, 1, 40);
+        new PredatorPreyGridSimulation.Config(7L, 512f, 2, 80, 0.05f, 20, 6, 40, 16, 1_000_000, 20, 1);
 
     @Test
     void aMoveWhoseDestinationAlreadyHoldsTheId_keepsTheRecordInTheSourceAndTheAccountantFollows() {
