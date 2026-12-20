@@ -91,9 +91,11 @@ public class Canonicalize {
             dual.setVertexPositions(newDualPositions);
             List<Vector3d> newPositions = planarize ? reciprocalVertices(dual) : reciprocalCenters(dual);
 
+            // Displacement of this iteration: the freshly computed positions against the snapshot
+            // taken before they were applied.  poly still holds the old positions here.
             double maxChange = 0.;
             for (int i = 0; i < currentPositions.size(); i++) {
-                Vector3d newPos = poly.getVertexPositions().get(i);
+                Vector3d newPos = newPositions.get(i);
                 Vector3d diff = VectorMath.diff(newPos, currentPositions.get(i));
                 maxChange = Math.max(maxChange, diff.length());
             }
