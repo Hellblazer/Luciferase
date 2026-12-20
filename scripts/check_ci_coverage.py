@@ -53,7 +53,7 @@ Exit 1 when
      and not recorded. A marker with no reason, with no CI read on its line or the next, or
      on a line that also assumes, is a failure. Compared per file: the counts of every kind
      (annotations, env_reads, disabled, enabled_if_env, requires_javafx, assumes) and the
-     reason texts; the entry also needs a decision that starts "accepted: " and says why.
+     reason texts; the entry also needs a decision that starts "proposed: " and says why (the file records the author's proposal; keeping a test out of CI is the owner's call, and merging does not accept it).
      A @DisabledIfEnvironmentVariable(named = "CI") without a disabledReason fails.
      --write-ci-gates regenerates the file and keeps each decision (Luciferase-8znoq.61,
      Luciferase-8znoq.85). Assumptions on a file, a property or a Java feature are not
@@ -141,8 +141,9 @@ UNNAMED_TEST_ALLOWLIST = [
 # simulation *Test.java: 484 (floor 400 leaves room for deletions); test source files
 # whose package is compared with their directory: 1370, 2026-12-20 (floor 1200); test source files with a
 # test that does not execute in CI (CI gate, CI read, @Disabled, @EnabledIfEnvironmentVariable,
-# @RequiresJavaFX, hardware assumption): 81, 2026-12-20, after the fix round of Luciferase-8znoq.61
-# removed 24 redundant gates and ungated or tagged the wrongly treated ones (floor 60). A change that
+# @RequiresJavaFX, hardware assumption, platform or version condition): 73, 2026-12-20, after the fix
+# rounds of Luciferase-8znoq.61 removed 53 CI-gate annotations from 42 test files (82 on main, 29 here) and
+# ungated or tagged the wrongly treated ones (floor 60). A change that
 # legitimately lowers one of these (SU-4.1 merged geometry into common: modules
 # 10 to 9, with tests 9 to 8; SU-4.4 moved dyada-java to its own repository:
 # modules 9 to 8, with tests 8 to 7) lowers the floor in the same PR; raise a
@@ -365,16 +366,102 @@ CI_ENV_READ = re.compile(r'getenv\(\s*(?:"(?:CI|GITHUB_ACTIONS)"|CI_ENV)\s*\)|(?
 REASON = re.compile(r'disabledReason\s*=\s*((?:"(?:[^"\\]|\\.)*"\s*\+\s*)*(?:"(?:[^"\\]|\\.)*"|[\w.]+))')
 LITERAL = re.compile(r'"((?:[^"\\]|\\.)*)"')
 # the ways a test source skips itself (or is skipped) so that its tests do not execute in CI
-INVENTORY_KINDS = ("annotations", "env_reads", "disabled", "enabled_if_env", "requires_javafx", "assumes")
-# A read of CI that decides how a failure is reported, not whether a test runs, carries this marker on the
-# line of the read or the line above it; the reason names the decision. The scan counts marked reads (the
-# summary line prints the count) and a marker that is not on a CI read, is on a line that also assumes, or
-# gives no reason is a FAIL, so the marker cannot be used to hide a skip.
+INVENTORY_KINDS = ("annotations", "env_reads", "disabled", "enabled_if_env", "requires_javafx", "assumes", "conditions")
+# A read of CI that decides how a failure is reported, not whether a test runs, carries this marker, a real
+# `//` comment on the line of the read or the line above it; the reason names the method that holds the read.
+# The scan counts marked reads (the summary line prints the count). The marker is a FAIL, not a pass, when it
+# is not a `//` comment (inside a string or a block comment it is ignored and the read stays a gate), has no
+# reason, sits on no CI read, sits on a read outside a method (a field keeps the value for any later skip), or
+# the reason does not name the method; and when the method that holds the read, or a method of the same file
+# that calls it, contains assumeTrue, assumeFalse, assumingThat, abort or a bare `return;`. One hop of callers
+# in the same file is the limit: a skip reached through two calls, or through another file, is not seen.
 POLICY_MARK = re.compile(r"//\s*ci-policy-read:(.*)$")
-ASSUME_CALL = re.compile(r"\bassume(?:True|False)\s*\(")
+ASSUME_CALL = re.compile(r"\bassum(?:eTrue|eFalse|ingThat)\s*\(")
+ABORT_CALL = re.compile(r"\bAssumptions\s*\.\s*abort\s*\(")
+BARE_ABORT = re.compile(r"(?<![\w.])abort\s*\(")
+SKIP_FORMS = re.compile(r"\b(?:assumeTrue|assumeFalse|assumingThat|abort)\s*\(|\breturn\s*;")
+# annotations that skip a test on a platform, a Java version, a system property or a condition method
+CONDITION = re.compile(r'@(?:[\w.]+\.)?(?:Enabled|Disabled)(?:OnOs|OnJre|ForJreRange|IfSystemProperty|InNativeImage|If)\b(?:' + ARGS + r')?')
+CONTROL_WORDS = {"if", "for", "while", "switch", "catch", "synchronized", "try", "else", "do"}
 # an assumption whose condition probes the machine (a device, a display, the CI variable) skips on a runner that
-# lacks it; one that probes a file or a property (a dataset, a surefire property) does not count
+# lacks it. The pattern is a heuristic on the first argument (assumeTrue(false, msg) is read from its message
+# literals). False negatives, which the scan does not record: a condition held in a variable or a field
+# (assumeFalse(ci)), assumeTrue(false, <variable message>), a helper whose name lacks the words of the pattern,
+# and an assumption on a file, a property or a Java feature (a dataset, a surefire property).
 PROBE = re.compile(r"(?i)opencl|gpu|glfw|\bgl\w*avail|headless|display|getVendor")
+
+
+def line_comment_starts(raw):
+    """Offsets in raw where a `//` line comment begins: not inside a string, a text block, a char literal or
+    a block comment."""
+    out, i, n = set(), 0, len(raw)
+    while i < n:
+        two = raw[i:i + 2]
+        if two == "//":
+            out.add(i)
+            j = raw.find("\n", i)
+            i = n if j < 0 else j
+        elif two == "/*":
+            j = raw.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+        elif raw.startswith('"""', i):
+            j = raw.find('"""', i + 3)
+            while j > 0 and raw[j - 1] == "\\":
+                j = raw.find('"""', j + 1)
+            i = n if j < 0 else j + 3
+        elif raw[i] in "\"'":
+            c, j = raw[i], i + 1
+            while j < n and raw[j] != c and raw[j] != "\n":
+                j += 2 if raw[j] == "\\" else 1
+            i = min(j + 1, n)
+        else:
+            i += 1
+    return out
+
+
+def method_blocks(blank):
+    """-> [(open, close, name or None, header_start)] for every {} block of blank (comments stripped, strings
+    blanked). name is the method or constructor name when the text before the '{' ends in a parameter list
+    (and is no control statement, anonymous class or record header)."""
+    blocks, stack, hs = [], [], 0
+    for i, c in enumerate(blank):
+        if c == "{":
+            stack.append((i, hs))
+            hs = i + 1
+        elif c == "}":
+            if stack:
+                o, h = stack.pop()
+                blocks.append((o, i, header_method_name(blank[h:o]), h))
+            hs = i + 1
+        elif c == ";":
+            hs = i + 1
+    return blocks
+
+
+def header_method_name(header):
+    t = re.sub(r"\bthrows\s+[\w.,\s<>]+$", "", header.rstrip()).rstrip()
+    if not t.endswith(")"):
+        return None
+    depth, i = 0, len(t) - 1
+    while i >= 0:
+        depth += {")": 1, "(": -1}.get(t[i], 0)
+        if depth == 0:
+            break
+        i -= 1
+    if i < 0:
+        return None
+    before = t[:i].rstrip()
+    m = re.search(r"(\w+)$", before)
+    if not m or m.group(1) in CONTROL_WORDS:
+        return None
+    if re.search(r"\b(?:new|record)\s+$", before[:m.start()] + " "):
+        return None
+    return m.group(1)
+
+
+def enclosing_method(blocks, offset):
+    inside = [b for b in blocks if b[2] and b[0] < offset < b[1]]
+    return max(inside, key=lambda b: b[0]) if inside else None
 
 
 def balanced_args(blank, open_idx):
@@ -446,26 +533,60 @@ def ci_gate_inventory(root, modules, policy=None):
                     if lits:
                         found.append((a.start(), unescape(lits)))
                 counts["requires_javafx"] = len(REQUIRES_FX.findall(blank))
+                for a in CONDITION.finditer(blank):
+                    counts["conditions"] += 1
+                    r = REASON.search(src[a.start(1):a.end(1)]) if a.group(1) is not None else None
+                    if r:
+                        lits = LITERAL.findall(r.group(1))
+                        found.append((a.start(), unescape(lits) if lits else r.group(1)))
                 raw_lines = raw.splitlines()
+                line_off = [0]
+                for ln in raw.splitlines(keepends=True):
+                    line_off.append(line_off[-1] + len(ln))
+                real_comments = line_comment_starts(raw)
+                src_lines = src.splitlines()
+                blocks = method_blocks(blank)
                 marked = set()
                 for n, line in enumerate(raw_lines):
                     mk = POLICY_MARK.search(line)
-                    if not mk:
-                        continue
+                    if not mk or line_off[n] + mk.start() not in real_comments:
+                        continue        # no marker, or text that only looks like one (a string, a block comment)
                     here = f"{f.relative_to(root).as_posix()}:{n + 1}"
                     reads = [r for r in CI_ENV_READ.finditer(src)
                              if src.count("\n", 0, r.start()) in (n, n + 1)]
-                    if len(mk.group(1).strip()) < 8:
+                    reason = mk.group(1).strip()
+                    if len(reason) < 8:
                         policy["problems"].append(f"{here}: ci-policy-read marker without a reason (8 characters at least)")
-                    elif not reads:
+                        continue
+                    if not reads:
                         policy["problems"].append(f"{here}: ci-policy-read marker with no read of CI on its line or the next")
-                    elif any(ASSUME_CALL.search(src.splitlines()[src.count("\n", 0, r.start())]) for r in reads):
-                        policy["problems"].append(f"{here}: ci-policy-read marker on a line that also assumes: a read "
-                                                  "that skips the test is a gate, not a policy")
+                        continue
+                    bad = []
+                    for r in reads:
+                        meth = enclosing_method(blocks, r.start())
+                        if meth is None:
+                            bad.append("the read is outside a method (a field keeps the value for any later skip): "
+                                       "move it into a method and name the method in the reason")
+                            continue
+                        name = meth[2]
+                        if not re.search(r"\b" + re.escape(name) + r"\b", reason):
+                            bad.append(f"the reason does not name the method '{name}' that holds the read")
+                        if SKIP_FORMS.search(blank[meth[0]:meth[1]]):
+                            bad.append(f"method '{name}' assumes, aborts or returns early: a read that can skip the test is a gate, not a policy")
+                        for c in re.finditer(r"\b" + re.escape(name) + r"\s*\(", blank):
+                            if meth[3] <= c.start() < meth[0]:
+                                continue        # the declaration
+                            caller = enclosing_method(blocks, c.start())
+                            if caller and caller is not meth and SKIP_FORMS.search(blank[caller[0]:caller[1]]):
+                                bad.append(f"method '{caller[2]}' calls '{name}' and assumes, aborts or returns early")
+                    if bad:
+                        for b in dict.fromkeys(bad):
+                            policy["problems"].append(f"{here}: ci-policy-read marker refused: {b}")
                     else:
                         marked.update(r.start() for r in reads)
                         policy["count"] += len(reads)
                 counts["env_reads"] = sum(1 for r in CI_ENV_READ.finditer(src) if r.start() not in marked)
+                has_static_assumptions = bool(re.search(r"import\s+static\s+org\.junit\.jupiter\.api\.Assumptions\.(?:\*|abort)", src))
                 for a in ASSUME_CALL.finditer(blank):
                     args, end = balanced_args(blank, a.end() - 1)
                     cut = split_first_arg(blank, a.end(), end)
@@ -476,6 +597,12 @@ def ci_gate_inventory(root, modules, policy=None):
                         counts["assumes"] += 1
                         if msg_lits:
                             found.append((a.start(), unescape(msg_lits[:1])))
+                for a in list(ABORT_CALL.finditer(blank)) + (list(BARE_ABORT.finditer(blank)) if has_static_assumptions else []):
+                    counts["assumes"] += 1      # an abort skips wherever it runs; the call is the gate
+                    args, end = balanced_args(blank, a.end() - 1)
+                    msg_lits = LITERAL.findall(src[a.end():end])
+                    if msg_lits:
+                        found.append((a.start(), unescape(msg_lits[:1])))
                 if any(counts.values()):
                     path = (root / m / sub / f.relative_to(base)).relative_to(root).as_posix()
                     inv[path] = {**counts, "reasons": [t for _, t in sorted(found)], "no_reason": no_reason}
@@ -485,16 +612,20 @@ def ci_gate_inventory(root, modules, policy=None):
 INVENTORY_ABOUT = ("Test source files with a test that does not execute in CI: a @DisabledIfEnvironmentVariable(named = "
                    "\"CI\") annotation, a read of the CI or GITHUB_ACTIONS environment variable (an assumption or an "
                    "early return, also through CIEnvironmentCheck.isRunningInCI()), a @Disabled, an "
-                   "@EnabledIfEnvironmentVariable (RUN_GPU_TESTS and the like), a @RequiresJavaFX or an "
-                   "Assumptions.assumeTrue/assumeFalse on a hardware probe, each with its reason text. A CI read that "
-                   "chooses between failing and skipping carries a // ci-policy-read: marker and is not recorded. The counts and reasons are generated by "
+                   "@EnabledIfEnvironmentVariable (RUN_GPU_TESTS and the like), a @RequiresJavaFX, an "
+                   "Assumptions.assumeTrue/assumeFalse/assumingThat or Assumptions.abort on a hardware probe, or a "
+                   "@DisabledOnOs, @EnabledOnOs, @DisabledOnJre, @EnabledOnJre, @EnabledForJreRange, "
+                   "@DisabledForJreRange, @EnabledIfSystemProperty, @DisabledIfSystemProperty, @EnabledInNativeImage, "
+                   "@DisabledInNativeImage, @EnabledIf or @DisabledIf (the `conditions` count), each with its reason text. "
+                   "A CI read that chooses between failing and skipping carries a // ci-policy-read: marker and is not "
+                   "recorded; the marker is refused when its reads sit in a method that can also skip. The counts and reasons are generated by "
                    "`scripts/check-ci-coverage.sh --write-ci-gates` and verified by scripts/check_ci_coverage.py, so a "
                    "new gate, or a changed gate reason, has to be recorded here in the same change: regenerate with "
                    "that command and commit the file. `decision` is written by hand and kept across regenerations: "
-                   "every file here stays only with `accepted: <why this test may stay out of CI>`; a test that can run "
+                   "every file here stays only with `proposed: <why this test may stay out of CI>`; a test that can run "
                    "in CI is fixed and leaves this list, and a measurement carries @Tag(\"performance\") instead. "
                    "Policy: simulation/doc/DISABLED_TESTS_POLICY.md.")
-DECISION_PREFIX = "accepted: "
+DECISION_PREFIX = "proposed: "
 
 
 def inventory_document(inv, decisions=None):
@@ -760,7 +891,8 @@ def main(argv):
               f"{sum(v['env_reads'] for v in inv.values())} CI reads, {sum(v['disabled'] for v in inv.values())} @Disabled, "
               f"{sum(v['enabled_if_env'] for v in inv.values())} @EnabledIfEnvironmentVariable, "
               f"{sum(v['requires_javafx'] for v in inv.values())} @RequiresJavaFX, "
-              f"{sum(v['assumes'] for v in inv.values())} hardware assumptions, {policy['count']} marked CI policy reads")
+              f"{sum(v['assumes'] for v in inv.values())} hardware assumptions, "
+              f"{sum(v['conditions'] for v in inv.values())} platform or version conditions, {policy['count']} marked CI policy reads")
         for p in todo:
             print(f"  no decision yet: {p} (add \"decision\": \"{DECISION_PREFIX}<why it may stay out of CI>\" to its "
                   "entry, or make the test run in CI and regenerate)")
@@ -778,7 +910,8 @@ def main(argv):
             fail(f"'{path}' has a test that does not execute in CI ({want[path]['annotations']} CI gate annotation(s), "
                  f"{want[path]['env_reads']} CI read(s), {want[path]['disabled']} @Disabled, "
                  f"{want[path]['enabled_if_env']} @EnabledIfEnvironmentVariable, {want[path]['requires_javafx']} "
-                 f"@RequiresJavaFX, {want[path]['assumes']} hardware assumption(s)) but is not in .github/ci-gated-tests.json: run `{regenerate}`, then add a "
+                 f"@RequiresJavaFX, {want[path]['assumes']} hardware assumption(s), {want[path]['conditions']} platform or version "
+                 f"condition(s)) but is not in .github/ci-gated-tests.json: run `{regenerate}`, then add a "
                  f"decision (\"{DECISION_PREFIX}<why>\") to its entry, or make the test run in CI")
         elif path not in want:
             fail(f"'{path}' is in .github/ci-gated-tests.json but no test in it skips itself any more (stale): run "
@@ -826,7 +959,8 @@ def main(argv):
           f"annotations={sum(v['annotations'] for v in inv.values())} CI reads={sum(v['env_reads'] for v in inv.values())} "
           f"@Disabled={sum(v['disabled'] for v in inv.values())} "
           f"@EnabledIf={sum(v['enabled_if_env'] for v in inv.values())} @RequiresJavaFX={sum(v['requires_javafx'] for v in inv.values())} "
-          f"hardware assumptions={sum(v['assumes'] for v in inv.values())} CI policy reads={policy['count']}; "
+          f"hardware assumptions={sum(v['assumes'] for v in inv.values())} "
+          f"conditions={sum(v['conditions'] for v in inv.values())} CI policy reads={policy['count']}; "
           f"unnamed @Test files found={unnamed_found}; skipped-in-CI entries checked={skipped_checked}")
     for m in errors:
         print("ERROR:", m, file=sys.stderr)

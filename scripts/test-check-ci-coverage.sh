@@ -142,7 +142,7 @@ import json, sys
 p = sys.argv[1]
 d = json.load(open(p))
 for v in d["files"].values():
-    v["decision"] = v.get("decision") or "accepted: the fixture gate stays out of CI on purpose"
+    v["decision"] = v.get("decision") or "proposed: the fixture gate stays out of CI on purpose"
 json.dump(d, open(p, "w"), indent=1)
 PY
 }
@@ -474,7 +474,7 @@ class GateTest {
   @Test void t() {}
 }'
 new gnone;     printf '%s\n' "$GATE_A" > "$S/bubble/GateTest.java"
-expect "a gated test file missing from the inventory fails" 1 "$D" "bubble/GateTest.java' has a test that does not execute in CI \\(1 CI gate annotation\\(s\\), 0 CI read\\(s\\), 0 @Disabled, 0 @EnabledIfEnvironmentVariable, 0 @RequiresJavaFX, 0 hardware assumption\\(s\\)\\) but is not in .github/ci-gated-tests.json: run .scripts/check-ci-coverage.sh --write-ci-gates."
+expect "a gated test file missing from the inventory fails" 1 "$D" "bubble/GateTest.java' has a test that does not execute in CI \\(1 CI gate annotation\\(s\\), 0 CI read\\(s\\), 0 @Disabled, 0 @EnabledIfEnvironmentVariable, 0 @RequiresJavaFX, 0 hardware assumption\\(s\\), 0 platform or version condition\\(s\\)\\) but is not in .github/ci-gated-tests.json: run .scripts/check-ci-coverage.sh --write-ci-gates."
 new grec;      printf '%s\n' "$GATE_A" > "$S/bubble/GateTest.java"; add_packages "$D"; write_gates "$D"
 expect "after the inventory is written the gate passes" 0 "$D" "CI gates: files=1 annotations=1 CI reads=0"
 if grep -q '"flaky: packet loss"' "$D/.github/ci-gated-tests.json"; then echo "ok - the inventory holds the joined disabledReason"; pass=$((pass + 1)); else echo "not ok - inventory reason"; cat "$D/.github/ci-gated-tests.json"; bad=$((bad + 1)); fi
@@ -513,7 +513,7 @@ if grep -q 'the fixture gate stays out of CI on purpose' "$D/.github/ci-gated-te
 new gdec3;     printf 'class GateTest {\n  @Test void t() {}\n}\n' > "$S/bubble/GateTest.java"; add_packages "$D"
 python3 -I - "$D/.github/ci-gated-tests.json" <<'PY'
 import json, sys
-json.dump({"files": {"simulation/src/test/java/p/bubble/Gone.java": {"decision": "accepted: it was there once"}}}, open(sys.argv[1], "w"))
+json.dump({"files": {"simulation/src/test/java/p/bubble/Gone.java": {"decision": "proposed: it was there once"}}}, open(sys.argv[1], "w"))
 PY
 bash "$CHECK" --root "$D" --exclusions-json "$D/lists.json" "${SMALL[@]}" --write-ci-gates >/dev/null 2>&1
 if grep -q 'Gone.java' "$D/.github/ci-gated-tests.json"; then echo "not ok - a stale entry survived regeneration"; bad=$((bad + 1)); else echo "ok - regenerating drops an entry whose test no longer skips"; pass=$((pass + 1)); fi
@@ -552,25 +552,53 @@ new gcie2;     printf 'class CIEnvironmentCheck {\n  public static boolean isRun
 expect "the declaration of isRunningInCI is not a read" 0 "$D" "CI reads=0"
 POLICY_A='class PolicyTest {
   static Outcome outcome() {
-    // ci-policy-read: on a Linux runner a failure fails the test; only macOS skips
+    // ci-policy-read: outcome picks fail or skip for a GLFW failure; on a Linux runner it fails the test
     return decide(System.getenv("CI"));
   }
   @Test void t() {}
 }'
 new gpol;      printf '%s\n' "$POLICY_A" > "$S/bubble/PolicyTest.java"
-expect "a marked CI read decides a policy and is not a gate" 0 "$D" "CI gates: files=0 .* CI policy reads=1"
+expect "a marked CI read in a method that names it decides a policy and is not a gate" 0 "$D" "CI gates: files=0 .* CI policy reads=1"
 new gpol2;     printf '%s\n' "$POLICY_A" | grep -v "ci-policy-read" > "$S/bubble/PolicyTest.java"
 expect "the same read without the marker is a gate" 1 "$D" "PolicyTest.java' has a test that does not execute in CI \\(0 CI gate annotation\\(s\\), 1 CI read"
 new gpol3;     printf 'class PolicyTest {\n  // ci-policy-read: nothing to see here at all\n  int x = 1;\n  @Test void t() {}\n}\n' > "$S/bubble/PolicyTest.java"
 expect "a marker with no CI read next to it fails" 1 "$D" "ci-policy-read marker with no read of CI on its line or the next"
-new gpol4;     printf 'class PolicyTest {\n  @Test void t() {\n    // ci-policy-read: looks like a policy but skips\n    Assumptions.assumeFalse("true".equals(System.getenv("CI")));\n  }\n}\n' > "$S/bubble/PolicyTest.java"
-expect "a marker on a line that also assumes fails" 1 "$D" "ci-policy-read marker on a line that also assumes"
+new gpol4;     printf 'class PolicyTest {\n  @Test void t() {\n    // ci-policy-read: t looks like a policy but skips\n    Assumptions.assumeFalse("true".equals(System.getenv("CI")));\n  }\n}\n' > "$S/bubble/PolicyTest.java"
+expect "a marker on a read in a method that assumes fails" 1 "$D" "method 't' assumes, aborts or returns early"
 new gpol5;     printf 'class PolicyTest {\n  // ci-policy-read:\n  boolean ci = System.getenv("CI") != null;\n  @Test void t() {}\n}\n' > "$S/bubble/PolicyTest.java"
 expect "a marker without a reason fails" 1 "$D" "ci-policy-read marker without a reason"
-new gpol6;     printf 'class PolicyTest {\n  boolean ci = System.getenv("CI") != null; // ci-policy-read: also accepted on the same line\n  @Test void t() {}\n}\n' > "$S/bubble/PolicyTest.java"
-expect "a marker on the line of the read counts" 0 "$D" "CI policy reads=1"
-new gpol7;     printf 'class PolicyTest {\n  // ci-policy-read: marks the first read only, not the second\n  boolean a = System.getenv("CI") != null;\n  boolean b = System.getenv("CI") == null;\n  @Test void t() {}\n}\n' > "$S/bubble/PolicyTest.java"
+new gpol6;     printf 'class PolicyTest {\n  boolean ci = System.getenv("CI") != null; // ci-policy-read: a field keeps the value for later\n  @Test void t() {}\n}\n' > "$S/bubble/PolicyTest.java"
+expect "a marker on a read in a field fails" 1 "$D" "the read is outside a method"
+new gpol7;     printf 'class PolicyTest {\n  boolean m() {\n    // ci-policy-read: m marks the first read only, not the second\n    boolean a = System.getenv("CI") != null;\n    boolean b = System.getenv("CI") == null;\n    return a;\n  }\n  @Test void t() {}\n}\n' > "$S/bubble/PolicyTest.java"
 expect "a marker covers the read next to it only: the other read is a gate" 1 "$D" "1 CI read"
+new gpol8;     printf 'class PolicyTest {\n  boolean m() {\n    // ci-policy-read: picks fail or skip\n    return System.getenv("CI") != null;\n  }\n  @Test void t() {}\n}\n' > "$S/bubble/PolicyTest.java"
+expect "a marker whose reason does not name the method fails" 1 "$D" "the reason does not name the method 'm'"
+# the three ways the marker hid a skip (code review of 1efa4bfc): a stored value, a string, a block comment
+new gzza;      printf 'class PolicyTest {\n  @Test void t() {\n    // ci-policy-read: t keeps the value\n    boolean ci = System.getenv("CI") != null;\n    int x = 1;\n    Assumptions.assumeFalse(ci);\n  }\n}\n' > "$S/bubble/PolicyTest.java"
+expect "a read whose value is assumed two lines later fails (ZzA)" 1 "$D" "method 't' assumes, aborts or returns early"
+new gzzb;      printf 'class PolicyTest {\n  @Test void t() {\n    String s = "// ci-policy-read: t is a policy";\n    if (System.getenv("CI") != null) return;\n  }\n}\n' > "$S/bubble/PolicyTest.java"
+expect "a marker inside a string literal is not a marker: the read is a gate (ZzB)" 1 "$D" "PolicyTest.java' has a test that does not execute in CI \\(0 CI gate annotation\\(s\\), 1 CI read"
+new gzzc;      printf 'class PolicyTest {\n  @Test void t() {\n    /* // ci-policy-read: t is a policy */\n    boolean ci = System.getenv("CI") != null;\n    if (ci) { Assumptions.assumeTrue(false, "x"); }\n  }\n}\n' > "$S/bubble/PolicyTest.java"
+expect "a marker inside a block comment is not a marker: the read is a gate (ZzC)" 1 "$D" "PolicyTest.java' has a test that does not execute in CI \\(0 CI gate annotation\\(s\\), 1 CI read"
+new gzzd;      printf 'class PolicyTest {\n  static boolean skipHere() {\n    // ci-policy-read: skipHere answers whether this is CI\n    return System.getenv("CI") != null;\n  }\n  @Test void t() { Assumptions.assumeFalse(skipHere()); }\n}\n' > "$S/bubble/PolicyTest.java"
+expect "a read returned from a method whose caller assumes fails" 1 "$D" "method 't' calls 'skipHere' and assumes, aborts or returns early"
+new gzze;      printf 'class PolicyTest {\n  static boolean skipHere() {\n    // ci-policy-read: skipHere answers whether this is CI\n    return System.getenv("CI") != null;\n  }\n  @Test void t() { if (skipHere()) { return; } }\n}\n' > "$S/bubble/PolicyTest.java"
+expect "a read returned from a method whose caller returns early fails" 1 "$D" "method 't' calls 'skipHere' and assumes, aborts or returns early"
+new gzzf;      printf 'class PolicyTest {\n  static Outcome outcome() {\n    // ci-policy-read: outcome picks fail or skip\n    return decide(System.getenv("CI"));\n  }\n  @Test void t() { assertEquals(Outcome.FAIL, outcome()); }\n}\n' > "$S/bubble/PolicyTest.java"
+expect "a read whose caller only asserts is a policy" 0 "$D" "CI policy reads=1"
+# platform and version conditions, assumingThat and abort
+new gcond;     printf 'class GateTest {\n  @Test @DisabledOnOs(value = OS.MAC, disabledReason = "needs the first thread") void t() {}\n}\n' > "$S/bubble/GateTest.java"
+expect "a @DisabledOnOs test is an inventory entry" 1 "$D" "0 hardware assumption\\(s\\), 1 platform or version condition\\(s\\)\\) but is not in"
+new gcond2;    printf 'class GateTest {\n  @Test @EnabledOnJre(JRE.JAVA_25) void a() {}\n  @Test @EnabledIf("probe") void b() {}\n}\n' > "$S/bubble/GateTest.java"
+expect "@EnabledOnJre and @EnabledIf count as conditions" 1 "$D" "2 platform or version condition\\(s\\)"
+new gcond3;    printf 'class GateTest {\n  @Test @EnabledIfEnvironmentVariable(named = "X", matches = "y", disabledReason = "r") void a() {}\n}\n' > "$S/bubble/GateTest.java"
+expect "@EnabledIfEnvironmentVariable is not also a condition" 1 "$D" "1 @EnabledIfEnvironmentVariable, 0 @RequiresJavaFX, 0 hardware assumption\\(s\\), 0 platform or version condition"
+new gabort;    printf 'class GateTest {\n  @Test void t() { Assumptions.abort("no device"); }\n}\n' > "$S/bubble/GateTest.java"
+expect "Assumptions.abort is an inventory entry" 1 "$D" "1 hardware assumption"
+new gthat;     printf 'class GateTest {\n  @Test void t() { Assumptions.assumingThat(isOpenCLAvailable(), () -> run()); }\n}\n' > "$S/bubble/GateTest.java"
+expect "assumingThat on a hardware probe is an inventory entry" 1 "$D" "1 hardware assumption"
+new gthat2;    printf 'class GateTest {\n  @Test void t() { Assumptions.assumingThat(Files.exists(P), () -> run()); }\n}\n' > "$S/bubble/GateTest.java"
+expect "assumingThat on a file is not scanned (documented limit)" 0 "$D" "hardware assumptions=0"
 
 # --- surefire settings set outside a run: line are refused (Luciferase-8znoq.61) ---
 new envargs;   edit "$W" "      - run: ./mvnw -batch-mode clean test-compile install -DskipTests --file pom.xml" "      - env:
