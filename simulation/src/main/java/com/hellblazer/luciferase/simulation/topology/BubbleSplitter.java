@@ -54,8 +54,10 @@ import java.util.function.Supplier;
  * <p>
  * <b>Safety Guarantees</b>:
  * <ul>
- *   <li>Atomic entity transfer: All-or-nothing semantics via EntityAccountant</li>
- *   <li>100% retention validation: entityAccountant.validate() post-split</li>
+ *   <li>Entity transfer under the source and child mutation locks: each record moves with its accountant entry,
+ *       and a failure puts the moved records back (see the exception bullet below for what cannot be put back)</li>
+ *   <li>Retention validation: {@code validate()} and the executor's count check run after the split. A record that a
+ *       failed split's undo cannot put back is declared lost by the executor ({@link TopologyExecutor})</li>
  *   <li>No duplicates: EntityAccountant validates each entity in exactly one bubble</li>
  *   <li>Deadlock-free locking: ascending-UUID MutationLocks across source + all 8 children</li>
  *   <li>No orphans: outside-containment entities fall back to nearest child by Euclidean distance</li>
@@ -79,7 +81,10 @@ import java.util.function.Supplier;
  *       ends as the restored source with no child of it. A source put that throws for a reason other than a
  *       duplicate gets the same outcome as a refusal in the executor's late rollback: the record is held by no
  *       registered bubble once the child goes, and it is not kept in a half-registered child. What fails during the undo is added to the rethrown
- *       exception as suppressed exceptions. An exception in the check after the split (validate, metrics) is not
+ *       exception as suppressed exceptions. If the source cannot be put back in the grid the children are the only
+ *       tiling left: they stay in the grid with their records, nothing is drained into the source, and a
+ *       {@link TilingChangedException} among the suppressed exceptions tells the executor not to sweep them
+ *       ({@link TopologyExecutionResult#tilingChanged()}). An exception in the check after the split (validate, metrics) is not
  *       rethrown: the result is a failure with {@code stateRestored} false, and the executor rolls the split back.</li>
  * </ul>
  * <p>
@@ -247,8 +252,9 @@ public class BubbleSplitter {
      * unlocked writer that re-added an id after it was moved). It is not cleared by backing off and retrying:
      * a persistent duplicate is refused on every attempt, so the caller must not loop on it. {@code SOURCE_NOT_DRAINED} means writers kept adding to the
      * source faster than the {@code MAX_DRAIN_PASSES} (4) drain passes emptied it, or the accountant lists an
-     * entity under the source that its store does not hold. The splitter has then rolled itself back
-     * ({@link SplitExecutionResult#stateRestored()} is true). <b>Caller contract</b>: back off and retry
+     * entity under the source that its store does not hold. The splitter has then undone its changes
+     * ({@link SplitExecutionResult#stateRestored()} is true when the undo was clean; it is false when a child still
+     * holds records or a step of the undo failed, and the executor then runs its own rollback). <b>Caller contract</b>: back off and retry
      * later; do not treat it as a permanent refusal, and do not replay a pre-split snapshot of the accountant
      * over it.
      * <p>
@@ -384,7 +390,8 @@ public class BubbleSplitter {
             } catch (RuntimeException cleanup) {
                 cleanupFailures.add(cleanup);
             }
-            cleanupFailures.forEach(failure::addSuppressed);
+            // the lost ids first, so no later failure can keep them from the executor
+            LostRecords.suppressAll(failure, cleanupFailures);
             throw failure;
         }
 
@@ -555,7 +562,7 @@ public class BubbleSplitter {
                     recoverAfterException(correlationId, sourceBubble, sourceBubbleId, parentKey, childBubbles,
                                           childIds, movedRecords, failure);
                 } catch (RuntimeException cleanup) {
-                    failure.addSuppressed(cleanup);
+                    LostRecords.suppress(failure, cleanup);
                 }
                 throw failure;
             }
@@ -735,7 +742,11 @@ public class BubbleSplitter {
                       + "as the tiling", correlationId, sourceBubbleId, parentKey, e);
             failures.add(e);
             accountant.purgeBubble(sourceBubbleId);   // empty now: the drain moved every record to a child
-            failures.forEach(failure::addSuppressed);
+            // Tell the executor: the children are the tiling, and it must not sweep them.
+            LostRecords.suppress(failure, new TilingChangedException("split: the source " + sourceBubbleId
+                                                                     + " cannot be put back in the grid, so its children "
+                                                                     + "are the tiling"));
+            LostRecords.suppressAll(failure, failures);
             return;
         }
         var undone = undoMoves(correlationId, sourceBubble, sourceBubbleId, childBubbles, childIds, movedRecords);
@@ -744,7 +755,7 @@ public class BubbleSplitter {
             log.error("[SPLIT-{}] {} child bubble(s) still hold records after the undo; the executor declares them lost",
                       correlationId, undone.childrenLeft());
         }
-        failures.forEach(failure::addSuppressed);
+        LostRecords.suppressAll(failure, failures);
     }
 
     /**

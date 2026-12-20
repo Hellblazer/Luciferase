@@ -573,6 +573,9 @@ class BubbleMergerCollapseTest {
         assertTrue(result.lostEntities().isEmpty());
         assertEquals(1, events.size());
         assertTrue(events.get(0) instanceof CollapseEvent collapse && !collapse.success(), "one failed CollapseEvent");
+        // The merger put the eight children back itself, so the executor's undo of their removals finds them in the grid:
+        // that is a clean undo, not a tiling it had to keep.
+        assertFalse(result.tilingChanged(), "every child is back: the tiling is the one before");
         assertCollapseUndone(grid, acct, children, parentTetAtLevel((byte) 2).tmIndex());
     }
 
@@ -699,6 +702,7 @@ class BubbleMergerCollapseTest {
             assertEquals(31, result.entitiesAfter());
             assertUndoneExceptTheLostRecord(grid, acct, built);
             RollbackAsserts.assertPartition(grid, acct, baseIds);
+            RollbackAsserts.assertPurged(grid, acct);
             assertTrue(log.hasError("declared LOST", built.victim(), built.victimRecord()), "the whole record is logged");
         }
     }
@@ -727,6 +731,7 @@ class BubbleMergerCollapseTest {
         assertTrue(events.get(0) instanceof CollapseEvent collapse && !collapse.success(), "one failed CollapseEvent");
         assertUndoneExceptTheLostRecord(grid, acct, built);
         RollbackAsserts.assertPartition(grid, acct, baseIds);
+        RollbackAsserts.assertPurged(grid, acct);
     }
 
     /**
@@ -752,6 +757,7 @@ class BubbleMergerCollapseTest {
             assertEquals(List.of(built.victimId()), result.unrestoredEntities());
             assertUndoneExceptTheLostRecord(grid, acct, built);
             RollbackAsserts.assertPartition(grid, acct, baseIds);
+            RollbackAsserts.assertPurged(grid, acct);
             assertTrue(log.hasError("declared LOST", built.victim(), built.victimRecord()), "the whole record is logged");
         }
     }
@@ -844,6 +850,215 @@ class BubbleMergerCollapseTest {
             assertEquals(0, child.entityCount(), "no child outside the grid holds a record");
         }
         assertTrue(acct.validate().success());
+    }
+
+    // -----------------------------------------------------------------------
+    // F1e. The executor's late rollback when the grid will not take a removed child back
+    // -----------------------------------------------------------------------
+
+    /**
+     * The collapse succeeds and the executor's validation then fails. The rollback cannot re-add one child (the grid
+     * refuses its key). The parent is then the tiling: the seven children that did go back leave again, the parent is
+     * not swept, no record moves into a bubble outside the grid, and the result says the tiling changed.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void collapse_lateRollback_whenAChildCannotBeReAdded_theParentStaysAsTheTiling() {
+        var grid = new ParentRefusingGrid((byte) 2);
+        grid.refuseParent = false;
+        var acct = new FailOnNthValidateAccountant(2);
+        var executor = new TopologyExecutor(grid, acct, new TopologyMetrics());
+        executor.setClock(CLOCK);
+        var children = refineWithThrowingChild(grid, acct, -1);
+        acct.beforeFail = () -> {
+            grid.refuseChild = children.get(2).id();
+            grid.armed = true;
+        };
+
+        try (var log = new RollbackAsserts.ExecutorLog()) {
+            var result = executor.execute(proposalAnchoredOn(children.get(0).id()));
+
+            assertFalse(result.success(), result.message());
+            assertTrue(result.tilingChanged(), "the tiling is not the one before the collapse");
+            assertTrue(result.message().contains("tiling"), result.message());
+            assertTrue(result.lostEntities().isEmpty(), "no record is lost: the parent holds them all");
+            assertTrue(result.unrestoredEntities().isEmpty(), result.unrestoredEntities().toString());
+            assertEquals(1, grid.getBubbleCount(), "the parent is the only bubble in the grid");
+            var parent = grid.getAllBubbles().iterator().next();
+            assertEquals(32, parent.entityCount());
+            assertEquals(32, result.entitiesAfter());
+            for (var child : children) {
+                assertEquals(0, child.entityCount(), "no child outside the grid holds a record");
+            }
+            RollbackAsserts.assertPartition(grid, acct, java.util.Set.of(parent.id()));
+            RollbackAsserts.assertPurged(grid, acct);
+            assertTrue(log.hasError("cannot be put back in the grid"), "the failed re-add is logged at error");
+        }
+    }
+
+    /**
+     * Through the executor: the grid refuses the parent and one child's re-add during the merger's own recovery. The
+     * child's region is untiled, its records are declared lost, the other seven go back, and the result reports the
+     * changed tiling. The executor does not sweep.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void collapse_viaExecutor_whenAChildCannotBeReAdded_reportsTheChangedTilingAndListsItsRecordsLost() {
+        var grid = new ParentRefusingGrid((byte) 2);
+        var acct = new EntityAccountant();
+        var executor = new TopologyExecutor(grid, acct, new TopologyMetrics());
+        executor.setClock(CLOCK);
+        var children = refineWithThrowingChild(grid, acct, -1);
+        var missing = children.get(5);
+        var missingRecords = missing.getAllEntityRecords().stream().map(r -> UUID.fromString(r.id())).toList();
+        grid.refuseChild = missing.id();
+        grid.armed = true;
+
+        var result = executor.execute(proposalAnchoredOn(children.get(0).id()));
+
+        assertFalse(result.success(), result.message());
+        assertTrue(result.tilingChanged());
+        assertEquals(new java.util.HashSet<>(missingRecords), new java.util.HashSet<>(result.lostEntities()));
+        assertEquals(new java.util.HashSet<>(missingRecords), new java.util.HashSet<>(result.unrestoredEntities()));
+        assertEquals(7, grid.getBubbleCount());
+        RollbackAsserts.assertPartition(grid, acct, RollbackAsserts.bubbleIds(grid));
+        RollbackAsserts.assertPurged(grid, acct);
+    }
+
+    // -----------------------------------------------------------------------
+    // F1f. A failure is counted once, by the executor
+    // -----------------------------------------------------------------------
+
+    private static long mergesFailed(TopologyMetrics metrics) {
+        return metrics.getMetrics().get("topology_merges_failed_total");
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void collapse_aFailedResultIsCountedOnce() {
+        var grid = new TetreeBubbleGrid((byte) 5);
+        var acct = new FailOnNthValidateAccountant(1);   // the merger's own validation fails
+        var metrics = new TopologyMetrics();
+        var executor = new TopologyExecutor(grid, acct, metrics);
+        executor.setClock(CLOCK);
+        var children = refineWithThrowingChild(grid, acct, -1);
+
+        var result = executor.execute(proposalAnchoredOn(children.get(0).id()));
+
+        assertFalse(result.success());
+        assertEquals(1L, mergesFailed(metrics), "one failed collapse is one failure");
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void collapse_aThrownFailureIsCountedOnce() {
+        var grid = new TetreeBubbleGrid((byte) 5);
+        var acct = new EntityAccountant();
+        var metrics = new TopologyMetrics();
+        var executor = new TopologyExecutor(grid, acct, metrics);
+        executor.setClock(CLOCK);
+        var children = refineWithThrowingChild(grid, acct, 3);
+
+        var result = executor.execute(proposalAnchoredOn(children.get(0).id()));
+
+        assertFalse(result.success());
+        assertEquals(1L, mergesFailed(metrics), "one thrown collapse is one failure");
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void collapse_aFailureThatReachesTheMergerAlone_isNotCounted() {
+        var grid = new TetreeBubbleGrid((byte) 5);
+        var acct = new FailOnNthValidateAccountant(1);
+        var metrics = new TopologyMetrics();
+        var mrg = new BubbleMerger(grid, acct, OperationTracker.NOOP, metrics);
+        var children = refineWithThrowingChild(grid, acct, -1);
+
+        assertFalse(mrg.executeCollapse(proposalAnchoredOn(children.get(0).id())).success());
+        assertEquals(0L, mergesFailed(metrics), "the executor owns the count");
+    }
+
+    // -----------------------------------------------------------------------
+    // F1g. An exception after the put does not lose the record: the child holds it
+    // -----------------------------------------------------------------------
+
+    /** A merger whose parent bubble refuses every take, as a store would that fails after the put. */
+    private static BubbleMerger mergerWithParentThatCannotGiveRecordsUp(TetreeBubbleGrid grid, EntityAccountant acct,
+                                                                       TopologyMetrics metrics) {
+        return new BubbleMerger(grid, acct, OperationTracker.NOOP, metrics) {
+            @Override
+            EnhancedBubble newParentBubble(UUID parentId, byte parentLevel, long targetFrameMs) {
+                var parent = spy(super.newParentBubble(parentId, parentLevel, targetFrameMs));
+                doThrow(new IllegalStateException("parent take fails")).when(parent).takeRecord(anyString());
+                return parent;
+            }
+        };
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void collapse_rollback_whenTheParentCannotGiveACopyUpAfterTheChildTookItBack_nothingIsLost() {
+        var grid = new TetreeBubbleGrid((byte) 5);
+        var acct = new FailOnNthValidateAccountant(1);
+        var mrg = mergerWithParentThatCannotGiveRecordsUp(grid, acct, new TopologyMetrics());
+        var children = refineWithThrowingChild(grid, acct, -1);
+
+        var result = mrg.executeCollapse(proposalAnchoredOn(children.get(0).id()));
+
+        assertFalse(result.success(), result.message());
+        assertTrue(result.lostEntities().isEmpty(), "the children hold every record: " + result.lostEntities());
+        for (var child : children) {
+            assertEquals(4, child.entityCount(), "the child holds its four records");
+            assertEquals(4, acct.entitiesInBubble(child.id()).size(), "and the accountant names it for them");
+        }
+        assertTrue(acct.validate().success());
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void collapse_recovery_whenTheParentCannotGiveACopyUpAfterTheChildTookItBack_nothingIsLost() {
+        var grid = new TetreeBubbleGrid((byte) 5);
+        var acct = new EntityAccountant();
+        var mrg = mergerWithParentThatCannotGiveRecordsUp(grid, acct, new TopologyMetrics());
+        var children = refineWithThrowingChild(grid, acct, 3);   // its take throws: the exception path
+
+        var thrown = assertThrows(IllegalStateException.class,
+                                  () -> mrg.executeCollapse(proposalAnchoredOn(children.get(0).id())));
+
+        assertEquals("injected take", thrown.getMessage());
+        assertTrue(LostRecords.idsIn(thrown).isEmpty(), "nothing is lost: " + LostRecords.idsIn(thrown));
+        for (var child : children) {
+            assertEquals(4, child.entityCount());
+            assertEquals(4, acct.entitiesInBubble(child.id()).size());
+        }
+        assertTrue(acct.validate().success());
+    }
+
+    // -----------------------------------------------------------------------
+    // F1h. After the re-tile nothing may make a successful collapse look failed
+    // -----------------------------------------------------------------------
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void collapse_whenRecordingTheMovedEntitiesThrows_theCollapseStillSucceeds() {
+        var grid = new TetreeBubbleGrid((byte) 5);
+        var acct = new EntityAccountant();
+        var metrics = new TopologyMetrics() {
+            @Override
+            public void recordEntitiesMoved(int count) {
+                throw new IllegalStateException("metrics");
+            }
+        };
+        var executor = new TopologyExecutor(grid, acct, metrics);
+        executor.setClock(CLOCK);
+        var children = refineWithThrowingChild(grid, acct, -1);
+
+        var result = executor.execute(proposalAnchoredOn(children.get(0).id()));
+
+        assertTrue(result.success(), result.message());
+        assertEquals(1, grid.getBubbleCount(), "the parent is in the grid and was not swept");
+        assertEquals(32, grid.getAllBubbles().iterator().next().entityCount());
+        assertTrue(result.lostEntities().isEmpty());
     }
 
     // -----------------------------------------------------------------------
@@ -943,6 +1158,8 @@ class BubbleMergerCollapseTest {
         private final int failOn;
         private final java.util.concurrent.atomic.AtomicInteger calls =
             new java.util.concurrent.atomic.AtomicInteger(0);
+        /** Runs just before the failing validation reports (the operation has finished by then). */
+        Runnable beforeFail = () -> { };
 
         FailOnNthValidateAccountant(int failOn) {
             this.failOn = failOn;
@@ -951,6 +1168,7 @@ class BubbleMergerCollapseTest {
         @Override
         public com.hellblazer.luciferase.simulation.distributed.integration.EntityValidationResult validate() {
             if (calls.incrementAndGet() == failOn) {
+                beforeFail.run();
                 return new com.hellblazer.luciferase.simulation.distributed.integration.EntityValidationResult(
                     false, 1, List.of("synthetic collapse executor-level validate failure"));
             }

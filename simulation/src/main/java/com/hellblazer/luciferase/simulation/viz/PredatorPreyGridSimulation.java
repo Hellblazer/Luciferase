@@ -1243,6 +1243,11 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
                 noSplitUntil.put(bubble.id(), tick + FAILED_SPLIT_RETRY_TICKS);
                 log.warn("SPLIT failed tick={} bubble={}: {}", tick, bubble.id(), result.message());
             }
+            if (!result.success() && result.tilingChanged()) {
+                // The failed split left the children as the tiling: the geometry changed although the split failed.
+                changed = true;
+                log.error("SPLIT left a changed tiling tick={} bubble={}", tick, bubble.id());
+            }
             noteUnrestored(result, "SPLIT", bubble.id());
         }
 
@@ -1270,6 +1275,10 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
                     noCollapseUntil.put(id, tick + FAILED_SPLIT_RETRY_TICKS);
                 }
                 log.warn("COLLAPSE failed tick={}: {}", tick, result.message());
+            }
+            if (!result.success() && result.tilingChanged()) {
+                changed = true;
+                log.error("COLLAPSE left a changed tiling tick={} group={}", tick, group);
             }
             noteUnrestored(result, "COLLAPSE", group.get(0));
         }

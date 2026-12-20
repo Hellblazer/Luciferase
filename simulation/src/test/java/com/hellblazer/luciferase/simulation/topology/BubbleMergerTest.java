@@ -366,6 +366,268 @@ class BubbleMergerTest {
         assertEquals(13, bubble1.entityCount());
     }
 
+    // -----------------------------------------------------------------------
+    // An exception inside the merge undoes it (the put, the move, the take, the validation and the removal can throw)
+    // -----------------------------------------------------------------------
+
+    private record Books(java.util.Set<String> store1, java.util.Set<String> store2, java.util.Set<UUID> acct1,
+                         java.util.Set<UUID> acct2) {
+    }
+
+    private static Books books(EnhancedBubble b1, EnhancedBubble b2, EntityAccountant acct) {
+        return new Books(new java.util.HashSet<>(b1.getEntities()), new java.util.HashSet<>(b2.getEntities()),
+                         new java.util.HashSet<>(acct.entitiesInBubble(b1.id())),
+                         new java.util.HashSet<>(acct.entitiesInBubble(b2.id())));
+    }
+
+    private void fill(EnhancedBubble bubble, EntityAccountant acct, int count, float y) {
+        for (int i = 0; i < count; i++) {
+            var id = UUID.randomUUID();
+            bubble.addEntity(id.toString(), new Point3f(i * 0.01f, y, 0.0f), null);
+            acct.register(bubble.id(), id);
+        }
+    }
+
+    private MergeProposal mergeOf(EnhancedBubble b1, EnhancedBubble b2) {
+        return new MergeProposal(UUID.randomUUID(), b1.id(), b2.id(), DigestAlgorithm.DEFAULT.getOrigin(),
+                                 JC1KH_CLOCK.currentTimeMillis());
+    }
+
+    private void assertMergeUndone(TetreeBubbleGrid grid, EnhancedBubble b1, EnhancedBubble b2, EntityAccountant acct,
+                                   Books before) {
+        assertEquals(before, books(b1, b2, acct), "every record and every entry is where it was");
+        assertSame(b2, grid.getBubbleById(b2.id()), "bubble2 is in the grid");
+        assertTrue(acct.validate().success(), "no id is held twice");
+    }
+
+    @Test
+    void testMerge_whenAMoveThrows_undoesTheMergeAndRethrows() {
+        var failing = new EntityAccountant() {
+            private int moves;
+
+            @Override
+            public boolean moveBetweenBubbles(UUID entityId, UUID fromBubble, UUID toBubble) {
+                if (++moves == 3) {
+                    throw new IllegalStateException("injected move");
+                }
+                return super.moveBetweenBubbles(entityId, fromBubble, toBubble);
+            }
+        };
+        var failingMerger = new BubbleMerger(bubbleGrid, failing, OperationTracker.NOOP, metrics);
+        bubbleGrid.createBubbles(2, (byte) 1, 10);
+        var bubbles = bubbleGrid.getAllBubbles().stream().toList();
+        fill(bubbles.get(0), failing, 4, 0.0f);
+        fill(bubbles.get(1), failing, 6, 0.1f);
+        var before = books(bubbles.get(0), bubbles.get(1), failing);
+
+        var thrown = assertThrows(IllegalStateException.class,
+                                  () -> failingMerger.executeMerge(mergeOf(bubbles.get(0), bubbles.get(1))));
+
+        assertEquals("injected move", thrown.getMessage());
+        assertMergeUndone(bubbleGrid, bubbles.get(0), bubbles.get(1), failing, before);
+    }
+
+    @Test
+    void testMerge_whenBubble1sPutThrows_undoesTheMergeAndRethrows() {
+        bubbleGrid.createBubbles(2, (byte) 1, 10);
+        var bubbles = bubbleGrid.getAllBubbles().stream().toList();
+        var real1 = bubbles.get(0);
+        var key1 = bubbleGrid.getKeyForBubble(real1.id());
+        bubbleGrid.removeBubble(real1.id());
+        var bubble1 = Mockito.spy(real1);
+        bubbleGrid.addBubble(bubble1, key1);
+        var bubble2 = bubbles.get(1);
+        fill(bubble1, accountant, 4, 0.0f);
+        fill(bubble2, accountant, 6, 0.1f);
+        var victim = bubble2.getAllEntityRecords().get(2).id();
+        Mockito.doThrow(new IllegalArgumentException("bad position")).when(bubble1)
+               .putRecord(org.mockito.ArgumentMatchers.argThat(r -> r != null && r.id().equals(victim)));
+        var before = books(bubble1, bubble2, accountant);
+
+        var thrown = assertThrows(IllegalArgumentException.class,
+                                  () -> merger.executeMerge(mergeOf(bubble1, bubble2)));
+
+        assertEquals("bad position", thrown.getMessage());
+        assertMergeUndone(bubbleGrid, bubble1, bubble2, accountant, before);
+    }
+
+    @Test
+    void testMerge_whenBubble2sTakeThrows_undoesTheMergeAndRethrows() {
+        bubbleGrid.createBubbles(2, (byte) 1, 10);
+        var bubbles = bubbleGrid.getAllBubbles().stream().toList();
+        var bubble1 = bubbles.get(0);
+        var real2 = bubbles.get(1);
+        var key2 = bubbleGrid.getKeyForBubble(real2.id());
+        bubbleGrid.removeBubble(real2.id());
+        var bubble2 = Mockito.spy(real2);
+        bubbleGrid.addBubble(bubble2, key2);
+        fill(bubble1, accountant, 4, 0.0f);
+        fill(bubble2, accountant, 6, 0.1f);
+        var victim = bubble2.getAllEntityRecords().get(2).id();
+        Mockito.doThrow(new IllegalStateException("take fails")).when(bubble2).takeRecord(victim);
+        var before = books(bubble1, bubble2, accountant);
+
+        // the record is in bubble1, named by the accountant for bubble1, and still in bubble2 when the take throws
+        var thrown = assertThrows(IllegalStateException.class,
+                                  () -> merger.executeMerge(mergeOf(bubble1, bubble2)));
+
+        assertEquals("take fails", thrown.getMessage());
+        assertMergeUndone(bubbleGrid, bubble1, bubble2, accountant, before);
+    }
+
+    @Test
+    void testMerge_whenTheValidationThrows_undoesTheMergeAndRethrows() {
+        var failing = new EntityAccountant() {
+            @Override
+            public com.hellblazer.luciferase.simulation.distributed.integration.EntityValidationResult validate() {
+                throw new IllegalStateException("validate throws");
+            }
+        };
+        var failingMerger = new BubbleMerger(bubbleGrid, failing, OperationTracker.NOOP, metrics);
+        bubbleGrid.createBubbles(2, (byte) 1, 10);
+        var bubbles = bubbleGrid.getAllBubbles().stream().toList();
+        fill(bubbles.get(0), failing, 4, 0.0f);
+        fill(bubbles.get(1), failing, 6, 0.1f);
+        var before = books(bubbles.get(0), bubbles.get(1), failing);
+
+        var thrown = assertThrows(IllegalStateException.class,
+                                  () -> failingMerger.executeMerge(mergeOf(bubbles.get(0), bubbles.get(1))));
+
+        assertEquals("validate throws", thrown.getMessage());
+        assertEquals(before, books(bubbles.get(0), bubbles.get(1), failing));
+        assertSame(bubbles.get(1), bubbleGrid.getBubbleById(bubbles.get(1).id()));
+    }
+
+    @Test
+    void testMerge_whenTheGridThrowsOnTheRemoval_undoesTheMergeAndRethrows() {
+        var grid = new TetreeBubbleGrid((byte) 2) {
+            @Override
+            public boolean removeBubble(UUID bubbleId) {
+                throw new IllegalStateException("removal fails");
+            }
+        };
+        var acct = new EntityAccountant();
+        var gridMerger = new BubbleMerger(grid, acct, OperationTracker.NOOP, metrics);
+        grid.createBubbles(2, (byte) 1, 10);
+        var bubbles = grid.getAllBubbles().stream().toList();
+        fill(bubbles.get(0), acct, 4, 0.0f);
+        fill(bubbles.get(1), acct, 6, 0.1f);
+        var before = books(bubbles.get(0), bubbles.get(1), acct);
+
+        var thrown = assertThrows(IllegalStateException.class,
+                                  () -> gridMerger.executeMerge(mergeOf(bubbles.get(0), bubbles.get(1))));
+
+        assertEquals("removal fails", thrown.getMessage());
+        assertMergeUndone(grid, bubbles.get(0), bubbles.get(1), acct, before);
+    }
+
+    private TopologyExecutor executorWithTestMerger(TetreeBubbleGrid grid, EntityAccountant acct, TopologyMetrics m) {
+        return new TopologyExecutor(grid, acct, m, 0f,
+                                    e -> new BubbleMerger(grid, acct, e, m) {
+                                        @Override
+                                        public MergeExecutionResult execute(MergeProposal proposal) {
+                                            return executeMerge(proposal);
+                                        }
+                                    });
+    }
+
+    private static long mergesFailed(TopologyMetrics m) {
+        return m.getMetrics().get("topology_merges_failed_total");
+    }
+
+    /** The executor turns the merge's exception into a failed result and a failed event, and counts it once. */
+    @Test
+    void testExecutor_whenTheMergeThrows_isAFailedResultCountedOnce() {
+        var failing = new EntityAccountant() {
+            private int moves;
+
+            @Override
+            public boolean moveBetweenBubbles(UUID entityId, UUID fromBubble, UUID toBubble) {
+                if (++moves == 3) {
+                    throw new IllegalStateException("injected move");
+                }
+                return super.moveBetweenBubbles(entityId, fromBubble, toBubble);
+            }
+        };
+        var executor = executorWithTestMerger(bubbleGrid, failing, metrics);
+        bubbleGrid.createBubbles(2, (byte) 1, 10);
+        var bubbles = bubbleGrid.getAllBubbles().stream().toList();
+        fill(bubbles.get(0), failing, 4, 0.0f);
+        fill(bubbles.get(1), failing, 6, 0.1f);
+        var before = books(bubbles.get(0), bubbles.get(1), failing);
+        long failedBefore = mergesFailed(metrics);
+
+        var result = executor.execute(mergeOf(bubbles.get(0), bubbles.get(1)));
+
+        assertFalse(result.success());
+        assertTrue(result.message().contains("Merge threw"), result.message());
+        assertTrue(result.lostEntities().isEmpty());
+        assertEquals(failedBefore + 1, mergesFailed(metrics), "counted once");
+        assertMergeUndone(bubbleGrid, bubbles.get(0), bubbles.get(1), failing, before);
+    }
+
+    @Test
+    void testExecutor_whenTheMergeReturnsAFailure_isCountedOnce() {
+        var failing = new EntityAccountant() {
+            private int moves;
+
+            @Override
+            public boolean moveBetweenBubbles(UUID entityId, UUID fromBubble, UUID toBubble) {
+                return ++moves != 3 && super.moveBetweenBubbles(entityId, fromBubble, toBubble);
+            }
+        };
+        var executor = executorWithTestMerger(bubbleGrid, failing, metrics);
+        bubbleGrid.createBubbles(2, (byte) 1, 10);
+        var bubbles = bubbleGrid.getAllBubbles().stream().toList();
+        fill(bubbles.get(0), failing, 4, 0.0f);
+        fill(bubbles.get(1), failing, 6, 0.1f);
+        long failedBefore = mergesFailed(metrics);
+
+        var result = executor.execute(mergeOf(bubbles.get(0), bubbles.get(1)));
+
+        assertFalse(result.success());
+        assertEquals(failedBefore + 1, mergesFailed(metrics), "counted once");
+    }
+
+    /**
+     * The merge succeeds and the executor's validation then fails; the rollback's accountant move for one entity fails.
+     * The entity was not put back, so the result lists it.
+     */
+    @Test
+    void testExecutor_aFailedRollbackMoveListsTheEntityAsUnrestored() {
+        var victim = new java.util.concurrent.atomic.AtomicReference<UUID>();
+        var armed = new java.util.concurrent.atomic.AtomicBoolean();
+        var validates = new java.util.concurrent.atomic.AtomicInteger();
+        var failing = new EntityAccountant() {
+            @Override
+            public boolean moveBetweenBubbles(UUID entityId, UUID fromBubble, UUID toBubble) {
+                return !(armed.get() && entityId.equals(victim.get())) && super.moveBetweenBubbles(entityId, fromBubble, toBubble);
+            }
+
+            @Override
+            public com.hellblazer.luciferase.simulation.distributed.integration.EntityValidationResult validate() {
+                if (validates.incrementAndGet() == 2) {   // the merger's was the first
+                    armed.set(true);
+                    return new com.hellblazer.luciferase.simulation.distributed.integration.EntityValidationResult(
+                        false, 1, List.of("injected validation failure"));
+                }
+                return super.validate();
+            }
+        };
+        var executor = executorWithTestMerger(bubbleGrid, failing, metrics);
+        bubbleGrid.createBubbles(2, (byte) 1, 10);
+        var bubbles = bubbleGrid.getAllBubbles().stream().toList();
+        fill(bubbles.get(0), failing, 4, 0.0f);
+        fill(bubbles.get(1), failing, 6, 0.1f);
+        victim.set(UUID.fromString(bubbles.get(1).getAllEntityRecords().get(0).id()));
+
+        var result = executor.execute(mergeOf(bubbles.get(0), bubbles.get(1)));
+
+        assertFalse(result.success(), result.message());
+        assertEquals(List.of(victim.get()), result.unrestoredEntities(), "the entity the accountant would not move back");
+        assertTrue(result.lostEntities().isEmpty(), "its record is in a bubble of the grid");
+    }
+
     @Test
     void testMergeValidatesEntityConservation() {
         // Create 2 bubbles

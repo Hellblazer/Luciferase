@@ -57,6 +57,17 @@ final class RollbackAsserts {
         assertTrue(accountant.validate().success(), "the accountant is consistent");
     }
 
+    /**
+     * The accountant keeps no entry, empty or not, for a bubble that is not in the grid. {@link #assertPartition} looks
+     * only at entries that hold entities, so a missing purge needs this assertion.
+     */
+    static void assertPurged(TetreeBubbleGrid grid, EntityAccountant accountant) {
+        var ids = bubbleIds(grid);
+        accountant.getDistribution().forEach((bubble, count) -> assertTrue(
+            ids.contains(bubble), "the accountant keeps an entry (" + count + " entities) for bubble " + bubble
+                                  + ", which is not in the grid"));
+    }
+
     /** Collects the log events of {@link TopologyExecutor} until it is closed. */
     static final class ExecutorLog implements AutoCloseable {
         private final Logger logger;

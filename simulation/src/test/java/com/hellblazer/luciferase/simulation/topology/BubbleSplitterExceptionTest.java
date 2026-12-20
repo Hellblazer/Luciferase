@@ -323,6 +323,7 @@ class BubbleSplitterExceptionTest {
             assertEquals(ENTITIES - 1, source.entityCount(), "every other record is back in the source");
             assertEquals(ENTITIES - 1, result.entitiesAfter());
             RollbackAsserts.assertPartition(grid, accountant, baseIds);
+            RollbackAsserts.assertPurged(grid, accountant);
             var wholeRecord = before.stores().get(source.id()).get(victim.get()).toString();
             assertTrue(log.declaredLost(victim.get(), wholeRecord), "the whole record is logged at error");
         }
@@ -368,6 +369,7 @@ class BubbleSplitterExceptionTest {
             assertEquals(ENTITIES - 1, result.entitiesAfter());
             assertNull(accountant.getLocationOfEntity(id), "the accountant entry is removed");
             RollbackAsserts.assertPartition(grid, accountant, baseIds);
+            RollbackAsserts.assertPurged(grid, accountant);
             var wholeRecord = before.stores().get(source.id()).get(victim.get()).toString();
             assertTrue(log.hasError("declared LOST", victim.get(), wholeRecord)
                        || executorLog.hasError("declared LOST", victim.get(), wholeRecord),
@@ -403,11 +405,13 @@ class BubbleSplitterExceptionTest {
 
         assertFalse(result.success());
         assertTrue(result.message().contains("the children stay as the tiling"), result.message());
+        assertTrue(result.tilingChanged(), "the failed split changed the tiling");
         assertTrue(result.unrestoredEntities().isEmpty(), "no record is outside the grid: " + result.unrestoredEntities());
         assertTrue(result.lostEntities().isEmpty());
         assertEquals(ENTITIES, result.entitiesAfter());
         assertChildrenAreTheTiling();
         RollbackAsserts.assertPartition(grid, accountant, RollbackAsserts.bubbleIds(grid));
+        RollbackAsserts.assertPurged(grid, accountant);
     }
 
     /** The source is gone, the eight children are in the grid, and between them they hold every record once. */
@@ -429,6 +433,130 @@ class BubbleSplitterExceptionTest {
         assertEquals(ENTITIES, held.size(), "and is held once");
         assertEquals(0, source.entityCount(), "none is left in the bubble that is outside the grid");
         assertTrue(accountant.validate().success());
+    }
+
+    /**
+     * The split succeeds and the executor's own validation then fails. Its rollback cannot re-add the source (the grid
+     * refuses its key): the eight children stay as the tiling with their records, nothing is swept or moved into the
+     * source, and the result reports the changed tiling.
+     */
+    @Test
+    void executor_lateRollback_whenTheSourceCannotBeReAdded_theChildrenStayAsTheTiling() {
+        var executor = new TopologyExecutor(grid, accountant, metrics);
+        accountant.failValidateAt(2, () -> grid.refuseAdd(source.id()));
+
+        var result = executor.execute(splitProposal());
+
+        assertFalse(result.success(), result.message());
+        assertTrue(result.tilingChanged());
+        assertTrue(result.message().contains("tiling"), result.message());
+        assertTrue(result.lostEntities().isEmpty(), "every record is in a child: " + result.lostEntities());
+        assertTrue(result.unrestoredEntities().isEmpty(), result.unrestoredEntities().toString());
+        assertEquals(ENTITIES, result.entitiesAfter());
+        assertChildrenAreTheTiling();
+        RollbackAsserts.assertPartition(grid, accountant, RollbackAsserts.bubbleIds(grid));
+        RollbackAsserts.assertPurged(grid, accountant);
+    }
+
+    /**
+     * A record the source still holds (its take threw after the accountant moved the entry) is also in a child, and the
+     * drain cannot move the entry back (the accountant refuses). The executor's sweep must not declare the child's copy
+     * lost: the source holds it. The swept copy is dropped, the entry names the source, nothing is unregistered.
+     */
+    @Test
+    void executor_aRecordTheSourceStillHolds_isNotDeclaredLostWhenTheChildCannotBeDrained() {
+        var executor = new TopologyExecutor(grid, accountant, metrics);
+        var spySource = spyOnSource();
+        var victim = new AtomicReference<String>();
+        int k = 5;
+        accountant.onMove((n, id) -> {
+            if (n == k) {
+                victim.set(id.toString());
+            }
+        });
+        doThrow(new IllegalStateException("source take fails")).when(spySource)
+            .takeRecord(argThat(id -> id != null && id.equals(victim.get())));
+        accountant.refuseMove(2 * k);   // k forward moves, k - 1 reverse moves, then the drain's move of the victim
+        var baseIds = RollbackAsserts.bubbleIds(grid);
+
+        var result = executor.execute(splitProposal());
+
+        assertFalse(result.success(), result.message());
+        var id = UUID.fromString(victim.get());
+        assertTrue(result.lostEntities().isEmpty(), "the source holds it: " + result.lostEntities());
+        assertEquals(List.of(id), result.unrestoredEntities(), "the dropped copy is listed");
+        assertEquals(ENTITIES, source.entityCount(), "every record is in the source");
+        assertEquals(source.id(), accountant.getLocationOfEntity(id), "the entry names the bubble that holds it");
+        RollbackAsserts.assertPartition(grid, accountant, baseIds);
+        RollbackAsserts.assertPurged(grid, accountant);
+    }
+
+    /**
+     * The same exception instance is thrown by the accountant (the original failure) and by the source and the child
+     * on the put-back. Adding an exception to itself as suppressed throws, which used to abort the undo before the lost
+     * ids were reported.
+     */
+    @Test
+    void executor_aReusedExceptionInstance_doesNotKeepTheLostIdsFromTheExecutor() {
+        var executor = new TopologyExecutor(grid, accountant, metrics);
+        var shared = new RuntimeException("shared");
+        var victim = new AtomicReference<String>();
+        var spySource = spyOnSource();
+        grid.spyOnChildren();
+        var stubbed = new java.util.HashSet<EnhancedBubble>();
+        accountant.onMove((n, id) -> {
+            victim.compareAndSet(null, id.toString());
+            for (var bubble : grid.getAllBubbles()) {
+                if (bubble != spySource && org.mockito.Mockito.mockingDetails(bubble).isSpy() && stubbed.add(bubble)) {
+                    doThrow(shared).when(bubble).putRecord(argThat(r -> r != null && r.id().equals(victim.get())));
+                }
+            }
+        });
+        doThrow(shared).when(spySource).putRecord(argThat(r -> r != null && r.id().equals(victim.get())));
+        accountant.throwInstance(shared);
+        accountant.throwAtMove(ENTITIES / 2);
+        var baseIds = RollbackAsserts.bubbleIds(grid);
+
+        var result = executor.execute(splitProposal());
+
+        assertFalse(result.success());
+        var id = UUID.fromString(victim.get());
+        assertEquals(List.of(id), result.lostEntities(), "the lost id reached the executor");
+        assertEquals(List.of(id), result.unrestoredEntities());
+        RollbackAsserts.assertPartition(grid, accountant, baseIds);
+        RollbackAsserts.assertPurged(grid, accountant);
+    }
+
+    /**
+     * A record vanishes from a child's store after the split while its accountant entry stays: the accountant's count
+     * and its validation pass. The executor counts the records in the bubbles as well, so the split fails and rolls
+     * back, and the entity is listed because the rollback finds no record to move.
+     */
+    @Test
+    void executor_aRecordThatVanishesFromAStore_failsTheSplit() {
+        var executor = new TopologyExecutor(grid, accountant, metrics);
+        var vanished = new AtomicReference<String>();
+        accountant.onValidate(n -> {
+            if (n == 2) {   // the splitter has validated; the executor is about to
+                for (var bubble : grid.getAllBubbles()) {
+                    if (bubble != source && bubble.entityCount() > 0) {
+                        var record = bubble.getAllEntityRecords().get(0);
+                        bubble.takeRecord(record.id());
+                        vanished.set(record.id());
+                        return;
+                    }
+                }
+            }
+        });
+
+        var result = executor.execute(splitProposal());
+
+        assertFalse(result.success(), result.message());
+        assertTrue(result.message().contains("Store count mismatch"), result.message());
+        assertEquals(List.of(UUID.fromString(vanished.get())), result.unrestoredEntities(),
+                     "the rollback finds no record to move and lists the entity");
+        assertEquals(baseBubbles, grid.getBubbleCount(), "the split was rolled back");
+        assertEquals(ENTITIES - 1, source.entityCount());
     }
 
     /** removeBubble(source) removes the source and then throws: the source is put back at its key. */
@@ -537,6 +665,7 @@ class BubbleSplitterExceptionTest {
             assertEquals(baseBubbles, grid.getBubbleCount(), "no child is left");
             assertEquals(ENTITIES, result.entitiesAfter());
             RollbackAsserts.assertPartition(grid, accountant, baseIds);
+            RollbackAsserts.assertPurged(grid, accountant);
             assertTrue(log.declaredLost(arrival.toString(), "arrival"), "the record is logged at error");
         }
     }
@@ -690,6 +819,27 @@ class BubbleSplitterExceptionTest {
         private int moves;
         private UUID refuseAll;
         private boolean throwOnNextValidate;
+        private RuntimeException throwInstance;
+        private int validates;
+        private int failValidateAt = -1;
+        private Runnable beforeFailedValidate = () -> { };
+        private java.util.function.IntConsumer onValidate = n -> { };
+
+        /** The injected exception at {@link #throwAtMove} is this instance (a reused or cached exception). */
+        void throwInstance(RuntimeException instance) {
+            throwInstance = instance;
+        }
+
+        /** The n-th validation (the splitter's is the first, the executor's the second) reports a failure. */
+        void failValidateAt(int n, Runnable before) {
+            failValidateAt = n;
+            beforeFailedValidate = before;
+        }
+
+        /** Runs before every validation, with its number. */
+        void onValidate(java.util.function.IntConsumer hook) {
+            onValidate = hook;
+        }
         private BiConsumer<Integer, UUID> onMove = (n, id) -> { };
 
         void throwOnNextValidate() {
@@ -701,6 +851,13 @@ class BubbleSplitterExceptionTest {
             if (throwOnNextValidate) {
                 throwOnNextValidate = false;
                 throw new IllegalStateException("injected validate");
+            }
+            validates++;
+            onValidate.accept(validates);
+            if (validates == failValidateAt) {
+                beforeFailedValidate.run();
+                return new com.hellblazer.luciferase.simulation.distributed.integration.EntityValidationResult(
+                    false, 1, List.of("injected validation failure"));
             }
             return super.validate();
         }
@@ -726,7 +883,7 @@ class BubbleSplitterExceptionTest {
             moves++;
             onMove.accept(moves, entityId);
             if (moves == throwAt) {
-                throw new IllegalStateException("injected");
+                throw throwInstance != null ? throwInstance : new IllegalStateException("injected");
             }
             if (moves == refuseAt || entityId.equals(refuseAll)) {
                 return false;

@@ -60,6 +60,85 @@ final class LostRecords {
         return List.copyOf(ids);
     }
 
+    /** True if a {@link TilingChangedException} is in the throwable, its suppressed exceptions or its causes. */
+    static boolean tilingChangedIn(Throwable thrown) {
+        return findTilingChanged(thrown, new ArrayList<>());
+    }
+
+    private static boolean findTilingChanged(Throwable thrown, List<Throwable> seen) {
+        if (thrown == null || seen.stream().anyMatch(t -> t == thrown)) {
+            return false;
+        }
+        seen.add(thrown);
+        if (thrown instanceof TilingChangedException) {
+            return true;
+        }
+        for (var suppressed : thrown.getSuppressed()) {
+            if (findTilingChanged(suppressed, seen)) {
+                return true;
+            }
+        }
+        return findTilingChanged(thrown.getCause(), seen);
+    }
+
+    /**
+     * Adds {@code other} to {@code target} as a suppressed exception unless it is {@code target} itself:
+     * {@link Throwable#addSuppressed} throws for that, and a failure list can hold one instance twice (a reused or
+     * cached exception), which would abort the undo before the lost ids were reported.
+     */
+    static void suppress(Throwable target, Throwable other) {
+        if (other != null && other != target) {
+            target.addSuppressed(other);
+        }
+    }
+
+    /**
+     * Adds every failure to {@code target} as a suppressed exception, the ones that carry lost ids first, and never
+     * {@code target} itself (see {@link #suppress}).
+     */
+    static void suppressAll(Throwable target, List<? extends Throwable> failures) {
+        for (var failure : failures) {
+            if (failure instanceof RecordsLostException) {
+                suppress(target, failure);
+            }
+        }
+        for (var failure : failures) {
+            if (!(failure instanceof RecordsLostException)) {
+                suppress(target, failure);
+            }
+        }
+    }
+
+    /**
+     * Throws the first failure with the others suppressed. The markers (lost ids, changed tiling) are suppressed
+     * first, so no later failure can keep them from being added. Returns if there is no failure.
+     */
+    static void throwFirst(List<RuntimeException> failures, List<UUID> lost, boolean tilingChanged, String tilingMessage) {
+        var all = new ArrayList<RuntimeException>();
+        if (!lost.isEmpty()) {
+            all.add(new RecordsLostException(lost));
+        }
+        if (tilingChanged) {
+            all.add(new TilingChangedException(tilingMessage));
+        }
+        if (failures.isEmpty() && all.isEmpty()) {
+            return;
+        }
+        RuntimeException first;
+        if (failures.isEmpty()) {
+            first = all.remove(0);
+        } else {
+            first = failures.get(0);
+        }
+        for (var marker : all) {
+            suppress(first, marker);
+        }
+        for (var failure : failures) {
+            suppress(first, failure);
+        }
+        throw first;
+    }
+
     private static void collect(Throwable thrown, LinkedHashSet<UUID> ids, List<Throwable> seen) {
         if (thrown == null || seen.stream().anyMatch(t -> t == thrown)) {
             return;

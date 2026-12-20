@@ -33,13 +33,13 @@ import java.util.UUID;
  * <b>Rollback Strategy</b>:
  * <ul>
  *   <li>BubbleAdded: Remove the bubble from grid</li>
- *   <li>BubbleRemoved: Re-add the bubble with saved state</li>
+ *   <li>BubbleRemoved: Re-add the bubble with saved state (false if the grid refuses its key)</li>
  * </ul>
  * <p>
- * <b>Limitation</b>: This only reverses grid structure changes. Entity movements
- * within bubbles are NOT reversed (requires EntityAccountant API extension).
- * EntityAccountant guarantees entity tracking consistency, so rollback primarily
- * addresses grid structure cleanup.
+ * These operations reverse only the grid structure. The entity records and their accountant entries are moved
+ * back by {@link TopologyExecutor}'s rollback after the grid undo, and a record that cannot be put back is
+ * declared lost there (Luciferase-fy4fu). A {@code BubbleRemoved} undo reports whether the grid took the bubble
+ * back: when it did not, the executor keeps the bubbles the operation added as the tiling.
  * <p>
  * Phase 9C: Topology Reorganization & Execution
  *
@@ -51,8 +51,9 @@ sealed interface GridOperation permits BubbleAdded, BubbleRemoved {
      * Undoes this operation on the grid.
      *
      * @param grid the bubble grid to modify
+     * @return false if the undo could not be done (the grid refused to take a removed bubble back); true otherwise
      */
-    void undo(TetreeBubbleGrid grid);
+    boolean undo(TetreeBubbleGrid grid);
 
     /**
      * Gets a description of this operation for logging.
@@ -74,7 +75,7 @@ record BubbleAdded(UUID bubbleId) implements GridOperation {
     private static final Logger log = LoggerFactory.getLogger(BubbleAdded.class);
 
     @Override
-    public void undo(TetreeBubbleGrid grid) {
+    public boolean undo(TetreeBubbleGrid grid) {
         var bubble = grid.getBubbleById(bubbleId);
         if (bubble != null && bubble.entityCount() > 0) {
             // A bubble that holds records is not removed: its records would be in a bubble nothing can find. The
@@ -82,13 +83,14 @@ record BubbleAdded(UUID bubbleId) implements GridOperation {
             // of one that stays (Luciferase-vm9ja).
             log.warn("Rolling back: bubble {} holds {} entities; it is left in the grid until they are moved out",
                      bubbleId, bubble.entityCount());
-            return;
+            return true;
         }
         log.debug("Rolling back: Removing bubble {}", bubbleId);
         boolean removed = grid.removeBubble(bubbleId);
         if (!removed) {
             log.warn("Failed to remove bubble {} during rollback (already removed?)", bubbleId);
         }
+        return true;
     }
 
     @Override
@@ -112,12 +114,17 @@ record BubbleRemoved(UUID bubbleId, EnhancedBubble bubbleSnapshot, TetreeKey<?> 
     private static final Logger log = LoggerFactory.getLogger(BubbleRemoved.class);
 
     @Override
-    public void undo(TetreeBubbleGrid grid) {
+    public boolean undo(TetreeBubbleGrid grid) {
         log.debug("Rolling back: Restoring bubble {} at key {}", bubbleId, key);
+        if (grid.getBubbleById(bubbleId) != null && key.equals(grid.getKeyForBubble(bubbleId))) {
+            return true;   // the splitter or merger put it back itself
+        }
         try {
             grid.addBubble(bubbleSnapshot, key);
-        } catch (IllegalArgumentException e) {
-            log.warn("Failed to restore bubble {} during rollback: {}", bubbleId, e.getMessage());
+            return true;
+        } catch (RuntimeException e) {
+            log.error("Failed to restore bubble {} during rollback: {}", bubbleId, e.getMessage());
+            return false;
         }
     }
 
