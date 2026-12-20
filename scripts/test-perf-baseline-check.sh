@@ -95,5 +95,12 @@ if grep -q '"x.T.slow": 1234.5' "$tmp/base12.json"; then pass=$((pass + 1)); ech
 r13="$tmp/r13"; report "$r13" m "$(ok_t slow '2,500.0')"
 check "a thousands-separator time against a baseline is compared" 0 "SLOWER: x.T.slow: 1234.500 s -> 2500.000 s" --root "$r13" --baseline "$tmp/base12.json"
 
+# several runs combined: the largest time, the union of the failing tests
+ra="$tmp/ra"; report "$ra" m "$(ok_t a 1.0)" "$(ok_t b 2.0)" "$(fail_t d 0.5)"
+rb="$tmp/rb"; report "$rb" m "$(ok_t a 3.0)" "$(ok_t b 1.0)" "$(fail_t e 0.5)"
+check "two runs: the baseline is written from both" 0 "wrote $tmp/two.json: 4 tests, 2 failing" --root "$ra" --root "$rb" --write-baseline "$tmp/two.json"
+if grep -q '"x.T.a": 3.0' "$tmp/two.json" && grep -q '"x.T.b": 2.0' "$tmp/two.json"; then pass=$((pass + 1)); echo "ok - the combined time is the largest of the runs"; else bad=$((bad + 1)); echo "not ok - combined times are not the largest"; cat "$tmp/two.json"; fi
+check "a test that failed in either run is known failing" 0 "failing (also in the baseline): x.T.e" --root "$rb" --baseline "$tmp/two.json" --min-executed 1
+
 echo "$pass passed, $bad failed"
 [ "$bad" -eq 0 ] && [ "$pass" -ge 20 ]

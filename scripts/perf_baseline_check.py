@@ -6,9 +6,15 @@ so their bounds are unwatched. This script reads the surefire XML reports of one
 `./mvnw test -Pperformance` run (run it with -Dmaven.test.failure.ignore=true so every module
 reports) and says what changed against a baseline taken on the same host.
 
-  perf_baseline_check.py --root DIR [--baseline FILE] [--min-executed N]
+  perf_baseline_check.py --root DIR [--root DIR ...] [--baseline FILE] [--min-executed N]
                          [--tolerance FRACTION] [--min-delta SECONDS] [--fail]
-  perf_baseline_check.py --root DIR --write-baseline FILE
+  perf_baseline_check.py --root DIR [--root DIR ...] --write-baseline FILE
+
+--root may be given more than once, one directory per run of the same command. The runs are
+combined: a test is in the result when any run executed it, its time is the largest of the
+runs' times, and it is failing when any run failed it. A baseline written from several runs
+therefore lists every test that failed in one of them as known failing, and its times allow
+the noise between the runs; compare a later run against it with one --root.
 
 Reports: every DIR/**/target/surefire-reports/TEST-*.xml. A test is identified as
 classname.name. A test is EXECUTED when its testcase has no <skipped> child.
@@ -82,7 +88,8 @@ def read_reports(root):
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--root", default=".", help="directory searched for target/surefire-reports")
+    ap.add_argument("--root", action="append", help="directory searched for target/surefire-reports; "
+                    "repeat for several runs of the same command (default: .)")
     ap.add_argument("--baseline", help="baseline JSON file")
     ap.add_argument("--write-baseline", metavar="FILE", help="write this run as the baseline")
     ap.add_argument("--min-executed", type=int, default=None,
@@ -92,7 +99,14 @@ def main(argv):
     ap.add_argument("--fail", action="store_true", help="exit 1 on a new failing or a slower test")
     a = ap.parse_args(argv)
 
-    tests, failing, skipped, files = read_reports(a.root)
+    tests, failing, skipped, files = {}, set(), 0, 0
+    for root in a.root or ["."]:
+        t, f, sk, n = read_reports(root)
+        for tid, secs in t.items():
+            tests[tid] = max(tests.get(tid, 0.0), secs)
+        failing |= f
+        skipped += sk
+        files += n
     print(f"perf-baseline: {files} report file(s), {len(tests)} executed, {skipped} skipped, {len(failing)} failing")
 
     base = None
