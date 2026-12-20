@@ -28,12 +28,14 @@ class PredatorPreyGridPageBoxesTest {
 
     /**
      * The collaborators of createEntityBoxes: a checkbox (with {@code set(v)} to change it as a click does), a world size,
-     * and a scene that logs what is created, shown, hidden and placed. {@code lastPlacement(o)} is the latest placement of o.
+     * and a scene that logs what is created, shown and hidden. An outline is {material, visible, position, scale}; its
+     * position and scale record what {@code set(x, y, z)} was called with, as Three.js's vectors would take it.
      */
     private static final String FAKES = """
         (() => {
             let size = 100;
-            const log = { created: [], shown: [], hidden: [], placed: [] };
+            const log = { created: [], shown: [], hidden: [] };
+            const vector = () => ({ x: null, y: null, z: null, set(x, y, z) { this.x = x; this.y = y; this.z = z; } });
             const toggle = {
                 checked: false,
                 listeners: [],
@@ -46,14 +48,16 @@ class PredatorPreyGridPageBoxesTest {
             return {
                 log, toggle,
                 setWorldSize(value) { size = value; },
-                lastPlacement(object) { return log.placed.filter(([o]) => o === object).map(([, p]) => p).pop(); },
                 deps: {
                     toggle,
                     worldSize: () => size,
-                    createLines: (color, opacity) => { const o = { color, opacity, visible: true }; log.created.push(o); return o; },
+                    createLines: (material) => {
+                        const o = { material, visible: true, position: vector(), scale: vector() };
+                        log.created.push(o);
+                        return o;
+                    },
                     show: (o) => { log.shown.push(o); },
-                    hide: (o) => { log.hidden.push(o); },
-                    place: (o, placement) => { log.placed.push([o, placement]); }
+                    hide: (o) => { log.hidden.push(o); }
                 }
             };
         })()
@@ -70,7 +74,9 @@ class PredatorPreyGridPageBoxesTest {
 
     @AfterEach
     void close() {
-        page.close();
+        if (page != null) {   // the constructor may have failed, and that failure is the one to see
+            page.close();
+        }
     }
 
     private Value json(String text) {
@@ -243,10 +249,37 @@ class PredatorPreyGridPageBoxesTest {
     // ---- the colours -----------------------------------------------------------------------------------------------------
 
     @Test
-    void theReachColourIsOrangeAndNotTheEntityBoxColour() {
+    void theColoursAndOpacitiesAreTheDocumentedOnes() {
         assertEquals(0xff7a00, boxes.getMember("REACH_COLOR").asInt());
         assertEquals(0xffffff, boxes.getMember("ENTITY_BOX_COLOR").asInt());
-        assertNotEquals(boxes.getMember("ENTITY_BOX_COLOR").asInt(), boxes.getMember("REACH_COLOR").asInt());
+        assertEquals(0.95, boxes.getMember("ENTITY_BOX_OPACITY").asDouble());
+        assertEquals(0.9, boxes.getMember("REACH_OPACITY").asDouble());
+    }
+
+    @Test
+    void placeBoxSetsThePositionToTheCentreAndTheScaleToTheEdgesAxisByAxis() {
+        var outline = page.eval("""
+            (() => {
+                const vector = () => ({ calls: 0, set(x, y, z) { this.calls++; this.x = x; this.y = y; this.z = z; } });
+                return { position: vector(), scale: vector() };
+            })()
+            """);
+        call("placeBox", outline, json("{\"cx\":1,\"cy\":2,\"cz\":3,\"sx\":4,\"sy\":5,\"sz\":6}"));
+        var position = outline.getMember("position");
+        var scale = outline.getMember("scale");
+        assertEquals(1, position.getMember("calls").asInt());
+        assertEquals(1, scale.getMember("calls").asInt());
+        assertEquals(1.0, position.getMember("x").asDouble());
+        assertEquals(2.0, position.getMember("y").asDouble());
+        assertEquals(3.0, position.getMember("z").asDouble());
+        assertEquals(4.0, scale.getMember("x").asDouble());
+        assertEquals(5.0, scale.getMember("y").asDouble());
+        assertEquals(6.0, scale.getMember("z").asDouble());
+    }
+
+    @Test
+    void thePageTestsRunOnTheInterpreterRuntime() {
+        assertEquals(PageScript.INTERPRETER_RUNTIME, page.runtime());
     }
 
     // ---- createEntityBoxes: what is drawn, the reach toggle, what is cleared -----------------------------------------------
@@ -256,6 +289,11 @@ class PredatorPreyGridPageBoxesTest {
 
     private Value entityBoxes(Value host) {
         return call("createEntityBoxes", host.getMember("deps"));
+    }
+
+    /** The x, y or z a fake outline's position or scale was last set to. */
+    private static double at(Value outline, String vector, String axis) {
+        return outline.getMember(vector).getMember(axis).asDouble();
     }
 
     private static int size(Value host, String list) {
@@ -272,16 +310,52 @@ class PredatorPreyGridPageBoxesTest {
         assertEquals(2, size(host, "shown"));
         var box = log.getMember("created").getArrayElement(0);
         var reach = log.getMember("created").getArrayElement(1);
-        assertEquals(0xffffff, box.getMember("color").asInt());
+        assertEquals(10.0, at(box, "scale", "x"));
+        assertEquals(20.0, at(box, "scale", "y"));
+        assertEquals(30.0, at(box, "scale", "z"));
+        assertEquals(15.0, at(box, "position", "x"));
+        assertEquals(20.0, at(box, "position", "y"));
+        assertEquals(25.0, at(box, "position", "z"));
+        assertEquals(20.0, at(reach, "scale", "x"), "10 grown by 5 on each side");
+        assertEquals(30.0, at(reach, "scale", "y"));
+        assertEquals(40.0, at(reach, "scale", "z"));
+        assertEquals(15.0, at(reach, "position", "x"), "the same centre");
+        assertEquals(20.0, at(reach, "position", "y"));
+        assertEquals(25.0, at(reach, "position", "z"));
+    }
+
+    /** The module, not the page, says how each kind of outline looks: the page only builds the Three.js object from it. */
+    @Test
+    void theBoxIsCreatedWhiteAndTheReachOrangeWithTheirOpacities() {
+        var host = page.eval(FAKES);
+        entityBoxes(host).getMember("update").execute(json(ONE_BOX).getMember("entityBoxes"));
+        var created = host.getMember("log").getMember("created");
+        var box = created.getArrayElement(0).getMember("material");
+        var reach = created.getArrayElement(1).getMember("material");
+        assertEquals(0xffffff, box.getMember("color").asInt(), "the box is white");
+        assertEquals(0.95, box.getMember("opacity").asDouble());
+        assertEquals(0xff7a00, reach.getMember("color").asInt(), "the reach is orange");
+        assertEquals(0.9, reach.getMember("opacity").asDouble());
+        assertNotEquals(box.getMember("color").asInt(), reach.getMember("color").asInt(), "the two kinds differ on screen");
+        for (var material : new Value[] { box, reach }) {
+            assertTrue(material.getMember("transparent").asBoolean());
+            assertFalse(material.getMember("depthWrite").asBoolean(), "an outline does not write depth");
+        }
+        assertEquals(boxes.getMember("ENTITY_BOX_COLOR").asInt(), box.getMember("color").asInt());
         assertEquals(boxes.getMember("REACH_COLOR").asInt(), reach.getMember("color").asInt());
-        var placedBox = host.getMember("lastPlacement").execute(box);
-        var placedReach = host.getMember("lastPlacement").execute(reach);
-        assertEquals(10.0, member(placedBox, "sx").asDouble());
-        assertEquals(20.0, member(placedBox, "sy").asDouble());
-        assertEquals(15.0, member(placedBox, "cx").asDouble());
-        assertEquals(20.0, member(placedReach, "sx").asDouble(), "10 grown by 5 on each side");
-        assertEquals(30.0, member(placedReach, "sy").asDouble());
-        assertEquals(15.0, member(placedReach, "cx").asDouble(), "the same centre");
+    }
+
+    /** What the page puts in the scene is what the module created: the box and then its reach, the same objects it places. */
+    @Test
+    void whatIsShownIsWhatWasCreated() {
+        var host = page.eval(FAKES);
+        entityBoxes(host).getMember("update").execute(json(ONE_BOX).getMember("entityBoxes"));
+        var log = host.getMember("log");
+        var same = page.eval("(a, b) => a === b");
+        for (int i = 0; i < 2; i++) {
+            assertTrue(same.execute(log.getMember("shown").getArrayElement(i), log.getMember("created").getArrayElement(i)).asBoolean(),
+                       "outline " + i);
+        }
     }
 
     @Test
@@ -292,7 +366,7 @@ class PredatorPreyGridPageBoxesTest {
         drawing.getMember("update").execute(json("[{\"id\":\"a\",\"empty\":false,\"min\":{\"x\":10,\"y\":10,\"z\":10},"
                                                  + "\"max\":{\"x\":20,\"y\":30,\"z\":40},\"rUnbounded\":true}]"));
         var reach = host.getMember("log").getMember("created").getArrayElement(1);
-        assertEquals(10.0 + 2 * 256, member(host.getMember("lastPlacement").execute(reach), "sx").asDouble());
+        assertEquals(10.0 + 2 * 256, at(reach, "scale", "x"));
     }
 
     @Test
@@ -302,11 +376,11 @@ class PredatorPreyGridPageBoxesTest {
         var point = json("[{\"id\":\"a\",\"empty\":false,\"min\":{\"x\":5,\"y\":5,\"z\":5},\"max\":{\"x\":5,\"y\":5,\"z\":5},\"r\":0}]");
         drawing.getMember("update").execute(point);
         var box = host.getMember("log").getMember("created").getArrayElement(0);
-        assertEquals(0.4, member(host.getMember("lastPlacement").execute(box), "sx").asDouble(), 1e-9,
+        assertEquals(0.4, at(box, "scale", "x"), 1e-9,
                      "MIN_BOX_EDGE_FRACTION (0.004) of a world of 100");
         host.getMember("setWorldSize").execute(0);
         drawing.getMember("update").execute(point);
-        assertEquals(1.0, member(host.getMember("lastPlacement").execute(box), "sx").asDouble(), "world not known: one");
+        assertEquals(1.0, at(box, "scale", "x"), "world not known: one");
     }
 
     @Test
@@ -364,7 +438,7 @@ class PredatorPreyGridPageBoxesTest {
         assertEquals(2, size(host, "created"), "no new objects for the same leaf");
         assertEquals(0, size(host, "hidden"));
         var box = host.getMember("log").getMember("created").getArrayElement(0);
-        assertEquals(50.0, member(host.getMember("lastPlacement").execute(box), "sx").asDouble());
+        assertEquals(50.0, at(box, "scale", "x"));
         assertEquals(1, drawing.getMember("count").execute().asInt());
     }
 

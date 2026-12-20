@@ -30,27 +30,36 @@ class PredatorPreyGridPageStatusPollTest {
     private static final int TIMEOUT_MS = 5000;
 
     /**
-     * {@code requests}: one entry per fetch, answered with {@code answer(i, status)}, {@code answerNotOk(i)} or
+     * {@code requests}: one entry per fetch (its url and the signal in its options), answered with {@code answer(i, status)}, {@code answerNotOk(i)} or
      * {@code fail(i)}. An abort rejects the requests made with that controller's signal, as a browser's fetch does.
-     * {@code timers}: one entry per timer set, fired with {@code fire(i)} unless cleared.
+     * {@code timers}: one entry per timer set, fired with {@code fire(i)} unless cleared. {@code throwOn(what)} makes the
+     * next {@code createAbortController}, {@code setTimer} or {@code fetchFn} throw at once, as a browser can.
      */
     private static final String FAKES = """
         (() => {
             const requests = [], timers = [], controllers = [], rendered = [], warnings = [];
             let renderFails = false;
+            let throwing = null;
+            const maybeThrow = (what) => { if (throwing === what) { throw new Error('sync ' + what); } };
             return {
                 requests, timers, controllers, rendered, warnings,
                 failRender() { renderFails = true; },
+                throwOn(what) { throwing = what; },
                 answer(i, status) { requests[i].resolve({ ok: true, json: () => Promise.resolve(status) }); },
                 answerNotOk(i) { requests[i].resolve({ ok: false, json: () => Promise.reject(new Error('not read')) }); },
                 fail(i, message) { requests[i].reject(new Error(message)); },
                 fire(i) { if (!timers[i].cleared) { timers[i].callback(); } },
                 deps: {
                     timeoutMs: %d,
-                    fetchStatus: (signal) => new Promise((resolve, reject) => { requests.push({ signal, resolve, reject }); }),
+                    url: 'http://demo.test/api/status',
+                    fetchFn: (url, options) => {
+                        maybeThrow('fetch');
+                        return new Promise((resolve, reject) => { requests.push({ url, options, signal: options.signal, resolve, reject }); });
+                    },
                     render: (rows) => { if (renderFails) { throw new Error('render'); } rendered.push(rows); },
                     warn: (error) => { warnings.push(error.message); },
                     createAbortController: () => {
+                        maybeThrow('controller');
                         const controller = {
                             aborted: false,
                             signal: {},
@@ -62,7 +71,7 @@ class PredatorPreyGridPageStatusPollTest {
                         controllers.push(controller);
                         return controller;
                     },
-                    setTimer: (callback, ms) => { const timer = { callback, ms, cleared: false }; timers.push(timer); return timer; },
+                    setTimer: (callback, ms) => { maybeThrow('timer'); const timer = { callback, ms, cleared: false }; timers.push(timer); return timer; },
                     clearTimer: (timer) => { timer.cleared = true; }
                 }
             };
@@ -83,7 +92,9 @@ class PredatorPreyGridPageStatusPollTest {
 
     @AfterEach
     void close() {
-        page.close();
+        if (page != null) {   // the constructor may have failed, and that failure is the one to see
+            page.close();
+        }
     }
 
     private boolean poll() {
@@ -234,6 +245,66 @@ class PredatorPreyGridPageStatusPollTest {
         assertEquals("render", host.getMember("warnings").getArrayElement(0).asString());
         assertTrue(timerCleared(0));
         assertTrue(poll());
+    }
+
+    @Test
+    void theRequestIsTheUrlWithTheSignalOfThePollsOwnController() {
+        poll();
+        var request = host.getMember("requests").getArrayElement(0);
+        assertEquals("http://demo.test/api/status", request.getMember("url").asString());
+        var same = page.eval("(a, b) => a === b");
+        var controller = host.getMember("controllers").getArrayElement(0);
+        assertNotNull(request.getMember("signal"));
+        assertTrue(same.execute(request.getMember("signal"), controller.getMember("signal")).asBoolean(),
+                   "fetch gets the controller's signal, so an abort reaches it");
+        host.getMember("answer").execute(0, json(STATUS));
+        poll();
+        assertTrue(same.execute(host.getMember("requests").getArrayElement(1).getMember("signal"),
+                                host.getMember("controllers").getArrayElement(1).getMember("signal")).asBoolean(),
+                   "and the next poll's fetch gets the next controller's");
+        assertFalse(same.execute(host.getMember("requests").getArrayElement(1).getMember("signal"),
+                                 controller.getMember("signal")).asBoolean());
+    }
+
+    @Test
+    void whenTheControllerCannotBeMadeTheFlagIsReleasedAndNoTimerIsLeft() {
+        host.getMember("throwOn").execute("controller");
+        assertFalse(poll(), "no request was started");
+        assertFalse(inFlight());
+        assertEquals(0, count("timers"));
+        assertEquals(0, count("requests"));
+        assertEquals(1, count("warnings"));
+        assertEquals("sync controller", host.getMember("warnings").getArrayElement(0).asString());
+        host.getMember("throwOn").execute(page.eval("null"));
+        assertTrue(poll(), "polling goes on");
+    }
+
+    @Test
+    void whenTheTimerCannotBeSetTheFlagIsReleasedAndNoRequestIsMade() {
+        host.getMember("throwOn").execute("timer");
+        assertFalse(poll());
+        assertFalse(inFlight());
+        assertEquals(0, count("requests"));
+        assertEquals(1, count("warnings"));
+        host.getMember("throwOn").execute(page.eval("null"));
+        assertTrue(poll());
+    }
+
+    @Test
+    void whenFetchThrowsAtOnceTheFlagIsReleasedTheTimerClearedAndTheFailureReportedOnce() {
+        host.getMember("throwOn").execute("fetch");
+        assertFalse(poll());
+        assertFalse(inFlight());
+        assertEquals(1, count("timers"));
+        assertTrue(timerCleared(0), "the abort timer set before the throw is cleared");
+        assertEquals(1, count("warnings"));
+        assertEquals("sync fetch", host.getMember("warnings").getArrayElement(0).asString());
+        assertFalse(poll(), "still throwing");
+        assertEquals(1, count("warnings"), "reported once while it goes on");
+        assertFalse(inFlight());
+        host.getMember("throwOn").execute(page.eval("null"));
+        assertTrue(poll(), "polling goes on when it stops");
+        assertTrue(inFlight());
     }
 
     @Test

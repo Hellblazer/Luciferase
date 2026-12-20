@@ -22,14 +22,16 @@ import java.nio.charset.StandardCharsets;
  * them at its top level cannot be loaded here, so what the tests run is the modules that import nothing, with their
  * collaborators passed in as fakes (see {@code predator-prey-grid-boxes.js}).
  * <p>
- * One instance owns one context and closes it; open it in try-with-resources, one per test, so no engine outlives a test.
+ * One instance owns one context and closes it; open it in a test and close it there, so no engine outlives a test.
  * <p>
- * The engine runs interpreter-only, on every JDK. A GraalVM JDK whose patch level differs from the GraalJS artifacts
- * ({@code 25.0.3}) refuses to start the optimizing runtime; a JDK that is not GraalVM has none. So the class sets, before
- * any Truffle class loads, {@code truffle.TruffleRuntime} to {@code DefaultTruffleRuntime} (the fallback runtime, which
- * compiles nothing and checks no compiler version), and the engine option {@code engine.WarnInterpreterOnly=false}
- * (the fallback runtime would otherwise log a warning on every engine). {@code js.esm-eval-returns-exports=true} makes
- * evaluating a module give back its exports.
+ * The engine runs on Truffle's interpreter runtime, so the tests do not depend on the Graal version of the JDK they run
+ * on. The class sets, before any Truffle class loads, {@code truffle.TruffleRuntime} to {@code DefaultTruffleRuntime},
+ * and the engine option {@code engine.WarnInterpreterOnly=false} (the interpreter runtime would otherwise log a warning
+ * on every engine). {@code js.esm-eval-returns-exports=true} makes evaluating a module give back its exports. Run with
+ * GraalVM 25.0.1, 25.0.2 and 25.0.3 (the GraalJS artifacts are 25.0.3) on the test classpath; no non-Graal JDK was
+ * available to try. The constructor fails if the engine reports a runtime other than {@code Interpreted}, which happens
+ * when another test in the same JVM started Truffle before this class set the property: that fails loudly instead of
+ * running on the other runtime.
  */
 final class PageScript implements AutoCloseable {
 
@@ -37,10 +39,29 @@ final class PageScript implements AutoCloseable {
         System.setProperty("truffle.TruffleRuntime", "com.oracle.truffle.api.impl.DefaultTruffleRuntime");
     }
 
-    private final Context context = Context.newBuilder("js")
-                                           .option("engine.WarnInterpreterOnly", "false")
-                                           .option("js.esm-eval-returns-exports", "true")
-                                           .build();
+    /** What {@code Engine.getImplementationName()} reads on the interpreter runtime. */
+    static final String INTERPRETER_RUNTIME = "Interpreted";
+
+    private final Context context;
+
+    PageScript() {
+        var started = Context.newBuilder("js")
+                             .option("engine.WarnInterpreterOnly", "false")
+                             .option("js.esm-eval-returns-exports", "true")
+                             .build();
+        var runtime = started.getEngine().getImplementationName();
+        if (!INTERPRETER_RUNTIME.equals(runtime)) {
+            started.close();
+            throw new IllegalStateException("The page tests need the interpreter runtime but the engine runs '" + runtime
+                                            + "': Truffle was initialised in this JVM before PageScript set truffle.TruffleRuntime");
+        }
+        context = started;
+    }
+
+    /** The name of the runtime the engine runs on. */
+    String runtime() {
+        return context.getEngine().getImplementationName();
+    }
 
     /** Evaluates the ES module {@code web/<fileName>} from the classpath and returns its exports. */
     Value module(String fileName) {

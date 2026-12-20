@@ -314,11 +314,23 @@ class PredatorPreyGridStatusTest {
     }
 
     /**
-     * Text checks on the served files. They do not run the page; they pin what the JavaScript tests
-     * ({@link PredatorPreyGridPageBoxesTest}, {@link PredatorPreyGridPageStatusPollTest}) cannot reach: that the page
-     * script hands the tested module its collaborators (the checkbox, the abort controller, the 5 s timeout, the real
-     * timers) and calls it on a frame and on a socket close, and the legend's CSS width (the legend is CSS, which no
-     * JavaScript test sees).
+     * TEXT CHECKS on the served files; they do not run the page. The JavaScript tests ({@link PredatorPreyGridPageBoxesTest},
+     * {@link PredatorPreyGridPageStatusPollTest}) cover the module's behaviour with fakes, so what they cannot reach is the
+     * page script's wiring, and this test matches these lines of {@code predator-prey-grid.js} as text:
+     * <ul>
+     * <li>the import of {@code createEntityBoxes} and {@code createStatusPoller};
+     * <li>the reach checkbox passed as {@code toggle}, and {@code worldSize: () => worldSize};
+     * <li>the outline made as {@code new THREE.LineSegments(unitBoxEdges, new THREE.LineBasicMaterial(material))},
+     *     {@code scene.add} to show it, and {@code scene.remove} with {@code material.dispose()} to hide it;
+     * <li>{@code fetchFn: (url, options) => fetch(url, options)} and the {@code /api/status} url, so the signal the module
+     *     passes reaches {@code fetch};
+     * <li>the abort controller, {@code setTimeout} and {@code clearTimeout} passed as the poller's collaborators, the 5 s
+     *     timeout, and the poll started on {@code setInterval};
+     * <li>{@code entityBoxes.clear()} in the entity socket's close handler and {@code entityBoxes.update(...)} in its
+     *     message handler;
+     * </ul>
+     * and, in the HTML, the legend's CSS {@code max-width: 260px}. A mistake in the page script that these patterns do not
+     * match, such as a wrong DOM id in {@code render}, still breaks the page without failing a test.
      */
     @Test
     void theServedPageHandsTheTestedModuleItsCollaboratorsAndTheLegendIsNarrow() throws Exception {
@@ -331,18 +343,32 @@ class PredatorPreyGridStatusTest {
             assertTrue(legend.group().contains("max-width: 260px;"), "TEXT CHECK of the CSS, not a rendering: " + legend.group());
 
             var page = get(server.port(), "/predator-prey-grid.js").body();
-            assertTrue(page.contains("import { createEntityBoxes, createStatusPoller } from './predator-prey-grid-boxes.js';"),
-                       "the page runs the module the tests run");
-            assertTrue(page.contains("toggle: document.getElementById('toggle-reach'),"), "the checkbox is the source of the reach default");
-            assertTrue(page.contains("createAbortController: () => new AbortController(),")
-                       && page.contains("timeoutMs: STATUS_FETCH_TIMEOUT_MS")
-                       && page.contains("const STATUS_FETCH_TIMEOUT_MS = 5000;"),
-                       "the status fetch carries an abort signal and the 5 s timeout");
-            assertTrue(page.contains("setInterval(statusPoller.poll, STATUS_POLL_MS);"), "the poll runs on the interval");
+            var wiring = new String[] {
+                "import { createEntityBoxes, createStatusPoller } from './predator-prey-grid-boxes.js';",
+                "toggle: document.getElementById('toggle-reach'),",
+                "worldSize: () => worldSize,",
+                "createLines: (material) => new THREE.LineSegments(unitBoxEdges, new THREE.LineBasicMaterial(material)),",
+                "show: (lines) => scene.add(lines),",
+                "scene.remove(lines);",
+                "lines.material.dispose();",
+                "fetchFn: (url, options) => fetch(url, options),",
+                "url: `${window.location.protocol}//${window.location.host}/api/status`,",
+                "createAbortController: () => new AbortController(),",
+                "setTimer: (callback, ms) => setTimeout(callback, ms),",
+                "clearTimer: (timer) => clearTimeout(timer),",
+                "timeoutMs: STATUS_FETCH_TIMEOUT_MS",
+                "const STATUS_FETCH_TIMEOUT_MS = 5000;",
+                "setInterval(statusPoller.poll, STATUS_POLL_MS);"
+            };
+            for (var line : wiring) {
+                assertTrue(page.contains(line), "TEXT CHECK: the page script has the line " + line);
+            }
+            assertTrue(Pattern.compile("(?s)hide: \\(lines\\) => \\{\\s*scene\\.remove\\(lines\\);\\s*lines\\.material\\.dispose\\(\\);").matcher(page).find(),
+                       "TEXT CHECK: hiding an outline removes it from the scene and disposes its material");
             assertTrue(Pattern.compile("(?s)entityWs\\.onclose = \\(\\) => \\{[^}]*entityBoxes\\.clear\\(\\);").matcher(page).find(),
-                       "the entity socket's close clears the boxes");
+                       "TEXT CHECK: the entity socket's close clears the boxes");
             assertTrue(Pattern.compile("(?s)entityWs\\.onmessage = (?:(?!entityWs\\.onclose).)*?entityBoxes\\.update\\(data\\.entityBoxes\\);").matcher(page).find(),
-                       "a frame updates the boxes");
+                       "TEXT CHECK: a frame updates the boxes");
         } finally {
             server.stop();
         }

@@ -1107,30 +1107,26 @@ const entityBoxes = createEntityBoxes({
     // The checkbox is the one source of the default (unchecked in the HTML, autocomplete off), so the script cannot disagree with it.
     toggle: document.getElementById('toggle-reach'),
     worldSize: () => worldSize,
-    createLines: (color, opacity) => new THREE.LineSegments(
-        unitBoxEdges,
-        new THREE.LineBasicMaterial({ color: color, opacity: opacity, transparent: true, depthWrite: false })
-    ),
+    createLines: (material) => new THREE.LineSegments(unitBoxEdges, new THREE.LineBasicMaterial(material)),
     show: (lines) => scene.add(lines),
     hide: (lines) => {
         scene.remove(lines);
         lines.material.dispose();  // the geometry is shared and stays
-    },
-    place: (lines, placement) => {
-        lines.position.set(placement.cx, placement.cy, placement.cz);
-        lines.scale.set(placement.sx, placement.sy, placement.sz);
     }
 });
 
 // The demo's counters (GET /api/status), polled once a second: the leaves' ghosts and refused splits, and the
-// run's refusals. Rows are built by statusRows() from the JSON; a failed poll leaves the last rows as they were.
+// run's refusals. The poller (predator-prey-grid-boxes.js) builds the rows with statusRows() and hands them to render below;
+// a failed poll leaves the last rows as they were.
 const STATUS_POLL_MS = 1000;
 // A request that never answers is aborted after this long, so a poll is not stuck for good and polling goes on. It is
 // longer than the poll interval: a slow answer is still taken, a missing one is given up on.
 const STATUS_FETCH_TIMEOUT_MS = 5000;
 
 const statusPoller = createStatusPoller({
-    fetchStatus: (signal) => fetch(`${window.location.protocol}//${window.location.host}/api/status`, { signal: signal }),
+    // fetch is called as a call: handed over by value it loses its window and throws "Illegal invocation".
+    fetchFn: (url, options) => fetch(url, options),
+    url: `${window.location.protocol}//${window.location.host}/api/status`,
     render: (rows) => {
         const container = document.getElementById('status-rows');
         container.innerHTML = '';
