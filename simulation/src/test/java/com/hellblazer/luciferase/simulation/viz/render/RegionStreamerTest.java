@@ -1263,7 +1263,7 @@ class RegionStreamerTest {
 
     /** A streamer over a real cache and region manager, with N cached regions all visible to the client. */
     private static class StreamingFixture {
-        final TestClock clock = new TestClock();
+        final TestClock clock = new TestClock(1_000_000L);
         // No pinned cap: these tests count pins of a few 1 KB regions in a 2 KB cache, and are not about the cap.
         final RegionCache cache = new RegionCache(2_000, java.time.Duration.ofMinutes(5),
                                                   com.github.benmanes.caffeine.cache.Ticker.systemTicker(), Long.MAX_VALUE);

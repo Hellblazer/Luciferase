@@ -22,6 +22,7 @@
              child module declares its own surefire <configuration>. -->
         <test.excluded.groups>performance</test.excluded.groups>
         <logback.version>1.5.13</logback.version>
+        <jetty.version>11.0.23</jetty.version>
         <grpc.version>1.77.0</grpc.version>
         <protobuf.version>4.28.3</protobuf.version>
         <javafx.version>${java.target.version}</javafx.version>
@@ -33,7 +34,6 @@
         <lwjgl.natives>natives-linux</lwjgl.natives>
         <gpu-support.version>1.0.8</gpu-support.version>
         <javalin.version>6.3.0</javalin.version>
-        <jetty.version>11.0.23</jetty.version>
         <graalvm.polyglot.version>25.0.3</graalvm.polyglot.version>
         <test.forks>15</test.forks>
         <!-- One version for surefire and failsafe (simulation). -->
@@ -446,11 +446,6 @@
                 <version>${javalin.version}</version>
                 <scope>test</scope>
             </dependency>
-            <dependency>
-                <groupId>org.eclipse.jetty</groupId>
-                <artifactId>jetty-server</artifactId>
-                <version>${jetty.version}</version>
-            </dependency>
 
             <!-- GraalJS from JUnit: runs the demo page's ES modules in the simulation tests (TEST_FRAMEWORK_GUIDE.md) -->
             <dependency>
@@ -475,6 +470,15 @@
                 <groupId>com.fasterxml.jackson.datatype</groupId>
                 <artifactId>jackson-datatype-jsr310</artifactId>
                 <version>2.17.2</version>
+            </dependency>
+
+            <!-- Jetty: simulation's REST/WebSocket server code imports these directly. The versions are
+                 the ones Javalin 6.3.0 already resolved; declared here so dependency:analyze can see
+                 the direct use. -->
+            <dependency>
+                <groupId>org.eclipse.jetty</groupId>
+                <artifactId>jetty-server</artifactId>
+                <version>${jetty.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>
