@@ -48,7 +48,7 @@ check "a new failing test is reported, exit 0 by default" 0 "NEW FAILING: x.T.f"
 check "a new failing test fails with --fail" 1 "NEW FAILING: x.T.f" --root "$r4" --baseline "$tmp/base.json" --fail
 
 r5="$tmp/r5"; report "$r5" m "$(ok_t a 1.0)" "$(ok_t g 1.0)"
-check "new and missing tests are counted" 0 "1 test(s) not in the baseline, 3 baseline test(s) not run" --root "$r5" --baseline "$tmp/base.json"
+check "new and missing tests are counted" 0 "1 test(s) not in the baseline, 3 baseline test(s) not run" --root "$r5" --baseline "$tmp/base.json" --min-executed 1
 
 # the executed minimum
 r6="$tmp/r6"; report "$r6" m "$(skip_t a)" "$(skip_t b)"
@@ -74,6 +74,26 @@ check "baseline without a tests object" 2 "cannot read baseline" --root "$r1" --
 r8="$tmp/r8"; mkdir -p "$r8/m/target/surefire-reports"; echo '<testsuite' > "$r8/m/target/surefire-reports/TEST-x.xml"
 check "unparseable report" 2 "cannot read" --root "$r8" --baseline "$tmp/base.json"
 check "--help works" 0 "--min-executed" --help
+
+# the executed minimum defaults from the baseline: ceil(0.9 * its test count)
+big="$tmp/big"; mkdir -p "$big"
+{ echo '{"about": "x", "tests": {'; for i in $(seq 1 499); do echo "\"x.T.t$i\": 1.0,"; done; echo '"x.T.t500": 1.0}, "failing": []}'; } > "$tmp/big-base.json"
+r9="$tmp/r9"; report "$r9" m "$(ok_t t1 1.0)"
+check "1 test against a baseline of 500 fails by default" 1 "fewer than the minimum 450 (90 percent of the baseline's 500)" --root "$r9" --baseline "$tmp/big-base.json"
+check "1 test against a baseline of 500 fails with --fail too" 1 "fewer than the minimum 450" --root "$r9" --baseline "$tmp/big-base.json" --fail
+check "an explicit --min-executed overrides the default" 0 "findings: none" --root "$r9" --baseline "$tmp/big-base.json" --min-executed 1 --fail
+ten="$tmp/ten-base.json"; { echo '{"tests": {'; for i in $(seq 1 9); do echo "\"x.T.t$i\": 1.0,"; done; echo '"x.T.t10": 1.0}}'; } > "$ten"
+r10="$tmp/r10"; report "$r10" m "$(ok_t t1 1.0)" "$(ok_t t2 1.0)" "$(ok_t t3 1.0)" "$(ok_t t4 1.0)" "$(ok_t t5 1.0)" "$(ok_t t6 1.0)" "$(ok_t t7 1.0)" "$(ok_t t8 1.0)" "$(ok_t t9 1.0)"
+check "9 of 10 is exactly 90 percent and passes" 0 "findings: none" --root "$r10" --baseline "$ten" --fail
+r11="$tmp/r11"; report "$r11" m "$(ok_t t1 1.0)" "$(ok_t t2 1.0)" "$(ok_t t3 1.0)" "$(ok_t t4 1.0)" "$(ok_t t5 1.0)" "$(ok_t t6 1.0)" "$(ok_t t7 1.0)" "$(ok_t t8 1.0)"
+check "8 of 10 fails" 1 "fewer than the minimum 9" --root "$r11" --baseline "$ten"
+
+# surefire writes a time of 1000 s or more with a thousands separator
+r12="$tmp/r12"; report "$r12" m "$(ok_t slow '1,234.5')"
+check "a time with a thousands separator is read" 0 "wrote $tmp/base12.json: 1 tests" --root "$r12" --write-baseline "$tmp/base12.json"
+if grep -q '"x.T.slow": 1234.5' "$tmp/base12.json"; then pass=$((pass + 1)); echo "ok - 1,234.5 is stored as 1234.5"; else bad=$((bad + 1)); echo "not ok - 1,234.5 not stored as 1234.5"; cat "$tmp/base12.json"; fi
+r13="$tmp/r13"; report "$r13" m "$(ok_t slow '2,500.0')"
+check "a thousands-separator time against a baseline is compared" 0 "SLOWER: x.T.slow: 1234.500 s -> 2500.000 s" --root "$r13" --baseline "$tmp/base12.json"
 
 echo "$pass passed, $bad failed"
 [ "$bad" -eq 0 ] && [ "$pass" -ge 20 ]

@@ -14,9 +14,11 @@ Reports: every DIR/**/target/surefire-reports/TEST-*.xml. A test is identified a
 classname.name. A test is EXECUTED when its testcase has no <skipped> child.
 
 Checks
-  executed    fewer than --min-executed executed tests (default 1) exits 1 whatever --fail says:
-              a run that executed nothing, or far less than the baseline, verified nothing and is
-              not a report. Give the count the baseline run had.
+  executed    fewer than --min-executed executed tests exits 1 whatever --fail says: a run that
+              executed nothing, or far less than the baseline, verified nothing and is not a report.
+              The default is 1 without --baseline, and with --baseline ceil(0.9 * the baseline's
+              test count), so a run of 1 test against a baseline of 500 fails. Pass --min-executed
+              to set it yourself (a deliberately narrower run needs a smaller number).
   failing     an executed test with a <failure> or <error> child. Reported always; a test that
               also failed in the baseline is "known", any other is "new".
   slower      a test in both runs whose time exceeds the baseline by more than --tolerance
@@ -37,9 +39,24 @@ its "about" text.
 """
 import argparse
 import json
+import math
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+
+def parse_seconds(text):
+    """Surefire writes a time of 1000 s or more with a thousands separator, as 1,234.5."""
+    return float((text or "0").replace(",", "") or 0)
+
+
+def read_baseline(path):
+    try:
+        doc = json.loads(Path(path).read_text())
+        return doc["tests"], set(doc.get("failing", []))
+    except (OSError, ValueError, KeyError) as e:
+        print(f"ERROR: cannot read baseline {path}: {e}", file=sys.stderr)
+        return None
 
 
 def read_reports(root):
@@ -57,7 +74,7 @@ def read_reports(root):
             if "skipped" in kids:
                 skipped += 1
                 continue
-            tests[tid] = tests.get(tid, 0.0) + float(case.get("time", "0") or 0)
+            tests[tid] = tests.get(tid, 0.0) + parse_seconds(case.get("time"))
             if kids & {"failure", "error"}:
                 failing.add(tid)
     return tests, failing, skipped, files
@@ -68,7 +85,8 @@ def main(argv):
     ap.add_argument("--root", default=".", help="directory searched for target/surefire-reports")
     ap.add_argument("--baseline", help="baseline JSON file")
     ap.add_argument("--write-baseline", metavar="FILE", help="write this run as the baseline")
-    ap.add_argument("--min-executed", type=int, default=1)
+    ap.add_argument("--min-executed", type=int, default=None,
+                    help="fewest executed tests accepted; default 1, or 90 percent of the baseline's tests")
     ap.add_argument("--tolerance", type=float, default=0.5)
     ap.add_argument("--min-delta", type=float, default=0.25)
     ap.add_argument("--fail", action="store_true", help="exit 1 on a new failing or a slower test")
@@ -77,9 +95,18 @@ def main(argv):
     tests, failing, skipped, files = read_reports(a.root)
     print(f"perf-baseline: {files} report file(s), {len(tests)} executed, {skipped} skipped, {len(failing)} failing")
 
-    if len(tests) < a.min_executed:
-        print(f"FAIL: {len(tests)} test(s) executed, fewer than the minimum {a.min_executed}: "
-              "the run verified nothing (wrong profile, no reports, or every test skipped)")
+    base = None
+    if a.baseline and not a.write_baseline:
+        base = read_baseline(a.baseline)
+        if base is None:
+            return 2
+    min_executed = a.min_executed
+    if min_executed is None:
+        min_executed = max(1, math.ceil(0.9 * len(base[0]))) if base else 1
+    if len(tests) < min_executed:
+        print(f"FAIL: {len(tests)} test(s) executed, fewer than the minimum {min_executed}"
+              + (f" (90 percent of the baseline's {len(base[0])})" if a.min_executed is None and base else "")
+              + ": the run verified nothing (wrong profile, no reports, or every test skipped)")
         return 1
 
     if a.write_baseline:
@@ -90,14 +117,6 @@ def main(argv):
         print(f"wrote {a.write_baseline}: {len(tests)} tests, {len(failing)} failing")
         return 0
 
-    base = None
-    if a.baseline:
-        try:
-            base = json.loads(Path(a.baseline).read_text())
-            base_tests, base_failing = base["tests"], set(base.get("failing", []))
-        except (OSError, ValueError, KeyError) as e:
-            print(f"ERROR: cannot read baseline {a.baseline}: {e}", file=sys.stderr)
-            return 2
     if base is None:
         print("no baseline given: failing tests only")
         if a.fail:
@@ -107,12 +126,13 @@ def main(argv):
             print(f"  failing: {t}")
         return 0
 
+    base_tests, base_failing = base
     new_failing = sorted(failing - base_failing)
     known_failing = sorted(failing & base_failing)
     slower = []
     for t, secs in tests.items():
         if t in base_tests:
-            was = float(base_tests[t])
+            was = parse_seconds(str(base_tests[t]))
             if secs > was * (1 + a.tolerance) and secs - was > a.min_delta:
                 slower.append((t, was, secs))
     slower.sort(key=lambda x: x[2] - x[1], reverse=True)
