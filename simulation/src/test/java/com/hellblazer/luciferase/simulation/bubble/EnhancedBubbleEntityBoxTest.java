@@ -136,6 +136,32 @@ class EnhancedBubbleEntityBoxTest {
         }
     }
 
+    /** R is taken with the box: zero before a snapshot and for an empty one, and the snapshot's until the next. */
+    @Test
+    void sensingReachIsTheLargestRadiusOfTheSnapshotAndFixedUntilTheNext() {
+        try (var b = bubble()) {
+            assertEquals(0f, b.sensingReach());
+            b.putRecord(record("a", 10f, 10f, 10f));   // radius 42
+            assertEquals(0f, b.sensingReach(), "not before a snapshot");
+            snapshot(b);
+            assertEquals(42f, b.sensingReach());
+
+            b.putRecord(new EntityRecord("big", new Point3f(1f, 1f, 1f), EntityType.PREDATOR, 0L, new Vector3f(),
+                                         EntityType.PREDATOR, 45f));
+            assertEquals(42f, b.sensingReach(), "an entity added since does not count");
+            snapshot(b);
+            assertEquals(45f, b.sensingReach());
+
+            b.removeEntity("big");
+            assertEquals(45f, b.sensingReach(), "an entity removed since still counts");
+            snapshot(b);
+            assertEquals(42f, b.sensingReach());
+            b.removeEntity("a");
+            snapshot(b);
+            assertEquals(0f, b.sensingReach(), "an empty snapshot has no R");
+        }
+    }
+
     /** Test Plan scenario 9, first half: the last entity leaves; the entity box is empty and nothing throws. */
     @Test
     void whenTheLastEntityLeavesTheBoxIsEmptyAndNothingThrows() {

@@ -143,6 +143,7 @@
             backdrop-filter: blur(10px);
             border: 1px solid rgba(96, 165, 250, 0.3);
             min-width: 200px;
+            max-width: 260px;
         }
 
         .legend h3 {
@@ -448,7 +449,7 @@
         <button id="btn-toggle-bubbles">Toggle Bubbles</button>
         <button id="btn-toggle-grid">Toggle Grid</button>
         <label id="reach-toggle-label" title="Reach is each box grown by R, the largest sensing radius of its entities. It covers more than the ghost set.">
-            <input type="checkbox" id="toggle-reach"> Show reach (an explanation, not the ghost set)
+            <input type="checkbox" id="toggle-reach" autocomplete="off"> Show reach (an explanation, not the ghost set)
         </label>
         <button id="btn-record">🔴 Record Canvas</button>
         <button id="btn-stop-record">⏹ Stop</button>
@@ -467,7 +468,7 @@
             <span>Predators (Pack Hunting)</span>
         </div>
         <div class="legend-item" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,0.1);">
-            <span style="font-size: 11px; color: #666;">Faint outlines are the leaves of the tetrahedral subdivision; the bright boxes are each leaf's entity box, the tight box around the entities it owned at its last snapshot (one tick behind the apply phase). The yellow boxes, behind the toggle, are the reach.</span>
+            <span style="font-size: 11px; color: #666;">Faint outlines: leaves. White boxes: each leaf's entity box, one tick behind the moves. Orange boxes: reach, when shown.</span>
         </div>
     </div>
 

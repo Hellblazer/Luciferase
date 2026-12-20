@@ -88,6 +88,7 @@ public final class BubbleSnapshot implements Perception.Source {
     private final UUID ownerId;
     private final List<EntityRecord> records;
     private final EntityBox entityBox;
+    private final float sensingReach;
     private final float cellSide;
     private final double originX;
     private final double originY;
@@ -102,6 +103,7 @@ public final class BubbleSnapshot implements Perception.Source {
         this.records = Collections.unmodifiableList(records);
         double lowX = Double.POSITIVE_INFINITY, lowY = Double.POSITIVE_INFINITY, lowZ = Double.POSITIVE_INFINITY;
         double highX = Double.NEGATIVE_INFINITY, highY = Double.NEGATIVE_INFINITY, highZ = Double.NEGATIVE_INFINITY;
+        float reach = 0f;
         for (var r : records) {
             var p = r.position();
             if (!Float.isFinite(p.x) || !Float.isFinite(p.y) || !Float.isFinite(p.z)) {
@@ -117,7 +119,9 @@ public final class BubbleSnapshot implements Perception.Source {
             highX = Math.max(highX, p.x);
             highY = Math.max(highY, p.y);
             highZ = Math.max(highZ, p.z);
+            reach = Math.max(reach, r.sensingRadius());
         }
+        this.sensingReach = reach;
         this.entityBox = records.isEmpty() ? EntityBox.EMPTY
                                            : EntityBox.of(new Point3f((float) lowX, (float) lowY, (float) lowZ),
                                                           new Point3f((float) highX, (float) highY, (float) highZ));
@@ -215,6 +219,14 @@ public final class BubbleSnapshot implements Perception.Source {
      */
     public EntityBox entityBox() {
         return entityBox;
+    }
+
+    /**
+     * R of this snapshot (RDR-024): the largest sensing radius of the frozen records, found in the same pass as
+     * {@link #entityBox()}; 0 when there are no records.
+     */
+    public float sensingReach() {
+        return sensingReach;
     }
 
     /** The number of frozen records. */

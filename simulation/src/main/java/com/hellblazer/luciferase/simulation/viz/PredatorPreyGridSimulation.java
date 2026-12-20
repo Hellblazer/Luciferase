@@ -718,10 +718,9 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
                 continue;
             }
             var leaf = Tet.tetrahedron(snapshot.key());
-            float radius = 0f;
+            float radius = snapshot.bubble().sensingReach(); // R, recorded with the box from the same snapshot
             double leafSlack = 0.0;
             for (var r : snapshot.frozen().records()) {
-                radius = Math.max(radius, r.sensingRadius());
                 // Zero for an entity inside the leaf, which every entity is unless a split gave it to its nearest child.
                 leafSlack = Math.max(leafSlack, TetPointDistance.distance(leaf, r.position().x, r.position().y, r.position().z));
             }

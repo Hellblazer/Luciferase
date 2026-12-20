@@ -717,6 +717,7 @@ function connectWebSockets() {
 
     entityWs.onclose = () => {
         console.log('Entity WebSocket disconnected');
+        updateEntityBoxes(undefined);  // the boxes would otherwise stay on screen, frozen
         updateStatus(false);
         attemptReconnect();
     };
@@ -1103,11 +1104,12 @@ function updateEntities(entities) {
 // box grown by R, is drawn only when the toggle is on: it is an explanation of where ghosts come from and it covers
 // more space than the ghost set does, because the ghost rule also looks at each receiving leaf and its entities.
 const ENTITY_BOX_COLOR = 0xffffff;
-const REACH_COLOR = 0xffd166;
+const REACH_COLOR = 0xff7a00;  // saturated orange: clearly not the white of the entity boxes
 const MIN_BOX_EDGE_FRACTION = 0.004;  // a box around one entity or a flat group is drawn at least this fraction of the world
 const unitBoxEdges = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
 const entityBoxObjects = new Map();   // bubble id -> { box, reach }
-let reachVisible = false;
+// The checkbox is the one source of the default (unchecked in the HTML, autocomplete off), so the script cannot disagree with it.
+let reachVisible = document.getElementById('toggle-reach').checked;
 
 function createBoxLines(color, opacity) {
     return new THREE.LineSegments(
@@ -1141,7 +1143,7 @@ function updateEntityBoxes(entityBoxes) {
         live.add(entry.id);
         let objects = entityBoxObjects.get(entry.id);
         if (!objects) {
-            objects = { box: createBoxLines(ENTITY_BOX_COLOR, 0.95), reach: createBoxLines(REACH_COLOR, 0.45) };
+            objects = { box: createBoxLines(ENTITY_BOX_COLOR, 0.95), reach: createBoxLines(REACH_COLOR, 0.9) };
             scene.add(objects.box);
             scene.add(objects.reach);
             entityBoxObjects.set(entry.id, objects);
@@ -1168,11 +1170,18 @@ document.getElementById('toggle-reach').addEventListener('change', (event) => {
 // The demo's counters (GET /api/status), polled once a second: the leaves' ghosts and refused splits, and the
 // run's refusals. Rows are built by statusRows() from the JSON; a failed poll leaves the last rows as they were.
 const STATUS_POLL_MS = 1000;
+let statusPollInFlight = false;   // a poll is skipped while the previous fetch has not answered
+let statusPollFailing = false;    // a failure is logged once, until a poll succeeds again
 
 function refreshStatus() {
+    if (statusPollInFlight) {
+        return;
+    }
+    statusPollInFlight = true;
     fetch(`${window.location.protocol}//${window.location.host}/api/status`)
         .then(response => response.ok ? response.json() : null)
         .then(status => {
+            statusPollFailing = false;
             if (!status) {
                 return;
             }
@@ -1192,7 +1201,15 @@ function refreshStatus() {
                 container.appendChild(row);
             });
         })
-        .catch(error => console.warn('Status poll failed:', error));
+        .catch(error => {
+            if (!statusPollFailing) {
+                console.warn('Status poll failed (logged once until it recovers):', error);
+            }
+            statusPollFailing = true;
+        })
+        .finally(() => {
+            statusPollInFlight = false;
+        });
 }
 setInterval(refreshStatus, STATUS_POLL_MS);
 

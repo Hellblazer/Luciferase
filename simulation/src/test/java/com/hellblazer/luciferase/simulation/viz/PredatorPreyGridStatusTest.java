@@ -243,6 +243,40 @@ class PredatorPreyGridStatusTest {
         }
     }
 
+    /**
+     * A leaf that was refused by the clearance check and is then removed by a collapse loses its count at the next
+     * topology check: the status lists the leaves of the grid and the counts do not outlive them.
+     */
+    @Test
+    void aLeafsRefusalCountGoesWhenTheLeafIsRemoved() {
+        // A world of 256: the base leaves (edge 256) split into children (edge 128, clearance 73.9 above R_max 45), and a
+        // crowded child cannot split again (edge 64, clearance 36.95). Two refinement levels are allowed, so it is refused.
+        var crowded = new PredatorPreyGridSimulation.Config(7L, 256f, 1, 80, 0, 0, 40, 16, 10, 20, 2, 40);
+        try (var sim = new PredatorPreyGridSimulation(crowded)) {
+            com.hellblazer.luciferase.simulation.bubble.EnhancedBubble refused = null;
+            for (int t = 1; t <= 80 && refused == null; t++) {
+                sim.tick();
+                for (var bubble : sim.grid().getAllBubbles()) {
+                    if (sim.splitsRefusedByClearance(bubble.id()) > 0) {
+                        refused = bubble;
+                    }
+                }
+            }
+            assertNotNull(refused, "a crowded child was refused");
+            assertTrue(sim.splitsSucceeded() >= 1);
+            var id = refused.id();
+            var result = sim.executor().execute(new com.hellblazer.luciferase.simulation.topology.CollapseProposal(
+                java.util.UUID.randomUUID(), id, com.hellblazer.delos.cryptography.DigestAlgorithm.DEFAULT.getOrigin(), 1L));
+            assertTrue(result.success(), "the collapse of its sibling set: " + result.message());
+            assertNull(sim.grid().getBubbleById(id), "the leaf is gone");
+            assertTrue(sim.splitsRefusedByClearance(id) > 0, "its count stays until the next topology check");
+            for (int t = 0; t < crowded.topologyCheckInterval(); t++) {
+                sim.tick();
+            }
+            assertEquals(0L, sim.splitsRefusedByClearance(id), "and is gone after it");
+        }
+    }
+
     private static final Pattern REACH_TOGGLE = Pattern.compile("<input[^>]*\\bid=\"toggle-reach\"[^>]*>");
 
     /** The served page has a reach toggle that is off by default and says reach is an explanation, not the ghost set. */
@@ -258,6 +292,7 @@ class PredatorPreyGridStatusTest {
             assertTrue(toggle.find(), "an input with id toggle-reach");
             assertTrue(toggle.group().contains("type=\"checkbox\""), toggle.group());
             assertFalse(toggle.group().contains("checked"), "off by default: " + toggle.group());
+            assertTrue(toggle.group().contains("autocomplete=\"off\""), "a browser does not restore its state: " + toggle.group());
             assertFalse(REACH_TOGGLE.matcher(html).results().count() > 1, "one toggle");
             var label = html.substring(html.lastIndexOf("<label", toggle.start()), html.indexOf("</label>", toggle.end()));
             assertTrue(label.toLowerCase().contains("explanation") && label.toLowerCase().contains("not the ghost set"), label);
@@ -266,7 +301,14 @@ class PredatorPreyGridStatusTest {
             assertEquals(200, script.statusCode());
             assertTrue(script.body().contains("entityBoxes"), "the page reads the frame's boxes");
             assertTrue(script.body().contains("toggle-reach"), "and wires the toggle");
-            assertFalse(script.body().contains("https://") && script.body().contains("import(") , "no import from the network");
+            // The script's default for the reach is the checkbox's own state, and nothing in it sets the reach on by itself.
+            assertTrue(script.body().contains("let reachVisible = document.getElementById('toggle-reach').checked;"),
+                       "the script reads the default from the checkbox");
+            assertFalse(Pattern.compile("reachVisible\\s*=\\s*true").matcher(script.body()).find(), "no script path turns the reach on");
+            assertFalse(Pattern.compile("\\bimport\\s[^;]*from\\s*['\"]https?:").matcher(script.body()).find(),
+                        "the page imports nothing from the network by itself (Three.js comes through the import map)");
+            assertFalse(Pattern.compile("(?m)^\\s*import\\b").matcher(get(server.port(), "/predator-prey-grid-boxes.js").body()).find(),
+                        "the pure module imports nothing");
             var boxes = get(server.port(), "/predator-prey-grid-boxes.js");
             assertEquals(200, boxes.statusCode());
             assertTrue(boxes.body().contains("export function boxPlacement"), "the pure functions are served");

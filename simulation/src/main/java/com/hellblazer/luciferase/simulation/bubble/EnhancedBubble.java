@@ -95,6 +95,12 @@ public class EnhancedBubble implements AutoCloseable {
     private volatile EntityBox entityBox = EntityBox.EMPTY;
 
     /**
+     * R of the last snapshot taken of this bubble ({@link #recordSnapshot}): the largest sensing radius of the records
+     * the {@link #entityBox} was built from; 0 until the first snapshot and for an empty one.
+     */
+    private volatile float sensingReach;
+
+    /**
      * Create an enhanced bubble with spatial indexing and monitoring.
      * This constructor creates and owns its own RealTimeController.
      *
@@ -238,17 +244,21 @@ public class EnhancedBubble implements AutoCloseable {
      * <p>
      * <b>It is the box taken at this bubble's last snapshot, and nothing newer.</b> It is computed at the snapshot,
      * from the snapshot's positions, and does not follow a move, an add, a take or a split that happens afterwards;
-     * it changes only when {@link #recordSnapshot} is called with the next snapshot. In the demo's tick that is
-     * once, at the start of the tick, so after the tick's apply phase the box lags the positions by one tick.
+     * it changes only when {@link #recordSnapshot} is called with the next snapshot. The demo records a snapshot of
+     * every leaf at the start of each tick, of every leaf it has spawned into at construction, and of every leaf a
+     * split or collapse made when the topology phase ends. After the tick's apply phase an older leaf's box therefore
+     * lags its positions by one tick.
      * <p>
-     * <b>EMPTY does not always mean "owns nothing".</b> The box is {@link EntityBox#EMPTY} (it is never null, and
-     * this call never throws) in three cases: the bubble owned nothing at its last snapshot; no snapshot of it has
-     * been taken yet; and entities have come to the bubble since its last snapshot (a move in the apply phase, an
-     * add). The demo takes a snapshot of every leaf it has spawned into, at construction, and of every leaf a split or
-     * collapse made, when the topology phase ends, so no demo leaf is EMPTY for lack of a snapshot. A leaf that was
-     * empty at the tick's snapshot and took its first entity in the apply phase is still EMPTY at the tick hook, as
-     * every box lags the apply phase by one tick. A reader that must know whether the bubble holds entities compares
-     * {@link #entityCount()}; a caller that makes a leaf another way has no snapshot of it until it records one.
+     * <b>The box can be stale in two ways, and the demo leaves both until the next snapshot.</b>
+     * <ul>
+     *   <li>Empty at the snapshot, populated since (an entity moved in, or was added): the box is
+     *       {@link EntityBox#EMPTY} although the bubble holds entities.</li>
+     *   <li>Populated at the snapshot, emptied since (its entities moved out, or were taken): the box is still the
+     *       non-empty box of the snapshot although the bubble holds nothing.</li>
+     * </ul>
+     * The box is also EMPTY when no snapshot of the bubble has been taken. A reader that must know whether the bubble
+     * holds entities now compares {@link #entityCount()}; a caller that makes a leaf another way has no snapshot of it
+     * until it records one.
      * <p>
      * <b>Not {@link #bounds()}.</b> {@code bounds()} is a box in RDG coordinates, which is skewed in Cartesian
      * space, and is rebuilt from the live positions on read; its values and readers are unchanged by this method.
@@ -261,7 +271,19 @@ public class EnhancedBubble implements AutoCloseable {
     }
 
     /**
-     * Takes the entity box of {@code snapshot} as this bubble's entity box until the next call. The snapshot itself
+     * R of this bubble as of its last snapshot: the largest sensing radius of the records the {@link #entityBox()}
+     * was built from, 0 for an empty snapshot and before the first one. It is set by {@link #recordSnapshot} beside the
+     * box and is stale in the same ways: an entity that moved in since carries no weight here, and one that moved out
+     * still does.
+     *
+     * @return R, zero or greater
+     */
+    public float sensingReach() {
+        return sensingReach;
+    }
+
+    /**
+     * Takes the entity box and R of {@code snapshot} as this bubble's entity box and R until the next call. The snapshot itself
      * is not kept: a caller that needs it later holds it. A snapshot that could not be built (a record with a
      * non-finite position or velocity makes the build throw) never reaches this method, so the previous box stays.
      *
@@ -277,6 +299,7 @@ public class EnhancedBubble implements AutoCloseable {
                                                                              : "bubble " + snapshot.ownerId()));
         }
         entityBox = snapshot.entityBox();
+        sensingReach = snapshot.sensingReach();
     }
 
     /**

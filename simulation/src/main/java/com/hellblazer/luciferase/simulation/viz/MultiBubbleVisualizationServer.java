@@ -345,16 +345,18 @@ public class MultiBubbleVisualizationServer {
      * each bubble of the current list. An entry is {@code {"id":bubbleId,"empty":true}} when the bubble's
      * {@link EnhancedBubble#entityBox()} is empty, with no corner numbers (the empty box has infinite corners, which
      * JSON cannot hold), and otherwise {@code {"id":bubbleId,"empty":false,"min":{x,y,z},"max":{x,y,z},"r":R}}: the
-     * box's corners and R, the largest sensing radius of the entities the bubble holds. The reach of the bubble is that
-     * box grown by R; it is not sent.
+     * box's corners and R, which is {@link EnhancedBubble#sensingReach()}, the largest sensing radius of the entities
+     * the box was built from. The reach of the bubble is that box grown by R; it is not sent.
      * <p>
-     * <b>How current the boxes are.</b> A box is the one taken at the bubble's last snapshot, so unless the caller
-     * records a snapshot afterwards it lags the entities' positions by the moves made since: in the demo, by the
-     * tick's apply phase. "Empty" means the box is empty at this publish, read once for the entry, and does not mean
-     * the bubble holds no entity: a bubble that took its first entity in the apply phase of this tick still has the
-     * empty box. The caller says when the boxes are taken; the demo takes the box of a leaf made by a split or
-     * collapse before it publishes. Call from the thread that ticks, as for {@link #publishEntityFrame()}: the
-     * boxes and the entities are read on the calling thread.
+     * <b>How current the boxes are.</b> Box and R are the ones recorded at the bubble's last snapshot, not read from
+     * the entities, so they agree with each other and with the advert the bubble sent that tick. They lag the entities
+     * by the moves made since, and the frame shows two stale cases of an older leaf as they are: a leaf that was empty
+     * at its snapshot and took entities in the apply phase is sent as {@code {"empty":true}} (its entities are in
+     * {@code entities} under its {@code bubbleId}); a leaf emptied by the apply phase keeps its non-empty box and R
+     * until the next snapshot. "Empty" never means "holds no entity", only that the box is empty at this publish,
+     * read once for the entry. The demo records a snapshot of a leaf a split or collapse made before it publishes, so
+     * such a leaf is not sent as empty while it holds entities. Call from the thread that ticks, as for
+     * {@link #publishEntityFrame()}: the entities are read on the calling thread.
      */
     public void publishEntityFrame(long tick) {
         publishFrame(tick);
@@ -630,7 +632,7 @@ public class MultiBubbleVisualizationServer {
     /**
      * The entity frame for {@code bubbles}: every entity once, and one entity-box entry per bubble (see
      * {@link #publishEntityFrame(long)}). Each bubble's records are read once, and its box is read once, so the entry
-     * for a bubble is one value: "empty" and the corners come from the same read.
+     * for a bubble is one value: "empty" and the corners come from the same read, and R comes from the snapshot.
      */
     private String frameToJson(List<EnhancedBubble> bubbles, Long tick) {
         var entities = new StringBuilder();
@@ -640,7 +642,6 @@ public class MultiBubbleVisualizationServer {
             var bubble = bubbles.get(i);
             var records = bubble.getAllEntityRecords();
             var box = bubble.entityBox(); // one read: the entry below is this value
-            float radius = 0f;
             for (var record : records) {
                 if (!firstEntity) entities.append(",");
                 firstEntity = false;
@@ -651,12 +652,11 @@ public class MultiBubbleVisualizationServer {
                         .append("\"z\":").append(record.position().z).append(",")
                         .append("\"type\":\"").append(type).append("\",")
                         .append("\"bubbleId\":\"").append(bubble.id()).append("\"}");
-                // A radius is never negative or NaN (EntityRecord refuses both); an infinite one is left out of R
-                // because JSON cannot hold it.
-                if (Float.isFinite(record.sensingRadius())) {
-                    radius = Math.max(radius, record.sensingRadius());
-                }
             }
+            // R as recorded with the box. It is never negative or NaN; an infinite one is sent as 0 because JSON
+            // cannot hold it.
+            float reach = bubble.sensingReach();
+            float radius = Float.isFinite(reach) ? reach : 0f;
             if (i > 0) boxes.append(",");
             boxes.append("{\"id\":\"").append(bubble.id()).append("\",");
             if (box.empty()) {

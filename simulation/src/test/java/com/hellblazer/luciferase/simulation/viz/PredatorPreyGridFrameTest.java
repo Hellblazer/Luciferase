@@ -10,11 +10,16 @@ package com.hellblazer.luciferase.simulation.viz;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
+import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.simulation.ghost.EntityBox;
+import com.hellblazer.luciferase.simulation.viz.PredatorPreyGridSimulation.Phase;
+import com.hellblazer.luciferase.simulation.viz.PredatorPreyGridSimulation.PhaseListener;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -45,6 +50,39 @@ class PredatorPreyGridFrameTest {
             r = Math.max(r, record.sensingRadius());
         }
         return r;
+    }
+
+    /** Box and R of one bubble's records at one instant, computed by the test from the records themselves. */
+    private record Extent(EntityBox box, float r) {
+        static Extent of(EnhancedBubble bubble) {
+            return new Extent(tightBoxOfLiveRecords(bubble), radiusOf(bubble));
+        }
+    }
+
+    /** Writes down, when the snapshot phase ends and nothing has moved, every bubble's box and R as its records give them. */
+    private static final class AtSnapshot implements PhaseListener {
+        private final PredatorPreyGridSimulation sim;
+        final Map<UUID, Extent> extents = new HashMap<>();
+
+        AtSnapshot(PredatorPreyGridSimulation sim) {
+            this.sim = sim;
+        }
+
+        @Override
+        public void started(Phase phase) {
+            if (phase == Phase.SNAPSHOT) {
+                extents.clear();
+            }
+        }
+
+        @Override
+        public void finished(Phase phase) {
+            if (phase == Phase.SNAPSHOT) {
+                for (var bubble : sim.grid().getAllBubbles()) {
+                    extents.put(bubble.id(), Extent.of(bubble));
+                }
+            }
+        }
     }
 
     private static EntityBox tightBoxOfLiveRecords(EnhancedBubble bubble) {
@@ -86,6 +124,8 @@ class PredatorPreyGridFrameTest {
         var server = new MultiBubbleVisualizationServer(0);
         try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
             PredatorPreyGridDemo.wire(sim, server);
+            var atSnapshot = new AtSnapshot(sim);
+            sim.setPhaseListener(atSnapshot);
             server.start();
             try {
                 var previousLeaves = new HashSet<UUID>();
@@ -112,13 +152,16 @@ class PredatorPreyGridFrameTest {
                         leaves.add(bubble.id());
                         var entry = entries.get(bubble.id().toString());
                         assertNotNull(entry, "the frame lists leaf " + bubble.id() + ", tick " + tick);
-                        var box = bubble.entityBox();
+                        // An older leaf: its box and R as its records gave them at the tick's snapshot. A leaf the topology
+                        // phase made: as the records it holds now give them, because nothing moves after that phase.
+                        var captured = atSnapshot.extents.get(bubble.id());
                         boolean isNew = !previousLeaves.contains(bubble.id());
+                        assertEquals(isNew, captured == null, "a leaf has no snapshot capture exactly when it is new, tick " + tick);
+                        var expected = isNew ? Extent.of(bubble) : captured;
+                        var box = expected.box();
                         if (isNew) {
                             newLeafThisTick = true;
                             newLeafEntries++;
-                            assertEquals(tightBoxOfLiveRecords(bubble), box,
-                                         "a new leaf's box is the tight box of the records it holds, tick " + tick);
                         }
                         assertEquals(box.empty(), entry.get("empty").asBoolean(), "empty is the box's, tick " + tick);
                         if (isNew && bubble.entityCount() > 0) {
@@ -131,7 +174,7 @@ class PredatorPreyGridFrameTest {
                             nonEmptyEntries++;
                             assertEquals(box.min(), point(entry.get("min")), "min, tick " + tick);
                             assertEquals(box.max(), point(entry.get("max")), "max, tick " + tick);
-                            assertEquals(radiusOf(bubble), (float) entry.get("r").asDouble(), 0f, "R, tick " + tick);
+                            assertEquals(expected.r(), (float) entry.get("r").asDouble(), 0f, "R, tick " + tick);
                             assertTrue(entry.get("r").asDouble() > 0.0, "the demo's entities sense, tick " + tick);
                         }
                     }
@@ -258,6 +301,168 @@ class PredatorPreyGridFrameTest {
                     }
                 }
                 assertEquals(4, bubble.reads.get(), "one read per frame");
+            } finally {
+                server.stop();
+            }
+        }
+    }
+
+    private static final float PREY_R = GhostWorld.PREY_RADIUS;
+    private static final float PREDATOR_R = 45f;
+
+    private static JsonNode entryOf(String frame, EnhancedBubble bubble) throws Exception {
+        for (var entry : JSON.readTree(frame).get("entityBoxes")) {
+            if (entry.get("id").asText().equals(bubble.id().toString())) {
+                return entry;
+            }
+        }
+        throw new AssertionError("no entry for " + bubble.id());
+    }
+
+    private static String frameOf(MultiBubbleVisualizationServer server, long tick) throws Exception {
+        return awaitFrame(server.port(), f -> f.path("tick").asLong(-1) == tick);
+    }
+
+    /**
+     * A predator (R 45) alone in leaf A crosses into leaf B, which holds nothing, on tick k. At the frame of tick k the
+     * two stale cases of an older leaf show as they are: B was empty at its snapshot and holds the predator, and is sent
+     * as {@code {"empty":true}}; A was emptied by the apply phase and keeps the non-empty box and R=45 of its snapshot.
+     * At the next tick's frame both have caught up: A is empty and B has the predator's box.
+     */
+    @Test
+    void anOldLeafEmptiedByTheApplyPhaseKeepsItsBoxAndOneFilledByItIsSentEmptyUntilTheNextSnapshot() throws Exception {
+        var server = new MultiBubbleVisualizationServer(0);
+        try (var sim = new PredatorPreyGridSimulation(GhostWorld.EMPTY)) {
+            var face = GhostWorld.firstFace(sim);
+            var into = new Vector3f(-face.normalIntoA().x * 20f, -face.normalIntoA().y * 20f, -face.normalIntoA().z * 20f);
+            sim.bindBehavior(EntityType.PREDATOR, new GhostWorld.Sensing(PREDATOR_R, PREDATOR_R, into));
+            var moving = GhostWorld.place(sim, face.inA(2.5), EntityType.PREDATOR, PREDATOR_R, new Vector3f());
+            var a = GhostWorld.ownerOf(sim, moving);
+            var b = GhostWorld.leafAt(sim, face.inB(3.0));
+            assertNotSame(a, b);
+            assertEquals(0, b.entityCount());
+            PredatorPreyGridDemo.wire(sim, server);
+            var atSnapshot = new AtSnapshot(sim);
+            sim.setPhaseListener(atSnapshot);
+            server.start();
+            try {
+                int crossedAt = 0;
+                for (int t = 1; t <= 8 && crossedAt == 0; t++) {
+                    sim.tick();
+                    if (GhostWorld.ownerOf(sim, moving) == b) {
+                        crossedAt = t;
+                    }
+                }
+                assertTrue(crossedAt > 1, "the predator crosses into B in the apply phase of a later tick: " + crossedAt);
+                assertEquals(0, a.entityCount(), "A was emptied by the apply phase");
+                assertEquals(1, b.entityCount(), "and B holds the predator");
+
+                var frame = frameOf(server, crossedAt);
+                var atA = atSnapshot.extents.get(a.id());
+                assertFalse(atA.box().empty(), "A held the predator at the snapshot");
+                var entryA = entryOf(frame, a);
+                assertFalse(entryA.get("empty").asBoolean(), "(b) emptied by apply: A keeps its non-empty box");
+                assertEquals(atA.box().min(), point(entryA.get("min")));
+                assertEquals(atA.box().max(), point(entryA.get("max")));
+                assertEquals(PREDATOR_R, (float) entryA.get("r").asDouble(), 0f);
+                assertEquals("{\"id\":\"" + b.id() + "\",\"empty\":true}",
+                             JSON.writeValueAsString(entryOf(frame, b)).replace(" ", ""),
+                             "(a) empty at the snapshot, populated by apply: B is sent as the empty marker");
+                assertTrue(frame.contains("\"bubbleId\":\"" + b.id() + "\""), "though its entity is in the frame");
+
+                sim.tick();
+                var next = frameOf(server, crossedAt + 1L);
+                assertTrue(entryOf(next, a).get("empty").asBoolean(), "A is empty at the next snapshot");
+                var entryB = entryOf(next, b);
+                assertFalse(entryB.get("empty").asBoolean(), "and B has its box");
+                assertEquals(PREDATOR_R, (float) entryB.get("r").asDouble(), 0f);
+            } finally {
+                server.stop();
+            }
+        }
+    }
+
+    /**
+     * A predator (R 45) in leaf A crosses into leaf B, which holds only prey (R 42). At the frame of the tick it crosses,
+     * B's R is still 42 and its box is the prey's: both are the snapshot's, which the advert B sent that tick also used.
+     * At the next frame B's R is 45 and its box holds the predator.
+     */
+    @Test
+    void aPredatorThatMovesIntoAPreyOnlyLeafDoesNotChangeItsRUntilTheNextSnapshot() throws Exception {
+        var server = new MultiBubbleVisualizationServer(0);
+        try (var sim = new PredatorPreyGridSimulation(GhostWorld.EMPTY)) {
+            var face = GhostWorld.firstFace(sim);
+            var into = new Vector3f(-face.normalIntoA().x * 20f, -face.normalIntoA().y * 20f, -face.normalIntoA().z * 20f);
+            sim.bindBehavior(EntityType.PREDATOR, new GhostWorld.Sensing(PREDATOR_R, PREDATOR_R, into));
+            sim.bindBehavior(EntityType.PREY, new GhostWorld.Sensing(PREY_R));
+            var predator = GhostWorld.place(sim, face.inA(2.5), EntityType.PREDATOR, PREDATOR_R, new Vector3f());
+            var prey = GhostWorld.place(sim, face.inB(20.0), EntityType.PREY, PREY_R, new Vector3f());
+            var a = GhostWorld.ownerOf(sim, predator);
+            var b = GhostWorld.ownerOf(sim, prey);
+            assertNotSame(a, b);
+            PredatorPreyGridDemo.wire(sim, server);
+            var atSnapshot = new AtSnapshot(sim);
+            sim.setPhaseListener(atSnapshot);
+            server.start();
+            try {
+                int crossedAt = 0;
+                for (int t = 1; t <= 8 && crossedAt == 0; t++) {
+                    sim.tick();
+                    if (GhostWorld.ownerOf(sim, predator) == b) {
+                        crossedAt = t;
+                    }
+                }
+                assertTrue(crossedAt > 1, "the predator crosses into B: " + crossedAt);
+                var preyOnly = atSnapshot.extents.get(b.id());
+                assertEquals(PREY_R, preyOnly.r(), "B's records at the snapshot were the prey's");
+
+                var entryB = entryOf(frameOf(server, crossedAt), b);
+                assertEquals(PREY_R, (float) entryB.get("r").asDouble(), 0f, "B's R is the snapshot's, not the predator's");
+                assertEquals(preyOnly.box().min(), point(entryB.get("min")));
+                assertEquals(preyOnly.box().max(), point(entryB.get("max")));
+
+                sim.tick();
+                var after = entryOf(frameOf(server, crossedAt + 1L), b);
+                assertEquals(PREDATOR_R, (float) after.get("r").asDouble(), 0f, "the next snapshot has the predator");
+            } finally {
+                server.stop();
+            }
+        }
+    }
+
+    /**
+     * With no frame published the server builds one itself when a client connects, on its own thread. That frame has the
+     * same shape: an {@code entityBoxes} entry for every leaf, and no tick.
+     */
+    @Test
+    void theFrameTheServerBuildsItselfCarriesTheSameBoxEntries() throws Exception {
+        var server = new MultiBubbleVisualizationServer(0);
+        try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
+            for (int t = 0; t < 12; t++) {
+                sim.tick();
+            }
+            var leaves = new ArrayList<>(sim.grid().getAllBubbles());
+            server.publishTopology(leaves, Map.of(), Map.of(), Map.of());   // no publishEntityFrame
+            server.start();
+            try {
+                var text = awaitFrame(server.port(), f -> f.has("entityBoxes"));
+                assertNoNonFiniteNumbers(text);
+                var frame = JSON.readTree(text);
+                assertFalse(frame.has("tick"), "an unpublished frame has no tick");
+                assertEquals(leaves.size(), frame.get("entityBoxes").size());
+                int nonEmpty = 0;
+                for (var leaf : leaves) {
+                    var entry = entryOf(text, leaf);
+                    var box = leaf.entityBox();
+                    assertEquals(box.empty(), entry.get("empty").asBoolean());
+                    if (!box.empty()) {
+                        nonEmpty++;
+                        assertEquals(box.min(), point(entry.get("min")));
+                        assertEquals(box.max(), point(entry.get("max")));
+                        assertEquals(leaf.sensingReach(), (float) entry.get("r").asDouble(), 0f);
+                    }
+                }
+                assertTrue(nonEmpty >= 6, "leaves with boxes: " + nonEmpty);
             } finally {
                 server.stop();
             }
