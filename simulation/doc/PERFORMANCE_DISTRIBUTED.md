@@ -17,7 +17,7 @@ Checked on 2026-12-16 against the tree at HEAD:
 |-----------|------|--------|
 | Migration throughput (JMH) | `simulation/src/test/java/com/hellblazer/luciferase/simulation/benchmarks/distributed/DistributedMigrationBenchmark.java` | Present. Not run for this document. |
 | Entity capacity (JMH) | `simulation/src/test/java/com/hellblazer/luciferase/simulation/benchmarks/distributed/DistributedCapacityBenchmark.java` | Present. Not run for this document. |
-| Scaling driver | `simulation/scripts/test-migration-scaling.sh` and `simulation/scripts/test-migration-scaling-extended.sh` | Present. Writes results to `/tmp`, which is not kept. |
+| Scaling driver | `simulation/scripts/test-migration-scaling.sh` and `simulation/scripts/test-migration-scaling-extended.sh` | Present. `test-migration-scaling.sh` writes results to `/tmp`, which is not kept; the extended driver writes them, with the node logs, to `simulation/target/migration-scaling/` and prints the table at the end, so `lab-remote --fetch simulation/target/migration-scaling` brings them back. |
 | Two-node process | `simulation/src/main/java/com/hellblazer/luciferase/simulation/examples/benchmarks/SimpleMigrationNode.java` (a copy is in the test tree under `benchmarks/distributed/`) | Present. |
 | Capacity node | `examples/benchmarks/SimpleCapacityNode.java` (main) and a copy in the test tree | Present. |
 

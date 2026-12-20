@@ -15,8 +15,15 @@ set -e
 # The simulation module directory, whatever the caller's working directory is.
 SIM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-RESULTS_FILE="/tmp/migration-scaling-extended-results.txt"
-echo "Entity Count, Node1 Migrations, Node2 Migrations, Total Migrations, Migrations/sec, Duration(s), Scaling Efficiency(%), Status, Load1 Start, Load1 End, CPUs, Seconds To READY" > $RESULTS_FILE
+# Results and node logs go under the worktree, not /tmp, so `lab-remote --fetch
+# simulation/target/migration-scaling` brings them back from a lab host. The table is also
+# printed at the end.
+OUT_DIR="$SIM_DIR/target/migration-scaling"
+mkdir -p "$OUT_DIR"
+RESULTS_FILE="$OUT_DIR/extended-results.txt"
+NODE1_LOG="$OUT_DIR/node1.log"
+NODE2_LOG="$OUT_DIR/node2.log"
+echo "Entity Count, Node1 Migrations, Node2 Migrations, Total Migrations, Migrations/sec, Duration(s), Scaling Efficiency(%), Status, Load1 Start, Load1 End, CPUs, Seconds To READY" > "$RESULTS_FILE"
 
 PREV_MIGRATIONS=36799  # From 6400 entity run
 
@@ -83,13 +90,13 @@ for ENTITY_COUNT in 12800 25600 51200 102400; do
     mvn process-classes exec:java -pl . \
       -Dexec.mainClass="com.hellblazer.luciferase.simulation.examples.benchmarks.SimpleMigrationNode" \
       -Dexec.args="Node2 9001 9000 0" \
-      > /tmp/node2.log 2>&1 &
+      > "$NODE2_LOG" 2>&1 &
     NODE2_PID=$!
     echo "Started Node2 (PID: $NODE2_PID)"
 
     # Node2 holds no entities and its server must be up before Node1 sends.
-    NODE2_WAIT=$(wait_ready /tmp/node2.log $NODE2_PID 120) || {
-        echo "ERROR: Node2 did not print READY within ${NODE2_WAIT}s (see /tmp/node2.log)"
+    NODE2_WAIT=$(wait_ready "$NODE2_LOG" $NODE2_PID 120) || {
+        echo "ERROR: Node2 did not print READY within ${NODE2_WAIT}s (see $NODE2_LOG)"
         exit 1
     }
 
@@ -98,14 +105,14 @@ for ENTITY_COUNT in 12800 25600 51200 102400; do
     mvn process-classes exec:java -pl . \
       -Dexec.mainClass="com.hellblazer.luciferase.simulation.examples.benchmarks.SimpleMigrationNode" \
       -Dexec.args="Node1 9000 9001 $ENTITY_COUNT" \
-      > /tmp/node1.log 2>&1 &
+      > "$NODE1_LOG" 2>&1 &
     NODE1_PID=$!
     echo "Started Node1 (PID: $NODE1_PID)"
 
     # Node1 prints READY after it has spawned every entity, so the wait scales with the count.
-    READY_SECS=$(wait_ready /tmp/node1.log $NODE1_PID 300) || {
-        echo "ERROR: Node1 did not print READY within ${READY_SECS}s (see /tmp/node1.log)"
-        echo "$ENTITY_COUNT, 0, 0, 0, 0, 0, 0, NO_READY, $LOAD_START, $(load1), $NCPU, $READY_SECS" >> $RESULTS_FILE
+    READY_SECS=$(wait_ready "$NODE1_LOG" $NODE1_PID 300) || {
+        echo "ERROR: Node1 did not print READY within ${READY_SECS}s (see $NODE1_LOG)"
+        echo "$ENTITY_COUNT, 0, 0, 0, 0, 0, 0, NO_READY, $LOAD_START, $(load1), $NCPU, $READY_SECS" >> "$RESULTS_FILE"
         echo "STOPPED: Node1 never became ready at $ENTITY_COUNT entities"
         break
     }
@@ -133,8 +140,8 @@ for ENTITY_COUNT in 12800 25600 51200 102400; do
         NODE2_MIGRATIONS=0
     else
         # Extract final migration counts
-        NODE1_MIGRATIONS=$(grep 'MIGRATION_COUNT' /tmp/node1.log | tail -1 | awk '{print $3}' || true)
-        NODE2_MIGRATIONS=$(grep 'MIGRATION_COUNT' /tmp/node2.log | tail -1 | awk '{print $3}' || true)
+        NODE1_MIGRATIONS=$(grep 'MIGRATION_COUNT' "$NODE1_LOG" | tail -1 | awk '{print $3}' || true)
+        NODE2_MIGRATIONS=$(grep 'MIGRATION_COUNT' "$NODE2_LOG" | tail -1 | awk '{print $3}' || true)
 
         # Both nodes were alive for the whole window and at least one printed nothing: no node
         # completed 100 ticks. That is a node too slow for this count on this host, not a crash.
@@ -165,7 +172,7 @@ for ENTITY_COUNT in 12800 25600 51200 102400; do
     echo "  Duration: ${DURATION}s"
 
     # Save to results file
-    echo "$ENTITY_COUNT, $NODE1_MIGRATIONS, $NODE2_MIGRATIONS, $TOTAL_MIGRATIONS, $MIGRATIONS_PER_SEC, $DURATION, $SCALING_EFFICIENCY, $STATUS, $LOAD_START, $LOAD_END, $NCPU, $READY_SECS" >> $RESULTS_FILE
+    echo "$ENTITY_COUNT, $NODE1_MIGRATIONS, $NODE2_MIGRATIONS, $TOTAL_MIGRATIONS, $MIGRATIONS_PER_SEC, $DURATION, $SCALING_EFFICIENCY, $STATUS, $LOAD_START, $LOAD_END, $NCPU, $READY_SECS" >> "$RESULTS_FILE"
 
     # Stop processes
     stop_nodes
@@ -190,5 +197,5 @@ done
 echo ""
 echo "=========================================="
 echo "Extended test complete! Results:"
-cat $RESULTS_FILE
+cat "$RESULTS_FILE"
 echo "=========================================="
