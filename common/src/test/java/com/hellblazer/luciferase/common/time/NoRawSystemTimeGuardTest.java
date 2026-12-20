@@ -42,11 +42,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <ul>
  * <li>{@code System.currentTimeMillis}, {@code System.nanoTime}, as a call or a method reference, and a static
  * import of either or of {@code java.lang.System.*};</li>
- * <li>the no-argument {@code now()} of {@code Instant}, {@code LocalDateTime}, {@code LocalDate}, {@code LocalTime},
+ * <li>{@code now(...)} of {@code Instant}, {@code LocalDateTime}, {@code LocalDate}, {@code LocalTime},
  * {@code ZonedDateTime}, {@code OffsetDateTime}, {@code OffsetTime}, {@code Year}, {@code YearMonth} and
- * {@code MonthDay};</li>
- * <li>{@code new Date()}, {@code Calendar.getInstance(...)}, and {@code java.time.Clock.systemUTC},
- * {@code systemDefaultZone} and {@code system}.</li>
+ * {@code MonthDay}, called with no argument or with a zone, or referenced as {@code Type::now}, or imported
+ * statically; only {@code now(clock)} with a clock the class was given is not counted;</li>
+ * <li>{@code new Date()}, {@code Calendar.getInstance(...)}, and {@code Clock.systemUTC},
+ * {@code systemDefaultZone} and {@code java.time.Clock.system}, called or referenced.</li>
  * </ul>
  * Comments, string literals, text blocks and char literals are skipped.
  *
@@ -93,14 +94,26 @@ class NoRawSystemTimeGuardTest {
                                                                  "lucien-distributed", 10, "portal", 100,
                                                                  "simulation", 280, "sentry", 15, "render", 190);
 
+    private static final String TIME_TYPES =
+    "(?:Instant|LocalDateTime|LocalDate|LocalTime|ZonedDateTime|OffsetDateTime|OffsetTime|Year|YearMonth|MonthDay)";
+
     private static final List<Pattern> RAW_TIME = List.of(
+    // System.currentTimeMillis / nanoTime, as a call or a method reference
     Pattern.compile("\\bSystem\\s*(?:\\.|::)\\s*(?:currentTimeMillis|nanoTime)\\b"),
+    // import static java.lang.System.*
     Pattern.compile("\\bimport\\s+static\\s+java\\s*\\.\\s*lang\\s*\\.\\s*System\\s*\\.\\s*\\*"),
-    Pattern.compile("\\b(?:Instant|LocalDateTime|LocalDate|LocalTime|ZonedDateTime|OffsetDateTime|OffsetTime|Year|"
-                    + "YearMonth|MonthDay)\\s*\\.\\s*now\\s*\\(\\s*\\)"),
+    // Type.now(...) with no argument or with a zone, unless the argument is a clock the class was given
+    Pattern.compile("\\b" + TIME_TYPES + "\\s*\\.\\s*now\\s*\\((?!\\s*(?:this\\s*\\.\\s*)?\\w*[cC]lock\\w*\\s*\\))"),
+    // Type::now
+    Pattern.compile("\\b" + TIME_TYPES + "\\s*::\\s*now\\b"),
+    // import static java.time.<Type>.now or .*, and java.time.Clock.* (a named Clock import is caught below)
+    Pattern.compile("\\bimport\\s+static\\s+java\\s*\\.\\s*time\\s*\\.\\s*(?:" + TIME_TYPES
+                    + "\\s*\\.\\s*(?:\\*|now)|Clock\\s*\\.\\s*\\*)"),
     Pattern.compile("\\bnew\\s+(?:java\\s*\\.\\s*util\\s*\\.\\s*)?Date\\s*\\(\\s*\\)"),
-    Pattern.compile("\\bClock\\s*\\.\\s*(?:systemUTC|systemDefaultZone)\\s*\\("),
-    Pattern.compile("\\bjava\\s*\\.\\s*time\\s*\\.\\s*Clock\\s*\\.\\s*system(?!UTC\\b|DefaultZone\\b)"),
+    // Clock.systemUTC / systemDefaultZone, called or referenced (common's Clock has neither)
+    Pattern.compile("\\bClock\\s*(?:\\.|::)\\s*(?:systemUTC|systemDefaultZone)\\b"),
+    // java.time.Clock.system(zone), called or referenced, spelled out
+    Pattern.compile("\\bjava\\s*\\.\\s*time\\s*\\.\\s*Clock\\s*(?:\\.|::)\\s*system(?!UTC\\b|DefaultZone\\b)"),
     Pattern.compile("\\bCalendar\\s*\\.\\s*getInstance\\s*\\("));
 
     @Test
@@ -154,6 +167,9 @@ class NoRawSystemTimeGuardTest {
         var code = """
         import static java.lang.System.*;
         import static java.lang.System.nanoTime;
+        import static java.time.Instant.now;
+        import static java.time.LocalDate.*;
+        import static java.time.Clock.*;
         class Sample {
             // System.nanoTime() in a line comment
             /* Instant.now() in a block comment */
@@ -174,15 +190,23 @@ class NoRawSystemTimeGuardTest {
             Object l = Calendar.getInstance();
             Object l2 = java.time.Clock.system(zone);
             Object l3 = Clock.system();
+            Object q1 = Instant::now;
+            java.util.function.Supplier<Object> q2 = LocalDateTime::now;
+            java.util.function.Supplier<Object> q3 = Clock::systemUTC;
+            java.util.function.Supplier<Object> q4 = java.time.Clock::systemDefaultZone;
+            Object q5 = LocalDate.now(ZoneId.of("UTC"));
+            Object q6 = LocalDateTime.now(this.clock);
+            Object q7 = Instant.now(injectedClock);
             Object m = Instant.now(clock);
             Object n = LocalDate.now(zone);
             Object o = new Date(0L);
             Object p = clock.nanoTime();
         }
         """;
-        // two imports, five System reads, three now() forms, two Dates, systemUTC, systemDefaultZone, Calendar and
-        // java.time.Clock.system(zone); the injectable Clock.system() and the argument forms are not counted
-        assertEquals(2 + 5 + 3 + 2 + 3 + 1, rawReads(code));
+        // five imports, five System reads, three no-arg now(), two Dates, systemUTC, systemDefaultZone, Calendar,
+        // java.time.Clock.system(zone), four method references, now(ZoneId.of(..)) and now(zone); not counted: the
+        // injectable Clock.system(), now(clock), now(this.clock) and now(injectedClock)
+        assertEquals(5 + 5 + 3 + 2 + 3 + 1 + 4 + 1 + 1, rawReads(code));
         assertEquals(0, rawReads("long x = clock.nanoTime(); // System.nanoTime()"));
     }
 
