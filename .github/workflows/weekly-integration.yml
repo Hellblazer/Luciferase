@@ -140,26 +140,39 @@ jobs:
         run: python3 scripts/weekly_report_summary.py
 
       # Flaky passes: a testcase with a <flakyFailure> or <flakyError> child failed on a first
-      # attempt and passed on the rerun. Informational: it never fails the job.
+      # attempt and passed on the rerun. Informational: it never fails the job. A report file
+      # that cannot be parsed (a truncated TEST-*.xml) is counted and skipped, the whole script
+      # is guarded, and the heredoc ends in `|| true`, so this step cannot turn the job red.
       - name: Report flaky passes
         if: always()
         run: |
-          python3 -I - <<'PY'
+          python3 -I - <<'PY' || true
           import glob, os
           import xml.etree.ElementTree as ET
-          flaky, files = [], sorted(glob.glob("simulation/target/failsafe-reports/TEST-*.xml"))
-          for f in files:
-              for case in ET.parse(f).getroot().iter("testcase"):
-                  attempts = [c for c in case if c.tag in ("flakyFailure", "flakyError")]
-                  if attempts:
-                      flaky.append((case.get("classname"), case.get("name"), len(attempts)))
-          lines = [f"### Flaky passes (failsafe): {len(flaky)} test(s) in {len(files)} report file(s)"]
-          lines += [f"- {c}.{n}: failed {k} time(s) before passing" for c, n, k in flaky]
-          print("\n".join(lines))
-          for c, n, k in flaky:
-              print(f"::warning::flaky pass in {c}.{n}")
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
-              out.write("\n".join(lines) + "\n")
+          try:
+              flaky, unreadable = [], 0
+              files = sorted(glob.glob("simulation/target/failsafe-reports/TEST-*.xml"))
+              for f in files:
+                  try:
+                      root = ET.parse(f).getroot()
+                  except (ET.ParseError, OSError):
+                      unreadable += 1
+                      continue
+                  for case in root.iter("testcase"):
+                      attempts = [c for c in case if c.tag in ("flakyFailure", "flakyError")]
+                      if attempts:
+                          flaky.append((case.get("classname"), case.get("name"), len(attempts)))
+              lines = [f"### Flaky passes (failsafe): {len(flaky)} test(s) in {len(files) - unreadable} report file(s)"]
+              if unreadable:
+                  lines.append(f"- {unreadable} report file(s) could not be parsed and are not counted")
+              lines += [f"- {c}.{n}: failed {k} time(s) before passing" for c, n, k in flaky]
+              print("\n".join(lines))
+              for c, n, k in flaky:
+                  print(f"::warning::flaky pass in {c}.{n}")
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+                  out.write("\n".join(lines) + "\n")
+          except Exception as e:  # a report must never fail the job
+              print(f"flaky-pass report failed: {e!r}")
           PY
 
       # The eight full-length oracle runs of the predator-prey grid demo (RDR-024,
