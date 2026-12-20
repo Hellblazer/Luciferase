@@ -3,6 +3,7 @@ package com.hellblazer.luciferase.portal.mesh.util;
 
 import com.hellblazer.luciferase.portal.mesh.polyhedra.Polyhedron;
 import com.hellblazer.luciferase.portal.mesh.polyhedra.plato.Cube;
+import com.hellblazer.luciferase.portal.mesh.polyhedra.plato.Dodecahedron;
 import com.hellblazer.luciferase.portal.mesh.polyhedra.plato.Tetrahedron;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -10,6 +11,7 @@ import org.junit.jupiter.api.Timeout;
 import javax.vecmath.Vector3d;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -384,21 +386,64 @@ class CanonicalizeTest {
         assertTrue(maxDisplacement(before, cube.getVertexPositions()) > 1e-3, "Vertices must have moved");
     }
 
+    private static Dodecahedron perturbedDodecahedron() {
+        var dodecahedron = new Dodecahedron(1.0);
+        var random = new Random(7);
+        var perturbed = new ArrayList<Vector3d>();
+        for (var position : dodecahedron.getVertexPositions()) {
+            var v = new Vector3d(position);
+            v.x += 0.4 * (random.nextDouble() - 0.5);
+            v.y += 0.4 * (random.nextDouble() - 0.5);
+            v.z += 0.4 * (random.nextDouble() - 0.5);
+            perturbed.add(v);
+        }
+        dodecahedron.setVertexPositions(perturbed);
+        return dodecahedron;
+    }
+
     /**
-     * Once the loop stops on the threshold, one more pass must move no vertex by more than the threshold.
+     * Once the loop stops on the threshold, one more pass must move no vertex by more than the threshold.  A
+     * perturbed dodecahedron needs several passes to converge; with the old self-comparison the loop stopped
+     * after one pass, and an extra pass then moved a vertex by about 0.06.  (A perturbed cube converges in one
+     * pass, so it cannot tell the two apart.)
      */
     @Test
     @Timeout(60)
     void planarizeThresholdStopsOnlyAtConvergence() {
-        var cube = perturbedCube();
-        double threshold = 1e-6;
+        var dodecahedron = perturbedDodecahedron();
 
-        Canonicalize.planarize(cube, threshold);
-        var converged = Struct.copyVectorList(cube.getVertexPositions());
-        Canonicalize.planarize(cube, 1);
+        int iterations = Canonicalize.planarize(dodecahedron, 1e-6);
+        var converged = Struct.copyVectorList(dodecahedron.getVertexPositions());
+        Canonicalize.planarize(dodecahedron, 1);
 
-        assertTrue(maxDisplacement(converged, cube.getVertexPositions()) <= 10 * threshold,
+        assertTrue(iterations > 1, "The perturbed dodecahedron needs several passes; got " + iterations);
+        assertTrue(maxDisplacement(converged, dodecahedron.getVertexPositions()) <= 1e-5,
                    "A further pass moved a vertex by more than the stopping threshold allows");
+    }
+
+    /**
+     * A threshold of zero or less is never met: a settled vertex has maxChange == 0.0, and 0.0 is not below 0.0.
+     * The loop would spin, so the call is refused.  The test runs on a separate thread, so that a regression
+     * fails after the timeout instead of hanging the build.
+     */
+    @Test
+    @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void adjustRefusesAThresholdThatCannotBeMet() {
+        var dodecahedron = perturbedDodecahedron();
+
+        assertThrows(IllegalArgumentException.class, () -> Canonicalize.adjust(dodecahedron, 0.0));
+        assertThrows(IllegalArgumentException.class, () -> Canonicalize.adjust(dodecahedron, -1.0));
+        assertThrows(IllegalArgumentException.class, () -> Canonicalize.adjust(dodecahedron, Double.NaN));
+    }
+
+    @Test
+    @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void planarizeRefusesAThresholdThatCannotBeMet() {
+        var dodecahedron = perturbedDodecahedron();
+
+        assertThrows(IllegalArgumentException.class, () -> Canonicalize.planarize(dodecahedron, 0.0));
+        assertThrows(IllegalArgumentException.class, () -> Canonicalize.planarize(dodecahedron, -1.0));
+        assertThrows(IllegalArgumentException.class, () -> Canonicalize.planarize(dodecahedron, Double.NaN));
     }
 
     private static Tetrahedron distortedTet(double offset) {
