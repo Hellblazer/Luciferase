@@ -46,6 +46,12 @@ mvn process-classes exec:java \
 
 `process-classes` is required for PrimeMover bytecode transformation.
 
+### Exit when stdin closes, and the shutdown watchdog
+
+A node reads control lines (`FREEZE`, `REPORT`) from stdin. By default end of input only ends the reader: a node run in the background or under a service manager has an empty stdin and must keep running. With `-Dtwonode.exitOnStdinEof=true` the node shuts down when stdin reaches end of input, so that a controlling process that dies (a killed test JVM) leaves no orphan child. `TwoNodeExampleTest` starts its nodes that way; `TwoNodeExampleStdinEofTest` covers it.
+
+The shutdown hook stops the controller and closes the network channel. If that takes longer than `-Dtwonode.shutdownGraceMs` (default 10000 ms) a watchdog halts the JVM with exit status 1 (`Runtime.halt`), so a hung `controller.stop()` cannot keep the process alive after SIGTERM or a closed stdin.
+
 ### Command-line arguments
 
 `TwoNodeExample <nodeName> <serverPort> <peerPort>`

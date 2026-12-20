@@ -14,7 +14,7 @@ The workflow runs on pushes to `main` and on pull requests targeting `main`. It 
 
 ```mermaid
 graph TD
-    A["compile<br/>graalvm 25, mvnw test-compile install -DskipTests"]
+    A["compile<br/>graalvm 25, mvnw test-compile install -DskipTests,<br/>one warm-up test, cache save"]
     B["test-batch-1<br/>-Pci-batch-1 (simulation)"]
     C["test-batch-2<br/>-Pci-batch-2 (simulation)"]
     D["test-batch-3<br/>-Pci-batch-3 (simulation)"]
@@ -49,7 +49,7 @@ The compile job sets up GraalVM Java 25, writes `~/.m2/settings.xml` with the `g
 ./mvnw -batch-mode clean test-compile install -DskipTests --file pom.xml
 ```
 
-It then saves the Maven repository and `target/` directories to the cache.
+It then runs one small test of `common` (`surefire:test -pl common -Dtest=IntArrayListTest`) so that surefire resolves its JUnit provider and the Maven cache holds it: `-DskipTests` never resolves the provider, and without this step all six test jobs fetched it from Maven Central at once (HTTP 429, Luciferase-8znoq.57). The step deletes `common/target/surefire-reports` afterwards, because the test jobs restore `**/target/` and the floor check sums every report under it; `scripts/check_ci_coverage.py` fails when a `-Dtest` run in a job that does not summarize its reports has no such `rm`. Last, the job saves the Maven repository and `target/` directories to the cache.
 
 ---
 

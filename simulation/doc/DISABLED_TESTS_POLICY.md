@@ -1,15 +1,22 @@
 # Disabled Tests Policy - Simulation Module
 
-**Last Updated**: 2026-12-18
-**Status**: Current. Inventory counted from `simulation/src/test` on 2026-12-18.
+**Last Updated**: 2026-12-20
+**Status**: Current. The inventory is `.github/ci-gated-tests.json`, generated from the test sources and checked by `scripts/check_ci_coverage.py`.
 **Scope**: Simulation module. The project-wide policy is in [TEST_FRAMEWORK_GUIDE.md](../../TEST_FRAMEWORK_GUIDE.md#flaky-test-handling).
 
 ## Summary
 
-On 2026-12-18 the simulation test tree had:
+On 2026-12-20 the simulation test tree had 36 `@DisabledIfEnvironmentVariable(named = "CI", ...)` annotations in 26 test files, and one more file that reads the `CI` environment variable itself. Across all modules the inventory holds 76 files: simulation 27, render 23, lucien 15, portal 10, common 1 (78 annotations and 46 reads of `CI` or `GITHUB_ACTIONS`). These tests run locally and are skipped in CI. 3 `@Disabled` annotations remain, all on manual benchmarks; they run through `main()` or with JUnit's condition override.
 
-- 31 `@DisabledIfEnvironmentVariable(named = "CI", ...)` annotations in 21 test files, counted with the pattern `scripts/check_ci_coverage.py` uses (`CI_GATE`, applied to the source with comments removed). `TwoNodeExampleTest` lost its gate under Luciferase-8znoq.59. These tests run locally and are skipped in CI.
-- 3 `@Disabled` annotations, all on manual benchmarks. They run through `main()` or with JUnit's condition override.
+## Inventory and its check
+
+`.github/ci-gated-tests.json` lists every test source file, in every module, that skips itself under CI, with the number of annotations, the number of reads of `CI` or `GITHUB_ACTIONS`, and each annotation's `disabledReason`. `scripts/check_ci_coverage.py` (run first in the compile job of `maven.yml`) regenerates the list from the sources and fails when a file is missing from the inventory, is listed but no longer gated, or has a different count or reason, and when a `@DisabledIfEnvironmentVariable(named = "CI")` has no `disabledReason`. After adding or changing a gate run:
+
+```bash
+scripts/check-ci-coverage.sh --write-ci-gates
+```
+
+and commit the file. The list is also how to find the reasons: read the `reasons` of an entry, or `grep -rn -A3 "@DisabledIfEnvironmentVariable" simulation/src/test/java`.
 
 ## Policy
 
@@ -32,45 +39,12 @@ A test that only needs a fixed clock should use `TestClock` instead of a CI skip
 
 Manual benchmarks use class- or method-level `@Disabled` with a reason that says how to run them.
 
-## Inventory
-
-The 21 files that carry `@DisabledIfEnvironmentVariable`, relative to `simulation/src/test/java/com/hellblazer/luciferase/simulation/`:
-
-```
-animation/VolumeAnimatorGhostTest.java
-bubble/EntityRetentionTest.java
-bubble/FourBubbleGridMigrationTest.java
-bubble/MultiBubbleSimulationTest.java
-bubble/SimulationBubblePerformanceTest.java
-bubble/SimulationBubbleTest.java
-causality/EntityMigrationStateMachineConcurrencyTest.java
-causality/EntityMigrationTimeoutIntegrationTest.java
-distributed/grid/GridMultiBubbleSimulationTest.java
-distributed/grid/MultiBubbleGhostSyncTest.java
-distributed/grid/MultiBubbleLoadTest.java
-distributed/grid/PerformanceBenchmark.java
-distributed/integration/GCPauseMeasurementTest.java
-distributed/integration/HeapMonitorTest.java
-distributed/migration/MigrationOracleTest.java
-distributed/migration/OptimisticMigratorTest.java
-distributed/network/FailureRecoveryTest.java
-ghost/P2PGhostChannelTest.java
-lifecycle/LifecycleCoordinatorTest.java
-viz/render/EntityStreamConsumerTest.java
-von/transport/SocketTransportCompositionTest.java
-```
-
-Run this to list the exact reasons:
-
-```bash
-grep -rn -A3 "@DisabledIfEnvironmentVariable" simulation/src/test/java
-```
-
 The three `@Disabled` benchmarks:
 
 - `von/SpatialNeighborIndexBaselineBenchmark.java` (JMH benchmark, run manually)
 - `von/TetreeKNearestColdCacheBenchmark.java` (JMH benchmark, run manually)
 - `animation/VolumeAnimatorBenchmark.java` (performance benchmark, run manually)
+
 ## Review
 
-Re-count the annotations when this document is updated. `grep -rn "@DisabledIfEnvironmentVariable" simulation/src/test/java | wc -l` gives 33 on 2026-12-18, because it also counts a javadoc mention (`MultiBubbleSimulationTest`) and the name inside a `disabledReason` string (`P2PGhostChannelTest`, an annotation already counted); the 31 above does not.
+Regenerate `.github/ci-gated-tests.json` when a gate is added, changed or removed; the check fails until it is. `grep -rn "@DisabledIfEnvironmentVariable" simulation/src/test/java | wc -l` counts a javadoc mention and the name inside a `disabledReason` string as well, so it is higher than the inventory.

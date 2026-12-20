@@ -75,7 +75,7 @@ public class ProcessBuilderSpikeTest {
         var node2Id = UUID.randomUUID();
         var testEntityId = UUID.randomUUID();
 
-        System.out.println("Starting spike test:");
+        System.out.println("Starting two-process gRPC test:");
         System.out.println("  Node 1: " + node1Id + " on port " + node1Port);
         System.out.println("  Node 2: " + node2Id + " on port " + node2Port);
         System.out.println("  Test Entity: " + testEntityId);
@@ -104,8 +104,7 @@ public class ProcessBuilderSpikeTest {
             .as("Node 1 should receive EntityDepartureEvent from Node 2")
             .isTrue();
 
-        System.out.println("✓ Spike test PASSED: Two JVMs communicated via gRPC");
-        System.out.println("✓ Pattern validated for distributed testing");
+        System.out.println("Two JVMs communicated via gRPC");
     }
 
     /**
