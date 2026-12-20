@@ -16,7 +16,6 @@
  */
 package com.hellblazer.luciferase.gpu;
 
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.lwjgl.glfw.GLFWErrorCallback;
@@ -48,10 +47,22 @@ import static org.lwjgl.system.MemoryUtil.NULL;
  * body, and tears everything down — all on one thread, mirroring the proven single-method pattern in
  * {@code ESVTGPUIntegrationTest} (a cross-method static context risks running on a different JUnit
  * thread than the one it was made current on). If no GL 4.3 context can be created the body is skipped
- * via {@link Assumptions} on macOS (capped at GL 4.1) and off CI (a developer machine may have no
+ * via {@link org.junit.jupiter.api.Assumptions} on macOS (capped at GL 4.1) and off CI (a developer machine may have no
  * display), and fails with the GLFW error text on CI on any other platform, where xvfb and Mesa are
  * installed and a missing context is an environment fault (Luciferase-8znoq.82; see
  * {@link GLInitFailurePolicy}).</p>
+ *
+ * <p><b>Context limit per JVM (Luciferase-8znoq.87):</b> a process that cycles {@code glfwInit},
+ * {@code glfwCreateWindow} and {@code glfwTerminate} under Xvfb and Mesa llvmpipe gets no more than about
+ * 200 windows: after that every {@code glfwCreateWindow} fails with "GLX: No GLXFBConfigs returned" and the
+ * process never recovers. Measured on 2026-12-18 in a CI probe (LWJGL, 200 successes per JVM) and
+ * 2026-12-20 in a plain C GLFW program on Ubuntu 24.04 (189). The limit counts init cycles, not windows
+ * (300 windows under one {@code glfwInit} all succeed), is per process (three sequential processes of 150
+ * cycles on one X server all succeed), and does not depend on {@code -noreset} or on a second client.
+ * Xlib plus {@code glXGetFBConfigs} alone for 400 cycles is clean, and file descriptors, mappings, threads
+ * and RSS stay flat, so the state that runs out sits in GLFW or Mesa after a context was created; it is
+ * not located. A test class creates a handful of contexts per JVM, far below the limit. A test that loops
+ * contexts must stay under about 150 per JVM or create its windows under one {@code glfwInit}.</p>
  *
  * <p>The class is {@code @Tag("gl-software")} so the mesa job can select it with
  * {@code -Dgroups=gl-software}. It also carries {@code @EnabledIfEnvironmentVariable(RUN_GPU_TESTS=true)},
@@ -73,25 +84,18 @@ public abstract class GLComputeTestSupport {
         void run() throws Exception;
     }
 
-    /** Skip (macOS, or off CI) or fail (CI elsewhere) a test that cannot get a GL context. */
-    private static void skipOrFail(GLInitFailurePolicy.Failure failure, String glfwError) {
-        var message = GLInitFailurePolicy.message(failure, glfwError);
-        var ci = "true".equals(System.getenv("CI"));
-        var macOS = Platform.get() == Platform.MACOSX;
-        if (GLInitFailurePolicy.decide(ci, macOS) == GLInitFailurePolicy.Outcome.FAIL) {
-            throw new AssertionError(message);
-        }
-        Assumptions.assumeTrue(false, message);
-    }
-
     /**
      * Create a hidden OpenGL 4.3 context, run {@code body} with it current on this thread, then
      * destroy it. When a GL 4.3 context is unavailable the test is skipped, or failed on CI off macOS.
      */
     protected void runWithGLContext(GLTestBody body) throws Exception {
+        // Both the first and the last GLFW error are kept: the first names the cause of a failed
+        // window, later ones are often consequences (Luciferase-8znoq.87).
+        var firstError = new AtomicReference<String>();
         var lastError = new AtomicReference<String>();
         GLFWErrorCallback errorCallback = GLFWErrorCallback.create((code, description) -> {
             var text = "GLFW error 0x" + Integer.toHexString(code) + ": " + GLFWErrorCallback.getDescription(description);
+            firstError.compareAndSet(null, text);
             lastError.set(text);
             System.err.println(text);
         });
@@ -101,7 +105,7 @@ public abstract class GLComputeTestSupport {
         long window = NULL;
         try {
             if (!glfwInit()) {
-                skipOrFail(GLInitFailurePolicy.Failure.INIT, lastError.get());
+                GLInitFailurePolicy.skipOrFail(GLInitFailurePolicy.Failure.INIT, firstError.get(), lastError.get());
                 return;
             }
             glfwInitialized = true;
@@ -118,7 +122,7 @@ public abstract class GLComputeTestSupport {
             window = glfwCreateWindow(64, 64, "gl-compute-test", NULL, NULL);
             if (window == NULL) {
                 // macOS caps at GL 4.1; compute shaders need 4.3.
-                skipOrFail(GLInitFailurePolicy.Failure.WINDOW, lastError.get());
+                GLInitFailurePolicy.skipOrFail(GLInitFailurePolicy.Failure.WINDOW, firstError.get(), lastError.get());
                 return;
             }
 
@@ -137,9 +141,7 @@ public abstract class GLComputeTestSupport {
                 glfwTerminate();
             }
             glfwSetErrorCallback(null);
-            if (errorCallback != null) {
-                errorCallback.free();
-            }
+            errorCallback.free();
         }
     }
 }
