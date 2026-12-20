@@ -315,6 +315,37 @@ class PredatorPreyGridSimulationTest {
         assertEquals(20, sizes, "world sizes 2 to 2^20");
     }
 
+    /**
+     * Luciferase-y1llg: the bound is what {@code reflect} applies, not only what {@code innerMax} returns. An entity
+     * pushed through the upper wall of a world of 2^19, where {@code worldSize - POSITION_EPSILON} rounds back to the edge,
+     * is put where a leaf owns it, with its velocity turned back. Writing {@code worldSize - POSITION_EPSILON} into
+     * {@code reflect} leaves the point on the face no leaf owns, and this fails.
+     */
+    @Test
+    void reflectPutsAnEntityThroughTheWallWhereALeafOwnsIt() {
+        for (float worldSize : new float[] {512f, 524288f, 1048576f}) {
+            var grid = new TetreeBubbleGrid((byte) 21);
+            try {
+                grid.createOneCubeBubbles(worldSize, 10L);
+                var p = new javax.vecmath.Point3f(worldSize + 5f, worldSize, -3f);
+                var v = new javax.vecmath.Vector3f(4f, 2f, -1f);
+
+                PredatorPreyGridSimulation.reflect(p, v, 0f, worldSize);
+
+                assertTrue(p.x < worldSize && p.y < worldSize, "below the upper face in a world of " + worldSize + ": " + p);
+                assertEquals(PredatorPreyGridSimulation.innerMax(worldSize), p.x);
+                assertEquals(PredatorPreyGridSimulation.innerMax(worldSize), p.y);
+                assertEquals(0.01f, p.z, "the lower wall is epsilon above the floor");
+                assertTrue(v.x < 0 && v.y < 0 && v.z > 0, "every component points back into the world: " + v);
+                assertNotNull(grid.resolveLeafKey(grid.getSpatialIndex(), p), "a leaf owns the reflected point " + p);
+            } finally {
+                for (var bubble : grid.getAllBubbles()) {
+                    bubble.close();
+                }
+            }
+        }
+    }
+
     private static PredatorPreyGridSimulation.Config withWorldSize(float worldSize) {
         return new PredatorPreyGridSimulation.Config(SMALL.seed(), worldSize, SMALL.groupCount(), SMALL.preyPerGroup(),
                                                      SMALL.groupSpread(), SMALL.scatteredPrey(), SMALL.predators(),

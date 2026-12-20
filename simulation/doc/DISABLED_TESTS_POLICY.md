@@ -6,7 +6,7 @@
 
 ## Summary
 
-On 2026-12-18 the simulation test tree had:
+On 2026-12-20 the simulation test tree had:
 
 - 31 `@DisabledIfEnvironmentVariable(named = "CI", ...)` annotations in 21 test files, counted with the pattern `scripts/check_ci_coverage.py` uses (`CI_GATE`, applied to the source with comments removed). `TwoNodeExampleTest` lost its gate under Luciferase-8znoq.59. These tests run locally and are skipped in CI.
 - `@Disabled` annotations: see [@Disabled sites](#disabled-sites).
@@ -47,7 +47,6 @@ causality/EntityMigrationStateMachineConcurrencyTest.java
 causality/EntityMigrationTimeoutIntegrationTest.java
 distributed/grid/GridMultiBubbleSimulationTest.java
 distributed/grid/MultiBubbleGhostSyncTest.java
-distributed/grid/MultiBubbleLoadTest.java
 distributed/grid/PerformanceBenchmark.java
 distributed/integration/GCPauseMeasurementTest.java
 distributed/integration/HeapMonitorTest.java

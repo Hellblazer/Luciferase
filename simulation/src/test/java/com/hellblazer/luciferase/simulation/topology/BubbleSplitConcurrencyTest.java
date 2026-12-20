@@ -64,7 +64,7 @@ class BubbleSplitConcurrencyTest {
 
     @BeforeEach
     void setUp() {
-        bubbleGrid = new TetreeBubbleGrid((byte) 2);
+        bubbleGrid = new TetreeBubbleGrid((byte) 21);
         accountant = new EntityAccountant();
         metrics = new TopologyMetrics();
     }
@@ -84,7 +84,7 @@ class BubbleSplitConcurrencyTest {
      */
     @Test
     void splitSkipsEntitiesThatEscapedSourceBeforeLock() {
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var source = bubbleGrid.getAllBubbles().iterator().next();
 
         // Add 100 entities; 50 will be the ones we pre-escape
@@ -171,7 +171,7 @@ class BubbleSplitConcurrencyTest {
      */
     @Test
     void concurrentSplitAndMigrationOnSameSource_conserveAndDoNotDeadlock() throws Exception {
-        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
         var source = bubbleGrid.getAllBubbles().iterator().next();
         var third = new EnhancedBubble(UUID.randomUUID(), (byte) 1, 10);
 

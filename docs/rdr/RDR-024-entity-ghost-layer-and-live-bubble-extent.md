@@ -675,7 +675,9 @@ None.
   **Verify**: the query is refused with both numbers in the message.
 - **Scenario**: a cell splits — **Verify**: every entity's velocity, type and
   sensing radius are the same in the child as in the parent, and after a
-  failed split's rollback.
+  failed split's rollback, except for a record the rollback could not put back,
+  which is declared lost (logged in full, its accountant entry removed, listed in
+  `lostEntities`; Luciferase-fy4fu).
 - **Scenario**: a bubble splits, then its children collapse — **Verify**:
   perception across the new faces is correct on the tick after each event, and
   the oracle comparison still holds.

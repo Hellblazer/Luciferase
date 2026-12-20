@@ -242,12 +242,14 @@ class EntityRecordMovesWholeTest {
 
     /**
      * One record's put into the re-added source throws during the executor's late rollback. That record goes back
-     * into the discarded child it came from, so it is not lost; every other record is restored to the source and the
-     * rollback finishes (the accountant keeps no bubble that was not there before).
+     * into the child it came from and is then declared LOST (Luciferase-fy4fu): logged in full, its accountant entry
+     * removed, the child removed from the grid. Every other record is restored to the source and the rollback
+     * finishes, so the grid is the restored source with no child of it.
      */
     @Test
-    void split_lateRollback_whenOnePutThrows_keepsThatRecordAndFinishesTheRollback() {
+    void split_lateRollback_whenOnePutThrows_declaresThatRecordLostAndFinishesTheRollback() {
         populate(source, ENTITIES);
+        var baseIds = RollbackAsserts.bubbleIds(grid);
         // Swap the source for a spy that shares its store, so a put into it can be made to throw.
         var key = grid.getKeyForBubble(source.id());
         grid.removeBubble(source.id());
@@ -257,13 +259,24 @@ class EntityRecordMovesWholeTest {
         doThrow(new RuntimeException("put refused")).doCallRealMethod().when(spySource)
             .putRecord(argThat(r -> r != null && r.id().equals(victim)));
         var atFailure = new ArrayList<EnhancedBubble>();
-        accountant.onValidationFailure(() -> atFailure.addAll(grid.getAllBubbles()));
+        var recordAtFailure = new java.util.concurrent.atomic.AtomicReference<String>();
+        accountant.onValidationFailure(() -> {
+            atFailure.addAll(grid.getAllBubbles());
+            for (var bubble : atFailure) {
+                if (bubble != spySource) {
+                    bubble.getAllEntityRecords().stream().filter(r -> r.id().equals(victim))
+                          .forEach(r -> recordAtFailure.set(r.toString()));
+                }
+            }
+        });
         accountant.failValidation(1);
 
+        try (var log = new RollbackAsserts.ExecutorLog()) {
         var result = executor.execute(splitProposal(spySource));
 
         assertFalse(result.success(), "the split must fail: " + result.message());
         assertEquals(1, accountant.validationFailures());
+        assertEquals(List.of(UUID.fromString(victim)), result.lostEntities());
         assertEquals(baseBubbles, grid.getBubbleCount(), "the children are gone from the grid");
         assertEquals(ENTITIES - 1, spySource.entityCount(), "every record but one is back in the source");
         for (var r : spySource.getAllEntityRecords()) {
@@ -277,7 +290,14 @@ class EntityRecordMovesWholeTest {
                                                           .filter(r -> r.id().equals(victim)).findFirst().orElseThrow());
         assertEquals(1, atFailure.stream().filter(b -> b != spySource).mapToInt(EnhancedBubble::entityCount).sum(),
                      "nothing else is left in the discarded children");
-        assertEquals(Set.of(source.id()), accountant.getDistribution().keySet(), "the purge ran: no child is accounted");
+        var holder = holders.get(0);
+        assertNull(grid.getBubbleById(holder.id()), "the holder is out of the grid");
+        assertNull(accountant.getLocationOfEntity(UUID.fromString(victim)), "the accountant entry is removed");
+        assertEquals(Set.of(source.id()), accountant.getDistribution().keySet(),
+                     "no child is accounted: the one that held the refused record is purged");
+        RollbackAsserts.assertPartition(grid, accountant, baseIds);
+        assertTrue(log.declaredLost(victim, recordAtFailure.get()), "the whole record is logged at error");
+        }
     }
 
     @Test
@@ -328,6 +348,23 @@ class EntityRecordMovesWholeTest {
         assertEquals(3, source.entityCount(), "the record is back in the bubble it was taken from");
         assertEquals(0, other.entityCount());
         assertHeldWhole(List.of(source), 3);
+    }
+
+    @Test
+    void moveRecord_whenNeitherBubbleTakesTheRecord_reportsItLost() {
+        populate(source, 3);
+        var other = secondBubble();
+        var refusing = spy(other);
+        var refusingSource = spy(source);
+        var id = expected.keySet().iterator().next();
+        doThrow(new RuntimeException("put refused")).when(refusing).putRecord(argThat(r -> r != null));
+        doThrow(new RuntimeException("put back refused")).when(refusingSource).putRecord(argThat(r -> r != null));
+
+        assertEquals(TopologyExecutor.RecordMove.LOST,
+                     executor.moveRecord(UUID.fromString(id), source.id(), refusingSource, other.id(), refusing));
+
+        assertEquals(2, source.entityCount(), "the record is in neither bubble");
+        assertEquals(0, other.entityCount());
     }
 
     // ---- helpers ----

@@ -43,7 +43,7 @@ class BubbleSplitterBeyRefinementTest {
 
     @BeforeEach
     void setUp() {
-        bubbleGrid = new TetreeBubbleGrid((byte) 2);
+        bubbleGrid = new TetreeBubbleGrid((byte) 21);
         accountant = new EntityAccountant();
         metrics    = new TopologyMetrics();
         splitter   = new BubbleSplitter(bubbleGrid, accountant, OperationTracker.NOOP, metrics);
@@ -54,7 +54,7 @@ class BubbleSplitterBeyRefinementTest {
     // -----------------------------------------------------------------------
 
     private EnhancedBubble createBubbleWithEntities(byte level, int entityCount) {
-        bubbleGrid.createBubbles(1, level, 10);
+        bubbleGrid.createOneCubeBubbles(com.hellblazer.luciferase.lucien.Constants.lengthAtLevel(level), 10L);
         var bubble = bubbleGrid.getAllBubbles().iterator().next();
 
         // Obtain the actual parent Tet so we can place entities at child centroids
@@ -225,27 +225,19 @@ class BubbleSplitterBeyRefinementTest {
 
     @Test
     void edge_maxLevelSourceFailsLoud() {
-        // Create a bubble registered at level 1 in the grid; then we put entities
-        // that would normally go to max level by creating the bubble at level 21.
-        // We can't use createBubbles (grid controls level). Instead: create grid at
-        // max level directly.
-        var gridMax = new TetreeBubbleGrid((byte) 2);
+        // A partition grid at level 21 (cube edge 1): every leaf is at the finest level, so the splitter's
+        // max-level guard is the one that fires (a legacy grid would be refused earlier, Luciferase-czarw).
+        var gridMax = new TetreeBubbleGrid((byte) 21);
+        gridMax.createOneCubeBubbles(1f, 10L);
         var accMax  = new EntityAccountant();
         var splMax  = new BubbleSplitter(gridMax, accMax, OperationTracker.NOOP, metrics);
 
-        // Build a level-21 bubble by finding a tet key at level 21
-        // Use Tet.locatePointBeyRefinementFromRoot to find a level-21 tet
-        var tet21    = com.hellblazer.luciferase.lucien.tetree.Tet.locatePointBeyRefinementFromRoot(
-            100f, 100f, 100f, (byte) 21);
-        assertNotNull(tet21, "Must find a tet at level 21");
-        var key21    = tet21.tmIndex();
-
-        var maxBubble = new EnhancedBubble(UUID.randomUUID(), (byte) 21, 10L);
-        gridMax.addBubble(maxBubble, key21);
-        // Add some entities
+        var maxBubble = gridMax.getAllBubbles().iterator().next();
+        assertEquals((byte) 21, com.hellblazer.luciferase.lucien.tetree.Tet.tetrahedron(
+            gridMax.getKeyForBubble(maxBubble.id())).l(), "the leaf is at level 21");
         for (int i = 0; i < 10; i++) {
             var id = UUID.randomUUID();
-            maxBubble.addEntity(id.toString(), new Point3f(100f, 100f, 100f), null);
+            maxBubble.addEntity(id.toString(), new Point3f(0.5f, 0.25f, 0.1f), null);
             accMax.register(maxBubble.id(), id);
         }
         int countBefore = accMax.entitiesInBubble(maxBubble.id()).size();
@@ -278,20 +270,19 @@ class BubbleSplitterBeyRefinementTest {
 
     @Test
     void edge_entityOutsideParentTetAssignedToNearestChildNotLost() {
-        // Register a bubble at level 3: small spatial region
-        // Use a level-3 tet obtained by descending child(0) three times from root
-        var rootTet    = new Tet(0, 0, 0, (byte) 0, (byte) 0);
-        var level3Tet  = rootTet.child(0).child(0).child(0);
-        var level3Key  = level3Tet.tmIndex();
-
-        // Sibling tet: child(1) of the same parent — its centroid is outside level3Tet's 12-DOP
-        var siblingTet = rootTet.child(0).child(0).child(1);
+        // The source is one leaf of a one-cube partition grid (a split needs a partition grid,
+        // Luciferase-czarw); another leaf's centroid lies outside every child of the source.
+        bubbleGrid.createOneCubeBubbles(512f, 10L);
+        var bubble     = bubbleGrid.getAllBubbles().iterator().next();
+        var level3Tet  = Tet.tetrahedron(bubbleGrid.getKeyForBubble(bubble.id()));
+        var other      = bubbleGrid.getAllBubbles().stream().filter(x -> x != bubble).findFirst().orElseThrow();
+        var siblingTet = Tet.tetrahedron(bubbleGrid.getKeyForBubble(other.id()));
         var sibVerts   = siblingTet.coordinates();
         float sibCx    = (sibVerts[0].x + sibVerts[1].x + sibVerts[2].x + sibVerts[3].x) / 4.0f;
         float sibCy    = (sibVerts[0].y + sibVerts[1].y + sibVerts[2].y + sibVerts[3].y) / 4.0f;
         float sibCz    = (sibVerts[0].z + sibVerts[1].z + sibVerts[2].z + sibVerts[3].z) / 4.0f;
 
-        // Verify the sibling centroid is truly OUTSIDE level3Tet's level-4 children (12-DOP)
+        // Verify the sibling centroid is truly OUTSIDE the source's children (12-DOP)
         var children3  = level3Tet.geometricSubdivide();
         boolean outsideAll = true;
         for (var c : children3) {
@@ -300,9 +291,8 @@ class BubbleSplitterBeyRefinementTest {
                 break;
             }
         }
+        assertTrue(outsideAll, "the other leaf's centroid must be outside every child of the source");
 
-        var bubble = new EnhancedBubble(UUID.randomUUID(), (byte) 3, 10L);
-        bubbleGrid.addBubble(bubble, level3Key);
         var sourceId = bubble.id();
 
         // Add 100 valid interior entities (at child centroids of level3Tet)

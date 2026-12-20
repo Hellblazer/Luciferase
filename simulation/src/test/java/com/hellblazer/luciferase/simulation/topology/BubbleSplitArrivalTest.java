@@ -264,6 +264,28 @@ class BubbleSplitArrivalTest {
         assertInvariants(245);
     }
 
+    /**
+     * The same refilling source, and the executor's own validation then fails after the splitter restored its own
+     * state. The executor must not replay its snapshot: that moves the accountant entry of every arrival back to the
+     * peer while its record stays in the source.
+     */
+    @Test
+    void executorValidationFailureAfterARestoredSplit_doesNotReplayTheSnapshot() {
+        populate(source, 40);
+        var arrivals = addArrivalsToPeer(200);
+        accountant.afterEveryMoveFrom(source.id(), () -> arriveNext(arrivals));
+        accountant.failValidation();
+        var executor = new TopologyExecutor(grid, accountant, metrics);
+
+        var failed = executor.execute(proposal());
+
+        assertFalse(failed.success(), failed.message());
+        assertNotNull(grid.getBubbleById(source.id()), "source must stay in the grid");
+        assertAgreement();
+        assertEveryAccountedEntityUnderLiveBubble();
+        assertEquals(245, accountedTotal(), "no entity lost");
+    }
+
     // -----------------------------------------------------------------------------------------------
 
     private BubbleSplitter.SplitExecutionResult split() {
@@ -438,6 +460,21 @@ class BubbleSplitArrivalTest {
         private volatile UUID                   countedBubble;
         private volatile UUID                   movedFrom;
         private volatile Runnable               afterEveryMove;
+        private volatile boolean                failValidation;
+
+        /** Every validation reports a failure. */
+        void failValidation() {
+            failValidation = true;
+        }
+
+        @Override
+        public com.hellblazer.luciferase.simulation.distributed.integration.EntityValidationResult validate() {
+            if (failValidation) {
+                return new com.hellblazer.luciferase.simulation.distributed.integration.EntityValidationResult(
+                    false, 1, java.util.List.of("injected validation failure"));
+            }
+            return super.validate();
+        }
 
         void beforeFirstCountOfSource(UUID sourceId, Runnable action) {
             countedBubble = sourceId;

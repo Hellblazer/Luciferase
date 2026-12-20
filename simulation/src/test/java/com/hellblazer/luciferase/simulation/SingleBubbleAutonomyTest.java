@@ -18,6 +18,7 @@
 package com.hellblazer.luciferase.simulation;
 
 import com.hellblazer.luciferase.simulation.bubble.RealTimeController;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.util.UUID;
@@ -61,10 +62,38 @@ class SingleBubbleAutonomyTest {
     }
 
     /**
-     * Test: RealTimeController advances simulation time autonomously.
+     * Test: RealTimeController advances simulation time autonomously. The controller runs until 50 ticks have been
+     * delivered to a listener (a long deadline, no fixed sleep); after stop() the simulation time and the Lamport clock
+     * are equal and at least that many.
      */
     @Test
     void testAutonomousTicking() throws InterruptedException {
+        var bubbleId = UUID.randomUUID();
+        var controller = new RealTimeController(bubbleId, BUBBLE_NAME, 1000); // 1000 Hz (1ms per tick)
+        var ticks = new CountDownLatch(50);
+        controller.addTickListener((simTime, lamport) -> ticks.countDown());
+
+        controller.start();
+        assertTrue(controller.isRunning(), "Controller should be running after start");
+        var reached = ticks.await(10, TimeUnit.SECONDS);
+        controller.stop();
+
+        assertTrue(reached, "50 ticks within 10 seconds");
+        assertFalse(controller.isRunning(), "Controller should not be running after stop");
+        var simulationTime = controller.getSimulationTime();
+        var lamportClock = controller.getLamportClock();
+        assertTrue(simulationTime >= 50, "Simulation time should have advanced by the 50 ticks: " + simulationTime);
+        assertTrue(lamportClock > 0, "Lamport clock should have advanced: " + lamportClock);
+        assertEquals(simulationTime, lamportClock, "Simulation time and Lamport clock should be equal");
+    }
+
+    /**
+     * Test: the tick rate of a 1000 Hz controller over 100 ms of wall time. A wall-clock bound, so it runs under
+     * {@code -Pperformance} only.
+     */
+    @Test
+    @Tag("performance")
+    void testAutonomousTickingRate() throws InterruptedException {
         var bubbleId = UUID.randomUUID();
         var controller = new RealTimeController(bubbleId, BUBBLE_NAME, 1000); // 1000 Hz (1ms per tick)
 
