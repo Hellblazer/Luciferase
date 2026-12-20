@@ -21,16 +21,18 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Guards the per-fork LWJGL native extract path of render's surefire argLine (Luciferase-8znoq.77).
  *
  * <p>Two forks that extract LWJGL natives into one directory race on a half-written library. The pom
- * gives each fork {@code -Dorg.lwjgl.system.SharedLibraryExtractPath=.../lwjgl-natives-${surefire.forkNumber}}.
+ * gives each fork the system property {@code org.lwjgl.system.SharedLibraryExtractPath} set to
+ * {@code .../lwjgl-natives-${surefire.forkNumber}} through surefire's {@code systemPropertyVariables}.
  * If that property stops being substituted (it would still contain {@code ${}) or loses its fork
- * number, the fix would stop working without any test failing. The test is skipped when the property is
- * unset, as in an IDE run.</p>
+ * number, the fix would stop working without any test failing. The test is skipped only outside surefire,
+ * as in an IDE run; inside a surefire fork an unset property fails it.</p>
  */
 @DisplayName("8znoq.82: each surefire fork has its own LWJGL native extract directory")
 class LwjglExtractPathTest {
@@ -41,7 +43,12 @@ class LwjglExtractPathTest {
     @DisplayName("the extract path is substituted and ends in lwjgl-natives-<fork number>")
     void extractPathIsPerFork() {
         var path = System.getProperty(PROPERTY);
-        Assumptions.assumeTrue(path != null, PROPERTY + " is not set (not run under surefire)");
+        // Only an IDE run may lack the property. Under surefire a missing property means the pom lost it,
+        // which must fail: a skip here would let the fix stop working unnoticed.
+        var underSurefire = System.getProperty("surefire.test.class.path") != null
+                            || System.getProperty("surefire.real.class.path") != null;
+        Assumptions.assumeTrue(underSurefire || path != null, PROPERTY + " is not set (not run under surefire)");
+        assertNotNull(path, PROPERTY + " is not set in a surefire fork: render/pom.xml must set it in systemPropertyVariables");
 
         assertFalse(path.contains("${"), PROPERTY + " still holds an unsubstituted placeholder: " + path);
         assertTrue(path.matches(".*[/\\\\]lwjgl-natives-\\d+"),
