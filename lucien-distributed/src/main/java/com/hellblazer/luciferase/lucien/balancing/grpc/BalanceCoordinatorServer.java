@@ -64,6 +64,10 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
     // only the bytes). Rejected with INVALID_ARGUMENT before any work.
     static final int MAX_BOUNDARY_KEYS = 65_536;
 
+    // Luciferase-06ujn: a violation batch is a repeated field; the 4 MiB inbound bound alone admits hundreds of
+    // thousands of tiny violations, each of which processViolations walks. Same cap as the boundary keys.
+    static final int MAX_VIOLATIONS = 65_536;
+
     // Luciferase-06ujn: largest rank a request may claim; see RankBounds.
     private final int maxRank;
 
@@ -360,6 +364,15 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
     @Override
     public void exchangeViolations(ViolationBatch request, StreamObserver<ViolationBatch> responseObserver) {
         if (rejectRank("requester_rank", request.getRequesterRank(), responseObserver)) {
+            return;
+        }
+        if (request.getViolationsCount() > MAX_VIOLATIONS) {
+            log.warn("Rejecting violation exchange from rank {}: {} violations exceeds cap {}",
+                     request.getRequesterRank(), request.getViolationsCount(), MAX_VIOLATIONS);
+            responseObserver.onError(Status.INVALID_ARGUMENT
+                                         .withDescription("too many violations in batch: "
+                                                          + request.getViolationsCount() + " > " + MAX_VIOLATIONS)
+                                         .asRuntimeException());
             return;
         }
         virtualExecutor.submit(() -> {

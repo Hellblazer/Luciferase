@@ -26,6 +26,7 @@ import com.hellblazer.luciferase.lucien.forest.ghost.GhostElement;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer;
 import com.hellblazer.luciferase.lucien.forest.ghost.proto.*;
 import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -93,6 +94,9 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
     // Luciferase-06ujn: largest rank a request may claim; see RankBounds.
     private final int maxRank;
 
+    // Largest number of ghost elements one response may carry (MAX_RESPONSE_GHOST_ELEMENTS unless lowered for a test)
+    private final long maxResponseElements;
+
     // Virtual thread executor for concurrent operations
     private final ExecutorService virtualExecutor;
     
@@ -137,6 +141,23 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
                                    ContentSerializer<Content> contentSerializer,
                                    Class<ID> entityIdClass,
                                    int maxRank) {
+        this(ghostLayerProvider, contentSerializer, entityIdClass, maxRank, MAX_RESPONSE_GHOST_ELEMENTS);
+    }
+
+    /**
+     * As {@link #GhostExchangeServiceImpl(GhostLayerProvider, ContentSerializer, Class, int)}, with an explicit cap on
+     * the ghost elements one response may carry (default {@code MAX_RESPONSE_GHOST_ELEMENTS}). Tests lower it to reach
+     * the cap without building a million elements.
+     */
+    GhostExchangeServiceImpl(GhostLayerProvider<Key, ID, Content> ghostLayerProvider,
+                             ContentSerializer<Content> contentSerializer,
+                             Class<ID> entityIdClass,
+                             int maxRank,
+                             long maxResponseElements) {
+        if (maxResponseElements < 0) {
+            throw new IllegalArgumentException("maxResponseElements must not be negative, got " + maxResponseElements);
+        }
+        this.maxResponseElements = maxResponseElements;
         this.maxRank = RankBounds.requireValidMaxRank(maxRank);
         this.ghostLayerProvider = ghostLayerProvider;
         this.contentSerializer = contentSerializer;
@@ -209,14 +230,14 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
                 // check). The boundary-keys path is client-bounded (the client enumerates exactly which keys it wants,
                 // capped by the inbound request size), so only the all-ghosts path needs this guard.
                 if (request.getBoundaryKeysCount() == 0
-                    && ghostLayer.getNumGhostElements() > MAX_RESPONSE_GHOST_ELEMENTS) {
+                    && ghostLayer.getNumGhostElements() > maxResponseElements) {
                     log.warn("Rejecting ghost request from rank {} for tree {}: {} ghost elements exceeds cap {}",
                              request.getRequesterRank(), request.getRequesterTreeId(),
-                             ghostLayer.getNumGhostElements(), MAX_RESPONSE_GHOST_ELEMENTS);
+                             ghostLayer.getNumGhostElements(), maxResponseElements);
                     responseObserver.onError(Status.RESOURCE_EXHAUSTED
                                                  .withDescription("ghost batch would exceed element cap: "
                                                                   + ghostLayer.getNumGhostElements() + " > "
-                                                                  + MAX_RESPONSE_GHOST_ELEMENTS)
+                                                                  + maxResponseElements)
                                                  .asRuntimeException());
                     return;
                 }
@@ -229,6 +250,10 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
                 log.debug("Sent {} ghost elements to rank {}", 
                          batch.getElementsCount(), request.getRequesterRank());
                 
+            } catch (StatusRuntimeException e) {
+                // a bound the batch builder enforced (response too large): a client-visible status, not a server fault
+                log.warn("Rejecting ghost request from rank {}: {}", request.getRequesterRank(), e.getStatus());
+                responseObserver.onError(e);
             } catch (Exception e) {
                 log.error("Error processing ghost request from rank {}: {}", 
                          request.getRequesterRank(), e.getMessage(), e);
@@ -348,13 +373,13 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
                         // is O(1); if servicing this tree would push the response past the cap, reject the whole request
                         // with RESOURCE_EXHAUSTED so the server never builds an over-cap response.
                         projectedElements += ghostLayer.getNumGhostElements();
-                        if (projectedElements > MAX_RESPONSE_GHOST_ELEMENTS) {
+                        if (projectedElements > maxResponseElements) {
                             log.warn("Rejecting sync request from rank {}: projected {} ghost elements exceeds cap {}",
-                                     request.getRequesterRank(), projectedElements, MAX_RESPONSE_GHOST_ELEMENTS);
+                                     request.getRequesterRank(), projectedElements, maxResponseElements);
                             responseObserver.onError(Status.RESOURCE_EXHAUSTED
                                                          .withDescription("sync response would exceed element cap: "
                                                                           + projectedElements + " > "
-                                                                          + MAX_RESPONSE_GHOST_ELEMENTS)
+                                                                          + maxResponseElements)
                                                          .asRuntimeException());
                             return;
                         }
@@ -436,9 +461,20 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
                     .setNanos((int) ((now % 1000) * 1_000_000))
                     .build());
 
+            // Up to MAX_BOUNDARY_KEYS keys may each select many elements (and a key may repeat), so the response is
+            // counted as it is built and refused past the same element cap as the all-ghosts path (Luciferase-06ujn).
+            long elementCount = 0;
             for (var keyProto : request.getBoundaryKeysList()) {
                 var key = ProtobufConverters.spatialKeyFromProtobuf(keyProto);
                 var elements = ghostLayer.getGhostElements((Key) key);
+                elementCount += elements.size();
+                if (elementCount > maxResponseElements) {
+                    throw Status.RESOURCE_EXHAUSTED
+                                .withDescription("ghost batch would exceed element cap: more than "
+                                                 + maxResponseElements + " elements for "
+                                                 + request.getBoundaryKeysCount() + " boundary keys")
+                                .asRuntimeException();
+                }
                 for (var element : elements) {
                     batchBuilder.addElements(ProtobufConverters.ghostElementToProtobuf(element, contentSerializer, now));
                 }

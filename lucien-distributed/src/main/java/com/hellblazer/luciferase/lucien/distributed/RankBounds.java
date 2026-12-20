@@ -24,8 +24,13 @@ import io.grpc.StatusRuntimeException;
  * Server-side range check for the process rank a remote caller claims in a request (Luciferase-06ujn).
  *
  * <p>A rank is a process index in {@code [0, maxRank]}. A negative or oversized value is never a real peer, so the
- * servers reject it with {@code INVALID_ARGUMENT} before doing any work. The rank is still the caller's own claim:
- * which member may speak for which rank is decided by the peer verifier of the mTLS layer, not here.
+ * servers reject it with {@code INVALID_ARGUMENT} before doing any work.
+ *
+ * <p>What this does and does not establish: a sender that is not an active member cannot inject a rank (the peer
+ * verifier of the mTLS layer refuses it before any handler runs); a claimed rank must be in range; a rank is not bound
+ * to the authenticated member, so any active member may claim any rank in range. Binding a rank to an identity is part
+ * of the identity and certificate work in Luciferase-ah3. {@code streamGhostUpdates} and {@code streamBalanceUpdates}
+ * carry no rank, so they are not rank-checked.
  *
  * @author hal.hildebrand
  */

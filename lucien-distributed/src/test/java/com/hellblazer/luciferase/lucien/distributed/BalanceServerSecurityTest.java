@@ -27,6 +27,7 @@ import com.hellblazer.luciferase.lucien.balancing.grpc.BalanceCoordinatorServer;
 import com.hellblazer.luciferase.lucien.balancing.proto.BalanceCoordinationRequest;
 import com.hellblazer.luciferase.lucien.balancing.proto.BalanceCoordinatorGrpc;
 import com.hellblazer.luciferase.lucien.balancing.proto.BalanceStatistics;
+import com.hellblazer.luciferase.lucien.balancing.proto.BalanceViolation;
 import com.hellblazer.luciferase.lucien.balancing.proto.RefinementRequest;
 import com.hellblazer.luciferase.lucien.balancing.proto.ViolationBatch;
 import com.hellblazer.luciferase.lucien.forest.ghost.proto.GhostElement;
@@ -199,6 +200,14 @@ class BalanceServerSecurityTest {
     }
 
     @Test
+    void violationExchangeRejectsMoreViolationsThanTheCap() throws Exception {
+        var stub = inProcessStub(10);
+        int cap = violationCap();
+        assertNotNull(stub.exchangeViolations(violationBatch(1, cap)), "a batch at the cap is served");
+        assertInvalidArgument(() -> stub.exchangeViolations(violationBatch(1, cap + 1)), "violations above the cap");
+    }
+
+    @Test
     void negativeMaxRankIsRefused() {
         assertThrows(IllegalArgumentException.class, () -> new BalanceCoordinatorServer(new StubProvider(), -1));
     }
@@ -271,6 +280,21 @@ class BalanceServerSecurityTest {
         assertEquals(Status.Code.INVALID_ARGUMENT, ex.getStatus().getCode(), what);
     }
 
+    private static ViolationBatch violationBatch(int rank, int violations) {
+        var builder = ViolationBatch.newBuilder().setRequesterRank(rank).setRoundNumber(1);
+        var violation = BalanceViolation.getDefaultInstance();
+        for (int i = 0; i < violations; i++) {
+            builder.addViolations(violation);
+        }
+        return builder.build();
+    }
+
+    private static int violationCap() throws Exception {
+        Field f = BalanceCoordinatorServer.class.getDeclaredField("MAX_VIOLATIONS");
+        f.setAccessible(true);
+        return (int) f.get(null);
+    }
+
     private static int boundaryKeyCap() throws Exception {
         Field f = BalanceCoordinatorServer.class.getDeclaredField("MAX_BOUNDARY_KEYS");
         f.setAccessible(true);
@@ -278,7 +302,7 @@ class BalanceServerSecurityTest {
     }
 
     /** Accepts every coordination, serves no ghost elements, echoes empty violation batches. */
-    private static final class StubProvider implements BalanceCoordinatorServer.BalanceProvider {
+    static final class StubProvider implements BalanceCoordinatorServer.BalanceProvider {
         @Override public int getCurrentRank() { return 0; }
         @Override public List<GhostElement> getGhostElementsForRefinement(RefinementRequest request) { return List.of(); }
         @Override public boolean acceptCoordination(BalanceCoordinationRequest request) { return true; }

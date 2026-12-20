@@ -48,7 +48,6 @@ import static org.junit.jupiter.api.Assertions.*;
 @Timeout(value = 30, unit = TimeUnit.SECONDS)
 class GhostCommunicationIntegrationTest {
     
-    private static final int BASE_PORT = 9090;
     private static final String BIND_ADDRESS = "localhost";
     
     private List<GhostCommunicationManager<MortonKey, LongEntityID, String>> managers;
@@ -56,8 +55,9 @@ class GhostCommunicationIntegrationTest {
     
     @BeforeEach
     void setUp() throws Exception {
-        // Create service discovery for 3 processes
-        serviceDiscovery = SimpleServiceDiscovery.forLocalTesting(3, BASE_PORT);
+        // Create service discovery for 3 processes; every manager binds port 0 and start() registers the port the OS
+        // gave it, so no endpoint is configured in advance
+        serviceDiscovery = new SimpleServiceDiscovery("localhost", 0);
         
         // Create communication managers for 3 processes
         managers = new ArrayList<>();
@@ -65,7 +65,7 @@ class GhostCommunicationIntegrationTest {
             var manager = new GhostCommunicationManager<MortonKey, LongEntityID, String>(
                 rank,
                 BIND_ADDRESS,
-                BASE_PORT + rank,
+                0,
                 ContentSerializer.STRING_SERIALIZER,
                 LongEntityID.class,
                 serviceDiscovery,
@@ -75,9 +75,6 @@ class GhostCommunicationIntegrationTest {
             managers.add(manager);
             manager.start();
         }
-        
-        // Give servers time to start
-        Thread.sleep(500);
     }
     
     @AfterEach
@@ -314,7 +311,9 @@ class GhostCommunicationIntegrationTest {
             var manager = managers.get(rank);
             assertTrue(manager.isRunning(), "Manager for rank " + rank + " should be running");
             assertEquals(rank, manager.getCurrentRank(), "Current rank should match");
-            assertEquals(BASE_PORT + rank, manager.getPort(), "Port should match");
+            assertTrue(manager.getPort() > 0, "an OS-assigned port is reported");
+            assertEquals("localhost:" + manager.getPort(), serviceDiscovery.getEndpoint(rank),
+                         "the manager registered the port it bound");
         }
     }
 }

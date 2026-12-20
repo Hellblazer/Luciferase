@@ -478,9 +478,9 @@ public class BalanceCoordinatorClient {
             }
 
             log.debug("Creating channel to rank {} at {}", rank, endpoint);
-            // RDR-005: credentials default to insecure (plaintext); mTLS is injected by the caller.
-            // endpoint is a host:port target — Grpc.newChannelBuilder resolves it as
-            // ManagedChannelBuilder.forTarget did (default name resolver).
+            // RDR-005: the caller supplies the credentials (mTLS, or the logged plaintext opt-out); there is no
+            // default. endpoint is a host:port target; TlsTransport resolves it with the default name resolver, as
+            // ManagedChannelBuilder.forTarget does.
             return TlsTransport.channelBuilder(endpoint, channelCredentials)
                 .keepAliveTime(30, TimeUnit.SECONDS)
                 .keepAliveTimeout(5, TimeUnit.SECONDS)
