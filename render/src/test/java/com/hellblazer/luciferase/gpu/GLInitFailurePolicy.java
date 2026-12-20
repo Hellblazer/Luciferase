@@ -27,9 +27,10 @@ import org.lwjgl.system.Platform;
  * an environment fault that must not pass as a skipped test. macOS is capped at GL 4.1 and a developer
  * machine may have no display, so those keep the skip.</p>
  *
- * <p>{@link #currentOutcome()} is the only place that reads {@code CI} and the platform; the decision and
- * the skip-or-fail step take their inputs as arguments, so the fail branch can be tested without a
- * display (Luciferase-8znoq.87).</p>
+ * <p>{@link #currentOutcome()} is the only place that reads the {@code CI} variable; the decision and the
+ * skip-or-fail step take their inputs as arguments, so the fail branch can be tested without a display
+ * (Luciferase-8znoq.87). {@code GLComputeTestSupport} also reads the platform, to pick the macOS window
+ * hint.</p>
  */
 final class GLInitFailurePolicy {
 

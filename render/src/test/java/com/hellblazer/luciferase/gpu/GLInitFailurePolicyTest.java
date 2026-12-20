@@ -103,6 +103,7 @@ class GLInitFailurePolicyTest {
         assertFalse(GLInitFailurePolicy.isCi(""));
         assertFalse(GLInitFailurePolicy.isCi("false"));
         assertFalse(GLInitFailurePolicy.isCi("1"));
+        assertFalse(GLInitFailurePolicy.isCi("TRUE"), "GitHub Actions sets the lowercase value; a case-insensitive match would be new behaviour");
     }
 
     @Test
