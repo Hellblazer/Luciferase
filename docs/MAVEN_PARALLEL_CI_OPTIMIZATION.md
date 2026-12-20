@@ -10,7 +10,7 @@ This document describes the CI workflow in `.github/workflows/maven.yml` (workfl
 
 ## Workflow Overview
 
-The workflow runs on pushes to `main` and on pull requests targeting `main`. It has one compile job, five simulation test batches, one test job for the other modules, and a status job.
+The workflow runs on pushes to `main` and on pull requests targeting `main`. It has one compile job, four simulation test batches, one test job for the other modules, and a status job.
 
 ```mermaid
 graph TD
@@ -19,21 +19,18 @@ graph TD
     C["test-batch-2<br/>-Pci-batch-2 (simulation)"]
     D["test-batch-3<br/>-Pci-batch-3 (simulation)"]
     E["test-batch-4<br/>-Pci-batch-4 (simulation)"]
-    F["test-batch-5<br/>-Pci-batch-5 (simulation)"]
     G["test-other-modules<br/>grpc, common, lucien, lucien-distributed, sentry, render, portal"]
-    H["build-status<br/>fails unless all six succeed"]
+    H["build-status<br/>fails unless all five succeed"]
 
     A --> B
     A --> C
     A --> D
     A --> E
-    A --> F
     A --> G
     B --> H
     C --> H
     D --> H
     E --> H
-    F --> H
     G --> H
 ```
 
@@ -55,7 +52,7 @@ It then runs one small test of `common` (`surefire:test -pl common -Dtest=IntArr
 
 ## Test Batches
 
-### Simulation batches (test-batch-1 to test-batch-5)
+### Simulation batches (test-batch-1 to test-batch-4)
 
 Each batch runs one Maven profile from `simulation/pom.xml`. The profile adds surefire `<includes>` only. The module's `excludedGroups` (the `performance` tag from the root pom) and its multiprocess `<excludes>` still apply.
 
@@ -68,8 +65,7 @@ xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-N --file 
 | test-batch-1 | ci-batch-1 | bubble, behavior, metrics (including topology/metrics), validation, tumbler, viz, spatial, lifecycle, config, events (including topology/events), SingleBubble*Test (top-level simulation package) |
 | test-batch-2 | ci-batch-2 | von, transport, integration (the top-level simulation/integration package), topology (top-level classes only), animation, entity, persistence, scheduling, tick, examples |
 | test-batch-3 | ci-batch-3 | causality, distributed/migration, distributed/grid |
-| test-batch-4 | ci-batch-4 | distributed (top-level tests), distributed/integration, distributed/network, delos |
-| test-batch-5 | ci-batch-5 | consensus (including consensus/committee/integration), ghost |
+| test-batch-4 | ci-batch-4 | distributed (top-level tests), distributed/integration, distributed/network, delos, consensus (including consensus/committee/integration), ghost (folded in from the former test-batch-5, Luciferase-8znoq.85) |
 
 Batch 4 sets `timeout-minutes: 15` like the other simulation batches.
 
@@ -97,7 +93,7 @@ The figures are the job times of the run of `main` at commit 8892c807 on 2026-12
 | test-batch-2 | 72 s |
 | test-batch-3 | 189 s |
 | test-batch-4 | 49 s |
-| test-batch-5 | 39 s |
+| test-batch-5 (since folded into test-batch-4) | 39 s |
 | test-other-modules | 546 s (the long pole) |
 | build-status | 7 s |
 
@@ -141,6 +137,6 @@ The root `pom.xml` lists Maven Central first, then the three GitHub Packages rep
 ## Related Files
 
 - `.github/workflows/maven.yml`: the workflow described here
-- `simulation/pom.xml`: the `ci-batch-1` to `ci-batch-5` profiles
+- `simulation/pom.xml`: the `ci-batch-1` to `ci-batch-4` profiles
 - `pom.xml`: `excludedGroups` default and repository order
 - `.github/CI_PERFORMANCE_METRICS.md`: the January 2026 timing record (older batch split)

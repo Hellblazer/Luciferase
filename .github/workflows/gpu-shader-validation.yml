@@ -159,7 +159,7 @@ jobs:
       # this job restores that entry. actions/cache versions an entry by its path list, so the
       # path list below is identical to maven.yml's.
       # Restore only: a save here under the same key would win the race against maven.yml's
-      # compile job, and the six test jobs would then restore this job's partial ~/.m2.
+      # compile job, and the test jobs would then restore this job's partial ~/.m2.
       # maven.yml needs about two minutes to save, and this job reaches the step in about one,
       # so wait for the entry (bounded). maven.yml runs on pull requests and on main only; on
       # a push to any other branch there is no entry to wait for. When the wait times out the

@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   # Documentation-only changes need no build (Luciferase-8znoq.62): a pull request or a
-  # push whose every changed file is documentation skips compile and the six test jobs.
+  # push whose every changed file is documentation skips compile and the five test jobs.
   # The skip is a job-level `if`, not a workflow-level paths-ignore, so build-status
   # still runs and reports: if branch protection ever requires build-status, a
   # documentation-only pull request still gets a result instead of a check that never
@@ -238,7 +238,7 @@ jobs:
           export DISPLAY=:99.0
           # -Pci-batch-1 sets surefire <includes> for this batch's packages.
           # Unlike -Dtest, <includes> composes with excludedGroups so
-          # @Tag("performance") tests are correctly skipped. See Luciferase-nz5.
+          # @Tag("performance") tests are correctly skipped. Tracker: Luciferase-8znoq.54. History: Luciferase-nz5 (closed).
           xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-1 -Dtest.forks=4 --file pom.xml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -326,7 +326,7 @@ jobs:
           export DISPLAY=:99.0
           # -Pci-batch-2: surefire <includes> compose with excludedGroups,
           # and the module's <excludes> still drops multiprocess integration
-          # tests; weekly-integration.yml runs them. See Luciferase-nz5.
+          # tests; weekly-integration.yml runs them. Tracker: Luciferase-8znoq.54. History: Luciferase-nz5 (closed).
           xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-2 -Dtest.forks=4 --file pom.xml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -412,7 +412,7 @@ jobs:
       - name: Test Batch 3 (Causality + migration + grid coordination)
         run: |
           export DISPLAY=:99.0
-          # -Pci-batch-3. See Luciferase-nz5.
+          # -Pci-batch-3. Tracker: Luciferase-8znoq.54. History: Luciferase-nz5 (closed).
           xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-3 -Dtest.forks=4 --file pom.xml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -495,97 +495,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y xvfb libgl1 libgl1-mesa-dri libglu1-mesa libxrandr2 libxcursor1 libxinerama1 libxi6 libxxf86vm1
 
-      - name: Test Batch 4 (Distributed systems + network + Delos integration)
+      - name: Test Batch 4 (Distributed systems + network + Delos integration + consensus committee + ghost layer)
         run: |
           export DISPLAY=:99.0
-          # -Pci-batch-4. See Luciferase-nz5.
+          # -Pci-batch-4. Tracker: Luciferase-8znoq.54. History: Luciferase-nz5 (closed).
           xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-4 -Dtest.forks=4 --file pom.xml
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
-
-      # Per-module executed-test counts for the floor check in build-status
-      # (scripts/check_test_floors.py). Runs even when the tests failed; the job
-      # result is judged by build-status, a missing or empty report set by the floor check.
-      - name: Summarize surefire reports
-        id: summary
-        if: always()
-        run: scripts/check-test-floors.sh summarize --job ${{ github.job }} --github-output >> "$GITHUB_OUTPUT"
-
-  test-batch-5:
-    needs: compile
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    outputs:
-      summary: ${{ steps.summary.outputs.summary }}
-    permissions:
-      contents: read
-    env:
-      CI: true
-
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-
-      - uses: graalvm/setup-graalvm@v1
-        with:
-          java-version: '25'
-          distribution: 'graalvm'
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Maven wrapper distribution
-        uses: ./.github/actions/maven-wrapper
-
-      # Exact key only, and a miss fails the job. surefire:test does not compile, so a
-      # fallback entry from another commit (restore-keys) would silently run that commit's
-      # classes against this commit's sources. After the entry is evicted, "Re-run failed
-      # jobs" fails here on the cache miss; "Re-run all jobs" rebuilds it and is the remedy.
-      - name: Restore Maven cache from compile job
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/.m2/repository
-            **/target/
-          key: luciferase-maven-${{ github.sha }}
-          fail-on-cache-miss: true
-
-      - name: Configure Maven for GitHub Packages
-        run: |
-          mkdir -p ~/.m2
-          cat > ~/.m2/settings.xml <<EOF
-          <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"
-                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-                    xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0
-                                        https://maven.apache.org/xsd/settings-1.0.0.xsd">
-            <servers>
-              <server>
-                <id>github</id>
-                <username>\${env.GITHUB_ACTOR}</username>
-                <password>\${env.GITHUB_TOKEN}</password>
-              </server>
-              <server>
-                <id>github-prime-mover</id>
-                <username>\${env.GITHUB_ACTOR}</username>
-                <password>\${env.PACKAGES_TOKEN}</password>
-              </server>
-            </servers>
-          </settings>
-          EOF
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
-
-      - name: Install native dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y xvfb libgl1 libgl1-mesa-dri libglu1-mesa libxrandr2 libxcursor1 libxinerama1 libxi6 libxxf86vm1
-
-      - name: Test Batch 5 (Consensus committee + demo + ghost layer)
-        run: |
-          export DISPLAY=:99.0
-          # -Pci-batch-5. See Luciferase-nz5.
-          xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-5 -Dtest.forks=4 --file pom.xml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
@@ -751,7 +665,7 @@ jobs:
         run: scripts/check-test-floors.sh summarize --job ${{ github.job }} --github-output >> "$GITHUB_OUTPUT"
 
   build-status:
-    needs: [changes, test-batch-1, test-batch-2, test-batch-3, test-batch-4, test-batch-5, test-other-modules]
+    needs: [changes, test-batch-1, test-batch-2, test-batch-3, test-batch-4, test-other-modules]
     runs-on: ubuntu-latest
     if: always()
     permissions:
@@ -774,7 +688,6 @@ jobs:
           BATCH2: ${{ needs.test-batch-2.result }}
           BATCH3: ${{ needs.test-batch-3.result }}
           BATCH4: ${{ needs.test-batch-4.result }}
-          BATCH5: ${{ needs.test-batch-5.result }}
           OTHER: ${{ needs.test-other-modules.result }}
         run: scripts/check-build-status.sh
 

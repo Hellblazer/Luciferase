@@ -4,7 +4,7 @@
 # Input, all from the environment:
 #   CHANGES  result of the `changes` job
 #   CODE     its output, "true" or "false" (does the change need a build)
-#   BATCH1 .. BATCH5, OTHER   results of the six test jobs
+#   BATCH1 .. BATCH4, OTHER   results of the five test jobs
 # Exit 0 when the change is judged: every test job succeeded, or the change is documentation
 # only and every test job was skipped. Exit 1 otherwise, with the reason on stdout.
 #
@@ -17,7 +17,7 @@ fail() { echo "Build FAILED: $*"; exit 1; }
 
 [ "${CHANGES:-}" = success ] || fail "the changes job did not report success (${CHANGES:-unset}), so nothing says whether tests were due"
 
-jobs=("batch1:${BATCH1:-unset}" "batch2:${BATCH2:-unset}" "batch3:${BATCH3:-unset}" "batch4:${BATCH4:-unset}" "batch5:${BATCH5:-unset}" "other-modules:${OTHER:-unset}")
+jobs=("batch1:${BATCH1:-unset}" "batch2:${BATCH2:-unset}" "batch3:${BATCH3:-unset}" "batch4:${BATCH4:-unset}" "other-modules:${OTHER:-unset}")
 
 case "${CODE:-}" in
   false)

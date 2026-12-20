@@ -143,7 +143,8 @@ UNNAMED_TEST_ALLOWLIST = [
 # .github/test-floors.json, checked by scripts/check_test_floors.py against the surefire
 # reports. The two measure different things and stay separate; a PR that merges or
 # removes a module, or deletes many tests, may have to change both.
-# modules in the root pom: 8; of those with test sources: 7; ci-batch profiles: 5;
+# modules in the root pom: 8; of those with test sources: 7; ci-batch profiles: 4 (ci-batch-5 was folded into
+# ci-batch-4 on 2026-12-20, Luciferase-8znoq.85);
 # simulation *Test.java: 484 (floor 400 leaves room for deletions); test source files
 # whose package is compared with their directory: 1370, 2026-12-20 (floor 1200); test source files with a
 # test that does not execute in CI (CI gate, CI read, @Disabled, @EnabledIfEnvironmentVariable,
@@ -154,7 +155,7 @@ UNNAMED_TEST_ALLOWLIST = [
 # 10 to 9, with tests 9 to 8; SU-4.4 moved dyada-java to its own repository:
 # modules 9 to 8, with tests 8 to 7) lowers the floor in the same PR; raise a
 # floor when the count grows.
-FLOORS = {"modules": 8, "modules_with_tests": 7, "batches": 5, "sim_tests": 400, "pkg_files": 1200,
+FLOORS = {"modules": 8, "modules_with_tests": 7, "batches": 4, "sim_tests": 400, "pkg_files": 1200,
           "ci_gate_files": 60}
 
 FAILSAFE_GOALS = {"failsafe:integration-test", "failsafe:verify", "integration-test", "verify"}

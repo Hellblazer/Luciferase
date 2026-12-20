@@ -30,7 +30,7 @@ before the simulation batches were rebalanced and `lucien-distributed` and `rend
 
 - 1 `changes` job (about 10 s): classifies the changed files; a documentation-only change skips everything below except `build-status`
 - 1 compile job (caches to SHA-specific key)
-- 6 parallel test jobs (restore from compile cache): `test-batch-1` to `test-batch-5` (each runs `-pl simulation -Pci-batch-N -Dtest.forks=4`) and `test-other-modules` (`-Dtest.forks=4`)
+- 5 parallel test jobs (restore from compile cache; `test-batch-5` was folded into `test-batch-4` on 2026-12-20, Luciferase-8znoq.85, so the January and December tables below that list a batch 5 describe the former layout): `test-batch-1` to `test-batch-4` (each runs `-pl simulation -Pci-batch-N -Dtest.forks=4`) and `test-other-modules` (`-Dtest.forks=4`)
 - 1 aggregator job, `build-status` (collects results; asserts that every test job was skipped on a documentation-only change)
 
 **Total Jobs**: 9 (1 classifier + 7 execution + 1 status)
@@ -131,7 +131,7 @@ restore-keys: |
   luciferase-maven-
 ```
 
-The `restore-keys` fallbacks apply to the compile job only. The six test jobs restore the exact
+The `restore-keys` fallbacks apply to the compile job only. The five test jobs restore the exact
 `luciferase-maven-<sha>` key with `fail-on-cache-miss: true` (Luciferase-8znoq.62 and .83 session,
 2026-12-20): `surefire:test` does not compile, so a fallback entry from another commit would run
 that commit's classes. The Mesa job in `gpu-shader-validation.yml` restores the same entry
