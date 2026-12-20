@@ -33,7 +33,8 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
     /**
      * Insertion level. DEFAULT_BOUNDS is 1000 wide, and a level-10 cell is 2048 wide, so at level 10 every entity
      * lands in one node: the index degenerates to a single copy-on-write list and an insert costs O(n). Measured on a
-     * loaded laptop on 2026-12-20, an Octree took 217 us per insert at n=16000 at level 10, against 0.7 to 1.3 us at
+     * loaded laptop on 2026-12-20, before the overfull-node fix of this PR (which stops an over-full node from
+     * rebuilding its redistribution map on every insert), an Octree took 217 us per insert at n=16000 at level 10, against 0.7 to 1.3 us at
      * level 14, where a cell is 128 wide (the same 16000 entities made 4518 nodes, after the default node capacity
      * split the cells further). The scalability bound below is for a tree, not for that list (Luciferase-uudjf).
      */

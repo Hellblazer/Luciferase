@@ -62,9 +62,14 @@ public class OctreeVsTetreeVsPrismBenchmark {
         .filter(size -> size <= MAX_ENTITY_COUNT)
         .toArray();
     private static final int   K_NEIGHBORS          = 10;
-    private static final float SEARCH_RADIUS        = 50.0f;
+    // The scene. A level-10 cell of an Octree or a Tetree is 2^21 / 2^10 = 2048 wide, so the entities must be spread
+    // over many such cells for the index to be a tree at all: a world of 100 (the earlier scene) is one cell of both,
+    // and the run measured a list in one node. WORLD_SIZE 16384 is 8 cells along each axis, 512 cells in all. The
+    // Prism takes WORLD_SIZE as its own world size, where a level-10 line cell is 16 wide. SEARCH_RADIUS is one
+    // Octree/Tetree cell edge: about 86 neighbours at 10000 entities and about 1 at 100, by density, not measured.
+    private static final float SEARCH_RADIUS        = 2048.0f;
     private static final byte  TEST_LEVEL           = 10;
-    private static final float WORLD_SIZE           = 100.0f;
+    private static final float WORLD_SIZE           = 16384.0f;
 
     private static class TestEntity {
         final Point3f position;
