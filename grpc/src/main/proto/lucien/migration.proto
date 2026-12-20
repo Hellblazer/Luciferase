@@ -91,7 +91,7 @@ message MigrationRequest {
     bytes entity_state = 5;
     repeated float position = 6;
     repeated float bounds = 7;
-    int64 request_timestamp = 8;  // epoch milliseconds
+    int64 request_timestamp = 8;
 }
 
 // Migration response from target
@@ -102,14 +102,14 @@ message MigrationResponse {
     string target_bubble_id = 4;
     bool accepted = 5;
     string error_message = 6;
-    int64 response_timestamp = 7;  // epoch milliseconds
+    int64 response_timestamp = 7;
 }
 
 // Health check request
 message HealthCheckRequest {
     int32 version = 1;  // Version for backward compatibility
     string bubble_id = 2;
-    int64 request_timestamp = 3;  // epoch milliseconds
+    int64 request_timestamp = 3;
 }
 
 // Health check response
@@ -117,7 +117,7 @@ message HealthCheckResponse {
     int32 version = 1;  // Version for backward compatibility
     string bubble_id = 2;
     bool healthy = 3;
-    int64 response_timestamp = 4;  // epoch milliseconds
+    int64 response_timestamp = 4;
     string status_message = 5;
     int32 pending_migrations = 6;
     int32 active_entities = 7;
