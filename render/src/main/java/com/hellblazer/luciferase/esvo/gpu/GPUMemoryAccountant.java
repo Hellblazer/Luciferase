@@ -159,7 +159,7 @@ public class GPUMemoryAccountant {
      * @param clock the clock to use for allocation and LRU timestamps
      */
     public void setClock(Clock clock) {
-        this.clock = clock;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     /**

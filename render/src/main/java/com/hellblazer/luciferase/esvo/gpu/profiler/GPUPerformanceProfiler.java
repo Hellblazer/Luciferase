@@ -21,6 +21,7 @@ import com.hellblazer.luciferase.esvo.dag.DAGOctreeData;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Objects;
 import java.util.Random;
 
 /**
@@ -63,7 +64,7 @@ public class GPUPerformanceProfiler {
      * @param clock the clock to use for timestamps in PerformanceMetrics
      */
     public void setClock(Clock clock) {
-        this.clock = clock;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     /**
