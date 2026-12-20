@@ -63,7 +63,7 @@ sealed interface GridOperation permits BubbleAdded, BubbleRemoved {
 }
 
 /**
- * Records a bubble addition that can be reversed.
+ * Records a bubble addition that can be reversed. The undo skips a bubble that still holds records.
  *
  * @param bubbleId the ID of the added bubble
  */
@@ -73,6 +73,15 @@ record BubbleAdded(UUID bubbleId) implements GridOperation {
 
     @Override
     public void undo(TetreeBubbleGrid grid) {
+        var bubble = grid.getBubbleById(bubbleId);
+        if (bubble != null && bubble.entityCount() > 0) {
+            // A bubble that holds records is not removed: its records would be in a bubble nothing can find. The
+            // executor moves them out afterwards and removes the bubble if that empties it, and lists the entities
+            // of one that stays (Luciferase-vm9ja).
+            log.warn("Rolling back: bubble {} holds {} entities; it is left in the grid until they are moved out",
+                     bubbleId, bubble.entityCount());
+            return;
+        }
         log.debug("Rolling back: Removing bubble {}", bubbleId);
         boolean removed = grid.removeBubble(bubbleId);
         if (!removed) {

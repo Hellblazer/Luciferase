@@ -242,7 +242,7 @@ class EntityRecordMovesWholeTest {
 
     /**
      * One record's put into the re-added source throws during the executor's late rollback. That record goes back
-     * into the discarded child it came from, so it is not lost; every other record is restored to the source and the
+     * into the child it came from, so it is not lost; every other record is restored to the source and the
      * rollback finishes. The accountant entry of the refused record follows it into that child (Luciferase-fy4fu), so
      * the accountant names the bubble that holds the record, and the child is the only bubble it keeps besides the
      * source.
@@ -266,7 +266,8 @@ class EntityRecordMovesWholeTest {
 
         assertFalse(result.success(), "the split must fail: " + result.message());
         assertEquals(1, accountant.validationFailures());
-        assertEquals(baseBubbles, grid.getBubbleCount(), "the children are gone from the grid");
+        assertEquals(baseBubbles + 1, grid.getBubbleCount(),
+                     "the children are gone from the grid except the one that holds the refused record");
         assertEquals(ENTITIES - 1, spySource.entityCount(), "every record but one is back in the source");
         for (var r : spySource.getAllEntityRecords()) {
             assertNotEquals(victim, r.id());
@@ -280,6 +281,7 @@ class EntityRecordMovesWholeTest {
         assertEquals(1, atFailure.stream().filter(b -> b != spySource).mapToInt(EnhancedBubble::entityCount).sum(),
                      "nothing else is left in the discarded children");
         var holder = holders.get(0);
+        assertSame(holder, grid.getBubbleById(holder.id()), "that child stays registered: the undo skips a bubble that holds records");
         assertEquals(holder.id(), accountant.getLocationOfEntity(UUID.fromString(victim)),
                      "the accountant names the bubble that holds the record");
         assertEquals(Set.of(source.id(), holder.id()), accountant.getDistribution().keySet(),

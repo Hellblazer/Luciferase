@@ -67,11 +67,15 @@ import java.util.function.Supplier;
  *       source without the lock is redistributed by the drain loop while the loop runs, and fails the split
  *       with a rollback when the source still holds entities after the last pass.</li>
  *   <li>Exceptions and arrivals in a child (Luciferase-vm9ja): an exception inside the drain or while the children
- *       are added is caught, the record being moved is finished or undone, the moved records go back, the children
+ *       are added is caught, the moved records go back, the children
  *       are removed and the exception is rethrown (counted as {@code EXCEPTION}). The children are in the grid from
  *       their creation, so a writer can have added an entity to one directly; every removal of a child moves such a
- *       record, with its accountant entry, to the source first. A child the accountant will not release stays in the
- *       grid, logged at error.</li>
+ *       record, with its accountant entry, to the source first, and a source that was already removed from the grid
+ *       is put back. A record the source refuses goes back into its child; that child (and a child whose entry the
+ *       accountant will not move) stays in the grid, logged at error, and the executor reports its entities in
+ *       {@link TopologyExecutionResult#unrestoredEntities()}. What fails during the undo is added to the rethrown
+ *       exception as suppressed exceptions. An exception in the check after the split (validate, metrics) is not
+ *       rethrown: the result is a failure with {@code stateRestored} false, and the executor rolls the split back.</li>
  * </ul>
  * <p>
  * <b>Not covered</b> (open, so splits are not yet safe on a live tick path):
@@ -276,7 +280,7 @@ public class BubbleSplitter {
             log.error("[SPLIT-{}] Bubble {}: the grid is not a partition grid (base level {}); a split needs one",
                       correlationId, sourceBubbleId, bubbleGrid.getBaseLevel());
             metrics.recordSplitFailure("NOT_PARTITION_GRID");
-            return SplitExecutionResult.failure("Split needs a partition grid (createBubbles(int, WorldBounds, long) or "
+            return SplitExecutionResult.refusal("Split needs a partition grid (createBubbles(int, WorldBounds, long) or "
                                                 + "createOneCubeBubbles); this grid has base level "
                                                 + bubbleGrid.getBaseLevel() + "; source=" + sourceBubbleId);
         }
@@ -351,15 +355,31 @@ public class BubbleSplitter {
             log.error("[SPLIT-{}] Adding the children of {} failed after {}; removing them", correlationId,
                       sourceBubbleId, created, failure);
             metrics.recordSplitFailure("EXCEPTION");
-            try {
+            // Under the locks, as every other removal of a child is: a writer that follows the mutation-lock
+            // protocol and has added to a child waits, and its record is then moved to the source (Luciferase-vm9ja).
+            var cleanupFailures = new ArrayList<RuntimeException>();
+            var inGrid          = new ArrayList<EnhancedBubble>();
+            inGrid.add(sourceBubble);
+            for (int i = 0; i <= created && i < 8; i++) {
+                if (childBubbles[i] != null) {
+                    inGrid.add(childBubbles[i]);
+                }
+            }
+            try (var ignored = MutationLocks.lock(inGrid)) {
                 for (int i = 0; i <= created && i < 8; i++) {
                     if (childBubbles[i] != null && bubbleGrid.getBubbleById(childIds[i]) != null) {
-                        drainAndRemoveChild(correlationId, sourceBubble, sourceBubbleId, childBubbles[i], childIds[i]);
+                        try {
+                            drainAndRemoveChild(correlationId, sourceBubble, sourceBubbleId, childBubbles[i],
+                                                childIds[i], cleanupFailures);
+                        } catch (RuntimeException cleanup) {
+                            cleanupFailures.add(cleanup);
+                        }
                     }
                 }
             } catch (RuntimeException cleanup) {
-                failure.addSuppressed(cleanup);
+                cleanupFailures.add(cleanup);
             }
+            cleanupFailures.forEach(failure::addSuppressed);
             throw failure;
         }
 
@@ -386,10 +406,6 @@ public class BubbleSplitter {
         int nearestFallback = 0;
         int recordsSeen     = 0;
         int entitiesBefore;
-        // The record being moved when an exception strikes: put in a child, not yet taken from the source.
-        EnhancedBubble.EntityRecord inFlight        = null;
-        EnhancedBubble              inFlightChild   = null;
-        UUID                        inFlightChildId = null;
 
         try (var ignored = MutationLocks.lock(allBubbles)) {
             try {
@@ -444,21 +460,17 @@ public class BubbleSplitter {
                         // The child refuses an id it already holds: an unlocked writer re-added an id that an earlier
                         // pass moved. Nothing of this entity has moved yet, so the rollback of the moves made so far
                         // is the whole undo (Luciferase-onv6v).
-                        inFlight        = entityRecord;
-                        inFlightChild   = assignedChild;
-                        inFlightChildId = assignedChildId;
                         try {
                             assignedChild.putRecord(entityRecord);
                         } catch (IllegalStateException refused) {
                             log.error("[SPLIT-{}] child {} refused entity {} (already holds it) — aborting split, rolling back {} moves",
                                       correlationId, assignedChildId, entityId, movedRecords.size(), refused);
-                            rollbackMovedRecords(correlationId, movedRecords, sourceBubble, sourceBubbleId,
-                                                childBubbles, childIds);
-                            drainAndRemoveChildren(correlationId, sourceBubble, sourceBubbleId, childBubbles, childIds);
+                            var undone = undoMoves(correlationId, sourceBubble, sourceBubbleId, childBubbles, childIds,
+                                                   movedRecords);
                             metrics.recordSplitFailure("RECORD_REFUSED");
-                            return SplitExecutionResult.failure(
-                                "child " + assignedChildId + " refused entity " + entityId
-                                + " (it already holds that id); split aborted and rolled back");
+                            return abortResult("child " + assignedChildId + " refused entity " + entityId
+                                               + " (it already holds that id); split aborted and rolled back",
+                                               undone, childIds);
                         }
 
                         // Move in accountant (atomic under its internal lock)
@@ -468,18 +480,16 @@ public class BubbleSplitter {
                             log.error("[SPLIT-{}] moveBetweenBubbles failed for entity {} — aborting split, rolling back {} moves",
                                       correlationId, entityId, movedRecords.size());
                             assignedChild.takeRecord(entityRecord.id()); // undo bubble-side add for this entity
-                            rollbackMovedRecords(correlationId, movedRecords, sourceBubble, sourceBubbleId,
-                                                childBubbles, childIds);
-                            drainAndRemoveChildren(correlationId, sourceBubble, sourceBubbleId, childBubbles, childIds);
+                            var undone = undoMoves(correlationId, sourceBubble, sourceBubbleId, childBubbles, childIds,
+                                                   movedRecords);
                             metrics.recordSplitFailure("MOVE_FAILED");
-                            return SplitExecutionResult.failure(
-                                "moveBetweenBubbles failed for entity " + entityId + "; split aborted and rolled back");
+                            return abortResult("moveBetweenBubbles failed for entity " + entityId
+                                               + "; split aborted and rolled back", undone, childIds);
                         }
 
                         // Take from source after accountant confirms the move
                         sourceBubble.takeRecord(entityRecord.id());
                         movedRecords.add(entityRecord);
-                        inFlight = null;
                     }
                     pass = sourceBubble.getAllEntityRecords();
                 }
@@ -493,13 +503,12 @@ public class BubbleSplitter {
                 if (leftInStore > 0 || leftInAccountant > 0) {
                     log.error("[SPLIT-{}] Source {} not drained (store={}, accountant={}) — aborting, rolling back {} moves",
                               correlationId, sourceBubbleId, leftInStore, leftInAccountant, movedRecords.size());
-                    rollbackMovedRecords(correlationId, movedRecords, sourceBubble, sourceBubbleId,
-                                        childBubbles, childIds);
-                    drainAndRemoveChildren(correlationId, sourceBubble, sourceBubbleId, childBubbles, childIds);
+                    var undone = undoMoves(correlationId, sourceBubble, sourceBubbleId, childBubbles, childIds,
+                                           movedRecords);
                     metrics.recordSplitFailure("SOURCE_NOT_DRAINED");
-                    return SplitExecutionResult.failure(
-                        "Source " + sourceBubbleId + " not drained (store=" + leftInStore + ", accountant="
-                        + leftInAccountant + "); split aborted and rolled back");
+                    return abortResult("Source " + sourceBubbleId + " not drained (store=" + leftInStore
+                                       + ", accountant=" + leftInAccountant + "); split aborted and rolled back",
+                                       undone, childIds);
                 }
 
                 int entitiesRedistributed = movedRecords.size();
@@ -518,9 +527,11 @@ public class BubbleSplitter {
                 //    Coverage is preserved by the surviving parent.
                 if (entitiesRedistributed == 0) {
                     log.error("[SPLIT-{}] No entities redistributed (all escaped) — aborting", correlationId);
-                    drainAndRemoveChildren(correlationId, sourceBubble, sourceBubbleId, childBubbles, childIds);
+                    var undone = undoMoves(correlationId, sourceBubble, sourceBubbleId, childBubbles, childIds,
+                                           movedRecords);
                     metrics.recordSplitFailure("ALL_CHILDREN_EMPTY");
-                    return SplitExecutionResult.failure("No entities redistributed; all escaped before lock — split aborted");
+                    return abortResult("No entities redistributed; all escaped before lock — split aborted", undone,
+                                       childIds);
                 }
 
                 // 7. SUCCESS PATH: record source removal and remove parent leaf from grid, still under the lock.
@@ -536,8 +547,8 @@ public class BubbleSplitter {
                           correlationId, sourceBubbleId, movedRecords.size(), failure);
                 metrics.recordSplitFailure("EXCEPTION");
                 try {
-                    recoverAfterException(correlationId, sourceBubble, sourceBubbleId, childBubbles, childIds, movedRecords,
-                                          inFlight, inFlightChild, inFlightChildId);
+                    recoverAfterException(correlationId, sourceBubble, sourceBubbleId, parentKey, childBubbles,
+                                          childIds, movedRecords, failure);
                 } catch (RuntimeException cleanup) {
                     failure.addSuppressed(cleanup);
                 }
@@ -556,21 +567,31 @@ public class BubbleSplitter {
             allChildIds.add(childId);
         }
 
-        // 8. Validate entity conservation
-        var validation = accountant.validate();
-        if (!validation.success()) {
-            log.error("[SPLIT-{}] Entity validation failed: {}", correlationId, validation.details());
-            return new SplitExecutionResult(false,
-                                            "Entity validation failed: " + validation.details().get(0),
+        // 8. Validate entity conservation. By now the source is out of the grid and the children are in it: a
+        // failure here, or an exception, is a failure AFTER the change (stateRestored false), so the executor
+        // runs its full rollback (grid undo, snapshot replay, records moved back) exactly as for a failed
+        // validation. It is never reported as a split that changed nothing.
+        try {
+            var validation = accountant.validate();
+            if (!validation.success()) {
+                log.error("[SPLIT-{}] Entity validation failed: {}", correlationId, validation.details());
+                return new SplitExecutionResult(false,
+                                                "Entity validation failed: " + validation.details().get(0),
+                                                allChildIds, entitiesBefore, entitiesBefore, 0, false, false);
+            }
+
+            log.info("[SPLIT-{}] Bey split successful: {} redistributed across 8 children "
+                     + "(escaped={}, nearestFallback={})",
+                     correlationId, entitiesRedistributed, skippedEscaped, nearestFallback);
+
+            metrics.recordEntitiesMoved(entitiesRedistributed);
+            metrics.recordSplitSuccess();
+        } catch (RuntimeException afterTheChange) {
+            log.error("[SPLIT-{}] The post-split check of {} threw; the split has been applied and needs the caller's "
+                      + "rollback", correlationId, sourceBubbleId, afterTheChange);
+            return new SplitExecutionResult(false, "Split applied but its post-check threw " + afterTheChange,
                                             allChildIds, entitiesBefore, entitiesBefore, 0, false, false);
         }
-
-        log.info("[SPLIT-{}] Bey split successful: {} redistributed across 8 children "
-                 + "(escaped={}, nearestFallback={})",
-                 correlationId, entitiesRedistributed, skippedEscaped, nearestFallback);
-
-        metrics.recordEntitiesMoved(entitiesRedistributed);
-        metrics.recordSplitSuccess();
 
         return new SplitExecutionResult(true, "Bey split successful",
                                         allChildIds, entitiesBefore, entitiesBefore, entitiesRedistributed, false, false);
@@ -609,86 +630,121 @@ public class BubbleSplitter {
         return bestIdx;
     }
 
-    /** Rolls back already-moved records: reverse accountant + bubble membership. */
-    private void rollbackMovedRecords(String correlationId,
-                                      List<EnhancedBubble.EntityRecord> moved,
-                                      EnhancedBubble sourceBubble, UUID sourceBubbleId,
-                                      EnhancedBubble[] childBubbles, UUID[] childIds) {
+    /** What an undo left: the children that still hold records (and so stay in the grid), and what threw. */
+    private record Undone(int childrenLeft, List<RuntimeException> failures) {
+        boolean clean() {
+            return childrenLeft == 0 && failures.isEmpty();
+        }
+    }
+
+    /** Puts the moved records back and removes the children, collecting what fails. */
+    private Undone undoMoves(String correlationId, EnhancedBubble sourceBubble, UUID sourceBubbleId,
+                             EnhancedBubble[] childBubbles, UUID[] childIds,
+                             List<EnhancedBubble.EntityRecord> moved) {
+        var failures = new ArrayList<RuntimeException>();
+        rollbackMovedRecords(correlationId, moved, sourceBubble, sourceBubbleId, childBubbles, childIds, failures);
+        int left = drainAndRemoveChildren(correlationId, sourceBubble, sourceBubbleId, childBubbles, childIds, failures);
+        return new Undone(left, failures);
+    }
+
+    /**
+     * The result of a split that was aborted and undone. When every child is out of the grid the splitter has
+     * restored its changes ({@code stateRestored}); when a child still holds records the grid and the accountant
+     * are not as they were found, so the caller must run its own rollback.
+     */
+    private static SplitExecutionResult abortResult(String message, Undone undone, UUID[] childIds) {
+        if (undone.clean()) {
+            return SplitExecutionResult.failure(message);
+        }
+        return new SplitExecutionResult(false,
+                                        message + "; the undo left " + undone.childrenLeft()
+                                        + " child bubble(s) holding records in the grid and " + undone.failures().size()
+                                        + " failure(s)",
+                                        List.of(childIds), 0, 0, 0, false, false);
+    }
+
+    /**
+     * Puts already-moved records back: for each, the record goes into the source first and the accountant entry
+     * follows. A record the source refuses (an exception other than a duplicate) goes back into the child, the
+     * accountant stays on the child, and the child stays in the grid (Luciferase-vm9ja). Failures are collected and
+     * the loop goes on.
+     */
+    private void rollbackMovedRecords(String correlationId, List<EnhancedBubble.EntityRecord> moved,
+                                      EnhancedBubble sourceBubble, UUID sourceBubbleId, EnhancedBubble[] childBubbles,
+                                      UUID[] childIds, List<RuntimeException> failures) {
         for (var done : moved) {
-            var doneId = UUID.fromString(done.id());
-            // Find which child currently holds this entity, and take its record from there
-            UUID currentChild = null;
-            EnhancedBubble.EntityRecord held = null;
-            for (int i = 0; i < childIds.length; i++) {
-                if (accountant.entitiesInBubble(childIds[i]).contains(doneId)) {
-                    currentChild = childIds[i];
-                    held = childBubbles[i].takeRecord(done.id());
-                    break;
-                }
-            }
-            if (currentChild == null) {
-                log.error("[SPLIT-{}] Rollback: entity {} not found in any child", correlationId, doneId);
-                continue;
-            }
-            boolean ok = accountant.moveBetweenBubbles(doneId, currentChild, sourceBubbleId);
-            if (!ok) {
-                log.error("[SPLIT-{}] Rollback: moveBetweenBubbles({}, {} → {}) FAILED — entity may be orphaned",
-                          correlationId, doneId, currentChild, sourceBubbleId);
-            }
-            // The child's record is the current one; the snapshot record is the same unless the child lost it.
-            var taken = held != null ? held : done;
             try {
-                sourceBubble.putRecord(taken);
-            } catch (IllegalStateException refused) {
-                // The source holds a copy of this id already (a writer that does not take the mutation lock
-                // added it again after the split moved it). The accountant now names the source, so the source's
-                // copy stays whatever it is, and the taken copy is dropped; the rollback goes on with the others
-                // (Luciferase-onv6v).
-                DuplicateCopies.logDropped(log, "[SPLIT-" + correlationId + "] Rollback:", done.id(), sourceBubbleId,
-                                           DuplicateCopies.recordOf(sourceBubble, done.id()), currentChild, taken, refused);
+                var doneId = UUID.fromString(done.id());
+                // Find which child the accountant says holds this entity
+                int holder = -1;
+                for (int i = 0; i < childIds.length; i++) {
+                    if (accountant.entitiesInBubble(childIds[i]).contains(doneId)) {
+                        holder = i;
+                        break;
+                    }
+                }
+                if (holder < 0) {
+                    log.error("[SPLIT-{}] Rollback: entity {} not found in any child", correlationId, doneId);
+                    continue;
+                }
+                // The child's record is the current one; the snapshot record is the same unless the child lost it.
+                moveChildRecordToSource(correlationId, sourceBubble, sourceBubbleId, childBubbles[holder],
+                                        childIds[holder], doneId, done.id(), done, true, "Rollback:", failures);
+            } catch (RuntimeException e) {
+                log.error("[SPLIT-{}] Rollback of entity {} threw", correlationId, done.id(), e);
+                failures.add(e);
             }
         }
     }
 
     /**
-     * Undoes what an exception left, under the locks the split holds (Luciferase-vm9ja): finishes or undoes the
-     * record that was being moved, puts back every record already moved, and removes the children.
+     * Undoes what an exception left, under the locks the split holds (Luciferase-vm9ja): re-adds the source if the
+     * failing call had already removed it from the grid, puts back every record already moved, and removes the
+     * children. Every step runs whatever the earlier ones did; what fails is added to {@code failure} as
+     * suppressed exceptions. A record that was being moved when the exception struck needs no step of its own:
+     * it sits in a child and in the source, and the child's drain finds the source's copy and drops the child's.
      */
     private void recoverAfterException(String correlationId, EnhancedBubble sourceBubble, UUID sourceBubbleId,
-                                       EnhancedBubble[] childBubbles, UUID[] childIds,
-                                       List<EnhancedBubble.EntityRecord> movedRecords,
-                                       EnhancedBubble.EntityRecord inFlight, EnhancedBubble inFlightChild,
-                                       UUID inFlightChildId) {
-        if (inFlight != null) {
-            // The record sits in a child and still in the source. The accountant says which move it was: if it
-            // already names the child, finish the move (take the source's copy) so the rollback below reverses it
-            // with the others; if it names the source, drop the child's copy.
-            var inFlightId = UUID.fromString(inFlight.id());
-            if (inFlightChildId.equals(accountant.getLocationOfEntity(inFlightId))) {
-                sourceBubble.takeRecord(inFlight.id());
-                movedRecords.add(inFlight);
-            } else {
-                inFlightChild.takeRecord(inFlight.id());
+                                       TetreeKey<?> parentKey, EnhancedBubble[] childBubbles, UUID[] childIds,
+                                       List<EnhancedBubble.EntityRecord> movedRecords, RuntimeException failure) {
+        var failures = new ArrayList<RuntimeException>();
+        try {
+            if (bubbleGrid.getBubbleById(sourceBubbleId) == null) {
+                // removeBubble threw after it had removed the source: the records go back into a bubble that
+                // must be in the grid again, or the entities would sit in a bubble nothing can find.
+                log.error("[SPLIT-{}] Source {} is out of the grid after the exception; putting it back at {}",
+                          correlationId, sourceBubbleId, parentKey);
+                bubbleGrid.addBubble(sourceBubble, parentKey);
             }
+        } catch (RuntimeException e) {
+            failures.add(e);
         }
-        rollbackMovedRecords(correlationId, movedRecords, sourceBubble, sourceBubbleId, childBubbles, childIds);
-        drainAndRemoveChildren(correlationId, sourceBubble, sourceBubbleId, childBubbles, childIds);
+        var undone = undoMoves(correlationId, sourceBubble, sourceBubbleId, childBubbles, childIds, movedRecords);
+        failures.addAll(undone.failures());
+        if (undone.childrenLeft() > 0) {
+            log.error("[SPLIT-{}] {} child bubble(s) still hold records after the undo and stay in the grid",
+                      correlationId, undone.childrenLeft());
+        }
+        failures.forEach(failure::addSuppressed);
     }
 
     /**
      * Removes the 8 children from the grid (cleanup on failure). The children are in the grid from their creation, so
      * a writer can have added an entity to one directly; such a record is moved to the source, with its accountant
-     * entry, before the child goes (Luciferase-vm9ja). A child that cannot be emptied (the accountant refuses the
-     * move) stays in the grid, logged at error, so the entity is not stranded in a bubble nothing can find.
+     * entry, before the child goes (Luciferase-vm9ja). A child that cannot be emptied (the accountant will not move
+     * the entry, or the source will not take the record) keeps those records, stays in the grid and is logged at
+     * error, so no entity is stranded in a bubble that is out of the grid. The executor's grid undo skips such a
+     * child and reports its entities in {@link TopologyExecutionResult#unrestoredEntities()}.
      *
      * @return the number of children left in the grid
      */
     private int drainAndRemoveChildren(String correlationId, EnhancedBubble sourceBubble, UUID sourceBubbleId,
-                                       EnhancedBubble[] childBubbles, UUID[] childIds) {
+                                       EnhancedBubble[] childBubbles, UUID[] childIds, List<RuntimeException> failures) {
         int left = 0;
         for (int i = 0; i < childIds.length; i++) {
             if (childBubbles[i] != null
-                && !drainAndRemoveChild(correlationId, sourceBubble, sourceBubbleId, childBubbles[i], childIds[i])) {
+                && !drainAndRemoveChild(correlationId, sourceBubble, sourceBubbleId, childBubbles[i], childIds[i],
+                                        failures)) {
                 left++;
             }
         }
@@ -697,42 +753,113 @@ public class BubbleSplitter {
 
     /** @return true if the child is out of the grid (it was empty or was emptied) */
     private boolean drainAndRemoveChild(String correlationId, EnhancedBubble sourceBubble, UUID sourceBubbleId,
-                                        EnhancedBubble child, UUID childId) {
-        for (var record : child.getAllEntityRecords()) {
-            UUID entityId = null;
-            try {
-                entityId = UUID.fromString(record.id());
-            } catch (IllegalArgumentException notAUuid) {
-                // The accountant keys entities by UUID, so it holds nothing for this id; the record moves alone.
+                                        EnhancedBubble child, UUID childId, List<RuntimeException> failures) {
+        try {
+            for (var record : child.getAllEntityRecords()) {
+                UUID entityId = null;
+                try {
+                    entityId = UUID.fromString(record.id());
+                } catch (IllegalArgumentException notAUuid) {
+                    // The accountant keys entities by UUID, so it holds nothing for this id; the record moves alone.
+                }
+                boolean accounted = entityId != null && childId.equals(accountant.getLocationOfEntity(entityId));
+                if (moveChildRecordToSource(correlationId, sourceBubble, sourceBubbleId, child, childId, entityId,
+                                            record.id(), null, accounted, "Drain:", failures)) {
+                    log.warn("[SPLIT-{}] Entity {} arrived in child {} during the split; moved it to source {}",
+                             correlationId, record.id(), childId, sourceBubbleId);
+                }
             }
-            if (entityId != null && childId.equals(accountant.getLocationOfEntity(entityId))
-                && !accountant.moveBetweenBubbles(entityId, childId, sourceBubbleId)) {
-                log.error("[SPLIT-{}] Child {} holds entity {}, which arrived after the split began, and the accountant "
-                          + "will not move it to source {}; the child stays in the grid", correlationId, childId,
-                          record.id(), sourceBubbleId);
-                continue;
+            if (child.entityCount() > 0) {
+                log.error("[SPLIT-{}] Child {} still holds {} entities; it is not removed from the grid", correlationId,
+                          childId, child.entityCount());
+                return false;
             }
-            var taken = child.takeRecord(record.id());
+            bubbleGrid.removeBubble(childId);
+            accountant.purgeBubble(childId);   // the empty entry a failed move or a drain leaves under the child's id
+            return true;
+        } catch (RuntimeException e) {
+            log.error("[SPLIT-{}] Draining child {} threw; it stays in the grid", correlationId, childId, e);
+            failures.add(e);
+            return false;
+        }
+    }
+
+    /**
+     * Moves one record from a child to the source: the source takes the record first, then the accountant entry
+     * follows. If the source refuses the record with an exception other than a duplicate, or the accountant will not
+     * move the entry, the record goes back into the child and the entry stays on the child. A duplicate (the source
+     * holds the id already) keeps the source's copy and drops the child's, logged at error with both.
+     *
+     * @param accounted true if the accountant names the child for this entity, so its entry must follow the record
+     * @param fallback  the record to move when the child holds none (it lost it), or null
+     * @return true if the record is in the source (or the child held none); false if it stays in the child
+     */
+    private boolean moveChildRecordToSource(String correlationId, EnhancedBubble sourceBubble, UUID sourceBubbleId,
+                                            EnhancedBubble child, UUID childId, UUID entityId, String recordId,
+                                            EnhancedBubble.EntityRecord fallback, boolean accounted, String phase,
+                                            List<RuntimeException> failures) {
+        EnhancedBubble.EntityRecord taken = null;
+        boolean putDone = false;
+        try {
+            taken = child.takeRecord(recordId);
             if (taken == null) {
-                continue;
+                taken = fallback;
+            }
+            if (taken == null) {
+                return true;
             }
             try {
                 sourceBubble.putRecord(taken);
-            } catch (IllegalStateException refused) {
-                DuplicateCopies.logDropped(log, "[SPLIT-" + correlationId + "] Drain:", record.id(), sourceBubbleId,
-                                           DuplicateCopies.recordOf(sourceBubble, record.id()), childId, taken, refused);
+                putDone = true;
+            } catch (IllegalStateException duplicate) {
+                if (accounted && !accountant.moveBetweenBubbles(entityId, childId, sourceBubbleId)) {
+                    log.error("[SPLIT-{}] {} the accountant will not move entity {} from child {} to source {}; the "
+                              + "record stays in the child", correlationId, phase, recordId, childId, sourceBubbleId);
+                    putBack(correlationId, child, childId, taken, failures);
+                    return false;
+                }
+                DuplicateCopies.logDropped(log, "[SPLIT-" + correlationId + "] " + phase, recordId, sourceBubbleId,
+                                           DuplicateCopies.recordOf(sourceBubble, recordId), childId, taken, duplicate);
+                return true;
             }
-            log.warn("[SPLIT-{}] Entity {} arrived in child {} during the split; moved it to source {}", correlationId,
-                     record.id(), childId, sourceBubbleId);
-        }
-        if (child.entityCount() > 0) {
-            log.error("[SPLIT-{}] Child {} still holds {} entities; it is not removed from the grid", correlationId, childId,
-                      child.entityCount());
+            if (accounted && !accountant.moveBetweenBubbles(entityId, childId, sourceBubbleId)) {
+                log.error("[SPLIT-{}] {} the accountant will not move entity {} from child {} to source {}; the record "
+                          + "stays in the child", correlationId, phase, recordId, childId, sourceBubbleId);
+                sourceBubble.takeRecord(recordId);
+                putBack(correlationId, child, childId, taken, failures);
+                return false;
+            }
+            return true;
+        } catch (RuntimeException e) {
+            log.error("[SPLIT-{}] {} moving entity {} from child {} to source {} threw; the record stays in the child",
+                      correlationId, phase, recordId, childId, sourceBubbleId, e);
+            failures.add(e);
+            if (putDone) {
+                try {
+                    sourceBubble.takeRecord(recordId);
+                } catch (RuntimeException again) {
+                    failures.add(again);
+                }
+            }
+            if (taken != null) {
+                putBack(correlationId, child, childId, taken, failures);
+            }
             return false;
         }
-        bubbleGrid.removeBubble(childId);
-        accountant.purgeBubble(childId);   // the empty entry a failed move or a drain leaves under the child's id
-        return true;
+    }
+
+    /** Puts a record back into the child it was taken from; if the child will not take it, logs the whole record. */
+    private void putBack(String correlationId, EnhancedBubble child, UUID childId, EnhancedBubble.EntityRecord record,
+                         List<RuntimeException> failures) {
+        try {
+            child.putRecord(record);
+        } catch (IllegalStateException holdsIt) {
+            // the child still holds the id: nothing was taken from it
+        } catch (RuntimeException e) {
+            log.error("[SPLIT-{}] The record of entity {} is lost: neither the source nor child {} would take it; record={}",
+                      correlationId, record.id(), childId, record, e);
+            failures.add(e);
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -755,9 +882,9 @@ public class BubbleSplitter {
      *                              after the snapshot would be reverted in the accountant but not in the stores.
      *                              False on success, and on the failure after the source was removed, which leaves
      *                              the grid changed and needs the caller's rollback.
-     * @param refused               true only for a clearance refusal: the split was declined before anything
-     *                              was read or changed, so there is nothing to roll back and a caller can
-     *                              return the result as it is
+     * @param refused               true only for a refusal (the clearance, or a grid that is not a partition grid):
+     *                              the split was declined before anything was read or changed, so there is nothing
+     *                              to roll back and a caller can return the result as it is
      */
     public record SplitExecutionResult(
         boolean success,
@@ -774,7 +901,7 @@ public class BubbleSplitter {
             return new SplitExecutionResult(false, reason, List.of(), 0, 0, 0, true, false);
         }
 
-        /** The clearance refusal: nothing was read or changed. */
+        /** A refusal (clearance, or a grid that is not a partition grid): nothing was read or changed. */
         static SplitExecutionResult refusal(String reason) {
             return new SplitExecutionResult(false, reason, List.of(), 0, 0, 0, true, true);
         }

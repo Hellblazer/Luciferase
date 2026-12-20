@@ -36,7 +36,11 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -259,6 +263,220 @@ class BubbleSplitterExceptionTest {
 
     // ---- helpers ----
 
+    /**
+     * The source refuses the put-back of one record with an exception that is not a duplicate. Today's order (the
+     * accountant first, then the put) would lose that record; the put comes first now. The record goes back into the
+     * child it came from, the accountant keeps naming that child, the child stays in the grid, every other record
+     * is back in the source, and the failure travels on the exception as a suppressed one.
+     */
+    @Test
+    void sourcePutThrowsDuringRecovery_keepsTheRecordInItsChildAndTheChildInTheGrid() {
+        var victim = new AtomicReference<String>();
+        var spySource = spyOnSource();
+        accountant.onMove((n, id) -> victim.compareAndSet(null, id.toString()));
+        doThrow(new RuntimeException("source refuses")).when(spySource)
+            .putRecord(argThat(r -> r != null && r.id().equals(victim.get())));
+        accountant.throwAtMove(ENTITIES / 2);
+
+        var thrown = assertThrows(IllegalStateException.class, () -> splitter.execute(splitProposal()));
+
+        assertEquals("injected", thrown.getMessage());
+        assertTrue(java.util.Arrays.stream(thrown.getSuppressed()).anyMatch(t -> "source refuses".equals(t.getMessage())),
+                   "the failed put-back is reported: " + java.util.Arrays.toString(thrown.getSuppressed()));
+        assertVictimStaysInItsChild(victim.get());
+    }
+
+    /** The same failure through the executor: the result lists the entity, and the child is still in the grid. */
+    @Test
+    void executor_sourcePutThrowsDuringRecovery_listsTheEntityAndKeepsItsChild() {
+        var executor = new TopologyExecutor(grid, accountant, metrics);
+        var victim = new AtomicReference<String>();
+        var spySource = spyOnSource();
+        accountant.onMove((n, id) -> victim.compareAndSet(null, id.toString()));
+        doThrow(new RuntimeException("source refuses")).when(spySource)
+            .putRecord(argThat(r -> r != null && r.id().equals(victim.get())));
+        accountant.throwAtMove(ENTITIES / 2);
+
+        var result = executor.execute(splitProposal());
+
+        assertFalse(result.success());
+        assertEquals(List.of(UUID.fromString(victim.get())), result.unrestoredEntities());
+        assertTrue(result.message().contains(victim.get()), result.message());
+        assertTrue(result.message().contains("suppressed"), result.message());
+        assertVictimStaysInItsChild(victim.get());
+    }
+
+    /** removeBubble(source) removes the source and then throws: the source is put back at its key. */
+    @Test
+    void removeOfTheSourceThrowsAfterRemovingIt_putsTheSourceBackWithItsRecords() {
+        var before = snapshot();
+        var sourceKey = grid.getKeyForBubble(source.id());
+        grid.throwAfterRemoving(source.id());
+
+        var thrown = assertThrows(IllegalStateException.class, () -> splitter.execute(splitProposal()));
+
+        assertEquals("injected remove", thrown.getMessage());
+        assertBack(before);
+        assertEquals(sourceKey, grid.getKeyForBubble(source.id()), "the source is back at its key");
+    }
+
+    /** A writer holds a child's lock while the add-children cleanup starts: the cleanup waits, then drains its arrival. */
+    @Test
+    void exceptionWhileAddingTheChildren_cleansUpUnderTheMutationLocks() throws Exception {
+        var arrival = new UUID(rnd.nextLong(), rnd.nextLong());
+        before = snapshot();
+        var hookReached = new CountDownLatch(1);
+        var proceed = new CountDownLatch(1);
+        grid.beforeThrow(() -> {
+            hookReached.countDown();
+            await(proceed);
+        });
+        grid.throwAtAdd(4);
+        var pool = Executors.newSingleThreadExecutor();
+        try {
+            var splitThread = new AtomicReference<Thread>();
+            var future = pool.submit(() -> {
+                splitThread.set(Thread.currentThread());
+                splitter.execute(splitProposal());
+                return null;
+            });
+            await(hookReached);
+            var child = grid.getAllBubbles().stream().filter(b -> !before.stores().containsKey(b.id())).findFirst()
+                            .orElseThrow();
+            var lock = child.getMutationLock();
+            lock.lock();
+            try {
+                proceed.countDown();
+                // The cleanup queues on the lock we hold; without the locks it would not queue.
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+                while (!lock.hasQueuedThreads()) {
+                    assertTrue(System.nanoTime() < deadline, "the cleanup never waited for the child's lock");
+                    Thread.onSpinWait();
+                }
+                child.putRecord(new EnhancedBubble.EntityRecord(arrival.toString(), interiorPoint(sourceCell), "arrival", 1L));
+                accountant.register(child.id(), arrival);
+            } finally {
+                lock.unlock();
+            }
+
+            var thrown = assertThrows(ExecutionException.class, () -> future.get(30, TimeUnit.SECONDS));
+            assertEquals("injected add", thrown.getCause().getMessage());
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertEquals(baseBubbles, grid.getBubbleCount(), "every child is out of the grid");
+        assertEquals(ENTITIES + 1, source.entityCount(), "the arrival was drained into the source");
+        assertEquals(source.id(), accountant.getLocationOfEntity(arrival));
+        assertTrue(accountant.validate().success());
+    }
+
+    /**
+     * The splitter's own undo leaves a child that holds an arrival it cannot move (the accountant refuses). Through
+     * the executor, the grid undo keeps that child, and the result lists the entity (the probe through the
+     * executor found the child gone and the entity unlisted).
+     */
+    @Test
+    void executor_childThatCannotBeDrained_staysInTheGridAndIsListed() {
+        var executor = new TopologyExecutor(grid, accountant, metrics);
+        var arrival = new UUID(rnd.nextLong(), rnd.nextLong());
+        var holder = new AtomicReference<EnhancedBubble>();
+        accountant.onMove((n, id) -> {
+            if (n == 3) {
+                for (var bubble : grid.getAllBubbles()) {
+                    if (bubble != source && !before.stores().containsKey(bubble.id())) {
+                        bubble.putRecord(new EnhancedBubble.EntityRecord(arrival.toString(), interiorPoint(sourceCell),
+                                                                         "arrival", 1L));
+                        accountant.register(bubble.id(), arrival);
+                        holder.set(bubble);
+                        accountant.refuseAllMovesOf(arrival);
+                        return;
+                    }
+                }
+            }
+        });
+        before = snapshot();
+        accountant.refuseMove(ENTITIES / 2);
+
+        var result = executor.execute(splitProposal());
+
+        assertFalse(result.success(), result.message());
+        assertTrue(result.unrestoredEntities().contains(arrival), "the entity the child holds is listed: " + result.message());
+        assertSame(holder.get(), grid.getBubbleById(holder.get().id()), "the child that holds it is still in the grid");
+        assertEquals(1, holder.get().entityCount());
+        assertEquals(holder.get().id(), accountant.getLocationOfEntity(arrival));
+        assertEquals(ENTITIES, source.entityCount(), "the split's own records are back");
+        assertEquals(baseBubbles + 1, grid.getBubbleCount(), "only that child is left");
+    }
+
+    /**
+     * validate() throws after the split has been applied. The splitter reports a failure that did NOT restore its
+     * state, so the executor's full rollback runs: the source is back, no child is left, every record is held once.
+     * It is not reported as a failed split that changed nothing.
+     */
+    @Test
+    void validateThrowsAfterTheSplit_isAFailureTheExecutorRollsBack() {
+        var executor = new TopologyExecutor(grid, accountant, metrics);
+        var before = snapshot();
+        accountant.throwOnNextValidate();
+
+        var result = executor.execute(splitProposal());
+
+        assertFalse(result.success(), result.message());
+        assertTrue(result.message().contains("post-check threw"), result.message());
+        assertEquals(ENTITIES, result.entitiesAfter());
+        assertTrue(result.unrestoredEntities().isEmpty(), "every record went back: " + result.unrestoredEntities());
+        assertBack(before);
+    }
+
+    /** At the splitter alone the same exception comes back as a failure with stateRestored false, children listed. */
+    @Test
+    void validateThrowsAfterTheSplit_splitterReportsItNotRestored() {
+        accountant.throwOnNextValidate();
+
+        var result = splitter.execute(splitProposal());
+
+        assertFalse(result.success());
+        assertFalse(result.stateRestored(), "the grid has the children and not the source");
+        assertEquals(8, result.childBubbleIds().size());
+        assertNull(grid.getBubbleById(source.id()));
+    }
+
+    // ---- helpers for the put-back tests ----
+
+    /** Replaces the source in the grid with a Mockito spy that shares its store, and returns it. */
+    private EnhancedBubble spyOnSource() {
+        var key = grid.getKeyForBubble(source.id());
+        grid.removeBubble(source.id());
+        var spySource = spy(source);
+        grid.addBubble(spySource, key);
+        source = spySource;
+        before = snapshot();
+        return spySource;
+    }
+
+    /** The victim is in exactly one child, the accountant names that child, and everything else is in the source. */
+    private void assertVictimStaysInItsChild(String victim) {
+        var now = snapshot();
+        assertEquals(1, now.holders(victim), "the victim is held once");
+        var holders = grid.getAllBubbles().stream().filter(b -> b != source && b.getEntities().contains(victim)).toList();
+        assertEquals(1, holders.size(), "the victim is in a child that is still in the grid");
+        assertEquals(holders.get(0).id(), accountant.getLocationOfEntity(UUID.fromString(victim)));
+        assertEquals(baseBubbles + 1, grid.getBubbleCount(), "only that child is left");
+        assertEquals(ENTITIES - 1, source.entityCount(), "every other record is back in the source");
+        assertTrue(accountant.validate().success());
+        assertEquals(ENTITIES, now.stores().values().stream().mapToInt(Map::size).sum(), "no record is lost");
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(30, TimeUnit.SECONDS), "latch not released");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+
     private Snapshot before;
 
     private void assertBack(Snapshot expected) {
@@ -267,7 +485,13 @@ class BubbleSplitterExceptionTest {
         assertEquals(expected.stores(), snapshot().stores(), "every record is where it was, whole");
         assertEquals(expected.accounted(), snapshot().accounted(), "the accountant holds what it held");
         assertTrue(accountant.validate().success());
-        assertEquals(1, snapshot().holders(accountant.entitiesInBubble(source.id()).iterator().next().toString()));
+        var now = snapshot();
+        for (var accountedHere : now.accounted().values()) {
+            for (var id : accountedHere) {
+                assertEquals(1, now.holders(id.toString()), "entity " + id + " is held by exactly one bubble");
+            }
+        }
+        assertEquals(ENTITIES, now.stores().values().stream().mapToInt(Map::size).sum(), "no record is lost or doubled");
     }
 
     private void populate(EnhancedBubble bubble, int count) {
@@ -333,7 +557,21 @@ class BubbleSplitterExceptionTest {
         private int refuseAt = -1;
         private int moves;
         private UUID refuseAll;
+        private boolean throwOnNextValidate;
         private BiConsumer<Integer, UUID> onMove = (n, id) -> { };
+
+        void throwOnNextValidate() {
+            throwOnNextValidate = true;
+        }
+
+        @Override
+        public com.hellblazer.luciferase.simulation.distributed.integration.EntityValidationResult validate() {
+            if (throwOnNextValidate) {
+                throwOnNextValidate = false;
+                throw new IllegalStateException("injected validate");
+            }
+            return super.validate();
+        }
 
         void onMove(BiConsumer<Integer, UUID> hook) {
             onMove = hook;
@@ -369,9 +607,31 @@ class BubbleSplitterExceptionTest {
     private static final class ThrowingGrid extends TetreeBubbleGrid {
         private int throwAt = -1;
         private int adds;
+        private UUID throwAfterRemoving;
+        private Runnable beforeThrow = () -> { };
 
         ThrowingGrid(byte maxLevel) {
             super(maxLevel);
+        }
+
+        /** removeBubble of this id removes it and then throws. */
+        void throwAfterRemoving(UUID id) {
+            throwAfterRemoving = id;
+        }
+
+        /** Runs on the calling thread just before the throwing addBubble throws. */
+        void beforeThrow(Runnable hook) {
+            beforeThrow = hook;
+        }
+
+        @Override
+        public boolean removeBubble(UUID bubbleId) {
+            var removed = super.removeBubble(bubbleId);
+            if (bubbleId.equals(throwAfterRemoving)) {
+                throwAfterRemoving = null;
+                throw new IllegalStateException("injected remove");
+            }
+            return removed;
         }
 
         void throwAtAdd(int n) {
@@ -382,6 +642,7 @@ class BubbleSplitterExceptionTest {
         @Override
         public void addBubble(EnhancedBubble bubble, TetreeKey<?> key) {
             if (throwAt > 0 && ++adds == throwAt) {
+                beforeThrow.run();
                 throw new IllegalStateException("injected add");
             }
             super.addBubble(bubble, key);

@@ -24,9 +24,13 @@ import com.hellblazer.luciferase.simulation.config.WorldBounds;
 import com.hellblazer.luciferase.simulation.distributed.integration.EntityAccountant;
 import com.hellblazer.luciferase.simulation.topology.events.SplitEvent;
 import com.hellblazer.luciferase.simulation.topology.events.TopologyEvent;
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
@@ -331,6 +335,82 @@ class TopologyExecutorSplitTest {
         assertEquals(bubblesBefore, grid.getBubbleCount(), "a rejected merge removes no bubble");
         assertNotNull(grid.getBubbleById(bubble2Id), "bubble2 must remain");
         assertTrue(accountant.validate().success());
+    }
+
+    /**
+     * A split on a legacy (non-partition) grid is refused by the splitter, which the class doc promises
+     * (NOT_PARTITION_GRID). The executor treats it as a refusal: no rollback runs (nothing was changed), the entities
+     * are as they were, the result says why, and a failed SplitEvent is fired.
+     */
+    @Test
+    void execute_splitOnALegacyGrid_isRefusedWithoutARollback() {
+        var legacy = new TetreeBubbleGrid((byte) 21);
+        legacy.createBubbles(1, (byte) 1, 10L);
+        assertEquals(-1, legacy.getBaseLevel());
+        var legacyAccountant = new EntityAccountant();
+        var legacyMetrics = new TopologyMetrics();
+        var legacyExecutor = new TopologyExecutor(legacy, legacyAccountant, legacyMetrics);
+        var bubble = legacy.getAllBubbles().iterator().next();
+        for (int i = 0; i < 5; i++) {
+            var id = UUID.randomUUID();
+            bubble.putRecord(new com.hellblazer.luciferase.simulation.bubble.EnhancedBubble.EntityRecord(
+                id.toString(), new Point3f(1f + i, 1f, 1f), "e" + i, 1L));
+            legacyAccountant.register(bubble.id(), id);
+        }
+        var events = new ArrayList<TopologyEvent>();
+        legacyExecutor.addListener(events::add);
+        var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(TopologyExecutor.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            var result = legacyExecutor.execute(splitProposal(bubble));
+
+            assertFalse(result.success());
+            assertTrue(result.message().contains("partition grid"), result.message());
+            assertEquals(5, result.entitiesBefore());
+            assertEquals(5, result.entitiesAfter());
+            assertTrue(result.unrestoredEntities().isEmpty());
+            assertEquals(1, legacy.getBubbleCount(), "no child was created");
+            assertEquals(5, bubble.entityCount());
+            assertEquals(1, events.size());
+            assertTrue(events.get(0) instanceof SplitEvent split && !split.success(), "one failed SplitEvent");
+            assertTrue(appender.list.stream().noneMatch(e -> e.getFormattedMessage().contains("ROLLBACK")),
+                       "a refusal runs no rollback");
+            assertEquals(1L, legacyMetrics.getSplitMetrics().failuresByReason().get("NOT_PARTITION_GRID"));
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    /**
+     * A failed and rolled-back operation is logged as a failure, not as "Topology change successful" (the fenced
+     * two-bubble merge fails without changing anything; the rollback is a no-op).
+     */
+    @Test
+    void execute_failedMerge_isLoggedAsFailedAndRolledBackNotAsSuccessful() {
+        var bubble1 = grid.getAllBubbles().iterator().next();
+        var bubble2Id = grid.getNeighbors(bubble1.id()).iterator().next();
+        var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(TopologyExecutor.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            var result = executor.execute(new MergeProposal(UUID.randomUUID(), bubble1.id(), bubble2Id,
+                                                            DigestAlgorithm.DEFAULT.getOrigin(),
+                                                            CLOCK.currentTimeMillis()));
+
+            assertFalse(result.success());
+            assertTrue(appender.list.stream().anyMatch(e -> e.getLevel() == Level.WARN
+                                                            && e.getFormattedMessage().startsWith(
+                                                                "Topology change failed and rolled back: ")
+                                                            && e.getFormattedMessage().contains("entities retained")),
+                       "the failure is logged at warn");
+            assertTrue(appender.list.stream().noneMatch(e -> e.getFormattedMessage().contains("Topology change successful")),
+                       "and never as a success");
+        } finally {
+            logger.detachAppender(appender);
+        }
     }
 
     @Test

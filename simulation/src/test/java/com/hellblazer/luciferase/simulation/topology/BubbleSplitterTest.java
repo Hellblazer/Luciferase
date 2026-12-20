@@ -166,6 +166,7 @@ class BubbleSplitterTest {
         assertFalse(result.success());
         assertTrue(result.message().contains("partition grid"), result.message());
         assertTrue(result.stateRestored());
+        assertTrue(result.refused(), "declined before anything was read or changed, as the clearance refusal is");
         assertEquals(1, bubbleGrid.getBubbleCount(), "no child was created");
         assertEquals(200, accountant.entitiesInBubble(bubble.id()).size());
         assertEquals(200, bubble.entityCount());

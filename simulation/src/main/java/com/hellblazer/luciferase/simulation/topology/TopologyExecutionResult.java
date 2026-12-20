@@ -27,17 +27,20 @@ import java.util.UUID;
  * @param message         description of result or error
  * @param entitiesBefore  entity count before operation
  * @param entitiesAfter   entity count after operation
- * @param unrestoredEntities each entity once whose record a rollback could not move back to the bubble the
- *                        accountant restored it to: the destination refused it, already held a copy of the id, or
- *                        the move failed. Where the destination refused the record, the record stays in the bubble it came from, which may
- *                        be a bubble the grid no longer holds (a discarded split child or collapse parent), and the
- *                        accountant entry moves there so the accountant names the bubble that holds the record
- *                        (Luciferase-fy4fu). Where the destination already held the id, its copy stays and the other
- *                        is dropped (logged at error with both records). Where neither bubble would take the
- *                        record it is lost, and the accountant keeps naming the bubble it restored the entity to.
- *                        An entity the rollback found with no record to move, or with no bubble object to move
- *                        it between, is counted in the log only and is not listed here. Empty when the
- *                        operation succeeded or every record went back. The message names the listed entities too.
+ * @param unrestoredEntities each entity once that a failed operation's undo did not put back in full. It lists:
+ *                        an entity whose record the rollback could not move back to the bubble the accountant
+ *                        restored it to, because the destination refused it, already held a copy of the id, or the
+ *                        move failed; and an entity held by a bubble the operation added (a split child, a collapse
+ *                        parent) that still holds records, which stays in the grid. Where the destination refused the
+ *                        record, it stays in the bubble it came from and the accountant entry moves there
+ *                        (Luciferase-fy4fu); that bubble stays in the grid (the undo skips a bubble that holds records),
+ *                        next to the restored one, until the owner decides what it becomes. Where the destination already held the id, its copy stays
+ *                        and the other is dropped (logged at error with both records). Where neither bubble would take
+ *                        the record it is lost (logged at error with the whole record), and the accountant keeps naming
+ *                        the bubble it restored the entity to. An entity the rollback found with no record to move, or
+ *                        with no bubble object to move it between, is counted in the log only and is not listed here.
+ *                        Empty when the operation succeeded or every record went back. The message names the listed
+ *                        entities too.
  */
 public record TopologyExecutionResult(
     boolean success,

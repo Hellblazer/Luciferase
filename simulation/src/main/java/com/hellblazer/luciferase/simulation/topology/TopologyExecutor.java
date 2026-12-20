@@ -308,13 +308,31 @@ public class TopologyExecutor implements OperationTracker {
                     try {
                         result = splitter.execute(split);
                     } catch (RuntimeException thrown) {
-                        // The splitter undid its own changes before it rethrew (Luciferase-vm9ja), so there is
-                        // nothing to replay: report the failure, as for any other failed split.
-                        log.error("Split of bubble {} threw; the splitter rolled itself back", split.sourceBubble(), thrown);
+                        // The splitter undoes its own changes under its locks before it rethrows (Luciferase-vm9ja), so
+                        // there is no snapshot to replay. It reports what it could not undo as suppressed exceptions,
+                        // and a child that still holds records stays in the grid: those entities are listed here.
+                        // An exception after the lock body (the post-check) never reaches this catch: the splitter
+                        // returns it as a failure with stateRestored false, and the rollback below runs.
+                        var stranded = entitiesInKeptAddedBubbles(operationHistory.get());
+                        unrestored.addAll(stranded);
+                        boolean undone = thrown.getSuppressed().length == 0 && stranded.isEmpty();
+                        if (undone) {
+                            log.error("Split of bubble {} threw; the splitter rolled itself back", split.sourceBubble(),
+                                      thrown);
+                        } else {
+                            log.error("Split of bubble {} threw and its undo failed ({} suppressed failure(s)); {} "
+                                      + "entit{} still held by a child bubble that stays in the grid: {}",
+                                      split.sourceBubble(), thrown.getSuppressed().length, stranded.size(),
+                                      stranded.size() == 1 ? "y is" : "ies are", stranded, thrown);
+                        }
                         fireEvent(new SplitEvent(uuidSupplier.get(), clock.currentTimeMillis(), split.sourceBubble(),
                                                  List.of(), 0, false));
-                        return new TopologyExecutionResult(false, "Split threw " + thrown, totalBefore,
-                                                           getTotalEntityCount(), List.of());
+                        return new TopologyExecutionResult(false,
+                                                           withUnrestored("Split threw " + thrown
+                                                                          + (undone ? "" : "; the splitter's undo failed ("
+                                                                                            + thrown.getSuppressed().length
+                                                                                            + " suppressed)"), unrestored),
+                                                           totalBefore, getTotalEntityCount(), List.copyOf(unrestored));
                     }
                     if (result.refused()) {
                         // Declined before anything was read or changed: no rollback, no snapshot replay.
@@ -385,7 +403,29 @@ public class TopologyExecutor implements OperationTracker {
                     // a sibling collapse preserves coverage by construction (8 children whose union is
                     // their parent → re-registered parent), so it is NOT fenced and runs the real
                     // mechanism here.
-                    var result = merger.executeCollapse(collapse);
+                    CollapseExecutionResult result;
+                    try {
+                        result = merger.executeCollapse(collapse);
+                    } catch (RuntimeException thrown) {
+                        // The merger restores what it changed, under its locks, before it rethrows (Luciferase-fy4fu
+                        // F1), as the splitter does. What it could not restore is listed.
+                        var stranded = entitiesInKeptAddedBubbles(operationHistory.get());
+                        unrestored.addAll(stranded);
+                        log.error("Collapse anchored at {} threw; the merger rolled itself back{} ({} suppressed)",
+                                  collapse.anchorChild(),
+                                  stranded.isEmpty() ? "" : " except for " + stranded.size() + " entities",
+                                  thrown.getSuppressed().length, thrown);
+                        // the merger has counted the failure
+                        fireEvent(new CollapseEvent(uuidSupplier.get(), clock.currentTimeMillis(),
+                                                    null, List.of(), 0, false));
+                        return new TopologyExecutionResult(false,
+                                                           withUnrestored("Collapse threw " + thrown
+                                                                          + (thrown.getSuppressed().length == 0 ? ""
+                                                                             : "; its undo failed ("
+                                                                               + thrown.getSuppressed().length
+                                                                               + " suppressed)"), unrestored),
+                                                           totalBefore, getTotalEntityCount(), List.copyOf(unrestored));
+                    }
                     success = result.success();
                     message = result.message();
                     if (success) {
@@ -469,7 +509,11 @@ public class TopologyExecutor implements OperationTracker {
             // Fire the event with the operation's own success flag (Luciferase-0frcy.47).
             fireEvent(eventFactory.apply(success));
 
-            log.info("Topology change successful: {} entities retained", totalAfter);
+            if (success) {
+                log.info("Topology change successful: {} entities retained", totalAfter);
+            } else {
+                log.warn("Topology change failed and rolled back: {}; {} entities retained", message, totalAfter);
+            }
             return new TopologyExecutionResult(success, withUnrestored(message, unrestored), totalBefore, totalAfter,
                                                List.copyOf(unrestored));
 
@@ -551,6 +595,8 @@ public class TopologyExecutor implements OperationTracker {
         // records to move them back with the accountant entries.
         var holders = restoreEntities ? bubblesHoldingRecords(operationHistory.get()) : Map.<UUID, EnhancedBubble>of();
 
+        var unrestored = new LinkedHashSet<UUID>();
+
         // --- Step 1: undo grid structural changes (LIFO) ---
         // Must run BEFORE entity restore so that snapshot bubble IDs removed by the
         // operation (e.g. bubble2 in a merge) are present in the grid when entity
@@ -585,7 +631,6 @@ public class TopologyExecutor implements OperationTracker {
         //     (bubble2 was re-added by grid undo in Step 1 above)
         int restored = 0;
         int failed = 0;
-        var unrestored = new ArrayList<UUID>();
 
         var toRestore = restoreEntities ? snapshot : Map.<UUID, Set<UUID>>of();
         for (var entry : toRestore.entrySet()) {
@@ -612,9 +657,12 @@ public class TopologyExecutor implements OperationTracker {
                             }
                             if (outcome == RecordMove.REFUSED) {
                                 // The record is in the bubble it came from (Luciferase-fy4fu): the accountant
-                                // entry follows it, so that the accountant names the bubble that holds the record
-                                // and the entity stays findable. That bubble may be a discarded child; it is not
-                                // empty in the accountant, so the purge below leaves it.
+                                // entry follows it, so that the accountant names the bubble that holds the record.
+                                // When that bubble is a split child or a collapse parent the grid undo skipped it
+                                // because it held records at the time (BubbleAdded.undo), so it is still in the
+                                // grid and the sweep below leaves it there; the entity is listed as unrestored.
+                                // The owner's decision on what such a bubble should become (stay registered next
+                                // to the restored bubble, or be declared lost) is still open.
                                 if (!accountant.moveBetweenBubbles(entityId, snapBubble, current)) {
                                     log.error("ROLLBACK: the record of entity {} is in bubble {} but the accountant would not "
                                               + "move its entry back from bubble {}", entityId, current, snapBubble);
@@ -630,6 +678,24 @@ public class TopologyExecutor implements OperationTracker {
             }
         }
 
+        // Sweep the bubbles this operation added: one the grid undo skipped because it held records is removed now
+        // if Step 2 emptied it; one that still holds records stays in the grid, and its entities are reported.
+        for (var operation : operations) {
+            if (operation instanceof BubbleAdded added) {
+                var bubble = bubbleGrid.getBubbleById(added.bubbleId());
+                if (bubble == null) {
+                    continue;
+                }
+                if (bubble.entityCount() == 0) {
+                    bubbleGrid.removeBubble(added.bubbleId());
+                } else {
+                    log.error("ROLLBACK: bubble {} added by the operation still holds {} entities and stays in the grid",
+                              added.bubbleId(), bubble.entityCount());
+                    unrestored.addAll(entityIdsHeldBy(bubble));
+                }
+            }
+        }
+
         // Purge any bubbles that are still present in the accountant but were not in
         // the snapshot (transient bubbles that should no longer exist after rollback).
         for (var bubbleId : new HashSet<>(accountant.getDistribution().keySet())) {
@@ -641,10 +707,44 @@ public class TopologyExecutor implements OperationTracker {
         log.warn("Accountant distribution restored: {} entities moved back to snapshot bubbles, {} failed",
                 restored, failed);
         if (!unrestored.isEmpty()) {
-            log.error("ROLLBACK: the accountant entry went back but the record did not, for {} entit{}: {}",
+            log.error("ROLLBACK: {} entit{} not restored, each logged above: a record the destination refused (it stays "
+                      + "in the bubble it came from), a duplicate at the destination (the destination's copy stays), a "
+                      + "record no bubble would take, a failed move, or a record still held by a child bubble that "
+                      + "stayed in the grid: {}",
                       unrestored.size(), unrestored.size() == 1 ? "y" : "ies", unrestored);
         }
-        return unrestored;
+        return List.copyOf(unrestored);
+    }
+
+    /** The entities held by a bubble, as ids; a record id that is not a UUID has no accountant entry and is skipped. */
+    private static List<UUID> entityIdsHeldBy(EnhancedBubble bubble) {
+        var ids = new ArrayList<UUID>();
+        for (var record : bubble.getAllEntityRecords()) {
+            try {
+                ids.add(UUID.fromString(record.id()));
+            } catch (IllegalArgumentException notAUuid) {
+                log.error("Bubble {} holds a record whose id {} is not a UUID", bubble.id(), record.id());
+            }
+        }
+        return ids;
+    }
+
+    /**
+     * The entities held by the bubbles this operation added that are still in the grid. After a failed operation a
+     * bubble it added that still holds records stays in the grid, so these are the entities its undo could not
+     * restore.
+     */
+    private List<UUID> entitiesInKeptAddedBubbles(List<GridOperation> operations) {
+        var stranded = new LinkedHashSet<UUID>();
+        for (var operation : operations) {
+            if (operation instanceof BubbleAdded added) {
+                var bubble = bubbleGrid.getBubbleById(added.bubbleId());
+                if (bubble != null) {
+                    stranded.addAll(entityIdsHeldBy(bubble));
+                }
+            }
+        }
+        return List.copyOf(stranded);
     }
 
     /**
@@ -681,9 +781,11 @@ public class TopologyExecutor implements OperationTracker {
          */
         DUPLICATE_AT_DESTINATION(false, true),
         /**
-         * The destination refused the record for another reason. The record went back into the bubble it came from,
-         * which may be a bubble the grid has discarded. The rollback moves the accountant entry to that bubble
-         * (Luciferase-fy4fu), so the accountant names where the record is.
+         * The destination refused the record for another reason. The record went back into the bubble it came from.
+         * The rollback moves the accountant entry to that bubble (Luciferase-fy4fu), so the accountant names where the
+         * record is. When that bubble is a split child or collapse parent, the grid undo kept it in the grid because
+         * it held records, so the entity is held by a registered bubble next to the restored one. The two exist at
+         * once until the owner decides what such a bubble becomes; the entity is listed as unrestored.
          */
         REFUSED(false, true),
         /** The destination refused the record and the bubble it came from would not take it back: no bubble holds it. */
@@ -752,8 +854,8 @@ public class TopologyExecutor implements OperationTracker {
                 try {
                     from.putRecord(record);
                 } catch (RuntimeException again) {
-                    log.error("ROLLBACK: the record of entity {} is lost: neither bubble {} nor bubble {} would take it",
-                              entityId, toId, fromId, again);
+                    log.error("ROLLBACK: the record of entity {} is lost: neither bubble {} nor bubble {} would take it; "
+                              + "record={}", entityId, toId, fromId, record, again);
                     return RecordMove.LOST;
                 }
                 return RecordMove.REFUSED;
