@@ -18,6 +18,7 @@ package com.hellblazer.luciferase.esvt.builder;
 
 import com.hellblazer.luciferase.esvt.core.ESVTData;
 import com.hellblazer.luciferase.esvt.core.ESVTNodeUnified;
+import com.hellblazer.luciferase.esvt.traversal.ESVTChildGeometry;
 import com.hellblazer.luciferase.geometry.Point3i;
 import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
@@ -31,6 +32,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
 import java.util.*;
 
 /**
@@ -48,6 +50,14 @@ import java.util.*;
  *   <li>Tetrahedron type (3 bits, 0-5 for S0-S5)</li>
  * </ul>
  *
+ * <p><b>Contours (Luciferase-r8jrw).</b> {@link #buildFromVoxels} also emits a contour for each surface leaf: a
+ * slab around the estimated surface plane, expressed in the frame of {@link com.hellblazer.luciferase.esvt.core.ESVTContour}
+ * (relative to the tetrahedron's anchor vertex, in units of its size). The surface normal is supplied by the
+ * caller through the overload that takes normals, and is the occupancy gradient otherwise. The same slab fills all
+ * four face slots of the node. Interior leaves, internal nodes and leaves whose slab trims less than
+ * {@link #contourError()} get none, and {@link #build(Tetree)} emits none (a Tetree carries no voxel occupancy).
+ * The geometry is documented on {@link ESVTContourProducer}.
+ *
  * <p><b>Key Design Principle:</b> Type is derived directly from the TetreeKey via
  * {@code Tet.tetrahedron(key).type()}. The TetreeKey encodes 6 bits per level
  * (3 type bits + 3 coordinate bits), so type information is already available
@@ -58,6 +68,42 @@ import java.util.*;
 public class ESVTBuilder {
 
     private static final Logger log = LoggerFactory.getLogger(ESVTBuilder.class);
+
+    /**
+     * Default minimum trim: a contour is kept when its slab, clipped to the leaf tetrahedron, cuts away at least
+     * this fraction of the tetrahedron's extent along the normal.
+     */
+    public static final float DEFAULT_CONTOUR_ERROR = 0.1f;
+
+    /** A {@code contourError} at which no contour is ever emitted (a slab always has some width left). */
+    public static final float NO_CONTOURS = 1.0f;
+
+    /** Tetree coordinates are below 2^21; the contour pointer field holds 20 bits. */
+    private static final int MAX_CONTOUR_PTR = (1 << 20) - 1;
+
+    private final float contourError;
+
+    /** A builder with {@link #DEFAULT_CONTOUR_ERROR}. */
+    public ESVTBuilder() {
+        this(DEFAULT_CONTOUR_ERROR);
+    }
+
+    /**
+     * @param contourError minimum fraction, in [0, 1], of a leaf tetrahedron's extent along the surface normal
+     *                     that a contour's slab must cut away; contours that trim less are skipped.
+     *                     {@link #NO_CONTOURS} (1.0) disables contours.
+     */
+    public ESVTBuilder(float contourError) {
+        if (!(contourError >= 0.0f && contourError <= 1.0f)) {
+            throw new IllegalArgumentException("contourError must be in [0, 1], got: " + contourError);
+        }
+        this.contourError = contourError;
+    }
+
+    /** The minimum trim a contour must reach to be emitted. */
+    public float contourError() {
+        return contourError;
+    }
 
     /**
      * Build ESVT data from a Tetree.
@@ -164,6 +210,30 @@ public class ESVTBuilder {
      * @return ESVTData ready for GPU transfer
      */
     public ESVTData buildFromVoxels(List<Point3i> voxels, int maxDepth, int gridResolution) {
+        return buildFromVoxels(voxels, maxDepth, gridResolution, null);
+    }
+
+    /**
+     * Build ESVT from voxel coordinates with explicit grid resolution and caller-supplied surface normals.
+     *
+     * <p>{@code normals} runs parallel to {@code voxels}. A non-null, non-zero entry is the unit-direction
+     * (it is normalised here) of the surface at that voxel, pointing from the solid into the empty side, and wins
+     * over the occupancy gradient; the voxel counts as a surface voxel whatever its neighbours. A null or zero
+     * entry falls back to the gradient for that voxel. A null list means gradient normals throughout.
+     *
+     * @param voxels         List of voxel coordinates (Point3i with x, y, z)
+     * @param maxDepth       Maximum tree depth (determines resolution)
+     * @param gridResolution Full grid size, or -1 for auto
+     * @param normals        One surface normal per voxel, or null
+     * @return ESVTData ready for GPU transfer, with contours on its surface leaves
+     * @throws IllegalArgumentException if {@code normals} is non-null and its size differs from {@code voxels}
+     */
+    public ESVTData buildFromVoxels(List<Point3i> voxels, int maxDepth, int gridResolution,
+                                    List<Vector3f> normals) {
+        if (normals != null && voxels != null && normals.size() != voxels.size()) {
+            throw new IllegalArgumentException("normals must run parallel to voxels: " + normals.size()
+                                               + " normals for " + voxels.size() + " voxels");
+        }
         if (voxels == null || voxels.isEmpty()) {
             log.warn("Empty voxel list, returning empty ESVT");
             return new ESVTData(new ESVTNodeUnified[0], 0, 0, 0, 0);
@@ -232,11 +302,15 @@ public class ESVTBuilder {
         // Track mapping from Tetree position (as string key) to original voxel
         // Key is "x,y,z,level" of the Tet position in Tetree coordinates
         var positionToVoxel = new HashMap<String, Point3i>();
+        // Every input voxel that lands in a leaf, by the same key (the contour producer reads them all)
+        var positionToVoxelIndices = new HashMap<String, List<Integer>>();
 
         // Insert all voxels as point entities at the specified depth with transformed coordinates
         byte level = (byte) maxDepth;
         int inserted = 0;
+        int voxelIndex = -1;
         for (var voxel : voxels) {
+            voxelIndex++;
             // Transform voxel coordinates to Tetree coordinate space
             float tx = voxel.x * scale + offsetX;
             float ty = voxel.y * scale + offsetY;
@@ -248,6 +322,7 @@ public class ESVTBuilder {
                 var tet = Tet.locatePointS0Tree(tx, ty, tz, level);
                 var posKey = tet.x + "," + tet.y + "," + tet.z + "," + tet.l();
                 positionToVoxel.put(posKey, voxel);
+                positionToVoxelIndices.computeIfAbsent(posKey, k -> new ArrayList<>()).add(voxelIndex);
                 inserted++;
             } catch (Exception e) {
                 log.trace("Skipping voxel at ({},{},{}) -> ({},{},{}): {}",
@@ -262,7 +337,12 @@ public class ESVTBuilder {
                 inserted, voxels.size(), targetMin, targetMax);
 
         // Build ESVT from the populated Tetree with voxel position tracking
-        return buildWithVoxelTracking(tetree, positionToVoxel, effectiveGridResolution);
+        ESVTContourProducer contourProducer = null;
+        if (contourError < NO_CONTOURS) {
+            contourProducer = new ESVTContourProducer(voxels, normals, contourError, scale, offsetX, offsetY, offsetZ);
+        }
+        return buildWithVoxelTracking(tetree, positionToVoxel, positionToVoxelIndices, contourProducer,
+                                      effectiveGridResolution);
     }
 
     /**
@@ -271,12 +351,16 @@ public class ESVTBuilder {
      *
      * @param tetree The source Tetree spatial index
      * @param positionToVoxel Map from Tet position key to original voxel
+     * @param positionToVoxelIndices Map from Tet position key to the indices of every voxel in that leaf
+     * @param contourProducer Computes leaf contours, or null for none
      * @param gridResolution The original voxel grid resolution
      * @return ESVTData with voxel coordinate info
      */
     private <ID extends EntityID, Content> ESVTData buildWithVoxelTracking(
             Tetree<ID, Content> tetree,
             Map<String, Point3i> positionToVoxel,
+            Map<String, List<Integer>> positionToVoxelIndices,
+            ESVTContourProducer contourProducer,
             int gridResolution) {
 
         log.debug("Building ESVT with voxel tracking from Tetree with {} entities", tetree.entityCount());
@@ -341,15 +425,109 @@ public class ESVTBuilder {
             }
         }
 
+        // Phase 7: contours on surface leaves
+        int[] contours = new int[0];
+        if (contourProducer != null) {
+            contours = attachContours(nodeList, buildResult.nodes, indexMap, positionToVoxelIndices, contourProducer);
+        }
+
         // Root type comes from the key
         int rootType = nodeList.isEmpty() ? 0 : nodeList.get(0).tetType;
 
-        log.info("Built ESVT with voxel tracking: {} nodes, depth {}, {} leaves, {} internal, grid={}, {} far pointers",
-                buildResult.nodes.length, maxDepth, leafCount, internalCount, gridResolution, buildResult.farPointers.length);
+        log.info("Built ESVT with voxel tracking: {} nodes, depth {}, {} leaves, {} internal, grid={}, {} far pointers, {} contour values",
+                buildResult.nodes.length, maxDepth, leafCount, internalCount, gridResolution, buildResult.farPointers.length,
+                contours.length);
 
-        return new ESVTData(buildResult.nodes, new int[0], buildResult.farPointers,
+        return new ESVTData(buildResult.nodes, contours, buildResult.farPointers,
                            rootType, maxDepth, leafCount, internalCount,
                            gridResolution, leafVoxelCoords);
+    }
+
+    /**
+     * Give each surface leaf its contour: the same slab in all four face slots, mask 0xF, pointer at the first
+     * slot. Internal nodes, interior leaves and leaves whose contour is skipped keep an empty mask.
+     *
+     * <p>The contour is computed against the tetrahedron the readers will draw for the leaf: they rebuild each
+     * node's geometry from the root by Bey subdivision ({@link ESVTChildGeometry}), and the contour frame is that
+     * tetrahedron's anchor and size. For most leaves of a tree built from voxels that tetrahedron is not in the
+     * cell the leaf's voxels are in (a pre-existing property of the builder: it re-locates each leaf at its cell
+     * anchor, so the types it propagates from the root differ from the types of the cells' own tetrahedra). The
+     * contour is then the surface relative to the leaf's cell, drawn where the readers draw the cell. The number
+     * of such leaves is logged.
+     *
+     * @return the contour array, four values per contoured leaf, in node order
+     */
+    private int[] attachContours(List<NodeEntry> nodeList, ESVTNodeUnified[] nodes,
+                                 Map<TetreeKey<? extends TetreeKey<?>>, Integer> indexMap,
+                                 Map<String, List<Integer>> positionToVoxelIndices,
+                                 ESVTContourProducer producer) {
+        // The geometry each node has for the readers, rebuilt top-down exactly as the traversal does
+        var rendered = new float[nodeList.size()][];
+        for (int i = 0; i < nodeList.size(); i++) {
+            var entry = nodeList.get(i);
+            var verts = new float[12];
+            if (i == 0) {
+                ESVTChildGeometry.rootVertices(nodes[0].getTetType(), verts);
+            } else {
+                var parentIdx = indexMap.get(entry.parentKey);
+                ESVTChildGeometry.childVertices(rendered[parentIdx], computeMortonChildIndex(entry.tet),
+                                                nodes[parentIdx].getTetType(), verts);
+            }
+            rendered[i] = verts;
+        }
+
+        float range = (float) (1 << 21);
+        var values = new ArrayList<Integer>();
+        boolean exhausted = false;
+        int surfaceLeaves = 0;
+        int movedCells = 0;
+        for (int i = 0; i < nodeList.size(); i++) {
+            var entry = nodeList.get(i);
+            if (!entry.isLeaf) {
+                continue;
+            }
+            var posKey = entry.tet.x + "," + entry.tet.y + "," + entry.tet.z + "," + entry.tet.l();
+            var indices = positionToVoxelIndices.get(posKey);
+            if (indices == null) {
+                continue;
+            }
+            float cellX = entry.tet.x / range, cellY = entry.tet.y / range, cellZ = entry.tet.z / range;
+            int contour = producer.contourFor(rendered[i], cellX, cellY, cellZ,
+                                              indices.stream().mapToInt(Integer::intValue).toArray());
+            if (contour == 0) {
+                continue;
+            }
+            surfaceLeaves++;
+            float tolerance = 1e-3f * entry.tet.length() / range;
+            if (Math.abs(minCorner(rendered[i], 0) - cellX) > tolerance
+                || Math.abs(minCorner(rendered[i], 1) - cellY) > tolerance
+                || Math.abs(minCorner(rendered[i], 2) - cellZ) > tolerance) {
+                movedCells++;
+            }
+            if (values.size() > MAX_CONTOUR_PTR) {
+                exhausted = true;
+                continue;
+            }
+            nodes[i].setContourPtr(values.size());
+            nodes[i].setContourMask(0xF);
+            for (int face = 0; face < 4; face++) {
+                values.add(contour);
+            }
+        }
+        if (movedCells > 0) {
+            log.info("{} of {} contoured leaves are drawn in a different cell than their voxels are in; their "
+                     + "contours are relative to the cell", movedCells, surfaceLeaves);
+        }
+        if (exhausted) {
+            log.warn("Contour pointer space (20 bits) exhausted at {} values; later surface leaves have no contour",
+                     values.size());
+        }
+        return values.stream().mapToInt(Integer::intValue).toArray();
+    }
+
+    /** The minimum of one coordinate (0 = x, 1 = y, 2 = z) over the four vertices in {@code verts}. */
+    private static float minCorner(float[] verts, int axis) {
+        return Math.min(Math.min(verts[axis], verts[3 + axis]), Math.min(verts[6 + axis], verts[9 + axis]));
     }
 
     /**

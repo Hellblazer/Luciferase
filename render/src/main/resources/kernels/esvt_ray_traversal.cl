@@ -217,6 +217,23 @@ float2 decodeContourPosThick(int value) {
     return (float2)(pos, thick);
 }
 
+// Contour frame (Luciferase-r8jrw): a contour plane is n . u = pos, where u is the point measured from the
+// tetrahedron's anchor vertex (the minimum corner of its cube, vertex 0) in units of the tetrahedron's size.
+// Every caller passes rayOrigin already relative to that anchor (rayOrigin - tetAnchor(...)), and tetScale is
+// the tetrahedron's size, so pos and thickness scale by tetScale. Mirrors ESVTTraversal and raycast_esvt.comp.
+float3 tetAnchor(float3 v0, float3 v1, float3 v2, float3 v3) {
+    // Component-wise minimum by comparison (macOS OpenCL builtins such as fabs() have crashed; keep to arithmetic)
+    float x01 = (v0.x < v1.x) ? v0.x : v1.x;
+    float y01 = (v0.y < v1.y) ? v0.y : v1.y;
+    float z01 = (v0.z < v1.z) ? v0.z : v1.z;
+    float x23 = (v2.x < v3.x) ? v2.x : v3.x;
+    float y23 = (v2.y < v3.y) ? v2.y : v3.y;
+    float z23 = (v2.z < v3.z) ? v2.z : v3.z;
+    return (float3)((x01 < x23) ? x01 : x23, (y01 < y23) ? y01 : y23, (z01 < z23) ? z01 : z23);
+}
+
+// Returns (tEntry, tExit), or (1e30, -1e30) (entry > exit) when the ray is parallel to the slab and
+// outside it. A real slab always has entry <= exit, so the sentinel cannot collide with a hit.
 // ARITHMETIC VERSION: Avoids fabs() which crashes on macOS OpenCL
 float2 intersectContour(int contour, float3 rayOrigin, float3 rayDir, float tetScale) {
     float3 normal = decodeContourNormal(contour);
@@ -238,7 +255,7 @@ float2 intersectContour(int contour, float3 rayOrigin, float3 rayDir, float tetS
         if (dist <= halfThick) {
             return (float2)(-1e30f, 1e30f);
         }
-        return (float2)(-1.0f, -1.0f);
+        return (float2)(1e30f, -1e30f);
     }
 
     float t1 = (pos - halfThick - originDot) / denom;
@@ -263,7 +280,7 @@ void refineHitWithContoursInplace(ESVTNode node, int entryFace,
     *validOut = true;
 
     uint contourMask = getContourMask(node);
-    if (contourMask == 0u) {
+    if (contourMask == 0u || entryFace < 0) {
         return;
     }
 
@@ -274,7 +291,11 @@ void refineHitWithContoursInplace(ESVTNode node, int entryFace,
         int contour = contours[contourPtr + contourOffset];
         float2 contourHit = intersectContour(contour, rayOrigin, rayDir, tetScale);
 
-        if (contourHit.x > 0.0f && contourHit.y > 0.0f) {
+        if (contourHit.x > contourHit.y) {
+            // Ray is parallel to the slab and outside it - no hit in this tetrahedron
+            *validOut = false;
+        } else {
+            // Refine hit to the contour plane (the centre of the slab), when it lies inside the tetrahedron
             float3 contourNormal = decodeContourNormal(contour);
             float2 posThick = decodeContourPosThick(contour);
             float pos = posThick.x * tetScale;
@@ -292,8 +313,6 @@ void refineHitWithContoursInplace(ESVTNode node, int entryFace,
                     }
                 }
             }
-        } else if (contourHit.x == -1.0f && contourHit.y == -1.0f) {
-            *validOut = false;
         }
     }
 }
@@ -844,7 +863,7 @@ __kernel void traverseESVT(
                         bool contourValid;
                         refineHitWithContoursInplace(
                             childNode, childHit_entryFace, childHit_tEntry, childHit_tExit,
-                            rayOrigin, rayDir, childScale, contours,
+                            rayOrigin - tetAnchor(cv0, cv1, cv2, cv3), rayDir, childScale, contours,
                             &contourT, &contourNormal, &contourValid);
 
                         if (!contourValid) {
@@ -951,7 +970,7 @@ __kernel void traverseESVT(
                         bool contourValid;
                         refineHitWithContoursInplace(
                             childNode, childHit_entryFace, childHit_tEntry, childHit_tExit,
-                            rayOrigin, rayDir, childScale, contours,
+                            rayOrigin - tetAnchor(cv0, cv1, cv2, cv3), rayDir, childScale, contours,
                             &contourT, &contourNormal, &contourValid);
 
                         if (!contourValid) {
