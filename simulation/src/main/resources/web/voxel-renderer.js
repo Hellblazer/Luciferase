@@ -454,7 +454,8 @@ export class VoxelRenderer extends EventTarget {
      * Recursively traverse an ESVO node and accumulate leaf voxel bounds.
      *
      * Child pointer arithmetic (Laine & Karras CUDA reference):
-     *   - childPtr (14 bits): relative offset from current node index to child block
+     *   - childPtr (14 bits for ESVO, 15 for ESVT; frame-parser.js has cut it to the right width): relative offset
+     *     from current node index to child block
      *   - far flag: when set, childPtr indexes farPointers[]; the stored value is the offset
      *   - sparse offset: i-th active child is at  nodeIdx + relOffset + popcount(childMask & ((1<<i)-1))
      *

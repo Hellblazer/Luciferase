@@ -33,6 +33,10 @@ const float EPSILON = 1e-7;
 // in a plane two root tetrahedra share crosses a tetrahedron along edges, where u or v is 0 or u + v is 1
 const float BOUNDARY_TOLERANCE = 1e-5;
 
+// Slack on the barycentric coordinates of the "origin is inside" test (pointInTetrahedron), the same as
+// MollerTrumboreIntersection.INSIDE_TOLERANCE.
+const float INSIDE_TOLERANCE = 1e-5;
+
 // Number of tetrahedron types
 const int TET_TYPES = 6;
 
@@ -436,7 +440,7 @@ TriangleHit intersectTriangle(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v1, vec
 // ============================================================================
 
 // True when p is inside the tetrahedron (v0..v3) or within rounding of its boundary: all four barycentric
-// coordinates are at least -1e-5. As in the kernel.
+// coordinates are at least -INSIDE_TOLERANCE. As in the kernel.
 bool pointInTetrahedron(vec3 p, vec3 v0, vec3 v1, vec3 v2, vec3 v3) {
     vec3 a = v1 - v0;
     vec3 b = v2 - v0;
@@ -452,7 +456,7 @@ bool pointInTetrahedron(vec3 p, vec3 v0, vec3 v1, vec3 v2, vec3 v3) {
     float l2 = dot(a, cross(d, c)) * inv;
     float l3 = dot(a, cross(b, d)) * inv;
     float l0 = 1.0 - l1 - l2 - l3;
-    return l0 >= -1e-5 && l1 >= -1e-5 && l2 >= -1e-5 && l3 >= -1e-5;
+    return l0 >= -INSIDE_TOLERANCE && l1 >= -INSIDE_TOLERANCE && l2 >= -INSIDE_TOLERANCE && l3 >= -INSIDE_TOLERANCE;
 }
 
 TetrahedronHit intersectTetrahedron(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v1, vec3 v2, vec3 v3) {

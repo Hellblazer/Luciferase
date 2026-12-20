@@ -163,6 +163,14 @@ public final class ComputeShaderRenderer {
     /**
      * Render a frame using the octree data
      *
+     * <p>The matrices are vecmath matrices in vecmath's layout: a point is a column vector and the translation is in
+     * column 3 ({@code m03}, {@code m13}, {@code m23}). They are uploaded column-major, as the shader's std140
+     * {@code mat4} reads them. Before Luciferase-r8jrw they were written row by row, so every render whose matrices
+     * are not symmetric (a view or projection matrix is not) came out different from what it does now.
+     *
+     * <p>The shader writes the hit voxel's face normal as the colour of a pixel the ray hit, and
+     * (0.1, 0.1, 0.15) where it did not.
+     *
      * @param octreeMemory GPU memory containing octree node data
      * @param viewMatrix Camera view matrix
      * @param projMatrix Camera projection matrix

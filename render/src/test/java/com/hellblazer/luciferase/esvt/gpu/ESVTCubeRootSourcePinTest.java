@@ -208,6 +208,31 @@ class ESVTCubeRootSourcePinTest {
         assertTrue(comp.contains("v < -BOUNDARY_TOLERANCE || u + v > 1.0 + BOUNDARY_TOLERANCE"));
     }
 
+    @Test
+    void theOriginInsideToleranceIsTheSameInTheCpuReaderTheKernelAndTheShader() throws Exception {
+        // The "origin is inside" test (a single forward hit is a hit at t = 0 only when the origin is inside) has its
+        // own slack on the barycentric coordinates. A value of -1e-5 written out in three places could drift in one;
+        // each copy is now a named constant, and the three values and their uses are pinned.
+        var field = com.hellblazer.luciferase.esvt.traversal.MollerTrumboreIntersection.class
+                                                                                      .getDeclaredField("INSIDE_TOLERANCE");
+        field.setAccessible(true);
+        float cpu = field.getFloat(null);
+
+        var kernel = Pattern.compile("#define INSIDE_TOLERANCE ([0-9.eE+-]+)f").matcher(clSource);
+        assertTrue(kernel.find(), "the kernel defines INSIDE_TOLERANCE");
+        var shader = Pattern.compile("const float INSIDE_TOLERANCE = ([0-9.eE+-]+);").matcher(compSource);
+        assertTrue(shader.find(), "the shader declares INSIDE_TOLERANCE");
+
+        assertEquals(1e-5f, cpu, 0f, "the CPU value");
+        assertEquals(cpu, Float.parseFloat(kernel.group(1)), 0f, "the kernel value");
+        assertEquals(cpu, Float.parseFloat(shader.group(1)), 0f, "the shader value");
+
+        var use = "l0 >= -INSIDE_TOLERANCE && l1 >= -INSIDE_TOLERANCE && l2 >= -INSIDE_TOLERANCE && l3 >= -INSIDE_TOLERANCE;";
+        assertTrue(squash(clSource).contains(use), "the kernel applies it to all four coordinates");
+        assertTrue(squash(compSource).contains(use), "the shader applies it to all four coordinates");
+        // The CPU copy is run at the boundary by MollerTrumboreIntersectionTest.theOriginInsideSlackIsOneTolerance
+    }
+
     private static String squash(String source) {
         return source.replaceAll("\\s+", " ");
     }

@@ -190,8 +190,8 @@ const ESVO_FRAME_BYTES = new Uint8Array([
 
 // Complete 65-byte ESVT frame:
 //   mortonCode=7, level=4, lod=0, buildVersion=1, dataSize=41
-//   ESVT payload: 1 node, rootType=0, gridResolution=16, childDescriptor=0x000000FF (leafMask=0xFF; an ESVT node has
-//   no valid flag, and bit 31 is the top bit of its 15-bit child pointer)
+//   ESVT payload: 1 node, rootType=0, gridResolution=16, childDescriptor=0x400001FF (childPtr=8192, far=0,
+//   childMask=0x01, leafMask=0xFF; an ESVT node has no valid flag, and bit 31 is the top bit of its 15-bit pointer)
 const ESVT_FRAME_BYTES = new Uint8Array([
     // Header (24 bytes)
     0x52, 0x56, 0x53, 0x45,              // magic
@@ -212,7 +212,7 @@ const ESVT_FRAME_BYTES = new Uint8Array([
     0x10, 0x00, 0x00, 0x00,              // gridResolution = 16
     0x00, 0x00, 0x00, 0x00,              // contourCount = 0
     0x00, 0x00, 0x00, 0x00,              // farPtrCount = 0
-    0xFF, 0x00, 0x00, 0x00,              // childDescriptor = 0x000000FF (leafMask=0xFF)
+    0xFF, 0x01, 0x00, 0x40,              // childDescriptor = 0x400001FF (childPtr=8192, childMask=0x01, leafMask=0xFF)
     0x00, 0x00, 0x00, 0x00               // contourDescriptor = 0
 ]);
 
@@ -414,6 +414,22 @@ const ESVO_3NODE_FRAME_BYTES = new Uint8Array([
         assertEq(cd.leafMask,  0xFF, 'leafMask=0xFF');
     });
 
+    s.run('ESVO valid flag is bit 31: bit 31 clear with masks set is invalid', () => {
+        const bytes = new Uint8Array(esvoPayloadBytes);
+        bytes.set([0xFF, 0x00, 0x00, 0x00], 21);   // 0x000000FF
+        const cd = parseEsvoPayload(bytes).nodes[0].childDescriptor;
+        assertEq(cd.valid,    0,    'valid=0 although leafMask=0xFF');
+        assertEq(cd.leafMask, 0xFF, 'leafMask=0xFF');
+    });
+
+    s.run('ESVO valid flag is bit 31: bit 31 set with both masks 0 is valid, childPtr stays 14 bits', () => {
+        const bytes = new Uint8Array(esvoPayloadBytes);
+        bytes.set([0x00, 0x00, 0xFE, 0xFF], 21);   // 0xFFFE0000: valid, pointer bits 17-30 all set
+        const cd = parseEsvoPayload(bytes).nodes[0].childDescriptor;
+        assertEq(cd.valid,    1,      'valid=1 although no mask is set');
+        assertEq(cd.childPtr, 0x3FFF, 'childPtr=0x3FFF (14 bits)');
+    });
+
     s.run('node[0] contourDescriptor: contourPtr=0, contourMask=0', () => {
         const p = parseEsvoPayload(esvoPayloadBytes);
         const ct = p.nodes[0].contourDescriptor;
@@ -477,11 +493,22 @@ const ESVO_3NODE_FRAME_BYTES = new Uint8Array([
         assertEq(p.farPtrCount,  0, 'farPtrCount');
     });
 
-    s.run('node[0] childDescriptor: valid derived from the masks (no valid flag in ESVT), leafMask=0xFF', () => {
+    s.run('node[0] childDescriptor: valid derived from the masks (no valid flag in ESVT), high byte kept', () => {
         const p = parseEsvtPayload(esvtPayloadBytes);
         const cd = p.nodes[0].childDescriptor;
-        assertEq(cd.valid,    1,    'valid=1 because leafMask is non-zero');
-        assertEq(cd.leafMask, 0xFF, 'leafMask=0xFF');
+        assertEq(cd.valid,     1,    'valid=1 because a mask is non-zero');
+        assertEq(cd.childPtr,  8192, 'childPtr=8192 (bits 17-31)');
+        assertEq(cd.far,       0,    'far=0');
+        assertEq(cd.childMask, 0x01, 'childMask=0x01');
+        assertEq(cd.leafMask,  0xFF, 'leafMask=0xFF');
+    });
+
+    s.run('ESVT node with both masks 0 is invalid even when bit 31 is set', () => {
+        const bytes = new Uint8Array(esvtPayloadBytes);
+        bytes.set([0x00, 0x00, 0x00, 0x80], 33);   // 0x80000000: pointer 16384, no masks
+        const cd = parseEsvtPayload(bytes).nodes[0].childDescriptor;
+        assertEq(cd.valid,    0,     'valid=0 with no child and no leaf');
+        assertEq(cd.childPtr, 16384, 'childPtr=16384');
     });
 
     s.run('childPtr has 15 bits in ESVT (bits 17-31) and far is bit 16 alone', () => {

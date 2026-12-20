@@ -126,11 +126,24 @@ public class OctreeBuilder implements AutoCloseable {
         int nodeIndex = 0;
         Map<Long, Integer> keyToIndex = new HashMap<>();
         
-        // First pass: assign indices to all nodes in breadth-first order
-        for (int level = 0; level <= depth; level++) {
-            for (Map.Entry<Long, OctreeNode> entry : nodeMap.entrySet()) {
-                if (entry.getValue().level == level) {
-                    keyToIndex.put(entry.getKey(), nodeIndex++);
+        // First pass: assign indices breadth-first from the root. The children of one node must take consecutive
+        // indices in octant order, because a reader finds child c of a node at childPtr + the number of children
+        // below c (ESVONodeUnified.getChildOffset). The indices used to follow the iteration order of the HashMap,
+        // which interleaves the children of different parents: on a block of 4096 voxels the decoded tree had 2048
+        // of them missing and 1848 that were never added.
+        var order = new ArrayList<Long>(nodeMap.size());
+        order.add(0L); // the root: level 0, morton 0
+        keyToIndex.put(0L, nodeIndex++);
+        for (int head = 0; head < order.size(); head++) {
+            long nodeKey = order.get(head);
+            if (nodeMap.get(nodeKey).isLeaf) {
+                continue;
+            }
+            for (int childIdx = 0; childIdx < 8; childIdx++) {
+                long childKey = getChildKey(nodeKey, childIdx);
+                if (nodeMap.containsKey(childKey)) {
+                    keyToIndex.put(childKey, nodeIndex++);
+                    order.add(childKey);
                 }
             }
         }

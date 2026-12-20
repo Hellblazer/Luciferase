@@ -171,6 +171,22 @@ public class ESVOTraversal {
                 float tyCenter = half * tyCoef + tyCorner;
                 float tzCenter = half * tzCoef + tzCorner;
                 
+                // The voxel exists and the ray is inside it: a leaf voxel is the hit (Raycast.inl: "Terminate if the
+                // voxel is a leaf", child_masks & 0x80 == 0). Without this branch a leaf voxel was stepped over and
+                // the reader hit nothing but by the size test above.
+                if (!isNonLeaf && tMin <= tvMax) {
+                    result.hit = true;
+                    result.t = tMin;
+                    result.x = ray.originX + tMin * ray.directionX;
+                    result.y = ray.originY + tMin * ray.directionY;
+                    result.z = ray.originZ + tMin * ray.directionZ;
+                    result.nodeIndex = parentIdx;
+                    result.childIndex = idx ^ octantMask ^ 7;
+                    result.stackPtr = scale;
+                    result.iterations = iter;
+                    break;
+                }
+
                 // Check if we can descend (non-leaf)
                 if (isNonLeaf && tMin <= tvMax) {
                     // PUSH - Write current parent to the stack
@@ -243,16 +259,20 @@ public class ESVOTraversal {
             
             // Proceed with pop if the bit flips disagree with the ray direction
             if ((idx & stepMask) != 0) {
-                // POP - Find the highest differing bit between the two positions
+                // POP - Find the highest differing bit between the two positions. These bit tricks are the CUDA
+                // reference's, written for an octree at [1,2), where the mantissa of a position is its fraction of
+                // the octree and a step out of the octree flips the exponent. This port keeps the octree at [0,1],
+                // where the exponent of a position changes with its value and a negative position has the sign bit
+                // set, so they ran on the wrong level for every pop. They run on position + 1.0, the reference's frame.
                 int differingBits = 0;
                 if ((stepMask & 1) != 0) {
-                    differingBits |= Float.floatToIntBits(posX) ^ Float.floatToIntBits(posX + scaleExp2);
+                    differingBits |= Float.floatToIntBits(posX + 1.0f) ^ Float.floatToIntBits(posX + 1.0f + scaleExp2);
                 }
                 if ((stepMask & 2) != 0) {
-                    differingBits |= Float.floatToIntBits(posY) ^ Float.floatToIntBits(posY + scaleExp2);
+                    differingBits |= Float.floatToIntBits(posY + 1.0f) ^ Float.floatToIntBits(posY + 1.0f + scaleExp2);
                 }
                 if ((stepMask & 4) != 0) {
-                    differingBits |= Float.floatToIntBits(posZ) ^ Float.floatToIntBits(posZ + scaleExp2);
+                    differingBits |= Float.floatToIntBits(posZ + 1.0f) ^ Float.floatToIntBits(posZ + 1.0f + scaleExp2);
                 }
                 
                 // Position of the highest bit
@@ -264,12 +284,12 @@ public class ESVOTraversal {
                 tMax = stack.readTmax(scale);
                 
                 // Round cube position and extract child slot index
-                int shx = Float.floatToIntBits(posX) >> scale;
-                int shy = Float.floatToIntBits(posY) >> scale;
-                int shz = Float.floatToIntBits(posZ) >> scale;
-                posX = Float.intBitsToFloat(shx << scale);
-                posY = Float.intBitsToFloat(shy << scale);
-                posZ = Float.intBitsToFloat(shz << scale);
+                int shx = Float.floatToIntBits(posX + 1.0f) >> scale;
+                int shy = Float.floatToIntBits(posY + 1.0f) >> scale;
+                int shz = Float.floatToIntBits(posZ + 1.0f) >> scale;
+                posX = Float.intBitsToFloat(shx << scale) - 1.0f;
+                posY = Float.intBitsToFloat(shy << scale) - 1.0f;
+                posZ = Float.intBitsToFloat(shz << scale) - 1.0f;
                 idx = (shx & 1) | ((shy & 1) << 1) | ((shz & 1) << 2);
                 
                 // Prevent same parent from being stored again and invalidate cached child descriptor
