@@ -419,6 +419,13 @@
                 <version>${junit.version}</version>
             </dependency>
             <dependency>
+                <!-- TestAbortedException, used directly by render's GLInitFailurePolicyTest. The version is the
+                     one JUnit 5.x and gpu-support already resolve. -->
+                <groupId>org.opentest4j</groupId>
+                <artifactId>opentest4j</artifactId>
+                <version>1.3.0</version>
+            </dependency>
+            <dependency>
                 <groupId>org.junit.jupiter</groupId>
                 <artifactId>junit-jupiter</artifactId>
                 <version>${junit.version}</version>
@@ -659,6 +666,7 @@
                             <!-- JavaFX in render and portal: the classes sit in the platform-classifier jar, the
                                  declaration resolves the plain one, so the analyzer reports the plain jar unused.
                                  Patterns have no classifier, so each also covers the other jars of that artifact. -->
+                            <ignoredUnusedDeclaredDependency>org.openjfx:javafx-graphics</ignoredUnusedDeclaredDependency>
                             <ignoredUnusedDeclaredDependency>org.openjfx:javafx-controls</ignoredUnusedDeclaredDependency>
                             <ignoredUnusedDeclaredDependency>org.openjfx:javafx-swing</ignoredUnusedDeclaredDependency>
                             <!-- LWJGL natives (the ${lwjgl.natives} classifier jars of render) are unpacked and
@@ -682,16 +690,13 @@
                             <!-- Reached through the junit-jupiter aggregator, which every module with tests declares. -->
                             <ignoredUsedUndeclaredDependency>org.junit.jupiter:*</ignoredUsedUndeclaredDependency>
                             <ignoredUsedUndeclaredDependency>org.junit.platform:*</ignoredUsedUndeclaredDependency>
-                            <!-- Platform-classifier jars of JavaFX and LWJGL, and the modules that render's
-                                 declarations pull in (javafx-base and -graphics; lwjgl-opencl from gpu-support). -->
+                            <!-- Structural: the JavaFX classes sit in the platform-classifier jar, while the declaration
+                                 resolves the plain jar, so the analyzer sees the classifier jar as undeclared.
+                                 javafx-base arrives through javafx-graphics. -->
                             <ignoredUsedUndeclaredDependency>org.openjfx:javafx-base</ignoredUsedUndeclaredDependency>
                             <ignoredUsedUndeclaredDependency>org.openjfx:javafx-graphics</ignoredUsedUndeclaredDependency>
                             <ignoredUsedUndeclaredDependency>org.openjfx:javafx-controls</ignoredUsedUndeclaredDependency>
                             <ignoredUsedUndeclaredDependency>org.openjfx:javafx-swing</ignoredUsedUndeclaredDependency>
-                            <ignoredUsedUndeclaredDependency>org.lwjgl:lwjgl</ignoredUsedUndeclaredDependency>
-                            <ignoredUsedUndeclaredDependency>org.lwjgl:lwjgl-opengl</ignoredUsedUndeclaredDependency>
-                            <ignoredUsedUndeclaredDependency>org.lwjgl:lwjgl-glfw</ignoredUsedUndeclaredDependency>
-                            <ignoredUsedUndeclaredDependency>org.lwjgl:lwjgl-opencl</ignoredUsedUndeclaredDependency>
                         </ignoredUsedUndeclaredDependencies>
                         <ignoredNonTestScopedDependencies>
                             <!-- gpu-support brings JUnit at compile scope. -->

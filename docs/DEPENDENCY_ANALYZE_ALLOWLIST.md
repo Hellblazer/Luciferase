@@ -26,8 +26,8 @@ The analyzer reads bytecode references. It misses a dependency that is used only
 | `org.junit.jupiter:junit-jupiter` | Aggregator for api, engine and params. The analyzer sees only the api and params classes. Every module with tests declares it. |
 | `org.openjdk.jmh:jmh-generator-annprocess` | Annotation processor; no source references it. |
 | `ch.qos.logback:logback-classic` | SLF4J backend, bound at run time by the `ServiceLoader`. |
-| `org.openjfx:javafx-controls`, `org.openjfx:javafx-swing` | render and portal. The classes sit in the platform-classifier jar; the declaration resolves the plain jar, which the analyzer reports unused. |
-| `org.lwjgl:lwjgl`, `org.lwjgl:lwjgl-opengl`, `org.lwjgl:lwjgl-glfw` | render. The `${lwjgl.natives}` jars hold native libraries that LWJGL unpacks and loads at run time; the analyzer reports them unused. |
+| `org.openjfx:javafx-graphics` (render), `org.openjfx:javafx-controls`, `org.openjfx:javafx-swing` (portal) | The classes sit in the platform-classifier jar; the declaration resolves the plain jar, which the analyzer reports unused. Render declares `javafx-graphics` because it imports only `javafx.scene.shape`. |
+| `org.lwjgl:lwjgl`, `org.lwjgl:lwjgl-opengl`, `org.lwjgl:lwjgl-glfw` | render's `${lwjgl.natives}` jars hold native libraries that LWJGL unpacks and loads at run time; the analyzer reports them unused. The pattern has no classifier, so it also covers the plain jars. |
 | `io.grpc:grpc-netty-shaded` | gRPC transport, found through `ManagedChannelProvider` and `NameResolverProvider` service files. |
 | `org.apache.tomcat:annotations-api` | Declared for Java 9+ generated code (comment in `grpc/pom.xml`). |
 | `org.jetbrains.kotlin:kotlin-stdlib` | Javalin run-time dependency, pinned in portal for convergence. |
@@ -39,8 +39,9 @@ The analyzer reads bytecode references. It misses a dependency that is used only
 | Pattern | Why |
 |---|---|
 | `org.junit.jupiter:*`, `org.junit.platform:*` | Reached through the `junit-jupiter` aggregator. |
-| `org.openjfx:javafx-base`, `javafx-graphics`, `javafx-controls`, `javafx-swing` | The platform-classifier jars of artifacts that render and portal declare in their plain form (`javafx-base` and `javafx-graphics` arrive through them). |
-| `org.lwjgl:lwjgl`, `lwjgl-opengl`, `lwjgl-glfw`, `lwjgl-opencl` | The same for LWJGL in render; `lwjgl-opencl` arrives through `gpu-support`. |
+| `org.openjfx:javafx-base`, `javafx-graphics`, `javafx-controls`, `javafx-swing` | Structural, in render and portal: the JavaFX classes sit in the platform-classifier jar, the declaration resolves the plain jar, so the analyzer sees the classifier jar as undeclared (`javafx-base` arrives through `javafx-graphics`). Declaring more does not clear it. |
+
+There is no used-undeclared entry for LWJGL. Portal declares `lwjgl`, `lwjgl-opengl`, `lwjgl-glfw` and `lwjgl-opencl` because `ESVTGPURenderBridge` and `GpuService` import them, and render declares `lwjgl-opencl` because six of its main classes import `org.lwjgl.opencl`. An earlier version of the list hid those direct uses.
 
 ## Ignored: non-test scope, test-only use
 
@@ -56,7 +57,7 @@ The analyzer reads bytecode references. It misses a dependency that is used only
 
 The build prints the artifact. Pick the case:
 
-- **Used undeclared** (`Used undeclared dependencies found`): the module's classes reference the artifact and its pom does not declare it. Add it to the module's `pom.xml` without a version; the root `dependencyManagement` sets the version, and the root gets a new entry if there is none. Use `<scope>test</scope>` when only tests use it.
+- **Used undeclared** (`Used undeclared dependencies found`): the module's classes reference the artifact and its pom does not declare it. Add it to the module's `pom.xml` without a version; the root `dependencyManagement` sets the version, and the root gets a new entry if there is none. Use `<scope>test</scope>` when only tests use it. Worked example: a merge from main brought in `GLInitFailurePolicyTest`, which imports `org.opentest4j.TestAbortedException`. The gate reported `org.opentest4j:opentest4j` as used undeclared and as non-test scoped. The fix was a managed `opentest4j` entry in the root and a versionless `<scope>test</scope>` declaration in `render/pom.xml`, with no ignore entry.
 - **Unused declared** (`Unused declared dependencies found`): no class of the module references the artifact. Remove the declaration. If the dependency is needed at run time without a bytecode reference (a `ServiceLoader` provider, an annotation processor, native libraries), it may go on the ignore list instead.
 - **Non-test scoped** (`Non-test scoped test only dependencies found`): only tests use a compile-scope dependency. Give it `<scope>test</scope>`. If it is needed on the main run-time classpath anyway, use `<scope>runtime</scope>` (portal's `jackson-databind` does) before reaching for the ignore list.
 
@@ -66,6 +67,6 @@ Do not build with `-Dmaven.test.skip=true`. It skips compiling the tests, so a c
 
 ## Declared by 8znoq.66
 
-Used-undeclared dependencies that are now declared where they are used: `javax.vecmath` (lucien, lucien-distributed, sentry, portal, simulation), `protobuf-java` and `grpc-api` (grpc, lucien-distributed, simulation), `grpc-stub` (lucien-distributed, simulation), `guava` (grpc, simulation), `slf4j-api` (lucien-distributed, portal, simulation), `jackson-annotations` (render, portal, simulation), `jackson-core`, the Jetty artifacts, `joou`, `micrometer-core`, `logback-core` and the Delos `grpc`, `cryptography` and `stereotomy` artifacts (simulation), `logback-core` (lucien, test) and `okhttp` (portal, test). Their versions are the ones that already resolved transitively, set in the root `dependencyManagement`.
+Used-undeclared dependencies that are now declared where they are used: `lwjgl`, `lwjgl-opengl`, `lwjgl-glfw` and `lwjgl-opencl` (portal), `lwjgl-opencl` (render), `opentest4j` (render, test), `javax.vecmath` (lucien, lucien-distributed, sentry, portal, simulation), `protobuf-java` and `grpc-api` (grpc, lucien-distributed, simulation), `grpc-stub` (lucien-distributed, simulation), `guava` (grpc, simulation), `slf4j-api` (lucien-distributed, portal, simulation), `jackson-annotations` (render, portal, simulation), `jackson-core`, the Jetty artifacts, `joou`, `micrometer-core`, `logback-core` and the Delos `grpc`, `cryptography` and `stereotomy` artifacts (simulation), `logback-core` (lucien, test) and `okhttp` (portal, test). Their versions are the ones that already resolved transitively, set in the root `dependencyManagement`.
 
 `commons-lang3` stays managed with no declaring module. `./mvnw dependency:tree -Dverbose -Dincludes=org.apache.commons:commons-lang3 -pl render,simulation` on 2026-12-20 shows it arriving transitively and the entry moving the version to 3.18.0: in render's test scope from `gpu-test-framework` (3.12.0 otherwise), and in simulation's run-time scope from `delos cryptography` through `teku bls` (3.17.0 otherwise). Remove the entry if both paths go away. `javafx-fxml` had no user and is removed.
