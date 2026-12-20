@@ -92,7 +92,7 @@ class BubbleMoverTest {
         // Execute move
         var result = mover.execute(proposal);
 
-        // BubbleMover relocation is deferred (Luciferase-0frcy.123): execute() must NOT
+        // BubbleMover relocation is not implemented, and nothing plans it: execute() must NOT
         // report success for a no-op move. It returns a clear "not yet implemented" failure.
         assertFalse(result.success(), "Move must report failure while relocation is unimplemented");
         assertTrue(result.message().contains("not yet implemented"),
@@ -152,6 +152,33 @@ class BubbleMoverTest {
     }
 
     @Test
+    void testMoveRejectsBubbleThatLostItsLastEntity() {
+        // An entity added and then removed leaves the bubble with no entity-derived bounds, so
+        // bounds() is null and execute() rejects the move before it reaches the unimplemented step.
+        bubbleGrid.createBubbles(1, (byte) 1, 10);
+        var bubble = bubbleGrid.getAllBubbles().iterator().next();
+        var entityId = UUID.randomUUID();
+        bubble.addEntity(entityId.toString(), new Point3f(0.1f, 0.1f, 0.1f), null);
+        bubble.removeEntity(entityId.toString());
+        assertNull(bubble.bounds(), "Precondition: a bubble with no entity has no bounds");
+
+        var proposal = new MoveProposal(
+            UUID.randomUUID(),
+            bubble.id(),
+            new Point3f(1.0f, 1.0f, 1.0f),
+            new Point3f(2.0f, 2.0f, 2.0f),
+            DigestAlgorithm.DEFAULT.getOrigin(),
+            JC1KH_CLOCK.currentTimeMillis()
+        );
+
+        var result = mover.execute(proposal);
+
+        assertFalse(result.success(), "A bubble with no bounds cannot be moved");
+        assertTrue(result.message().contains("no bounds"),
+                   "Failure message must name the missing bounds: " + result.message());
+    }
+
+    @Test
     void testMoveValidatesEntityConservation() {
         // Create bubble with entities
         bubbleGrid.createBubbles(1, (byte) 1, 10);
@@ -184,7 +211,7 @@ class BubbleMoverTest {
 
         var result = mover.execute(proposal);
 
-        // Relocation is deferred (Luciferase-0frcy.123): a no-op move must report failure,
+        // Relocation is not implemented, and nothing plans it: a no-op move must report failure,
         // not success. Entity conservation must still hold on the failure path.
         assertFalse(result.success(), "Move must report failure while relocation is unimplemented");
         assertTrue(result.message().contains("not yet implemented"),

@@ -1,7 +1,7 @@
 # Disabled Tests Policy - Simulation Module
 
-**Last Updated**: 2026-12-18
-**Status**: Current. Inventory counted from `simulation/src/test` on 2026-12-18.
+**Last Updated**: 2026-12-20
+**Status**: Current. The `@Disabled` inventory was counted on 2026-12-20; the `@DisabledIfEnvironmentVariable` inventory on 2026-12-18.
 **Scope**: Simulation module. The project-wide policy is in [TEST_FRAMEWORK_GUIDE.md](../../TEST_FRAMEWORK_GUIDE.md#flaky-test-handling).
 
 ## Summary
