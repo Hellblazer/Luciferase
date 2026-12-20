@@ -57,8 +57,9 @@ import static org.lwjgl.system.MemoryUtil.NULL;
  * {@code glfwCreateWindow} and {@code glfwTerminate} under Xvfb and Mesa llvmpipe gets about 190 to 200
  * windows. After that every {@code glfwCreateWindow} fails with "GLX: No GLXFBConfigs returned" and the
  * process never recovers. {@link #countContext} fails a JVM at {@link #MAX_CONTEXTS_PER_PROCESS} so that
- * a test class that loops contexts says so instead of looking like an environment fault. The cause is
- * not located. Measurements:</p>
+ * a test class that loops contexts says so instead of looking like an environment fault. The guard counts
+ * only calls of {@link #runWithGLContext}; a test that calls {@code glfwInit} itself, as
+ * {@code ESVTGPUIntegrationTest} does, is not counted. The cause is not located. Measurements:</p>
  * <ul>
  *   <li>2026-12-18, CI probe (LWJGL, GitHub runner, Mesa 26.2.4, run 50330651555 of scratch branch
  *       scratch/8znoq.82-xvfb-noreset): two JVMs, 800 cycles each, one {@code xvfb-run -a} display, with and
@@ -81,9 +82,10 @@ import static org.lwjgl.system.MemoryUtil.NULL;
  *       for the same with {@code glXMakeContextCurrent}.</li>
  * </ul>
  * <p>So the count is per process and per init cycle, it is not an X server or Xlib limit, and raw GLX
- * cycles do not hit it. What GLFW's init and terminate add is the {@code dlopen} and {@code dlclose} of
- * {@code libGL}; that, and the 189 against 200 difference (other GLFW and Mesa versions, a different loop
- * body), were not tested. Commands (the container image was ubuntu:24.04 with xvfb, xauth, libglfw3-dev,
+ * cycles do not hit it. The main remaining suspect is the {@code dlopen} and {@code dlclose} of
+ * {@code libGL} that GLFW's init and terminate do; GLFW's init also does other X and input setup that the
+ * raw-GLX probe lacks. Neither was tested, nor was the 189 against 200 difference (other GLFW and Mesa
+ * versions, a different loop body). Commands (the container image was ubuntu:24.04 with xvfb, xauth, libglfw3-dev,
  * libx11-dev, libgl-dev, libgl1-mesa-dri, libglx-mesa0, gcc): {@code export LIBGL_ALWAYS_SOFTWARE=1
  * MESA_GL_VERSION_OVERRIDE=4.5}, then {@code xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" ./probe 300}
  * for the GLFW loop and {@code ./rawglx 400 <0|1|2>} for the raw GLX loop.</p>
