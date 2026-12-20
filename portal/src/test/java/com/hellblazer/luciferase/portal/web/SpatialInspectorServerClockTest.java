@@ -28,6 +28,8 @@ import org.junit.jupiter.api.Timeout;
 import java.time.Instant;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -56,6 +58,23 @@ class SpatialInspectorServerClockTest {
             assertEquals(400, response.code());
             assertTrue(response.body().string().contains("\"timestamp\":\"" + Instant.ofEpochMilli(EPOCH_MS) + "\""));
         });
+    }
+
+    @Test
+    void gpuServiceTimesWithTheServerClock() {
+        var clock = new TestClock(EPOCH_MS);
+        var server = new SpatialInspectorServer(0, clock);
+        assertSame(clock, server.gpuService().getClock());
+    }
+
+    @Test
+    void sessionExpiryReadsTheSuppliedClock() {
+        var clock = new TestClock(EPOCH_MS);
+        var session = SpatialSession.create(clock);
+
+        assertFalse(session.isExpired(1_000L, clock));
+        clock.advance(1_001L);
+        assertTrue(session.isExpired(1_000L, clock));
     }
 
     @Test

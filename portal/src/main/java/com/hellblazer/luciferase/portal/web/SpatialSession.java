@@ -63,6 +63,13 @@ public record SpatialSession(
     }
 
     /**
+     * Check if session has expired based on timeout duration, reading the supplied clock.
+     */
+    public boolean isExpired(long timeoutMillis, Clock clock) {
+        return isExpired(timeoutMillis, clock.currentTimeMillis());
+    }
+
+    /**
      * Check if session has expired based on timeout duration and an explicit current time.
      * Preferred for testable code — pass {@code clock.currentTimeMillis()} as {@code nowMillis}.
      */

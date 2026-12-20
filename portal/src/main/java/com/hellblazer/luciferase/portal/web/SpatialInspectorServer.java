@@ -5,6 +5,7 @@ import com.hellblazer.luciferase.esvo.io.VOLLoader;
 import com.hellblazer.luciferase.portal.web.dto.*;
 import com.hellblazer.luciferase.portal.web.service.EntityCapExceededException;
 import com.hellblazer.luciferase.portal.web.service.GpuService;
+import com.hellblazer.luciferase.portal.web.service.NotFoundException;
 import com.hellblazer.luciferase.portal.web.service.RenderBuildException;
 import com.hellblazer.luciferase.portal.web.service.RenderService;
 import com.hellblazer.luciferase.portal.web.service.SpatialIndexService;
@@ -18,7 +19,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.NoSuchElementException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -83,7 +83,9 @@ public class SpatialInspectorServer {
     /**
      * Create server with specified port and clock.
      * Use this constructor in tests to inject a {@link com.hellblazer.luciferase.common.time.Clock}
-     * for deterministic time control.
+     * for deterministic time control. The clock stamps sessions and responses, expires sessions, and times the
+     * render and GPU routes. The reaper is scheduled on real time; only {@link #runReaper()} reads the clock, and
+     * tests call it directly.
      */
     public SpatialInspectorServer(int port, Clock clock) {
         this(port, clock, DEFAULT_MAX_BULK_INSERT, SpatialIndexService.DEFAULT_MAX_SESSION_ENTITIES);
@@ -94,7 +96,8 @@ public class SpatialInspectorServer {
      * Use in tests to lower caps without modifying defaults.
      *
      * @param port             listening port (0 = dynamic)
-     * @param clock            injectable clock for deterministic tests
+     * @param clock            injectable clock for deterministic tests (sessions, response stamps, render and GPU
+     *                         timing; the reaper schedule itself runs on real time)
      * @param maxBulkInsert    maximum entities in a single bulk-insert request (→ 413 if exceeded)
      * @param maxSessionEntities maximum total entities per session (→ 413 if exceeded)
      */
@@ -102,6 +105,7 @@ public class SpatialInspectorServer {
         this.port = port;
         this.clock = clock;
         this.renderService = new RenderService(clock);
+        this.gpuService.setClock(clock);
         this.maxBulkInsert = maxBulkInsert;
         this.spatialService = new SpatialIndexService(maxSessionEntities);
         this.reaperExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -128,7 +132,7 @@ public class SpatialInspectorServer {
         javalin.exception(Exception.class, (e, ctx) -> {
             log.error("Request failed: {}", ctx.path(), e);
             ctx.status(500).json(Map.of(
-                "error", e.getMessage(),
+                "error", e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName(),
                 "type", e.getClass().getSimpleName(),
                 "timestamp", nowIso()
             ));
@@ -151,7 +155,10 @@ public class SpatialInspectorServer {
             ));
         });
 
-        javalin.exception(NoSuchElementException.class, (e, ctx) -> {
+        // Only a request for a missing session, index, render, GPU state or entity is a 404. A bare
+        // NoSuchElementException from inside an index or a builder is a defect and reaches the 500 handler above.
+        javalin.exception(NotFoundException.class, (e, ctx) -> {
+            log.warn("Not found: {} {}: {}", ctx.method(), ctx.path(), e.getMessage());
             ctx.status(404).json(Map.of(
                 "error", e.getMessage(),
                 "type", "NotFound",
@@ -375,7 +382,7 @@ public class SpatialInspectorServer {
         var removed = spatialService.removeEntity(sessionId, entityId);
 
         if (!removed) {
-            throw new NoSuchElementException("Entity not found: " + entityId);
+            throw new NotFoundException("Entity not found: " + entityId);
         }
 
         ctx.json(Map.of(
@@ -727,7 +734,7 @@ public class SpatialInspectorServer {
     private void validateSession(String sessionId) {
         var session = sessions.get(sessionId);
         if (session == null) {
-            throw new NoSuchElementException("Session not found: " + sessionId);
+            throw new NotFoundException("Session not found: " + sessionId);
         }
         // Reject expired sessions rather than silently refreshing them
         if (session.isExpired(SESSION_TIMEOUT_MS, clock.currentTimeMillis())) {
@@ -738,7 +745,7 @@ public class SpatialInspectorServer {
                 sessionCount.decrementAndGet();
                 cleanupSessionResources(sessionId);
             }
-            throw new NoSuchElementException("Session expired: " + sessionId);
+            throw new NotFoundException("Session expired: " + sessionId);
         }
         // Touch session to update lastAccessed
         sessions.put(sessionId, session.touch(clock));

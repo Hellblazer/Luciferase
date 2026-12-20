@@ -16,7 +16,6 @@ import java.nio.IntBuffer;
 import java.nio.LongBuffer;
 import java.util.Base64;
 import java.util.Map;
-import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -70,6 +69,13 @@ public class GpuService {
      */
     public void setClock(Clock clock) {
         this.clock = clock;
+    }
+
+    /**
+     * The clock that times renders and benchmarks.
+     */
+    public Clock getClock() {
+        return clock;
     }
 
     /**
@@ -176,7 +182,7 @@ public class GpuService {
     public void disableGpu(String sessionId) {
         var state = sessions.remove(sessionId);
         if (state == null) {
-            throw new NoSuchElementException("GPU not enabled for session: " + sessionId);
+            throw new NotFoundException("GPU not enabled for session: " + sessionId);
         }
 
         // Throwable-fenced like every other dispose path: a native Error escaping here would
@@ -340,7 +346,7 @@ public class GpuService {
     private GpuSessionState getState(String sessionId) {
         var state = sessions.get(sessionId);
         if (state == null) {
-            throw new NoSuchElementException("GPU not enabled for session: " + sessionId);
+            throw new NotFoundException("GPU not enabled for session: " + sessionId);
         }
         return state;
     }

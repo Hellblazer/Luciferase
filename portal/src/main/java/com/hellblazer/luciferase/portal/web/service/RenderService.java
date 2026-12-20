@@ -136,7 +136,7 @@ public class RenderService {
     public void deleteRender(String sessionId) {
         var removed = renders.remove(sessionId);
         if (removed == null) {
-            throw new NoSuchElementException("No render structure found for session: " + sessionId);
+            throw new NotFoundException("No render structure found for session: " + sessionId);
         }
         cameras.remove(sessionId);
         log.info("Deleted render structure for session {}", sessionId);
@@ -225,7 +225,7 @@ public class RenderService {
     private RenderHolder getHolder(String sessionId) {
         var holder = renders.get(sessionId);
         if (holder == null) {
-            throw new NoSuchElementException("No render structure found for session: " + sessionId);
+            throw new NotFoundException("No render structure found for session: " + sessionId);
         }
         return holder;
     }

@@ -28,6 +28,7 @@ import org.slf4j.LoggerFactory;
 import java.util.Objects;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * High-level renderer for ESVO octree visualization in the OctreeInspectorApp.
@@ -145,7 +146,10 @@ public class OctreeRenderer {
         };
         
         var renderTime = (timer.nanoTime() - startTime) / 1_000_000.0;
-        log.debug("Rendered {} nodes in {} ms", visibleNodes.size(), String.format("%.2f", renderTime));
+        if (log.isDebugEnabled()) {
+            // Locale.ROOT: the decimal separator does not depend on the machine's locale
+            log.debug("Rendered {} nodes in {} ms", visibleNodes.size(), String.format(Locale.ROOT, "%.2f", renderTime));
+        }
         
         return result;
     }
