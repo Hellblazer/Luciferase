@@ -98,7 +98,7 @@ public class DAGCache {
         this.maxSize = maxSize;
         this.policy = policy;
         this.lock = new ReentrantReadWriteLock();
-        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
+        this.clock = clock;
 
         // LinkedHashMap with access-order for LRU
         this.cache = new LinkedHashMap<>(maxSize, 0.75f, true) {

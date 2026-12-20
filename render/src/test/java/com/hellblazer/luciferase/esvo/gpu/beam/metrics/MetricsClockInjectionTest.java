@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.esvo.gpu.beam.metrics;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -83,7 +84,11 @@ class MetricsClockInjectionTest {
     void systemClockDefaultStillTimesFrames() {
         var collector = new GPUMetricsCollector();
         collector.beginFrame();
+        var before = Clock.system().nanoTime();
         collector.endFrame();
-        assertTrue(collector.getSnapshot().timestampNanos() != 0);
+        var stamp = collector.getSnapshot().timestampNanos();
+        var after = Clock.system().nanoTime();
+        // nanoTime has an arbitrary origin, so compare differences
+        assertTrue(stamp - before >= 0 && after - stamp >= 0, "stamp lies between two system clock reads");
     }
 }

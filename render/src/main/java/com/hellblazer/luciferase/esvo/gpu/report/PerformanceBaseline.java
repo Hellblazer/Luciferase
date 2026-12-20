@@ -297,6 +297,13 @@ public record PerformanceBaseline(
         private TestParameters testParameters = TestParameters.defaults();
         private Map<String, KernelMetrics> metrics = Map.of();
 
+        /**
+         * Creates a builder stamped with the system clock.
+         */
+        public Builder() {
+            this(Clock.system());
+        }
+
         private Builder(Clock clock) {
             Objects.requireNonNull(clock, "clock cannot be null");
             this.timestamp = LocalDateTime.ofInstant(Instant.ofEpochMilli(clock.currentTimeMillis()),

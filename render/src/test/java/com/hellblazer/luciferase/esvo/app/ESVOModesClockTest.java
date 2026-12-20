@@ -17,6 +17,8 @@
 package com.hellblazer.luciferase.esvo.app;
 
 import com.hellblazer.luciferase.render.SteppingClock;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -26,6 +28,7 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Locale;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -36,6 +39,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @Timeout(60)
 class ESVOModesClockTest {
+
+    private static Locale savedLocale;
+
+    /** The modes print with the default locale, so pin it for the digits these tests match. */
+    @BeforeAll
+    static void pinLocale() {
+        savedLocale = Locale.getDefault();
+        Locale.setDefault(Locale.ROOT);
+    }
+
+    @AfterAll
+    static void restoreLocale() {
+        Locale.setDefault(savedLocale);
+    }
 
     private static final long STEP_NS = 1_000_000L;
 
