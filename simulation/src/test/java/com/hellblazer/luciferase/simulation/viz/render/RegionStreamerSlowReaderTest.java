@@ -70,8 +70,12 @@ class RegionStreamerSlowReaderTest {
         });
         app.start(InetAddress.getLoopbackAddress().getHostAddress(), 0);
 
+        // No small receive buffer: the send side fills without one (the kernel buffers on both ends hold a few
+        // megabytes, and the test sends frames of 1 MiB until 20 stay in flight). A receive buffer of 4 KiB, set
+        // here in an earlier version, passed on macOS and timed out on a Linux runner: on Linux loopback the
+        // segment size is 64 KiB, a window under that is reopened by delayed ACKs and window updates about every
+        // 40 ms for a few KiB, around 200 KiB/s, so draining 25 MiB took longer than the 60 s deadline.
         peer = new Socket(InetAddress.getLoopbackAddress(), app.port());
-        peer.setReceiveBufferSize(4096);   // a small window, so the send side fills sooner
         handshake(peer);
         await("the server registers the session", () -> !streamer.sessions.isEmpty());
     }
