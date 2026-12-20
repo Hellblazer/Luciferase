@@ -18,7 +18,6 @@ package com.hellblazer.luciferase.esvo.gpu;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -27,14 +26,13 @@ import static org.junit.jupiter.api.Assertions.*;
  * F3.1.4 D1: GPUVendorDetector Tests
  *
  * Test coverage for GPU vendor detection via OpenCL device queries.
- * Tests that require real GPU hardware are conditional on RUN_GPU_TESTS=true.
- * All tests in this class require OpenCL which is not available in CI.
+ * Tests that require real GPU hardware are conditional on RUN_GPU_TESTS=true or GPU_VENDOR. The
+ * others only read the detector, which reports UNKNOWN and no capabilities when no OpenCL device
+ * (or no libOpenCL) exists, and run everywhere, CI included.
  *
  * @author hal.hildebrand
  */
 @DisplayName("F3.1.4 D1: GPUVendorDetector Tests")
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Requires OpenCL/GPU hardware not available in CI")
 class GPUVendorDetectorTest {
 
     // ==================== Basic Detection Tests (No GPU Required) ====================
@@ -48,12 +46,19 @@ class GPUVendorDetectorTest {
     }
 
     @Test
-    @DisplayName("Detector returns UNKNOWN when no GPU available")
+    @DisplayName("Detector returns UNKNOWN and the no-GPU capabilities when no device is valid")
     void testNoGPUReturnsUnknown() {
         var detector = GPUVendorDetector.getInstance();
-        // This test assumes OpenCL might not be available in all CI environments
         var vendor = detector.getVendor();
+        var capabilities = detector.getCapabilities();
         assertNotNull(vendor, "Vendor should never be null");
+        assertEquals(capabilities.vendor(), vendor, "the vendor is the one the capabilities report");
+        assertEquals(capabilities.deviceName(), detector.getDeviceName(), "the device name is the one the capabilities report");
+        if (!capabilities.isValid()) {
+            // no OpenCL device, or no libOpenCL: this is every GitHub runner
+            assertEquals(GPUVendor.UNKNOWN, vendor, "no valid device must report UNKNOWN");
+            assertEquals(GPUCapabilities.none(), capabilities, "no valid device must report the no-GPU capabilities");
+        }
     }
 
     @Test
@@ -234,23 +239,16 @@ class GPUVendorDetectorTest {
     // ==================== Environment Variable Override Tests ====================
 
     @Test
-    @DisplayName("Environment variable GPU_VENDOR can override detection")
-    void testEnvironmentVariableOverride() {
-        // Read environment variable
-        var envVendor = System.getenv("GPU_VENDOR");
-
-        if (envVendor != null && !envVendor.isEmpty()) {
-            var detector = GPUVendorDetector.getInstance();
-            var detectedVendor = detector.getVendor();
-
-            // If environment variable is set, detection should match or be UNKNOWN
-            var expectedVendor = GPUVendor.fromString(envVendor);
-
-            // This test documents the behavior but doesn't enforce it
-            // (actual override logic is optional)
-            System.out.println("Environment GPU_VENDOR: " + envVendor);
-            System.out.println("Expected vendor: " + expectedVendor);
-            System.out.println("Detected vendor: " + detectedVendor);
-        }
+    @DisplayName("The GPU_VENDOR values the vendor tests expect are the ones GPUVendor.fromString parses")
+    void testGpuVendorEnvironmentValuesParse() {
+        // The detector has no override: GPU_VENDOR only names the vendor the vendor tests expect to detect.
+        // What can be checked without a device is that each value they accept parses to that vendor.
+        assertEquals(GPUVendor.NVIDIA, GPUVendor.fromString("NVIDIA"));
+        assertEquals(GPUVendor.AMD, GPUVendor.fromString("AMD"));
+        assertEquals(GPUVendor.INTEL, GPUVendor.fromString("Intel"));
+        assertEquals(GPUVendor.APPLE, GPUVendor.fromString("Apple"));
+        assertEquals(GPUVendor.UNKNOWN, GPUVendor.fromString(""), "an empty value is UNKNOWN");
+        assertEquals(GPUVendor.UNKNOWN, GPUVendor.fromString(null), "a missing value is UNKNOWN");
+        assertEquals(GPUVendor.UNKNOWN, GPUVendor.fromString("no such vendor"), "an unknown name is UNKNOWN");
     }
 }

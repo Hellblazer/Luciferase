@@ -125,7 +125,7 @@ public class SpatialIndexService {
     public void deleteIndex(String sessionId) {
         var removed = indices.remove(sessionId);
         if (removed == null) {
-            throw new NoSuchElementException("No spatial index found for session: " + sessionId);
+            throw new NotFoundException("No spatial index found for session: " + sessionId);
         }
         entityCounts.remove(sessionId);
         log.info("Deleted spatial index for session {}", sessionId);
@@ -266,7 +266,7 @@ public class SpatialIndexService {
 
         // Check if entity exists
         if (!index.containsEntity(entityId)) {
-            throw new NoSuchElementException("Entity not found: " + request.entityId());
+            throw new NotFoundException("Entity not found: " + request.entityId());
         }
 
         // Update by removing and re-inserting with same ID.
@@ -489,7 +489,7 @@ public class SpatialIndexService {
     void testOnlyReplaceIndex(String sessionId, SpatialIndex index) {
         var old = indices.get(sessionId);
         if (old == null) {
-            throw new NoSuchElementException("No index for session: " + sessionId);
+            throw new NotFoundException("No index for session: " + sessionId);
         }
         indices.put(sessionId, new SpatialIndexHolder(index, old.type(), old.maxDepth(), old.maxEntitiesPerNode()));
     }
@@ -570,7 +570,7 @@ public class SpatialIndexService {
     private void reserveEntitySlots(String sessionId, int n) {
         var counter = entityCounts.get(sessionId);
         if (counter == null) {
-            // No index for session yet — getHolder() will throw NoSuchElementException.
+            // No index for session yet — getHolder() will throw NotFoundException.
             return;
         }
         // CAS loop: read current, check cap, try update atomically.
@@ -588,7 +588,7 @@ public class SpatialIndexService {
     private SpatialIndexHolder getHolder(String sessionId) {
         var holder = indices.get(sessionId);
         if (holder == null) {
-            throw new NoSuchElementException("No spatial index found for session: " + sessionId);
+            throw new NotFoundException("No spatial index found for session: " + sessionId);
         }
         return holder;
     }

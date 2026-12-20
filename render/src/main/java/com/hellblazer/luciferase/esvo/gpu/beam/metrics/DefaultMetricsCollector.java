@@ -16,6 +16,10 @@
  */
 package com.hellblazer.luciferase.esvo.gpu.beam.metrics;
 
+import com.hellblazer.luciferase.common.time.Clock;
+
+import java.util.Objects;
+
 /**
  * Default implementation of MetricsCollector that delegates to GPUMetricsCollector.
  * Provides thread-safe metrics collection from GPU rendering pipeline.
@@ -28,6 +32,7 @@ package com.hellblazer.luciferase.esvo.gpu.beam.metrics;
 public class DefaultMetricsCollector implements MetricsCollector {
 
     private final GPUMetricsCollector delegate;
+    private final Clock clock;
 
     /**
      * Creates a default metrics collector with default window size (60 frames).
@@ -42,7 +47,18 @@ public class DefaultMetricsCollector implements MetricsCollector {
      * @param windowSize Number of frames to track in rolling window
      */
     public DefaultMetricsCollector(int windowSize) {
-        this.delegate = new GPUMetricsCollector(windowSize);
+        this(windowSize, Clock.system());
+    }
+
+    /**
+     * Creates a default metrics collector with specified window size and clock.
+     *
+     * @param windowSize Number of frames to track in rolling window
+     * @param clock      Clock that times frames and stamps snapshots
+     */
+    public DefaultMetricsCollector(int windowSize, Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
+        this.delegate = new GPUMetricsCollector(windowSize, clock);
     }
 
     @Override
@@ -58,8 +74,8 @@ public class DefaultMetricsCollector implements MetricsCollector {
     @Override
     public void recordGPUTiming(long kernelExecutionNs) {
         // Record as kernel timing with generic name
-        var startNanos = System.nanoTime() - kernelExecutionNs;
-        var endNanos = System.nanoTime();
+        var endNanos = clock.nanoTime();
+        var startNanos = endNanos - kernelExecutionNs;
         delegate.recordKernelTiming("gpu_kernel", startNanos, endNanos);
     }
 

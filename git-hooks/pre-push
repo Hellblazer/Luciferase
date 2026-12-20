@@ -26,7 +26,7 @@ fi
 # Step 2: Run tests
 echo ""
 echo "[2/2] Running tests (this may take ~12 minutes with parallel CI)..."
-echo "Tip: For local quick check, use 'mvn test -pl simulation -Dtest=*Test' for simulation only"
+echo "Tip: for a local quick check, use 'mvn test -pl simulation' (a -Dtest pattern also runs the performance-tagged classes it matches)"
 echo ""
 
 # Run full test suite

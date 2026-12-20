@@ -78,7 +78,8 @@ public class ESVTOptimizationPipeline extends AbstractOptimizationPipeline<ESVTD
 
     @Override
     protected StepResult<ESVTData> executeOptimizerStep(Optimizer<ESVTData> optimizer, ESVTData inputData) {
-        var stepStartTime = System.nanoTime();
+        var timer = this.clock;  // read the volatile once: start and end of the step use one clock
+        var stepStartTime = timer.nanoTime();
         var optimizerName = optimizer.getName();
 
         try {
@@ -119,7 +120,7 @@ public class ESVTOptimizationPipeline extends AbstractOptimizationPipeline<ESVTD
                 stepMetrics.put("genericOptimization", 1.0f);
             }
 
-            var executionTimeMs = (System.nanoTime() - stepStartTime) / 1_000_000.0f;
+            var executionTimeMs = (timer.nanoTime() - stepStartTime) / 1_000_000.0f;
 
             var stepDetails = new HashMap<String, Object>();
             stepDetails.put("inputNodeCount", inputData.nodeCount());
@@ -135,7 +136,7 @@ public class ESVTOptimizationPipeline extends AbstractOptimizationPipeline<ESVTD
             return new StepResult<>(optimizedData, step, improvementFactor, stepMetrics);
 
         } catch (Exception e) {
-            var executionTimeMs = (System.nanoTime() - stepStartTime) / 1_000_000.0f;
+            var executionTimeMs = (timer.nanoTime() - stepStartTime) / 1_000_000.0f;
             return createErrorResult(optimizer, inputData, e.getMessage(), executionTimeMs);
         }
     }

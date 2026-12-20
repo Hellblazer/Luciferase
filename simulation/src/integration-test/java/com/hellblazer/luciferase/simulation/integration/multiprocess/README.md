@@ -77,6 +77,6 @@ The tests call `findAvailablePort()` to get dynamic ports. Do not hardcode ports
 
 ## References
 
-- `simulation/src/test/java/com/hellblazer/luciferase/simulation/integration/ProcessBuilderSpikeTest.java`
+- `simulation/src/test/java/com/hellblazer/luciferase/simulation/integration/TwoJvmGrpcTest.java`
 - `simulation/src/test/java/com/hellblazer/luciferase/simulation/examples/TwoNodeExampleTest.java`
 - `simulation/src/main/java/com/hellblazer/luciferase/simulation/distributed/network/GrpcBubbleNetworkChannel.java`

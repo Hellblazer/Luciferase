@@ -181,7 +181,7 @@ implements SpatialIndex<Key, ID, Content>,
         this.maxEntitiesPerNode = maxEntitiesPerNode;
         this.maxDepth = maxDepth;
         this.spanningPolicy = Objects.requireNonNull(spanningPolicy);
-        this.spatialIndex = new ConcurrentSkipListMap<>();
+        this.spatialIndex = createSpatialIndexMap();
         this.lock = new ReentrantReadWriteLock();
         this.balancingStrategy = new DefaultBalancingStrategy<>(0.25, 0.9, 0.3, 60000, maxEntitiesPerNode);
         this.treeBalancer = createTreeBalancer();
@@ -1139,8 +1139,9 @@ implements SpatialIndex<Key, ID, Content>,
     }
 
     /**
-     * Pre-allocate nodes based on expected entity count and distribution. This can significantly improve bulk insertion
-     * performance by reducing allocation overhead.
+     * Pre-allocate nodes based on expected entity count and distribution. It is meant to cut allocation overhead during a bulk
+     * insertion; the gain has not been measured (a 2026-12-20 probe found bulk insertion about as fast as single
+     * inserts).
      *
      * @param expectedEntityCount Expected number of entities to insert
      * @param distribution        Spatial distribution pattern of entities
@@ -1366,11 +1367,16 @@ implements SpatialIndex<Key, ID, Content>,
             // Get root nodes based on implementation
             var rootNodes = getRootNodes();
 
-            for (var rootIndex : rootNodes) {
-                if (context.isCancelled()) {
-                    break;
+            if (isBreadthFirst(strategy)) {
+                // One queue for all the roots, drained once, so the levels are reported in order across roots
+                for (var rootIndex : rootNodes) {
+                    context.pushNode(rootIndex, 0, null, 0);
                 }
-                traverseNode(rootIndex, visitor, strategy, context, null, 0, 0);
+                processBreadthFirstQueue(visitor, strategy, context);
+            } else {
+                for (var rootIndex : rootNodes) {
+                    traverseNode(rootIndex, visitor, strategy, context, null, 0, 0);
+                }
             }
 
             visitor.endTraversal(context.getNodesVisited(), context.getEntitiesVisited());
@@ -1415,19 +1421,26 @@ implements SpatialIndex<Key, ID, Content>,
             }
 
             // Find nodes in region
-            var nodesInRegion = spatialRangeQuery(bounds, true).map(Map.Entry::getKey).collect(Collectors.toList());
+            var nodesInRegion = new ArrayList<>(
+            spatialRangeQuery(bounds, true).map(Map.Entry::getKey).collect(Collectors.toList()));
 
             visitor.beginTraversal(nodesInRegion.size(), -1);
 
             var context = new TraversalContext<Key, ID>();
 
-            for (var nodeIndex : nodesInRegion) {
-                if (context.isCancelled()) {
-                    break;
+            if (isBreadthFirst(strategy)) {
+                // One queue for all the region's nodes, shallowest first (the sort is stable), drained once
+                nodesInRegion.sort(Comparator.comparingInt(Key::getLevel));
+                for (var nodeIndex : nodesInRegion) {
+                    context.pushNode(nodeIndex, nodeIndex.getLevel(), null, nodeIndex.getLevel());
                 }
-
-                if (!context.isVisited(nodeIndex)) {
-                    traverseNode(nodeIndex, visitor, strategy, context, null, nodeIndex.getLevel(), nodeIndex.getLevel());
+                processBreadthFirstQueue(visitor, strategy, context);
+            } else {
+                for (var nodeIndex : nodesInRegion) {
+                    if (!context.isVisited(nodeIndex)) {
+                        traverseNode(nodeIndex, visitor, strategy, context, null, nodeIndex.getLevel(),
+                                     nodeIndex.getLevel());
+                    }
                 }
             }
 
@@ -1753,6 +1766,16 @@ implements SpatialIndex<Key, ID, Content>,
         @Override
         public void handleNodeSubdivision(Key spatialIndex, byte level, SpatialNodeImpl<ID> node) {
             AbstractSpatialIndex.this.handleNodeSubdivision(spatialIndex, level, node);
+        }
+
+        @Override
+        public boolean hasNodeHierarchy() {
+            return AbstractSpatialIndex.this.hasNodeHierarchy();
+        }
+
+        @Override
+        public Key subdivisionChildOf(Key spatialIndex, byte level, Point3f position) {
+            return AbstractSpatialIndex.this.subdivisionChildOf(spatialIndex, level, position);
         }
 
         @Override
@@ -2132,11 +2155,95 @@ implements SpatialIndex<Key, ID, Content>,
     }
 
     /**
-     * Get child nodes of a given node. Default implementation returns empty list. Subclasses should override to provide
-     * actual parent-child relationships.
+     * The map that holds the nodes, in key order. It is created while the constructor runs, so an override must not
+     * use the state of its own class. A test overrides it to count lookups.
+     */
+    protected ConcurrentNavigableMap<Key, SpatialNodeImpl<ID>> createSpatialIndexMap() {
+        return new ConcurrentSkipListMap<>();
+    }
+
+    /**
+     * Get child nodes of a given node: the nearest nodes below it that are present in the index. Default
+     * implementation returns an empty list, for indices that keep no hierarchy between their nodes; those also leave
+     * {@link #hasNodeHierarchy()} false, so every node is a root. Hierarchical subclasses return
+     * {@link #nearestPresentDescendants(SpatialKey)}.
      */
     protected List<Key> getChildNodes(Key nodeIndex) {
         return Collections.emptyList();
+    }
+
+    /**
+     * Whether {@link #getChildNodes} links a node to the nodes below it. When true, a root is a node with no ancestor
+     * in the index and the tree is walked from the roots down; when false, every node is a root with no children.
+     * Octree and Tetree return true.
+     */
+    protected boolean hasNodeHierarchy() {
+        return false;
+    }
+
+    /** A range of keys at one level, ends included. */
+    private record Span<K>(K lo, K hi) {}
+
+    /**
+     * The nearest nodes below {@code node} that are present in the index: a present node whose nearest present
+     * ancestor is {@code node}. A child at {@code level + 1} is one; so is a node several levels down when the levels
+     * between it and {@code node} hold no node, which is what an index holds when entities are inserted at
+     * different levels. The result is in level order, and in key order within a level.
+     *
+     * <p>The key type must support {@link SpatialKey#firstDescendantAtLevel} and order its keys level first, which
+     * MortonKey and TetreeKey do: the descendants of a key at one level are then one subrange of the index, and the
+     * deepest level present is the level of its last key.
+     *
+     * <p><b>Cost.</b> One pass per level below {@code node}, down to the deepest level present, and no walk up a
+     * key's {@code parent()} chain. A pass finds its first key with {@code ceilingKey}; when it meets a key under a
+     * nearest descendant found at a shallower level it jumps past that descendant's whole range with one
+     * {@code higherKey}, so a key below a nearer one is never visited. For a node with {@code c} nearest descendants
+     * and {@code D} levels below it, the lookups are at most about {@code c * D} (each pass jumps over each found
+     * descendant once, and finds each new one with one lookup), plus {@code D} to start the passes, and sorting the
+     * jump ranges costs {@code c log c} per pass. Every node is the nearest descendant of at most one node, so over
+     * a full traversal the {@code c} sum to the node count {@code N}: the cost is {@code O(N * D)} lookups with
+     * {@code D} at most 21, linear in {@code N}. The earlier version scanned every present key at every deeper level
+     * and walked {@code parent()} for each, which is {@code O(N * D^2)} or worse.
+     */
+    protected List<Key> nearestPresentDescendants(Key node) {
+        var result = new ArrayList<Key>();
+        if (spatialIndex.isEmpty()) {
+            return result;
+        }
+        var level = node.getLevel();
+        byte deepest;
+        try {
+            deepest = spatialIndex.lastKey().getLevel();
+        } catch (NoSuchElementException e) {
+            return result; // emptied concurrently
+        }
+        var foundAbove = 0; // the entries of result found at shallower levels than the one being scanned
+        for (var l = (byte) (level + 1); l <= deepest; l++) {
+            var hi = node.lastDescendantAtLevel(l);
+            // The level-l ranges of the nearest descendants found so far, in key order: the keys in them are not
+            // nearest descendants of node.
+            var covered = new ArrayList<Span<Key>>(foundAbove);
+            for (var i = 0; i < foundAbove; i++) {
+                var found = result.get(i);
+                covered.add(new Span<>(found.firstDescendantAtLevel(l), found.lastDescendantAtLevel(l)));
+            }
+            covered.sort((a, b) -> a.lo().compareTo(b.lo()));
+            var next = 0;
+            var key = spatialIndex.ceilingKey(node.firstDescendantAtLevel(l));
+            while (key != null && key.compareTo(hi) <= 0) {
+                while (next < covered.size() && covered.get(next).hi().compareTo(key) < 0) {
+                    next++;
+                }
+                if (next < covered.size() && covered.get(next).lo().compareTo(key) <= 0) {
+                    key = spatialIndex.higherKey(covered.get(next).hi()); // under a nearer descendant: jump past it
+                } else {
+                    result.add(key);
+                    key = spatialIndex.higherKey(key);
+                }
+            }
+            foundAbove = result.size();
+        }
+        return result;
     }
 
     /**
@@ -2179,26 +2286,36 @@ implements SpatialIndex<Key, ID, Content>,
     protected abstract Stream<Key> getRayTraversalOrder(Ray3D ray);
 
     /**
-     * Get root nodes for traversal. Default implementation returns all nodes at the minimum level. Subclasses can
-     * override for specific root node logic.
+     * Get root nodes for traversal: the nodes with no ancestor in the index (found by walking {@code parent()}), in
+     * key order. Entities inserted at different levels, or in places far apart, give several roots at different
+     * levels, and a node whose parent level holds no node is a root when no higher ancestor is present either. An
+     * index without a node hierarchy ({@link #hasNodeHierarchy()} false) has every node as a root.
+     *
+     * <p><b>Effect on the default {@code rebalanceTree()}.</b> The default balancer rebalances from each root. For
+     * Prism and SFCArrayIndex that changes nothing (both use a no-op balancer). Of the
+     * indices that keep no hierarchy only PyramidIndex uses the default balancer. Before, its roots were the nodes at
+     * the shallowest level present, and now every node is a root, so a rebalance visits every node once instead of
+     * those few. The visit is a constant amount of work and changes nothing, because the default {@code splitNode}
+     * and {@code findSiblings} do nothing: the cost is linear in the node count, the result is the same.
      */
     protected Set<Key> getRootNodes() {
-        var roots = new HashSet<Key>();
-        var minLevel = Byte.MAX_VALUE;
-
-        // Find minimum level
+        var roots = new LinkedHashSet<Key>();
+        var hierarchy = hasNodeHierarchy();
         for (Key index : spatialIndex.keySet()) {
-            var level = index.getLevel();
-            if (level < minLevel) {
-                minLevel = level;
-                roots.clear();
-                roots.add(index);
-            } else if (level == minLevel) {
+            if (!hierarchy || !hasPresentAncestor(index)) {
                 roots.add(index);
             }
         }
-
         return roots;
+    }
+
+    private boolean hasPresentAncestor(Key key) {
+        for (var p = key.parent(); p != null; p = p.parent()) {
+            if (spatialIndex.containsKey(p)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -2298,6 +2415,15 @@ implements SpatialIndex<Key, ID, Content>,
     }
 
     /**
+     * The child cell of the node {@code spatialIndex} at {@code level} that {@link #handleNodeSubdivision} assigns an
+     * entity at {@code position} to. The default is the cell at the next level that holds the position; an index whose
+     * subdivision assigns by another rule (Tetree's containment test) overrides it to use the same rule.
+     */
+    protected Key subdivisionChildOf(Key spatialIndex, byte level, Point3f position) {
+        return calculateSpatialIndex(position, (byte) (level + 1));
+    }
+
+    /**
      * Subdivision hook with an explicit geometric-force flag (Luciferase-7gnh2). When {@code forceGeometric} is
      * true (the on-demand 2:1-balance {@link #subdivide(SpatialKey)} path), the node must be refined one level
      * even if every entity maps to a single child octant — so the finer child cell exists to satisfy the 2:1
@@ -2323,7 +2449,7 @@ implements SpatialIndex<Key, ID, Content>,
      * Hook for subclasses to handle entity spanning. RDR-008 P6: the surrounding spanning-dispatch logic
      * (insertWithAdaptiveSpanning/AdvancedSpanning/BalancedSpanning/MemoryEfficientSpanning/PerformanceOptimizedSpanning)
      * moved into {@code EntityLifecycleManager}; this protected method is kept as the subclass extension point —
-     * all four concrete spatial indices (Octree, Tetree, Prism, SFCArrayIndex) override it. The default
+     * all five concrete spatial indices (Octree, Tetree, Prism, PyramidIndex, SFCArrayIndex) override it. The default
      * implementation falls back to a single-node insertion via the entity manager's current position; the feature
      * object reaches it through {@code EntityLifecycleGeometryImpl.insertWithSpanning} → virtual dispatch.
      */
@@ -2521,12 +2647,27 @@ implements SpatialIndex<Key, ID, Content>,
     /**
      * Process nodes in breadth-first order
      */
+    private static boolean isBreadthFirst(TraversalStrategy strategy) {
+        return strategy == TraversalStrategy.BREADTH_FIRST || strategy == TraversalStrategy.LEVEL_ORDER;
+    }
+
     private void processBreadthFirstQueue(TreeVisitor<Key, ID, Content> visitor, TraversalStrategy strategy,
-                                          TraversalContext<Key, ID> context, int startLevel) {
-        Key nodeIndex;
-        while ((nodeIndex = context.popNode()) != null) {
-            var level = context.getNodeLevel(nodeIndex);
-            traverseNode(nodeIndex, visitor, strategy, context, null, level, startLevel);
+                                          TraversalContext<Key, ID> context) {
+        // A drain already running pops the nodes a nested visit queues, in queue order. Starting another one
+        // from inside it would visit the queue depth-first and nest one call per node.
+        if (context.isDraining()) {
+            return;
+        }
+        context.setDraining(true);
+        try {
+            Key nodeIndex;
+            while ((nodeIndex = context.popNode()) != null) {
+                var level = context.getNodeLevel(nodeIndex);
+                traverseNode(nodeIndex, visitor, strategy, context, context.getNodeParent(nodeIndex), level,
+                             context.getNodeStartLevel(nodeIndex));
+            }
+        } finally {
+            context.setDraining(false);
         }
     }
 
@@ -2542,7 +2683,7 @@ implements SpatialIndex<Key, ID, Content>,
     private void traverseNode(Key nodeIndex, TreeVisitor<Key, ID, Content> visitor, TraversalStrategy strategy,
                               TraversalContext<Key, ID> context, Key parentIndex, int level, int startLevel) {
 
-        if (context.isCancelled() || context.isVisited(nodeIndex)) {
+        if (context.isVisited(nodeIndex)) {
             return;
         }
 
@@ -2556,7 +2697,7 @@ implements SpatialIndex<Key, ID, Content>,
         // Luciferase-7gnh2) must still be descended into, or its children and their entities are silently dropped
         // from visitor-based traversal.
         SpatialNodeImpl<ID> node = spatialIndex.get(nodeIndex);
-        if (node == null || (node.isEmpty() && !hasChildren(nodeIndex))) {
+        if (node == null || (node.isEmpty() && !hasChildren(nodeIndex) && getChildNodes(nodeIndex).isEmpty())) {
             return;
         }
 
@@ -2570,9 +2711,6 @@ implements SpatialIndex<Key, ID, Content>,
         if (strategy == TraversalStrategy.POST_ORDER) {
             var childCount = 0;
             for (Key childIndex : getChildNodes(nodeIndex)) {
-                if (context.isCancelled()) {
-                    break;
-                }
                 traverseNode(childIndex, visitor, strategy, context, nodeIndex, level + 1, startLevel);
                 childCount++;
             }
@@ -2608,10 +2746,6 @@ implements SpatialIndex<Key, ID, Content>,
             var childCount = 0;
 
             for (Key childIndex : children) {
-                if (context.isCancelled()) {
-                    break;
-                }
-
                 // Apply traversal strategy
                 switch (strategy) {
                     case DEPTH_FIRST, PRE_ORDER -> {
@@ -2619,7 +2753,7 @@ implements SpatialIndex<Key, ID, Content>,
                         childCount++;
                     }
                     case BREADTH_FIRST, LEVEL_ORDER -> {
-                        context.pushNode(childIndex, level + 1);
+                        context.pushNode(childIndex, level + 1, nodeIndex, startLevel);
                         childCount++;
                     }
                     case IN_ORDER -> {
@@ -2630,13 +2764,13 @@ implements SpatialIndex<Key, ID, Content>,
                 }
             }
 
-            // Process breadth-first queue
-            if (strategy == TraversalStrategy.BREADTH_FIRST || strategy == TraversalStrategy.LEVEL_ORDER) {
-                processBreadthFirstQueue(visitor, strategy, context, startLevel);
-            }
-
-            // Post-order visit
+            // Leave the node. Under the breadth-first strategies its children are queued, not yet visited.
             visitor.leaveNode(spatialNode, level, childCount);
+
+            // Process breadth-first queue (a no-op when this call is itself inside the drain)
+            if (isBreadthFirst(strategy)) {
+                processBreadthFirstQueue(visitor, strategy, context);
+            }
         }
     }
 

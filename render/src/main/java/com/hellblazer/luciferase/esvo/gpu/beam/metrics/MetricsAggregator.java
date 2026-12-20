@@ -1,5 +1,8 @@
 package com.hellblazer.luciferase.esvo.gpu.beam.metrics;
 
+import com.hellblazer.luciferase.common.time.Clock;
+
+import java.util.Objects;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -15,6 +18,7 @@ public class MetricsAggregator {
     public static final int DEFAULT_WINDOW_SIZE = 60;
 
     private final int windowSize;
+    private final Clock clock;
     private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
     private final Deque<FrameData> frameWindow = new ArrayDeque<>();
 
@@ -31,10 +35,21 @@ public class MetricsAggregator {
      * @param windowSize Number of frames to track in rolling window
      */
     public MetricsAggregator(int windowSize) {
+        this(windowSize, Clock.system());
+    }
+
+    /**
+     * Creates aggregator with specified window size and clock.
+     *
+     * @param windowSize Number of frames to track in rolling window
+     * @param clock      Clock that stamps the snapshots
+     */
+    public MetricsAggregator(int windowSize, Clock clock) {
         if (windowSize <= 0) {
             throw new IllegalArgumentException("windowSize must be positive: " + windowSize);
         }
         this.windowSize = windowSize;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     /**
@@ -70,7 +85,7 @@ public class MetricsAggregator {
         lock.readLock().lock();
         try {
             if (frameWindow.isEmpty()) {
-                return MetricsSnapshot.empty();
+                return MetricsSnapshot.empty(clock);
             }
 
             // Calculate frame time statistics
@@ -148,7 +163,7 @@ public class MetricsAggregator {
                 dispatchSnapshot,
                 0,  // GPU memory placeholder
                 0,
-                System.nanoTime()
+                clock.nanoTime()
             );
         } finally {
             lock.readLock().unlock();

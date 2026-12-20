@@ -39,11 +39,6 @@ class CoherenceHeatmapPaneTest extends JavaFXTestBase {
      */
     @Test
     void testColorGradient() throws Exception {
-        if ("true".equals(System.getenv("CI"))) {
-            System.out.println("Skipping JavaFX test in CI environment");
-            return;
-        }
-
         runOnFxThreadAndWait(() -> {
             var pane = new CoherenceHeatmapPane();
 
@@ -74,11 +69,6 @@ class CoherenceHeatmapPaneTest extends JavaFXTestBase {
      */
     @Test
     void testBoundaryValues() throws Exception {
-        if ("true".equals(System.getenv("CI"))) {
-            System.out.println("Skipping JavaFX test in CI environment");
-            return;
-        }
-
         runOnFxThreadAndWait(() -> {
             var pane = new CoherenceHeatmapPane();
 
@@ -105,11 +95,6 @@ class CoherenceHeatmapPaneTest extends JavaFXTestBase {
      */
     @Test
     void testSnapshotUpdate() throws Exception {
-        if ("true".equals(System.getenv("CI"))) {
-            System.out.println("Skipping JavaFX test in CI environment");
-            return;
-        }
-
         runOnFxThreadAndWait(() -> {
             var pane = new CoherenceHeatmapPane();
 
@@ -142,11 +127,6 @@ class CoherenceHeatmapPaneTest extends JavaFXTestBase {
      */
     @Test
     void testPaneInitialization() throws Exception {
-        if ("true".equals(System.getenv("CI"))) {
-            System.out.println("Skipping JavaFX test in CI environment");
-            return;
-        }
-
         runOnFxThreadAndWait(() -> {
             var pane = new CoherenceHeatmapPane();
             assertNotNull(pane, "Pane should be created");

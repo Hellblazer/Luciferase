@@ -1060,7 +1060,13 @@
              Configured in <build><plugins> rather than <pluginManagement> so the
              <excludes combine.self="override"/> reliably clears the inherited default
              excludes in child modules whose own surefire configuration sits in
-             <plugins> (lucien, render, sentry). The group exclusion goes through
+             <plugins> (lucien, render, sentry). The override leaves the list empty, and
+             surefire 3.7.0 then applies its own default **/*$* again (measured with
+             -X -Pperformance on sentry, 2026-12-20: `excludes = []` and the resolved
+             patterns end in `!**/*$*`). So nested classes stay out of these runs too; the
+             *Benchmark*, *PerformanceTest and *PerformanceProfilerTest filename excludes
+             do not apply, which is the point of the override. A module that declares its
+             own non-empty <excludes> (common) keeps that list under the profile. The group exclusion goes through
              ${test.excluded.groups}, which every module's surefire config already
              references, so a module-level <excludedGroups> cannot lose it. -->
         <profile>

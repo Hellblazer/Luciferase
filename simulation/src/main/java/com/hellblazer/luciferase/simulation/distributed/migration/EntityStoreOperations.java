@@ -17,11 +17,17 @@
 
 package com.hellblazer.luciferase.simulation.distributed.migration;
 
+import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
+
 /**
  * Entity-store operations a {@link BubbleReference} may expose to the cross-process migration
  * 2PC state machine: removing/adding entities, snapshotting current state, and reporting
- * reachability. When a {@code BubbleReference} implements this interface, the migration
- * coordinator drives these operations directly during PREPARE/COMMIT/ABORT.
+ * reachability. The migration coordinator drives these operations directly during PREPARE/COMMIT/ABORT,
+ * and requires both bubbles of a migration to implement them: a bubble that does not has no entity store in
+ * this process, and the migration fails with {@code NO_ENTITY_STORE} before anything is touched
+ * (Luciferase-jv5rh). {@link LocalBubbleReference} is the implementor for a bubble in this process; a remote
+ * bubble has none until a remote 2PC participant exists (Luciferase-ut59r). {@link MigrationRecovery} uses the
+ * same interface to settle transactions the WAL left open.
  * <p>
  * This is a production interface and intentionally contains NO timing/sleep hooks — test
  * doubles that need to simulate latency add that behavior in the test source tree
@@ -57,10 +63,49 @@ public interface EntityStoreOperations {
      * can restore the exact original state rather than fabricated data.
      *
      * @param entityId Entity identifier
-     * @return the entity's current snapshot, or {@code null} if this store does not track the
-     *         entity's full state
+     * @return the entity's current snapshot, or {@code null} if this store does not hold the entity or
+     *         does not track the entity's full state. A {@code null} does not say which: use {@link #holding}
+     *         to decide whether the entity is in this store
      */
     default EntitySnapshot getEntitySnapshot(String entityId) {
+        return null;
+    }
+
+    /** What a store can say about one entity. */
+    enum Holding {
+        /** The store holds the entity. */
+        HELD,
+        /** The store tracks its entities and does not hold this one. */
+        NOT_HELD,
+        /** The store cannot say. Never read it as {@link #NOT_HELD}: the answer decides whether an entity is re-added. */
+        UNKNOWN
+    }
+
+    /**
+     * Whether this store holds the entity (Luciferase-jv5rh). The coordinator uses it after a remove or an add
+     * that threw, and {@link MigrationRecovery} uses it on every local store. The default answers HELD when
+     * {@link #getEntitySnapshot} returns a snapshot and UNKNOWN when it returns {@code null}, because a
+     * {@code null} snapshot may mean a store that does not track state; a store that does track which entities it
+     * holds overrides this and answers NOT_HELD. May throw when the store cannot be reached; callers treat that
+     * as UNKNOWN.
+     *
+     * @param entityId Entity identifier
+     * @return HELD, NOT_HELD or UNKNOWN
+     */
+    default Holding holding(String entityId) {
+        return getEntitySnapshot(entityId) != null ? Holding.HELD : Holding.UNKNOWN;
+    }
+
+    /**
+     * The in-process bubble whose entity set this store is, or {@code null} when there is none (a remote bubble, or
+     * a store that is not a bubble). The coordinator and {@link MigrationRecovery} hold this bubble's
+     * {@linkplain EnhancedBubble#getMutationLock() mutation lock}, through
+     * {@link com.hellblazer.luciferase.simulation.bubble.MutationLocks}, around the removes, adds and holder checks
+     * that must not interleave with a grid migration, a split or a merge of the same entity (Luciferase-jv5rh).
+     *
+     * @return the bubble to lock, or {@code null}
+     */
+    default EnhancedBubble mutationScope() {
         return null;
     }
 

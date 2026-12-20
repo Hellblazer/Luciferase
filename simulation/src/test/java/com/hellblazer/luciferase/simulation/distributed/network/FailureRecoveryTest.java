@@ -11,7 +11,6 @@ import com.hellblazer.luciferase.simulation.causality.*;
 import com.hellblazer.luciferase.simulation.distributed.migration.*;
 import com.hellblazer.luciferase.simulation.events.*;
 import org.junit.jupiter.api.*;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -39,6 +38,7 @@ class FailureRecoveryTest {
     private UUID nodeA;
     private UUID nodeB;
     private UUID nodeC;
+    private FakeNetworkChannel channelActual;
     private DistributedBubbleNode nodeActual;
     private DistributedBubbleNode nodeTarget;
     private DistributedBubbleNode nodeObserver;
@@ -99,6 +99,8 @@ class FailureRecoveryTest {
         channelB.registerNode(nodeC, "localhost:10003");
         channelC.registerNode(nodeA, "localhost:10001");
         channelC.registerNode(nodeB, "localhost:10002");
+
+        channelActual = channelA;
 
         // Create distributed nodes
         nodeActual = new DistributedBubbleNode(nodeA, bubbleA, channelA, integrationA, fsmA);
@@ -189,16 +191,18 @@ class FailureRecoveryTest {
     }
 
     @Test
-    @DisabledIfEnvironmentVariable(named = "CI", matches = "true", disabledReason = "Flaky: timing-sensitive test with 40% packet loss - passes in isolation but fails under load")
     @DisplayName("Recovery from transient packet loss")
     void testTransientPacketLossRecovery() {
+        // Seed 4103 draws 0.098, 0.295, 0.410 for the first three sends: at 40% loss the first two are
+        // dropped and the third gets through (seed 443 drew 0.763 first and never dropped a packet).
+        channelActual.setSeed(4103L);
         nodeActual.setPacketLoss(0.4); // 40% loss
 
         var entityId = UUID.randomUUID();
         int attempts = 0;
+        int dropped = 0;
         boolean success = false;
 
-        // 10 attempts at 40% loss: P(all fail) = 0.4^10 ≈ 0.01% (was 5 attempts = 1%)
         while (attempts < 10 && !success) {
             attempts++;
             migratorA.initiateOptimisticMigration(entityId, nodeB);
@@ -215,10 +219,14 @@ class FailureRecoveryTest {
                     new float[]{1.1f, 2.1f, 3.1f}, new float[]{0.1f, 0.2f, 0.3f});
                 migratorB.flushDeferredUpdates(entityId);
                 migratorA.flushDeferredUpdates(entityId);
+            } else {
+                dropped++;
             }
         }
 
         assertTrue(success, "Should eventually succeed despite packet loss");
+        assertEquals(2, dropped, "seed 4103 drops the first two sends at 40% loss");
+        assertEquals(3, attempts, "the third send gets through, after two retries");
         log.info("✓ Transient packet loss recovery: succeeded after {} attempts", attempts);
     }
 

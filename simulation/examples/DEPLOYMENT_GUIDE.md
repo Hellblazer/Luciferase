@@ -46,6 +46,12 @@ mvn process-classes exec:java \
 
 `process-classes` is required for PrimeMover bytecode transformation.
 
+### Exit when stdin closes, and the shutdown watchdog
+
+A node reads control lines (`FREEZE`, `REPORT`) from stdin. By default end of input only ends the reader: a node run in the background or under a service manager has an empty stdin and must keep running. With `-Dtwonode.exitOnStdinEof=true` the node shuts down when stdin reaches end of input, so that a controlling process that dies (a killed test JVM) leaves no orphan child. `TwoNodeExampleTest` starts its nodes that way; `TwoNodeExampleStdinEofTest` covers it.
+
+The shutdown hook stops the controller and closes the network channel. If that takes longer than `-Dtwonode.shutdownGraceMs` (default 10000 ms) a watchdog halts the JVM with exit status 1 (`Runtime.halt`), so a hung `controller.stop()` cannot keep the process alive after SIGTERM or a closed stdin.
+
 ### Command-line arguments
 
 `TwoNodeExample <nodeName> <serverPort> <peerPort>`
@@ -154,7 +160,7 @@ The Docker compose file sets `-Xms2g -Xmx2g` with G1 and a 20 ms pause target. T
 ## References
 
 - Bead: Luciferase-xxge (TwoNodeExample implementation), as recorded in the original guide
-- `ProcessBuilderSpikeTest` (`simulation/src/test/java/.../integration/`): the process-spawning pattern
+- `TwoJvmGrpcTest` (`simulation/src/test/java/.../integration/`): the process-spawning pattern
 - gRPC protocol definitions: `grpc/` module
 - [docker/README.md](docker/README.md): compose stack and its known gaps
 - Performance figures: `simulation/doc/PERFORMANCE_DISTRIBUTED.md` (check its source and date before quoting)

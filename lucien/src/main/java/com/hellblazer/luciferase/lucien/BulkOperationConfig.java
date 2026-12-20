@@ -100,8 +100,8 @@ public class BulkOperationConfig {
     }
 
     /**
-     * Whether to defer node subdivision until after all bulk insertions are complete. This improves performance by
-     * avoiding repeated tree restructuring.
+     * Whether to defer node subdivision until after all bulk insertions are complete. This is meant to avoid repeated tree
+     * restructuring; the gain has not been measured.
      */
     public boolean isDeferSubdivision() {
         return deferSubdivision;

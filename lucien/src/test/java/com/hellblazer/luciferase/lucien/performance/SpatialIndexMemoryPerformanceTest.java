@@ -22,7 +22,12 @@ import org.junit.jupiter.api.Tag;
 public abstract class SpatialIndexMemoryPerformanceTest<Key extends com.hellblazer.luciferase.lucien.SpatialKey<Key>, ID extends com.hellblazer.luciferase.lucien.entity.EntityID, Content>
 extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
 
-    private static final byte         DEFAULT_LEVEL = 10;
+    /**
+     * Insertion level. DEFAULT_BOUNDS is 1000 wide and a level-10 cell is 2048 wide, so at level 10 every entity
+     * lands in one node and the index is one copy-on-write list; a level-14 cell is 128 wide, so a uniform scene fills
+     * a tree (Luciferase-uudjf).
+     */
+    private static final byte         DEFAULT_LEVEL = 14;
     private final        MemoryMXBean memoryBean    = ManagementFactory.getMemoryMXBean();
 
     // createTestContent is now abstract in parent class
@@ -45,6 +50,7 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
 
         forceGarbageCollection();
         var denseMemory = getHeapUsage() - denseBaseline;
+        java.lang.ref.Reference.reachabilityFence(denseIndex);
 
         // Test 2: Sparse distribution
         forceGarbageCollection();
@@ -59,6 +65,8 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
 
         forceGarbageCollection();
         var sparseMemory = getHeapUsage() - sparseBaseline;
+        java.lang.ref.Reference.reachabilityFence(sparseIndex);
+        java.lang.ref.Reference.reachabilityFence(denseIndex);
 
         var efficiencyRatio = (double) denseMemory / sparseMemory;
 
@@ -97,6 +105,7 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
 
         forceGarbageCollection();
         var usedMemory = getHeapUsage() - baselineMemory;
+        java.lang.ref.Reference.reachabilityFence(index);
 
         var metrics = new PerformanceMetrics("empty_node_overhead", entityCount, 0, usedMemory, null);
         performanceResults.add(metrics);
@@ -142,6 +151,7 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
         // Measure memory after operations
         forceGarbageCollection();
         var finalMemory = getHeapUsage();
+        java.lang.ref.Reference.reachabilityFence(index);
 
         var fragmentationRatio = (double) finalMemory / initialMemory;
 
@@ -162,21 +172,25 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
         var results = new ArrayList<MemoryScalingResult>();
 
         for (int size : testSizes) {
+            // The entities are built first and stay reachable, so the delta is the index
+            var entities = generateTestEntities(size, SpatialDistribution.UNIFORM_RANDOM);
+
             // Force GC and measure baseline
             forceGarbageCollection();
             var baselineMemory = getHeapUsage();
 
             // Create index and populate
             var index = createSpatialIndex(DEFAULT_BOUNDS, DEFAULT_MAX_DEPTH);
-            var entities = generateTestEntities(size, SpatialDistribution.UNIFORM_RANDOM);
 
             for (var entity : entities) {
                 index.insert((ID) entity.id, entity.position, DEFAULT_LEVEL, (Content) entity.content);
             }
 
-            // Force GC and measure after population
+            // Force GC and measure after population, with the index still reachable
             forceGarbageCollection();
             var usedMemory = getHeapUsage() - baselineMemory;
+            java.lang.ref.Reference.reachabilityFence(index);
+            java.lang.ref.Reference.reachabilityFence(entities);
 
             var memoryPerEntity = (double) usedMemory / size;
             results.add(new MemoryScalingResult(size, usedMemory, memoryPerEntity));
@@ -210,12 +224,12 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
         var size = 50000;
 
         for (var distribution : SpatialDistribution.values()) {
+            var entities = generateTestEntities(size, distribution);
             forceGarbageCollection();
             var baselineMemory = getHeapUsage();
 
             // Create index and populate
             var index = createSpatialIndex(DEFAULT_BOUNDS, DEFAULT_MAX_DEPTH);
-            var entities = generateTestEntities(size, distribution);
 
             for (var entity : entities) {
                 index.insert((ID) entity.id, entity.position, DEFAULT_LEVEL, (Content) entity.content);
@@ -223,6 +237,8 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
 
             forceGarbageCollection();
             var usedMemory = getHeapUsage() - baselineMemory;
+            java.lang.ref.Reference.reachabilityFence(index);
+            java.lang.ref.Reference.reachabilityFence(entities);
 
             var metrics = new PerformanceMetrics("memory_distribution_" + distribution.name().toLowerCase(), size, 0,
                                                  usedMemory, null);

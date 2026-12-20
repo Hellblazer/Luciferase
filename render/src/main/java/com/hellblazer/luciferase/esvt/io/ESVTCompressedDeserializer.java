@@ -16,11 +16,13 @@
  */
 package com.hellblazer.luciferase.esvt.io;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvt.core.ESVTData;
 import com.hellblazer.luciferase.esvt.core.ESVTNodeUnified;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Objects;
 import java.io.*;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -40,6 +42,18 @@ public class ESVTCompressedDeserializer implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(ESVTCompressedDeserializer.class);
 
     private boolean closed = false;
+    private final Clock clock;
+
+    public ESVTCompressedDeserializer() {
+        this(Clock.system());
+    }
+
+    /**
+     * Creates a deserializer whose log line reports elapsed time measured by the given clock.
+     */
+    public ESVTCompressedDeserializer(Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
+    }
 
     /**
      * Deserialize ESVT data from a GZIP-compressed file.
@@ -62,7 +76,7 @@ public class ESVTCompressedDeserializer implements AutoCloseable {
     public DeserializeResult deserializeWithMetadata(Path inputFile) throws IOException {
         ensureNotClosed();
 
-        long startTime = System.nanoTime();
+        long startTime = clock.nanoTime();
         long fileSize = Files.size(inputFile);
 
         try (var fis = new BufferedInputStream(Files.newInputStream(inputFile));
@@ -85,7 +99,7 @@ public class ESVTCompressedDeserializer implements AutoCloseable {
 
                 var result = readCompressedData(gdis);
 
-                long elapsed = (System.nanoTime() - startTime) / 1_000_000;
+                long elapsed = (clock.nanoTime() - startTime) / 1_000_000;
                 log.info("Decompressed ESVT from {}: {} nodes, {}KB compressed, {}ms",
                         inputFile.getFileName(), result.data().nodeCount(),
                         fileSize / 1024, elapsed);

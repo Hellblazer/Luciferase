@@ -253,6 +253,9 @@ public class MigrationMetrics {
     private final AtomicLong    rollbackFailures     = new AtomicLong(0);
     private final AtomicLong    alreadyMigrating     = new AtomicLong(0);
     private final AtomicInteger concurrentMigrations = new AtomicInteger(0);
+    private final AtomicInteger recoveryEscalated    = new AtomicInteger(0);
+    private final AtomicInteger recoveryInFlight     = new AtomicInteger(0);
+    private final java.util.concurrent.atomic.AtomicBoolean recoveryPassFailed = new java.util.concurrent.atomic.AtomicBoolean();
 
     // Latency tracking
     private final LatencyStats prepareLatency = new LatencyStats();
@@ -358,6 +361,43 @@ public class MigrationMetrics {
 
     public long getRollbackFailures() {
         return rollbackFailures.get();
+    }
+
+    /** Set by the maintenance pass: how many WAL transactions recovery could not settle on its last pass. */
+    public void setRecoveryEscalated(int count) {
+        recoveryEscalated.set(count);
+    }
+
+    /**
+     * The number of distinct WAL transactions the last completed recovery pass looked at and left open or recorded
+     * as needing an operator. A migration that was running at the pass is not counted here
+     * ({@link #getRecoveryInFlight()}); a pass that failed does not change it ({@link #isRecoveryPassFailed()}).
+     */
+    public int getRecoveryEscalated() {
+        return recoveryEscalated.get();
+    }
+
+    /** Set by the maintenance pass: how many transactions the last pass skipped because a migration of the entity was running. */
+    public void setRecoveryInFlight(int count) {
+        recoveryInFlight.set(count);
+    }
+
+    /** The number of transactions the last completed recovery pass skipped because their entity was migrating. */
+    public int getRecoveryInFlight() {
+        return recoveryInFlight.get();
+    }
+
+    /** Set by the maintenance pass: true when the last pass threw (the WAL could not be read), false when it completed. */
+    public void setRecoveryPassFailed(boolean failed) {
+        recoveryPassFailed.set(failed);
+    }
+
+    /**
+     * True when the last recovery pass did not complete, so {@link #getRecoveryEscalated()} is the figure of the last
+     * pass that did and says nothing about the transactions the failed pass could not read.
+     */
+    public boolean isRecoveryPassFailed() {
+        return recoveryPassFailed.get();
     }
 
     public long getAlreadyMigrating() {

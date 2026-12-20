@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.esvt.app;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvt.core.ESVTData;
 import com.hellblazer.luciferase.esvt.io.ESVTDeserializer;
 import com.hellblazer.luciferase.esvt.traversal.ESVTTraversal;
@@ -53,6 +54,7 @@ public class ESVTBenchmarkMode {
 
     private final ESVTCommandLine.Config config;
     private final PrintStream out;
+    private final Clock clock;
 
     private ESVTData data;
     private ESVTTraversal traversal;
@@ -63,8 +65,13 @@ public class ESVTBenchmarkMode {
     }
 
     public ESVTBenchmarkMode(ESVTCommandLine.Config config, PrintStream out) {
+        this(config, out, Clock.system());
+    }
+
+    public ESVTBenchmarkMode(ESVTCommandLine.Config config, PrintStream out, Clock clock) {
         this.config = config;
         this.out = out;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     /**
@@ -141,10 +148,10 @@ public class ESVTBenchmarkMode {
             var inputPath = Path.of(config.inputFile);
             progress("Loading: " + inputPath);
 
-            var startTime = System.nanoTime();
+            var startTime = clock.nanoTime();
             var deserializer = new ESVTDeserializer();
             data = deserializer.deserialize(inputPath);
-            var loadTimeMs = (System.nanoTime() - startTime) / 1_000_000.0;
+            var loadTimeMs = (clock.nanoTime() - startTime) / 1_000_000.0;
 
             progress("Nodes: " + data.nodeCount());
             progress("Leaves: " + data.leafCount());
@@ -171,7 +178,7 @@ public class ESVTBenchmarkMode {
         progress("Running " + config.warmupIterations + " warmup iterations...");
 
         var warmupRays = generateRandomRays(1000);
-        var startTime = System.nanoTime();
+        var startTime = clock.nanoTime();
 
         for (int i = 0; i < config.warmupIterations; i++) {
             for (var ray : warmupRays) {
@@ -179,7 +186,7 @@ public class ESVTBenchmarkMode {
             }
         }
 
-        var warmupTimeMs = (System.nanoTime() - startTime) / 1_000_000.0;
+        var warmupTimeMs = (clock.nanoTime() - startTime) / 1_000_000.0;
         var totalRays = config.warmupIterations * warmupRays.size();
         var raysPerSecond = totalRays / (warmupTimeMs / 1000.0);
 
@@ -198,7 +205,7 @@ public class ESVTBenchmarkMode {
         var totalMisses = 0;
 
         for (int iter = 0; iter < config.benchmarkIterations; iter++) {
-            var startTime = System.nanoTime();
+            var startTime = clock.nanoTime();
             int hits = 0;
             int misses = 0;
 
@@ -211,7 +218,7 @@ public class ESVTBenchmarkMode {
                 }
             }
 
-            var elapsed = System.nanoTime() - startTime;
+            var elapsed = clock.nanoTime() - startTime;
             times.add(elapsed);
             totalHits += hits;
             totalMisses += misses;
@@ -238,7 +245,7 @@ public class ESVTBenchmarkMode {
             // Generate fresh random rays each iteration
             var rays = generateRandomRays(config.numRays);
 
-            var startTime = System.nanoTime();
+            var startTime = clock.nanoTime();
             int hits = 0;
 
             for (var ray : rays) {
@@ -246,7 +253,7 @@ public class ESVTBenchmarkMode {
                 if (result.hit) hits++;
             }
 
-            var elapsed = System.nanoTime() - startTime;
+            var elapsed = clock.nanoTime() - startTime;
             times.add(elapsed);
             totalHits += hits;
             totalMisses += (config.numRays - hits);
@@ -273,7 +280,7 @@ public class ESVTBenchmarkMode {
         for (int iter = 0; iter < iterations; iter++) {
             var rays = generateCoherentRays(config.numRays);
 
-            var startTime = System.nanoTime();
+            var startTime = clock.nanoTime();
             int hits = 0;
 
             for (var ray : rays) {
@@ -281,7 +288,7 @@ public class ESVTBenchmarkMode {
                 if (result.hit) hits++;
             }
 
-            var elapsed = System.nanoTime() - startTime;
+            var elapsed = clock.nanoTime() - startTime;
             times.add(elapsed);
             totalHits += hits;
             totalMisses += (config.numRays - hits);
@@ -308,7 +315,7 @@ public class ESVTBenchmarkMode {
         for (int iter = 0; iter < iterations; iter++) {
             var rays = generateWorstCaseRays(config.numRays);
 
-            var startTime = System.nanoTime();
+            var startTime = clock.nanoTime();
             int hits = 0;
 
             for (var ray : rays) {
@@ -316,7 +323,7 @@ public class ESVTBenchmarkMode {
                 if (result.hit) hits++;
             }
 
-            var elapsed = System.nanoTime() - startTime;
+            var elapsed = clock.nanoTime() - startTime;
             times.add(elapsed);
             totalHits += hits;
             totalMisses += (config.numRays - hits);

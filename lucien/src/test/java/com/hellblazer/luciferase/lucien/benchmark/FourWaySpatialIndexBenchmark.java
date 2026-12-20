@@ -8,7 +8,6 @@
  */
 package com.hellblazer.luciferase.lucien.benchmark;
 
-import com.hellblazer.luciferase.common.testing.CIEnvironmentCheck;
 import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.Octree;
@@ -22,7 +21,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 
-import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import org.junit.jupiter.api.Tag;
 
 /**
@@ -52,7 +50,6 @@ public class FourWaySpatialIndexBenchmark {
     @BeforeEach
     void setUp() {
         random = new Random(42);
-        assumeFalse(CIEnvironmentCheck.isRunningInCI(), CIEnvironmentCheck.getSkipMessage());
     }
 
     @Test

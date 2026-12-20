@@ -214,28 +214,20 @@ class MultiBubbleSimulationGhostSyncTest {
     }
 
     /**
-     * Validates ghost synchronization maintains ~60fps performance.
+     * Validates ghost synchronization maintains ~60fps performance (60 to 70 ticks in one second).
      * <p>
-     * <b>CI Environment Adaptation</b>:
-     * <ul>
-     * <li><b>Local</b>: Strict validation (60+ fps in 1 second)</li>
-     * <li><b>CI</b>: Relaxed threshold (50+ fps in 2 seconds) to accommodate system load</li>
-     * </ul>
-     * <p>
-     * Rationale: CI runners experience 20% performance degradation due to shared resources
-     * and scheduler contention. The 2-second duration smooths single-tick variance while
-     * still detecting sustained performance regressions >20%.
+     * Tagged performance: the default build and CI exclude it, so there is one threshold, for a
+     * dedicated host (run with {@code -Pperformance}).
      * <p>
      * Reference: TEST_FRAMEWORK_GUIDE.md § Performance Test Thresholds
      */
     @Test
     @Tag("performance")
     void testSimulationWithGhosts_60fps() throws InterruptedException {
-        // CI environment detection
-        boolean isCI = System.getenv("CI") != null;
-        int expectedMinTicks = isCI ? 100 : 60;  // 50 fps × 2s = 100 ticks (CI), 60 fps × 1s = 60 ticks (local)
-        int expectedMaxTicks = isCI ? 140 : 70;  // 70 fps × 2s = 140 ticks (CI), 70 fps × 1s = 70 ticks (local)
-        long testDurationMs = isCI ? 2000 : 1000;
+        // Tagged performance: CI never runs it, so there is one threshold, for a dedicated host.
+        int expectedMinTicks = 60;   // 60 fps x 1s
+        int expectedMaxTicks = 70;   // 70 fps x 1s
+        long testDurationMs = 1000;
 
         simulation = new MultiBubbleSimulation(
             9,
@@ -255,11 +247,10 @@ class MultiBubbleSimulationGhostSyncTest {
         var tickCount = simulation.getTickCount();
         var metrics = simulation.getMetrics();
 
-        // Should maintain ~60fps with environment-specific thresholds
-        String environment = isCI ? "CI" : "local";
+        // Should maintain ~60fps
         assertTrue(tickCount >= expectedMinTicks && tickCount <= expectedMaxTicks,
-                  String.format("Should maintain ~60fps in %s environment (expected %d-%d ticks in %dms), got %d ticks",
-                               environment, expectedMinTicks, expectedMaxTicks, testDurationMs, tickCount));
+                  String.format("Should maintain ~60fps (expected %d-%d ticks in %dms), got %d ticks",
+                               expectedMinTicks, expectedMaxTicks, testDurationMs, tickCount));
 
         // Average tick time should be <20ms
         var avgTickTimeMs = metrics.getAverageFrameTimeMs();

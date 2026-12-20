@@ -18,7 +18,6 @@ import java.util.Random;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import org.junit.jupiter.api.Tag;
 
 /**
@@ -44,7 +43,6 @@ public class TetreeCollisionPerformanceTest {
     @Test
     @Timeout(value = 10, unit = TimeUnit.SECONDS)
     void testBoundedEntityCollisionPerformance() {
-        assumeFalse(isRunningInCI(), "Skipping performance test in CI environment");
 
         // Test performance with bounded entities in tetrahedral space
         int entityCount = 300;
@@ -83,7 +81,6 @@ public class TetreeCollisionPerformanceTest {
     @Test
     @Timeout(value = 15, unit = TimeUnit.SECONDS)
     void testHighDensityCollisionPerformance() {
-        assumeFalse(isRunningInCI(), "Skipping performance test in CI environment");
 
         // Test performance with high entity density (many collisions expected)
         int entityCount = 500;
@@ -122,7 +119,6 @@ public class TetreeCollisionPerformanceTest {
     @Test
     @Timeout(value = 10, unit = TimeUnit.SECONDS)
     void testLowDensityCollisionPerformance() {
-        assumeFalse(isRunningInCI(), "Skipping performance test in CI environment");
 
         // Test performance with low entity density (few collisions expected)
         int entityCount = 1000;
@@ -164,7 +160,6 @@ public class TetreeCollisionPerformanceTest {
     @Test
     @Timeout(value = 15, unit = TimeUnit.SECONDS)
     void testMixedEntityTypePerformance() {
-        assumeFalse(isRunningInCI(), "Skipping performance test in CI environment");
 
         // Test performance with mixed point and bounded entities
         int pointEntities = 400;
@@ -211,7 +206,6 @@ public class TetreeCollisionPerformanceTest {
     @Test
     @Timeout(value = 10, unit = TimeUnit.SECONDS)
     void testPositiveCoordinateConstraintPerformance() {
-        assumeFalse(isRunningInCI(), "Skipping performance test in CI environment");
 
         // Test performance specifically with positive coordinate constraints
         int entityCount = 800;
@@ -247,7 +241,6 @@ public class TetreeCollisionPerformanceTest {
     @Test
     @Timeout(value = 20, unit = TimeUnit.SECONDS)
     void testScalabilityBenchmark() {
-        assumeFalse(isRunningInCI(), "Skipping performance test in CI environment");
 
         // Test how performance scales with entity count in tetrahedral space
         int[] entityCounts = { 100, 250, 500, 1000, 1500 }; // Slightly adjusted for tetrahedral constraints
@@ -256,7 +249,10 @@ public class TetreeCollisionPerformanceTest {
             tetree = new Tetree<>(new SequentialLongIDGenerator()); // Fresh tetree
 
             long insertStartTime = System.nanoTime();
-            insertRandomEntities(entityCount, 1000f);
+            // Level 13 (cell 256) for a 1000-wide world. At level 10 (cell 2048) every entity shares one node and
+            // findAllCollisions tests all n^2/2 pairs there (4.4 s for 1000 entities, loaded laptop, 2026-12-20):
+            // that measures the pair test, not how the tetree scales (Luciferase-uudjf).
+            insertRandomEntities(entityCount, 1000f, (byte) 13);
             long insertTime = System.nanoTime() - insertStartTime;
 
             long findAllStartTime = System.nanoTime();
@@ -277,7 +273,6 @@ public class TetreeCollisionPerformanceTest {
     @Test
     @Timeout(value = 10, unit = TimeUnit.SECONDS)
     void testTetrahedralSpatialLocalityPerformance() {
-        assumeFalse(isRunningInCI(), "Skipping performance test in CI environment");
 
         // Test performance when entities are spatially clustered in tetrahedral regions
         int clusterCount = 4; // Use tetrahedral-friendly cluster count
@@ -317,7 +312,6 @@ public class TetreeCollisionPerformanceTest {
     @Test
     @Timeout(value = 15, unit = TimeUnit.SECONDS)
     void testUpdatePerformance() {
-        assumeFalse(isRunningInCI(), "Skipping performance test in CI environment");
 
         // Test performance when entities are frequently updated (moving entities)
         int entityCount = 500;
@@ -351,7 +345,6 @@ public class TetreeCollisionPerformanceTest {
     @Test
     @Timeout(value = 10, unit = TimeUnit.SECONDS)
     void testWorstCaseScenario() {
-        assumeFalse(isRunningInCI(), "Skipping performance test in CI environment");
 
         // Worst case: all entities at the same position (maximum collisions)
         int entityCount = 150; // Reduced for worst case in tetrahedral space
@@ -410,12 +403,16 @@ public class TetreeCollisionPerformanceTest {
     }
 
     private List<LongEntityID> insertRandomEntities(int count, float worldSize) {
+        return insertRandomEntities(count, worldSize, (byte) 10);
+    }
+
+    private List<LongEntityID> insertRandomEntities(int count, float worldSize, byte level) {
         List<LongEntityID> entities = new ArrayList<>();
         for (int i = 0; i < count; i++) {
             Point3f position = new Point3f(1f + random.nextFloat() * (worldSize - 1f), // Ensure positive coordinates
                                            1f + random.nextFloat() * (worldSize - 1f),
                                            1f + random.nextFloat() * (worldSize - 1f));
-            LongEntityID id = tetree.insert(position, (byte) 10, "Entity" + i);
+            LongEntityID id = tetree.insert(position, level, "Entity" + i);
             entities.add(id);
         }
         return entities;
@@ -444,9 +441,4 @@ public class TetreeCollisionPerformanceTest {
         return entities;
     }
 
-    private boolean isRunningInCI() {
-        return "true".equals(System.getenv("CI")) || 
-               "true".equals(System.getProperty("CI")) || 
-               "true".equals(System.getenv("GITHUB_ACTIONS"));
-    }
 }

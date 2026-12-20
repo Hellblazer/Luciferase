@@ -429,34 +429,32 @@ class CrossProcessMigrationTest {
     }
 
     /**
-     * Test 8b: Production (non-{@code EntityStoreOperations}) code path.
+     * Test 8b: a bubble that is not an {@code EntityStoreOperations}.
      * <p>
-     * Every other test drives a {@code BubbleReference} that also implements the test
-     * {@code EntityStoreOperations} seam; the production branch (a plain
-     * {@code BubbleReference}, where {@code prepare()}/{@code commit()} fall through to the
-     * {@code removed = true} / {@code added = true} stubs) had no coverage. This pins the
-     * current production-stub contract: with a plain reference the 2PC stubs report success
-     * and the migration completes successfully. If the stubs are ever wired to real
-     * remove/add operations, this test must be updated alongside that change.
+     * Before Luciferase-jv5rh the non-test branch of prepare() and commit() set {@code removed = true} and
+     * {@code added = true} and reported a migration that moved no entity. A plain {@code BubbleReference}
+     * has no entity store in this process, and no remote participant exists to answer the 2PC messages
+     * (Luciferase-ut59r), so the migration now fails loudly, before anything is touched.
      */
     @Test
     @Timeout(60)
-    void testProductionBubbleReferencePathSucceedsViaStubs() throws Exception {
+    void testPlainBubbleReferenceFailsLoudlyWithNoEntityStore() throws Exception {
         var entityId = "prod-entity";
         BubbleReference source = new ProductionBubbleReference(UUID.randomUUID());
         BubbleReference dest = new ProductionBubbleReference(UUID.randomUUID());
 
-        // Sanity: these references must NOT be the test seam, so the production branch runs.
         assertFalse(source instanceof EntityStoreOperations,
-                    "Test must exercise a plain BubbleReference (production branch)");
+                    "Test must exercise a plain BubbleReference");
 
         var result = migration.migrate(entityId, source, dest).get(3, TimeUnit.SECONDS);
 
-        assertTrue(result.success(),
-                   "Production-stub 2PC path must complete successfully (removed=true/added=true stubs)");
+        assertFalse(result.success(), "no entity store: the migration must not report success");
+        assertEquals("NO_ENTITY_STORE", result.reason());
         assertEquals(entityId, result.entityId());
-        assertEquals(dest.getBubbleId(), result.destProcessId(),
-                     "Result must report the production destination bubble id");
+        assertEquals(0, metrics.getSuccessfulMigrations());
+        assertEquals(1, metrics.getFailedMigrations());
+        assertEquals(0, migration.getActiveTransactionCount(), "the lock and the active slot must be released");
+        assertTrue(migration.getOrphanedEntities().isEmpty(), "nothing was removed, so nothing is orphaned");
     }
 
     /**

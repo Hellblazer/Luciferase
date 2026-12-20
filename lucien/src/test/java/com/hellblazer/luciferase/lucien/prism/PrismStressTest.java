@@ -7,6 +7,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -38,27 +39,18 @@ public class PrismStressTest {
     }
     
     @Test
-    @Timeout(30) // 30 second timeout
+    @Timeout(60) // hang guard, not a performance bound
     void testLargeScaleInsertion() {
         int entityCount = 10_000;
         var positions = generateValidPositions(entityCount);
         var contents = generateContents(entityCount);
         
-        // Measure insertion time
-        long startTime = System.nanoTime();
         var ids = prism.insertBatch(positions, contents, (byte)6);
-        long insertTime = System.nanoTime() - startTime;
-        
+
         // Verify all entities inserted
         assertEquals(entityCount, ids.size());
         assertEquals(entityCount, prism.entityCount());
-        
-        // Performance check - should complete within reasonable time
-        double msPerEntity = (insertTime / 1_000_000.0) / entityCount;
-        System.out.printf("Large-scale insertion: %d entities in %.2f ms (%.3f ms/entity)%n", 
-                         entityCount, insertTime / 1_000_000.0, msPerEntity);
-        assertTrue(msPerEntity < 1.0, "Insertion too slow: " + msPerEntity + " ms/entity");
-        
+
         // Verify all entities were inserted
         for (var id : ids) {
             assertTrue(prism.containsEntity(id), "Entity with ID " + id + " should exist");
@@ -73,8 +65,28 @@ public class PrismStressTest {
         }
     }
     
+    /** The wall-clock half of {@link #testLargeScaleInsertion()}: runs under -Pperformance only. */
     @Test
-    @Timeout(30)
+    @Tag("performance")
+    @Timeout(60)
+    void testLargeScaleInsertionWithinBound() {
+        int entityCount = 10_000;
+        var positions = generateValidPositions(entityCount);
+        var contents = generateContents(entityCount);
+
+        long startTime = System.nanoTime();
+        var ids = prism.insertBatch(positions, contents, (byte)6);
+        long insertTime = System.nanoTime() - startTime;
+
+        assertEquals(entityCount, ids.size());
+        double msPerEntity = (insertTime / 1_000_000.0) / entityCount;
+        System.out.printf("Large-scale insertion: %d entities in %.2f ms (%.3f ms/entity)%n",
+                         entityCount, insertTime / 1_000_000.0, msPerEntity);
+        assertTrue(msPerEntity < 1.0, "Insertion too slow: " + msPerEntity + " ms/entity");
+    }
+
+    @Test
+    @Timeout(60)
     void testExtremeLargeScaleInsertion() {
         int entityCount = 100_000;
         int batchSize = 10_000;
@@ -245,7 +257,9 @@ public class PrismStressTest {
         assertTrue(neighbors.size() >= 1, "Should find at least the entity itself");
     }
     
+    /** A heap-delta bound: host and GC dependent, so it runs under -Pperformance only. */
     @Test
+    @Tag("performance")
     void testMemoryUsageUnderLoad() {
         // Force garbage collection and measure baseline
         System.gc();

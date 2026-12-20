@@ -322,6 +322,9 @@ class ThreeNodeConsensusTest {
     @Test
     @DisplayName("Consensus with packet loss: majority still reachable")
     void testConsensusWithPacketLoss() {
+        // Seeded: node1 is the only sender and the test asserts that some of its 5 sends are delivered. With
+        // java.util.Random(42) none of the 5 is lost at 20% loss; unseeded, all 5 are lost about 1 run in 3000.
+        ((FakeNetworkChannel) node1.getNetworkChannel()).setSeed(42L);
         node1.setPacketLoss(0.2); // 20% loss
         node2.setPacketLoss(0.2);
         node3.setPacketLoss(0.2);

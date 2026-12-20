@@ -27,7 +27,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
@@ -385,8 +384,6 @@ class P2PGhostChannelTest {
      * could be lost. Fix uses atomic swap (replace with empty list atomically).
      */
     @Test
-    @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Concurrent-correctness test (100 ghosts under concurrent flush/queue) is timing-fragile on GitHub Actions runners. Correctness behavior, not perf — kept on @DisabledIfEnvironmentVariable so it still runs locally rather than @Tag(performance) which would exclude it everywhere.")
     void testConcurrentFlushAndQueue() throws Exception {
         // Setup: Track received ghosts
         var receivedGhosts = new ArrayList<SimulationGhostEntity<StringEntityID, Object>>();
@@ -431,17 +428,18 @@ class P2PGhostChannelTest {
         // Start all threads
         queueThread1.start();
         queueThread2.start();
-        Thread.sleep(10); // Let some items queue before flushing
         flushThread.start();
 
-        // Wait for completion
-        queueThread1.join(5000);
-        queueThread2.join(5000);
-        flushThread.join(5000);
+        // Wait for completion (the 30 s limits are hang guards, not bounds on speed)
+        queueThread1.join(30_000);
+        queueThread2.join(30_000);
+        flushThread.join(30_000);
+        assertThat(queueThread1.isAlive() || queueThread2.isAlive() || flushThread.isAlive())
+            .as("queue and flush threads finished").isFalse();
         channel1.flush(999); // Final flush to ensure all queued items sent
 
         // Then: All 100 ghosts should be received (no lost items)
-        assertThat(latch.await(5, TimeUnit.SECONDS))
+        assertThat(latch.await(30, TimeUnit.SECONDS))
             .as("Should receive all 100 ghosts despite concurrent operations")
             .isTrue();
 

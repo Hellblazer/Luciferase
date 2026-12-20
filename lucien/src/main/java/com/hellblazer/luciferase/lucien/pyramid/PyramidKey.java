@@ -223,7 +223,9 @@ public final class PyramidKey implements SpatialKey<PyramidKey> {
 
     /**
      * A range of pyramid keys for pruning spatial queries via
-     * {@code ConcurrentSkipListMap.subMap(lower, upper)}.
+     * {@code ConcurrentSkipListMap.subMap(lower, upper)}. {@link PyramidKey#compareTo} orders by level first, so a range
+     * holds keys of one level only: both ends carry the same level, and a key of any other level lies outside it,
+     * whatever its position in space.
      */
     public record SFCRange(PyramidKey lower, PyramidKey upper) {
         public SFCRange {
@@ -254,7 +256,8 @@ public final class PyramidKey implements SpatialKey<PyramidKey> {
      * Conservative SFC range covering a query sphere. Until a {@code locate(point)} primitive exists
      * (a later RDR-010 phase), this returns the full key band at the radius-derived level
      * {@code [(level,0,0), (level,maxLow,maxHigh)]} &mdash; correctly ordered and inclusive of every
-     * key at that level, so callers may scan it and filter by actual distance. Mirrors the static
+     * key at that level, so callers may scan it and filter by actual distance. It is valid at that one level only:
+     * nodes stored at other levels are not in the range. Mirrors the static
      * {@code estimateSFCRange} entry point on {@code MortonKey}/{@code TetreeKey}.
      *
      * @param center query centre (non-negative coordinates)

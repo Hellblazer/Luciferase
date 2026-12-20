@@ -16,10 +16,12 @@
  */
 package com.hellblazer.luciferase.esvt.io;
 
+import com.hellblazer.luciferase.common.time.Clock;
+
 import javax.vecmath.Vector3f;
+import java.util.Objects;
 import java.io.Serial;
 import java.io.Serializable;
-import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -52,7 +54,14 @@ public class ESVTMetadata implements Serializable {
     private Map<String, String> customProperties;
 
     public ESVTMetadata() {
-        this.creationTime = Instant.now().toEpochMilli();
+        this(Clock.system());
+    }
+
+    /**
+     * Creates metadata whose creation time is read from the given clock.
+     */
+    public ESVTMetadata(Clock clock) {
+        this.creationTime = Objects.requireNonNull(clock, "clock cannot be null").currentTimeMillis();
         this.customProperties = new HashMap<>();
     }
 

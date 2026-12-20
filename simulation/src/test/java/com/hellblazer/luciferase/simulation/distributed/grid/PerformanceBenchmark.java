@@ -11,7 +11,7 @@ package com.hellblazer.luciferase.simulation.distributed.grid;
 import com.hellblazer.luciferase.simulation.config.WorldBounds;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
+import org.junit.jupiter.api.Tag;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -41,7 +41,7 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * @author hal.hildebrand
  */
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true", disabledReason = "Performance benchmarks have hard thresholds that vary with CI runner speed")
+@Tag("performance")
 class PerformanceBenchmark {
 
     private static final Logger log = LoggerFactory.getLogger(PerformanceBenchmark.class);

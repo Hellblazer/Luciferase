@@ -16,7 +16,6 @@ import java.nio.IntBuffer;
 import java.nio.LongBuffer;
 import java.util.Base64;
 import java.util.Map;
-import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -57,19 +56,41 @@ public class GpuService {
     private volatile GpuInfo cachedGpuInfo;
 
     /**
-     * Clock used for render/benchmark elapsed-time measurement.
-     * Default is {@link Clock#system()} (backed by {@link System#nanoTime()}).
-     * Injecting a TestClock via {@link #setClock} lets tests control elapsed values —
-     * this is intentional per Luciferase-7wzml.221.
+     * Clock used for render/benchmark elapsed-time measurement. Set by the constructor, which is the main path
+     * ({@link #GpuService()} passes {@link Clock#system()}); {@link #setClock} replaces it, so tests can control
+     * elapsed values (Luciferase-7wzml.221).
      */
-    private volatile Clock clock = Clock.system();
+    private volatile Clock clock;
+
+    /**
+     * Creates a service that times renders with the system clock.
+     */
+    public GpuService() {
+        this(Clock.system());
+    }
+
+    /**
+     * Creates a service that times renders and benchmarks with the given clock.
+     *
+     * @param clock the clock for elapsed-time measurement
+     */
+    public GpuService(Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
+    }
 
     /**
      * Replaces the clock used for render/benchmark timing.
      * Default is {@link Clock#system()}. Override in tests for deterministic elapsed values.
      */
     public void setClock(Clock clock) {
-        this.clock = clock;
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
+    }
+
+    /**
+     * The clock that times renders and benchmarks. Package-private: for tests in this package.
+     */
+    Clock getClock() {
+        return clock;
     }
 
     /**
@@ -176,7 +197,7 @@ public class GpuService {
     public void disableGpu(String sessionId) {
         var state = sessions.remove(sessionId);
         if (state == null) {
-            throw new NoSuchElementException("GPU not enabled for session: " + sessionId);
+            throw new NotFoundException("GPU not enabled for session: " + sessionId);
         }
 
         // Throwable-fenced like every other dispose path: a native Error escaping here would
@@ -340,7 +361,7 @@ public class GpuService {
     private GpuSessionState getState(String sessionId) {
         var state = sessions.get(sessionId);
         if (state == null) {
-            throw new NoSuchElementException("GPU not enabled for session: " + sessionId);
+            throw new NotFoundException("GPU not enabled for session: " + sessionId);
         }
         return state;
     }

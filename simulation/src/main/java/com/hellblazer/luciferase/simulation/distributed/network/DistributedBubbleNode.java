@@ -7,6 +7,7 @@ package com.hellblazer.luciferase.simulation.distributed.network;
 
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubbleMigrationIntegration;
+import com.hellblazer.luciferase.simulation.bubble.RealTimeController;
 import com.hellblazer.luciferase.simulation.causality.*;
 import com.hellblazer.luciferase.simulation.consensus.ownership.BubbleOwnershipResolver;
 import com.hellblazer.luciferase.simulation.distributed.migration.*;
@@ -41,6 +42,9 @@ public class DistributedBubbleNode implements BubbleNetworkChannel.EntityDepartu
      * concurrently-callable migration path.
      */
     private volatile BubbleOwnershipResolver ownershipResolver;
+
+    /** The listener {@link #startTicking()} registered on the bubble's controller; guarded by this. */
+    private RealTimeController.TickListener tickListener;
 
     /**
      * Create a distributed bubble node with network communication.
@@ -98,18 +102,45 @@ public class DistributedBubbleNode implements BubbleNetworkChannel.EntityDepartu
     }
 
     /**
-     * Process simulation tick including migration coordination and network delivery.
-     *
-     * @param currentTimeMs Current simulation time in milliseconds
+     * Process one simulation tick: migration coordination (boundary detection, view-stability commits and
+     * migration timeouts, the last on the state machine's injected clock), then delivery of the channel's
+     * pending network messages.
+     * <p>
+     * Whatever hosts the node calls this once per tick. {@link #startTicking()} hooks it to the tick of the
+     * bubble's {@link RealTimeController}. Nothing in {@code src/main} creates a node yet (multi-node
+     * wiring is Luciferase-ut59r), so no production code starts it.
      */
-    public void processTick(long currentTimeMs) {
+    public void processTick() {
         // Process local bubble migrations
-        migrationIntegration.processMigrations(currentTimeMs);
+        migrationIntegration.processMigrations();
 
-        // Process any pending network deliveries
-        if (networkChannel instanceof FakeNetworkChannel) {
-            ((FakeNetworkChannel) networkChannel).flushPendingMessages();
+        // Deliver whatever the channel has queued and due
+        networkChannel.deliverPending();
+    }
+
+    /**
+     * Drive {@link #processTick()} from the tick of the bubble's {@link RealTimeController}, so a started
+     * node processes migrations and times out stalled ones without a caller of its own. Idempotent.
+     */
+    public synchronized void startTicking() {
+        if (tickListener != null) {
+            return;
         }
+        var listener = (RealTimeController.TickListener) (simulationTime, lamportClock) -> processTick();
+        bubble.getRealTimeController().addTickListener(listener);
+        tickListener = listener;
+    }
+
+    /**
+     * Stop driving {@link #processTick()} from the bubble's controller. Idempotent.
+     */
+    public synchronized void stopTicking() {
+        var listener = tickListener;
+        if (listener == null) {
+            return;
+        }
+        bubble.getRealTimeController().removeTickListener(listener);
+        tickListener = null;
     }
 
     /**

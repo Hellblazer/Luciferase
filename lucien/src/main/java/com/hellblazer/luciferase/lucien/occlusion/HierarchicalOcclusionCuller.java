@@ -135,23 +135,23 @@ public class HierarchicalOcclusionCuller<Key extends SpatialKey<Key>, ID extends
      */
     public void renderOccluder(EntityBounds bounds) {
         if (bounds.volume() > config.getMinOccluderVolume()) {
-            occluderCount.incrementAndGet();
+            // Held for the count, the activation and the render, so that beginFrame's reset and clear cannot
+            // fall between them: an increment lost to the reset, or an occluder rendered into a buffer that
+            // has just been cleared for the next frame (Luciferase-kcoc0). The Z-buffer serializes its own
+            // renderOccluder calls on its write lock, so callers did not run in parallel here before either.
+            // The same monitor makes the activation exactly-once: a second activateZBuffer() would replace
+            // this.zBuffer and discard the occluders already rendered into the first (Luciferase-b3uz3).
+            synchronized (this) {
+                occluderCount.incrementAndGet();
 
-            // Initialize Z-buffer when we have enough occluders. Double-checked under the monitor so
-            // that exactly one thread activates it — otherwise a second activateZBuffer() would
-            // replace this.zBuffer and discard the occluders already rendered into the first
-            // instance (Luciferase-b3uz3).
-            if (!zBufferActivated && shouldActivateZBuffer()) {
-                synchronized (this) {
-                    if (!zBufferActivated && shouldActivateZBuffer()) {
-                        activateZBuffer();
-                    }
+                if (!zBufferActivated && shouldActivateZBuffer()) {
+                    activateZBuffer();
                 }
-            }
 
-            if (isZBufferActive()) {
-                zBuffer.renderOccluder(bounds);
-                statistics.occludersRendered.incrementAndGet();
+                if (isZBufferActive()) {
+                    zBuffer.renderOccluder(bounds);
+                    statistics.occludersRendered.incrementAndGet();
+                }
             }
         }
     }
@@ -165,16 +165,20 @@ public class HierarchicalOcclusionCuller<Key extends SpatialKey<Key>, ID extends
      */
     public void beginFrame(float[] viewMatrix, float[] projectionMatrix, Frustum3D frustum) {
         statistics.beginFrame();
-        
-        // Only update Z-buffer if it's active
-        if (isZBufferActive()) {
-            zBuffer.updateCamera(viewMatrix, projectionMatrix, 
-                               frustum.getNearPlane(), frustum.getFarPlane());
-            zBuffer.clear();
+
+        // The camera update, the clear and the count reset are one step as far as renderOccluder is
+        // concerned (Luciferase-kcoc0).
+        synchronized (this) {
+            // Only update Z-buffer if it's active
+            if (isZBufferActive()) {
+                zBuffer.updateCamera(viewMatrix, projectionMatrix,
+                                   frustum.getNearPlane(), frustum.getFarPlane());
+                zBuffer.clear();
+            }
+
+            // Reset occluder count for this frame
+            occluderCount.set(0);
         }
-        
-        // Reset occluder count for this frame
-        occluderCount.set(0);
     }
     
     /**

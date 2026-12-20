@@ -54,7 +54,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * @author hal.hildebrand
  */
-class P42RecoveryIntegrationTest {
+class P42VONRecoveryIntegrationTest {
 
     private static final byte SPATIAL_LEVEL = 10;
     private static final long TARGET_FRAME_MS = 16;

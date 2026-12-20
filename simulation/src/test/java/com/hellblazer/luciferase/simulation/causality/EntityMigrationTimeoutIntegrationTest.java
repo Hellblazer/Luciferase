@@ -23,7 +23,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -482,10 +481,6 @@ class EntityMigrationTimeoutIntegrationTest {
     @Test
     @DisplayName("Timeout performance scaling: O(n) acceptable with 1000 entities")
     @Tag("performance")
-    @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Wall-clock perf assertions (checkMs<10, processMs<50) vary with CI runner load; "
-                         + "the O(n) scaling logic is covered by testTimeoutScalingFunctional "
-                         + "(Luciferase-38uf3, Luciferase-8znoq.56)")
     void testTimeoutPerformanceScalingCheck() {
         var migrating = createThousandEntitiesFortyPercentMigrating();
 

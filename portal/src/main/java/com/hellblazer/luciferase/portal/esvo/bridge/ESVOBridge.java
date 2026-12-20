@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.portal.esvo.bridge;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvo.app.ESVOPerformanceMonitor;
 import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
 import com.hellblazer.luciferase.esvo.core.OctreeBuilder;
@@ -29,6 +30,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Vector3f;
+import java.util.Objects;
 import java.util.List;
 
 /**
@@ -42,6 +44,7 @@ public class ESVOBridge implements SpatialBridge<ESVOOctreeData> {
     private static final Logger log = LoggerFactory.getLogger(ESVOBridge.class);
     
     private final ESVOPerformanceMonitor performanceMonitor;
+    private final Clock clock;
     private ESVOOctreeData currentOctree;
     private int currentMaxDepth;
     
@@ -49,7 +52,15 @@ public class ESVOBridge implements SpatialBridge<ESVOOctreeData> {
      * Create a new ESVO bridge with performance monitoring.
      */
     public ESVOBridge() {
-        this.performanceMonitor = new ESVOPerformanceMonitor();
+        this(Clock.system());
+    }
+
+    /**
+     * Create a new ESVO bridge whose build times and frame timing are measured by the given clock.
+     */
+    public ESVOBridge(Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
+        this.performanceMonitor = new ESVOPerformanceMonitor(clock);
         log.debug("ESVOBridge initialized with performance monitoring");
     }
     
@@ -73,7 +84,7 @@ public class ESVOBridge implements SpatialBridge<ESVOOctreeData> {
         
         log.debug("Building octree from {} voxels at depth {}", voxels.size(), maxDepth);
         
-        var startTime = System.nanoTime();
+        var startTime = clock.nanoTime();
         
         // Use OctreeBuilder.buildFromVoxels() from render module
         // Point3i is from com.hellblazer.luciferase.geometry package in common module
@@ -81,7 +92,7 @@ public class ESVOBridge implements SpatialBridge<ESVOOctreeData> {
             currentOctree = builder.buildFromVoxels(voxels, maxDepth);
             currentMaxDepth = maxDepth;
             
-            var buildTime = (System.nanoTime() - startTime) / 1_000_000.0; // Convert to ms
+            var buildTime = (clock.nanoTime() - startTime) / 1_000_000.0; // Convert to ms
             log.debug("Octree built in {}ms with {} nodes", String.format("%.2f", buildTime),
                       currentOctree.getNodeCount());
             
@@ -219,15 +230,15 @@ public class ESVOBridge implements SpatialBridge<ESVOOctreeData> {
 
     @Override
     public BuildResult<ESVOOctreeData> buildFromVoxels(List<Point3i> voxels, int maxDepth, int gridResolution) {
-        var startTime = System.currentTimeMillis();
+        var startTime = clock.currentTimeMillis();
         int voxelCount = voxels != null ? voxels.size() : 0;
         try {
             var octree = buildOctree(voxels, maxDepth);
-            lastBuildTimeMs = System.currentTimeMillis() - startTime;
+            lastBuildTimeMs = clock.currentTimeMillis() - startTime;
             return BuildResult.success(octree, lastBuildTimeMs, voxelCount,
                 String.format("Built octree with %d nodes in %d ms", octree.getNodeCount(), lastBuildTimeMs));
         } catch (Exception e) {
-            lastBuildTimeMs = System.currentTimeMillis() - startTime;
+            lastBuildTimeMs = clock.currentTimeMillis() - startTime;
             log.error("Failed to build octree", e);
             return BuildResult.failure(lastBuildTimeMs, voxelCount, "Build failed: " + e.getMessage());
         }

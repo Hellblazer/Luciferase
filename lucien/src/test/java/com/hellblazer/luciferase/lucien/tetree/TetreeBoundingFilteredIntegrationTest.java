@@ -22,8 +22,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * Integration tests for the AABT-filtered collision and bounding-query paths in Tetree.
  *
  * <p>P4.1 added {@link Tetree#boundingFiltered(Spatial.aabt)}, which runs AABB traversal
- * followed by a tet-vs-tet SAT post-filter, yielding 50-80% candidate reduction for
- * tet-shaped queries.  P4.2 wires this into
+ * followed by a tet-vs-tet 12-DOP post-filter that drops some false-positive candidates
+ * (the amount depends on query size).  P4.2 wires this into
  * {@link Tetree#findCollisionsInRegion(Spatial)} when the region is a {@link Spatial.aabt}.
  *
  * <p>These tests verify:

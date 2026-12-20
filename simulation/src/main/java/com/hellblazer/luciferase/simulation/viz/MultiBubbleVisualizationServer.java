@@ -499,8 +499,9 @@ public class MultiBubbleVisualizationServer {
      */
     public void start() {
         app.start(port);
-        log.info("MultiBubbleVisualizationServer started on http://localhost:{}", port);
-        log.info("Open http://localhost:{}/predator-prey-grid.html to view", port);
+        var boundPort = app.port();
+        log.info("MultiBubbleVisualizationServer started on http://localhost:{}", boundPort);
+        log.info("Open http://localhost:{}/predator-prey-grid.html to view", boundPort);
     }
 
     /**

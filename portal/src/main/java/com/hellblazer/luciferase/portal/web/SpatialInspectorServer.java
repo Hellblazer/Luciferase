@@ -5,6 +5,7 @@ import com.hellblazer.luciferase.esvo.io.VOLLoader;
 import com.hellblazer.luciferase.portal.web.dto.*;
 import com.hellblazer.luciferase.portal.web.service.EntityCapExceededException;
 import com.hellblazer.luciferase.portal.web.service.GpuService;
+import com.hellblazer.luciferase.portal.web.service.NotFoundException;
 import com.hellblazer.luciferase.portal.web.service.RenderBuildException;
 import com.hellblazer.luciferase.portal.web.service.RenderService;
 import com.hellblazer.luciferase.portal.web.service.SpatialIndexService;
@@ -18,7 +19,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.NoSuchElementException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -61,8 +61,8 @@ public class SpatialInspectorServer {
     private final AtomicInteger sessionCount = new AtomicInteger(0);
     private final SpatialIndexService spatialService;
     private final int maxBulkInsert;
-    private final RenderService renderService = new RenderService();
-    private final GpuService gpuService = new GpuService();
+    private final RenderService renderService;
+    private final GpuService gpuService;
     private final Javalin app;
     private final int port;
     private final String bindHost;
@@ -87,7 +87,9 @@ public class SpatialInspectorServer {
     /**
      * Create server with specified port and clock.
      * Use this constructor in tests to inject a {@link com.hellblazer.luciferase.common.time.Clock}
-     * for deterministic time control.
+     * for deterministic time control. The clock stamps sessions and responses, expires sessions, and times the
+     * render and GPU routes. The reaper is scheduled on real time; only {@link #runReaper()} reads the clock, and
+     * tests call it directly.
      */
     public SpatialInspectorServer(int port, Clock clock) {
         this(port, clock, DEFAULT_MAX_BULK_INSERT, SpatialIndexService.DEFAULT_MAX_SESSION_ENTITIES);
@@ -98,7 +100,8 @@ public class SpatialInspectorServer {
      * Use in tests to lower caps without modifying defaults.
      *
      * @param port             listening port (0 = dynamic)
-     * @param clock            injectable clock for deterministic tests
+     * @param clock            injectable clock for deterministic tests (sessions, response stamps, render and GPU
+     *                         timing; the reaper schedule itself runs on real time)
      * @param maxBulkInsert    maximum entities in a single bulk-insert request (→ 413 if exceeded)
      * @param maxSessionEntities maximum total entities per session (→ 413 if exceeded)
      */
@@ -124,6 +127,8 @@ public class SpatialInspectorServer {
         this.bindHost = bindHost;
         this.port = port;
         this.clock = clock;
+        this.renderService = new RenderService(clock);
+        this.gpuService = new GpuService(clock);
         this.maxBulkInsert = maxBulkInsert;
         this.spatialService = new SpatialIndexService(maxSessionEntities);
         this.reaperExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -186,6 +191,23 @@ public class SpatialInspectorServer {
         }
     }
 
+    /**
+     * The JSON body of an error response. An exception with no message (a bare NoSuchElementException, for example)
+     * reports its class name, so the body is never built from a null.
+     */
+    private Map<String, String> errorBody(Throwable e, String type) {
+        return Map.of(
+            "error", e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName(),
+            "type", type,
+            "timestamp", nowIso()
+        );
+    }
+
+    /** Current wall-clock time from the injected clock, in ISO-8601 form. */
+    private String nowIso() {
+        return Instant.ofEpochMilli(clock.currentTimeMillis()).toString();
+    }
+
     private Javalin createApp() {
         var javalin = Javalin.create(config -> {
             // start(port) and JavalinTest.test(app, ...) both start the app with this host, so every way of
@@ -214,11 +236,7 @@ public class SpatialInspectorServer {
         // Global exception handler
         javalin.exception(Exception.class, (e, ctx) -> {
             log.error("Request failed: {}", ctx.path(), e);
-            ctx.status(500).json(Map.of(
-                "error", e.getMessage(),
-                "type", e.getClass().getSimpleName(),
-                "timestamp", Instant.now().toString()
-            ));
+            ctx.status(500).json(errorBody(e, e.getClass().getSimpleName()));
         });
 
         // Register endpoints
@@ -231,43 +249,26 @@ public class SpatialInspectorServer {
 
         // Exception handlers for specific types
         javalin.exception(EntityCapExceededException.class, (e, ctx) -> {
-            ctx.status(413).json(Map.of(
-                "error", e.getMessage(),
-                "type", "PayloadTooLarge",
-                "timestamp", Instant.now().toString()
-            ));
+            ctx.status(413).json(errorBody(e, "PayloadTooLarge"));
         });
 
-        javalin.exception(NoSuchElementException.class, (e, ctx) -> {
-            ctx.status(404).json(Map.of(
-                "error", e.getMessage(),
-                "type", "NotFound",
-                "timestamp", Instant.now().toString()
-            ));
+        // Only a request for a missing session, index, render, GPU state or entity is a 404. A bare
+        // NoSuchElementException from inside an index or a builder is a defect and reaches the 500 handler above.
+        javalin.exception(NotFoundException.class, (e, ctx) -> {
+            log.warn("Not found: {} {}: {}", ctx.method(), ctx.path(), e.getMessage());
+            ctx.status(404).json(errorBody(e, "NotFound"));
         });
 
         javalin.exception(IllegalArgumentException.class, (e, ctx) -> {
-            ctx.status(400).json(Map.of(
-                "error", e.getMessage(),
-                "type", "BadRequest",
-                "timestamp", Instant.now().toString()
-            ));
+            ctx.status(400).json(errorBody(e, "BadRequest"));
         });
 
         javalin.exception(IllegalStateException.class, (e, ctx) -> {
-            ctx.status(409).json(Map.of(
-                "error", e.getMessage(),
-                "type", "Conflict",
-                "timestamp", Instant.now().toString()
-            ));
+            ctx.status(409).json(errorBody(e, "Conflict"));
         });
 
         javalin.exception(RenderBuildException.class, (e, ctx) -> {
-            ctx.status(422).json(Map.of(
-                "error", e.getMessage(),
-                "type", "BuildFailed",
-                "timestamp", Instant.now().toString()
-            ));
+            ctx.status(422).json(errorBody(e, "BuildFailed"));
         });
 
         return javalin;
@@ -283,7 +284,7 @@ public class SpatialInspectorServer {
     private void healthCheck(Context ctx) {
         ctx.json(Map.of(
             "status", "ok",
-            "timestamp", Instant.now().toString()
+            "timestamp", nowIso()
         ));
     }
 
@@ -297,7 +298,7 @@ public class SpatialInspectorServer {
                 "gpu", "pending"
             ),
             "activeSessions", sessions.size(),
-            "timestamp", Instant.now().toString()
+            "timestamp", nowIso()
         ));
     }
 
@@ -316,7 +317,7 @@ public class SpatialInspectorServer {
             ctx.status(429).json(Map.of(
                 "error", "Session limit reached. Maximum " + MAX_SESSIONS + " concurrent sessions allowed.",
                 "type", "TooManyRequests",
-                "timestamp", Instant.now().toString()
+                "timestamp", nowIso()
             ));
             return;
         }
@@ -349,7 +350,7 @@ public class SpatialInspectorServer {
             "sessionId", session.id(),
             "created", session.created().toString(),
             "lastAccessed", session.lastAccessed().toString(),
-            "expired", session.isExpired(SESSION_TIMEOUT_MS, clock.currentTimeMillis())
+            "expired", session.isExpired(SESSION_TIMEOUT_MS, clock)
         ));
     }
 
@@ -462,7 +463,7 @@ public class SpatialInspectorServer {
         var removed = spatialService.removeEntity(sessionId, entityId);
 
         if (!removed) {
-            throw new NoSuchElementException("Entity not found: " + entityId);
+            throw new NotFoundException("Entity not found: " + entityId);
         }
 
         ctx.json(Map.of(
@@ -791,9 +792,8 @@ public class SpatialInspectorServer {
      * without waiting for the scheduler period.
      */
     void runReaper() {
-        long now = clock.currentTimeMillis();
         sessions.entrySet().removeIf(entry -> {
-            if (entry.getValue().isExpired(SESSION_TIMEOUT_MS, now)) {
+            if (entry.getValue().isExpired(SESSION_TIMEOUT_MS, clock)) {
                 sessionCount.decrementAndGet();
                 cleanupSessionResources(entry.getKey());
                 log.info("Reaped expired session: {}", entry.getKey());
@@ -814,10 +814,10 @@ public class SpatialInspectorServer {
     private void validateSession(String sessionId) {
         var session = sessions.get(sessionId);
         if (session == null) {
-            throw new NoSuchElementException("Session not found: " + sessionId);
+            throw new NotFoundException("Session not found: " + sessionId);
         }
         // Reject expired sessions rather than silently refreshing them
-        if (session.isExpired(SESSION_TIMEOUT_MS, clock.currentTimeMillis())) {
+        if (session.isExpired(SESSION_TIMEOUT_MS, clock)) {
             // Guard: only decrement (and clean up) when the remove actually succeeds —
             // prevents double-decrement if two threads race to validate the same expired id.
             var removed = sessions.remove(sessionId);
@@ -825,7 +825,7 @@ public class SpatialInspectorServer {
                 sessionCount.decrementAndGet();
                 cleanupSessionResources(sessionId);
             }
-            throw new NoSuchElementException("Session expired: " + sessionId);
+            throw new NotFoundException("Session expired: " + sessionId);
         }
         // Touch session to update lastAccessed
         sessions.put(sessionId, session.touch(clock));

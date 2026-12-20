@@ -145,7 +145,8 @@ class GPUTestExtensionTest {
     @Nested
     @DisplayName("Vendor-Specific Tests")
     @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
-    @DisabledIfEnvironmentVariable(named = "CI", matches = "true")
+    @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
+            disabledReason = "GPU tests require hardware not available in CI")
     class VendorSpecificTests {
 
         @GPUTest(vendor = GPUVendor.NVIDIA)
@@ -191,7 +192,8 @@ class GPUTestExtensionTest {
     @GPUTest  // Class-level annotation
     @DisplayName("Class-Level @GPUTest Tests")
     @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
-    @DisabledIfEnvironmentVariable(named = "CI", matches = "true")
+    @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
+            disabledReason = "GPU tests require hardware not available in CI")
     class ClassLevelAnnotationTests {
 
         @Test

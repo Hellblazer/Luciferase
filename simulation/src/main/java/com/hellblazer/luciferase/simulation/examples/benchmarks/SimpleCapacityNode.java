@@ -5,6 +5,7 @@
 
 package com.hellblazer.luciferase.simulation.examples.benchmarks;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.behavior.PreyBehavior;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.distributed.network.GrpcBubbleNetworkChannel;
@@ -30,6 +31,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class SimpleCapacityNode {
 
     private static final long TICK_INTERVAL_NS = 10_000_000; // 10ms = 100 TPS
+    private static final Clock CLOCK = Clock.system();
     private static final Random RANDOM = new Random(42);
 
     private static String nodeName;
@@ -49,7 +51,7 @@ public class SimpleCapacityNode {
         }
 
         public void simulationTick() {
-            long startNs = System.nanoTime();
+            long startNs = CLOCK.nanoTime();
 
             // Update entities
             var entities = bubble.getAllEntityRecords();
@@ -79,7 +81,7 @@ public class SimpleCapacityNode {
             }
 
             // Record latency
-            long endNs = System.nanoTime();
+            long endNs = CLOCK.nanoTime();
             synchronized (tickLatencies) {
                 tickLatencies.add(endNs - startNs);
                 if (tickLatencies.size() > 1000) {

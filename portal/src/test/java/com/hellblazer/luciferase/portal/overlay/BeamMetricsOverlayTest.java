@@ -39,11 +39,6 @@ class BeamMetricsOverlayTest extends JavaFXTestBase {
      */
     @Test
     void testMouseTransparent() throws Exception {
-        if ("true".equals(System.getenv("CI"))) {
-            System.out.println("Skipping JavaFX test in CI environment");
-            return;
-        }
-
         runOnFxThreadAndWait(() -> {
             var overlay = new BeamMetricsOverlay();
             assertTrue(overlay.isMouseTransparent(),
@@ -56,11 +51,6 @@ class BeamMetricsOverlayTest extends JavaFXTestBase {
      */
     @Test
     void testIntegration() throws Exception {
-        if ("true".equals(System.getenv("CI"))) {
-            System.out.println("Skipping JavaFX test in CI environment");
-            return;
-        }
-
         runOnFxThreadAndWait(() -> {
             var overlay = new BeamMetricsOverlay();
 
@@ -98,11 +88,6 @@ class BeamMetricsOverlayTest extends JavaFXTestBase {
      */
     @Test
     void testVisibilityToggle() throws Exception {
-        if ("true".equals(System.getenv("CI"))) {
-            System.out.println("Skipping JavaFX test in CI environment");
-            return;
-        }
-
         runOnFxThreadAndWait(() -> {
             var overlay = new BeamMetricsOverlay();
 
@@ -124,11 +109,6 @@ class BeamMetricsOverlayTest extends JavaFXTestBase {
      */
     @Test
     void testPositioning() throws Exception {
-        if ("true".equals(System.getenv("CI"))) {
-            System.out.println("Skipping JavaFX test in CI environment");
-            return;
-        }
-
         runOnFxThreadAndWait(() -> {
             var overlay = new BeamMetricsOverlay();
 
@@ -153,11 +133,6 @@ class BeamMetricsOverlayTest extends JavaFXTestBase {
      */
     @Test
     void testPaneInitialization() throws Exception {
-        if ("true".equals(System.getenv("CI"))) {
-            System.out.println("Skipping JavaFX test in CI environment");
-            return;
-        }
-
         runOnFxThreadAndWait(() -> {
             var overlay = new BeamMetricsOverlay();
 
@@ -179,11 +154,6 @@ class BeamMetricsOverlayTest extends JavaFXTestBase {
      */
     @Test
     void testStyling() throws Exception {
-        if ("true".equals(System.getenv("CI"))) {
-            System.out.println("Skipping JavaFX test in CI environment");
-            return;
-        }
-
         runOnFxThreadAndWait(() -> {
             var overlay = new BeamMetricsOverlay();
 

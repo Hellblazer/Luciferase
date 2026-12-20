@@ -34,7 +34,10 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
     private static final int[]   TREE_SIZES            = { 1000, 10000, 100000, 1000000 };
     private static final float[] QUERY_BOX_PERCENTAGES = { 0.01f, 0.05f, 0.1f, 0.25f }; // 1%, 5%, 10%, 25% of space
     private static final int[]   K_VALUES              = { 1, 5, 10, 20, 50, 100 };
-    private static final byte    DEFAULT_LEVEL         = 10; // Reasonable default level
+    // DEFAULT_BOUNDS is 1000 wide and a level-10 cell is 2048 wide, so level 10 put every entity in one node and the
+    // queries measured a list scan. A level-16 cell is 32 wide: 1,000,000 uniform entities spread over about 30,000
+    // cells (Luciferase-uudjf).
+    private static final byte    DEFAULT_LEVEL         = 16;
 
     @Test
     @DisplayName("Test empty result query performance")

@@ -16,11 +16,13 @@
  */
 package com.hellblazer.luciferase.render.tile;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvo.cpu.ESVOCPUTraversal;
 import com.hellblazer.luciferase.esvo.cpu.ESVOCPUTraversal.IntersectionResult;
 import com.hellblazer.luciferase.esvo.cpu.ESVOCPUTraversal.OctreeNode;
 import com.hellblazer.luciferase.esvo.gpu.beam.Ray;
 
+import java.util.Objects;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -50,6 +52,7 @@ public class ESVOCPURenderer implements HybridKernelExecutor {
     private final int maxDepth;
     private final Map<Integer, RayResult> results;
     private final AtomicLong cpuTimeNs;
+    private final Clock clock;
     private final double cpuGpuRatio;
 
     // For GPU saturation estimation
@@ -77,6 +80,22 @@ public class ESVOCPURenderer implements HybridKernelExecutor {
      * @param cpuGpuRatio estimated CPU/GPU cost ratio
      */
     public ESVOCPURenderer(OctreeNode[] octree, float[] sceneMin, float[] sceneMax, int maxDepth, double cpuGpuRatio) {
+        this(octree, sceneMin, sceneMax, maxDepth, cpuGpuRatio, Clock.system());
+    }
+
+    /**
+     * Creates a CPU renderer whose CPU time is measured by the given clock.
+     *
+     * @param octree      octree nodes for traversal
+     * @param sceneMin    scene minimum bounds [x, y, z]
+     * @param sceneMax    scene maximum bounds [x, y, z]
+     * @param maxDepth    maximum traversal depth
+     * @param cpuGpuRatio estimated CPU/GPU cost ratio
+     * @param clock       clock that times {@link #executeCPU}
+     */
+    public ESVOCPURenderer(OctreeNode[] octree, float[] sceneMin, float[] sceneMax, int maxDepth, double cpuGpuRatio,
+                           Clock clock) {
+        Objects.requireNonNull(clock, "clock cannot be null");
         if (octree == null || octree.length == 0) {
             throw new IllegalArgumentException("Octree cannot be null or empty");
         }
@@ -98,6 +117,7 @@ public class ESVOCPURenderer implements HybridKernelExecutor {
         this.sceneMax = sceneMax.clone();
         this.maxDepth = maxDepth;
         this.cpuGpuRatio = cpuGpuRatio;
+        this.clock = clock;
         this.results = new ConcurrentHashMap<>();
         this.cpuTimeNs = new AtomicLong(0);
     }
@@ -116,7 +136,7 @@ public class ESVOCPURenderer implements HybridKernelExecutor {
 
     @Override
     public void executeCPU(Ray[] rays, int[] rayIndices) {
-        long startTime = System.nanoTime();
+        long startTime = clock.nanoTime();
 
         for (int rayIndex : rayIndices) {
             var ray = rays[rayIndex];
@@ -126,7 +146,7 @@ public class ESVOCPURenderer implements HybridKernelExecutor {
             results.put(rayIndex, result);
         }
 
-        cpuTimeNs.addAndGet(System.nanoTime() - startTime);
+        cpuTimeNs.addAndGet(clock.nanoTime() - startTime);
     }
 
     @Override

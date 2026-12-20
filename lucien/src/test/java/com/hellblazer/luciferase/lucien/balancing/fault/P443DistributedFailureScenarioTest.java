@@ -5,7 +5,8 @@ import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -265,6 +266,9 @@ class P443DistributedFailureScenarioTest {
         System.out.println("B2: Rapid failure injection test PASSED - " + testDuration + "ms");
     }
 
+    /** Simulated time one recovery phase takes. */
+    private static final long PHASE_MS = 600;
+
     /**
      * B3: Recovery Under Sustained Fault Conditions.
      * <p>
@@ -272,33 +276,34 @@ class P443DistributedFailureScenarioTest {
      * Scenario:
      * <ol>
      *   <li>Inject failure at P1, recovery begins</li>
-     *   <li>While recovering, simulate network degradation (10% packet loss)</li>
-     *   <li>Recovery eventually completes despite conditions</li>
-     *   <li>If recovery fails, verify retry mechanism works</li>
-     *   <li>Assert recovery completes within timeout (6s)</li>
+     *   <li>While recovering, every recovery phase fails with probability 0.1 (network degradation), drawn
+     *       from a seeded {@link Random}; a failed phase restarts the attempt</li>
+     *   <li>Recovery completes, or the retry budget runs out</li>
+     *   <li>Elapsed simulated time is the number of phases run times {@link #PHASE_MS}, and never more than
+     *       the worst case the retry budget allows</li>
      *   <li>Validate system reaches stable state</li>
      * </ol>
+     * The four seeds are fixed so each takes one path: no failure, one, two (the draw that overran the old
+     * fixed 6 s bound, Luciferase-8znoq.69), and a budget exhausted without recovery.
      */
-    @Test
-    @DisabledIfEnvironmentVariable(
-        named = "CI",
-        matches = "true",
-        disabledReason = "Flaky: probabilistic sustained-fault recovery with random network degradation; "
-                         + "wall-clock recovery (<=6s at :363) varies with CI runner contention. Runs locally for dev."
-    )
-    void testRecoveryUnderSustainedFaultConditions() throws Exception {
+    @ParameterizedTest(name = "seed {0}: {1} retries, recovered={2}")
+    @CsvSource({"1, 0, true", "5, 1, true", "11, 2, true", "25, 3, false"})
+    void testRecoveryUnderSustainedFaultConditions(long seed, int expectedRetries, boolean expectedRecovered)
+    throws Exception {
         // Given: 5-partition forest with degraded network
         fixture.setupForestWithPartitions(5);
         fixture.configureFaultHandler();
 
         var partitions = fixture.getPartitionIds();
         var p1 = partitions.get(0);
+        var random = new Random(seed);
+        var phases = List.of(RecoveryPhase.DETECTING, RecoveryPhase.REDISTRIBUTING, RecoveryPhase.REBALANCING,
+                             RecoveryPhase.VALIDATING);
 
         capture.reset();
         var startTime = clock.currentTimeMillis();
 
         // When: Inject partition failure
-        System.out.println("B3: Injecting failure at P1 with network degradation: " + p1);
         fixture.injectPartitionFailure(p1, 0);
         capture.recordEvent("fault", new Event(clock.currentTimeMillis(), "fault", "PARTITION_FAILED", p1));
         initiateRecovery(p1);
@@ -307,75 +312,63 @@ class P443DistributedFailureScenarioTest {
         var recovered = false;
         var retryCount = 0;
         var maxRetries = 3;
-
-        System.out.println("B3: Simulating recovery under network degradation...");
+        var phasesRun = 0;
 
         while (!recovered && retryCount < maxRetries) {
-            try {
-                // Attempt recovery phases (may fail due to network conditions)
-                for (var phase : List.of(
-                    RecoveryPhase.DETECTING,
-                    RecoveryPhase.REDISTRIBUTING,
-                    RecoveryPhase.REBALANCING,
-                    RecoveryPhase.VALIDATING
-                )) {
-                    clock.advance(600);
-                    fixture.updateClock(clock);
+            for (var phase : phases) {
+                clock.advance(PHASE_MS);
+                phasesRun++;
+                fixture.updateClock(clock);
 
-                    // 10% chance of phase failure due to network conditions
-                    if (Math.random() < 0.1) {
-                        System.out.println("B3: Recovery phase failed due to network degradation, retrying...");
-                        capture.recordEvent("recovery", new Event(
-                            clock.currentTimeMillis(), "recovery", "PHASE_RETRY", phase));
-                        retryCount++;
-                        break;
-                    }
-
-                    simulateRecoveryProgress(p1, phase);
+                // 10% chance of phase failure due to network conditions
+                if (random.nextDouble() < 0.1) {
+                    capture.recordEvent("recovery", new Event(
+                        clock.currentTimeMillis(), "recovery", "PHASE_RETRY", phase));
+                    retryCount++;
+                    break;
                 }
 
-                // If we made it through all phases, mark complete
-                if (recoveryStates.get(p1).currentPhase() == RecoveryPhase.VALIDATING) {
-                    clock.advance(600);
-                    fixture.updateClock(clock);
-                    simulateRecoveryProgress(p1, RecoveryPhase.COMPLETE);
-                    recovered = true;
-                }
-            } catch (Exception e) {
-                // Recovery attempt failed, retry
-                retryCount++;
-                capture.recordEvent("recovery", new Event(
-                    clock.currentTimeMillis(), "recovery", "RECOVERY_RETRY", retryCount));
-                System.out.println("B3: Recovery attempt failed, retry " + retryCount);
+                simulateRecoveryProgress(p1, phase);
+            }
+
+            // If we made it through all phases, mark complete
+            if (recoveryStates.get(p1).currentPhase() == RecoveryPhase.VALIDATING) {
+                clock.advance(PHASE_MS);
+                phasesRun++;
+                fixture.updateClock(clock);
+                simulateRecoveryProgress(p1, RecoveryPhase.COMPLETE);
+                recovered = true;
             }
         }
 
         var elapsed = clock.currentTimeMillis() - startTime;
 
-        // Then: Verify recovery completed or retry mechanism activated
+        // Then: the path the seed fixes
+        assertThat(retryCount).as("failed attempts for seed %d", seed).isEqualTo(expectedRetries);
+        assertThat(recovered).as("recovered for seed %d", seed).isEqualTo(expectedRecovered);
+        var phaseRetryEvents = capture.getEventsByCategory("recovery").stream()
+                                      .filter(e -> "PHASE_RETRY".equals(e.type())).count();
+        assertThat(phaseRetryEvents).as("a PHASE_RETRY event for each failed attempt").isEqualTo(expectedRetries);
+
         if (recovered) {
             fixture.getForest().markPartitionHealthy(p1);
             assertThat(recoveryStates.get(p1).currentPhase()).isEqualTo(RecoveryPhase.COMPLETE);
-            System.out.println("B3: Recovery completed successfully after " + elapsed + "ms");
         } else {
-            // Recovery may have failed, verify retry logic
-            var stats = capture.getStatistics();
-            var retryEvents = stats.getEventCount("recovery");
-            assertThat(retryEvents).isGreaterThan(0)
-                .describedAs("Retry mechanism should be activated");
-            System.out.println("B3: Recovery required retries: " + retryEvents);
+            assertThat(recoveryStates.get(p1).currentPhase()).isNotEqualTo(RecoveryPhase.COMPLETE);
         }
 
-        // Verify recovery attempt within timeout (6s - accounts for random network degradation)
-        assertThat(elapsed).isLessThanOrEqualTo(6000)
-            .describedAs("Recovery attempt should complete within 6s timeout");
+        // Elapsed time is what the phases cost. The bound is (maxRetries * phases + 1) * PHASE_MS = 7800 ms, the most
+        // this loop can spend: two attempts that fail on their last phase (4 phases each), one full attempt (4) and
+        // one completion phase (1) is 13 phases. It is arithmetic on this loop and the TestClock, so it checks the
+        // fixture, not production code; the exact-equality assertion above is the one that ties elapsed to phases run.
+        assertThat(elapsed).as("elapsed simulated time").isEqualTo(phasesRun * PHASE_MS);
+        assertThat(elapsed).as("worst case for %d attempts of %d phases", maxRetries, phases.size())
+                           .isLessThanOrEqualTo((maxRetries * phases.size() + 1) * PHASE_MS);
 
         // Verify stable state reached
         validator.validateForestIntegrity(fixture.getForest());
         var report = validator.generateReport();
         assertTrue(report.passed(), "Forest should reach stable state");
-
-        System.out.println("B3: Recovery under fault conditions test PASSED - " + elapsed + "ms");
     }
 
     // ========== Helper Methods ==========

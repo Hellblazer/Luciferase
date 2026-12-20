@@ -353,6 +353,11 @@
                 <skipTests>false</skipTests>
                 <performance.output.dir>${project.build.directory}/performance-output</performance.output.dir>
                 <performance.max.entities>10000</performance.max.entities>
+                <!-- RobustPerformanceUpdater rewrites doc/PERFORMANCE_METRICS_MASTER.md. That file holds curated,
+                     dated figures from a known host, and a run on a shared lab host or a loaded laptop would
+                     overwrite them with noise, so the rewrite is opt-in: -Dperformance.docs.skip=false.
+                     (Luciferase-ro3k6) -->
+                <performance.docs.skip>true</performance.docs.skip>
             </properties>
             <build>
                 <plugins>
@@ -377,11 +382,27 @@
                         </executions>
                     </plugin>
                     
-                    <!-- First: Run performance tests -->
+                    <!-- First: run the performance tests. Output goes to files under surefire-reports
+                         (redirectTestOutputToFile), which is where TestResultExtractor reads it, and a failing
+                         test does not stop the build: a red threshold must not prevent the metrics from being
+                         extracted. The failures are still reported in the surefire summary. (Luciferase-ro3k6) -->
                     <plugin>
                         <groupId>org.apache.maven.plugins</groupId>
                         <artifactId>maven-surefire-plugin</artifactId>
+                        <configuration>
+                            <redirectTestOutputToFile>true</redirectTestOutputToFile>
+                            <testFailureIgnore>true</testFailureIgnore>
+                        </configuration>
                         <executions>
+                            <!-- The default execution would run the whole default suite first. -->
+                            <execution>
+                                <id>default-test</id>
+                                <configuration>
+                                    <skip>true</skip>
+                                </configuration>
+                            </execution>
+                            <!-- Bounded run: the "performance" group without the classes that run for hours
+                                 (performance-long), like the root -Pperformance profile. -->
                             <execution>
                                 <id>performance-tests</id>
                                 <phase>test</phase>
@@ -389,8 +410,6 @@
                                     <goal>test</goal>
                                 </goals>
                                 <configuration>
-                                    <!-- Same selection as the root -Pperformance profile: the
-                                         "performance" JUnit group only, across every test class. -->
                                     <includes>
                                         <include>**/Test*.java</include>
                                         <include>**/*Test.java</include>
@@ -398,6 +417,28 @@
                                         <include>**/*TestCase.java</include>
                                         <include>**/*Benchmark.java</include>
                                     </includes>
+                                    <groups>performance</groups>
+                                    <excludedGroups>performance-long</excludedGroups>
+                                    <excludes combine.self="override"/>
+                                    <argLine>${lucien.surefire.argLine.base}</argLine>
+                                    <systemPropertyVariables>
+                                        <performance.output.dir>${performance.output.dir}</performance.output.dir>
+                                        <performance.max.entities>${performance.max.entities}</performance.max.entities>
+                                    </systemPropertyVariables>
+                                </configuration>
+                            </execution>
+                            <!-- The metrics source: OctreeVsTetreeVsPrismBenchmark prints the tables
+                                 TestResultExtractor parses. It carries performance-long, so the run above
+                                 skips it; this run selects it alone. It is bounded by performance.max.entities
+                                 (default 10000; -Dperformance.max.entities=100 makes a smoke run). -->
+                            <execution>
+                                <id>performance-metrics</id>
+                                <phase>test</phase>
+                                <goals>
+                                    <goal>test</goal>
+                                </goals>
+                                <configuration>
+                                    <test>OctreeVsTetreeVsPrismBenchmark</test>
                                     <groups>performance</groups>
                                     <excludedGroups combine.self="override"/>
                                     <excludes combine.self="override"/>
@@ -440,6 +481,7 @@
                                     <goal>java</goal>
                                 </goals>
                                 <configuration>
+                                    <skip>${performance.docs.skip}</skip>
                                     <mainClass>
                                         com.hellblazer.luciferase.lucien.performance.RobustPerformanceUpdater
                                     </mainClass>

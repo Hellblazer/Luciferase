@@ -19,7 +19,6 @@ package com.hellblazer.luciferase.esvo.dag;
 import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
 import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import java.util.Random;
 import java.util.concurrent.CountDownLatch;
@@ -51,8 +50,6 @@ class DAGBenchmarkTest {
 
     // ==================== Compression Time Benchmarks ====================
 
-    @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Benchmark: system-dependent performance")
     @Test
     void benchmarkCompressionTime() {
         var svo = createLargeOctree(8);  // 8 subtrees = ~40 nodes
@@ -72,8 +69,6 @@ class DAGBenchmarkTest {
         System.out.printf("Compression time: %dms for %d nodes%n", elapsedMs, svo.getNodeCount());
     }
 
-    @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Benchmark: performance varies with system load")
     @Test
     void benchmarkTraversalSpeedDAGvsSVO() {
         var svo = createLargeOctree(8);  // 8 subtrees
@@ -90,8 +85,6 @@ class DAGBenchmarkTest {
             svoTime, dagTime, (float) svoTime / dagTime);
     }
 
-    @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Benchmark: memory usage system-dependent")
     @Test
     void benchmarkMemoryReduction() {
         var svo = createLargeOctree(8);  // 8 subtrees
@@ -111,8 +104,6 @@ class DAGBenchmarkTest {
 
     // ==================== Hash Algorithm Benchmarks ====================
 
-    @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Benchmark: timing sensitive")
     @Test
     void benchmarkHashingPerformance() {
         // Benchmark hashing overhead by comparing with and without validation
@@ -148,8 +139,6 @@ class DAGBenchmarkTest {
 
     // ==================== Concurrent Compression Benchmarks ====================
 
-    @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Benchmark: concurrent access timing")
     @Test
     void benchmarkConcurrentCompressionThroughput() throws InterruptedException {
         var svo = createLargeOctree(8);  // 8 subtrees
@@ -183,8 +172,6 @@ class DAGBenchmarkTest {
 
     // ==================== Large Dataset Benchmarks ====================
 
-    @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Benchmark: large dataset processing")
     @Test
     void benchmarkLargeOctreeCompression() {
         // Large octree to stress compression (8 subtrees max from our helper)
@@ -206,8 +193,6 @@ class DAGBenchmarkTest {
 
     // ==================== Strategy Comparison Benchmarks ====================
 
-    @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Benchmark: strategy comparison timing")
     @Test
     void benchmarkStrategyComparison() {
         var svo = createLargeOctree(8);  // 8 subtrees
@@ -246,8 +231,6 @@ class DAGBenchmarkTest {
 
     // ==================== Cache Efficiency Benchmarks ====================
 
-    @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Benchmark: cache efficiency system-dependent")
     @Test
     void benchmarkCacheEfficiency() {
         // Create octree with high duplicate rate (8 subtrees max)
