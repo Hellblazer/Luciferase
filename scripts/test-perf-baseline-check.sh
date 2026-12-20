@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Fixture test for scripts/perf_baseline_check.py (Luciferase-8znoq.71): each case writes surefire
+# XML under a temp tree and checks the exit code and a line of the output.
+set -u
+here="$(cd "$(dirname "$0")" && pwd)"
+py="$here/perf_baseline_check.py"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+pass=0; bad=0
+
+# report <root> <module> <testcase xml>...: one TEST-x.xml under <root>/<module>/target/surefire-reports
+report() {
+    local d="$1/$2/target/surefire-reports"; mkdir -p "$d"; shift 2
+    { echo '<testsuite>'; printf '%s\n' "$@"; echo '</testsuite>'; } > "$d/TEST-x.xml"
+}
+ok_t()   { echo "<testcase classname=\"x.T\" name=\"$1\" time=\"$2\"/>"; }
+fail_t() { echo "<testcase classname=\"x.T\" name=\"$1\" time=\"$2\"><failure message=\"bound\"/></testcase>"; }
+skip_t() { echo "<testcase classname=\"x.T\" name=\"$1\" time=\"0\"><skipped/></testcase>"; }
+
+check() {  # check <name> <expected exit> <expected output substring> <args...>
+    local name=$1 want=$2 needle=$3; shift 3
+    local out got
+    out=$(python3 -I "$py" "$@" 2>&1); got=$?
+    if [ "$got" -eq "$want" ] && printf '%s' "$out" | grep -qF -- "$needle"; then pass=$((pass + 1)); echo "ok - $name"
+    else bad=$((bad + 1)); echo "not ok - $name: exit $got (wanted $want), needle '$needle'"; echo "$out"; fi
+}
+
+# a baseline from a first run, through --write-baseline
+r1="$tmp/r1"; report "$r1" m "$(ok_t a 1.0)" "$(ok_t b 2.0)" "$(ok_t c 0.01)" "$(fail_t d 0.5)" "$(skip_t e)"
+check "write-baseline" 0 "wrote $tmp/base.json: 4 tests, 1 failing" --root "$r1" --write-baseline "$tmp/base.json"
+if grep -q '"x.T.a": 1.0' "$tmp/base.json" && grep -q '"x.T.d"' "$tmp/base.json"; then pass=$((pass + 1)); echo "ok - the baseline lists the executed and the failing tests"
+else bad=$((bad + 1)); echo "not ok - the baseline lacks an executed or failing test"; cat "$tmp/base.json"; fi
+if grep -q '"x.T.e"' "$tmp/base.json"; then bad=$((bad + 1)); echo "not ok - a skipped test is in the baseline"; else pass=$((pass + 1)); echo "ok - a skipped test is not in the baseline"; fi
+
+check "same run: nothing found" 0 "findings: none" --root "$r1" --baseline "$tmp/base.json" --min-executed 4
+check "known failing test is not new" 0 "failing (also in the baseline): x.T.d" --root "$r1" --baseline "$tmp/base.json"
+
+r2="$tmp/r2"; report "$r2" m "$(ok_t a 1.2)" "$(ok_t b 2.0)" "$(ok_t c 0.03)" "$(fail_t d 0.5)"
+check "within tolerance, and a tiny test tripling is under min-delta" 0 "findings: none" --root "$r2" --baseline "$tmp/base.json"
+
+r3="$tmp/r3"; report "$r3" m "$(ok_t a 1.0)" "$(ok_t b 4.5)" "$(ok_t c 0.01)" "$(fail_t d 0.5)"
+check "a slower test is reported, exit 0 by default" 0 "SLOWER: x.T.b: 2.000 s -> 4.500 s" --root "$r3" --baseline "$tmp/base.json"
+check "a slower test fails with --fail" 1 "SLOWER: x.T.b" --root "$r3" --baseline "$tmp/base.json" --fail
+check "a wider tolerance accepts it" 0 "findings: none" --root "$r3" --baseline "$tmp/base.json" --tolerance 1.5 --fail
+
+r4="$tmp/r4"; report "$r4" m "$(ok_t a 1.0)" "$(ok_t b 2.0)" "$(ok_t c 0.01)" "$(fail_t d 0.5)" "$(fail_t f 0.1)"
+check "a new failing test is reported, exit 0 by default" 0 "NEW FAILING: x.T.f" --root "$r4" --baseline "$tmp/base.json"
+check "a new failing test fails with --fail" 1 "NEW FAILING: x.T.f" --root "$r4" --baseline "$tmp/base.json" --fail
+
+r5="$tmp/r5"; report "$r5" m "$(ok_t a 1.0)" "$(ok_t g 1.0)"
+check "new and missing tests are counted" 0 "1 test(s) not in the baseline, 3 baseline test(s) not run" --root "$r5" --baseline "$tmp/base.json"
+
+# the executed minimum
+r6="$tmp/r6"; report "$r6" m "$(skip_t a)" "$(skip_t b)"
+check "everything skipped fails the minimum even without --fail" 1 "the run verified nothing" --root "$r6" --baseline "$tmp/base.json"
+check "fewer than the baseline's count fails the minimum" 1 "fewer than the minimum 4" --root "$r5" --baseline "$tmp/base.json" --min-executed 4
+mkdir -p "$tmp/empty"
+check "no reports at all fails the minimum" 1 "0 report file(s)" --root "$tmp/empty" --baseline "$tmp/base.json"
+check "no reports at all cannot write a baseline" 1 "the run verified nothing" --root "$tmp/empty" --write-baseline "$tmp/never.json"
+if [ -e "$tmp/never.json" ]; then bad=$((bad + 1)); echo "not ok - a baseline was written for an empty run"; else pass=$((pass + 1)); echo "ok - no baseline file was written for an empty run"; fi
+
+# several modules are summed into one run
+r7="$tmp/r7"; report "$r7" m1 "$(ok_t a 1.0)"; report "$r7" m2 "$(ok_t b 2.0)" "$(ok_t c 0.01)" "$(fail_t d 0.5)"
+check "reports from several modules" 0 "2 report file(s), 4 executed" --root "$r7" --baseline "$tmp/base.json" --min-executed 4
+
+# inputs
+check "no baseline file given: failing tests only" 0 "no baseline given" --root "$r4"
+check "--fail without a baseline" 2 "--fail needs --baseline" --root "$r4" --fail
+check "baseline file missing" 2 "cannot read baseline" --root "$r1" --baseline "$tmp/nope.json"
+echo 'not json' > "$tmp/bad.json"
+check "baseline not JSON" 2 "cannot read baseline" --root "$r1" --baseline "$tmp/bad.json"
+echo '{"x": 1}' > "$tmp/nokeys.json"
+check "baseline without a tests object" 2 "cannot read baseline" --root "$r1" --baseline "$tmp/nokeys.json"
+r8="$tmp/r8"; mkdir -p "$r8/m/target/surefire-reports"; echo '<testsuite' > "$r8/m/target/surefire-reports/TEST-x.xml"
+check "unparseable report" 2 "cannot read" --root "$r8" --baseline "$tmp/base.json"
+check "--help works" 0 "--min-executed" --help
+
+echo "$pass passed, $bad failed"
+[ "$bad" -eq 0 ] && [ "$pass" -ge 20 ]
