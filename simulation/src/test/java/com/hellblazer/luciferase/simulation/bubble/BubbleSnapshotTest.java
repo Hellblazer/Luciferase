@@ -10,6 +10,7 @@ package com.hellblazer.luciferase.simulation.bubble;
 
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble.EntityRecord;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
+import com.hellblazer.luciferase.simulation.ghost.EntityBox;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -24,6 +25,8 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -373,6 +376,67 @@ class BubbleSnapshotTest {
                 assertTrue(viaOwned.getMessage().contains(badId), viaOwned.getMessage());
             }
         }
+    }
+
+    @Test
+    void aRecordWithANonFiniteVelocityIsRefusedNamingTheEntity() {
+        for (float bad : new float[] { Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY }) {
+            for (int axis = 0; axis < 3; axis++) {
+                var velocity = new Vector3f(1f, 2f, 3f);
+                switch (axis) {
+                    case 0 -> velocity.x = bad;
+                    case 1 -> velocity.y = bad;
+                    default -> velocity.z = bad;
+                }
+                var broken = new EntityRecord("bad-velocity", new Point3f(1f, 1f, 1f), EntityType.PREY, 0L, velocity,
+                                              EntityType.PREY, 42f);
+                var records = List.of(record("fine", 1f, 1f, 1f), broken);
+                var viaOf = assertThrows(IllegalArgumentException.class, () -> BubbleSnapshot.of(records, 45f));
+                assertTrue(viaOf.getMessage().contains("bad-velocity") && viaOf.getMessage().contains("velocity"),
+                           viaOf.getMessage());
+                var viaOwned = assertThrows(IllegalArgumentException.class,
+                                            () -> BubbleSnapshot.ofOwned(new ArrayList<>(records), 45f));
+                assertTrue(viaOwned.getMessage().contains("bad-velocity"), viaOwned.getMessage());
+            }
+        }
+    }
+
+    // ---- Entity box ------------------------------------------------------------------------------------------------
+
+    @Test
+    void theEntityBoxIsTheTightBoxOfThePositions() {
+        for (long seed = 1; seed <= 5; seed++) {
+            var records = population(seed, 50 + (int) seed * 40, 300f);
+            var box = BubbleSnapshot.of(records, 45f).entityBox();
+            float minX = Float.POSITIVE_INFINITY, minY = minX, minZ = minX, maxX = Float.NEGATIVE_INFINITY, maxY = maxX, maxZ = maxX;
+            for (var r : records) {
+                minX = Math.min(minX, r.position().x);
+                minY = Math.min(minY, r.position().y);
+                minZ = Math.min(minZ, r.position().z);
+                maxX = Math.max(maxX, r.position().x);
+                maxY = Math.max(maxY, r.position().y);
+                maxZ = Math.max(maxZ, r.position().z);
+            }
+            assertFalse(box.empty(), "seed " + seed);
+            assertEquals(new Point3f(minX, minY, minZ), box.min(), "seed " + seed);
+            assertEquals(new Point3f(maxX, maxY, maxZ), box.max(), "seed " + seed);
+            for (var r : records) {
+                var p = r.position();
+                assertTrue(box.contains(p.x, p.y, p.z), "inside, seed " + seed + " " + r.id());
+            }
+        }
+    }
+
+    @Test
+    void theEntityBoxOfOneRecordIsThatPointAndOfNoRecordsIsEmpty() {
+        var one = BubbleSnapshot.of(List.of(record("only", 3f, -4f, 5f)), 45f).entityBox();
+        assertFalse(one.empty());
+        assertEquals(new Point3f(3f, -4f, 5f), one.min());
+        assertEquals(new Point3f(3f, -4f, 5f), one.max());
+
+        var none = BubbleSnapshot.of(List.of(), 45f).entityBox();
+        assertTrue(none.empty());
+        assertSame(EntityBox.EMPTY, none, "the one empty value, never null");
     }
 
     /** What the store does with such a position, so the snapshot is where it is caught. */

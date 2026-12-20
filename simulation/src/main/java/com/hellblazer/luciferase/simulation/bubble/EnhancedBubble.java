@@ -4,6 +4,7 @@ import com.hellblazer.luciferase.lucien.entity.EntityData;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.simulation.entity.StringEntityID;
+import com.hellblazer.luciferase.simulation.ghost.EntityBox;
 import com.hellblazer.luciferase.simulation.ghost.GhostChannel;
 import com.hellblazer.luciferase.simulation.ghost.GhostStateManager;
 import com.hellblazer.luciferase.simulation.ghost.InMemoryGhostChannel;
@@ -80,6 +81,12 @@ public class EnhancedBubble implements AutoCloseable {
      * report an escape).
      */
     private volatile TetreeKey<?> spatialKey;
+
+    /**
+     * The entity box of the last snapshot taken of this bubble ({@link #recordSnapshot}); {@link EntityBox#EMPTY}
+     * until the first one.
+     */
+    private volatile EntityBox entityBox = EntityBox.EMPTY;
 
     /**
      * Create an enhanced bubble with spatial indexing and monitoring.
@@ -217,6 +224,41 @@ public class EnhancedBubble implements AutoCloseable {
      */
     public BubbleBounds bounds() {
         return boundsTracker.bounds();
+    }
+
+    /**
+     * The entity box of this bubble: the tight axis-aligned box, in Cartesian coordinates, around the positions of
+     * the entities it owned when its last snapshot was taken (RDR-024 step 2; the entity box is a term of the RDR).
+     * <p>
+     * <b>Fixed between snapshots.</b> The box is computed at the snapshot, from the snapshot's positions, and
+     * does not follow a move, an add, a take or a split that happens afterwards; it changes only when
+     * {@link #recordSnapshot} is called with the next snapshot. A reader sees the box of the start of the tick whatever
+     * phase the tick is in.
+     * <p>
+     * <b>Empty is a value.</b> A bubble that owned nothing at its last snapshot, and a bubble that has not yet been
+     * snapshotted, has {@link EntityBox#EMPTY}: {@code empty()} is true and the call neither returns null nor
+     * throws.
+     * <p>
+     * <b>Not {@link #bounds()}.</b> {@code bounds()} is a box in RDG coordinates, which is skewed in Cartesian
+     * space, and is rebuilt from the live positions on read; its values and readers are unchanged by this method.
+     * This box is not derived from it.
+     *
+     * @return the box; never null
+     */
+    public EntityBox entityBox() {
+        return entityBox;
+    }
+
+    /**
+     * Takes the entity box of {@code snapshot}, which is a snapshot of this bubble's records, as this bubble's
+     * entity box until the next call. The snapshot itself is not kept: a caller that needs it later holds it.
+     * A snapshot that could not be built (a record with a non-finite position or velocity makes the build throw)
+     * never reaches this method, so the previous box stays.
+     *
+     * @param snapshot a snapshot of this bubble's records
+     */
+    public void recordSnapshot(BubbleSnapshot snapshot) {
+        entityBox = Objects.requireNonNull(snapshot, "snapshot").entityBox();
     }
 
     /**
