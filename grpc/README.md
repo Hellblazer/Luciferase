@@ -16,6 +16,7 @@ Under `grpc/src/main/proto/lucien/` (counts as of 2026-12-16):
 | `migration.proto` | `lucien.migration` | 10 | `BubbleMigrationService` |
 | `committee.proto` | `lucien.committee` | 3 | `CommitteeService` |
 | `balance.proto` | `lucien.balance` | 8 | `BalanceCoordinator` |
+| `von.proto` | `lucien.von` | 8 | none |
 
 Each file sets its own Java package with `option java_package`:
 
@@ -23,6 +24,7 @@ Each file sets its own Java package with `option java_package`:
 - `migration.proto`: `com.hellblazer.luciferase.lucien.distributed.migration.proto`
 - `committee.proto`: `com.hellblazer.luciferase.simulation.consensus.committee.proto`
 - `balance.proto`: `com.hellblazer.luciferase.lucien.balancing.proto`
+- `von.proto`: `com.hellblazer.luciferase.lucien.von.proto`
 
 ## Ghost layer (`ghost.proto`)
 

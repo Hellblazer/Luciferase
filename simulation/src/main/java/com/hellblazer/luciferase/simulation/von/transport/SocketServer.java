@@ -283,6 +283,8 @@ public class SocketServer {
                     // a bounded message, never a string a peer could make arbitrarily long.
                     log.warn("Message handler failed on a message from {}, closing connection: {}: {}",
                              clientSocket.getRemoteSocketAddress(), e.getClass().getName(), bounded(e.getMessage()));
+                    // The WARN is bounded; the full exception goes to DEBUG so a real handler bug stays diagnosable.
+                    log.debug("Message handler failure detail", e);
                     break;
                 }
             }
@@ -312,19 +314,9 @@ public class SocketServer {
         }
     }
 
-    /** Longest piece of peer- or handler-supplied text that is written to a log line. */
-    static final int MAX_LOGGED_CHARS = 80;
-
-    /**
-     * Truncate a string for logging and replace control characters, so a log line cannot be made long or
-     * forged by what a peer sent.
-     */
+    /** @see LogText#bounded(String) */
     static String bounded(String text) {
-        if (text == null) {
-            return "null";
-        }
-        var cut = text.length() > MAX_LOGGED_CHARS ? text.substring(0, MAX_LOGGED_CHARS) + "..." : text;
-        return cut.replaceAll("\\p{Cntrl}", "?");
+        return LogText.bounded(text);
     }
 
     /**

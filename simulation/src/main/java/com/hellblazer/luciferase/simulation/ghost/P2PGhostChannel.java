@@ -398,7 +398,8 @@ public class P2PGhostChannel<ID extends EntityID, Content> implements GhostChann
                 droppedGhostCount.incrementAndGet();
                 log.error("Dropping un-decodable ghost from {} (entityId={}): {}. Register a matching "
                           + "ContentCodec on this receiver to decode it (Luciferase-8kgil).",
-                          sourceId, tg.entityId(), e.getMessage());
+                          sourceId, com.hellblazer.luciferase.simulation.von.transport.LogText.bounded(tg.entityId()),
+                          com.hellblazer.luciferase.simulation.von.transport.LogText.bounded(e.getMessage()));
             }
         }
 
@@ -536,7 +537,7 @@ public class P2PGhostChannel<ID extends EntityID, Content> implements GhostChann
             try {
                 return (Content) com.hellblazer.luciferase.simulation.entity.EntityType.valueOf(contentValue);
             } catch (IllegalArgumentException e) {
-                log.warn("Invalid EntityType value: {}", contentValue);
+                log.warn("Invalid EntityType value: {}", com.hellblazer.luciferase.simulation.von.transport.LogText.bounded(contentValue));
                 return null;
             }
         }

@@ -353,9 +353,22 @@ class VonWireHostileInputTest {
     }
 
     @Test
-    void aFrameOfManyUnknownFieldsIsRejectedOnTheSocket() throws Exception {
-        sendAndAwaitClose(framed(VonWireDecoderTest.manyUnknownFields()), false);
-        assertRejectedAndStillServing(VonWireException.Kind.LIST_LIMIT);
+    void aFrameOfRepeatedSingularStringsIsRejectedOnTheSocket() throws Exception {
+        sendAndAwaitClose(framed(VonWireDecoderTest.repeatedTypeStrings()), false);
+        assertRejectedAndStillServing(VonWireException.Kind.MALFORMED);
+    }
+
+    /** Fields the schema does not know are skipped, not refused: a newer peer is still served. */
+    @Test
+    void aFrameCarryingManyFieldsTheSchemaDoesNotKnowIsStillDelivered() throws Exception {
+        try (var s = raw()) {
+            s.getOutputStream().write(framed(VonWireDecoderTest.manyUnknownFieldsThenALeave()));
+            s.getOutputStream().flush();
+            var got = received.poll(10, TimeUnit.SECONDS);
+            assertNotNull(got);
+            assertEquals("Leave", got.type());
+        }
+        assertTrue(logs.containing(REJECTED).isEmpty());
     }
 
     @Test
@@ -415,6 +428,9 @@ class VonWireHostileInputTest {
             delivered.add(m);
         });
         server.start();
+        var serverLogger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(SocketServer.class);
+        var savedLevel = serverLogger.getLevel();
+        serverLogger.setLevel(Level.DEBUG);
 
         try (var s = raw()) {
             s.getOutputStream().write(validFrame(1L));
@@ -429,6 +445,12 @@ class VonWireHostileInputTest {
         assertTrue(text.length() < 400, "the logged text must be bounded; was " + text.length());
         assertFalse(text.contains("\n"), "a control character in a handler message must not reach the log");
         assertTrue(text.contains("IllegalStateException"));
+        var detail = logs.await("Message handler failure detail", 1, 10_000);
+        serverLogger.setLevel(savedLevel);
+        assertEquals(1, detail.size(), "the full exception goes to DEBUG");
+        assertTrue(detail.get(0).getThrowableProxy() != null
+                   && detail.get(0).getThrowableProxy().getClassName().endsWith("IllegalStateException"),
+                   "the DEBUG line carries the exception, for a real handler bug");
 
         var client = new SocketClient(ProcessAddress.localhost("server", server.getPort()), m -> {});
         client.connect();
@@ -476,5 +498,25 @@ class VonWireHostileInputTest {
             assertEquals(leave(7L), received.poll(10, TimeUnit.SECONDS));
         }
         assertTrue(logs.containing(REJECTED).isEmpty());
+    }
+
+    /**
+     * The deadline narrows the socket's own read timeout. The clock here never moves, so only the narrowed
+     * SO_TIMEOUT (1 s) can end the wait: without it the 30 s idle timeout would hold the connection until the
+     * test's own wait gave up.
+     */
+    @Test
+    void theSocketReadTimeoutShrinksToTheFrameDeadline() throws Exception {
+        server.shutdown();
+        server = new SocketServer(ProcessAddress.localhost("server", 0), received::add, 64, steppingClock(0), 1_000);
+        server.start();
+
+        try (var s = raw()) {
+            s.getOutputStream().write(new byte[] {0});   // the first byte of a frame, then nothing
+            s.getOutputStream().flush();
+            var rejections = logs.await(REJECTED, 1, 15_000);
+            assertEquals(1, rejections.size(), "the stalled frame must be dropped well before the 30 s idle timeout");
+            assertTrue(rejections.get(0).getFormattedMessage().contains("(TOO_SLOW)"), rejections.get(0).getFormattedMessage());
+        }
     }
 }

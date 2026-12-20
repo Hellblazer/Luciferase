@@ -281,4 +281,43 @@ class VonWireConverterContractTest {
         onDisk.remove("Transport");
         assertEquals(covered, onDisk, "Transport* types in " + dir + " and the types this contract covers differ");
     }
+
+    /**
+     * The scan limits repeated fields by name and refuses one it does not know. Adding a repeated field to
+     * {@code von.proto} fails here until {@link VonWire#LIST_LIMITS} gives it a limit.
+     */
+    @Test
+    void theRepeatedFieldsInTheSchemaAreExactlyTheOnesTheScanLimits() {
+        var repeated = new TreeSet<String>();
+        for (var message : VonProto.getDescriptor().getMessageTypes()) {
+            for (var field : message.getFields()) {
+                if (field.isRepeated()) {
+                    repeated.add(field.getFullName());
+                }
+            }
+        }
+        assertEquals(new TreeSet<>(VonWire.LIST_LIMITS.keySet()), repeated);
+        assertEquals(2, repeated.size(), "the schema has the ghost list and the neighbor list");
+    }
+
+    /**
+     * {@code MessageConverter.TYPES} is a third copy of the message-kind list, beside the {@code fromTransport}
+     * switch and the sealed {@code Message} hierarchy. A new permitted subclass without a type name fails here.
+     */
+    @Test
+    void everyPermittedMessageKindHasATypeNameAndEveryMigrationSubtypeIsKnown() {
+        var kinds = new TreeSet<String>();
+        for (var permitted : com.hellblazer.luciferase.simulation.von.Message.class.getPermittedSubclasses()) {
+            kinds.add(permitted == com.hellblazer.luciferase.simulation.von.MigrationProtocolMessages.class
+                      ? "Migration" : permitted.getSimpleName());
+        }
+        assertEquals(new TreeSet<>(com.hellblazer.luciferase.simulation.von.MessageConverter.TYPES), kinds);
+
+        var subtypes = new TreeSet<String>();
+        for (var permitted : com.hellblazer.luciferase.simulation.von.MigrationProtocolMessages.class
+                                                                                               .getPermittedSubclasses()) {
+            subtypes.add(permitted.getSimpleName());
+        }
+        assertEquals(new TreeSet<>(com.hellblazer.luciferase.simulation.von.MessageConverter.MIGRATION_SUBTYPES), subtypes);
+    }
 }

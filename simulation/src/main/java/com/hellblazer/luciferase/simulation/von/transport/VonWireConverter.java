@@ -60,6 +60,8 @@ import java.util.UUID;
  *       {@code snap*} group ids, {@code sourceId}, {@code destId}, {@code destProcessId});</li>
  *   <li>every double the code downstream uses as a coordinate is finite, and the snapshot position is all
  *       three coordinates or none;</li>
+ *   <li>a ghost's entity id, tree id and content class, and a migration's entity ids, are at most
+ *       {@link #MAX_ID_CHARS} characters;</li>
  *   <li>the ghost list and the neighbor list stay within {@link #MAX_GHOSTS} and {@link #MAX_NEIGHBORS}
  *       (checked before any entry is converted);</li>
  *   <li>bounds have a tree level in {@code 0..MAX_REFINEMENT_LEVEL} (checked on the 32-bit wire value, before
@@ -75,7 +77,8 @@ import java.util.UUID;
  * <p>
  * Anything else that fails is a {@link VonWireException}; no input makes the converter throw a runtime
  * exception (a final guard turns any that escapes into a {@code VonWireException}). Messages of the
- * exception name the field and never repeat a value taken from the frame. The converter is stateless.
+ * exception name the field and never repeat a value taken from the frame. The only state is the counter that
+ * rate-limits the dropped-ghost warning.
  *
  * @author hal.hildebrand
  */
@@ -87,6 +90,36 @@ public final class VonWireConverter {
     public static final int MAX_GHOSTS = 1024;
     /** Most neighbors one message may carry. */
     public static final int MAX_NEIGHBORS = 1024;
+    /**
+     * Longest id-like string (a ghost's entity id, tree id and content class, a migration's entity ids) the
+     * converter accepts, in characters. A UUID is 36; the bound keeps a hostile peer from filling a log line
+     * downstream with a string that is valid on the wire.
+     */
+    public static final int MAX_ID_CHARS = 256;
+    /** One WARN for the first message that drops a ghost, then one for every this-many such messages. */
+    static final int DROP_WARN_EVERY = 100;
+
+    private static final java.util.concurrent.atomic.AtomicLong DROPPING_MESSAGES =
+    new java.util.concurrent.atomic.AtomicLong();
+
+    /** Test hook: start the drop-warning counter again. */
+    static void resetDropWarnings() {
+        DROPPING_MESSAGES.set(0);
+    }
+
+    /**
+     * Log that ghosts with a non-finite number were dropped from one message. The first message that drops
+     * anything is logged, and then every {@link #DROP_WARN_EVERY}th, so a ghost that stays NaN does not log at
+     * tick rate. The line names the first dropped entity id, cut by {@link LogText#bounded}.
+     */
+    private static void warnDropped(int dropped, int total, String firstEntityId, String direction) {
+        long messages = DROPPING_MESSAGES.incrementAndGet();
+        if (messages == 1 || messages % DROP_WARN_EVERY == 0) {
+            log.warn("Dropped {} of {} ghosts with a non-finite position or velocity from an {} message "
+                     + "(first entityId={}; {} messages have dropped ghosts so far, logged 1 in {})",
+                     dropped, total, direction, LogText.bounded(firstEntityId), messages, DROP_WARN_EVERY);
+        }
+    }
 
     private VonWireConverter() {
     }
@@ -129,16 +162,16 @@ public final class VonWireConverter {
         if (msg.ghosts() != null) {
             var list = VonGhostList.newBuilder();
             int dropped = 0;
+            String firstDropped = null;
             for (var g : msg.ghosts()) {
                 if (finiteGhost(g)) {
                     list.addItems(toProto(g));
-                } else {
-                    dropped++;
+                } else if (dropped++ == 0) {
+                    firstDropped = g.entityId();
                 }
             }
             if (dropped > 0) {
-                log.warn("Dropped {} of {} ghosts with a non-finite position or velocity from an outgoing message",
-                         dropped, msg.ghosts().size());
+                warnDropped(dropped, msg.ghosts().size(), firstDropped, "outgoing");
             }
             b.setGhosts(list);
         }
@@ -319,17 +352,17 @@ public final class VonWireConverter {
             }
             ghosts = new ArrayList<>(items.size());
             int dropped = 0;
+            String firstDropped = null;
             for (var g : items) {
                 var ghost = fromProto(g);
                 if (finiteGhost(ghost)) {
                     ghosts.add(ghost);
-                } else {
-                    dropped++;
+                } else if (dropped++ == 0) {
+                    firstDropped = ghost.entityId();
                 }
             }
             if (dropped > 0) {
-                log.warn("Dropped {} of {} ghosts with a non-finite position or velocity from an incoming message",
-                         dropped, items.size());
+                warnDropped(dropped, items.size(), firstDropped, "incoming");
             }
         }
         java.util.List<TransportNeighborInfo> neighbors = null;
@@ -449,6 +482,9 @@ public final class VonWireConverter {
                 if (g == null) {
                     throw invalid("ghost list holds a null entry");
                 }
+                idLength(g.entityId(), "ghost.entityId");
+                idLength(g.sourceTreeId(), "ghost.sourceTreeId");
+                idLength(g.contentClass(), "ghost.contentClass");
             }
         }
         if (msg.neighbors() != null) {
@@ -515,7 +551,15 @@ public final class VonWireConverter {
         }
     }
 
+    private static void idLength(String value, String field) throws VonWireException {
+        if (value != null && value.length() > MAX_ID_CHARS) {
+            throw invalid(field + " is longer than " + MAX_ID_CHARS + " characters");
+        }
+    }
+
     private static void validate(TransportMigrationMessage m) throws VonWireException {
+        idLength(m.tokEntityId(), "migration.tokEntityId");
+        idLength(m.snapEntityId(), "migration.snapEntityId");
         if (m.subtype() == null) {
             throw invalid("missing required field migration.subtype");
         }

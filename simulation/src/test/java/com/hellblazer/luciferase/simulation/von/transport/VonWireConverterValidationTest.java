@@ -31,6 +31,7 @@ import com.hellblazer.luciferase.simulation.von.TransportGhostData;
 import com.hellblazer.luciferase.simulation.von.TransportMigrationMessage;
 import com.hellblazer.luciferase.simulation.von.TransportNeighborInfo;
 import com.hellblazer.luciferase.simulation.von.TransportVonMessage;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -43,6 +44,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -57,6 +59,11 @@ class VonWireConverterValidationTest {
 
     private static final String A = VonWireTestData.A.toString();
     private static final String B = VonWireTestData.B.toString();
+
+    @BeforeEach
+    void startDropWarningsAgain() {
+        VonWireConverter.resetDropWarnings();   // the dropped-ghost warning is rate-limited by a counter
+    }
 
     /** A message that passes every rule; each test breaks one thing. */
     private static VonMessage.Builder validWire() {
@@ -197,6 +204,36 @@ class VonWireConverterValidationTest {
             var warnings = logs.containing("Dropped");
             assertEquals(1, warnings.size(), "one warning for the message, not one per ghost");
             assertTrue(warnings.get(0).getFormattedMessage().contains("2 of 4"), warnings.get(0).getFormattedMessage());
+        }
+    }
+
+    @Test
+    void theDropWarningNamesTheFirstDroppedEntityAndCutsAHostileId() throws Exception {
+        var bad1 = new TransportGhostData("first-bad\nforged line " + "x".repeat(200), Float.NaN, 0, 0, "c", "v", "t", 1, 2, 3, 0, 0, 0);
+        var bad2 = new TransportGhostData("second-bad", Float.NaN, 0, 0, "c", "v", "t", 1, 2, 3, 0, 0, 0);
+        var msg = new TransportVonMessage("GhostSync", A, A, 0, 0, 0, "", 1L, List.of(ghost(1, 0), bad1, bad2), 1L, null, null);
+        try (var logs = new LogCapture(VonWireConverter.class)) {
+            VonWireConverter.toProto(msg);
+            var warning = logs.containing("Dropped").get(0).getFormattedMessage();
+            assertTrue(warning.contains("entityId=first-bad?forged line"), warning);
+            assertFalse(warning.contains("second-bad"), "only the first dropped entity is named: " + warning);
+            assertFalse(warning.contains("\n"), "a line break in the id must not reach the log");
+            assertTrue(warning.length() < 400, "the id is cut: " + warning.length());
+        }
+    }
+
+    @Test
+    void theDropWarningIsRateLimited() throws Exception {
+        var msg = new TransportVonMessage("GhostSync", A, A, 0, 0, 0, "", 1L, List.of(ghost(Float.NaN, 0)), 1L, null, null);
+        try (var logs = new LogCapture(VonWireConverter.class)) {
+            for (int i = 0; i < 2 * VonWireConverter.DROP_WARN_EVERY + 5; i++) {
+                VonWireConverter.toProto(msg);
+            }
+            var warnings = logs.containing("Dropped");
+            // Messages 1, 100 and 200 are logged; the 202 others are not.
+            assertEquals(3, warnings.size(), "one in " + VonWireConverter.DROP_WARN_EVERY + " plus the first");
+            assertTrue(warnings.get(1).getFormattedMessage().contains(VonWireConverter.DROP_WARN_EVERY + " messages"),
+                       warnings.get(1).getFormattedMessage());
         }
     }
 
@@ -428,6 +465,36 @@ class VonWireConverterValidationTest {
             m.snapVersion(), m.snapTimestamp(), label.endsWith("sourceId") ? junk : m.sourceId(),
             label.endsWith("destId") ? junk : m.destId(), m.success(), m.reason(),
             label.endsWith("destProcessId") && !label.endsWith("tokDestProcessId") ? junk : m.destProcessId(), m.confirmed());
+    }
+
+    // ---- id-like strings are bounded ----
+
+    @Test
+    void idLikeStringsLongerThanTheLimitAreRefusedBothWays() {
+        var max = "x".repeat(VonWireConverter.MAX_ID_CHARS);
+        var tooLong = "x".repeat(VonWireConverter.MAX_ID_CHARS + 1);
+        var ok = new TransportGhostData(max, 0, 0, 0, max, "v", max, 1, 2, 3, 0, 0, 0);
+        assertDoesNotThrow(() -> VonWireConverter.toProto(
+            new TransportVonMessage("GhostSync", A, A, 0, 0, 0, "", 1L, List.of(ok), 1L, null, null)));
+        for (var bad : List.of(
+            new TransportGhostData(tooLong, 0, 0, 0, "c", "v", "t", 1, 2, 3, 0, 0, 0),
+            new TransportGhostData("e", 0, 0, 0, tooLong, "v", "t", 1, 2, 3, 0, 0, 0),
+            new TransportGhostData("e", 0, 0, 0, "c", "v", tooLong, 1, 2, 3, 0, 0, 0))) {
+            var msg = new TransportVonMessage("GhostSync", A, A, 0, 0, 0, "", 1L, List.of(bad), 1L, null, null);
+            assertEquals(VonWireException.Kind.INVALID_FIELD, rejectedOnSend(msg).kind());
+            // And on receipt, from the wire form of the same ghost built by hand.
+            var pos = Point3f.newBuilder();
+            var wire = VonGhostData.newBuilder().setPosition(pos).setVelocity(pos).setEntityId(bad.entityId())
+                                   .setContentClass(bad.contentClass()).setSourceTreeId(bad.sourceTreeId());
+            rejected(validWire().setType("GhostSync").setGhosts(VonGhostList.newBuilder().addItems(wire)),
+                     VonWireException.Kind.INVALID_FIELD);
+        }
+        var longEntity = VonMigrationMessage.newBuilder().setSubtype("PrepareRequest").setTransactionId(A)
+                                            .setTokEntityId(tooLong);
+        rejected(validWire().setType("Migration").setMigration(longEntity), VonWireException.Kind.INVALID_FIELD);
+        var longSnap = VonMigrationMessage.newBuilder().setSubtype("PrepareRequest").setTransactionId(A)
+                                          .setSnapEntityId(tooLong);
+        rejected(validWire().setType("Migration").setMigration(longSnap), VonWireException.Kind.INVALID_FIELD);
     }
 
     @Test

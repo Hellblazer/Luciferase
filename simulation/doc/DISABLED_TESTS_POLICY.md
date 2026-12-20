@@ -1,14 +1,14 @@
 # Disabled Tests Policy - Simulation Module
 
-**Last Updated**: 2026-12-18
-**Status**: Current. Inventory counted from `simulation/src/test` on 2026-12-18.
+**Last Updated**: 2026-12-20
+**Status**: Current. Inventory counted from `simulation/src/test` on 2026-12-18, adjusted on 2026-12-20 for `SocketTransportCompositionTest` (see below).
 **Scope**: Simulation module. The project-wide policy is in [TEST_FRAMEWORK_GUIDE.md](../../TEST_FRAMEWORK_GUIDE.md#flaky-test-handling).
 
 ## Summary
 
 On 2026-12-18 the simulation test tree had:
 
-- 31 `@DisabledIfEnvironmentVariable(named = "CI", ...)` annotations in 21 test files, counted with the pattern `scripts/check_ci_coverage.py` uses (`CI_GATE`, applied to the source with comments removed). `TwoNodeExampleTest` lost its gate under Luciferase-8znoq.59. These tests run locally and are skipped in CI.
+- 30 `@DisabledIfEnvironmentVariable(named = "CI", ...)` annotations in 20 test files, counted with the pattern `scripts/check_ci_coverage.py` uses (`CI_GATE`, applied to the source with comments removed). `TwoNodeExampleTest` lost its gate under Luciferase-8znoq.59. These tests run locally and are skipped in CI.
 - 3 `@Disabled` annotations, all on manual benchmarks. They run through `main()` or with JUnit's condition override.
 
 ## Policy
@@ -34,7 +34,7 @@ Manual benchmarks use class- or method-level `@Disabled` with a reason that says
 
 ## Inventory
 
-The 21 files that carry `@DisabledIfEnvironmentVariable`, relative to `simulation/src/test/java/com/hellblazer/luciferase/simulation/`:
+The 20 files that carry `@DisabledIfEnvironmentVariable`, relative to `simulation/src/test/java/com/hellblazer/luciferase/simulation/`:
 
 ```
 animation/VolumeAnimatorGhostTest.java
@@ -57,7 +57,6 @@ distributed/network/FailureRecoveryTest.java
 ghost/P2PGhostChannelTest.java
 lifecycle/LifecycleCoordinatorTest.java
 viz/render/EntityStreamConsumerTest.java
-von/transport/SocketTransportCompositionTest.java
 ```
 
 Run this to list the exact reasons:
@@ -73,4 +72,4 @@ The three `@Disabled` benchmarks:
 - `animation/VolumeAnimatorBenchmark.java` (performance benchmark, run manually)
 ## Review
 
-Re-count the annotations when this document is updated. `grep -rn "@DisabledIfEnvironmentVariable" simulation/src/test/java | wc -l` gives 33 on 2026-12-18, because it also counts a javadoc mention (`MultiBubbleSimulationTest`) and the name inside a `disabledReason` string (`P2PGhostChannelTest`, an annotation already counted); the 31 above does not.
+Re-count the annotations when this document is updated. `grep -rn "@DisabledIfEnvironmentVariable" simulation/src/test/java | wc -l` gives 33 on 2026-12-18, because it also counts a javadoc mention (`MultiBubbleSimulationTest`) and the name inside a `disabledReason` string (`P2PGhostChannelTest`, an annotation already counted); the 30 above does not. `SocketTransportCompositionTest` lost its gate under Luciferase-irh: the wait for the delivered message is a latch with a 10 second deadline, not a 100 ms sleep, so the race is gone.

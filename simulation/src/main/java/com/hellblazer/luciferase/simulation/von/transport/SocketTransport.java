@@ -343,7 +343,7 @@ public final class SocketTransport implements NetworkTransport {
             try {
                 handler.accept(vonMsg);
             } catch (Exception e) {
-                log.error("Handler error for {}: {}", vonMsg.getClass().getSimpleName(), e.getMessage(), e);
+                log.error("Handler error for {}: {}", vonMsg.getClass().getSimpleName(), LogText.bounded(e.getMessage()), e);
             }
         }
     }

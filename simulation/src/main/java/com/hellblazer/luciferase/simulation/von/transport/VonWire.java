@@ -25,7 +25,6 @@ import com.google.protobuf.Parser;
 import com.google.protobuf.WireFormat;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.von.proto.VonEnvelope;
-import com.hellblazer.luciferase.lucien.von.proto.VonGhostList;
 import com.hellblazer.luciferase.simulation.von.TransportVonMessage;
 
 import java.io.IOException;
@@ -47,20 +46,26 @@ import java.net.SocketTimeoutException;
  * <ol>
  *   <li>{@link #scan(byte[])} walks the frame against the schema without building objects. It rejects more
  *       than {@link VonWireConverter#MAX_GHOSTS} ghost or {@link VonWireConverter#MAX_NEIGHBORS} neighbor entries
- *       (counted over the whole frame), more than {@link #MAX_UNKNOWN_FIELDS} unknown fields, and nesting past
- *       {@link #MAX_NESTING}, so a frame that would make the parser build 100,000 objects never reaches it.
- *       Measured on a 512 KiB frame before this step existed: empty ghost entries allocated 25 MB and retained
- *       22 MB, empty neighbor entries 40 MB and 18 MB, and unknown fields 44 MB and 21 MB.</li>
+ *       (counted over the whole frame), a second occurrence of any singular field within one message, and
+ *       nesting past {@link #MAX_NESTING}. A frame that would make the parser build 100,000 objects, or decode
+ *       100,000 strings, never reaches it. Measured on a 512 KiB frame before this step existed: empty ghost
+ *       entries allocated 25 MB and retained 22 MB, empty neighbor entries 40 MB and 18 MB, and unknown fields
+ *       44 MB and 21 MB (the last through a plain parser). A 256 KiB frame of repeated one-character {@code type}
+ *       strings, which only the singular-field rule stops, allocates 4.2 MB in a plain parse.</li>
  *   <li>The parse stops at a nesting depth of {@link #MAX_NESTING}, which is more than the schema's longest
- *       legitimate path (5 messages), and drops the few unknown fields that remain
- *       ({@link DiscardUnknownFieldsParser}).</li>
+ *       legitimate path (5 messages). {@link DiscardUnknownFieldsParser} skips fields the schema does not know
+ *       without building them: on protobuf 4.28.3, a 256 KiB frame of 65,000 unknown fields allocates about
+ *       1 KB, against 23 MB for a plain parse. So unknown fields are not counted, and a newer peer may add fields.</li>
  *   <li>{@link VonWireConverter} validates the result.</li>
  * </ol>
- * What survives step 1 is a frame of 256 KiB at most holding at most 1024 ghosts and 1024 neighbors. Measured:
- * a legitimate frame of 1024 ghosts (136 KB) allocates about 0.9 MB to decode, and each of the three hostile
- * frames above, at the 256 KiB bound, is rejected after allocating about 1 KB. The worst case per connection
- * is therefore the 256 KiB buffer plus about 1 MB of transient parse garbage; with the server's default of 64
- * connections that is on the order of 80 MB in flight, so no process-wide cap on concurrent parses is used.
+ * What survives step 1 is a frame of at most 256 KiB with at most 1024 ghosts and 1024 neighbors and no
+ * repeated singular field, so the parse allocates a small multiple of the frame size. Measured with
+ * {@code ThreadMXBean.getThreadAllocatedBytes}, warm, on protobuf 4.28.3: 1000 typical ghosts (133 KB) decode
+ * in 0.92 MB, and a fatter frame of 1024 ghosts (302 KB, over the bound) in 1.1 MB, so about 4 times the frame.
+ * Each of the hostile frames above, built at the 256 KiB bound, is rejected after allocating 0.9 to 1.8 KB
+ * The worst case per connection is the
+ * 256 KiB buffer plus about 1.1 MB of transient parse garbage; with the server's default of 64 connections
+ * that is about 85 MB in flight, so no process-wide cap on concurrent parses is used.
  * <p>
  * <b>Time.</b> The socket's read timeout bounds the idle time between frames. Once the first byte of a
  * frame has arrived, {@link #readFrame(InputStream, Clock, long, ReadTimeout)} also bounds the whole frame:
@@ -75,9 +80,13 @@ import java.net.SocketTimeoutException;
 public final class VonWire {
 
     /**
-     * Largest accepted frame body, in bytes (256 KiB). {@link VonWireConverter#MAX_GHOSTS} ghosts of a typical
-     * shape (UUID entity and tree ids, a short content class and value) encode to about 150 bytes each, so
-     * 1024 ghosts need about 150 KiB; the bound leaves about 1.7x headroom for longer content values.
+     * Largest accepted frame body, in bytes (256 KiB). Measured: a ghost with UUID entity and tree ids,
+     * {@code java.lang.String} content and a short value encodes to about 133 bytes, so 1000 ghosts need about
+     * 130 KB. The bound leaves about 260 bytes per ghost at 1000 ghosts, which is about 125 characters of
+     * content value on top of that shape. Content is a free String chosen by a pluggable codec, so this is a
+     * ceiling: a batch that encodes larger is refused by {@link #writeFrame} and
+     * {@code P2PGhostChannel.sendBatch} drops that whole batch with one WARN. Every other message kind is far
+     * below the bound.
      */
     public static final int MAX_FRAME_BYTES = 262_144;
 
@@ -87,8 +96,14 @@ public final class VonWire {
     /** Default time allowed to read one frame once its first byte has arrived. */
     public static final long DEFAULT_FRAME_DEADLINE_MS = 10_000L;
 
-    /** Most fields a frame may hold that the schema does not know; the parse drops them, but not for free. */
-    public static final int MAX_UNKNOWN_FIELDS = 16;
+    /**
+     * Entry limits of the repeated fields, by field full name. {@link #scan} fails loudly on a repeated field
+     * that is not listed here, and a test pins that the set of repeated fields in {@code von.proto} equals
+     * this set.
+     */
+    static final java.util.Map<String, Integer> LIST_LIMITS = java.util.Map.of(
+        "lucien.von.VonGhostList.items", VonWireConverter.MAX_GHOSTS,
+        "lucien.von.VonNeighborList.items", VonWireConverter.MAX_NEIGHBORS);
 
     private static final Parser<VonEnvelope> PARSER = DiscardUnknownFieldsParser.wrap(VonEnvelope.parser());
 
@@ -154,10 +169,10 @@ public final class VonWire {
         if (first < 0) {
             return null;
         }
-        long deadline = clock == null ? Long.MAX_VALUE : clock.currentTimeMillis() + deadlineMillis;
+        long deadline = clock == null ? Long.MAX_VALUE : saturatedAdd(clock.currentTimeMillis(), deadlineMillis);
         var header = new byte[4];
         header[0] = (byte) first;
-        readFully(in, header, 1, 3, "length prefix", clock, deadline, readTimeout);
+        readFully(in, header, 1, 3, "length prefix", clock, deadline, deadlineMillis, readTimeout);
         int length = ((header[0] & 0xFF) << 24) | ((header[1] & 0xFF) << 16)
                      | ((header[2] & 0xFF) << 8) | (header[3] & 0xFF);
         if (length <= 0 || length > MAX_FRAME_BYTES) {
@@ -166,7 +181,8 @@ public final class VonWire {
                                        + ") outside 1.." + MAX_FRAME_BYTES);
         }
         var body = new byte[length];
-        readFully(in, body, 0, length, "frame body of " + length + " bytes", clock, deadline, readTimeout);
+        readFully(in, body, 0, length, "frame body of " + length + " bytes", clock, deadline, deadlineMillis,
+                  readTimeout);
         return decode(body);
     }
 
@@ -187,64 +203,78 @@ public final class VonWire {
 
     /**
      * Walk the frame against the schema without building any object, and reject it when a repeated field has
-     * more entries than its limit (summed over the whole frame, because protobuf merges repeated occurrences),
-     * when there are more than {@link #MAX_UNKNOWN_FIELDS} fields the schema does not know, or when messages
-     * nest deeper than {@link #MAX_NESTING}. Only {@code VonGhostList.items} and {@code VonNeighborList.items}
-     * are repeated; their limits are {@link VonWireConverter#MAX_GHOSTS} and {@link VonWireConverter#MAX_NEIGHBORS}.
+     * more entries than its limit in {@link #LIST_LIMITS} (summed over the whole frame, because protobuf merges
+     * repeated occurrences), when a singular field occurs twice in one message, or when messages nest deeper
+     * than {@link #MAX_NESTING}. A repeated field with no entry in {@code LIST_LIMITS} is an
+     * {@link IllegalStateException}: the schema gained a repeated field and this class was not updated.
+     * Fields the schema does not know, and known fields sent with the wrong wire type, are skipped without
+     * being stored, as the parser skips them.
      *
-     * @throws VonWireException {@code LIST_LIMIT} past a limit, {@code MALFORMED} if the structure is broken
-     *                          or nests too deep
+     * @throws VonWireException {@code LIST_LIMIT} past a limit, {@code MALFORMED} if the structure is broken,
+     *                          repeats a singular field or nests too deep
      */
     static void scan(byte[] body) throws VonWireException {
+        scan(body, VonEnvelope.getDescriptor());
+    }
+
+    /** {@link #scan(byte[])} against another root message type, so a test can show the unregistered-repeated failure. */
+    static void scan(byte[] body, Descriptors.Descriptor root) throws VonWireException {
         try {
             var in = CodedInputStream.newInstance(body);
             in.setRecursionLimit(MAX_NESTING);
-            scanMessage(in, VonEnvelope.getDescriptor(), 1, new java.util.HashMap<>(), new int[1]);
+            scanMessage(in, root, 1, new java.util.HashMap<>());
         } catch (VonWireException e) {
             throw e;
         } catch (IOException e) {
             throw new VonWireException(VonWireException.Kind.MALFORMED,
                                        "frame structure is broken: " + e.getMessage(), e);
-        } catch (StackOverflowError e) {
-            throw new VonWireException(VonWireException.Kind.MALFORMED, "frame nests too deeply");
         }
     }
 
     private static void scanMessage(CodedInputStream in, Descriptors.Descriptor type, int depth,
-                                    java.util.Map<Descriptors.FieldDescriptor, int[]> counts, int[] unknown)
-    throws IOException {
+                                    java.util.Map<Descriptors.FieldDescriptor, int[]> counts) throws IOException {
+        long seen = 0;   // singular fields met in this message; every field number in the schema is below 64
         int tag;
         while ((tag = in.readTag()) != 0) {
             var field = type.findFieldByNumber(WireFormat.getTagFieldNumber(tag));
-            if (field == null || WireFormat.getTagWireType(tag) != expectedWireType(field)) {
-                if (++unknown[0] > MAX_UNKNOWN_FIELDS) {
-                    throw new VonWireException(VonWireException.Kind.LIST_LIMIT,
-                                               "more than " + MAX_UNKNOWN_FIELDS + " fields the schema does not know");
+            Integer limit = null;
+            if (field != null && field.isRepeated()) {
+                limit = LIST_LIMITS.get(field.getFullName());
+                if (limit == null) {
+                    throw new IllegalStateException("repeated field " + field.getFullName()
+                                                    + " has no entry limit in VonWire.LIST_LIMITS");
                 }
+            }
+            if (field == null || WireFormat.getTagWireType(tag) != expectedWireType(field)) {
                 if (!in.skipField(tag)) {
                     throw new VonWireException(VonWireException.Kind.MALFORMED, "unbalanced group end");
                 }
                 continue;
             }
-            if (field.getType() != Descriptors.FieldDescriptor.Type.MESSAGE) {
-                in.skipField(tag);
-                continue;
-            }
-            if (field.isRepeated()) {
-                int limit = field.getContainingType() == VonGhostList.getDescriptor() ? VonWireConverter.MAX_GHOSTS
-                                                                                      : VonWireConverter.MAX_NEIGHBORS;
+            if (limit == null) {
+                long bit = 1L << field.getNumber();
+                if ((seen & bit) != 0) {
+                    throw new VonWireException(VonWireException.Kind.MALFORMED,
+                                               field.getFullName() + " occurs twice in one message");
+                }
+                seen |= bit;
+            } else {
                 var count = counts.computeIfAbsent(field, f -> new int[1]);
                 if (++count[0] > limit) {
                     throw new VonWireException(VonWireException.Kind.LIST_LIMIT,
                                                field.getFullName() + " has more than " + limit + " entries");
                 }
             }
+            if (field.getType() != Descriptors.FieldDescriptor.Type.MESSAGE) {
+                in.skipField(tag);
+                continue;
+            }
             if (depth >= MAX_NESTING) {
                 throw new VonWireException(VonWireException.Kind.MALFORMED, "messages nest deeper than " + MAX_NESTING);
             }
             int length = in.readRawVarint32();
             int saved = in.pushLimit(length);
-            scanMessage(in, field.getMessageType(), depth + 1, counts, unknown);
+            scanMessage(in, field.getMessageType(), depth + 1, counts);
             in.checkLastTagWas(0);
             in.popLimit(saved);
         }
@@ -261,7 +291,7 @@ public final class VonWire {
     }
 
     private static void readFully(InputStream in, byte[] buf, int off, int len, String what, Clock clock,
-                                  long deadline, ReadTimeout readTimeout) throws IOException {
+                                  long deadline, long deadlineMillis, ReadTimeout readTimeout) throws IOException {
         int done = 0;
         while (done < len) {
             if (clock != null) {
@@ -270,7 +300,9 @@ public final class VonWire {
                     throw tooSlow(what);
                 }
                 if (readTimeout != null) {
-                    readTimeout.set((int) Math.min(remaining, Integer.MAX_VALUE));
+                    // Never more than the whole allowance: a wall clock that steps backwards makes
+                    // `remaining` grow, and it must not buy the peer more time than the deadline.
+                    readTimeout.set((int) Math.min(Math.min(remaining, deadlineMillis), Integer.MAX_VALUE));
                 }
             }
             int n;
@@ -288,6 +320,11 @@ public final class VonWire {
             }
             done += n;
         }
+    }
+
+    private static long saturatedAdd(long a, long b) {
+        long sum = a + b;
+        return ((a ^ sum) & (b ^ sum)) < 0 ? (a < 0 ? Long.MIN_VALUE : Long.MAX_VALUE) : sum;
     }
 
     private static VonWireException tooSlow(String what) {

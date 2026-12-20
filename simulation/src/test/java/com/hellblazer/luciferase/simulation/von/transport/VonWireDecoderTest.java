@@ -91,17 +91,47 @@ class VonWireDecoderTest {
         }
     }
 
-    /** As many varint fields with distinct numbers the schema does not know as fit in the largest legal frame. */
-    static byte[] manyUnknownFields() {
+    /**
+     * As many varint fields with distinct numbers the schema does not know as fit in the largest legal frame,
+     * followed by one valid {@code Leave} message, so the frame is accepted if the unknown fields are skipped.
+     */
+    static byte[] manyUnknownFieldsThenALeave() {
         try {
+            var leave = VonEnvelope.newBuilder().setVonMessage(
+                com.hellblazer.luciferase.lucien.von.proto.VonMessage.newBuilder().setType("Leave")
+                    .setSourceBubbleId(VonWireTestData.A.toString()).setTargetBubbleId(VonWireTestData.A.toString()))
+                                   .build().toByteArray();
             var out = new ByteArrayOutputStream();
             var coded = CodedOutputStream.newInstance(out);
             int number = 100;
-            while (out.size() + 16 < VonWire.MAX_FRAME_BYTES) {
+            while (out.size() + leave.length + 16 < VonWire.MAX_FRAME_BYTES) {
                 coded.writeUInt32(number++, 1);
                 coded.flush();
             }
+            out.writeBytes(leave);
+            assertTrue(out.size() <= VonWire.MAX_FRAME_BYTES, "the hostile frame must be a legal size");
             return out.toByteArray();
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * An envelope whose message repeats the singular string field {@code type} as many times as fit in the
+     * largest legal frame: {@code 0a 01 61} is 3 bytes and, parsed, a decoded String.
+     */
+    static byte[] repeatedTypeStrings() {
+        try {
+            int entries = (VonWire.MAX_FRAME_BYTES - 16) / 3;
+            var message = new byte[entries * 3];
+            for (int i = 0; i < entries; i++) {
+                message[3 * i] = 0x0A;      // VonMessage.type, length-delimited
+                message[3 * i + 1] = 1;
+                message[3 * i + 2] = 'a';
+            }
+            var body = lengthDelimited(0x0A, message);
+            assertTrue(body.length <= VonWire.MAX_FRAME_BYTES, "the hostile frame must be a legal size");
+            return body;
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }
@@ -188,49 +218,112 @@ class VonWireDecoderTest {
     }
 
     @Test
-    void aFrameOfManyUnknownFieldsIsStoppedBeforeTheParser() {
-        assertBounded(manyUnknownFields(), VonWireException.Kind.LIST_LIMIT);
+    void aFrameOfRepeatedSingularStringsIsStoppedBeforeTheParser() {
+        // Each entry is a known field with the right wire type, so only the one-occurrence rule stops it.
+        var body = repeatedTypeStrings();
+        assertEquals(VonWireException.Kind.MALFORMED, rejected(body).kind());
+        long plain = allocatedByPlainParse(body);
+        long guarded = allocatedByDecode(body);
+        assertTrue(plain > 2 * ONE_MIB, "control: a plain parse of this frame should allocate over 2 MiB; was " + plain);
+        assertTrue(guarded < ONE_MIB, "decode must reject this frame before decoding its strings; allocated " + guarded);
+    }
+
+    /**
+     * Fields the schema does not know are skipped by the parser without being built, so they are not counted:
+     * a newer peer that adds a field to every ghost is still accepted.
+     */
+    @Test
+    void aFrameOfManyUnknownFieldsIsSkippedWithoutBuildingThem() throws VonWireException {
+        var body = manyUnknownFieldsThenALeave();
+        assertEquals("Leave", VonWire.decode(body).type());
+        long plain = allocatedByPlainParse(body);
+        long guarded = allocatedByDecode(body);
+        assertTrue(plain > 4 * ONE_MIB, "control: a plain parse of this frame should allocate over 4 MiB; was " + plain);
+        assertTrue(guarded < ONE_MIB, "unknown fields must be skipped, not built; allocated " + guarded);
     }
 
     // ---- the scan ----
 
-    private static byte[] ghostEntries(int... perOccurrence) throws IOException {
-        var out = new ByteArrayOutputStream();
-        for (int count : perOccurrence) {
-            var items = new byte[count * 2];
-            for (int i = 0; i < count; i++) {
-                items[2 * i] = 0x0A;
-            }
-            var list = lengthDelimited((9 << 3) | 2, items);
-            out.writeBytes(lengthDelimited(0x0A, list));
+    /** One envelope whose message holds one ghost list of {@code count} empty entries. */
+    private static byte[] ghostEntries(int count) throws IOException {
+        var items = new byte[count * 2];
+        for (int i = 0; i < count; i++) {
+            items[2 * i] = 0x0A;
         }
-        return out.toByteArray();
+        return lengthDelimited(0x0A, lengthDelimited((9 << 3) | 2, items));
     }
 
     @Test
-    void theScanCountsEntriesOverRepeatedOccurrencesOfTheList() throws IOException {
+    void theScanLimitsEntriesPerFrameAtExactlyTheLimit() throws IOException {
         VonWire.scan(ghostEntries(VonWireConverter.MAX_GHOSTS));
-        VonWire.scan(ghostEntries(600, 424));   // 1024 over two occurrences: protobuf merges them into one list
-        assertEquals(VonWireException.Kind.LIST_LIMIT,
-                     assertThrows(VonWireException.class, () -> VonWire.scan(ghostEntries(600, 425))).kind());
         assertEquals(VonWireException.Kind.LIST_LIMIT,
                      assertThrows(VonWireException.class,
                                   () -> VonWire.scan(ghostEntries(VonWireConverter.MAX_GHOSTS + 1))).kind());
     }
 
     @Test
-    void theScanAllowsAFewUnknownFieldsButNotMany() throws IOException {
-        var out = new ByteArrayOutputStream();
-        var coded = CodedOutputStream.newInstance(out);
-        for (int i = 0; i < VonWire.MAX_UNKNOWN_FIELDS; i++) {
-            coded.writeUInt32(200 + i, 1);
+    void theSameListSentTwiceInOneMessageIsRefusedNotMerged() throws IOException {
+        // Protobuf would merge the two occurrences of VonMessage.ghosts into one list of 1200 entries; splitting
+        // 600 + 600 must not get past a limit of 1024.
+        var items = new byte[600 * 2];
+        for (int i = 0; i < 600; i++) {
+            items[2 * i] = 0x0A;
         }
-        coded.flush();
-        VonWire.scan(out.toByteArray());
-        coded.writeUInt32(300, 1);
-        coded.flush();
-        var tooMany = out.toByteArray();
-        assertEquals(VonWireException.Kind.LIST_LIMIT, assertThrows(VonWireException.class, () -> VonWire.scan(tooMany)).kind());
+        var twice = new ByteArrayOutputStream();
+        twice.writeBytes(lengthDelimited((9 << 3) | 2, items));
+        twice.writeBytes(lengthDelimited((9 << 3) | 2, items));
+        var body = lengthDelimited(0x0A, twice.toByteArray());
+        assertEquals(VonWireException.Kind.MALFORMED, assertThrows(VonWireException.class, () -> VonWire.scan(body)).kind());
+    }
+
+    @Test
+    void aSingularFieldMayNotOccurTwiceInOneMessage() throws IOException {
+        // Two occurrences of VonMessage.type: legal protobuf (the last wins), but no encoder sends it.
+        var twice = lengthDelimited(0x0A, new byte[] {0x0A, 1, 'a', 0x0A, 1, 'b'});
+        assertEquals(VonWireException.Kind.MALFORMED, assertThrows(VonWireException.class, () -> VonWire.scan(twice)).kind());
+        // Different fields of one message, and one entry of a list, are not repeats.
+        VonWire.scan(ghostEntries(1));
+        // A repeated message-typed singular field, here VonEnvelope.von_message, is also refused.
+        var envelopeTwice = new ByteArrayOutputStream();
+        envelopeTwice.writeBytes(lengthDelimited(0x0A, new byte[0]));
+        envelopeTwice.writeBytes(lengthDelimited(0x0A, new byte[0]));
+        assertEquals(VonWireException.Kind.MALFORMED,
+                     assertThrows(VonWireException.class, () -> VonWire.scan(envelopeTwice.toByteArray())).kind());
+    }
+
+    @Test
+    void aKnownFieldWithTheWrongWireTypeIsSkippedNotCounted() throws IOException {
+        // VonGhostList.items is field 1, length-delimited. Sent as a varint (tag 0x08) it is an unknown field to
+        // the parser, so 2000 of them are neither counted against the limit nor built.
+        var items = new byte[2000 * 2];
+        for (int i = 0; i < 2000; i++) {
+            items[2 * i] = 0x08;
+            items[2 * i + 1] = 1;
+        }
+        var body = lengthDelimited(0x0A, lengthDelimited((9 << 3) | 2, items));
+        VonWire.scan(body);
+        var decoded = VonWire.decode(withValidType(body));
+        assertEquals(0, decoded.ghosts().size());
+    }
+
+    /** The same envelope with a valid type and ids in the message, so that the converter accepts it. */
+    private static byte[] withValidType(byte[] envelopeWithGhosts) throws IOException {
+        // Field 9 (ghosts) is already inside the message; add type and ids as extra top-level message content.
+        var parsed = VonEnvelope.parseFrom(envelopeWithGhosts);
+        return parsed.toBuilder().setVonMessage(parsed.getVonMessage().toBuilder()
+                                                      .setType("GhostSync")
+                                                      .setSourceBubbleId(VonWireTestData.A.toString())
+                                                      .setTargetBubbleId(VonWireTestData.A.toString()))
+                     .build().toByteArray();
+    }
+
+    @Test
+    void aRepeatedFieldWithNoRegisteredLimitFailsLoudly() throws IOException {
+        // ListValue.values is a repeated message field that LIST_LIMITS does not know.
+        var body = lengthDelimited(0x0A, new byte[0]);
+        var ex = assertThrows(IllegalStateException.class,
+                              () -> VonWire.scan(body, com.google.protobuf.ListValue.getDescriptor()));
+        assertTrue(ex.getMessage().contains("ListValue.values"), ex.getMessage());
     }
 
     // ---- nesting ----
@@ -250,7 +343,7 @@ class VonWireDecoderTest {
     }
 
     @Test
-    void aHundredThousandNestedGroupsAreRejectedWithoutOverflowingTheStack() {
+    void fiftyThousandNestedGroupsAreRejectedWithoutOverflowingTheStack() {
         assertEquals(VonWireException.Kind.MALFORMED, rejected(deeplyNestedGroups(50_000)).kind());
     }
 
@@ -386,5 +479,93 @@ class VonWireDecoderTest {
         for (int i = 1; i < timeouts.size(); i++) {
             assertEquals(timeouts.get(i - 1) - 1_000, timeouts.get(i), "each read leaves one second less");
         }
+    }
+
+    // ---- deadline arithmetic ----
+
+    /** A stream that first moves the clock back an hour, as an NTP step would, then delivers one byte per read. */
+    private static final class BackwardStepStream extends InputStream {
+        private final InputStream inner;
+        private final TestClock clock;
+        private boolean stepped;
+
+        BackwardStepStream(byte[] bytes, TestClock clock) {
+            this.inner = new ByteArrayInputStream(bytes);
+            this.clock = clock;
+        }
+
+        @Override
+        public int read() throws IOException {
+            return inner.read();
+        }
+
+        @Override
+        public int read(byte[] buffer, int off, int len) throws IOException {
+            if (!stepped) {
+                stepped = true;
+                clock.setTime(clock.currentTimeMillis() - 3_600_000L);
+            }
+            return inner.read(buffer, off, Math.min(1, len));
+        }
+    }
+
+    @Test
+    void aClockThatStepsBackwardNeverRaisesTheReadTimeoutAboveTheDeadline() throws IOException {
+        var clock = new TestClock(10_000_000L);
+        var timeouts = new ArrayList<Integer>();
+        var decoded = VonWire.readFrame(new BackwardStepStream(validFrame(), clock), clock, 10_000, timeouts::add);
+        assertEquals("Leave", decoded.type());
+        assertTrue(timeouts.size() > 3, "the timeout is set before every read");
+        for (int t : timeouts) {
+            assertTrue(t <= 10_000, "read timeout " + t + " exceeds the 10 s deadline");
+        }
+    }
+
+    @Test
+    void aDeadlineSoLargeThatItWouldOverflowIsAcceptedAsNeverExpiring() throws IOException {
+        var clock = new TestClock(5_000L);
+        var timeouts = new ArrayList<Integer>();
+        var decoded = VonWire.readFrame(new SlowStream(validFrame(), clock, 0), clock, Long.MAX_VALUE, timeouts::add);
+        assertEquals("Leave", decoded.type(), "now + Long.MAX_VALUE must not wrap to a deadline in the past");
+        assertEquals(Integer.MAX_VALUE, timeouts.get(0));
+    }
+
+    @Test
+    void aSocketTimeoutInsideAFrameWithADeadlineIsTooSlow() {
+        var stalls = new InputStream() {
+            private boolean first = true;
+
+            @Override
+            public int read() {
+                if (first) {
+                    first = false;
+                    return 0;
+                }
+                throw new IllegalStateException("only the first byte is read singly");
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) throws IOException {
+                throw new java.net.SocketTimeoutException("Read timed out");
+            }
+        };
+        var ex = assertThrows(VonWireException.class, () -> VonWire.readFrame(stalls, new TestClock(0L), 10_000, null));
+        assertEquals(VonWireException.Kind.TOO_SLOW, ex.kind());
+        // Without a deadline the caller's own timeout is passed through unchanged.
+        var plain = new InputStream() {
+            private boolean first = true;
+
+            @Override
+            public int read() {
+                first = false;
+                return 0;
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) throws IOException {
+                throw new java.net.SocketTimeoutException("Read timed out");
+            }
+        };
+        assertThrows(java.net.SocketTimeoutException.class, () -> VonWire.readFrame(plain));
     }
 }

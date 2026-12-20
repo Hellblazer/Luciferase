@@ -14,7 +14,7 @@ import "lucien/ghost.proto";
 // This replaces Java serialization on the von/transport socket. Every message is a closed schema:
 // no Any, no bytes that carry a serialized object, no open-ended Object field. Frames are a 4-byte
 // big-endian length followed by one serialized VonEnvelope (see SocketServer/SocketClient); the
-// receiver rejects a declared length over 512 KiB before it allocates.
+// receiver rejects a declared length over VonWire.MAX_FRAME_BYTES (256 KiB) before it allocates.
 //
 // Presence rules: every field the Java records allow to be null is declared `optional` (strings,
 // boxed numbers) or is a message-typed field, so null and the zero value stay distinct on the wire.
