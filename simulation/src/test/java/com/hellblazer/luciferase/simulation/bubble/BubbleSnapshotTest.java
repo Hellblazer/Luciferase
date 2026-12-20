@@ -427,6 +427,23 @@ class BubbleSnapshotTest {
         }
     }
 
+    /** Zero of both signs on one axis: the box is the degenerate range at zero whichever record comes first, and holds both. */
+    @Test
+    void positiveAndNegativeZeroOnOneAxisGiveABoxThatHoldsBoth() {
+        for (boolean negativeFirst : new boolean[] { true, false }) {
+            var negative = record("negative-zero", -0.0f, 5f, 5f);
+            var positive = record("positive-zero", 0.0f, 5f, 5f);
+            var records = negativeFirst ? List.of(negative, positive) : List.of(positive, negative);
+            var box = BubbleSnapshot.of(records, 45f).entityBox();
+            assertFalse(box.empty(), "negativeFirst " + negativeFirst);
+            assertTrue(box.min().x == 0f, "min x is zero of either sign, negativeFirst " + negativeFirst);
+            assertTrue(box.max().x == 0f, "max x is zero of either sign, negativeFirst " + negativeFirst);
+            assertTrue(box.contains(-0.0f, 5f, 5f), "holds -0.0, negativeFirst " + negativeFirst);
+            assertTrue(box.contains(0.0f, 5f, 5f), "holds 0.0, negativeFirst " + negativeFirst);
+            assertEquals(0.0, box.distance(0.0f, 5f, 5f), "negativeFirst " + negativeFirst);
+        }
+    }
+
     @Test
     void theEntityBoxOfOneRecordIsThatPointAndOfNoRecordsIsEmpty() {
         var one = BubbleSnapshot.of(List.of(record("only", 3f, -4f, 5f)), 45f).entityBox();

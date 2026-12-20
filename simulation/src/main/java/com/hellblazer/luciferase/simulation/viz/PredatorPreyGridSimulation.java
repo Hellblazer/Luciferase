@@ -51,6 +51,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Predator/prey simulation on a partition grid with live bubble splits and sibling collapses.
@@ -86,7 +87,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  *       position, not a velocity, not an owner.</li>
  *   <li><b>Apply</b>: positions and velocities are written, and an entity whose new position is in another leaf
  *       moves, with its record, to that leaf (the accountant is asked first). A non-finite new position or velocity is
- *       refused: the entity keeps its old state and its id is logged once, so one bad value costs one entity's move.</li>
+ *       refused: the entity keeps its old state, the refusal is counted ({@link #movesRefusedNonFinite()}) and its id is
+ *       logged once at error, so one bad value costs one entity's move.</li>
  *   <li><b>Topology</b>: split and collapse checks.</li>
  * </ol>
  * Every entity therefore senses the state at the start of the tick, whichever entity or leaf is visited first, and
@@ -102,6 +104,8 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     /** Ids of the entities whose non-finite move has been logged already (once per entity). */
     private final java.util.Set<String> nonFiniteLogged = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private final AtomicLong movesRefusedNonFinite = new AtomicLong();
 
     /** The world edge the herd waypoints, herd spread and spawn margin below were tuned for. */
     private static final float      REFERENCE_WORLD  = 100f;
@@ -338,6 +342,12 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     public long currentTick() { return tick; }
 
+    /**
+     * The moves the apply phase has refused because the behaviour returned a non-finite velocity (or the move gave
+     * a non-finite position), counted over the whole run, once per entity per tick. Each is a bug in a behaviour.
+     */
+    public long movesRefusedNonFinite() { return movesRefusedNonFinite.get(); }
+
     public int splitsSucceeded() { return splitsOk.get(); }
 
     public int splitsFailed() { return splitsFailed.get(); }
@@ -456,7 +466,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
             if (entities != null) {
                 records.sort(entities);
             }
-            snapshots.add(new Snapshot(bubble, BubbleSnapshot.ofOwned(records, cellSide)));
+            snapshots.add(new Snapshot(bubble, BubbleSnapshot.forBubble(bubble.id(), records, cellSide)));
         }
         // Every snapshot was built, so none refused a position or a velocity. Only now does the tick count and every
         // bubble take its entity box, so a tick whose snapshot phase throws changes neither the counter nor any box
@@ -559,8 +569,9 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
             // A behaviour returned a NaN or infinite velocity (or the move overflowed): the entity keeps its old
             // position and velocity, so the bad value costs this entity its move and not the run. The snapshot of
             // the next tick would otherwise refuse the record and every later tick would throw.
+            movesRefusedNonFinite.incrementAndGet();
             if (nonFiniteLogged.add(id)) {
-                log.warn("Entity {} refused a non-finite move at tick {}: position {} -> {}, velocity {} -> {}; it keeps "
+                log.error("Entity {} refused a non-finite move at tick {}: position {} -> {}, velocity {} -> {}; it keeps "
                          + "its old state (logged once for this entity)", id, tick, position, newPosition, record.velocity(),
                          newVelocity);
             }

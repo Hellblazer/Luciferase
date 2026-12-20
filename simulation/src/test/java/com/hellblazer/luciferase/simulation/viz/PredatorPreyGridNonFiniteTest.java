@@ -80,11 +80,11 @@ class PredatorPreyGridNonFiniteTest {
         return all;
     }
 
-    /** The ids of the {@code count} prey with the smallest ids: seeded, so the same entities on every run. */
-    private static Set<String> somePrey(PredatorPreyGridSimulation sim, int count) {
+    /** The ids of the {@code count} entities of {@code type} with the smallest ids: seeded, so the same entities on every run. */
+    private static Set<String> some(PredatorPreyGridSimulation sim, EntityType type, int count) {
         var ids = new TreeSet<String>();
         for (var r : recordsById(sim).values()) {
-            if (r.type() == EntityType.PREY) {
+            if (r.type() == type) {
                 ids.add(r.id());
             }
         }
@@ -98,30 +98,33 @@ class PredatorPreyGridNonFiniteTest {
     }
 
     /**
-     * Runs the seeded SMALL simulation with {@code bad} injected as the new velocity of {@code victimCount} prey from
-     * tick 3, and checks what the bad values cost.
+     * Runs the seeded SMALL simulation with each of {@code bads} injected as the new velocity of one entity of
+     * {@code type} (the entities of that type with the smallest ids) from tick 3, and checks what the bad values cost.
      */
-    private static void run(Vector3f[] bads) {
+    private static void run(EntityType type, Vector3f[] bads) {
         var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(PredatorPreyGridSimulation.class);
         var appender = new ListAppender<ILoggingEvent>();
         appender.start();
         logger.addAppender(appender);
         try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
             int entities = sim.probe().accountantTotal();
-            var chosen = new ArrayList<>(somePrey(sim, bads.length));
+            var chosen = new ArrayList<>(some(sim, type, bads.length));
             var victims = new HashMap<String, Vector3f>();
             for (int i = 0; i < bads.length; i++) {
                 victims.put(chosen.get(i), bads[i]);
             }
-            sim.bindBehavior(EntityType.PREY, new Poison(sim.behaviorFor(EntityType.PREY), victims));
+            sim.bindBehavior(type, new Poison(sim.behaviorFor(type), victims));
 
             var frozen = new HashMap<String, EnhancedBubble.EntityRecord>();
             int moved = 0;
             int others = 0;
             for (int t = 1; t <= TICKS; t++) {
                 var before = recordsById(sim);
+                long refusedBefore = sim.movesRefusedNonFinite();
                 assertDoesNotThrow(sim::tick, "tick " + t);
                 var after = recordsById(sim);
+                assertEquals(t >= POISON_FROM ? bads.length : 0, sim.movesRefusedNonFinite() - refusedBefore,
+                             "refusals counted at tick " + t);
 
                 var probe = sim.probe();
                 assertTrue(probe.consistent(), "totals are consistent at tick " + t + ": " + probe);
@@ -151,11 +154,14 @@ class PredatorPreyGridNonFiniteTest {
             assertTrue(others > 0);
             assertEquals(others, moved, "every other entity moved on every tick from the first bad value on");
 
-            // One line per entity, not one per tick.
+            assertEquals((long) bads.length * (TICKS - POISON_FROM + 1), sim.movesRefusedNonFinite(),
+                         "every refusal is counted, once per entity per tick");
+
+            // One line per entity, not one per tick, at error.
             for (var id : victims.keySet()) {
                 var lines = appender.list.stream()
                                          .filter(e -> e.getFormattedMessage().contains(id))
-                                         .filter(e -> e.getLevel().isGreaterOrEqual(Level.WARN))
+                                         .filter(e -> e.getLevel() == Level.ERROR)
                                          .toList();
                 assertEquals(1, lines.size(), id + " is logged once over " + (TICKS - POISON_FROM + 1) + " bad ticks: " + lines);
             }
@@ -166,17 +172,31 @@ class PredatorPreyGridNonFiniteTest {
 
     @Test
     void aNaNVelocityCostsOneEntityItsMoveAndNothingElse() {
-        run(new Vector3f[] { new Vector3f(Float.NaN, 1f, 1f) });
+        run(EntityType.PREY, new Vector3f[] { new Vector3f(Float.NaN, 1f, 1f) });
     }
 
     @Test
     void anInfiniteVelocityCostsOneEntityItsMoveAndNothingElse() {
-        run(new Vector3f[] { new Vector3f(1f, Float.POSITIVE_INFINITY, 1f) });
+        run(EntityType.PREY, new Vector3f[] { new Vector3f(1f, Float.POSITIVE_INFINITY, 1f) });
     }
 
     @Test
     void severalBadEntitiesAreEachLoggedOnceAndTheRestKeepMoving() {
-        run(new Vector3f[] { new Vector3f(Float.NaN, Float.NaN, Float.NaN), new Vector3f(Float.NEGATIVE_INFINITY, 0f, 0f),
-                             new Vector3f(0f, 0f, Float.POSITIVE_INFINITY) });
+        run(EntityType.PREY, new Vector3f[] { new Vector3f(Float.NaN, Float.NaN, Float.NaN),
+                                              new Vector3f(Float.NEGATIVE_INFINITY, 0f, 0f),
+                                              new Vector3f(0f, 0f, Float.POSITIVE_INFINITY) });
+    }
+
+    /**
+     * A predator has no herd, so nothing steers its velocity after the behaviour. An infinite component makes the new
+     * position infinite on that axis, which {@code reflect} clamps to the world's edge; the position is finite and
+     * only the velocity (which reflect leaves infinite) is bad. So only the velocity half of the apply guard stops this
+     * one: a guard on the position alone lets it through, and the next tick's snapshot refuses the record.
+     */
+    @Test
+    void anInfiniteVelocityOnAnEntityWithNoHerdIsStoppedByTheVelocityCheckAlone() {
+        run(EntityType.PREDATOR, new Vector3f[] { new Vector3f(Float.POSITIVE_INFINITY, 0f, 0f) });
+        run(EntityType.PREDATOR, new Vector3f[] { new Vector3f(0f, Float.NEGATIVE_INFINITY, 0f),
+                                                  new Vector3f(1f, 1f, Float.POSITIVE_INFINITY) });
     }
 }

@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -46,7 +47,7 @@ class EnhancedBubbleEntityBoxTest {
 
     /** Takes a snapshot of the bubble's records the way the demo's tick does, and hands it to the bubble. */
     private static BubbleSnapshot snapshot(EnhancedBubble bubble) {
-        var snapshot = BubbleSnapshot.ofOwned(bubble.getAllEntityRecords(), 45f);
+        var snapshot = BubbleSnapshot.forBubble(bubble.id(), bubble.getAllEntityRecords(), 45f);
         bubble.recordSnapshot(snapshot);
         return snapshot;
     }
@@ -176,6 +177,63 @@ class EnhancedBubbleEntityBoxTest {
             var box = b.entityBox();
             assertEquals(new Point3f(10f, 10f, 10f), box.min(), "Cartesian: the least position on each axis");
             assertEquals(new Point3f(60f, 20f, 90f), box.max(), "Cartesian: the greatest position on each axis");
+        }
+    }
+
+    /** Several records on the extreme of one face, others strictly inside: the face is where they all are, and all are inside. */
+    @Test
+    void severalRecordsSharingTheExtremeCoordinateOfAFaceGiveThatFace() {
+        try (var b = bubble()) {
+            b.putRecord(record("min-a", 10f, 40f, 40f));
+            b.putRecord(record("min-b", 10f, 50f, 60f));
+            b.putRecord(record("min-c", 10f, 41f, 70f));
+            b.putRecord(record("max-a", 90f, 45f, 45f));
+            b.putRecord(record("max-b", 90f, 55f, 65f));
+            b.putRecord(record("inside", 50f, 48f, 52f));
+            var snapshot = snapshot(b);
+
+            var box = b.entityBox();
+            assertEquals(new Point3f(10f, 40f, 40f), box.min());
+            assertEquals(new Point3f(90f, 55f, 70f), box.max());
+            for (var r : snapshot.records()) {
+                var p = r.position();
+                assertTrue(box.contains(p.x, p.y, p.z), r.id());
+            }
+        }
+    }
+
+    @Test
+    void aSnapshotFromAnotherBubbleIsRefusedNamingBothIdsAndTheBoxIsUnchanged() {
+        try (var b = bubble(); var other = bubble()) {
+            b.putRecord(record("a", 10f, 10f, 10f));
+            other.putRecord(record("z", 300f, 300f, 300f));
+            snapshot(b);
+            var before = b.entityBox();
+
+            var foreign = BubbleSnapshot.forBubble(other.id(), other.getAllEntityRecords(), 45f);
+            var refused = assertThrows(IllegalArgumentException.class, () -> b.recordSnapshot(foreign));
+            assertTrue(refused.getMessage().contains(b.id().toString()) && refused.getMessage().contains(other.id().toString()),
+                       "names both ids: " + refused.getMessage());
+            assertSame(before, b.entityBox(), "the box is unchanged");
+            assertEquals(b.id(), BubbleSnapshot.forBubble(b.id(), b.getAllEntityRecords(), 45f).ownerId());
+        }
+    }
+
+    @Test
+    void aSnapshotMadeFromABareListOfRecordsIsRefusedAndTheBoxIsUnchanged() {
+        try (var b = bubble()) {
+            b.putRecord(record("a", 10f, 10f, 10f));
+            snapshot(b);
+            var before = b.entityBox();
+            b.putRecord(record("b", 70f, 70f, 70f));
+
+            for (var bare : new BubbleSnapshot[] { BubbleSnapshot.of(b.getAllEntityRecords(), 45f),
+                                                   BubbleSnapshot.ofOwned(b.getAllEntityRecords(), 45f) }) {
+                assertNull(bare.ownerId());
+                var refused = assertThrows(IllegalArgumentException.class, () -> b.recordSnapshot(bare));
+                assertTrue(refused.getMessage().contains(b.id().toString()), "names the bubble: " + refused.getMessage());
+                assertSame(before, b.entityBox(), "the box is unchanged");
+            }
         }
     }
 

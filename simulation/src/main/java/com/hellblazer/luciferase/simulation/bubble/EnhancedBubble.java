@@ -230,14 +230,16 @@ public class EnhancedBubble implements AutoCloseable {
      * The entity box of this bubble: the tight axis-aligned box, in Cartesian coordinates, around the positions of
      * the entities it owned when its last snapshot was taken (RDR-024 step 2; the entity box is a term of the RDR).
      * <p>
-     * <b>Fixed between snapshots.</b> The box is computed at the snapshot, from the snapshot's positions, and
-     * does not follow a move, an add, a take or a split that happens afterwards; it changes only when
-     * {@link #recordSnapshot} is called with the next snapshot. A reader sees the box of the start of the tick whatever
-     * phase the tick is in.
+     * <b>It is the box taken at this bubble's last snapshot, and nothing newer.</b> It is computed at the snapshot,
+     * from the snapshot's positions, and does not follow a move, an add, a take or a split that happens afterwards;
+     * it changes only when {@link #recordSnapshot} is called with the next snapshot. In the demo's tick that is
+     * once, at the start of the tick, so after the tick's apply phase the box lags the positions by one tick.
      * <p>
-     * <b>Empty is a value.</b> A bubble that owned nothing at its last snapshot, and a bubble that has not yet been
-     * snapshotted, has {@link EntityBox#EMPTY}: {@code empty()} is true and the call neither returns null nor
-     * throws.
+     * <b>EMPTY does not always mean "owns nothing".</b> The box is {@link EntityBox#EMPTY} (it is never null, and
+     * this call never throws) in three cases: the bubble owned nothing at its last snapshot; no snapshot of it has
+     * been taken yet; and it is a leaf made by a split or collapse, which has no snapshot until the next tick's
+     * snapshot phase even though it already holds entities. A reader that runs outside the tick's phases (a tick
+     * hook, a frame publisher) must not read EMPTY as "this bubble owns nothing": compare {@link #entityCount()}.
      * <p>
      * <b>Not {@link #bounds()}.</b> {@code bounds()} is a box in RDG coordinates, which is skewed in Cartesian
      * space, and is rebuilt from the live positions on read; its values and readers are unchanged by this method.
@@ -250,15 +252,22 @@ public class EnhancedBubble implements AutoCloseable {
     }
 
     /**
-     * Takes the entity box of {@code snapshot}, which is a snapshot of this bubble's records, as this bubble's
-     * entity box until the next call. The snapshot itself is not kept: a caller that needs it later holds it.
-     * A snapshot that could not be built (a record with a non-finite position or velocity makes the build throw)
-     * never reaches this method, so the previous box stays.
+     * Takes the entity box of {@code snapshot} as this bubble's entity box until the next call. The snapshot itself
+     * is not kept: a caller that needs it later holds it. A snapshot that could not be built (a record with a
+     * non-finite position or velocity makes the build throw) never reaches this method, so the previous box stays.
      *
-     * @param snapshot a snapshot of this bubble's records
+     * @param snapshot a snapshot of this bubble's records, made with {@link BubbleSnapshot#forBubble}
+     * @throws IllegalArgumentException if the snapshot was taken from another bubble, or from a bare list of records
+     *                                  and so from no bubble; the box is unchanged
      */
     public void recordSnapshot(BubbleSnapshot snapshot) {
-        entityBox = Objects.requireNonNull(snapshot, "snapshot").entityBox();
+        Objects.requireNonNull(snapshot, "snapshot");
+        if (!id.equals(snapshot.ownerId())) {
+            throw new IllegalArgumentException("Bubble " + id + " was given a snapshot taken from "
+                                               + (snapshot.ownerId() == null ? "no bubble (a bare list of records)"
+                                                                             : "bubble " + snapshot.ownerId()));
+        }
+        entityBox = snapshot.entityBox();
     }
 
     /**
