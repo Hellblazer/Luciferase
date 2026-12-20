@@ -28,12 +28,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Test suite for HeapMonitor - memory leak detection.
- * <p>
- * The tests that count snapshots in a sleep window or depend on how much heap the collector leaves
- * ({@code testSnapshotCollection}, {@code testMultipleSnapshots}, {@code testStableMemory},
- * {@code testGrowingMemory}, {@code testGrowthRate}) are tagged {@code performance}: they run under
- * {@code -Pperformance}, not in the default build. The others wait for the monitor's first snapshot with a long
- * deadline and assert what the monitor holds then, so a stalled scheduler thread cannot fail them.
+ * The tests that read the heap growth rate or a leak verdict depend on GC behavior and carry the
+ * performance tag ({@code testStableMemory}, {@code testGrowingMemory}, {@code testGrowthRate}); the others wait
+ * for snapshots by polling (10 s hang guard), not by sleeping.
  *
  * @author hal.hildebrand
  */
@@ -77,13 +74,17 @@ class HeapMonitorTest {
     }
 
     @Test
-    @Tag("performance")
     void testSnapshotCollection() throws InterruptedException {
         monitor.start(50);
-        Thread.sleep(200);
+        awaitSnapshots(3);
 
         var snapshots = monitor.getSnapshots();
-        assertTrue(snapshots.size() >= 3, "Should have collected at least 3 snapshots in 200ms");
+        assertTrue(snapshots.size() >= 3, "Should have collected at least 3 snapshots");
+        for (var snapshot : snapshots) {
+            assertTrue(snapshot.heapUsage() > 0, "Each snapshot records the heap in use");
+        }
+        assertTrue(monitor.getPeakMemory() >= snapshots.stream().mapToLong(m -> m.heapUsage()).max().getAsLong(),
+                   "The peak covers every snapshot taken");
     }
 
     @Test
@@ -167,10 +168,9 @@ class HeapMonitorTest {
     }
 
     @Test
-    @Tag("performance")
     void testMultipleSnapshots() throws InterruptedException {
         monitor.start(50);
-        Thread.sleep(250);
+        awaitSnapshots(4);
 
         var snapshots = monitor.getSnapshots();
         assertTrue(snapshots.size() >= 4, "Should have multiple snapshots");

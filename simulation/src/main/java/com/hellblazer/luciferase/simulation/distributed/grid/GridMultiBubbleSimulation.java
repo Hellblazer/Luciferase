@@ -185,7 +185,7 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
             initializeVelocities();
 
             tickTask = scheduler.scheduleAtFixedRate(
-                this::tick,
+                this::runTick,
                 0,
                 DEFAULT_TICK_INTERVAL_MS,
                 TimeUnit.MILLISECONDS
@@ -459,11 +459,24 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
     }
 
     /**
-     * Run one tick now, on the calling thread. {@link #start()} schedules this at a fixed rate; a test drives it
-     * directly to get a reproducible number of ticks without a timer or a sleep. It does not start the simulation
-     * and does not give the entities their initial velocities ({@code start()} does).
+     * Run one tick now, on the calling thread. A test drives this to get a reproducible number of ticks without a
+     * timer or a sleep. It does not start the simulation and does not give the entities their initial velocities
+     * ({@code start()} does).
+     * <p>
+     * It must not be called while the simulation is started: the scheduler's ticks and this one would overlap, and a
+     * tick is not written to run concurrently with another.
+     *
+     * @throws IllegalStateException if the simulation is running
      */
     void tick() {
+        if (running.get()) {
+            throw new IllegalStateException("tick() is for a simulation that is not started; the scheduler is ticking it");
+        }
+        runTick();
+    }
+
+    /** One tick; {@link #start()} schedules this at a fixed rate and {@link #tick()} runs it once. */
+    private void runTick() {
         try {
             long startNs = clock.nanoTime();
             float deltaTime = DEFAULT_TICK_INTERVAL_MS / 1000.0f;

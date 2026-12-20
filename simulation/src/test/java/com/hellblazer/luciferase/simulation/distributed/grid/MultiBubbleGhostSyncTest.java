@@ -12,6 +12,7 @@ import com.hellblazer.luciferase.simulation.config.WorldBounds;
 import com.hellblazer.luciferase.simulation.ghost.GhostBoundarySync;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -27,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * @author hal.hildebrand
  */
+@Timeout(60)
 class MultiBubbleGhostSyncTest {
 
     private static final Logger log = LoggerFactory.getLogger(MultiBubbleGhostSyncTest.class);
@@ -415,6 +417,35 @@ class MultiBubbleGhostSyncTest {
         assertTrue(finalGhosts > 0, "Moving to boundary should create ghosts");
 
         log.info("testGhostUpdateOnEntityMove: initial={}, final={}", initialGhosts, finalGhosts);
+    }
+
+    /** The scheduled path: start() ticks on its own thread and the ghost appears; nothing here depends on how fast. */
+    @Test
+    void testTimerDrivenTicksFormGhosts() throws InterruptedException {
+        simulation = new GridMultiBubbleSimulation(GridConfiguration.DEFAULT_2X2, 0, new WorldBounds(0f, 400f));
+        simulation.getBubble(new BubbleCoordinate(0, 0)).addEntity("timer-entity", new Point3f(95f, 50f, 50f), null);
+
+        simulation.start();
+        var deadline = System.nanoTime() + 10_000_000_000L;
+        while (simulation.getGhostCount() == 0 && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        simulation.stop();
+
+        assertTrue(simulation.getGhostCount() > 0, "the scheduled ticks should form a ghost for an entity near the boundary");
+    }
+
+    /** tick() is for a simulation that is not started: with the scheduler ticking, a driven tick would overlap it. */
+    @Test
+    void testTickIsRefusedWhileTheSimulationIsStarted() {
+        simulation = new GridMultiBubbleSimulation(GridConfiguration.DEFAULT_2X2, 0, new WorldBounds(0f, 400f));
+        simulation.start();
+        try {
+            assertThrows(IllegalStateException.class, () -> simulation.tick());
+        } finally {
+            simulation.stop();
+        }
+        assertDoesNotThrow(() -> simulation.tick(), "once stopped it can be driven again");
     }
 
     /** Drive {@code ticks} ticks on this thread: no timer, no sleeping (a tick is one ghost bucket). */
