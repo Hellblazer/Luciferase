@@ -1905,29 +1905,16 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         for (ID entityId : parentEntities) {
             Point3f entityPos = entityManager.getEntityPosition(entityId);
             if (entityPos != null) {
-                // Find which of the 8 children contains this entity
-                boolean assigned = false;
-                for (int childIndex = 0; childIndex < children.length; childIndex++) {
-                    Tet child = children[childIndex];
-                    if (child.contains(entityPos)) {
-                        TetreeKey<? extends TetreeKey<?>> childTetIndex = childIndices[childIndex];
-                        childEntityMap.computeIfAbsent(childTetIndex, k -> new ArrayList<>()).add(entityId);
-                        assigned = true;
-                        break;
-                    }
-                }
-
-                if (!assigned) {
-                    // Fallback: use locate method if direct containment fails
-                    Tet childTet = locate(entityPos, childLevel);
-                    childEntityMap.computeIfAbsent(childTet.tmIndex(), k -> new ArrayList<>()).add(entityId);
-                }
+                childEntityMap.computeIfAbsent(childContaining(children, childIndices, entityPos, childLevel),
+                                               k -> new ArrayList<>()).add(entityId);
             }
         }
 
         // Load-balancing declines a split that wouldn't redistribute; the 2:1-balance geometric path proceeds so
         // the finer child cell exists to satisfy the constraint against a finer neighbour (Luciferase-7gnh2).
         if (childEntityMap.size() == 1 && !forceGeometric) {
+            // The insert path uses this record to avoid asking again until the count doubles or another child appears
+            parentNode.recordDeclinedSplit(childEntityMap.keySet().iterator().next());
             return;
         }
 
@@ -1973,6 +1960,34 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
                 parentNode.setChildBit(i);
             }
         }
+    }
+
+    /**
+     * The key of the child of {@code children} that holds {@code position}: the first child that contains it, else the
+     * tetrahedron {@link #locate} finds. A point on a shared face is in more than one child, and the first wins.
+     */
+    private TetreeKey<? extends TetreeKey<?>> childContaining(Tet[] children, TetreeKey<?>[] childIndices,
+                                                              Point3f position, byte childLevel) {
+        for (int childIndex = 0; childIndex < children.length; childIndex++) {
+            if (children[childIndex].contains(position)) {
+                return childIndices[childIndex];
+            }
+        }
+        // Fallback: use locate method if direct containment fails
+        return locate(position, childLevel).tmIndex();
+    }
+
+    @Override
+    protected TetreeKey<? extends TetreeKey<?>> subdivisionChildOf(TetreeKey<? extends TetreeKey<?>> tetIndex,
+                                                                    byte level, Point3f position) {
+        var parentTet = Tet.tetrahedron(tetIndex);
+        var children = new Tet[8];
+        var childIndices = new TetreeKey[8];
+        for (int i = 0; i < 8; i++) {
+            children[i] = parentTet.child(i);
+            childIndices[i] = children[i].tmIndex();
+        }
+        return childContaining(children, childIndices, position, (byte) (level + 1));
     }
 
     @Override

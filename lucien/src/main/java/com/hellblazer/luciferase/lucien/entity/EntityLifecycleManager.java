@@ -707,7 +707,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         }
 
         // Add entity to node
-        var shouldSplit = node.addEntity(entityId);
+        var shouldSplit = node.addEntityKeepingSplitRecord(entityId);
 
         // Track entity location
         core.entityManager().addEntityLocation(entityId, spatialIndex);
@@ -731,28 +731,30 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * Try to split an over-full node, but not on every insert once a split has been declined. A split is declined when
      * every entity maps to the same child cell (the index's load-balancing rule: it would only move them all down a
      * level). Each try rebuilds the redistribution map from all the node's entities, so retrying on every insert into
-     * such a node made n inserts cost O(n^2). The node remembers the count at which the split was declined and the
-     * child the entities mapped to; the next try is when the count has doubled, or once when an entity for another
-     * child arrives (the entity just inserted is the one that can make a second child), so n inserts cost O(log n)
-     * tries. Removal rules are in {@link SpatialNodeImpl#removeEntity}.
+     * such a node made n inserts cost O(n^2). The subdivision records the one child it found when it declines; the
+     * next try is when the entity count has doubled, or once when an entity for another child arrives (the entity just
+     * inserted is the one that can make a second child), so n inserts cost O(log n) tries. Removal rules are in
+     * {@link SpatialNodeImpl#removeEntity}; an entity added by any path but this insert clears the record
+     * ({@link SpatialNodeImpl#addEntity}).
+     *
+     * <p>An index with no node hierarchy has no subdivision to decline, so it keeps no record and pays nothing here.
      */
     private void trySplit(Key spatialIndex, byte level, SpatialNodeImpl<ID> node, Point3f position) {
-        var childLevel = (byte) (level + 1);
-        var declined = node.hasDeclinedSplit();
-        // The new entity's child cell is only needed to compare against a declined split, or to record one
-        Object child = declined && childLevel <= host.maxDepth()
-                       ? callback.calculateSpatialIndex(position, childLevel) : null;
-        if (declined && !node.shouldRetrySplit(child)) {
+        if (!callback.hasNodeHierarchy()) {
+            callback.handleNodeSubdivision(spatialIndex, level, node);
             return;
+        }
+        if (node.hasDeclinedSplit() && level < host.maxDepth()) {
+            // The entity's child cell as the subdivision would assign it, not as locate would: they can differ on a
+            // shared face
+            var child = callback.subdivisionChildOf(spatialIndex, level, position);
+            if (!node.shouldRetrySplit(child)) {
+                return;
+            }
         }
         callback.handleNodeSubdivision(spatialIndex, level, node);
         if (callback.hasChildren(spatialIndex)) {
             node.clearDeclinedSplit();
-        } else {
-            if (child == null && childLevel <= host.maxDepth()) {
-                child = callback.calculateSpatialIndex(position, childLevel);
-            }
-            node.recordDeclinedSplit(child);
         }
     }
 

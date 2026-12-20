@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien;
 
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityIDGenerator;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
@@ -59,6 +60,16 @@ class OverfullNodeSplitTest {
             tries.incrementAndGet();
             super.handleNodeSubdivision(parentMorton, parentLevel, parentNode);
         }
+
+        /** Add an entity to the nodes its bounds intersect, the way a spanning insert does (a bypass of insertAtPosition). */
+        void spanInto(LongEntityID id, Point3f position, EntityBounds bounds, byte level) {
+            entityManager.createOrUpdateEntity(id, "span", position, bounds);
+            insertWithSpanning(id, bounds, level);
+        }
+
+        MortonKey cell(Point3f position, byte level) {
+            return calculateSpatialIndex(position, level);
+        }
     }
 
     /** A Tetree that counts how often the subdivision hook is called. */
@@ -75,6 +86,42 @@ class OverfullNodeSplitTest {
             tries.incrementAndGet();
             super.handleNodeSubdivision(parentTetIndex, parentLevel, parentNode);
         }
+
+        /** Add an entity to the nodes its bounds intersect, the way a spanning insert does (a bypass of insertAtPosition). */
+        void spanInto(LongEntityID id, Point3f position, EntityBounds bounds, byte level) {
+            entityManager.createOrUpdateEntity(id, "span", position, bounds);
+            insertWithSpanning(id, bounds, level);
+        }
+
+        TetreeKey<? extends TetreeKey<?>> cell(Point3f position, byte level) {
+            return calculateSpatialIndex(position, level);
+        }
+
+        TetreeKey<? extends TetreeKey<?>> childOf(Point3f position) {
+            return subdivisionChildOf(cell(position, LEVEL), LEVEL, position);
+        }
+    }
+
+    /**
+     * Two points in the same level-10 tetrahedron that the subdivision puts in different level-11 children, found by
+     * scanning a fixed grid, so the test needs no hand-computed tetrahedron geometry. Neither point is on the
+     * main diagonal, where the tetrahedra meet.
+     */
+    private static Point3f[] tetreePair(CountingTetree tetree) {
+        var base = new Point3f(30f, 10f, 5f);
+        var cell = tetree.cell(base, LEVEL);
+        var baseChild = tetree.childOf(base);
+        for (var x = 7f; x < 2048f; x += 97f) {
+            for (var y = 3f; y < 2048f; y += 89f) {
+                for (var z = 1f; z < 2048f; z += 83f) {
+                    var q = new Point3f(x, y, z);
+                    if (tetree.cell(q, LEVEL).equals(cell) && !tetree.childOf(q).equals(baseChild)) {
+                        return new Point3f[] { base, q };
+                    }
+                }
+            }
+        }
+        throw new AssertionError("no second child found in the cell of " + base);
     }
 
     /** The most tries n inserts into one declined cell may cost: one per doubling plus the first, with slack. */
@@ -155,5 +202,89 @@ class OverfullNodeSplitTest {
         octree.insert(p, LEVEL, "again");
         assertEquals(triesFull + 1, octree.tries.get(),
                      "a node that shrank below half of the declined count tries the split afresh");
+    }
+
+    @Test
+    void tetreeDeclinedNodeSplitsWhenAnEntityForAnotherChildArrives() {
+        var tetree = new CountingTetree(new SequentialLongIDGenerator());
+        var pair = tetreePair(tetree);
+        for (var i = 0; i < 1000; i++) {
+            tetree.insert(pair[0], LEVEL, "e" + i);
+        }
+        var triesBefore = tetree.tries.get();
+        assertFalse(tetree.hasChildren(tetree.cell(pair[0], LEVEL)), "every entity maps to one child, so the split was declined");
+
+        tetree.insert(pair[1], LEVEL, "other");
+
+        assertTrue(tetree.tries.get() > triesBefore, "an entity for a second child must trigger a try at once");
+        assertTrue(tetree.hasChildren(tetree.cell(pair[0], LEVEL)), "the node must have split");
+    }
+
+    @Test
+    void octreeSpanningInsertForAnotherChildClearsTheDeclinedRecord() {
+        var octree = new CountingOctree(new SequentialLongIDGenerator());
+        var a = new Point3f(10f, 10f, 10f);
+        var b = new Point3f(1100f, 10f, 10f); // another level-11 child of the same level-10 cell
+        for (var i = 0; i < 1000; i++) {
+            octree.insert(a, LEVEL, "e" + i);
+        }
+        var cell = octree.cell(a, LEVEL);
+        assertFalse(octree.hasChildren(cell));
+        var triesBefore = octree.tries.get();
+
+        // A spanning add goes straight to node.addEntity: no try, and no comparison with the declined record. The
+        // entity's position is in child B.
+        var spanning = new LongEntityID(5000);
+        octree.spanInto(spanning, b, new EntityBounds(new Point3f(1000f, 5f, 5f), new Point3f(1200f, 15f, 15f)), LEVEL);
+        assertTrue(octree.lookup(a, LEVEL).contains(spanning), "the spanning entity is in the declined node");
+        assertEquals(triesBefore, octree.tries.get(), "a spanning add does not try a split");
+
+        // The next insert for child A would have been suppressed by a record that says everything maps to A
+        octree.insert(a, LEVEL, "next");
+        assertEquals(triesBefore + 1, octree.tries.get(), "the node holds an entity for B, so the split is tried");
+        assertTrue(octree.hasChildren(cell), "and it splits");
+    }
+
+    @Test
+    void tetreeSpanningInsertForAnotherChildClearsTheDeclinedRecord() {
+        var tetree = new CountingTetree(new SequentialLongIDGenerator());
+        var pair = tetreePair(tetree);
+        for (var i = 0; i < 1000; i++) {
+            tetree.insert(pair[0], LEVEL, "e" + i);
+        }
+        var cell = tetree.cell(pair[0], LEVEL);
+        assertFalse(tetree.hasChildren(cell));
+        var triesBefore = tetree.tries.get();
+
+        var q = pair[1];
+        var spanning = new LongEntityID(5000);
+        tetree.spanInto(spanning, q, new EntityBounds(new Point3f(q.x - 1f, q.y - 1f, q.z - 1f),
+                                                      new Point3f(q.x + 1f, q.y + 1f, q.z + 1f)), LEVEL);
+        assertTrue(tetree.lookup(pair[0], LEVEL).contains(spanning), "the spanning entity is in the declined node");
+        assertEquals(triesBefore, tetree.tries.get(), "a spanning add does not try a split");
+
+        tetree.insert(pair[0], LEVEL, "next");
+        assertEquals(triesBefore + 1, tetree.tries.get(), "the node holds an entity for another child, so the split is tried");
+        assertTrue(tetree.hasChildren(cell), "and it splits");
+    }
+
+    @Test
+    void updateIntoAnotherChildTriesTheSplit() {
+        var octree = new CountingOctree(new SequentialLongIDGenerator());
+        var a = new Point3f(10f, 10f, 10f);
+        var b = new Point3f(1100f, 10f, 10f);
+        var ids = new ArrayList<LongEntityID>();
+        for (var i = 0; i < 1000; i++) {
+            ids.add(octree.insert(a, LEVEL, "e" + i));
+        }
+        var cell = octree.cell(a, LEVEL);
+        assertFalse(octree.hasChildren(cell));
+        var triesBefore = octree.tries.get();
+
+        // An update is a remove and an insert at the new position: the insert is the entity for child B
+        octree.updateEntity(ids.get(0), b, LEVEL);
+
+        assertTrue(octree.tries.get() > triesBefore, "the moved entity is for a second child, so the split is tried");
+        assertTrue(octree.hasChildren(cell), "and it splits");
     }
 }

@@ -464,6 +464,8 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
         // proceeds anyway: it must create the finer child cell so the boundary is one level finer, even though the
         // entities just move down one level into a single child (Luciferase-7gnh2).
         if (childEntityMap.size() == 1 && !forceGeometric) {
+            // The insert path uses this record to avoid asking again until the count doubles or another child appears
+            parentNode.recordDeclinedSplit(childEntityMap.keySet().iterator().next());
             return;
         }
 
