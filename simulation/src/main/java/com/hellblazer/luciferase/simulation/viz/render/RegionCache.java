@@ -38,12 +38,13 @@ import java.util.stream.Collectors;
  * </ul>
  *
  * <p><strong>Pinned tier cap:</strong> pinned regions live outside Caffeine, so without a bound a client with a
- * large viewport could pin memory without limit. Pinned memory is capped at {@code maxPinnedBytes}, by default
- * {@code maxMemoryBytes}, so the pinned tier alone never holds more than the configured cache size; pinned
- * regions can still push the total past 90% of it, which {@link #emergencyEvict()} answers. {@link #pin} refuses a region that would
- * go past the cap and leaves it in the unpinned tier, where it can be evicted like any other
- * (Luciferase-x1was). Replacing an already pinned region with a rebuild is not refused, so the tier can exceed
- * the cap by the growth of the regions it already holds.
+ * large viewport could pin memory without limit. Pinned memory is capped at {@code maxPinnedBytes}, by default the
+ * 10% of {@code maxMemoryBytes} that the unpinned tier leaves free ({@code CacheConfig.maxPinnedBytes} sets it).
+ * The cap holds on every path that adds to the pinned tier: {@link #pin} refuses a region that would go past it,
+ * and {@link #put} demotes a pinned region to the unpinned tier when its rebuild is larger than the room left, so
+ * {@link #getPinnedMemoryBytes()} never exceeds {@link #getMaxPinnedBytes()}. A refused or demoted region stays
+ * cached and evictable like any other, and is counted once in {@link #getPinsRefused()} until it is pinned
+ * again (Luciferase-x1was).
  *
  * <p><strong>Memory Tracking:</strong>
  * <ul>
@@ -64,6 +65,8 @@ public class RegionCache implements AutoCloseable {
     private final long maxMemoryBytes;
     private final long maxPinnedBytes;
     private final AtomicLong pinsRefused = new AtomicLong();
+    /** Keys refused and not yet pinned: the refusal counter counts a region once, not once per retry. */
+    private final java.util.Set<CacheKey> refusedKeys = ConcurrentHashMap.newKeySet();
     private final Duration ttl;
     private volatile boolean closed;
     private volatile Clock clock = Clock.system(); // For deterministic testing
@@ -74,7 +77,7 @@ public class RegionCache implements AutoCloseable {
     /**
      * Create RegionCache with Caffeine-based LRU eviction.
      *
-     * @param maxMemoryBytes Maximum total memory (90% for unpinned, 10% headroom for pinned)
+     * @param maxMemoryBytes Maximum total memory (90% for unpinned, 10% headroom for pinned, which is also the default pinned cap)
      * @param ttl Time-to-live for unpinned regions (expireAfterAccess)
      */
     public RegionCache(long maxMemoryBytes, Duration ttl) {
@@ -86,18 +89,23 @@ public class RegionCache implements AutoCloseable {
      * eviction can be tested deterministically by advancing virtual time instead of sleeping on the wall clock
      * (Luciferase-h0hk7). Production passes {@link Ticker#systemTicker()}, so behavior is unchanged.
      *
-     * @param maxMemoryBytes Maximum total memory (90% for unpinned, 10% headroom for pinned)
+     * @param maxMemoryBytes Maximum total memory (90% for unpinned, 10% headroom for pinned, which is also the default pinned cap)
      * @param ttl            Time-to-live for unpinned regions (expireAfterAccess)
      * @param ticker         Time source for Caffeine expiry; {@link Ticker#systemTicker()} in production
      */
     public RegionCache(long maxMemoryBytes, Duration ttl, Ticker ticker) {
-        this(maxMemoryBytes, ttl, ticker, maxMemoryBytes);
+        this(maxMemoryBytes, ttl, ticker, defaultMaxPinnedBytes(maxMemoryBytes));
+    }
+
+    /** The pinned cap when none is given: the 10% of the budget the unpinned tier (90%) leaves free. */
+    static long defaultMaxPinnedBytes(long maxMemoryBytes) {
+        return maxMemoryBytes - (long) (maxMemoryBytes * 0.9);
     }
 
     /**
      * Create RegionCache with an explicit bound on pinned memory.
      *
-     * @param maxMemoryBytes Maximum total memory (90% for unpinned, 10% headroom for pinned)
+     * @param maxMemoryBytes Maximum total memory (90% for unpinned, 10% headroom for pinned, which is also the default pinned cap)
      * @param ttl            Time-to-live for unpinned regions (expireAfterAccess)
      * @param ticker         Time source for Caffeine expiry; {@link Ticker#systemTicker()} in production
      * @param maxPinnedBytes Most memory the pinned tier may hold; {@link #pin} refuses past it
@@ -208,8 +216,19 @@ public class RegionCache implements AutoCloseable {
         // pinned. Done under the unpinned map's per-key lock so it serialises with pin() (Luciferase-mz3qi).
         unpinnedCache.asMap().compute(key, (k, old) -> {
             var replacedPinned = pinnedCache.computeIfPresent(k, (pk, oldPinned) -> {
-                pinnedMemoryBytes.addAndGet(region.sizeBytes() - oldPinned.sizeBytes());
-                return region;
+                long delta = region.sizeBytes() - oldPinned.sizeBytes();
+                if (delta <= 0) {
+                    pinnedMemoryBytes.addAndGet(delta);
+                    return region;
+                }
+                if (reservePinnedBytes(delta)) {
+                    return region;
+                }
+                // The rebuild is larger than the room the pinned tier has left. Demote the region: it leaves the
+                // pinned tier and the new version goes to the unpinned tier below, so the cap holds.
+                pinnedMemoryBytes.addAndGet(-oldPinned.sizeBytes());
+                recordRefusal(pk, region);
+                return null;
             });
             return replacedPinned != null ? null : region;
         });
@@ -260,13 +279,10 @@ public class RegionCache implements AutoCloseable {
             // Reserve the bytes before the region becomes visible in the pinned tier, so two pins of different
             // keys cannot both pass the cap check.
             if (!reservePinnedBytes(region.sizeBytes())) {
-                long refused = pinsRefused.incrementAndGet();
-                if (refused == 1 || Long.bitCount(refused) == 1) {   // log the 1st, 2nd, 4th, 8th ... refusal
-                    log.warn("Pinned tier full ({} of {} bytes): region {} LOD {} ({} bytes) stays evictable; {} pins refused",
-                            pinnedMemoryBytes.get(), maxPinnedBytes, k.regionId(), k.lodLevel(), region.sizeBytes(), refused);
-                }
+                recordRefusal(k, region);
                 return region;   // stays in the unpinned tier
             }
+            refusedKeys.remove(k);
             // putIfAbsent: a concurrent pin() of the same key claims it at most once
             if (pinnedCache.putIfAbsent(k, region) == null) {
                 log.debug("Pinned region {} LOD {} ({} bytes)", k.regionId(), k.lodLevel(), region.sizeBytes());
@@ -283,6 +299,17 @@ public class RegionCache implements AutoCloseable {
 
         // Not in the unpinned tier: pinned by a concurrent pin() in the meantime, or not cached
         return pinnedCache.containsKey(key);
+    }
+
+    /** Count a region the pinned tier would not take; once per region until it is pinned. */
+    private void recordRefusal(CacheKey key, CachedRegion region) {
+        if (refusedKeys.add(key)) {
+            long refused = pinsRefused.incrementAndGet();
+            if (Long.bitCount(refused) == 1) {   // log the 1st, 2nd, 4th, 8th ... refusal
+                log.warn("Pinned tier full ({} of {} bytes): region {} LOD {} ({} bytes) stays evictable; {} regions refused",
+                        pinnedMemoryBytes.get(), maxPinnedBytes, key.regionId(), key.lodLevel(), region.sizeBytes(), refused);
+            }
+        }
     }
 
     /** Add {@code bytes} to the pinned total unless that would pass the cap. */
@@ -302,7 +329,7 @@ public class RegionCache implements AutoCloseable {
         return maxPinnedBytes;
     }
 
-    /** Pins {@link #pin} refused because the pinned tier was at its cap. */
+    /** Regions the pinned tier would not take (a pin or a larger rebuild past the cap), each counted once until pinned. */
     public long getPinsRefused() {
         return pinsRefused.get();
     }
@@ -350,6 +377,8 @@ public class RegionCache implements AutoCloseable {
         if (closed) {
             return;
         }
+
+        refusedKeys.remove(key);
 
         // Remove from pinned
         var pinned = pinnedCache.remove(key);
@@ -570,6 +599,7 @@ public class RegionCache implements AutoCloseable {
             closed = true;
             unpinnedCache.invalidateAll();
             pinnedCache.clear();
+            refusedKeys.clear();
             pinnedMemoryBytes.set(0);
             log.info("RegionCache closed");
         }

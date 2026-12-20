@@ -25,12 +25,30 @@ package com.hellblazer.luciferase.simulation.viz.render;
  * These thresholds ensure cache memory stays bounded even when pinned regions
  * temporarily exceed normal limits (e.g., during high-frequency entity updates).
  *
+ * <p>
+ * <b>Pinned cap:</b> regions a viewer is looking at are pinned outside the evicting tier. They are capped at
+ * {@code maxPinnedBytes}; a pin or a rebuild past the cap leaves the region cached but evictable, counted in
+ * {@code /api/metrics} as {@code cache.pinsRefused} (Luciferase-x1was).
+ *
  * @param maxCacheMemoryBytes Maximum cache memory in bytes
+ * @param maxPinnedBytes      Most memory pinned regions may hold; zero or negative means the default, 10% of
+ *                            {@code maxCacheMemoryBytes} (the share the unpinned tier leaves free)
  * @author hal.hildebrand
  */
 public record CacheConfig(
-    long maxCacheMemoryBytes
+    long maxCacheMemoryBytes,
+    long maxPinnedBytes
 ) {
+    /** Cache of the given size with the default pinned cap (10%). */
+    public CacheConfig(long maxCacheMemoryBytes) {
+        this(maxCacheMemoryBytes, 0L);
+    }
+
+    /** The pinned cap in force: {@code maxPinnedBytes} when positive, else 10% of the cache size. */
+    public long effectiveMaxPinnedBytes() {
+        return maxPinnedBytes > 0 ? maxPinnedBytes : RegionCache.defaultMaxPinnedBytes(maxCacheMemoryBytes);
+    }
+
     /**
      * Create default cache configuration for production.
      *
