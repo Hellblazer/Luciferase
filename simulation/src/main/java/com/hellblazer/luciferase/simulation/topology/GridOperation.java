@@ -116,8 +116,11 @@ record BubbleRemoved(UUID bubbleId, EnhancedBubble bubbleSnapshot, TetreeKey<?> 
     @Override
     public boolean undo(TetreeBubbleGrid grid) {
         log.debug("Rolling back: Restoring bubble {} at key {}", bubbleId, key);
-        if (grid.getBubbleById(bubbleId) != null && key.equals(grid.getKeyForBubble(bubbleId))) {
-            return true;   // the splitter or merger put it back itself
+        if (grid.getBubbleById(bubbleId) == bubbleSnapshot && key.equals(grid.getKeyForBubble(bubbleId))) {
+            // This very bubble is already in the grid at its key, so there is nothing to re-add. No rollback path
+            // reaches this today (the splitter and merger rethrow after putting bubbles back, and the executor's
+            // exception handling does not roll back); the check keeps such an undo from reading as a failed re-add.
+            return true;
         }
         try {
             grid.addBubble(bubbleSnapshot, key);

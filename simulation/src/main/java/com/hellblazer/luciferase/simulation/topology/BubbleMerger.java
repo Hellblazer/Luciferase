@@ -1022,7 +1022,7 @@ public class BubbleMerger {
  * @param success          true if merge succeeded
  * @param message          description of result or error
  * @param entitiesBefore   total entity count before merge (bubble1 + bubble2)
- * @param entitiesAfter    entity count after merge (should equal entitiesBefore)
+ * @param entitiesAfter    entity count after merge (entitiesBefore minus duplicatesFound: a duplicate id is held once)
  * @param duplicatesFound  number of duplicate entities detected
  * @param entitiesMoved    number of entities relocated from bubble2 into bubble1
  */

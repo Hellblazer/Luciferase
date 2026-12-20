@@ -573,8 +573,6 @@ class BubbleMergerCollapseTest {
         assertTrue(result.lostEntities().isEmpty());
         assertEquals(1, events.size());
         assertTrue(events.get(0) instanceof CollapseEvent collapse && !collapse.success(), "one failed CollapseEvent");
-        // The merger put the eight children back itself, so the executor's undo of their removals finds them in the grid:
-        // that is a clean undo, not a tiling it had to keep.
         assertFalse(result.tilingChanged(), "every child is back: the tiling is the one before");
         assertCollapseUndone(grid, acct, children, parentTetAtLevel((byte) 2).tmIndex());
     }
