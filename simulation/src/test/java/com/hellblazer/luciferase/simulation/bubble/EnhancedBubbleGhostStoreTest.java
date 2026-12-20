@@ -75,13 +75,16 @@ class EnhancedBubbleGhostStoreTest {
         }
     }
 
+    /** A refused take is not a take: the ghost of the refused id is still held (it is dropped only by a put that succeeds). */
     @Test
-    void aRefusedPutRecordLeavesTheGhostsAlone() {
+    void aRefusedPutRecordLeavesTheGhostOfTheRefusedIdAlone() {
         try (var bubble = bubble()) {
             bubble.putRecord(new EntityRecord("x", new Point3f(1, 1, 1), EntityType.PREY, 0L, new Vector3f(), EntityType.PREY, 42f));
-            holdGhosts(bubble, "y");
+            // The bubble owns x and, as only a duplicate-id state does, holds a ghost of x and of y.
+            holdGhosts(bubble, "x", "y");
             assertThrows(IllegalStateException.class, () -> bubble.putRecord(
                 new EntityRecord("x", new Point3f(2, 2, 2), EntityType.PREY, 0L, new Vector3f(), EntityType.PREY, 42f)));
+            assertTrue(bubble.ghostStore().holds("x"), "the refused put did not take x, so it did not drop the ghost of x");
             assertTrue(bubble.ghostStore().holds("y"));
         }
     }

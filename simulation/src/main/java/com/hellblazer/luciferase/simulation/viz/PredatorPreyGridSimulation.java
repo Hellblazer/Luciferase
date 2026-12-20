@@ -310,6 +310,10 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     private volatile BubbleExchange exchange = new InProcessBubbleExchange();
     /** False only in a test that runs the demo as it ran before step 3b. */
     private volatile boolean ghostsEnabled = true;
+    private final AtomicLong slackBeyondClearance = new AtomicLong();
+    private final AtomicLong advertsFromNonCandidates = new AtomicLong();
+    /** Ids of the bubbles whose slack past the clearance bound has been logged already (once per bubble). */
+    private final java.util.Set<UUID> slackLogged = java.util.concurrent.ConcurrentHashMap.newKeySet();
     /** Ghosts each bubble held after the send phase of the last tick; a bubble of that tick only. */
     private volatile Map<UUID, Integer> ghostsHeld = Map.of();
     /** Ghosts each bubble sent in the send phase of the last tick. */
@@ -488,6 +492,21 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     /** Day 2 counter: the ghosts bubble {@code bubbleId} sent, in all its batches, in the send phase of the last tick. */
     public int ghostsSent(UUID bubbleId) { return ghostsSent.getOrDefault(bubbleId, 0); }
 
+    /**
+     * Times a bubble advertised with {@code R_max + leafSlack} at or above the clearance of its leaf, counted once per
+     * bubble per tick, over the whole run. Past that bound the candidate set (the leaves that touch the sender's) can
+     * miss a neighbour that one of the bubble's entities outside its leaf senses; see {@link Advert}. Zero in an
+     * ordinary run. The first time for each bubble is logged at error.
+     */
+    public long slackBeyondClearance() { return slackBeyondClearance.get(); }
+
+    /**
+     * Adverts a bubble received from a leaf that is not one of its candidates and so answered with no batch, over the
+     * whole run. Adjacency is symmetric, so this is zero unless the exchange delivers an advert nobody sent through the
+     * grid's candidate set.
+     */
+    public long advertsFromNonCandidates() { return advertsFromNonCandidates.get(); }
+
     /** The cell side of the snapshot index: R_max, raised to {@link BubbleSnapshot#MIN_CELL_SIDE} when R_max is smaller. */
     float snapshotCellSide() { return Math.max(maxSensingRadius, BubbleSnapshot.MIN_CELL_SIDE); }
 
@@ -528,7 +547,10 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     // Tick
     // ---------------------------------------------------------------------------------------------
 
-    /** Advances the simulation by one 50 ms step: snapshot, sense, apply, topology (see the class comment). */
+    /**
+     * Advances the simulation by one 50 ms step: snapshot, advertise, send, sense, apply, topology (see the class
+     * comment).
+     */
     public void tick() {
         var listener = phaseListener;
 
@@ -660,6 +682,16 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
                 // Zero for an entity inside the leaf, which every entity is unless a split gave it to its nearest child.
                 leafSlack = Math.max(leafSlack, TetPointDistance.distance(leaf, r.position().x, r.position().y, r.position().z));
             }
+            // The slack widens the receiver's leaf test, not the candidate set, which is sound only below the clearance.
+            float clearance = Clearance.ofLevel(leaf.l());
+            if (maxSensingRadius + leafSlack >= clearance) {
+                slackBeyondClearance.incrementAndGet();
+                if (slackLogged.add(snapshot.bubble().id())) {
+                    log.error("Bubble {} (leaf {}): an entity lies {} outside its leaf, and R_max {} + that slack is at or past the "
+                              + "leaf's clearance {}; a neighbour whose leaf does not touch this one may be missed (logged once for "
+                              + "this bubble)", snapshot.bubble().id(), snapshot.key(), leafSlack, maxSensingRadius, clearance);
+                }
+            }
             var advert = new Advert(snapshot.key(), box, radius, leafSlack, tick);
             for (var candidate : grid.resolveAdjacentLeafKeys(snapshot.key())) {
                 exchanged.send(candidate, advert);
@@ -678,6 +710,9 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
             int count = 0;
             for (var advert : exchanged.adverts(snapshot.key())) {
                 if (!candidates.contains(advert.leafKey())) {
+                    advertsFromNonCandidates.incrementAndGet();
+                    log.debug("Bubble {} (leaf {}) received an advert from leaf {}, which is not a candidate; no batch sent",
+                              snapshot.bubble().id(), snapshot.key(), advert.leafKey());
                     continue;
                 }
                 var leafOfB = leaves.computeIfAbsent(advert.leafKey(), Tet::tetrahedron);
@@ -705,13 +740,24 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     private void receiveBatches(List<Snapshot> snapshots, BubbleExchange exchanged, Map<UUID, Integer> held, float cellSide) {
         for (var snapshot : snapshots) {
             var store = snapshot.bubble().ghostStore();
+            // A ghost of an id this bubble owns is left out as the batch is stored (a state only a duplicate id causes).
+            var bubble = snapshot.bubble();
+            var owned = bubble.getEntities();
             for (var batch : exchanged.batches(snapshot.key())) {
-                store.accept(batch);
+                int skipped = store.accept(batch, owned::contains);
+                if (skipped > 0) {
+                    log.error("Bubble {} refused {} ghost(s) of ids it owns from leaf {}: one id is held by two bubbles",
+                              bubble.id(), skipped, batch.leafKey());
+                }
             }
             held.put(snapshot.bubble().id(), store.size());
             if (store.size() == 0) {
                 continue;
             }
+            // A ghost record is built from what a batch carries: id, position, velocity and type. Its content is its type
+            // (the demo stores the type as content), its sensing radius is 0 and its time stamp is 0, so a behaviour that
+            // reads other content or a neighbour's sensing radius would see different values for a ghost than for an
+            // owned entity. The demo's behaviours read the type and the velocity only.
             // The ghosts are a snapshot of their own with no owner id: EnhancedBubble.recordSnapshot refuses it, so it
             // can never replace the bubble's entity box.
             var records = new ArrayList<EnhancedBubble.EntityRecord>(store.size());

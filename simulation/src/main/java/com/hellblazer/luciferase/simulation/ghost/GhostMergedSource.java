@@ -37,8 +37,8 @@ import java.util.List;
  * <p>
  * <b>Merge before truncation.</b> This source answers a range query with the union of both snapshots' answers.
  * {@link Perception#nearest} takes its {@code k} nearest from that union, so a ghost nearer than an owned entity
- * displaces it. An id is returned once: when the bubble owns an id and also holds a ghost of it (a state the purge
- * on taking ownership prevents), the owned record is the one returned, whatever the ghost's position; when two
+ * displaces it. An id is returned once: when the bubble owns an id and also holds a ghost of it (a state the purge on taking
+ * ownership and the receiver's refusal of a ghost of an owned id prevent; this is the last defence), the owned record is the one returned, whatever the ghost's position; when two
  * senders sent a ghost of one id (a state a bug can cause), one is returned.
  * <p>
  * A zero-radius perception is not given this source: it reads the owned snapshot only.

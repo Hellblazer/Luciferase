@@ -91,6 +91,11 @@ public final class GhostRule {
      * {@code R + d(f)} of the leaf, so the leaf test is widened by {@code leafSlack}, the largest {@code d(f)}
      * over B's entities, which B reports in its advert. The box test needs no widening: the box is built from
      * B's positions. {@code leafSlack} is zero when every entity of B is inside its leaf.
+     * <p>
+     * <b>Bound.</b> The slack widens this test only. The caller decides which bubbles B's entities can reach by the
+     * leaves that touch B's, and that is sound only while {@code R + leafSlack} is below the clearance of B's leaf;
+     * a slack at or past that bound can need a ghost from a leaf that is not a candidate, which this method cannot
+     * supply.
      *
      * @param leafSlack the largest distance from any entity B owns to B's leaf; zero or more
      * @throws IllegalArgumentException as the other overloads, and if {@code leafSlack} is negative or NaN

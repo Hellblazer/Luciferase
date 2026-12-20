@@ -279,8 +279,8 @@ public class EnhancedBubble implements AutoCloseable {
     /**
      * The ghosts this bubble holds for the current tick of the bubble grid demo (RDR-024 step 3b, Luciferase-rfxk9.7):
      * entities its neighbours own that some entity of this bubble can sense. Empty outside a tick that exchanged
-     * ghosts. {@link #addEntity} and {@link #putRecord} drop the ghost of the id they take, so an id is never held
-     * as owned and as a ghost.
+     * ghosts. {@link #addEntity} and {@link #putRecord} drop the ghost of the id they take, in the same tick-thread
+     * operation, and the demo's receive step leaves out a ghost of an id the bubble owns.
      *
      * @return the store; never null
      */
@@ -424,8 +424,8 @@ public class EnhancedBubble implements AutoCloseable {
         entityStore.putRecord(new BubbleEntityStore.BubbleEntityRecord(record.id(), record.position(), record.content(),
                                                                        record.addedBucket(), record.velocity(),
                                                                        record.type(), record.sensingRadius()));
-        // Taking ownership and dropping the ghost of the same id are one operation (RDR-024 step 3b): at no point
-        // does this bubble hold the id as owned and as a ghost.
+        // Taking ownership and dropping the ghost of the same id are one operation on the tick thread (RDR-024 step 3b).
+        // A ghost of an id this bubble already owns is refused when the batch arrives, not here.
         ghostStore.purge(record.id());
     }
 

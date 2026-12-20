@@ -37,8 +37,11 @@ import java.util.TreeMap;
  *       send, more than it owns if that is what they send.</li>
  *   <li>{@link #clear()} is the only thing that discards ghosts, besides replacement and {@link #purge}: the demo's
  *       tick calls it at each snapshot.</li>
- *   <li>{@link #purge} drops an id from every sender; {@code EnhancedBubble} calls it in the same operation that
- *       takes ownership of that id, so a bubble never holds an id as both owned and ghost.</li>
+ *   <li>{@link #purge} drops an id from every sender; {@code EnhancedBubble} calls it in the same tick-thread
+ *       operation that takes ownership of that id (a ghost held before the bubble took the id).</li>
+ *   <li>{@link #accept(GhostBatch, java.util.function.Predicate)} leaves out a ghost of an id the receiver owns (a
+ *       ghost that arrives after the bubble took the id). Both together keep a bubble from holding an id as owned and as
+ *       a ghost, in the ordinary state and in the duplicate-id state.</li>
  * </ul>
  * Not the {@code GhostStateManager} family, which this does not use. Methods are synchronized; the tick is
  * single-threaded and a reader outside it gets a consistent view.
@@ -54,11 +57,29 @@ public final class GhostStore {
 
     /** Replaces everything held from {@code batch.leafKey()} with the batch's ghosts. */
     public synchronized void accept(GhostBatch batch) {
+        accept(batch, id -> false);
+    }
+
+    /**
+     * As {@link #accept(GhostBatch)}, leaving out each ghost whose id satisfies {@code owned}: the ids the receiving
+     * bubble owns. The filter and the store are one operation, so the store never holds an id the receiver owns. Only
+     * the owner sends an entity and ownership is exclusive, so a ghost of an owned id arrives only in a duplicate-id
+     * state, which an earlier bug can cause.
+     *
+     * @return how many ghosts of the batch were left out
+     */
+    public synchronized int accept(GhostBatch batch, java.util.function.Predicate<String> owned) {
         var held = new TreeMap<String, GhostRecord>();
+        int skipped = 0;
         for (var ghost : batch.ghosts()) {
-            held.put(ghost.id(), ghost);
+            if (owned.test(ghost.id())) {
+                skipped++;
+            } else {
+                held.put(ghost.id(), ghost);
+            }
         }
         bySender.put(batch.leafKey(), held);
+        return skipped;
     }
 
     /** Drops the ghost of {@code entityId} from every sender; returns how many were dropped. */

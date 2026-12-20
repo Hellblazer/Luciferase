@@ -85,6 +85,17 @@ class GhostStoreTest {
     }
 
     @Test
+    void acceptLeavesOutTheGhostsOfIdsTheReceiverOwnsAndSaysHowManyAndStillReplacesTheSender() {
+        var store = new GhostStore();
+        store.accept(batch(A, 1, ghost("old", 0)));
+        int skipped = store.accept(batch(A, 2, ghost("x", 1), ghost("y", 2), ghost("z", 3)), Set.of("x", "z")::contains);
+        assertEquals(2, skipped);
+        assertEquals(Set.of("y"), store.ids(), "x and z are owned and left out; the earlier batch from A is replaced");
+        assertEquals(0, store.accept(batch(B, 2, ghost("q", 1)), id -> false));
+        assertEquals(Set.of("y", "q"), store.ids());
+    }
+
+    @Test
     void purgeDropsAnIdFromEverySender() {
         var store = new GhostStore();
         store.accept(batch(A, 1, ghost("x", 1), ghost("y", 2)));

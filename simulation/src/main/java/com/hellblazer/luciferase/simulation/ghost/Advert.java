@@ -33,6 +33,12 @@ import java.util.Objects;
  * com.hellblazer.luciferase.lucien.tetree.Tet, EntityBox, float, double, double)}). It is zero for a bubble
  * whose entities are all inside its leaf, which is every bubble of the demo unless a split has assigned an
  * entity to its nearest child.
+ * <p>
+ * <b>The slack has a bound.</b> It widens the receiver's leaf test, not the set of candidate neighbours, which is the
+ * leaves that touch the sender's. That set is sound only while {@code R_max + leafSlack} is below the clearance of the
+ * sender's leaf (the cube edge over the square root of 3): past it, an entity of the sender that sits outside its leaf
+ * can sense one in a leaf that does not touch, and no ghost goes there. The demo counts a bubble at or past the bound
+ * ({@code PredatorPreyGridSimulation#slackBeyondClearance()}) and logs it; it does not stop.
  *
  * @param leafKey   the sender's leaf key; the leaf is the tetrahedron the key names
  * @param entityBox the tight box around the sender's entities at the tick's snapshot; never empty (an empty

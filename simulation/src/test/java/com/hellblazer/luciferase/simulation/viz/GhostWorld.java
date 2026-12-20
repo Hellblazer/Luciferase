@@ -76,6 +76,11 @@ final class GhostWorld {
         return uuid.toString();
     }
 
+    /** As {@link #placeIn}, with the id given: for a test that holds one id in two bubbles. Not registered with the accountant. */
+    static void placeWithId(EnhancedBubble bubble, String id, Point3f p, EntityType type, float radius, Vector3f velocity) {
+        bubble.putRecord(new EnhancedBubble.EntityRecord(id, new Point3f(p), type, 0L, new Vector3f(velocity), type, radius));
+    }
+
     /** The bubble that holds {@code id} as an owned entity, or null. */
     static EnhancedBubble ownerOf(PredatorPreyGridSimulation sim, String id) {
         for (var bubble : sim.grid().getAllBubbles()) {
