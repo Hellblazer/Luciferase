@@ -651,6 +651,154 @@ class RenderingServerAuthTest {
                      () -> attempt("/ws/render", null, b64url(API_KEY), AUTH_MARKER));
     }
 
+    // ─────────── Ticket path (Luciferase-x1was) ───────────
+    //
+    // The browser exchanges the key for a short-lived single-use ticket over REST, then offers
+    // ["luciferase.ticket", ticket] on the upgrade, so the long-lived key never rides in a WebSocket header.
+
+    private static final String TICKET_MARKER = "luciferase.ticket";
+    private static final java.util.regex.Pattern TICKET_JSON =
+        java.util.regex.Pattern.compile("\"ticket\"\\s*:\\s*\"([^\"]+)\"");
+
+    private HttpResponse<String> requestTicket(int onPort, String authHeader) throws Exception {
+        var builder = HttpRequest.newBuilder()
+            .uri(URI.create("http://localhost:" + onPort + "/api/ws-ticket"))
+            .POST(HttpRequest.BodyPublishers.noBody());
+        if (authHeader != null) {
+            builder.header("Authorization", authHeader);
+        }
+        return HttpClient.newHttpClient().send(builder.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private String obtainTicket() throws Exception {
+        var response = requestTicket(port, "Bearer " + API_KEY);
+        assertEquals(200, response.statusCode());
+        var m = TICKET_JSON.matcher(response.body());
+        assertTrue(m.find(), "response carries a ticket: " + response.body());
+        return m.group(1);
+    }
+
+    @Test
+    void testTicketEndpoint_requiresTheKey() throws Exception {
+        assertEquals(401, requestTicket(port, null).statusCode());
+        assertEquals(401, requestTicket(port, "Bearer " + WRONG_API_KEY).statusCode());
+    }
+
+    @Test
+    void testTicketEndpoint_issuesFreshTicketsAndForbidsCaching() throws Exception {
+        var response = requestTicket(port, "Bearer " + API_KEY);
+
+        assertEquals(200, response.statusCode());
+        assertEquals("no-store", response.headers().firstValue("Cache-Control").orElse(null));
+        assertTrue(response.body().contains("\"expiresInMs\":" + WebSocketTickets.TTL_MS), response.body());
+        assertFalse(response.body().contains(API_KEY), "the key is never echoed");
+        assertNotEquals(obtainTicket(), obtainTicket(), "every call issues a different ticket");
+    }
+
+    @Test
+    void testTicketAuth_validTicketAccepted_andOnlyTheMarkerIsEchoed() throws Exception {
+        var ticket = obtainTicket();
+
+        var a = attempt("/ws/render", null, TICKET_MARKER, ticket);
+
+        assertEquals(-1, a.closeStatus.get(), "a valid ticket must not be closed with 4003");
+        assertNotNull(a.reply, "an accepted session answers the probe");
+        assertEquals(TICKET_MARKER, a.negotiatedSubprotocol, "only the marker is echoed, never the ticket");
+    }
+
+    @Test
+    void testTicketAuth_isSingleUse() throws Exception {
+        var ticket = obtainTicket();
+
+        assertNotNull(attempt("/ws/render", null, TICKET_MARKER, ticket).reply, "first use is accepted");
+        var second = attempt("/ws/render", null, TICKET_MARKER, ticket);
+
+        assertEquals(4003, second.closeStatus.get(), "a spent ticket is refused");
+        assertEquals("Unauthorized", second.closeReason);
+        assertNull(second.reply);
+    }
+
+    @Test
+    void testTicketAuth_unknownTicketRejected() throws Exception {
+        var a = attempt("/ws/render", null, TICKET_MARKER, "no-such-ticket");
+
+        assertEquals(4003, a.closeStatus.get());
+        assertEquals("Unauthorized", a.closeReason);
+        assertNull(a.reply);
+    }
+
+    @Test
+    void testTicketAuth_theKeyIsNotATicket() throws Exception {
+        var a = attempt("/ws/render", null, TICKET_MARKER, API_KEY);
+
+        assertEquals(4003, a.closeStatus.get());
+        assertNull(a.reply);
+    }
+
+    @Test
+    void testTicketAuth_expiredTicketRejected() throws Exception {
+        var clock = new com.hellblazer.luciferase.common.time.TestClock(1_000L);
+        var config = new RenderingServerConfig(0, List.of(), 2, SecurityConfig.secure(API_KEY, false),
+                                               CacheConfig.testing(), BuildConfig.testing(), 1_000,
+                                               StreamingConfig.testing(), PerformanceConfig.testing(), 0.0f, 1024.0f);
+        var timed = startServer(config, s -> s.setClock(clock));
+        try {
+            var fresh = ticketFrom(requestTicket(timed.port(), "Bearer " + API_KEY));
+            var stale = ticketFrom(requestTicket(timed.port(), "Bearer " + API_KEY));
+            clock.advance(WebSocketTickets.TTL_MS);   // exactly the TTL: still valid
+            var atTheLimit = attemptOn(timed.port(), TICKET_MARKER, fresh);
+            assertNotNull(atTheLimit.reply, "a ticket is valid for the whole TTL");
+
+            clock.advance(1);                          // one ms past the TTL
+            var late = attemptOn(timed.port(), TICKET_MARKER, stale);
+            assertEquals(4003, late.closeStatus.get(), "an expired ticket is refused");
+            assertNull(late.reply);
+        } finally {
+            timed.stop();
+        }
+    }
+
+    private static String ticketFrom(HttpResponse<String> response) {
+        var m = TICKET_JSON.matcher(response.body());
+        assertTrue(m.find(), response.body());
+        return m.group(1);
+    }
+
+    /** {@link #attempt} against another server's port. */
+    private Attempt attemptOn(int otherPort, String... subprotocols) throws Exception {
+        var saved = port;
+        port = otherPort;
+        try {
+            return attempt("/ws/render", null, subprotocols);
+        } finally {
+            port = saved;
+        }
+    }
+
+    @Test
+    void testTicketOfferedBeforeMarker_HandshakeRejected() throws Exception {
+        var ticket = obtainTicket();
+
+        assertThrows(java.util.concurrent.ExecutionException.class,
+                     () -> attempt("/ws/render", null, ticket, TICKET_MARKER));
+    }
+
+    @Test
+    void testBadTickets_countTowardTheLockout_onTheSameLimiterAsKeys() throws Exception {
+        for (int i = 0; i < 5; i++) {
+            assertEquals("Unauthorized", attempt("/ws/render", null, TICKET_MARKER, "bad-" + i).closeReason);
+        }
+        for (int i = 0; i < 5; i++) {
+            assertEquals("Unauthorized", attempt("/ws/render", "Bearer wrong-" + i).closeReason);
+        }
+
+        var eleventh = attempt("/ws/render", null, TICKET_MARKER, "bad-11");
+
+        assertEquals("Too many failed authentication attempts", eleventh.closeReason);
+        // The REST side shares the limiter, so even the ticket endpoint is now closed to this address.
+        assertEquals(429, requestTicket(port, "Bearer " + API_KEY).statusCode());
+    }
+
     @Test
     void testWrongKeyOnEitherPath_CountedOnceEach() throws Exception {
         // 5 wrong via subprotocol + 5 wrong via header = 10 failures, each reported "Unauthorized";

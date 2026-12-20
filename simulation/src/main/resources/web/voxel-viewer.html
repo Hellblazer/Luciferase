@@ -239,6 +239,17 @@ const voxelRenderer = new VoxelRenderer(
 voxelRenderer.attach(sceneManager);
 voxelRenderer.start();
 
+// The SceneManager starts with eye == lookAt == (0,0,0), a view with no direction: the server would build a
+// frustum from it and stream nothing. Start from the renderer's own initial view (the world's centre, seen from
+// outside it) and keep the SceneManager in step as the user moves the camera.
+const half = worldSize / 2;
+const initialEye    = { x: half, y: half, z: worldSize * 1.8 };
+const initialLookAt = { x: half, y: half, z: half };
+const initialUp     = { x: 0, y: 1, z: 0 };
+sceneManager.setCamera(initialEye, initialLookAt, initialUp);
+voxelRenderer.syncCamera(initialEye, initialLookAt, initialUp);
+voxelRenderer.onCameraChange((eye, lookAt, up) => sceneManager.setCamera(eye, lookAt, up));
+
 // ── WebSocket Client ─────────────────────────────────────────────────────────
 const client = new RenderClient(serverUrl, {
     apiKey,
@@ -274,7 +285,7 @@ client.on('binaryFrame', async (buffer) => {
 const statusDot  = document.getElementById('status-dot');
 const statusText = document.getElementById('status-text');
 
-client.on('statusChange', ({ connected, reconnecting, attempt }) => {
+client.on('statusChange', ({ connected, reconnecting, attempt, authFailed }) => {
     statusDot.className = connected    ? 'connected'
                         : reconnecting ? 'reconnecting'
                         : '';
@@ -295,6 +306,8 @@ client.on('statusChange', ({ connected, reconnecting, attempt }) => {
 
     } else if (reconnecting) {
         statusText.textContent = `Reconnecting… (${attempt})`;
+    } else if (authFailed) {
+        statusText.textContent = 'Unauthorized (check apiKey)';
     } else {
         statusText.textContent = 'Disconnected';
     }

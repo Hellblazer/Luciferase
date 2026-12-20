@@ -204,6 +204,34 @@ public class RenderingServer implements AutoCloseable {
     static final String WS_AUTH_SUBPROTOCOL = "luciferase.bearer";
 
     /**
+     * Sub-protocol marker for ticket authentication: the client offers
+     * {@code [WS_TICKET_SUBPROTOCOL, ticket]} where the ticket came from {@code POST /api/ws-ticket}. Same
+     * rule as {@link #WS_AUTH_SUBPROTOCOL}: the marker is offered first so only it is echoed. Unlike the key,
+     * a ticket is single-use and expires in {@link WebSocketTickets#TTL_MS} ms (Luciferase-x1was).
+     */
+    static final String WS_TICKET_SUBPROTOCOL = "luciferase.ticket";
+
+    private volatile WebSocketTickets wsTickets;
+
+    /** The ticket a WebSocket upgrade offered in {@code [WS_TICKET_SUBPROTOCOL, ticket]} form, or null. */
+    private static String webSocketTicket(WsContext ctx) {
+        var offered = ctx.header("Sec-WebSocket-Protocol");
+        if (offered == null) {
+            return null;
+        }
+        var parts = offered.split(",");
+        if (parts.length < 2 || !WS_TICKET_SUBPROTOCOL.equals(parts[0].trim())) {
+            return null;
+        }
+        return parts[1].trim();
+    }
+
+    private static boolean firstProtocolIsAuthMarker(String offered) {
+        var first = offered.split(",")[0].trim();
+        return WS_AUTH_SUBPROTOCOL.equals(first) || WS_TICKET_SUBPROTOCOL.equals(first);
+    }
+
+    /**
      * The credential a WebSocket upgrade presented, in {@code "Bearer <key>"} form, or null if it
      * presented none. The Authorization header (non-browser clients) wins; otherwise the sub-protocol
      * pair. An undecodable sub-protocol token yields {@code "Bearer "}, which matches no key, so it is
@@ -366,6 +394,7 @@ public class RenderingServer implements AutoCloseable {
 
         // jgpu: Add authentication filter (API key)
         if (config.security().apiKey() != null) {
+            wsTickets = new WebSocketTickets(() -> clock.currentTimeMillis());
             app.before("/api/*", ctx -> {
                 var clientHost = ctx.ip();
 
@@ -430,16 +459,24 @@ public class RenderingServer implements AutoCloseable {
         app.get("/api/health", this::handleHealth);
         app.get("/api/info", this::handleInfo);
         app.get("/api/metrics", this::handleMetrics);  // M2: New metrics endpoint
+        if (config.security().apiKey() != null) {
+            // The /api/* filter above has already checked the key. The ticket stands in for it on the upgrade.
+            app.post("/api/ws-ticket", ctx -> {
+                ctx.header("Cache-Control", "no-store");
+                ctx.json(Map.of("ticket", wsTickets.issue(), "expiresInMs", WebSocketTickets.TTL_MS));
+            });
+        }
 
         // Javalin echoes the first offered Sec-WebSocket-Protocol before auth runs. A client that offers the
         // key first would get it echoed back, so refuse that handshake and drop the echo.
         if (config.security().apiKey() != null) {
             app.wsBeforeUpgrade("/ws/render", ctx -> {
                 var offered = ctx.header("Sec-WebSocket-Protocol");
-                if (offered != null && !WS_AUTH_SUBPROTOCOL.equals(offered.split(",")[0].trim())) {
+                if (offered != null && !firstProtocolIsAuthMarker(offered)) {
                     ctx.res().setHeader("Sec-WebSocket-Protocol", null);
                     throw new io.javalin.http.BadRequestResponse(
-                        "The first offered Sec-WebSocket-Protocol must be " + WS_AUTH_SUBPROTOCOL);
+                        "The first offered Sec-WebSocket-Protocol must be " + WS_TICKET_SUBPROTOCOL
+                        + " or " + WS_AUTH_SUBPROTOCOL);
                 }
             });
         }
@@ -467,20 +504,28 @@ public class RenderingServer implements AutoCloseable {
                         return;  // Do not delegate to regionStreamer
                     }
 
-                    var authHeader = webSocketAuthorization(ctx);
-                    if (authHeader == null) {
+                    var ticket = webSocketTicket(ctx);
+                    var authHeader = ticket != null ? null : webSocketAuthorization(ctx);
+                    if (ticket == null && authHeader == null) {
                         authLimiter.recordFailedAttempt();
                         log.warn("WebSocket auth failed - missing credential: sessionId={}", sessionId);
                         ctx.closeSession(4003, "Unauthorized");
                         return;  // Do not delegate to regionStreamer
                     }
 
-                    // Constant-time comparison to prevent timing attacks
-                    var expectedAuth = "Bearer " + apiKey;
-                    byte[] providedBytes = authHeader.getBytes(StandardCharsets.UTF_8);
-                    byte[] expectedBytes = expectedAuth.getBytes(StandardCharsets.UTF_8);
+                    boolean authorized;
+                    if (ticket != null) {
+                        // Single-use: redeem() spends the ticket whether or not it is still in date.
+                        authorized = wsTickets.redeem(ticket);
+                    } else {
+                        // Constant-time comparison to prevent timing attacks
+                        var expectedAuth = "Bearer " + apiKey;
+                        byte[] providedBytes = authHeader.getBytes(StandardCharsets.UTF_8);
+                        byte[] expectedBytes = expectedAuth.getBytes(StandardCharsets.UTF_8);
+                        authorized = MessageDigest.isEqual(providedBytes, expectedBytes);
+                    }
 
-                    if (!MessageDigest.isEqual(providedBytes, expectedBytes)) {
+                    if (!authorized) {
                         if (!authLimiter.recordFailedAttempt()) {
                             log.warn("WebSocket auth failed - rate limit exceeded after failed attempt: sessionId={}", sessionId);
                             ctx.closeSession(4003, "Too many failed authentication attempts");

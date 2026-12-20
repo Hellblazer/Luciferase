@@ -771,19 +771,16 @@ const ESVO_3NODE_FRAME_BYTES = new Uint8Array([
         assert(client._ws === null, '_ws = null after disconnect');
     });
 
-    s.run('apiKey is offered as a sub-protocol pair, never in the URL', () => {
-        const client = new RenderClient('ws://localhost:9090/ws/render',
-                                        { apiKey: 'secret123' });
-        const protocols = client._buildProtocols();
-        assert(protocols.length === 2, 'two sub-protocols offered');
-        assert(protocols[0] === 'luciferase.bearer', 'first is the marker');
-        assert(protocols[1] === 'c2VjcmV0MTIz', 'second is base64url(apiKey)');
-        assert(client._serverUrl.indexOf('apiKey') === -1, 'URL carries no apiKey');
+    s.run('ticket URL is derived from the WebSocket URL', () => {
+        assertEq(new RenderClient('ws://localhost:9090/ws/render')._ticketUrl(),
+                 'http://localhost:9090/api/ws-ticket', 'ws -> http');
+        assertEq(new RenderClient('wss://example.org:7090/ws/render')._ticketUrl(),
+                 'https://example.org:7090/api/ws-ticket', 'wss -> https');
     });
 
-    s.run('no sub-protocol is offered when apiKey is null', () => {
-        const client = new RenderClient('ws://localhost:9090/ws/render');
-        assert(client._buildProtocols().length === 0, 'no protocols without apiKey');
+    s.run('first sendUpdateViewport is never throttled', () => {
+        const client = new RenderClient('ws://localhost:9999/ws/render', { maxUpdatesPerSecond: 1 });
+        assert(client._lastViewportSendTime === -Infinity, '_lastViewportSendTime starts at -Infinity');
     });
 }
 

@@ -79,7 +79,7 @@ File: `ViewportTracker.java`. Holds the viewport per client.
 
 File: `RegionCache.java`. Two tiers.
 
-- Pinned tier: a `ConcurrentHashMap`. Entries here are never evicted.
+- Pinned tier: a `ConcurrentHashMap`. Entries here are never evicted, and the tier is capped: `pin(key)` refuses a region that would take pinned memory past `maxPinnedBytes` (by default `maxCacheMemoryBytes`) and leaves it in the unpinned tier, evictable. Refusals are counted (`getPinsRefused()`, `cache.pinsRefused` in `/api/metrics`).
 - Unpinned tier: a Caffeine cache with `expireAfterAccess` set to `regionCacheTtlMs`, weighted by region size, with a maximum weight of 90% of `maxCacheMemoryBytes`.
 - `put` adds to the unpinned tier. `pin(key)` moves an entry to the pinned tier. `unpin` moves it back.
 - Emergency eviction: when total memory is at or above 90% of the limit, the cache evicts down to 75%.
@@ -255,7 +255,7 @@ Metric definitions are in [PERFORMANCE.md](PERFORMANCE.md#key-metrics).
 
 ### Resource use
 
-- Region cache: bounded by `CacheConfig.maxCacheMemoryBytes` (256 MiB in `defaults()`, 16 MiB in `testing()`). The unpinned tier is capped at 90% of that value. Pinned regions are not evicted and sit outside the cap.
+- Region cache: bounded by `CacheConfig.maxCacheMemoryBytes` (256 MiB in `defaults()`, 16 MiB in `testing()`). The unpinned tier is capped at 90% of that value. Pinned regions are not evicted; the pinned tier has its own cap, `maxPinnedBytes`, which defaults to the full `maxCacheMemoryBytes`.
 - Build threads: `BuildConfig.buildPoolSize`, which is 1 in `defaults()` and `testing()`.
 - Streaming: one thread.
 - Upstream connections: one virtual thread per upstream, plus the reconnect scheduler thread.

@@ -60,30 +60,35 @@ When `SecurityConfig.apiKey()` is not null, the key is required on REST and on t
 - The comparison is `MessageDigest.isEqual` between the full header value and `"Bearer " + key`. For equal-length values the comparison does not stop at the first differing byte. For different lengths, `MessageDigest.isEqual` returns false immediately, so the key length is not hidden.
 - A missing header, a malformed header and a wrong key all count as failed attempts for the auth limiter (Layer 3c).
 
-A browser WebSocket cannot set that header, so browsers offer the key in the `Sec-WebSocket-Protocol`
-header as two protocols, the marker first and `base64url(apiKey)` (no padding) second:
+A browser WebSocket cannot set that header, so browsers use a ticket. The client calls `POST /api/ws-ticket` with
+`Authorization: Bearer <key>` (an ordinary authenticated request), receives a random single-use ticket, and offers
+it in the `Sec-WebSocket-Protocol` header as two protocols, the marker first and the ticket second:
 
 ```http
-Sec-WebSocket-Protocol: luciferase.bearer, WU9VUl9BUElfS0VZX0hFUkU
+Sec-WebSocket-Protocol: luciferase.ticket, dK3...
 ```
 
-The marker must be first: the server echoes the first offered protocol before authentication runs, and a
-handshake that offers anything else first is refused with 400 so the key is never echoed. The key is never
-read from the URL query. A wrong key on either path is rejected with close code 4003 and counts once toward
-the per-IP lockout (Layer 3c).
+A ticket is 256 random bits, works for one upgrade, expires 30 seconds after issue, and the server holds at most
+10,000 unspent ones. A spent, expired or unknown ticket closes the session with 4003 and counts once toward the
+per-IP lockout (Layer 3c), on the same limiter as wrong keys and the REST path. The marker must be first: the
+server echoes the first offered protocol before authentication runs, and a handshake that offers anything else
+first is refused with 400, so neither key nor ticket is echoed. Neither is read from the URL query.
 
-**Residual exposure.** The browser path carries the long-lived key in a request header, so it is visible
-to TLS-terminating proxies, to any logging that records request headers, and in browser developer tools,
-and it travels in plaintext over `ws://`. Use `wss://` only. The server does not refuse the credential
-when TLS is off: the header path does not either, and gating it needs a new `SecurityConfig` field (the
-record has 14 positional call sites). A short-lived ticket exchanged over REST, as proposed in
-`PLAN-2026-02-19-viz-render-redesign.md`, is the intended replacement.
+**Legacy browser form.** `Sec-WebSocket-Protocol: luciferase.bearer, <base64url(key)>` is still accepted so existing
+clients keep working. It carries the long-lived key in a request header, visible to TLS-terminating proxies, to any
+logging that records request headers and in browser developer tools, and in plaintext over `ws://`. The bundled
+`render-client.js` no longer uses it. The server does not refuse it when TLS is off: gating it needs a new
+`SecurityConfig` field (the record has 14 positional call sites), which this change did not add. Use `wss://`.
+
+**Residual exposure of tickets.** The ticket request carries the key in an `Authorization` header over HTTP(S), as any
+REST call does; over plain `http://` it is visible on the wire. A ticket seen in a log can be used once, within 30
+seconds, and only if it has not already been spent by the real client.
 
 When the key is null, authentication is skipped. `SecurityConfig.permissive()` sets the key to null. That mode is for local development.
 
 ### Limits
 
-- Browser WebSocket clients cannot send this header. They offer the key in the `Sec-WebSocket-Protocol` header instead, as `luciferase.bearer` followed by `base64url(apiKey)`, with the marker first. The server does not read a query parameter.
+- Browser WebSocket clients cannot send this header. They fetch a ticket from `POST /api/ws-ticket` and offer it in the `Sec-WebSocket-Protocol` header as `luciferase.ticket` followed by the ticket, with the marker first. The legacy `luciferase.bearer` form is still accepted. The server does not read a query parameter.
 - The Origin header of the upgrade request is not checked.
 - There is one shared key. The code has no per-client identity, no key rotation mechanism, and no key hashing. The key sits in the `SecurityConfig` record as plain text.
 - The code does not enforce a minimum key length.
@@ -217,7 +222,7 @@ SecurityConfig.permissive()
 
 ## Gaps
 
-1. Browser clients must offer the key in the `Sec-WebSocket-Protocol` header (`luciferase.bearer`, then the base64url key). A client that puts the key in a URL is not authenticated.
+1. Browser clients fetch a ticket from `POST /api/ws-ticket` and offer it in the `Sec-WebSocket-Protocol` header (`luciferase.ticket`, then the ticket); the legacy `luciferase.bearer` form with the base64url key is still accepted. A client that puts the key in a URL is not authenticated.
 2. `RenderingServer` does not call `RenderingServerConfig.validate()`. An API key with TLS off starts without TLS unless the caller validates.
 3. `secureDefaults()` leaves the keystore path null, and `start()` with TLS then fails with `IllegalStateException`.
 4. The keystore check tests existence only.

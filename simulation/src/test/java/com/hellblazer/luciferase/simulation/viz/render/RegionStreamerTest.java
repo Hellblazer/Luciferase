@@ -97,6 +97,33 @@ class RegionStreamerTest {
     }
 
     /**
+     * A REGISTER_CLIENT whose eye equals its lookAt has no direction: the client gets an ERROR instead of
+     * a session that silently streams nothing (Luciferase-x1was, the voxel-viewer registered this way).
+     */
+    @Test
+    void testRegisterClient_eyeEqualToLookAt_getsAnError() {
+        var ctx = new FakeWsContext("session-2b");
+        streamer.onConnectInternal(ctx);
+
+        streamer.onMessageInternal(ctx, """
+            {
+                "type": "REGISTER_CLIENT",
+                "clientId": "client-degenerate",
+                "viewport": {
+                    "eye": {"x": 0, "y": 0, "z": 0},
+                    "lookAt": {"x": 0, "y": 0, "z": 0},
+                    "up": {"x": 0, "y": 1, "z": 0},
+                    "fovY": 1.047, "aspectRatio": 1.777, "nearPlane": 0.1, "farPlane": 1000.0
+                }
+            }
+            """);
+
+        assertEquals(1, ctx.sentMessages.size(), "exactly one reply");
+        assertTrue(ctx.sentMessages.get(0).contains("ERROR"), ctx.sentMessages.get(0));
+        assertTrue(ctx.sentMessages.get(0).contains("eye and lookAt"), ctx.sentMessages.get(0));
+    }
+
+    /**
      * Test 3: onClose removes session and unregisters from ViewportTracker.
      */
     @Test

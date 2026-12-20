@@ -8,7 +8,7 @@
  * Usage:
  *   const client = new RenderClient('ws://localhost:7090/ws/render');
  *   client.on('binaryFrame', (arrayBuffer) => { ... parse it ... });
- *   client.on('statusChange', ({ connected, reconnecting, attempt }) => { ... });
+ *   client.on('statusChange', ({ connected, reconnecting, attempt, authFailed }) => { ... });
  *   client.on('serverMessage', (jsonMsg) => { ... handle errors ... });
  *   client.connect();
  *   client.sendRegisterClient('my-client', viewport);
@@ -24,6 +24,9 @@ const DEFAULT_MAX_RECONNECT_ATTEMPTS = 10;
 const DEFAULT_RECONNECT_BASE_DELAY_MS = 1000;
 const DEFAULT_MAX_RECONNECT_DELAY_MS = 30_000;
 
+/** Close code the server uses for a refused credential. */
+const CLOSE_UNAUTHORIZED = 4003;
+
 // ============================================================================
 // RenderClient
 // ============================================================================
@@ -34,7 +37,8 @@ export class RenderClient {
      *
      * @param {string} serverUrl - WebSocket URL, e.g. 'ws://localhost:7090/ws/render'
      * @param {object} [options]
-     * @param {string|null} [options.apiKey=null] - API key, sent in the Sec-WebSocket-Protocol offer (never in the URL)
+     * @param {string|null} [options.apiKey=null] - API key; exchanged for a single-use ticket over POST /api/ws-ticket
+     *        (the key itself is never sent on the WebSocket or in a URL)
      * @param {number} [options.maxReconnectAttempts=10] - Max auto-reconnect attempts
      * @param {number} [options.reconnectBaseDelayMs=1000] - Base delay for exponential backoff (ms)
      * @param {number|null} [options.maxUpdatesPerSecond=null] - Throttle for sendUpdateViewport
@@ -58,8 +62,11 @@ export class RenderClient {
         /** @type {boolean} */
         this._intentionalClose = false;
 
-        /** @type {number} Timestamp (ms) of last sendUpdateViewport call that was sent */
-        this._lastViewportSendTime = 0;
+        /** @type {boolean} True once the server has refused the credential; no reconnect follows */
+        this._authFailed = false;
+
+        /** @type {number} Timestamp (ms) of last sendUpdateViewport call that was sent; -Infinity before the first, so the first is never throttled */
+        this._lastViewportSendTime = -Infinity;
 
         /** @type {Map<string, Set<Function>>} */
         this._listeners = new Map();
@@ -74,7 +81,7 @@ export class RenderClient {
      *
      * Events:
      *   - 'binaryFrame'   : (arrayBuffer: ArrayBuffer) => void
-     *   - 'statusChange'  : ({ connected: boolean, reconnecting: boolean, attempt: number }) => void
+     *   - 'statusChange'  : ({ connected: boolean, reconnecting: boolean, attempt: number, authFailed?: boolean }) => void
      *   - 'serverMessage' : (jsonMsg: object) => void
      *
      * @param {string} event
@@ -123,80 +130,146 @@ export class RenderClient {
     // ============================================================================
 
     /**
-     * Sub-protocols to offer on connect. With an API key this is
-     * ['luciferase.bearer', base64url(apiKey)]: a browser WebSocket cannot set an Authorization header,
-     * and a key in the URL would land in access logs and history. The server echoes the first entry
-     * (the marker), never the key. Without a key no sub-protocol is offered.
+     * URL of the ticket endpoint, derived from the WebSocket URL: ws://host:port/... becomes
+     * http://host:port/api/ws-ticket, wss:// becomes https://.
      *
-     * @returns {string[]}
+     * @returns {string}
      */
-    _buildProtocols() {
+    _ticketUrl() {
+        const m = /^ws(s?):\/\/([^/?#]+)/i.exec(this._serverUrl);
+        if (!m) {
+            throw new Error(`RenderClient: not a ws:// or wss:// URL: ${this._serverUrl}`);
+        }
+        return `http${m[1]}://${m[2]}/api/ws-ticket`;
+    }
+
+    /**
+     * Sub-protocols to offer on the upgrade. With an API key the client first exchanges it for a short-lived
+     * single-use ticket (POST /api/ws-ticket, key in an Authorization header on an ordinary request), and
+     * offers ['luciferase.ticket', ticket]. A browser WebSocket cannot set an Authorization header, and a key
+     * in the URL or in Sec-WebSocket-Protocol would sit in logs and proxies for as long as the key lives; a
+     * ticket is spent by the upgrade and expires in seconds. Without a key no sub-protocol is offered.
+     *
+     * Rejects with an Error whose {@code authFailed} is true when the server refuses the key (401) or the
+     * address is locked out (429): no WebSocket is opened, so nothing reports "connected" first.
+     *
+     * @returns {Promise<string[]>}
+     */
+    async _fetchProtocols() {
         if (!this._apiKey) {
             return [];
         }
-        const bytes = new TextEncoder().encode(this._apiKey);
-        let binary = '';
-        for (const b of bytes) {
-            binary += String.fromCharCode(b);
+        const response = await fetch(this._ticketUrl(), {
+            method: 'POST',
+            headers: { 'Authorization': `Bearer ${this._apiKey}` },
+            cache: 'no-store'
+        });
+        if (!response.ok) {
+            const err = new Error(`RenderClient: ticket request refused (HTTP ${response.status})`);
+            err.authFailed = response.status === 401 || response.status === 429;
+            throw err;
         }
-        const token = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-        return ['luciferase.bearer', token];
+        const body = await response.json();
+        return ['luciferase.ticket', body.ticket];
     }
 
     /**
      * Open the WebSocket connection.
      *
-     * @returns {Promise<void>} Resolves when the connection is open, rejects on error before open.
+     * @returns {Promise<void>} Resolves when the connection is open, rejects if it cannot be opened.
      */
     connect() {
         this._intentionalClose = false;
+        this._authFailed = false;
+        return this._open(true);
+    }
 
+    /**
+     * Open a socket: fetch the sub-protocols (a fresh ticket every time), then connect.
+     *
+     * @param {boolean} initial - true for the first attempt from connect(), false for a reconnect
+     * @returns {Promise<void>}
+     */
+    _open(initial) {
         return new Promise((resolve, reject) => {
-            console.log(`RenderClient: connecting to ${this._serverUrl}`);
+            console.log(`RenderClient: ${initial ? 'connecting' : 'reconnecting'} to ${this._serverUrl}`);
 
-            this._ws = new WebSocket(this._serverUrl, this._buildProtocols());
-            this._ws.binaryType = 'arraybuffer';
-
-            this._ws.onopen = () => {
-                console.log('RenderClient: connected');
-                this._reconnectAttempt = 0;
-                this._emit('statusChange', { connected: true, reconnecting: false, attempt: 0 });
-                resolve();
-            };
-
-            this._ws.onclose = (event) => {
-                console.log(`RenderClient: connection closed (code=${event.code}, wasClean=${event.wasClean})`);
-                this._emit('statusChange', { connected: false, reconnecting: false, attempt: this._reconnectAttempt });
-
-                if (!this._intentionalClose) {
-                    this._scheduleReconnect(reject);
+            this._fetchProtocols().then((protocols) => {
+                if (this._intentionalClose) {
+                    reject(new Error('RenderClient: disconnected while connecting'));
+                    return;
                 }
-            };
-
-            this._ws.onerror = (error) => {
-                console.error('RenderClient: WebSocket error:', error);
-                // onclose fires after onerror; rejection is handled there via _scheduleReconnect
-                // on the first connection attempt before onopen, reject immediately
-                if (this._reconnectAttempt === 0) {
-                    // only reject the outer promise on the very first attempt
-                    // subsequent attempts don't have the original reject reference
+                this._attach(new WebSocket(this._serverUrl, protocols), initial, resolve, reject);
+            }).catch((err) => {
+                console.error('RenderClient: cannot open the connection:', err);
+                if (err && err.authFailed) {
+                    this._authFailed = true;
+                    this._emit('statusChange', {
+                        connected: false, reconnecting: false, attempt: this._reconnectAttempt, authFailed: true
+                    });
+                } else if (!this._intentionalClose) {
+                    this._scheduleReconnect();
                 }
-            };
-
-            this._ws.onmessage = (event) => {
-                this._handleMessage(event);
-            };
+                reject(err);
+            });
         });
+    }
+
+    /**
+     * Wire the handlers of a new socket.
+     *
+     * @param {WebSocket} ws
+     * @param {boolean} initial
+     * @param {Function} resolve - settles the promise connect() returned
+     * @param {Function} reject
+     */
+    _attach(ws, initial, resolve, reject) {
+        this._ws = ws;
+        ws.binaryType = 'arraybuffer';
+        let opened = false;
+
+        ws.onopen = () => {
+            opened = true;
+            console.log(`RenderClient: ${initial ? 'connected' : 'reconnected'}`);
+            this._reconnectAttempt = 0;
+            this._emit('statusChange', { connected: true, reconnecting: false, attempt: 0 });
+            resolve();
+        };
+
+        ws.onclose = (event) => {
+            console.log(`RenderClient: connection closed (code=${event.code}, wasClean=${event.wasClean})`);
+            // 4003: the server refused the credential. Reconnecting with the same key only feeds the lockout.
+            const authFailed = event.code === CLOSE_UNAUTHORIZED;
+            if (authFailed) {
+                this._authFailed = true;
+            }
+            this._emit('statusChange', {
+                connected: false, reconnecting: false, attempt: this._reconnectAttempt, authFailed
+            });
+            if (!opened) {
+                reject(new Error(`RenderClient: connection closed before it opened (code=${event.code})`));
+            }
+            if (!this._intentionalClose && !authFailed) {
+                this._scheduleReconnect();
+            }
+        };
+
+        ws.onerror = (error) => {
+            console.error('RenderClient: WebSocket error:', error);
+            // onclose follows onerror and settles the promise and the reconnect.
+        };
+
+        ws.onmessage = (event) => {
+            this._handleMessage(event);
+        };
     }
 
     /**
      * Schedule a reconnection attempt using exponential backoff.
      * Emits 'statusChange' with reconnecting=true while waiting.
-     *
-     * @param {Function} [_initialReject] - unused, kept for call-site symmetry
      */
-    _scheduleReconnect(_initialReject) {
-        if (this._intentionalClose) return;
+    _scheduleReconnect() {
+        if (this._intentionalClose || this._authFailed) return;
 
         if (this._reconnectAttempt >= this._maxReconnectAttempts) {
             console.error(`RenderClient: max reconnect attempts (${this._maxReconnectAttempts}) reached`);
@@ -216,42 +289,10 @@ export class RenderClient {
         this._reconnectTimer = setTimeout(() => {
             this._reconnectTimer = null;
             if (!this._intentionalClose) {
-                this._reconnectInternal();
+                // _open schedules the next attempt itself when it fails; the rejection is not needed here.
+                this._open(false).catch(() => {});
             }
         }, delay);
-    }
-
-    /**
-     * Internal reconnect — opens a new WebSocket without returning a Promise.
-     */
-    _reconnectInternal() {
-        console.log(`RenderClient: reconnect attempt ${this._reconnectAttempt} to ${this._serverUrl}`);
-
-        this._ws = new WebSocket(this._serverUrl, this._buildProtocols());
-        this._ws.binaryType = 'arraybuffer';
-
-        this._ws.onopen = () => {
-            console.log('RenderClient: reconnected');
-            this._reconnectAttempt = 0;
-            this._emit('statusChange', { connected: true, reconnecting: false, attempt: 0 });
-        };
-
-        this._ws.onclose = (event) => {
-            console.log(`RenderClient: connection closed (code=${event.code}, wasClean=${event.wasClean})`);
-            this._emit('statusChange', { connected: false, reconnecting: false, attempt: this._reconnectAttempt });
-
-            if (!this._intentionalClose) {
-                this._scheduleReconnect();
-            }
-        };
-
-        this._ws.onerror = (error) => {
-            console.error('RenderClient: WebSocket error:', error);
-        };
-
-        this._ws.onmessage = (event) => {
-            this._handleMessage(event);
-        };
     }
 
     /**

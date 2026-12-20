@@ -11,7 +11,16 @@
 
 When `SecurityConfig.apiKey()` is set, the server reads the `Authorization` header of the upgrade request and compares it with `Bearer <apiKey>` in constant time. A missing header, a wrong value, or a host that is blocked by the auth attempt limiter closes the session with 4003.
 
-Clients that can set headers (Java, Node.js, or a proxy) send `Authorization: Bearer <key>`. Browser WebSocket clients cannot set headers, so they offer `Sec-WebSocket-Protocol: luciferase.bearer, <base64url(key)>` with the marker first. A handshake that offers any other protocol first is refused with 400, so the key is never echoed. The key is never sent in a URL.
+Clients that can set headers (Java, Node.js, or a proxy) send `Authorization: Bearer <key>`.
+
+Browser WebSocket clients cannot set headers. They exchange the key for a ticket and offer the ticket:
+
+1. `POST /api/ws-ticket` with `Authorization: Bearer <key>` (see [POST /api/ws-ticket](#post-apiws-ticket)). The response carries a random `ticket`.
+2. Open the WebSocket with `Sec-WebSocket-Protocol: luciferase.ticket, <ticket>`, the marker first.
+
+A ticket works for one upgrade and expires 30 seconds after it was issued, so what a proxy or a log records on the WebSocket path is useless soon after. A spent, expired or unknown ticket closes the session with 4003 and counts as a failed attempt for the auth limiter. A handshake that offers any other protocol first is refused with 400, so neither key nor ticket is echoed. Neither is ever sent in a URL.
+
+The older browser form, `Sec-WebSocket-Protocol: luciferase.bearer, <base64url(key)>`, is still accepted for existing clients. It puts the long-lived key in a header; new clients use tickets (`render-client.js` does).
 
 ### Session states
 
@@ -60,6 +69,8 @@ Sends the initial viewport. On success the session moves to STREAMING and region
 Replaces the stored viewport. The field set is the same as for REGISTER_CLIENT. The session state does not change. An UPDATE_VIEWPORT sent before REGISTER_CLIENT stores the viewport but does not start streaming.
 
 ### Viewport fields
+
+`eye` and `lookAt` must differ: a view with no direction has no frustum and would stream nothing, so the server answers REGISTER_CLIENT or UPDATE_VIEWPORT with an ERROR instead.
 
 - `eye`, `lookAt`: point objects with `x`, `y`, `z` (world coordinates)
 - `up`: vector object with `x`, `y`, `z`
@@ -218,6 +229,16 @@ The response is cached for `PerformanceConfig.endpointCacheExpireSec` (1 second 
 - `structureType` is always `"ESVO"`. The server does not report ESVT here.
 - `regionsPerAxis` is `2^regionLevel`. `regionSize` is `(worldMax - worldMin) / regionsPerAxis`.
 
+### POST /api/ws-ticket
+
+Present only when an API key is configured. Requires `Authorization: Bearer <key>` like every `/api/` request. No body.
+
+```json
+{ "ticket": "k3J...43 characters of base64url...", "expiresInMs": 30000 }
+```
+
+The response carries `Cache-Control: no-store`. The ticket is 256 random bits, single-use, valid for `expiresInMs`, and is accepted only in the `Sec-WebSocket-Protocol` offer described under Authentication. The server holds at most 10,000 unspent tickets and drops the oldest past that.
+
 ### GET /api/metrics
 
 ```json
@@ -226,14 +247,19 @@ The response is cached for `PerformanceConfig.endpointCacheExpireSec` (1 second 
   "cache": {
     "pinnedCount": 0, "unpinnedCount": 158, "totalCount": 158,
     "totalMemoryBytes": 134217728, "caffeineHitRate": 0.856, "caffeineMissRate": 0.144,
-    "caffeineEvictionCount": 23, "memoryPressure": 0.524
+    "caffeineEvictionCount": 23, "memoryPressure": 0.524, "pinsRefused": 0
   },
+  "backfill": { "runs": 4, "buildsScheduled": 9, "lastRunBuildsScheduled": 2, "regionsSkipped": 1 },
+  "streaming": { "buildRetriesExhausted": 0, "backpressureSkips": 12 },
   "rateLimiter": { "rejectionCount": 17 }
 }
 ```
 
 - `builder` and `cache` are present once the server has started.
 - `rateLimiter` is present only when the global HTTP rate limiter is enabled.
+- `pinsRefused` counts regions that stayed evictable because the pinned tier was at its cap (see [ARCHITECTURE.md](ARCHITECTURE.md#regioncache)).
+- `backfill` counts the retry thread's runs that found dirty regions, the builds those runs scheduled, the builds the last such run scheduled, and the dirty regions skipped because the build queue was above 80% of its depth.
+- `streaming.buildRetriesExhausted` counts regions a viewer waited on whose builds failed all 12 retries; `backpressureSkips` counts frames deferred because a client's send slots were full.
 - `pinnedCount` is the number of regions pinned by at least one viewing session. `RegionStreamer` pins a region while a session views it (see [ARCHITECTURE.md](ARCHITECTURE.md#regioncache)).
 - The response is cached for `endpointCacheExpireSec`.
 
@@ -285,7 +311,7 @@ More than 10 failed attempts within a 60-second window blocks the host. On the W
 
 ## Example JavaScript client
 
-The client takes an optional API key. With no key it works against a server that has none. With a key, it offers the key in `Sec-WebSocket-Protocol`, as described in the authentication section above.
+The client takes an optional API key. With no key it works against a server that has none. With a key, it first fetches a ticket and offers the ticket in `Sec-WebSocket-Protocol`, as described in the authentication section above.
 
 ```javascript
 class StreamClient {
@@ -296,15 +322,18 @@ class StreamClient {
     this.ws = null;
   }
 
-  connect() {
-    // A browser WebSocket cannot set an Authorization header. Offer the key in the
-    // Sec-WebSocket-Protocol pair ['luciferase.bearer', base64url(apiKey)]; the server echoes only the
-    // first entry, so the marker must be offered FIRST (a key-first offer is refused with 400).
-    // Non-browser clients may send "Authorization: Bearer <key>" instead. Use wss://.
-    const protocols = this.apiKey
-      ? ['luciferase.bearer', btoa(String.fromCharCode(...new TextEncoder().encode(this.apiKey)))
-          .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')]
-      : undefined;
+  async connect() {
+    // A browser WebSocket cannot set an Authorization header. Exchange the key for a single-use ticket over an
+    // ordinary HTTPS request, then offer ['luciferase.ticket', ticket]; the server echoes only the marker, so
+    // the marker must be offered FIRST (any other first protocol is refused with 400). Non-browser clients
+    // may send "Authorization: Bearer <key>" on the upgrade instead. Use wss:// and https://.
+    let protocols;
+    if (this.apiKey) {
+      const ticketUrl = this.url.replace(/^ws/i, 'http').replace(/\/ws\/render.*$/, '/api/ws-ticket');
+      const res = await fetch(ticketUrl, { method: 'POST', headers: { Authorization: `Bearer ${this.apiKey}` } });
+      if (!res.ok) throw new Error(`ticket request refused: HTTP ${res.status}`);
+      protocols = ['luciferase.ticket', (await res.json()).ticket];
+    }
     this.ws = new WebSocket(this.url, protocols);
 
     this.ws.binaryType = 'arraybuffer';  // Required: receive binary as ArrayBuffer

@@ -246,6 +246,22 @@ export class VoxelRenderer extends EventTarget {
     }
 
     /**
+     * Call {@code listener(eye, lookAt, up)} whenever the user moves the camera (orbit, pan, zoom).
+     * The page uses it to keep the SceneManager's viewport, and so the server's view, in step with what is on screen.
+     *
+     * @param {(eye: {x:number,y:number,z:number}, lookAt: {x:number,y:number,z:number},
+     *          up: {x:number,y:number,z:number}) => void} listener
+     */
+    onCameraChange(listener) {
+        this._controls.addEventListener('change', () => {
+            const p = this._camera.position;
+            const t = this._controls.target;
+            const u = this._camera.up;
+            listener({ x: p.x, y: p.y, z: p.z }, { x: t.x, y: t.y, z: t.z }, { x: u.x, y: u.y, z: u.z });
+        });
+    }
+
+    /**
      * Return the current camera position as a plain object.
      *
      * @returns {{ x: number, y: number, z: number }}
