@@ -297,7 +297,7 @@ void testLatencyDistribution() { ... }
 
 ### Wall-clock and Resource Bounds: Tag Them
 
-Owner decision of 2026-12-17 (Luciferase-8znoq.56): every assertion on elapsed wall-clock time, throughput or a host-dependent resource bound (a heap delta from `Runtime.totalMemory() - freeMemory()`, a thread count) carries `@Tag("performance")`. The default build and CI exclude the group (root pom `test.excluded.groups`); `-Pperformance` runs it. Do not widen the bound, add retries or sleeps.
+Owner decision of 2026-12-17 (Luciferase-8znoq.56): every assertion on elapsed wall-clock time, throughput or a host-dependent resource bound (a heap delta from `Runtime.totalMemory() - freeMemory()`, a thread count) carries `@Tag("performance")`. The default build and the PR build (`maven.yml`) exclude the group (root pom `test.excluded.groups`); `-Pperformance` runs it. The weekly workflow runs one tagged class, `PredatorPreyGridOracleLongTest`, by name. Do not widen the bound, add retries or sleeps.
 
 - A test that also checks correctness is split in two. The correctness half is untagged and runs in the default cycle and in CI, with no CI skip. The timing half is tagged. Example: `HilbertCurveComparatorTest.testLargeDatasetSortOrder` and `testLargeDatasetPerformance`.
 - A `@Timeout` that guards against a hang is not a performance assertion. Give it a limit far above the expected run time and state the reason. Every 5 s `@Timeout` guard in the tree is 60 s (46 methods, owner decision of 2026-12-17): at 5 s `CrossPartitionBalancePhaseTest` and `DistributedForestImplTest` failed on a runner that stalled the JVM for 5-6 s inside a method that only logs. A test that waits out a production timeout keeps its own limit (`testIdentifyRefinementNeeds_AsyncTimeout`, 10 s).
