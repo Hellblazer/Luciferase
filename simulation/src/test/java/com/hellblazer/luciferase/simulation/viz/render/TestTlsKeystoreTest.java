@@ -50,8 +50,7 @@ class TestTlsKeystoreTest {
     @Test
     void certificateWindowFollowsInjectedClock() throws Exception {
         var clock = Clock.system();
-        var fixed = new TestClock();
-        fixed.setTime(clock.currentTimeMillis() + TimeUnit.DAYS.toMillis(400));
+        var fixed = new TestClock(clock.currentTimeMillis() + TimeUnit.DAYS.toMillis(400));
         var cert = certificate(TestTlsKeystore.generate(dir, fixed));
 
         // Valid at the injected time, not at the real one.

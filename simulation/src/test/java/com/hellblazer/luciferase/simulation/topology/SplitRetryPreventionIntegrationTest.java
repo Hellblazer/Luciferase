@@ -75,7 +75,7 @@ class SplitRetryPreventionIntegrationTest {
         cooldownTracker = new SplitCooldownTracker(30_000L); // 30s cooldown
 
         // Configure deterministic time
-        testClock = new TestClock();
+        testClock = new TestClock(1_000_000L);
         testClock.setTime(1000L); // Start at t=1000ms
         cooldownTracker.setClock(testClock);
         densityMonitor.setClock(testClock);

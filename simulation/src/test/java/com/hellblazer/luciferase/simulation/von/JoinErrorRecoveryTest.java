@@ -62,7 +62,7 @@ class JoinErrorRecoveryTest {
     void setup() {
         registry = LocalServerTransport.Registry.create();
         manager = new Manager(registry, SPATIAL_LEVEL, TARGET_FRAME_MS, AOI_RADIUS);
-        testClock = new TestClock();
+        testClock = new TestClock(1_000_000L);
         testClock.setTime(0L);
     }
 

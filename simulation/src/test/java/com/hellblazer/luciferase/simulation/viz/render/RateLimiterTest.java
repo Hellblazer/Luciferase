@@ -34,7 +34,7 @@ class RateLimiterTest {
 
     @BeforeEach
     void setUp() {
-        testClock = new TestClock();
+        testClock = new TestClock(1_000_000L);
         testClock.setTime(1000L);  // Start at t=1000ms
         rateLimiter = new RateLimiter(5, testClock);  // 5 requests per minute
     }

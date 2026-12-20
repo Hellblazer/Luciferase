@@ -229,47 +229,33 @@ public class HierarchicalOcclusionCullerTest {
                 "failure means zBuffer uses Clock.system() instead of injected TestClock");
     }
 
+    /**
+     * Frame timing comes from the injected clock. The octree path cannot pin this: DsocController returns the
+     * standard cull before beginFrame/endFrame run until a Z-buffer is activated, so no frame is recorded and
+     * the statistics hold no avgFrameTimeMs. This test drives the culler's frame bracket directly and advances
+     * the clock by a known interval inside each frame.
+     */
     @Test
     void testFrameTimingIsDeterministicWithInjectedClock() {
-        // Enable DSOC first, then inject the clock (setClock forwards to dsoc).
-        octree.enableDSOC(config, 512, 512);
+        var culler = new HierarchicalOcclusionCuller<MortonKey, LongEntityID, String>(512, 512, config);
         var testClock = new TestClock(0L);
-        octree.setClock(testClock);
+        culler.setClock(testClock);
+        testClock.setNanos(1_000_000_000L); // a non-zero anchor: a wall-clock read would not match it
 
-        // Insert enough entities to keep DSOC active.
-        for (int i = 0; i < 10; i++) {
-            LongEntityID id = idGenerator.generateID();
-            octree.insert(id, new Point3f(50 + i * 20f, 50 + i * 20f, 50 + i * 20f), (byte) 10, "E" + i, null);
-        }
-
-        Point3f cameraPos = new Point3f(0, 0, 0);
         float[] viewMatrix = createIdentityMatrix();
         float[] projMatrix = createOrthographicMatrix(-300, 300, -300, 300, 0.1f, 1000);
-        octree.updateCamera(viewMatrix, projMatrix, cameraPos);
-
-        // With a fixed TestClock, beginFrame and endFrame both read the same nanoTime value
-        // within a single frustumCullVisible call, so frameTime = 0 for every frame.
-        // This proves the clock is injected: System.nanoTime() would produce a non-zero,
-        // non-deterministic value across any repeated invocations.
-        testClock.setNanos(1_000_000_000L); // 1 s — a non-zero anchor to verify no wall-clock bleed
         int frames = 3;
         for (int f = 0; f < frames; f++) {
-            octree.nextFrame();
-            octree.frustumCullVisible(frustum, cameraPos);
-            // Do NOT advance the clock: begin and end both see the same instant.
+            culler.beginFrame(viewMatrix, projMatrix, frustum);
+            testClock.advanceNanos(2_000_000L); // each frame takes exactly 2 ms
+            culler.endFrame();
         }
 
-        Map<String, Object> stats = octree.getDSOCStatistics();
-        assertNotNull(stats);
-        // avgFrameTimeMs is present only when frameCount > 0 inside OcclusionStatistics.
-        // With an injected fixed clock, every frame records 0 ns → avgFrameTimeMs == 0.0.
-        // If System.nanoTime() were still in use, this would be positive and non-deterministic.
-        if (stats.containsKey("avgFrameTimeMs")) {
-            double avgMs = ((Number) stats.get("avgFrameTimeMs")).doubleValue();
-            assertEquals(0.0, avgMs, 0.0,
-                "avgFrameTimeMs must be exactly 0 with a fixed injected clock; " +
-                "any positive value means System.nanoTime() is still in use");
-        }
+        Map<String, Object> stats = culler.getStatistics();
+        assertEquals((long) frames, ((Number) stats.get("frameCount")).longValue(), "all frames must be recorded");
+        assertEquals(2.0, ((Number) stats.get("avgFrameTimeMs")).doubleValue(), 1e-9,
+            "avgFrameTimeMs must be exactly the injected clock's 2 ms per frame; any other value means " +
+            "System.nanoTime() is still in use");
     }
 
     // Helper methods

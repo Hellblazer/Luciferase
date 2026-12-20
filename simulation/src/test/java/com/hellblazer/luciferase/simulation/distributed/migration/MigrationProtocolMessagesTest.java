@@ -41,7 +41,7 @@ class MigrationProtocolMessagesTest {
 
     @Test
     void testPrepareRequestAndResponse() {
-        var testClock = new TestClock();
+        var testClock = new TestClock(1_000_000L);
         testClock.setTime(1000L);
 
         var txnId = UUID.randomUUID();
@@ -79,7 +79,7 @@ class MigrationProtocolMessagesTest {
 
     @Test
     void testCommitRequestAndResponse() {
-        var testClock = new TestClock();
+        var testClock = new TestClock(1_000_000L);
         testClock.setTime(2000L);
 
         var txnId = UUID.randomUUID();
@@ -110,7 +110,7 @@ class MigrationProtocolMessagesTest {
 
     @Test
     void testAbortRequestAndResponse() {
-        var testClock = new TestClock();
+        var testClock = new TestClock(1_000_000L);
         testClock.setTime(3000L);
 
         var txnId = UUID.randomUUID();
@@ -134,7 +134,7 @@ class MigrationProtocolMessagesTest {
 
     @Test
     void testMessageTimestamps() {
-        var testClock = new TestClock();
+        var testClock = new TestClock(1_000_000L);
         testClock.setTime(1000L);
 
         var txnId = UUID.randomUUID();

@@ -46,7 +46,7 @@ class MigrationTransactionTest {
 
     @Test
     void testTransactionCreation() {
-        var testClock = new TestClock();
+        var testClock = new TestClock(1_000_000L);
         testClock.setTime(1000L);
 
         var txnId = UUID.randomUUID();
@@ -85,7 +85,7 @@ class MigrationTransactionTest {
 
     @Test
     void testPhaseTransitions() {
-        var testClock = new TestClock();
+        var testClock = new TestClock(1_000_000L);
         testClock.setTime(1000L);
 
         var txnId = UUID.randomUUID();
@@ -111,7 +111,7 @@ class MigrationTransactionTest {
 
     @Test
     void testPhaseAbort() {
-        var testClock = new TestClock();
+        var testClock = new TestClock(1_000_000L);
         testClock.setTime(1000L);
 
         var txnId = UUID.randomUUID();
@@ -131,7 +131,7 @@ class MigrationTransactionTest {
 
     @Test
     void testTimeoutDetection() {
-        var testClock = new TestClock();
+        var testClock = new TestClock(1_000_000L);
         testClock.setTime(1000L);
 
         var txnId = UUID.randomUUID();
@@ -156,7 +156,7 @@ class MigrationTransactionTest {
 
     @Test
     void testEntitySnapshotImmutability() {
-        var testClock = new TestClock();
+        var testClock = new TestClock(1_000_000L);
         testClock.setTime(1000L);
 
         var position = new Point3d(10, 20, 30);
