@@ -80,6 +80,26 @@ public final class GhostRule {
     /** As {@link #shouldSend(float, float, float, Tet, EntityBox, float)} with an explicit tolerance. */
     public static boolean shouldSend(float x, float y, float z, Tet leafOfB, EntityBox boxOfB, float radiusB,
                                      double tol) {
+        return shouldSend(x, y, z, leafOfB, boxOfB, radiusB, 0.0, tol);
+    }
+
+    /**
+     * As {@link #shouldSend(float, float, float, Tet, EntityBox, float)}, for a bubble B that may own an entity
+     * outside its leaf. The never-miss argument above needs every entity of B inside B's leaf; that is not
+     * enforced ({@code BubbleSplitter} gives an entity no child's tetrahedron accepts to the child with the
+     * nearest centroid). If B's entity f lies {@code d(f)} outside the leaf, an entity e within R of f is within
+     * {@code R + d(f)} of the leaf, so the leaf test is widened by {@code leafSlack}, the largest {@code d(f)}
+     * over B's entities, which B reports in its advert. The box test needs no widening: the box is built from
+     * B's positions. {@code leafSlack} is zero when every entity of B is inside its leaf.
+     *
+     * @param leafSlack the largest distance from any entity B owns to B's leaf; zero or more
+     * @throws IllegalArgumentException as the other overloads, and if {@code leafSlack} is negative or NaN
+     */
+    public static boolean shouldSend(float x, float y, float z, Tet leafOfB, EntityBox boxOfB, float radiusB,
+                                     double leafSlack, double tol) {
+        if (!(leafSlack >= 0.0)) {
+            throw new IllegalArgumentException("leafSlack must be non-negative, got " + leafSlack);
+        }
         if (leafOfB == null) {
             throw new IllegalArgumentException("leafOfB must not be null");
         }
@@ -98,9 +118,10 @@ public final class GhostRule {
         }
         var limit = (double) radiusB + tol;
         var limitSquared = limit * limit;
+        var leafLimit = limit + leafSlack;
         // Box first: it is the cheaper test and the one that rejects an entity inside B's leaf but far from
         // B's entities.
         return boxOfB.distanceSquared(x, y, z) <= limitSquared
-        && TetPointDistance.distanceSquared(leafOfB, x, y, z) <= limitSquared;
+        && TetPointDistance.distanceSquared(leafOfB, x, y, z) <= leafLimit * leafLimit;
     }
 }

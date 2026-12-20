@@ -37,8 +37,8 @@ import java.util.Random;
  * <p>
  * <b>A declared radius of zero</b> is the default and means the behaviour senses its own bubble only, as every
  * behaviour did before the bubble grid shared entities across faces. A zero-radius perception answers a query of
- * any radius from the entities of its own bubble, and never from ghosts (there are none yet; step 3 adds them,
- * and only for a perception whose radius is above zero). A perception with a radius above zero refuses a query
+ * any radius from the entities of its own bubble, and never from ghosts (the bubble grid demo gives a ghost source only
+ * to a perception whose declared radius is above zero). A perception with a radius above zero refuses a query
  * wider than that radius.
  * <p>
  * <b>The entity itself</b> is in the results when the source holds it, as it was in the bubble queries this
@@ -237,8 +237,8 @@ public final class Perception {
 
     /**
      * What the source returns, less anything beyond {@code radius} of the anchor. The bound is the perception's
-     * own: it does not rest on the source having filtered by distance (the bubble's store does; a ghost source in
-     * step 3 may not).
+     * own: it does not rest on the source having filtered by distance (the bubble's store does; a source that merges
+     * ghosts may not).
      */
     private ArrayList<EntityRecord> candidates(float radius) {
         float limit = radius * radius;
