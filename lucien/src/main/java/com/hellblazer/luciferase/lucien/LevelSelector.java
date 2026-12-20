@@ -32,6 +32,13 @@ public class LevelSelector {
     private static final int MIN_ENTITIES_PER_NODE    = 10;
     private static final int MAX_ENTITIES_PER_NODE    = 1000;
 
+    // The deepest level selectOptimalLevel returns
+    private static final int MAX_LEVEL = 15;
+
+    // A batch whose largest extent is under this fraction of a deepest-level cell is one location: a float cannot
+    // tell its points apart at the scale of that cell
+    private static final double SAME_LOCATION_FRACTION = 0x1p-24;
+
     /**
      * Calculate adaptive subdivision threshold based on level
      */
@@ -48,9 +55,26 @@ public class LevelSelector {
     }
 
     /**
-     * Select optimal level for bulk insertion based on data characteristics
+     * Select optimal level for bulk insertion based on data characteristics, for an index whose root cell is the
+     * Octree and Tetree root cell ({@code Constants.lengthAtLevel(0)}). Use the three-argument form for any other
+     * domain size.
      */
     public static byte selectOptimalLevel(List<Point3f> positions, int maxEntitiesPerNode) {
+        return selectOptimalLevel(positions, maxEntitiesPerNode, Constants.lengthAtLevel((byte) 0));
+    }
+
+    /**
+     * Select optimal level for bulk insertion based on data characteristics.
+     *
+     * <p>{@code rootDomainSize} is the edge of the level-0 cell. It sets the size of a cell at the deepest level this
+     * method returns, {@code rootDomainSize / 2^15}, and a batch whose largest extent is below 2^-24 of that cell is
+     * one location to the resolution of a float, however its coordinates differ in the last bits, and gets the deepest
+     * level, as an exactly coincident batch does. Without the domain size such a cluster was sized from its count
+     * alone and landed at the coarsest level, where all of it sits in one cell that cannot be split.
+     *
+     * @param rootDomainSize the edge length of the level-0 cell of the index the batch goes into
+     */
+    public static byte selectOptimalLevel(List<Point3f> positions, int maxEntitiesPerNode, double rootDomainSize) {
         if (positions.isEmpty()) {
             return 10; // Default middle level
         }
@@ -77,7 +101,11 @@ public class LevelSelector {
             first++;
         }
         if (first == 3) {
-            return 15; // All points at same location
+            return (byte) MAX_LEVEL; // All points at same location
+        }
+        var deepestCell = rootDomainSize / (double) (1L << MAX_LEVEL);
+        if (extents[2] < deepestCell * SAME_LOCATION_FRACTION) {
+            return (byte) MAX_LEVEL; // Not the same floats, but the same location at a deepest cell's scale
         }
 
         // Estimate number of cells needed

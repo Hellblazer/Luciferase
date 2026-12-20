@@ -150,14 +150,42 @@ public class LevelSelectorTest {
 
     @Test
     public void testSelectOptimalLevelTinyNonZeroExtentsAreNotSameLocation() {
-        // Extents of 1e-20 are non-zero; their float product underflows to 0. They must be sized
-        // as a 3D batch, not mistaken for a single location.
+        // Extents of 1e-20 are non-zero; their float product underflows to 0, so they must not be mistaken for an
+        // empty extent. They are far smaller than a deepest-level cell (64 wide in the default 2^21 domain), so the
+        // batch is one location at that scale and gets the deepest level, as an exactly coincident batch does. It
+        // was 5, the coarsest level, which put the whole cluster in one cell that cannot be split.
+        List<Point3f> cluster = tinyCluster(1e-20f);
+        assertEquals(15, LevelSelector.selectOptimalLevel(cluster, 100));
+        assertEquals(15, LevelSelector.selectOptimalLevel(cluster, 100, Constants.lengthAtLevel((byte) 0)));
+    }
+
+    @Test
+    public void testSelectOptimalLevelCoincidentClusterGetsTheDeepestLevel() {
+        List<Point3f> cluster = new ArrayList<>();
+        for (int i = 0; i < 5000; i++) {
+            cluster.add(new Point3f(300f, 400f, 500f));
+        }
+        assertEquals(15, LevelSelector.selectOptimalLevel(cluster, 100));
+        assertEquals(15, LevelSelector.selectOptimalLevel(cluster, 100, 1000.0));
+    }
+
+    @Test
+    public void testSelectOptimalLevelRootDomainSizeSetsWhatCountsAsOneLocation() {
+        // The same 1e-3 cluster is one location in a huge domain, where a deepest cell is 2^21 wide, and a volume
+        // in the default one, where it is 64 wide: 2^-24 of 2^21 is 0.125, of 64 is 3.8e-6.
+        List<Point3f> cluster = tinyCluster(1e-3f);
+        assertEquals(5, LevelSelector.selectOptimalLevel(cluster, 100));
+        assertEquals(5, LevelSelector.selectOptimalLevel(cluster, 100, Constants.lengthAtLevel((byte) 0)));
+        assertEquals(15, LevelSelector.selectOptimalLevel(cluster, 100, Constants.lengthAtLevel((byte) 0) * 32768.0));
+    }
+
+    private static List<Point3f> tinyCluster(float extent) {
         List<Point3f> cluster = new ArrayList<>();
         Random rand = new Random(5);
         for (int i = 0; i < 5000; i++) {
-            cluster.add(new Point3f(rand.nextFloat() * 1e-20f, rand.nextFloat() * 1e-20f, rand.nextFloat() * 1e-20f));
+            cluster.add(new Point3f(rand.nextFloat() * extent, rand.nextFloat() * extent, rand.nextFloat() * extent));
         }
-        assertEquals(5, LevelSelector.selectOptimalLevel(cluster, 100));
+        return cluster;
     }
 
     @Test
