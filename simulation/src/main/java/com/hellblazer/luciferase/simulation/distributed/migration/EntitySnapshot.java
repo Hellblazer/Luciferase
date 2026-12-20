@@ -17,7 +17,10 @@
 
 package com.hellblazer.luciferase.simulation.distributed.migration;
 
+import com.hellblazer.luciferase.simulation.entity.EntityType;
+
 import javax.vecmath.Point3d;
+import javax.vecmath.Vector3f;
 
 import java.util.UUID;
 
@@ -27,21 +30,18 @@ import java.util.UUID;
  * Captures all data needed to restore entity if migration fails (abort/rollback).
  * Used in the ABORT phase to return entity to source bubble.
  * <p>
+ * The snapshot carries the whole entity record, not only where the entity is: its velocity, type and sensing
+ * radius, and the time it was first added, so a migration or a rollback puts the entity back as it was
+ * (Luciferase-zzhsv). The seven-component constructor makes a snapshot of an entity that has none of these
+ * (zero velocity, no type, radius zero, never added).
+ * <p>
  * Example usage:
  * <pre>
  * // During PREPARE: snapshot entity before removal
- * var snapshot = new EntitySnapshot(
- *     entity.getId(),
- *     entity.getPosition(),
- *     entity.getContent(),
- *     sourceBubbleId,
- *     entity.getEpoch(),
- *     entity.getVersion(),
- *     clock.currentTimeMillis() // inject a Clock — never System.currentTimeMillis() (determinism mandate)
- * );
+ * var snapshot = store.getEntitySnapshot(entityId);
  *
  * // During ABORT: restore from snapshot
- * sourceBubble.addEntity(snapshot.toEntity());
+ * source.addEntity(snapshot);
  * </pre>
  *
  * @param entityId          Entity identifier
@@ -51,6 +51,11 @@ import java.util.UUID;
  * @param epoch             Entity epoch at snapshot time
  * @param version           Entity version within epoch
  * @param timestamp         Snapshot creation timestamp
+ * @param velocity          Entity velocity; zero when the entity has none; never null, copied on the way in
+ * @param type              Entity type, or {@code null} when none is known
+ * @param sensingRadius     The largest distance at which another entity can change this entity's next move;
+ *                          zero or positive, NaN and negative are refused
+ * @param addedBucket       Simulation time the entity was first added to a bubble; kept when it moves
  * @author hal.hildebrand
  */
 public record EntitySnapshot(
@@ -60,6 +65,35 @@ public record EntitySnapshot(
     UUID authorityBubbleId,
     long epoch,
     long version,
-    long timestamp
+    long timestamp,
+    Vector3f velocity,
+    EntityType type,
+    float sensingRadius,
+    long addedBucket
 ) {
+
+    public EntitySnapshot {
+        if (!(sensingRadius >= 0f)) {
+            throw new IllegalArgumentException("sensingRadius must be zero or positive, got " + sensingRadius);
+        }
+        velocity = velocity == null ? new Vector3f() : new Vector3f(velocity);
+    }
+
+    /** A snapshot of an entity with zero velocity, no type, sensing radius zero and added at time zero. */
+    public EntitySnapshot(String entityId, Point3d position, Object content, UUID authorityBubbleId, long epoch,
+                          long version, long timestamp) {
+        this(entityId, position, content, authorityBubbleId, epoch, version, timestamp, new Vector3f(), null, 0f, 0L);
+    }
+
+    /** The velocity, as a copy: the record is immutable, {@link Vector3f} is not. */
+    @Override
+    public Vector3f velocity() {
+        return new Vector3f(velocity);
+    }
+
+    /** True when the snapshot has a velocity, type, sensing radius or added time that the seven-component form cannot hold. */
+    public boolean hasMotionState() {
+        return velocity.x != 0f || velocity.y != 0f || velocity.z != 0f || type != null || sensingRadius != 0f
+               || addedBucket != 0L;
+    }
 }

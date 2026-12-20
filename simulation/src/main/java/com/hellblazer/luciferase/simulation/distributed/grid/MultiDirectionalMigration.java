@@ -27,7 +27,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * - Hysteresis (2.0f distance past boundary before migration)
  * - Cooldown (30 ticks between migrations)
  * - Rollback on failure
- * - Atomic add-before-remove for entity safety
+ * - Take-then-put under both bubbles' mutation locks; the whole record moves, a failure puts it back
+ * - A record that cannot be put back is declared lost: logged in full, dropped from the velocity map and the
+ *   cooldowns, and returned in {@link PassResult#lostEntities()}
  * <p>
  * Diagonal tie-breaking rule:
  * - When entity crosses 2 boundaries simultaneously (e.g., both X and Y exceeded)
@@ -62,6 +64,8 @@ public class MultiDirectionalMigration {
 
     // Entity ID -> tick when cooldown expires
     private final Map<String, Long> migrationCooldowns = new ConcurrentHashMap<>();
+    // Entities no bubble holds any more: a record that neither the target nor the source would take
+    private final java.util.Set<String> lostEntities = ConcurrentHashMap.newKeySet();
 
     public MultiDirectionalMigration(
         GridConfiguration gridConfig,
@@ -83,8 +87,12 @@ public class MultiDirectionalMigration {
      * 2. COMMIT: Execute migrations atomically with rollback
      *
      * @param currentTick Current simulation tick
+     * @return how many entities moved, how many moves failed, and the ids of the entities that were lost: removed
+     *         from the source, refused by the target, and then refused by the source too (a double fault). A lost
+     *         entity is in no bubble and has no velocity or cooldown entry; the ids are also kept in
+     *         {@link #getLostEntities()}
      */
-    public void checkMigrations(long currentTick) {
+    public PassResult checkMigrations(long currentTick) {
         // Phase 1: PREPARE - identify migration candidates for all bubbles
         var allIntents = new ArrayList<MigrationIntent>();
 
@@ -109,15 +117,34 @@ public class MultiDirectionalMigration {
         }
 
         // Phase 2: COMMIT - execute migrations with rollback on failure
+        int migrated = 0;
+        int failed = 0;
+        var lost = new ArrayList<String>();
         for (var intent : allIntents) {
             var result = commitMigration(intent, currentTick);
-            if (!result.success()) {
+            if (result.success()) {
+                migrated++;
+            } else {
+                failed++;
                 log.warn("Migration failed: {}", result.message());
+            }
+            if (result.lost()) {
+                lost.add(result.entityId());
             }
         }
 
         // Update active cooldown count for metrics
         metrics.updateActiveCooldowns(migrationCooldowns.size());
+        return new PassResult(migrated, failed, List.copyOf(lost));
+    }
+
+    /**
+     * The ids of the entities this migration has lost over its lifetime (see {@link #checkMigrations}).
+     *
+     * @return a copy of the ids
+     */
+    public List<String> getLostEntities() {
+        return List.copyOf(lostEntities);
     }
 
     /**
@@ -219,6 +246,10 @@ public class MultiDirectionalMigration {
             entityId,
             new Point3f(entity.position()),  // Copy position
             entity.content(),
+            entity.addedBucket(),
+            new javax.vecmath.Vector3f(entity.velocity()),
+            entity.type(),
+            entity.sensingRadius(),
             velocity != null ? new javax.vecmath.Vector3f(velocity) : null,
             sourceCoord,
             targetCoord,
@@ -230,23 +261,21 @@ public class MultiDirectionalMigration {
     /**
      * COMMIT phase: Execute migration atomically with rollback on failure.
      * <p>
-     * ATOMICITY GUARANTEE: Add-before-remove prevents entity loss.
-     * Alternative remove-before-add would risk entity loss if add fails.
+     * ATOMICITY GUARANTEE: both bubbles are locked for the whole move, and the record is held by this method
+     * between the take and the put, so a failure puts it back.
      * <p>
      * Order of operations for atomicity:
      * <ol>
-     *   <li>Add entity to target bubble (target now owns entity)</li>
-     *   <li>Add velocity to target (don't remove from source yet)</li>
-     *   <li>Remove entity from source bubble</li>
-     *   <li>Remove velocity from source (only after source removal succeeds)</li>
-     *   <li>Update metrics and cooldown</li>
+     *   <li>Take the whole record out of the source ({@code takeRecord}), under both bubbles' locks</li>
+     *   <li>Put that record into the target ({@code putRecord}); velocity, type, sensing radius and added time move</li>
+     *   <li>Update the velocity map, metrics and cooldown</li>
      * </ol>
      * <p>
-     * Rollback scenarios:
-     * <ul>
-     *   <li>Step 1 fails: no rollback needed, entity stays in source</li>
-     *   <li>Step 3 fails: rollback removes from target, velocity stays in source</li>
-     * </ul>
+     * Rollback scenarios: a refused put puts the record back into the source; a later failure takes the record out
+     * of the target and puts it back into the source. The source's record is whole either way.
+     * <p>
+     * A record that cannot be put back anywhere (the target refused it and so did the source, or the rollback took
+     * it out of the target and the source refused it) is declared lost, see {@link #declareLost}.
      *
      * @param intent Migration intent from prepare phase
      * @param currentTick Current simulation tick
@@ -258,7 +287,7 @@ public class MultiDirectionalMigration {
         var sourceBubble = bubbleGrid.getBubble(intent.sourceCoord());
         var targetBubble = bubbleGrid.getBubble(intent.targetCoord());
 
-        // Hold both bubbles' mutation locks (UUID order, deadlock-free) for the whole add-then-remove
+        // Hold both bubbles' mutation locks (UUID order, deadlock-free) for the whole take-then-put
         // commit so it is atomic w.r.t. concurrent migration/merge/split writers on the same pair
         // (Luciferase-n7io1). Rollback (below) also runs under the locks.
         try (var ignored = MutationLocks.lock(sourceBubble, targetBubble)) {
@@ -272,32 +301,47 @@ public class MultiDirectionalMigration {
                     entityId, intent.direction(),
                     "Source no longer holds entity at commit (concurrent migration); intent stale");
             }
+            // Step 1: take the whole record out of the source. It is the live record, so a velocity, type, sensing
+            // radius or added time that changed since prepare moves with it (Luciferase-zzhsv).
+            EnhancedBubble.EntityRecord taken;
             try {
-                // Step 1: Add entity to target bubble (target now owns entity)
-                targetBubble.addEntity(entityId, intent.position(), intent.content());
+                taken = sourceBubble.takeRecord(entityId);
             } catch (Exception e) {
-                // Add failed - no rollback needed, entity stays in source
                 metrics.recordFailure();
-                return MigrationResult.failure(
+                return MigrationResult.failure(entityId, intent.direction(), "Failed to take from source: " + e.getMessage());
+            }
+            if (taken == null) {
+                metrics.recordFailure();
+                return MigrationResult.failure(entityId, intent.direction(), "Source no longer holds entity at commit");
+            }
+            var arriving = taken.withMotion(new Point3f(intent.position()), taken.velocity());
+
+            try {
+                // Step 2: put it into the target (target now owns the entity). The target refuses an id it holds.
+                targetBubble.putRecord(arriving);
+            } catch (Exception e) {
+                // Put failed: the entity goes back to the source whole
+                var restored = restoreToSource(sourceBubble, taken, e);
+                metrics.recordFailure();
+                var failure = MigrationResult.failure(
                     entityId,
                     intent.direction(),
                     "Failed to add to target: " + e.getMessage()
                 );
+                if (!restored) {
+                    declareLost(taken, "the target refused it and the source would not take it back: " + e);
+                    return failure.asLost();
+                }
+                return failure;
             }
 
             try {
-                // Step 2: Add velocity to target (but don't remove from source yet)
+                // Step 3: the simulation's velocity entry follows the entity
                 if (intent.velocity() != null) {
                     velocities.put(entityId, intent.velocity());
                 }
 
-                // Step 3: Remove entity from source bubble
-                sourceBubble.removeEntity(entityId);
-
-                // Step 4: Now safe to remove velocity from source (source removal succeeded)
-                // Note: velocity is already in target from step 2, so this just cleans up
-
-                // Step 5: Update metrics and cooldown
+                // Step 4: Update metrics and cooldown
                 metrics.recordMigration(intent.direction());
                 migrationCooldowns.put(entityId, currentTick + MIGRATION_COOLDOWN_TICKS);
 
@@ -306,44 +350,87 @@ public class MultiDirectionalMigration {
                 return MigrationResult.success(entityId, intent.direction());
 
             } catch (Exception e) {
-                // Rollback: remove from target since it was added but migration failed
-                // Note: velocity was NOT removed from source, so it's still there
-                rollbackMigration(intent, e);
+                // Rollback: take the record back out of the target and put it back into the source
+                var lostRecord = rollbackMigration(intent, taken, e);
                 metrics.recordFailure();
-                return MigrationResult.failure(
+                var failure = MigrationResult.failure(
                     entityId,
                     intent.direction(),
                     "Rollback after failure: " + e.getMessage()
                 );
+                return lostRecord ? failure.asLost() : failure;
             }
         }
     }
 
+    /** @return true when the source took the record back */
+    private boolean restoreToSource(EnhancedBubble sourceBubble, EnhancedBubble.EntityRecord taken, Exception cause) {
+        try {
+            sourceBubble.putRecord(taken);
+            return true;
+        } catch (Exception restoreError) {
+            log.error("Restore to source failed for {}: original error={}, restore error={}", taken.id(),
+                      cause.getMessage(), restoreError.getMessage());
+            return false;
+        }
+    }
+
     /**
-     * Rollback a failed migration by removing entity from target and restoring velocity.
+     * Rollback a failed migration: take the record back out of the target and put it back into the source whole.
+     * Called when the migration fails after the target took the record.
      * <p>
-     * Called when migration fails after entity was added to target but before
-     * source removal completed. Ensures entity stays in source with velocity intact.
+     * If the take from the target throws, the record is still in the target and nothing is lost (the move stands
+     * in the bubbles, though it is reported as failed). If the take succeeded and the source refuses the record,
+     * no bubble holds it.
      *
      * @param intent Original migration intent
-     * @param cause Exception that caused the failure
+     * @param taken  The record as the source held it
+     * @param cause  Exception that caused the failure
+     * @return true when the record is in no bubble (it was declared lost)
      */
-    private void rollbackMigration(MigrationIntent intent, Exception cause) {
-        String entityId = intent.entityId();
+    private boolean rollbackMigration(MigrationIntent intent, EnhancedBubble.EntityRecord taken, Exception cause) {
+        var sourceBubble = bubbleGrid.getBubble(intent.sourceCoord());
         var targetBubble = bubbleGrid.getBubble(intent.targetCoord());
 
+        EnhancedBubble.EntityRecord back;
         try {
-            // Remove entity from target bubble
-            targetBubble.removeEntity(entityId);
-
-            // Velocity remains in source (it was never removed)
-
+            back = targetBubble.takeRecord(taken.id());
+        } catch (Exception rollbackError) {
+            log.error("Rollback failed for {}: it could not be taken out of the target and stays there; "
+                      + "original error={}, rollback error={}", taken.id(), cause.getMessage(),
+                      rollbackError.getMessage());
+            return false;
+        }
+        // The record as the target holds it (it may have been changed since); the source's copy if the target lost it
+        var toPut = back != null ? back : taken;
+        try {
+            sourceBubble.putRecord(toPut);
             log.warn("Rolled back migration of {} from {} to {}: {}",
-                     entityId, intent.sourceCoord(), intent.targetCoord(), cause.getMessage());
+                     taken.id(), intent.sourceCoord(), intent.targetCoord(), cause.getMessage());
+            return false;
         } catch (Exception rollbackError) {
             log.error("Rollback failed for {}: original error={}, rollback error={}",
-                      entityId, cause.getMessage(), rollbackError.getMessage());
+                      taken.id(), cause.getMessage(), rollbackError.getMessage());
+            declareLost(toPut, "the rollback took it out of the target and the source would not take it back: "
+                               + rollbackError);
+            return true;
         }
+    }
+
+    /**
+     * No bubble holds this record and none will take it: log it in full at error so it can be restored by hand,
+     * drop the entity's entries from the velocity map and the cooldowns so the books agree with the bubbles, and
+     * remember the id for {@link #getLostEntities()} and the {@link PassResult}.
+     */
+    void declareLost(EnhancedBubble.EntityRecord record, String why) {  // package-private: a test seeds a cooldown entry
+        log.error("Entity {} declared LOST: {}; record={}", record.id(), why, record);
+        try {
+            velocities.remove(record.id());
+        } catch (RuntimeException e) {
+            log.error("Could not drop the velocity entry of lost entity {}: {}", record.id(), e.getMessage(), e);
+        }
+        migrationCooldowns.remove(record.id());
+        lostEntities.add(record.id());
     }
 
     // ========== Records ==========
@@ -354,7 +441,11 @@ public class MultiDirectionalMigration {
      * @param entityId Entity ID
      * @param position Entity position (copied)
      * @param content Entity content
-     * @param velocity Entity velocity (copied)
+     * @param addedBucket Time the entity was first added, kept across the move
+     * @param recordVelocity Velocity stored in the entity's record (copied), kept across the move
+     * @param type Entity type, kept across the move
+     * @param sensingRadius Sensing radius, kept across the move
+     * @param velocity Entity velocity from the simulation's velocity map (copied), null when it has none
      * @param sourceCoord Source bubble coordinate
      * @param targetCoord Target bubble coordinate
      * @param direction Migration direction
@@ -364,6 +455,10 @@ public class MultiDirectionalMigration {
         String entityId,
         Point3f position,
         Object content,
+        long addedBucket,
+        javax.vecmath.Vector3f recordVelocity,
+        com.hellblazer.luciferase.simulation.entity.EntityType type,
+        float sensingRadius,
         javax.vecmath.Vector3f velocity,
         BubbleCoordinate sourceCoord,
         BubbleCoordinate targetCoord,
@@ -378,19 +473,35 @@ public class MultiDirectionalMigration {
      * @param direction Migration direction
      * @param success True if migration succeeded
      * @param message Error message if failed
+     * @param lost True when the entity is in no bubble after a failed move
      */
     private record MigrationResult(
         String entityId,
         MigrationDirection direction,
         boolean success,
-        String message
+        String message,
+        boolean lost
     ) {
         static MigrationResult success(String entityId, MigrationDirection direction) {
-            return new MigrationResult(entityId, direction, true, "");
+            return new MigrationResult(entityId, direction, true, "", false);
         }
 
         static MigrationResult failure(String entityId, MigrationDirection direction, String message) {
-            return new MigrationResult(entityId, direction, false, message);
+            return new MigrationResult(entityId, direction, false, message, false);
         }
+
+        MigrationResult asLost() {
+            return new MigrationResult(entityId, direction, success, message, true);
+        }
+    }
+
+    /**
+     * What one {@link #checkMigrations} pass did.
+     *
+     * @param migrated     entities moved
+     * @param failed       moves that failed
+     * @param lostEntities ids of entities no bubble holds after a failed move whose rollback also failed
+     */
+    public record PassResult(int migrated, int failed, List<String> lostEntities) {
     }
 }

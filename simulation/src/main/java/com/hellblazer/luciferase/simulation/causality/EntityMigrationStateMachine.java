@@ -923,8 +923,22 @@ public class EntityMigrationStateMachine {
     }
 
     /**
+     * Check for timed-out migrations against this state machine's own clock (Luciferase-8znoq.72).
+     * Migrations are stamped with that clock when they start, so this is the call to use in production:
+     * a caller-supplied time can come from a different time base than the stamps.
+     *
+     * @return List of entity IDs that have timed out (unmodifiable)
+     */
+    public List<Object> checkTimeouts() {
+        return checkTimeouts(clock.currentTimeMillis());
+    }
+
+    /**
      * Check for timed-out migrations (Phase 7D.1 Part 2).
      * Only checks entities in transitional states (MIGRATING_OUT, MIGRATING_IN).
+     * <p>
+     * {@code currentTimeMs} must come from the same time base as the clock that stamped the migrations.
+     * Prefer {@link #checkTimeouts()}, which reads that clock.
      *
      * @param currentTimeMs Current wall clock time in milliseconds
      * @return List of entity IDs that have timed out (unmodifiable)

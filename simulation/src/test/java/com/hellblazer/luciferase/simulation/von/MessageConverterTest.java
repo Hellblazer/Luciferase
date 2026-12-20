@@ -495,6 +495,25 @@ class MessageConverterTest {
             "Non-String EntitySnapshot content must be rejected at toTransport, not silently collapsed");
     }
 
+    /**
+     * A snapshot with velocity, type, sensing radius or an added time cannot cross the wire: the transport
+     * message has no slot for them, so it is rejected instead of arriving as a different entity
+     * (Luciferase-zzhsv).
+     */
+    @Test
+    void testPrepareRequestWithMotionStateFailsLoud() {
+        var entityId = UUID.randomUUID();
+        var snapshot = new EntitySnapshot(entityId.toString(), new Point3d(1.0, 2.0, 3.0), "c", UUID.randomUUID(), 7L,
+                                          3L, 1000L, new javax.vecmath.Vector3f(1f, 0f, 0f),
+                                          com.hellblazer.luciferase.simulation.entity.EntityType.PREY, 4f, 9L);
+        var token = new IdempotencyToken(entityId.toString(), UUID.randomUUID(), UUID.randomUUID(), 1000L,
+                                         UUID.randomUUID());
+        var msg = new MigrationProtocolMessages.PrepareRequest(UUID.randomUUID(), token, snapshot, UUID.randomUUID(),
+                                                               UUID.randomUUID(), 1000L);
+
+        assertThrows(IllegalArgumentException.class, () -> MessageConverter.toTransport(msg));
+    }
+
     @Test
     void testUnknownMessageTypeThrows() {
         var transport = new TransportVonMessage(

@@ -31,10 +31,16 @@ class MultiBubbleVisualizationServerTest {
 
     @BeforeEach
     void setUp() {
-        // Use dynamic port to avoid conflicts
-        port = 7000 + new Random().nextInt(1000);
-        server = new MultiBubbleVisualizationServer(port);
+        // Port 0: the OS picks a free port; startServer() reads it back (Luciferase-eic0v)
+        server = new MultiBubbleVisualizationServer(0);
         httpClient = HttpClient.newHttpClient();
+    }
+
+    /** Start the server and take the port the OS gave it. */
+    private void startServer() {
+        server.start();
+        port = server.port();
+        assertTrue(port > 0, "the server must report the port it bound");
     }
 
     @AfterEach
@@ -46,7 +52,7 @@ class MultiBubbleVisualizationServerTest {
 
     @Test
     void testServerStartsAndStops() {
-        server.start();
+        startServer();
         assertTrue(server != null, "Server should be created");
 
         server.stop();
@@ -54,7 +60,7 @@ class MultiBubbleVisualizationServerTest {
 
     @Test
     void testHealthEndpoint() throws Exception {
-        server.start();
+        startServer();
 
         var request = HttpRequest.newBuilder()
             .uri(URI.create("http://localhost:" + port + "/api/health"))
@@ -72,7 +78,7 @@ class MultiBubbleVisualizationServerTest {
 
     @Test
     void testBubblesEndpointWithoutBubbles() throws Exception {
-        server.start();
+        startServer();
 
         var request = HttpRequest.newBuilder()
             .uri(URI.create("http://localhost:" + port + "/api/bubbles"))
@@ -89,7 +95,7 @@ class MultiBubbleVisualizationServerTest {
         var grid = new TetreeBubbleGrid((byte) 2);
         grid.createBubbles(4, (byte) 2, 10);
         server.setBubbles(grid.getAllBubbles().stream().toList());
-        server.start();
+        startServer();
 
         var request = HttpRequest.newBuilder()
             .uri(URI.create("http://localhost:" + port + "/api/bubbles"))
@@ -121,7 +127,7 @@ class MultiBubbleVisualizationServerTest {
         var bubbles = grid.getAllBubbles().stream().toList();
 
         server.setBubbles(bubbles);
-        server.start();
+        startServer();
 
         var request = HttpRequest.newBuilder()
             .uri(URI.create("http://localhost:" + port + "/api/bubbles"))
@@ -150,7 +156,7 @@ class MultiBubbleVisualizationServerTest {
 
         server.setBubbles(bubbles);
         server.setBubbleVertices(vertices);
-        server.start();
+        startServer();
 
         // Give server time to start
         Thread.sleep(100);
@@ -205,7 +211,7 @@ class MultiBubbleVisualizationServerTest {
 
         server.setBubbles(bubbles);
         server.setBubbleVertices(vertices);
-        server.start();
+        startServer();
         Thread.sleep(100);
 
         var request = HttpRequest.newBuilder()
@@ -273,7 +279,7 @@ class MultiBubbleVisualizationServerTest {
 
         server.setBubbles(bubbles);
         server.setBubbleVertices(vertices);
-        server.start();
+        startServer();
 
         // Give server time to start
         Thread.sleep(100);
@@ -338,7 +344,7 @@ class MultiBubbleVisualizationServerTest {
         server.setBubbleVertices(vertices);
         server.setBubbleTypes(types);
         server.setBubbleSpheres(spheres);
-        server.start();
+        startServer();
 
         // Give server time to start
         Thread.sleep(100);

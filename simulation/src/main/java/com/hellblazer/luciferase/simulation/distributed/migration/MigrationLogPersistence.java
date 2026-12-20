@@ -39,7 +39,10 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * - Location: `.luciferase/migration-wal/<processId>/transactions.jsonl`
  * - Atomic writes: Write to temp file, fsync, then rename to prevent corruption
  * - Bounded memory: Only loads incomplete transactions (PREPARE state)
- * - TTL cleanup: Removes completed transactions from WAL
+ * - No compaction: the file only grows. Every read ({@code loadIncomplete}, {@code loadOrphaned},
+ *   {@code loadRecoveryView}, {@code loadResolutions}) reads and parses the whole file under the read lock, and a
+ *   record write waits for a read in progress. A recovery pass reads it once ({@code loadRecoveryView}); the
+ *   per-pass limit bounds the transactions processed, not this I/O
  * <p>
  * Protocol:
  * 1. recordPrepare() - Write transaction to WAL at PREPARE phase
@@ -69,6 +72,9 @@ public class MigrationLogPersistence {
     private final ObjectMapper mapper;
     private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
     private FileChannel channel;
+    // The last resolution record of each transaction, built by the first resolutionOf call and kept current by the
+    // record* methods; null until then. Guarded by the lock (Luciferase-jv5rh)
+    private Map<UUID, TransactionState.MigrationPhase> resolutionIndex;
 
     /**
      * Create a new MigrationLogPersistence instance.
@@ -167,6 +173,7 @@ public class MigrationLogPersistence {
                 transactionId
             );
             appendDurable(json);
+            noteResolution(transactionId, TransactionState.MigrationPhase.COMMIT);
             log.trace("Recorded COMMIT for transaction {}", transactionId);
         } finally {
             lock.writeLock().unlock();
@@ -189,10 +196,194 @@ public class MigrationLogPersistence {
                 transactionId
             );
             appendDurable(json);
+            noteResolution(transactionId, TransactionState.MigrationPhase.ABORT);
             log.trace("Recorded ABORT for transaction {}", transactionId);
         } finally {
             lock.writeLock().unlock();
         }
+    }
+
+    /**
+     * Record that a transaction ended with the entity possibly in no bubble: the rollback failed, or whether
+     * the removal happened is unknown (Luciferase-jv5rh). The PREPARE record is kept (it holds the entity's
+     * snapshot); this record resolves it as needing an operator, so {@link #loadIncomplete()} no longer
+     * returns it and {@link #loadOrphaned()} does.
+     *
+     * @param transactionId Transaction UUID to mark as orphaned
+     * @param reason        Why, for the operator (no quotes or control characters are needed; they are escaped)
+     * @throws IOException If write fails
+     */
+    public void recordOrphaned(UUID transactionId, String reason) throws IOException {
+        lock.writeLock().lock();
+        try {
+            var node = mapper.createObjectNode();
+            node.put("transactionId", transactionId.toString());
+            node.put("phase", "ORPHANED");
+            node.put("reason", reason == null ? "" : reason);
+            appendDurable(mapper.writeValueAsString(node));
+            noteResolution(transactionId, TransactionState.MigrationPhase.ORPHANED);
+            log.trace("Recorded ORPHANED for transaction {}", transactionId);
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * Record that a transaction's PREPARE is stale: the entity is in exactly one bubble, and it is neither the
+     * transaction's source nor its destination, so a later migration or move has already taken it on. The
+     * transaction is resolved (it is not incomplete and nothing is rebuilt), and the note says where the entity was
+     * found (Luciferase-jv5rh, written by {@link MigrationRecovery}).
+     *
+     * @param transactionId Transaction UUID to mark as superseded
+     * @param note          Where the entity was found, for the operator
+     * @throws IOException If write fails
+     */
+    public void recordSuperseded(UUID transactionId, String note) throws IOException {
+        lock.writeLock().lock();
+        try {
+            var node = mapper.createObjectNode();
+            node.put("transactionId", transactionId.toString());
+            node.put("phase", "SUPERSEDED");
+            node.put("reason", note == null ? "" : note);
+            appendDurable(mapper.writeValueAsString(node));
+            noteResolution(transactionId, TransactionState.MigrationPhase.SUPERSEDED);
+            log.trace("Recorded SUPERSEDED for transaction {}", transactionId);
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * The last resolution record of each transaction that has one: COMMIT, ABORT, SUPERSEDED or ORPHANED. A
+     * transaction with only a PREPARE record is not in the map. This tells COMMIT from ABORT, which
+     * {@link #loadIncomplete()} cannot.
+     *
+     * @return resolution phase by transaction id
+     * @throws IOException If read fails or the WAL has interior corruption (see {@link #loadIncomplete()})
+     */
+    public Map<UUID, TransactionState.MigrationPhase> loadResolutions() throws IOException {
+        lock.readLock().lock();
+        try {
+            return Map.copyOf(scan().resolutions);
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /**
+     * The last resolution record of one transaction, without reading the WAL: {@code null} when it has only a
+     * PREPARE record. The first call reads the WAL once; after that the answer is kept current by this
+     * instance's own {@code record*} calls, which are the only writers of the file. {@link MigrationRecovery}
+     * asks it for each transaction after taking the entity, so a transaction another path resolved since the
+     * pass read the WAL is not acted on twice.
+     *
+     * @param transactionId the transaction
+     * @return COMMIT, ABORT, SUPERSEDED or ORPHANED, or {@code null}
+     * @throws IOException If the first read fails or the WAL has interior corruption
+     */
+    public TransactionState.MigrationPhase resolutionOf(UUID transactionId) throws IOException {
+        lock.readLock().lock();
+        try {
+            if (resolutionIndex != null) {
+                return resolutionIndex.get(transactionId);
+            }
+        } finally {
+            lock.readLock().unlock();
+        }
+        lock.writeLock().lock();
+        try {
+            if (resolutionIndex == null) {
+                resolutionIndex = new HashMap<>(scan().resolutions);
+            }
+            return resolutionIndex.get(transactionId);
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /** A record* call wrote a resolution; keep the index, if it was built, current. The caller holds the write lock. */
+    private void noteResolution(UUID transactionId, TransactionState.MigrationPhase phase) {
+        if (resolutionIndex != null) {
+            resolutionIndex.put(transactionId, phase);
+        }
+    }
+
+    /**
+     * A transaction recorded as ORPHANED: its PREPARE record and the reason.
+     *
+     * @param state  The PREPARE record, with the entity's snapshot
+     * @param reason Why the coordinator gave the transaction up
+     */
+    public record OrphanedTransaction(TransactionState state, String reason) {
+    }
+
+    /**
+     * What recovery needs from the WAL, from one read of it: the open transactions and the orphaned ones.
+     *
+     * @param incomplete transactions with a PREPARE record and no resolution record
+     * @param orphaned   transactions recorded ORPHANED and not later resolved
+     */
+    public record RecoveryView(List<TransactionState> incomplete, List<OrphanedTransaction> orphaned) {
+    }
+
+    /**
+     * The open and the orphaned transactions from one read of the WAL. The WAL is read whole each time and has no
+     * compaction, so a recovery pass reads it once, here, and not once per list.
+     *
+     * @return the open and the orphaned transactions
+     * @throws IOException If read fails or the WAL has interior corruption (see {@link #loadIncomplete()})
+     */
+    public RecoveryView loadRecoveryView() throws IOException {
+        lock.readLock().lock();
+        try {
+            var scan = scan();
+            return new RecoveryView(incompleteOf(scan), orphanedOf(scan));
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /**
+     * The transactions recorded as ORPHANED and not later resolved by an ABORT or COMMIT record: the ones an
+     * operator, or {@link MigrationRecovery} when a bubble can take the entity, has still to settle.
+     *
+     * @return orphaned transactions with their PREPARE records
+     * @throws IOException If read fails or the WAL has interior corruption (see {@link #loadIncomplete()})
+     */
+    public List<OrphanedTransaction> loadOrphaned() throws IOException {
+        lock.readLock().lock();
+        try {
+            return orphanedOf(scan());
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    private static List<OrphanedTransaction> orphanedOf(Scan scan) {
+        var result = new ArrayList<OrphanedTransaction>();
+        for (var entry : scan.orphaned.entrySet()) {
+            var state = scan.transactions.get(entry.getKey());
+            if (state != null && !scan.completed.contains(entry.getKey())) {
+                result.add(new OrphanedTransaction(state, entry.getValue()));
+            }
+        }
+        return result;
+    }
+
+    private static List<TransactionState> incompleteOf(Scan scan) {
+        // Only PREPARE transactions with no COMMIT, ABORT, SUPERSEDED or ORPHANED record
+        var incomplete = new ArrayList<TransactionState>();
+        for (var entry : scan.transactions.entrySet()) {
+            if (!scan.completed.contains(entry.getKey()) && !scan.orphaned.containsKey(entry.getKey())) {
+                incomplete.add(entry.getValue());
+            }
+        }
+        return incomplete;
+    }
+
+    /** What one pass over the WAL found. */
+    private record Scan(Map<UUID, TransactionState> transactions, Set<UUID> completed, Map<UUID, String> orphaned,
+                        Map<UUID, TransactionState.MigrationPhase> resolutions) {
     }
 
     /**
@@ -221,11 +412,32 @@ public class MigrationLogPersistence {
     public List<TransactionState> loadIncomplete() throws IOException {
         lock.readLock().lock();
         try {
+            var scan = scan();
+            var incomplete = incompleteOf(scan);
+            // Every recovery pass reads the WAL: say so at INFO only when it found something
+            if (incomplete.isEmpty()) {
+                log.debug("WAL read: no incomplete transactions (total: {}, completed: {}, orphaned: {})",
+                          scan.transactions.size(), scan.completed.size(), scan.orphaned.size());
+            } else {
+                log.info("Loaded {} incomplete transactions from WAL (total: {}, completed: {}, orphaned: {})",
+                         incomplete.size(), scan.transactions.size(), scan.completed.size(), scan.orphaned.size());
+            }
+            return incomplete;
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /** One pass over the WAL; the caller holds the read lock. */
+    private Scan scan() throws IOException {
+        {
             var transactions = new HashMap<UUID, TransactionState>();
             var completed = new HashSet<UUID>();
+            var orphaned = new HashMap<UUID, String>();
+            var resolutions = new HashMap<UUID, TransactionState.MigrationPhase>();
 
             if (!Files.exists(walFile)) {
-                return List.of();  // No WAL file yet
+                return new Scan(transactions, completed, orphaned, resolutions);  // No WAL file yet
             }
 
             // Physical-position torn-tail discipline (Luciferase-7wzml.198 S3 fix):
@@ -278,9 +490,15 @@ public class MigrationLogPersistence {
                         var state = mapper.treeToValue(jsonObject, TransactionState.class);
                         transactions.put(txnId, state);
                     } else if (phase == TransactionState.MigrationPhase.COMMIT ||
-                               phase == TransactionState.MigrationPhase.ABORT) {
-                        // Mark as completed/aborted
+                               phase == TransactionState.MigrationPhase.ABORT ||
+                               phase == TransactionState.MigrationPhase.SUPERSEDED) {
+                        // Mark as completed/aborted/superseded
                         completed.add(txnId);
+                        resolutions.put(txnId, phase);
+                    } else if (phase == TransactionState.MigrationPhase.ORPHANED) {
+                        var reason = jsonObject.get("reason");
+                        orphaned.put(txnId, reason == null ? "" : reason.asText());
+                        resolutions.put(txnId, phase);
                     }
                 } catch (Exception e) {
                     if (isTornTailCandidate) {
@@ -302,19 +520,7 @@ public class MigrationLogPersistence {
                 }
             }
 
-            // Filter: Return only PREPARE transactions not in completed set
-            var incomplete = new ArrayList<TransactionState>();
-            for (var entry : transactions.entrySet()) {
-                if (!completed.contains(entry.getKey())) {
-                    incomplete.add(entry.getValue());
-                }
-            }
-
-            log.info("Loaded {} incomplete transactions from WAL (total: {}, completed: {})",
-                     incomplete.size(), transactions.size(), completed.size());
-            return incomplete;
-        } finally {
-            lock.readLock().unlock();
+            return new Scan(transactions, completed, orphaned, resolutions);
         }
     }
 
