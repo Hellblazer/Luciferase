@@ -61,7 +61,6 @@ public class HierarchicalOcclusionCuller<Key extends SpatialKey<Key>, ID extends
     private final AtomicInteger occluderCount = new AtomicInteger(0);
     /** Occluders (visible entities above the minimum volume) a scene must show before the Z-buffer is allocated. */
     static final int MIN_OCCLUDERS_FOR_ACTIVATION = 3;
-    private static final int MIN_ENTITIES_FOR_ZBUFFER = 100;
     private volatile boolean zBufferActivated = false;
     
     /**
@@ -260,7 +259,7 @@ public class HierarchicalOcclusionCuller<Key extends SpatialKey<Key>, ID extends
     /**
      * Marks entity for position update
      */
-    private void markEntityForUpdate(ID entityId) {
+    void markEntityForUpdate(ID entityId) {
         entitiesNeedingUpdate.add(entityId);
     }
     
@@ -291,12 +290,9 @@ public class HierarchicalOcclusionCuller<Key extends SpatialKey<Key>, ID extends
             return;
         }
         
-        // Calculate optimal dimensions based on current scene characteristics
-        double occluderDensity = Math.min(1.0, occluderCount.get() / 100.0); // Estimate density
-        float sceneBounds = 1000.0f; // Default scene bounds - could be made configurable
-        
-        var optimalConfig = AdaptiveZBufferConfig.calculateOptimalDimensions(
-                MIN_ENTITIES_FOR_ZBUFFER, sceneBounds, occluderDensity);
+        // The size the caller asked for (enableDSOC's width and height), limited to what the adaptive
+        // configuration supports; adaptResolution may still move it later (Luciferase-8znoq.71).
+        var optimalConfig = AdaptiveZBufferConfig.forSize(requestedBufferWidth, requestedBufferHeight);
         
         this.zBuffer = new HierarchicalZBuffer(optimalConfig);
         this.zBuffer.setClock(this.clock);

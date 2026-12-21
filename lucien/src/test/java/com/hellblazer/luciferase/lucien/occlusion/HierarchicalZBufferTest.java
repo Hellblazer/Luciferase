@@ -498,6 +498,43 @@ public class HierarchicalZBufferTest {
                 "rendering a beyond-far occluder must be a clean no-op");
     }
 
+    /**
+     * The pyramid is kept current as occluders are rendered: a rebuild of it from the base level changes nothing, on
+     * a 100 x 60 buffer (not a power of two, not square) with several occluders (Luciferase-8znoq.71).
+     */
+    @Test
+    void renderingKeepsThePyramidCurrentSoARebuildChangesNothing() throws Exception {
+        var buf = new HierarchicalZBuffer(100, 60, 3);
+        buf.updateCamera(createRowMajorTranslationView(10f), createRowMajorPerspective(60f, 100f / 60f, 0.1f, 100f),
+                         0.1f, 100f);
+        buf.renderOccluder(new EntityBounds(new Point3f(-3f, -2f, -2f), new Point3f(1f, 2f, 2f)));
+        buf.renderOccluder(new EntityBounds(new Point3f(0f, -1f, -4f), new Point3f(4f, 3f, -1f)));
+        buf.renderOccluder(new EntityBounds(new Point3f(-1f, 0.5f, 3f), new Point3f(0.5f, 1f, 4f)));
+        buf.renderOccluder(new EntityBounds(new Point3f(2f, -3f, -1f), new Point3f(3f, -2.5f, 0f)));
+        var field = HierarchicalZBuffer.class.getDeclaredField("zBuffers");
+        field.setAccessible(true);
+        var before = snapshot((float[][]) field.get(buf));
+        boolean anyWritten = false;
+        for (float v : before[0]) {
+            anyWritten |= v < 1f;
+        }
+        assertTrue(anyWritten, "the occluders wrote to the base level");
+        buf.updateHierarchy();
+        var after = (float[][]) field.get(buf);
+        assertEquals(before.length, after.length);
+        for (int level = 0; level < before.length; level++) {
+            assertArrayEquals(before[level], after[level], "level " + level + " is as the rendering left it");
+        }
+    }
+
+    private static float[][] snapshot(float[][] levels) {
+        var copy = new float[levels.length][];
+        for (int i = 0; i < levels.length; i++) {
+            copy[i] = levels[i].clone();
+        }
+        return copy;
+    }
+
     // Helper methods
 
     /**

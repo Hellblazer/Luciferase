@@ -245,6 +245,17 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
         }
     }
 
+    /** The Z-buffer's current dimensions, or null while it is not allocated (tests). */
+    AdaptiveZBufferConfig.DimensionConfig zBufferConfig() {
+        var zBuffer = occlusionCuller != null ? occlusionCuller.getZBuffer() : null;
+        return zBuffer != null ? zBuffer.getCurrentConfig() : null;
+    }
+
+    /** The number of moves that have been deferred and not yet applied (tests and diagnostics). */
+    int deferredMoveCount() {
+        return deferredMoves.size();
+    }
+
     /** Force the Z-buffer active (test hook). */
     public void forceZBufferActivation() {
         if (occlusionCuller != null) {
@@ -254,10 +265,25 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
 
     // ---- Entity-update integration seams -------------------------------------------------------------------------
 
+    /** A move the index has not applied: where the entity is going and the box it will occupy there. */
+    private record DeferredMove(Point3f position, EntityBounds bounds) {
+    }
+
+    // Moves of hidden entities that tryDeferUpdate accepted and the index has not applied. The index still holds each
+    // entity at the position it had before; the DSOC cull tests these entities at the position in this map.
+    private final Map<ID, DeferredMove> deferredMoves = new java.util.concurrent.ConcurrentHashMap<>();
+
     /**
-     * If the entity is hidden behind a still-valid temporal bounding volume, defer its move (update dynamics + refresh
-     * the TBV when quality drops) and return {@code true} so the caller skips the normal relocation. Otherwise return
-     * {@code false}. Mirrors the DSOC branch formerly inlined at the top of {@code updateEntity}.
+     * Defers a move of an entity that is hidden behind a still-valid temporal bounding volume, and returns
+     * {@code true} so the caller skips the relocation. Otherwise returns {@code false} and the move is applied.
+     * <p>
+     * A deferred entity stays in the index at its old position (and every query but the DSOC cull sees it there)
+     * while the controller remembers where it is going. The DSOC cull takes deferred entities out of the node walk
+     * and tests each at its new position, frustum and Z-buffer: one that is visible there is returned, marked
+     * visible and flagged in {@link #getEntitiesNeedingUpdate()}, and its next update is applied (an entity is
+     * deferred only in the state {@code HIDDEN_WITH_TBV}). The move is applied as well when the TBV has expired or its
+     * quality has fallen below the refresh threshold, and after an auto-disable the pending moves wait for the entity's
+     * next update.
      */
     public boolean tryDeferUpdate(ID entityId, Point3f newPosition) {
         if (!isEnabled() || visibilityManager == null) {
@@ -269,26 +295,30 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             return false;
         }
         var tbv = visibilityManager.getTBV(entityId);
-        if (tbv == null || !tbv.isValid((int) currentFrame)) {
+        if (tbv == null || !tbv.isValid((int) currentFrame)
+            || tbv.getQuality((int) currentFrame) < config.getTbvRefreshThreshold()) {
             return false;
         }
-        var dynamics = core.entityManager().getDynamics(entityId);
-        if (dynamics != null) {
-            dynamics.updatePosition(newPosition, currentFrame);
-            float quality = tbv.getQuality((int) currentFrame);
-            if (quality < config.getTbvRefreshThreshold()) {
-                var bounds = core.entityManager().getEntityBounds(entityId);
-                if (bounds == null) {
-                    bounds = new EntityBounds(newPosition, 0.1f);
-                }
-                visibilityManager.createTBV(entityId, dynamics, bounds, currentFrame);
-            }
+        var stored = core.entityManager().getEntityPosition(entityId);
+        if (stored == null) {
+            return false;
         }
-        return true; // deferred — skip the normal update
+        var explicit = core.entityManager().getEntityBounds(entityId);
+        EntityBounds pending = null;
+        if (explicit != null) {
+            float dx = newPosition.x - stored.x, dy = newPosition.y - stored.y, dz = newPosition.z - stored.z;
+            pending = new EntityBounds(new Point3f(explicit.getMinX() + dx, explicit.getMinY() + dy,
+                                                   explicit.getMinZ() + dz),
+                                       new Point3f(explicit.getMaxX() + dx, explicit.getMaxY() + dy,
+                                                   explicit.getMaxZ() + dz));
+        }
+        deferredMoves.put(entityId, new DeferredMove(new Point3f(newPosition), pending));
+        return true; // deferred: skip the normal update
     }
 
     /** Mark the entity visible in the current frame after a relocation (no-op when disabled). */
     public void markVisibleOnUpdate(ID entityId) {
+        deferredMoves.remove(entityId); // the index now holds the entity where it is
         if (isEnabled() && visibilityManager != null) {
             visibilityManager.updateVisibility(entityId, true, (int) getCurrentFrame());
         }
@@ -341,8 +371,8 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
      * when it costs more than 20% extra.
      */
     private void activateZBufferIfOccludersVisible(List<FrustumIntersection<ID, Content>> visible) {
-        if (occlusionCuller == null || occlusionCuller.isActivated()
-            || core.entityManager().getEntityCount() < MIN_ENTITIES_FOR_DSOC) {
+        if (occlusionCuller == null || occlusionCuller.isActivated() || currentViewMatrix == null
+            || currentProjectionMatrix == null || core.entityManager().getEntityCount() < MIN_ENTITIES_FOR_DSOC) {
             return;
         }
         int occluders = 0;
@@ -358,13 +388,25 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
         }
     }
 
-    /** Perform frustum culling with occlusion testing. */
+    /**
+     * Perform frustum culling with occlusion testing.
+     * <p>
+     * Every node of the frustum walk gets a test volume that covers every entity filed in it (the union of their
+     * bounds, a point for an entity without bounds, computed from the entities' current bounds on each cull, so it
+     * has no cache to invalidate). A node whose test volume is behind what the Z-buffer holds is skipped with its
+     * entities. A node is never rendered as an occluder: a node is not solid, and neither its cell nor the union of its
+     * entities' bounds is covered by what is in it. Entities with a deferred move ({@link #tryDeferUpdate}) are
+     * taken out of the node walk and tested at the position they are going to.
+     * <p>
+     * Without camera matrices (no {@code updateCamera} call yet) the Z-buffer cannot project anything, and the
+     * standard cull runs.
+     */
     List<FrustumIntersection<ID, Content>> frustumCullVisibleWithDSOC(Frustum3D frustum, Point3f cameraPosition) {
         if (occlusionCuller == null) {
             throw new IllegalStateException("DSOC not enabled");
         }
-        // Early exit if Z-buffer is not activated (no occluders)
-        if (!occlusionCuller.isActivated()) {
+        // Early exit if Z-buffer is not activated (no occluders) or there is no camera to project with.
+        if (!occlusionCuller.isActivated() || currentViewMatrix == null || currentProjectionMatrix == null) {
             return cullProvider.frustumCullVisibleStandard(frustum, cameraPosition);
         }
 
@@ -372,14 +414,16 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
         try {
             var intersections = ObjectPools.<FrustumIntersection<ID, Content>>borrowArrayList();
             var visitedEntities = ObjectPools.<ID>borrowHashSet();
-
-            // Use stored camera matrices from updateCamera, or identity matrices if not set
-            float[] viewMatrix = currentViewMatrix != null ? currentViewMatrix : createIdentityMatrix();
-            float[] projectionMatrix = currentProjectionMatrix != null ? currentProjectionMatrix : createIdentityMatrix();
-            occlusionCuller.beginFrame(viewMatrix, projectionMatrix, frustum);
+            occlusionCuller.beginFrame(currentViewMatrix, currentProjectionMatrix, frustum);
 
             try {
                 var frustumNodes = callback.getFrustumTraversalOrder(frustum, cameraPosition).collect(Collectors.toList());
+                final boolean anyDeferred = !deferredMoves.isEmpty();
+                // Per-node scratch: the entities of the node that are tested individually, with what was read for
+                // the node's test volume.
+                var ids = new ArrayList<ID>();
+                var explicitBounds = new ArrayList<EntityBounds>();
+                var positions = new ArrayList<Point3f>();
 
                 for (Key nodeIndex : frustumNodes) {
                     var node = core.spatialIndex().get(nodeIndex);
@@ -390,15 +434,50 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                         continue;
                     }
 
-                    EntityBounds nodeBounds = callback.computeNodeBounds(nodeIndex);
-                    if (nodeBounds != null && occlusionCuller.isNodeOccluded(nodeBounds)) {
-                        // Still check TBVs even if the node is occluded
+                    ids.clear();
+                    explicitBounds.clear();
+                    positions.clear();
+                    float loX = Float.MAX_VALUE, loY = Float.MAX_VALUE, loZ = Float.MAX_VALUE;
+                    float hiX = -Float.MAX_VALUE, hiY = -Float.MAX_VALUE, hiZ = -Float.MAX_VALUE;
+                    for (ID entityId : node.getEntityIds()) {
+                        if (anyDeferred && deferredMoves.containsKey(entityId)) {
+                            continue; // tested at its new position below
+                        }
+                        var entityPos = callback.getCachedEntityPosition(entityId);
+                        if (entityPos == null) {
+                            continue;
+                        }
+                        var bounds = core.entityManager().getEntityBounds(entityId);
+                        ids.add(entityId);
+                        explicitBounds.add(bounds);
+                        positions.add(entityPos);
+                        if (bounds != null) {
+                            loX = Math.min(loX, bounds.getMinX());
+                            loY = Math.min(loY, bounds.getMinY());
+                            loZ = Math.min(loZ, bounds.getMinZ());
+                            hiX = Math.max(hiX, bounds.getMaxX());
+                            hiY = Math.max(hiY, bounds.getMaxY());
+                            hiZ = Math.max(hiZ, bounds.getMaxZ());
+                        } else {
+                            loX = Math.min(loX, entityPos.x);
+                            loY = Math.min(loY, entityPos.y);
+                            loZ = Math.min(loZ, entityPos.z);
+                            hiX = Math.max(hiX, entityPos.x);
+                            hiY = Math.max(hiY, entityPos.y);
+                            hiZ = Math.max(hiZ, entityPos.z);
+                        }
+                    }
+                    if (ids.isEmpty()) {
+                        continue;
+                    }
+
+                    var testVolume = new EntityBounds(new Point3f(loX, loY, loZ), new Point3f(hiX, hiY, hiZ));
+                    if (occlusionCuller.isNodeOccluded(testVolume)) {
                         if (node instanceof OcclusionAwareSpatialNode) {
-                            OcclusionAwareSpatialNode<ID> occNode = (OcclusionAwareSpatialNode<ID>) node;
-                            occNode.markOccluded(getCurrentFrame());
-                            for (var tbv : occNode.getTBVs()) {
-                                occlusionCuller.isTBVVisible(tbv, frustum, getCurrentFrame());
-                            }
+                            ((OcclusionAwareSpatialNode<ID>) node).markOccluded(getCurrentFrame());
+                        }
+                        for (int i = 0; i < ids.size(); i++) {
+                            markHidden(ids.get(i), positions.get(i));
                         }
                         continue;
                     }
@@ -407,7 +486,8 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                         ((OcclusionAwareSpatialNode<ID>) node).markVisible(getCurrentFrame());
                     }
 
-                    for (ID entityId : node.getEntityIds()) {
+                    for (int i = 0; i < ids.size(); i++) {
+                        var entityId = ids.get(i);
                         if (!visitedEntities.add(entityId)) {
                             continue;
                         }
@@ -415,43 +495,13 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                         if (content == null) {
                             continue;
                         }
-                        var entityPos = callback.getCachedEntityPosition(entityId);
-                        if (entityPos == null) {
-                            continue;
-                        }
-                        var entityBounds = core.entityManager().getEntityBounds(entityId);
-                        if (entityBounds == null) {
-                            entityBounds = new EntityBounds(entityPos, 0.1f);
-                        }
-                        if (!frustum.intersects(entityBounds)) {
-                            occlusionCuller.incrementFrustumCulled();
-                            if (visibilityManager != null) {
-                                visibilityManager.updateVisibility(entityId, false, (int) getCurrentFrame());
-                            }
-                            continue;
-                        }
-                        if (occlusionCuller.isEntityOccluded(entityBounds)) {
-                            if (visibilityManager != null) {
-                                visibilityManager.updateVisibility(entityId, false, (int) getCurrentFrame());
-                            }
-                            continue;
-                        }
-                        float distance = entityPos.distance(cameraPosition);
-                        var intersection = new FrustumIntersection<>(entityId, content, distance, entityPos,
-                                                                     VisibilityType.INSIDE, entityBounds);
-                        intersections.add(intersection);
-                        occlusionCuller.incrementEntitiesVisible();
-                        if (visibilityManager != null) {
-                            visibilityManager.updateVisibility(entityId, true, (int) getCurrentFrame());
-                        }
-                        if (config.isRenderEntitiesAsOccluders()) {
-                            occlusionCuller.renderOccluder(entityBounds);
-                        }
+                        testEntity(entityId, content, positions.get(i), explicitBounds.get(i), frustum,
+                                   cameraPosition, intersections);
                     }
+                }
 
-                    if (config.isRenderNodesAsOccluders() && nodeBounds != null) {
-                        occlusionCuller.renderOccluder(nodeBounds);
-                    }
+                if (anyDeferred) {
+                    testDeferredMoves(frustum, cameraPosition, intersections, visitedEntities);
                 }
 
                 intersections.sort(Comparator.comparingDouble(FrustumIntersection::distanceFromCamera));
@@ -464,6 +514,80 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
         } finally {
             core.lock().readLock().unlock();
         }
+    }
+
+    /**
+     * Test one entity at {@code position} with {@code explicit} bounds (null: a point, as the standard cull does),
+     * add it to {@code out} when it is visible, and record what was found. Returns true when it was visible.
+     */
+    private boolean testEntity(ID entityId, Content content, Point3f position, EntityBounds explicit, Frustum3D frustum,
+                               Point3f cameraPosition, List<FrustumIntersection<ID, Content>> out) {
+        boolean inFrustum = explicit != null ? frustum.intersects(explicit) : frustum.containsPoint(position);
+        if (!inFrustum) {
+            occlusionCuller.incrementFrustumCulled();
+            if (visibilityManager != null) {
+                visibilityManager.updateVisibility(entityId, false, (int) getCurrentFrame());
+            }
+            return false;
+        }
+        if (occlusionCuller.isEntityOccluded(explicit != null ? explicit : EntityBounds.point(position))) {
+            markHidden(entityId, position);
+            return false;
+        }
+        float distance = position.distance(cameraPosition);
+        out.add(new FrustumIntersection<>(entityId, content, distance, position, VisibilityType.INSIDE, explicit));
+        occlusionCuller.incrementEntitiesVisible();
+        if (visibilityManager != null) {
+            visibilityManager.updateVisibility(entityId, true, (int) getCurrentFrame());
+        }
+        if (explicit != null && config.isRenderEntitiesAsOccluders()) {
+            occlusionCuller.renderOccluder(explicit);
+        }
+        return true;
+    }
+
+    /**
+     * The entities whose move was deferred are tested at the position they are going to, not the one the index holds.
+     * A visible one is returned, flagged for an update, and marked visible, which ends its deferral at its next
+     * update. A pending move of an entity that is gone is dropped.
+     */
+    private void testDeferredMoves(Frustum3D frustum, Point3f cameraPosition,
+                                   List<FrustumIntersection<ID, Content>> out, Set<ID> visited) {
+        for (var entry : deferredMoves.entrySet()) {
+            var entityId = entry.getKey();
+            var content = core.entityManager().getEntityContent(entityId);
+            if (content == null) {
+                deferredMoves.remove(entityId);
+                continue;
+            }
+            if (!visited.add(entityId)) {
+                continue;
+            }
+            var move = entry.getValue();
+            if (testEntity(entityId, content, move.position(), move.bounds(), frustum, cameraPosition, out)) {
+                occlusionCuller.markEntityForUpdate(entityId);
+            }
+        }
+    }
+
+    /**
+     * An entity found hidden. When it was visible until now and has dynamics, it gets a temporal bounding volume,
+     * which is what allows a later move of it to be deferred ({@link #tryDeferUpdate}); otherwise only the state
+     * changes. A TBV needs a velocity above the configured threshold unless {@code alwaysCreateTbv} is set.
+     */
+    private void markHidden(ID entityId, Point3f position) {
+        if (visibilityManager == null) {
+            return;
+        }
+        long frame = getCurrentFrame();
+        var state = visibilityManager.getState(entityId);
+        if (state == VisibilityStateManager.VisibilityState.VISIBLE) {
+            var dynamics = core.entityManager().getOrCreateDynamics(entityId);
+            if (visibilityManager.createTBV(entityId, dynamics, EntityBounds.point(position), frame) != null) {
+                return;
+            }
+        }
+        visibilityManager.updateVisibility(entityId, false, (int) frame);
     }
 
     // ---- Performance monitoring ----------------------------------------------------------------------------------
@@ -571,16 +695,10 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
         if (occlusionCuller != null && !occlusionCuller.isActivated()) {
             return true;
         }
+        if (currentViewMatrix == null || currentProjectionMatrix == null) {
+            return true; // no camera yet: the Z-buffer has nothing to project with
+        }
         // Use the shadow-baseline overhead (Luciferase-vdv4p); only meaningful once a few comparable samples exist.
         return shadowSampleCount.get() >= 5 && getOverheadMultiplier() > PERFORMANCE_THRESHOLD_MULTIPLIER * 2;
-    }
-
-    private float[] createIdentityMatrix() {
-        float[] matrix = new float[16];
-        matrix[0] = 1.0f;
-        matrix[5] = 1.0f;
-        matrix[10] = 1.0f;
-        matrix[15] = 1.0f;
-        return matrix;
     }
 }

@@ -487,6 +487,11 @@ public class DSOCConfiguration {
         return this;
     }
     
+    /**
+     * Has no effect since Luciferase-8znoq.71: a node is never rendered as an occluder. A node is not solid, and
+     * neither its cell nor the union of the bounds of the entities filed in it is covered by what is in it, so
+     * rendering it hides entities that can be seen. The node test uses that union as a test volume only.
+     */
     public boolean isRenderNodesAsOccluders() {
         return renderNodesAsOccluders;
     }

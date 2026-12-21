@@ -76,6 +76,29 @@ public class AdaptiveZBufferConfig {
     private static final double HIGH_EFFECTIVENESS_THRESHOLD = 0.4;
     
     /**
+     * The configuration for a requested buffer size (Luciferase-8znoq.71): each side is limited to the range of the
+     * predefined configurations ({@link #MINIMAL} to {@link #MAXIMUM}), and the number of levels follows the
+     * smaller side, halving it until it reaches 16 pixels, as the predefined configurations do (128 gives 3 levels,
+     * 2048 gives 7).
+     *
+     * @param width  requested width in pixels
+     * @param height requested height in pixels
+     * @return the configuration; the predefined instance when the size matches one
+     */
+    public static DimensionConfig forSize(int width, int height) {
+        int w = Math.max(MINIMAL.width, Math.min(MAXIMUM.width, width));
+        int h = Math.max(MINIMAL.height, Math.min(MAXIMUM.height, height));
+        for (var predefined : new DimensionConfig[] { MINIMAL, SMALL, MEDIUM, LARGE, MAXIMUM }) {
+            if (predefined.width == w && predefined.height == h) {
+                return predefined;
+            }
+        }
+        int smaller = Math.min(w, h);
+        int levels = Math.max(1, 31 - Integer.numberOfLeadingZeros(smaller / 16));
+        return new DimensionConfig(w, h, levels);
+    }
+
+    /**
      * Calculate optimal Z-buffer dimensions based on scene characteristics
      * 
      * @param entityCount Total number of entities in the scene

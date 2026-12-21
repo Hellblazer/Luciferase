@@ -21,6 +21,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.HashSet;
+import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -70,7 +71,8 @@ class DsocActivationTest {
         var stats = index.getDSOCStatistics();
         assertTrue(stat(stats, "dsocFrameCount") > 0, kind + ": the occlusion path ran: " + stats);
         assertTrue(stat(stats, "occludersRendered") > 0, kind + ": occluders were rendered: " + stats);
-        assertTrue(stat(stats, "entitiesOccluded") > 0, kind + ": entities were occluded: " + stats);
+        assertTrue(stat(stats, "entitiesOccluded") + stat(stats, "nodesOccluded") > 0,
+                   kind + ": entities or nodes were occluded: " + stats);
     }
 
     @ParameterizedTest(name = "{0}")
@@ -102,5 +104,67 @@ class DsocActivationTest {
             index.frustumCullVisible(scene.frustum, scene.eye);
         }
         assertEquals(0L, stat(index.getDSOCStatistics(), "dsocFrameCount"), kind.toString());
+    }
+
+    /**
+     * Without {@code updateCamera} there are no matrices: the occlusion path used to substitute identity matrices,
+     * which on a unit-scale index (the Prism's) drop entities the real camera sees. It now takes the standard path,
+     * does not activate the Z-buffer, and the direct call returns the standard cull.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("kinds")
+    void withoutACameraTheStandardCullRunsAndNothingActivates(DsocOcclusionScene.Kind kind) throws Exception {
+        var scene = new DsocOcclusionScene(kind, 100, 5, 20_261_220L);
+        var plain = new DsocOcclusionScene(kind, 100, 5, 20_261_220L);
+        scene.index.enableDSOC(scene.config(), 512, 512); // and no updateCamera
+        var expected = DsocOcclusionCorrectnessTest.ids(plain.index.frustumCullVisible(plain.frustum, plain.eye));
+        for (int frame = 1; frame <= 5; frame++) {
+            scene.index.nextFrame();
+            var got = DsocOcclusionCorrectnessTest.ids(scene.index.frustumCullVisible(scene.frustum, scene.eye));
+            assertEquals(expected, got, kind + " frame " + frame + ": the standard cull's result");
+        }
+        var stats = scene.index.getDSOCStatistics();
+        assertEquals(0L, stat(stats, "dsocFrameCount"), kind + ": the occlusion path did not run: " + stats);
+        assertEquals(0L, stat(stats, "occludersRendered"), kind + ": " + stats);
+        var controller = DsocOcclusionCorrectnessTest.controllerOf(scene.index);
+        assertTrue(controller.zBufferConfig() == null, kind + ": the Z-buffer was not allocated");
+        // Even forced active, the direct call has no camera to project with.
+        scene.index.forceZBufferActivation();
+        assertEquals(expected, DsocOcclusionCorrectnessTest.ids(controller.frustumCullVisibleWithDSOC(scene.frustum,
+                                                                                                      scene.eye)),
+                     kind + ": the direct call returns the standard cull");
+    }
+
+    /**
+     * The safety valve switches DSOC off on a scene where the occlusion path costs more than the standard cull, and
+     * the activation scan does not switch it back on: the scan runs only while DSOC is enabled.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("kinds")
+    void theValveTurnsAnActivatedDsocOffAndItDoesNotComeBack(DsocOcclusionScene.Kind kind) throws Exception {
+        var scene = new DsocOcclusionScene(kind, 600, 16, 20_261_220L);
+        var plain = new DsocOcclusionScene(kind, 600, 16, 20_261_220L);
+        scene.index.enableDSOC(scene.config(), 512, 512);
+        scene.applyCameraToIndex();
+        scene.index.nextFrame();
+        scene.index.frustumCullVisible(scene.frustum, scene.eye); // the scan allocates the Z-buffer
+        var controller = DsocOcclusionCorrectnessTest.controllerOf(scene.index);
+        assertTrue(controller.zBufferConfig() != null, kind + ": activated");
+        assertTrue(scene.index.isDSOCEnabled());
+
+        // The shadow samples say the occlusion path takes three times what the standard cull does on the same query.
+        controller.setCountersForTest(25, 25 * 100L, 25, 25 * 100L); // 50 frames: an evaluation is due
+        controller.setShadowCountersForTest(10, 10 * 300L, 10 * 100L);
+        scene.index.nextFrame();
+        scene.index.frustumCullVisible(scene.frustum, scene.eye);
+        assertTrue(!scene.index.isDSOCEnabled(), kind + ": the valve switched DSOC off");
+
+        var expected = DsocOcclusionCorrectnessTest.ids(plain.index.frustumCullVisible(plain.frustum, plain.eye));
+        for (int frame = 0; frame < 120; frame++) {
+            scene.index.nextFrame();
+            var got = DsocOcclusionCorrectnessTest.ids(scene.index.frustumCullVisible(scene.frustum, scene.eye));
+            assertEquals(expected, got, kind + ": the standard cull's result");
+            assertTrue(!scene.index.isDSOCEnabled(), kind + " frame " + frame + ": DSOC stayed off");
+        }
     }
 }

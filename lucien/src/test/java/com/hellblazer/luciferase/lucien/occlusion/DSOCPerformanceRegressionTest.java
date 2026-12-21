@@ -617,46 +617,13 @@ public class DSOCPerformanceRegressionTest {
         );
     }
     
+    /** Row-major, as {@code updateCamera} reads it (these helpers used to build column-major matrices). */
     private float[] createViewMatrix(Point3f eye, Point3f center, Vector3f up) {
-        Vector3f f = new Vector3f();
-        f.sub(center, eye);
-        f.normalize();
-        
-        Vector3f s = new Vector3f();
-        s.cross(f, up);
-        s.normalize();
-        
-        Vector3f u = new Vector3f();
-        u.cross(s, f);
-        
-        float[] matrix = new float[16];
-        matrix[0] = s.x;
-        matrix[4] = s.y;
-        matrix[8] = s.z;
-        matrix[1] = u.x;
-        matrix[5] = u.y;
-        matrix[9] = u.z;
-        matrix[2] = -f.x;
-        matrix[6] = -f.y;
-        matrix[10] = -f.z;
-        matrix[12] = -s.dot(new Vector3f(eye));
-        matrix[13] = -u.dot(new Vector3f(eye));
-        matrix[14] = f.dot(new Vector3f(eye));
-        matrix[15] = 1.0f;
-        
-        return matrix;
+        return DsocOcclusionScene.viewMatrix(eye, center, up);
     }
-    
+
+    /** Row-major, as {@code updateCamera} reads it. */
     private float[] createPerspectiveMatrix(float fovy, float aspect, float near, float far) {
-        float[] matrix = new float[16];
-        float f = (float) (1.0 / Math.tan(Math.toRadians(fovy) / 2.0));
-        
-        matrix[0] = f / aspect;
-        matrix[5] = f;
-        matrix[10] = (far + near) / (near - far);
-        matrix[11] = -1.0f;
-        matrix[14] = (2.0f * far * near) / (near - far);
-        
-        return matrix;
+        return DsocOcclusionScene.perspective(fovy, aspect, near, far);
     }
 }

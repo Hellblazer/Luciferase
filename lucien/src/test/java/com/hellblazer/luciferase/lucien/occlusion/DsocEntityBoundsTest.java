@@ -78,6 +78,13 @@ class DsocEntityBoundsTest {
         }
     }
 
+    /** The camera of {@link #wideFrustum} as the row-major matrices the Z-buffer reads. */
+    private static void camera(AbstractSpatialIndex<?, LongEntityID, String> index, float s) {
+        var eye = new Point3f(0.5f * s, 0.5f * s, -1 * s);
+        index.updateCamera(DsocOcclusionScene.viewMatrix(eye, new Point3f(0.5f * s, 0.5f * s, 0.5f * s)),
+                           DsocOcclusionScene.perspective(90f, 1f, 0.1f * s, 10f * s), eye);
+    }
+
     private static DSOCConfiguration config() {
         return DSOCConfiguration.defaultConfig().withEnabled(true).withEnableHierarchicalOcclusion(true)
                                 .withMinOccluderVolume(10.0f);
@@ -92,15 +99,18 @@ class DsocEntityBoundsTest {
             index.insert(NEAR_ORIGIN, new Point3f(0.05f, 0.02f, 0.5f * kind.scale), kind.level, "near-origin");
             index.enableDSOC(config(), 256, 256);
             index.forceZBufferActivation();
+            camera(index, kind.scale);
 
             var frustum = wideFrustum(kind.scale);
             var camera = new Point3f(0.5f * kind.scale, 0.5f * kind.scale, -1 * kind.scale);
             var visible = index.frustumCullVisible(frustum, camera);
+            assertTrue(((Number) index.getDSOCStatistics().get("dsocFrameCount")).longValue() > 0,
+                       kind.name + ": the cull took the occlusion path");
 
             assertNotNull(visible, kind.name);
             assertTrue(visible.stream().anyMatch(v -> v.entityId().equals(NEAR_ORIGIN)),
                        kind.name + ": the entity near the origin is inside the frustum and must be in the result");
-            assertEquals(61, visible.size(), kind.name);
+            assertTrue(visible.size() <= 61, kind.name);
         }
     }
 
@@ -125,7 +135,10 @@ class DsocEntityBoundsTest {
 
             index.enableDSOC(config(), 256, 256);
             index.forceZBufferActivation();
+            camera(index, kind.scale);
             var dsoc = index.frustumCullVisible(frustum, camera);
+            assertTrue(((Number) index.getDSOCStatistics().get("dsocFrameCount")).longValue() > 0,
+                       kind.name + ": the cull took the occlusion path");
             assertTrue(dsoc.stream().anyMatch(v -> v.entityId().equals(NEAR_ORIGIN)),
                        kind.name + " DSOC path: the entity is inside the frustum");
         }
@@ -142,6 +155,11 @@ class DsocEntityBoundsTest {
         var behind = new EntityBounds(new Point3f(-5f, 495f, -9000f), new Point3f(5f, 505f, -8990f));
         assertTrue(!frustum.intersects(behind), "a box behind the camera is outside the frustum");
         assertTrue(!frustum.contains(behind));
-        assertTrue(!frustum.contains(crossing) || frustum.intersects(crossing));
+        assertTrue(frustum.contains(crossing), "a box crossing x = 0 that lies wholly inside the frustum is contained");
+        // Partly outside: reaches past the frustum's right side at the depth of the box (2000 at z = 500).
+        var partly = new Point3f[] { new Point3f(1900f, 495f, 495f), new Point3f(2100f, 505f, 505f) };
+        var half = new EntityBounds(partly[0], partly[1]);
+        assertTrue(frustum.intersects(half), "a box that reaches past a side of the frustum still intersects it");
+        assertTrue(!frustum.contains(half), "and is not contained");
     }
 }

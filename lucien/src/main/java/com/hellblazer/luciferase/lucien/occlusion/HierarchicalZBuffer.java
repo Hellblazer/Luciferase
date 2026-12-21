@@ -57,8 +57,24 @@ public class HierarchicalZBuffer {
      * depth units: rounding in the float depths must not decide a close call towards "hidden".
      */
     private static final float DEPTH_MARGIN = 1e-5f;
-    /** Pixels the inscribed rectangle of an occluder face is pulled in from the face's edges, for float rounding. */
+    /**
+     * Pixels the inscribed rectangle of an occluder face is pulled in from the face's edges, and an occludee's
+     * rectangle is widened, for float rounding. This is the floor: rounding error grows with the size of the
+     * coordinates (a face near the near plane reaches 1e4 to 1e5 pixels), so {@link #slackFor} raises it to a multiple
+     * of the float spacing at the largest coordinate.
+     */
     private static final float EDGE_INSET = 1e-3f;
+    /** Screen coordinates beyond this (pixels) are not trusted: the box is neither rendered nor tested as hidden. */
+    private static final float MAX_SCREEN_COORD = 1e6f;
+
+    /** The rounding slack, in pixels, for coordinates up to {@code maxAbs}. */
+    static float slackFor(float maxAbs) {
+        return Math.max(EDGE_INSET, 8f * Math.ulp(maxAbs));
+    }
+    // The eye in world space, from the view matrix, for choosing the face of an occluder that faces the camera.
+    private float eyeX, eyeY, eyeZ;
+    // The inset of the face being rasterized.
+    private float faceInset = EDGE_INSET;
 
     // Scratch for renderOccluder, which runs under the write lock: the box's eight projected corners and the quad of
     // the face being rasterized.
@@ -128,6 +144,9 @@ public class HierarchicalZBuffer {
      * GL-style clip semantics: in-frustum geometry projects to clip {@code w > 0}
      * and NDC z in [-1, 1] (near plane → -1, far plane → +1). Column-major (OpenGL
      * memory-layout) matrices must be transposed before being passed in.
+     *
+     * <p>{@code nearPlane} and {@code farPlane} are not used: the near and far planes are the ones the projection
+     * matrix carries (NDC z in [-1, 1]), and the Z-buffer reads them from there.
      */
     public void updateCamera(float[] viewMatrix, float[] projectionMatrix,
                            float nearPlane, float farPlane) {
@@ -137,6 +156,11 @@ public class HierarchicalZBuffer {
             System.arraycopy(projectionMatrix, 0, this.projectionMatrix, 0, 16);
             // Compute view-projection matrix
             multiplyMatrices(projectionMatrix, viewMatrix, viewProjectionMatrix);
+            // eye = -R^T t for a view matrix [R | t] (rows 0 to 2): the point the view maps to the origin.
+            final float[] v = this.viewMatrix;
+            eyeX = -(v[0] * v[3] + v[4] * v[7] + v[8] * v[11]);
+            eyeY = -(v[1] * v[3] + v[5] * v[7] + v[9] * v[11]);
+            eyeZ = -(v[2] * v[3] + v[6] * v[7] + v[10] * v[11]);
         } finally {
             lock.writeLock().unlock();
         }
@@ -176,6 +200,7 @@ public class HierarchicalZBuffer {
             final float maxX = bounds.getMaxX(), maxY = bounds.getMaxY(), maxZ = bounds.getMaxZ();
             float loX = Float.MAX_VALUE, loY = Float.MAX_VALUE, nearZ = Float.MAX_VALUE;
             float hiX = -Float.MAX_VALUE, hiY = -Float.MAX_VALUE;
+            float maxAbs = 0f;
             for (int i = 0; i < 8; i++) {
                 final float x = (i & 1) == 0 ? minX : maxX;
                 final float y = (i & 2) == 0 ? minY : maxY;
@@ -193,15 +218,20 @@ public class HierarchicalZBuffer {
                 loY = Math.min(loY, py);
                 hiY = Math.max(hiY, py);
                 nearZ = Math.min(nearZ, depth);
+                maxAbs = Math.max(maxAbs, Math.max(Math.abs(px), Math.abs(py)));
             }
-            if (hiX < 0 || hiY < 0 || loX >= width || loY >= height) {
+            if (!(maxAbs <= MAX_SCREEN_COORD)) {
+                return false; // coordinates this large carry no precision: prove nothing
+            }
+            final float slack = slackFor(maxAbs);
+            if (hiX + slack < 0 || hiY + slack < 0 || loX - slack >= width || loY - slack >= height) {
                 return false; // outside the viewport: nothing here says it is hidden
             }
-            // Every pixel the box can touch, rounded outward.
-            final int pxMin = Math.max(0, (int) Math.floor(loX));
-            final int pyMin = Math.max(0, (int) Math.floor(loY));
-            final int pxMax = Math.min(width - 1, (int) Math.floor(hiX));
-            final int pyMax = Math.min(height - 1, (int) Math.floor(hiY));
+            // Every pixel the box can touch, rounded outward and widened by the rounding slack.
+            final int pxMin = Math.max(0, (int) Math.floor(loX - slack));
+            final int pyMin = Math.max(0, (int) Math.floor(loY - slack));
+            final int pxMax = Math.min(width - 1, (int) Math.floor(hiX + slack));
+            final int pyMax = Math.min(height - 1, (int) Math.floor(hiY + slack));
             final int level = chooseLevelForRect(pxMax - pxMin + 1, pyMax - pyMin + 1);
             return testOcclusionAtLevel(pxMin, pyMin, pxMax, pyMax, nearZ, level);
         } finally {
@@ -231,6 +261,7 @@ public class HierarchicalZBuffer {
             final float[] cx = cornerX, cy = cornerY, cz = cornerDepth;
             final float minX = bounds.getMinX(), minY = bounds.getMinY(), minZ = bounds.getMinZ();
             final float maxX = bounds.getMaxX(), maxY = bounds.getMaxY(), maxZ = bounds.getMaxZ();
+            float maxAbs = 0f;
             for (int i = 0; i < 8; i++) {
                 final float x = (i & 1) == 0 ? minX : maxX;
                 final float y = (i & 2) == 0 ? minY : maxY;
@@ -246,14 +277,29 @@ public class HierarchicalZBuffer {
                 cx[i] = ((m[0] * x + m[1] * y + m[2] * z + m[3]) / w + 1.0f) * 0.5f * width;
                 cy[i] = ((m[4] * x + m[5] * y + m[6] * z + m[7]) / w + 1.0f) * 0.5f * height;
                 cz[i] = ((m[8] * x + m[9] * y + m[10] * z + m[11]) / w + 1.0f) * 0.5f;
+                maxAbs = Math.max(maxAbs, Math.max(Math.abs(cx[i]), Math.abs(cy[i])));
             }
+            if (!(maxAbs <= MAX_SCREEN_COORD)) {
+                return; // coordinates this large carry no precision: render nothing
+            }
+            faceInset = slackFor(maxAbs);
+            final float[] lo = { minX, minY, minZ }, hi = { maxX, maxY, maxZ };
+            final float[] eye = { eyeX, eyeY, eyeZ };
             int dirtyMinX = Integer.MAX_VALUE, dirtyMinY = Integer.MAX_VALUE;
             int dirtyMaxX = -1, dirtyMaxY = -1;
             for (int axis = 0; axis < 3; axis++) {
                 final int b = (axis + 1) % 3, c = (axis + 2) % 3;
                 int bestSide = -1;
                 float bestDepth = Float.MAX_VALUE;
+                // The face turned to the eye covers the most of the silhouette. With the eye between the two face
+                // planes neither is turned to it, and the nearer face by mean depth is used; any face of a convex
+                // box is sound (a pixel inside a face quad is covered by the box at no more than the face's deepest
+                // corner depth), the choice is only about how much gets covered.
+                final int facing = eye[axis] < lo[axis] ? 0 : eye[axis] > hi[axis] ? 1 : -1;
                 for (int side = 0; side < 2; side++) {
+                    if (facing >= 0 && side != facing) {
+                        continue;
+                    }
                     float sum = 0;
                     boolean usable = true;
                     for (int k = 0; k < 4; k++) {
@@ -331,8 +377,8 @@ public class HierarchicalZBuffer {
             }
             final float left = Math.max(sectionLo[0], sectionLo[1]);
             final float right = Math.min(sectionHi[0], sectionHi[1]);
-            final int first = Math.max(0, (int) Math.ceil(left + EDGE_INSET));
-            final int last = Math.min(width - 1, (int) Math.floor(right - EDGE_INSET) - 1);
+            final int first = Math.max(0, (int) Math.ceil(left + faceInset));
+            final int last = Math.min(width - 1, (int) Math.floor(right - faceInset) - 1);
             if (first > last) {
                 continue;
             }

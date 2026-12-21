@@ -20,14 +20,17 @@ import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.FrustumIntersection;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import javax.vecmath.Point3f;
 import java.lang.reflect.Field;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.Random;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -36,10 +39,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Does DSOC drop an entity that can be seen, and does it cull anything that cannot? (Luciferase-8znoq.71.)
  * <p>
- * The scene is {@link DsocOcclusionScene}: seeded, with thin slab occluders between the camera and many small
- * entities, entities and one occluder moving every frame, and a camera drifting on an arc. After every frame the
- * result of the DSOC cull is compared with a brute-force oracle that shares no code with the Z-buffer. The
- * conservativeness assertion is exact: every entity the oracle calls visible must be in the result, with no slack.
+ * The scenes are {@link DsocOcclusionScene}s: seeded, with real occluders, entities and one occluder moving every
+ * frame, and three camera rigs (a drifting arc, an orbit that rolls and moves its target, and a camera inside the
+ * scene that turns on the spot, so entities and occluders straddle the eye plane and some occluders cross the near
+ * plane). Each scene runs under ten seeds. After every frame the result of the DSOC cull is compared with:
+ * <ul>
+ * <li>the standard cull of an identical seeded index that never had DSOC enabled (a subset check; with DSOC on,
+ * {@code index.frustumCullVisible} routes to the controller, so it cannot serve as the standard side);</li>
+ * <li>an oracle that shares no code with the Z-buffer and none with {@code Frustum3D}: it projects with the camera
+ * matrices, and checks line of sight to sampled points of each box;</li>
+ * <li>for every entity DSOC does not return, a dense sampler (33 x 33 per face, 257 per edge, corners) that must find
+ * no visible point.</li>
+ * </ul>
  * The DSOC path is called directly ({@code frustumCullVisibleWithDSOC}), so the controller's own fallbacks (skip on
  * shadow overhead, auto-disable) cannot turn this into a comparison of the standard cull with itself.
  *
@@ -47,17 +58,47 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class DsocOcclusionCorrectnessTest {
 
-    private static final int FRAMES = 40;
+    /** One scene and how long and how hard to run it. */
+    record Scenario(String name, DsocOcclusionScene.Profile profile, DsocOcclusionScene.Rig rig, int small,
+                    int occluders, int frames, int smallMoves, int seeds, boolean defer) {
+        @Override
+        public String toString() {
+            return name;
+        }
+    }
+
+    static final Scenario SLABS  = new Scenario("slabs, arc camera", DsocOcclusionScene.Profile.SLABS,
+                                                DsocOcclusionScene.Rig.ARC, 300, 12, 24, 15, 10, false);
+    static final Scenario WALLS  = new Scenario("walls, arc camera", DsocOcclusionScene.Profile.WALLS,
+                                                DsocOcclusionScene.Rig.ARC, 600, 6, 24, 30, 10, false);
+    static final Scenario ORBIT  = new Scenario("slabs, orbiting rolling camera", DsocOcclusionScene.Profile.SLABS,
+                                                DsocOcclusionScene.Rig.ORBIT, 300, 12, 24, 15, 10, false);
+    static final Scenario INSIDE = new Scenario("boxes all round, camera inside", DsocOcclusionScene.Profile.AROUND,
+                                                DsocOcclusionScene.Rig.INSIDE, 300, 14, 24, 15, 10, false);
+    static final Scenario NEAR   = new Scenario("near-plane slabs, camera inside", DsocOcclusionScene.Profile.NEAR,
+                                                DsocOcclusionScene.Rig.INSIDE, 300, 14, 24, 15, 10, false);
+    static final Scenario MOVING = new Scenario("moving entities, deferred moves", DsocOcclusionScene.Profile.SLABS,
+                                                DsocOcclusionScene.Rig.ARC, 300, 12, 40, 120, 10, true);
+    static final Scenario[] SCENARIOS = { SLABS, WALLS, ORBIT, INSIDE, NEAR, MOVING };
 
     static Stream<DsocOcclusionScene.Kind> kinds() {
         return Stream.of(DsocOcclusionScene.KINDS);
     }
 
+    static Stream<Arguments> kindsAndScenarios() {
+        return kinds().flatMap(k -> Stream.of(SCENARIOS).map(sc -> Arguments.of(k, sc)));
+    }
+
     @SuppressWarnings("rawtypes")
     static int tbvCount(DsocController controller) throws Exception {
+        return tbvIds(controller).size();
+    }
+
+    @SuppressWarnings({ "rawtypes", "unchecked" })
+    static Set<LongEntityID> tbvIds(DsocController controller) throws Exception {
         var f = DsocController.class.getDeclaredField("visibilityManager");
         f.setAccessible(true);
-        return ((VisibilityStateManager) f.get(controller)).getEntitiesWithTBVs().size();
+        return ((VisibilityStateManager<LongEntityID>) f.get(controller)).getEntitiesWithTBVs();
     }
 
     @SuppressWarnings("rawtypes")
@@ -73,130 +114,234 @@ class DsocOcclusionCorrectnessTest {
                                                                     .collect(Collectors.toSet());
     }
 
-    /** The camera matrices must agree with the frustum: the look-at point projects to the middle of the screen. */
+    /**
+     * The camera matrices and the frustum describe one camera: a point that the matrices put clearly inside the view
+     * volume is inside the frustum, and one they put clearly outside is outside it, for every rig.
+     */
     @ParameterizedTest(name = "{0}")
-    @org.junit.jupiter.params.provider.MethodSource("kinds")
+    @MethodSource("kinds")
     void cameraMatricesAgreeWithTheFrustum(DsocOcclusionScene.Kind kind) {
-        var scene = new DsocOcclusionScene(kind, 10, 2, 1L);
-        var c = scene.clip(scene.target);
-        assertTrue(c[3] > 0, "the target is in front of the camera");
-        assertEquals(0f, c[0] / c[3], 1e-4, "target x at the middle of the screen");
-        assertEquals(0f, c[1] / c[3], 1e-4, "target y at the middle of the screen");
-        float depth = (c[2] / c[3] + 1f) / 2f;
-        assertTrue(depth > 0 && depth < 1, "depth in [0, 1]: " + depth);
-        // A point the frustum contains projects inside the unit square; one it rejects projects outside.
-        var inside = scene.target;
-        assertTrue(scene.frustum.containsPoint(inside));
+        for (var sc : SCENARIOS) {
+            var scene = new DsocOcclusionScene(kind, 10, 2, 1L, sc.profile(), sc.rig());
+            var random = new Random(99);
+            int inside = 0, outside = 0;
+            for (int frame = 0; frame < 12; frame++) {
+                scene.setCamera(frame * 0.15f);
+                var c = scene.clip(scene.target);
+                assertTrue(c[3] > 0, sc + ": the target is in front of the camera");
+                assertEquals(0f, c[0] / c[3], 1e-3, sc + ": target x at the middle of the screen");
+                assertEquals(0f, c[1] / c[3], 1e-3, sc + ": target y at the middle of the screen");
+                for (int i = 0; i < 3000; i++) {
+                    var p = new Point3f((0.05f + random.nextFloat() * 1.1f) * kind.scale(),
+                                        (0.01f + random.nextFloat() * 0.6f) * kind.scale(),
+                                        (0.01f + random.nextFloat() * 1.2f) * kind.scale());
+                    boolean clearlyIn = scene.inViewByMatrices(p, 1e-3);
+                    boolean clearlyOut = !scene.inViewByMatrices(p, -1e-3);
+                    boolean frustum = scene.frustum.containsPoint(p);
+                    if (clearlyIn) {
+                        inside++;
+                        assertTrue(frustum, sc + " frame " + frame + ": matrices put " + p + " inside, frustum outside");
+                    } else if (clearlyOut) {
+                        outside++;
+                        assertTrue(!frustum, sc + " frame " + frame + ": matrices put " + p
+                                             + " outside, frustum inside");
+                    }
+                }
+            }
+            assertTrue(inside > 100 && outside > 100, sc + ": the check saw both sides, in " + inside + " out "
+                                                      + outside);
+        }
     }
 
     /**
-     * The headline: on every frame, over three index types, every oracle-visible entity is in the DSOC result.
-     * Also: the DSOC result is a subset of the standard cull's (it has no extra entity), DSOC culls entities the
-     * oracle calls hidden (non-zero in total, with the fraction printed), and the Z-buffer really rendered occluders.
+     * The headline: on every frame, every oracle-visible entity is in the DSOC result, DSOC returns nothing the
+     * standard cull would not, and no entity DSOC drops has a visible point under the dense sampler.
      */
-    @ParameterizedTest(name = "{0}")
-    @MethodSource("kinds")
-    void dsocNeverDropsAnEntityThatIsVisibleAndCullsHiddenOnes(DsocOcclusionScene.Kind kind) throws Exception {
-        var scene = new DsocOcclusionScene(kind, 600, 16, 20_261_220L);
-        var index = scene.index;
-        index.enableDSOC(scene.config(), 512, 512);
-        index.forceZBufferActivation();
-        var controller = controllerOf(index);
+    @ParameterizedTest(name = "{0}: {1}")
+    @MethodSource("kindsAndScenarios")
+    void dsocNeverDropsAnEntityThatIsVisible(DsocOcclusionScene.Kind kind, Scenario sc) throws Exception {
+        long hiddenDense = 0, culled = 0, visibleTotal = 0, total = 0, standardMisses = 0;
+        int deferredSeen = 0, tbvSeen = 0;
+        long nodesTested = 0, nodesOccluded = 0;
+        for (int seed = 0; seed < sc.seeds(); seed++) {
+            long s = 20_261_220L + 7919L * seed;
+            var scene = new DsocOcclusionScene(kind, sc.small(), sc.occluders(), s, sc.profile(), sc.rig());
+            var plain = new DsocOcclusionScene(kind, sc.small(), sc.occluders(), s, sc.profile(), sc.rig());
+            scene.index.enableDSOC(sc.defer() ? scene.configWithDeferral() : scene.config(), 512, 512);
+            scene.index.forceZBufferActivation();
+            var controller = controllerOf(scene.index);
+            for (int frame = 0; frame < sc.frames(); frame++) {
+                scene.step(frame, sc.smallMoves(), 1);
+                plain.step(frame, sc.smallMoves(), 1);
+                var truth = scene.truth();
+                deferredSeen = Math.max(deferredSeen, controller.deferredMoveCount());
+                var dsoc = ids(controller.frustumCullVisibleWithDSOC(scene.frustum, scene.eye));
+                deferredSeen = Math.max(deferredSeen, controller.deferredMoveCount());
+                scene.flushRequestedUpdates();
+                var standard = ids(plain.index.frustumCullVisible(plain.frustum, plain.eye));
 
-        long hiddenTotal = 0, culledHidden = 0, visibleTotal = 0;
-        for (int frame = 0; frame < FRAMES; frame++) {
-            scene.setCamera(frame * 0.15f);
-            scene.applyCameraToIndex();
-            index.nextFrame();
-            if (frame > 0) {
-                scene.moveSmallEntities(20);
-                scene.moveOneOccluder();
+                var where = kind + " / " + sc + " / seed " + seed + " / frame " + frame;
+                assertTrue(standard.containsAll(dsoc), where + ": DSOC returned "
+                                                       + dsoc.stream().filter(i -> !standard.contains(i)).limit(5).toList()
+                                                       + " that the standard cull of the same scene did not");
+                // What the standard cull itself misses (a visible entity whose cell the index's node test rejects) is
+                // not DSOC's to return: the claim is that DSOC adds no loss to what the standard cull returns.
+                var standardMissed = new HashSet<>(truth.visible());
+                standardMissed.removeAll(standard);
+                standardMisses += standardMissed.size();
+                var dropped = new HashSet<>(truth.visible());
+                dropped.retainAll(standard);
+                dropped.removeAll(dsoc);
+                assertTrue(dropped.isEmpty(), where + ": DSOC dropped " + dropped.size()
+                                              + " entities that the oracle sees, first " + dropped.stream().limit(5).toList());
+                var droppedAll = new HashSet<>(standard);
+                droppedAll.removeAll(dsoc);
+                var dense = droppedAll.stream().filter(scene::denseVisible).sorted().limit(5).toList();
+                assertTrue(dense.isEmpty(), where + ": DSOC dropped entities with a visible point, first " + dense);
+
+                if (sc.defer()) {
+                    // Every entity that holds a TBV after the cull was found hidden or outside the frustum by it, at
+                    // the position it has now: none is one that the oracle sees and the standard cull returns.
+                    var stale = new HashSet<>(tbvIds(controller));
+                    stale.retainAll(truth.visible());
+                    stale.retainAll(standard);
+                    assertTrue(stale.isEmpty(), where + ": entities with a TBV that are visible: " + stale);
+                    tbvSeen += tbvCount(controller);
+                }
+
+                if (seed == 0) {
+                    // The percentage against the dense oracle: entities the sparse oracle calls hidden and the dense
+                    // sampler does not find visible. Every dropped entity is one (asserted above).
+                    var hidden = truth.hidden();
+                    hidden.retainAll(standard);
+                    long hiddenAndKept = hidden.stream().filter(dsoc::contains).filter(i -> !scene.denseVisible(i))
+                                               .count();
+                    long hiddenAndDropped = hidden.stream().filter(i -> !dsoc.contains(i)).count();
+                    hiddenDense += hiddenAndKept + hiddenAndDropped;
+                    culled += hiddenAndDropped;
+                    visibleTotal += truth.visible().size();
+                    total += truth.inFrustum().size();
+                }
             }
-
-            var truth = scene.truth();
-            @SuppressWarnings("unchecked") var dsocResult = ids(controller.frustumCullVisibleWithDSOC(scene.frustum,
-                                                                                                      scene.eye));
-            var standardResult = ids(index.frustumCullVisible(scene.frustum, scene.eye));
-
-            var dropped = new HashSet<>(truth.visible());
-            dropped.removeAll(dsocResult);
-            assertTrue(dropped.isEmpty(),
-                       kind + " frame " + frame + ": DSOC dropped " + dropped.size() + " entities that are visible,"
-                       + " first " + dropped.stream().limit(5).toList());
-            assertTrue(standardResult.containsAll(dsocResult),
-                       kind + " frame " + frame + ": DSOC returned an entity the standard cull did not");
-
-            var hidden = truth.hidden();
-            hiddenTotal += hidden.size();
-            var culled = new HashSet<>(hidden);
-            culled.removeAll(dsocResult);
-            culledHidden += culled.size();
-            visibleTotal += truth.visible().size();
+            var stats = scene.index.getDSOCStatistics();
+            nodesTested += ((Number) stats.getOrDefault("nodesTested", 0L)).longValue();
+            nodesOccluded += ((Number) stats.getOrDefault("nodesOccluded", 0L)).longValue();
         }
-        var stats = index.getDSOCStatistics();
-        System.out.printf("%s: hidden entity-frames %d, culled by DSOC %d (%.1f%%), visible entity-frames %d,"
-                          + " occluders rendered %s, entities occluded %s, nodes occluded %s, entities with a TBV %d%n",
-                          kind, hiddenTotal, culledHidden,
-                          100.0 * culledHidden / Math.max(1, hiddenTotal), visibleTotal,
-                          stats.get("occludersRendered"), stats.get("entitiesOccluded"), stats.get("nodesOccluded"),
-                          tbvCount(controller));
-        assertTrue(hiddenTotal > 0, kind + ": the scene hides some entities");
-        assertTrue(visibleTotal > 0, kind + ": the scene shows some entities");
-        assertTrue(culledHidden > 0, kind + ": DSOC culls at least one entity the oracle calls hidden");
+        System.out.printf("%s / %s: dense oracle (seed 0): hidden entity-frames %d, culled by DSOC %d (%.1f%%),"
+                          + " visible entity-frames %d, in-volume %d; visible entities the standard cull itself misses, all seeds: %d%n",
+                          kind, sc, hiddenDense, culled, 100.0 * culled / Math.max(1, hiddenDense), visibleTotal,
+                          total, standardMisses);
+        assertTrue(hiddenDense > 0, kind + " / " + sc + ": the scene hides some entities");
+        assertTrue(visibleTotal > 0, kind + " / " + sc + ": the scene shows some entities");
+        assertTrue(culled > 0, kind + " / " + sc + ": DSOC culls at least one entity the oracle calls hidden");
+        // The node test ran on every scene, so the 0-drop result above covers it; on the walls scene it culls whole nodes.
+        assertTrue(nodesTested > 0, kind + " / " + sc + ": nodes were tested: " + nodesTested);
+        if (sc == WALLS) {
+            assertTrue(nodesOccluded > 0, kind + " / " + sc + ": whole nodes were occluded: " + nodesOccluded);
+        }
+        if (sc.defer()) {
+            assertTrue(deferredSeen > 0, kind + " / " + sc + ": the scene deferred some moves");
+            assertTrue(tbvSeen > 0, kind + " / " + sc + ": hidden entities held TBVs");
+        }
     }
 
-    /**
-     * Wall occluders several nodes wide, with entities large enough to reach out of the cell their position puts them
-     * in. The node-level test is dead code today (no index overrides {@code computeNodeBounds}, which returns null,
-     * and the statistics show 0 nodes tested), so the culling here is per entity. If a later change gives nodes bounds,
-     * this scene is the one that catches an entity dropped because the cell it sits in is hidden while the entity
-     * reaches out of the cell.
-     */
-    @ParameterizedTest(name = "{0}")
-    @MethodSource("kinds")
-    void dsocKeepsVisibleEntitiesBehindWideWallsAndNearCellEdges(DsocOcclusionScene.Kind kind) throws Exception {
-        var scene = new DsocOcclusionScene(kind, 2000, 6, 7_654_321L, DsocOcclusionScene.Profile.WALLS);
-        var index = scene.index;
-        index.enableDSOC(scene.config(), 512, 512);
-        index.forceZBufferActivation();
-        var controller = controllerOf(index);
+    /** The camera-inside scene really has what it is for: boxes across the eye plane and across the near plane. */
+    @Test
+    void theCameraInsideSceneHasBoxesAcrossTheEyePlaneAndTheNearPlane() {
+        assertCrossings(INSIDE);
+    }
 
-        long hiddenTotal = 0, culledHidden = 0;
-        for (int frame = 0; frame < FRAMES; frame++) {
+    /** The near-plane scene has wide slabs across the near plane (at 0.005 of the scene size from the eye). */
+    @Test
+    void theNearPlaneSceneHasOccludersAcrossTheNearPlane() {
+        assertCrossings(NEAR);
+    }
+
+    private static void assertCrossings(Scenario sc) {
+        var scene = new DsocOcclusionScene(DsocOcclusionScene.OCTREE, 300, 14, 20_261_220L, sc.profile(), sc.rig());
+        int straddlingOccluders = 0, straddlingEntities = 0, nearCrossing = 0;
+        for (int frame = 0; frame < sc.frames(); frame++) {
             scene.setCamera(frame * 0.15f);
-            scene.applyCameraToIndex();
-            index.nextFrame();
-            if (frame > 0) {
-                scene.moveSmallEntities(40);
-                scene.moveOneOccluder();
+            for (var id : scene.truthBounds.keySet()) {
+                var b = scene.truthBounds.get(id);
+                boolean behind = false, ahead = false, beforeNear = false, pastNear = false;
+                for (int i = 0; i < 8; i++) {
+                    var c = scene.clip(new Point3f((i & 1) == 0 ? b.getMinX() : b.getMaxX(),
+                                                   (i & 2) == 0 ? b.getMinY() : b.getMaxY(),
+                                                   (i & 4) == 0 ? b.getMinZ() : b.getMaxZ()));
+                    if (c[3] <= 0) {
+                        behind = true;
+                    } else {
+                        ahead = true;
+                        if (c[2] / c[3] < -1) {
+                            beforeNear = true;
+                        } else {
+                            pastNear = true;
+                        }
+                    }
+                }
+                boolean occluder = b.volume() > scene.minOccluderVolume;
+                if (behind && ahead) {
+                    if (occluder) {
+                        straddlingOccluders++;
+                    } else {
+                        straddlingEntities++;
+                    }
+                }
+                if (occluder && beforeNear && pastNear) {
+                    nearCrossing++;
+                }
             }
-            var truth = scene.truth();
-            @SuppressWarnings("unchecked") var dsocResult = ids(controller.frustumCullVisibleWithDSOC(scene.frustum,
-                                                                                                      scene.eye));
-            var dropped = new HashSet<>(truth.visible());
-            dropped.removeAll(dsocResult);
-            assertTrue(dropped.isEmpty(),
-                       kind + " frame " + frame + ": DSOC dropped " + dropped.size() + " entities that are visible,"
-                       + " first " + dropped.stream().limit(5).toList());
-            var hidden = truth.hidden();
-            hiddenTotal += hidden.size();
-            hidden.removeAll(dsocResult);
-            culledHidden += hidden.size();
         }
-        var stats = index.getDSOCStatistics();
-        System.out.printf("%s walls: hidden entity-frames %d, culled by DSOC %d (%.1f%%), nodes tested %s, nodes"
-                          + " occluded %s%n", kind, hiddenTotal, culledHidden,
-                          100.0 * culledHidden / Math.max(1, hiddenTotal), stats.get("nodesTested"),
-                          stats.get("nodesOccluded"));
-        assertTrue(culledHidden > 0, kind + ": DSOC culls entities behind the walls");
+        if (sc == INSIDE) {
+            assertTrue(straddlingOccluders > 5, "occluder-frames across the eye plane: " + straddlingOccluders);
+            assertTrue(straddlingEntities > 5, "entity-frames across the eye plane: " + straddlingEntities);
+        }
+        assertTrue(nearCrossing > 3, "occluder-frames across the near plane: " + nearCrossing);
     }
 
     /** The scene mixes visible, hidden and partly hidden entities: a guard on the scene, not on DSOC. */
     @Test
-    void sceneHasHiddenVisibleAndPartlyHiddenEntities() {
+    void sceneHasHiddenAndVisibleEntities() {
         var scene = new DsocOcclusionScene(DsocOcclusionScene.OCTREE, 600, 16, 20_261_220L);
         var truth = scene.truth();
         assertTrue(truth.hidden().size() > 20, "hidden entities: " + truth.hidden().size());
         assertTrue(truth.visible().size() > 100, "visible entities: " + truth.visible().size());
+    }
+
+    /**
+     * What a column-major matrix does (the usual OpenGL memory layout, and what several older tests built): the
+     * Z-buffer reads it as its transpose. This characterises the result so that the API document can say it plainly.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("kinds")
+    void aTransposedMatrixIsNotRejectedAndTheResultIsMeasured(DsocOcclusionScene.Kind kind) throws Exception {
+        int droppedVisible = 0, culledHidden = 0, hidden = 0, visible = 0;
+        for (int seed = 0; seed < 3; seed++) {
+            var scene = new DsocOcclusionScene(kind, 300, 12, 20_261_220L + seed);
+            scene.index.enableDSOC(scene.config(), 512, 512);
+            scene.index.forceZBufferActivation();
+            var controller = controllerOf(scene.index);
+            for (int frame = 0; frame < 12; frame++) {
+                scene.step(frame, 15, 1);
+                scene.index.updateCamera(DsocOcclusionScene.transpose(scene.viewMatrix),
+                                         DsocOcclusionScene.transpose(scene.projectionMatrix), scene.eye);
+                var truth = scene.truth();
+                var dsoc = ids(controller.frustumCullVisibleWithDSOC(scene.frustum, scene.eye));
+                var dropped = new HashSet<>(truth.visible());
+                dropped.removeAll(dsoc);
+                droppedVisible += dropped.size();
+                var h = truth.hidden();
+                hidden += h.size();
+                h.removeAll(dsoc);
+                culledHidden += h.size();
+                visible += truth.visible().size();
+            }
+        }
+        System.out.printf("%s transposed matrices: visible entity-frames %d, dropped %d; hidden %d, culled %d%n", kind,
+                          visible, droppedVisible, hidden, culledHidden);
+        assertTrue(visible > 0 && hidden > 0, "the scenes have visible and hidden entities");
+        assertEquals(0, droppedVisible, kind + ": a transposed matrix drops no visible entity");
+        assertEquals(0, culledHidden, kind + ": and culls nothing: the occluders project off the screen or behind it");
     }
 }
