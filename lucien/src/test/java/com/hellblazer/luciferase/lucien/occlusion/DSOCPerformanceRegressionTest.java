@@ -33,6 +33,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.*;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -70,6 +71,8 @@ public class DSOCPerformanceRegressionTest {
     private DSOCConfiguration config;
     private static final int WARMUP_ITERATIONS = 100;
     private static final int MEASURE_ITERATIONS = 1000;
+    private static final int PAIRS = 7;  // odd, so the median is one of the measured pairs
+    private static final int TRIALS = 5; // odd, so the median is one of the measured windows
     private static final double ACCEPTABLE_OVERHEAD = 1.2; // 20% overhead is the target
     private static final double WORST_CASE_OVERHEAD = 2.0; // 100% overhead is the regression bound for small-
                                                             // workload paths where DSOC's fixed cost dominates
@@ -228,6 +231,11 @@ public class DSOCPerformanceRegressionTest {
         // (5000-10000 entities) can show sub-linear scaling on fast hardware where the per-entity DSOC cost
         // accumulates faster than the baseline non-DSOC visibility scan. Print a NOTICE per scale step that
         // degrades beyond the original 10% bound.
+        //
+        // Luciferase-8znoq.71: the ratios come from measureFrustumCullingSpeedup, which times a fresh plain index
+        // against a fresh DSOC index in interleaved windows and uses the medians. The scene has no occluders, so
+        // DSOC falls back to the standard cull and the true ratio sits near 1.0 at every size; the step bound
+        // therefore trips when DSOC's cost grows with entity count, and it no longer trips on timing noise.
         for (int i = 1; i < speedups.length; i++) {
             double allowedFloor = speedups[i - 1] / ACCEPTABLE_OVERHEAD;
             if (speedups[i] < speedups[i - 1] * 0.9) {
@@ -293,54 +301,138 @@ public class DSOCPerformanceRegressionTest {
     
     // Helper methods
     
+    /**
+     * Ratio of the plain frustum cull's time to the DSOC cull's time over the same scene (above 1.0 means DSOC is
+     * faster). Luciferase-8znoq.71: the measurement used to run both sides on the one {@code index}. DSOC cannot
+     * be switched off once {@code enableDSOC} has run, so every call after the first on a shared index took its
+     * "without DSOC" figure with a DSOC controller installed, and the ratio was DSOC against DSOC. The first call
+     * ran the plain side first in a cold JVM, which inflated its ratio (1.6x to 5x at 100 entities on a laptop).
+     * {@code testScalingPerformance} then compared that inflated first ratio with the noise-only ones after it.
+     * <p>
+     * Now each side gets its own fresh index of the same type and the same seeded scene, and the ratio is the
+     * median over {@link #PAIRS} such pairs. A pair is warmed with an untimed window, then timed in {@link #TRIALS}
+     * windows that alternate sides (and which side goes first); its ratio is the median plain window over the
+     * median DSOC window. The pair median is there because two fresh instances of one class differ in speed by
+     * several percent at small sizes (Prism at 100 entities: 0.79x to 1.18x across 20 pairs in one JVM), which no
+     * number of windows on the same pair removes. A window holds about 1000 x 1000 entity visits whatever the
+     * entity count, so a 100-entity window is not shorter, and noisier, than a 10000-entity one.
+     * {@code index} supplies the type only; it is not modified.
+     */
     private double measureFrustumCullingSpeedup(AbstractSpatialIndex<?, LongEntityID, String> index, 
                                                int entityCount, float visibilityRatio) {
-        // Reset index
-        clearIndex(index);
-        
-        // Populate with entities
-        populateIndex(index, entityCount, false);
-        
-        // Create frustum that sees visibilityRatio of entities
         var s = scaleOf(index);
-        var frustum = createSelectiveFrustum(visibilityRatio, s);
-        var cameraPos = new Point3f(0.5f * s, 0.5f * s, -1 * s);
-        
-        // Measure without DSOC
-        long withoutDSOC = measureFrustumCullingTime(index, frustum, cameraPos, false);
-        
-        // Clear and repopulate
-        clearIndex(index);
-        populateIndex(index, entityCount, false);
-        
-        // Measure with DSOC
-        long withDSOC = measureFrustumCullingTime(index, frustum, cameraPos, true);
-        
-        return (double) withoutDSOC / withDSOC;
+        return medianPairSpeedup(index, entityCount, idx -> populateIndex(idx, entityCount, false),
+                                 createSelectiveFrustum(visibilityRatio, s),
+                                 new Point3f(0.5f * s, 0.5f * s, -1 * s), false);
+    }
+
+    /**
+     * Median over {@link #PAIRS} pairs of {@link #measurePairSpeedup}. {@code like} supplies the index type only.
+     */
+    private double medianPairSpeedup(AbstractSpatialIndex<?, LongEntityID, String> like, int entityCount,
+                                     Consumer<AbstractSpatialIndex<?, LongEntityID, String>> populate,
+                                     Frustum3D frustum, Point3f cameraPos, boolean forceZBuffer) {
+        int iterations = Math.max(100, MEASURE_ITERATIONS * 1000 / entityCount);
+        var ratios = new double[PAIRS];
+        for (int p = 0; p < PAIRS; p++) {
+            ratios[p] = measurePairSpeedup(like, populate, frustum, cameraPos, forceZBuffer, iterations);
+        }
+        Arrays.sort(ratios);
+        return ratios[PAIRS / 2];
+    }
+
+    private double measurePairSpeedup(AbstractSpatialIndex<?, LongEntityID, String> like,
+                                      Consumer<AbstractSpatialIndex<?, LongEntityID, String>> populate,
+                                      Frustum3D frustum, Point3f cameraPos, boolean forceZBuffer, int iterations) {
+        var plain = newIndexLike(like);
+        var dsoc = newIndexLike(like);
+        populate.accept(plain);
+        populate.accept(dsoc);
+
+        var s = scaleOf(like);
+        dsoc.enableDSOC(config, 512, 512);
+        var viewMatrix = createViewMatrix(cameraPos, new Point3f(0.5f * s, 0.5f * s, 0.5f * s),
+                                          new Vector3f(0, 1, 0));
+        var projMatrix = createPerspectiveMatrix(60.0f, 1.0f, 0.1f * s, 100.0f * s);
+        dsoc.updateCamera(viewMatrix, projMatrix, cameraPos);
+        if (forceZBuffer) {
+            dsoc.forceZBufferActivation();
+        }
+
+        timeWindow(plain, frustum, cameraPos, false, iterations);
+        timeWindow(dsoc, frustum, cameraPos, true, iterations);
+
+        var plainTimes = new long[TRIALS];
+        var dsocTimes = new long[TRIALS];
+        for (int t = 0; t < TRIALS; t++) {
+            if (t % 2 == 0) {
+                plainTimes[t] = timeWindow(plain, frustum, cameraPos, false, iterations);
+                dsocTimes[t] = timeWindow(dsoc, frustum, cameraPos, true, iterations);
+            } else {
+                dsocTimes[t] = timeWindow(dsoc, frustum, cameraPos, true, iterations);
+                plainTimes[t] = timeWindow(plain, frustum, cameraPos, false, iterations);
+            }
+        }
+        return (double) median(plainTimes) / median(dsocTimes);
+    }
+
+    /** A new, empty index of the same class and configuration as {@code like}. */
+    private static AbstractSpatialIndex<?, LongEntityID, String> newIndexLike(
+    AbstractSpatialIndex<?, LongEntityID, String> like) {
+        if (like instanceof Octree) {
+            return createOctree();
+        }
+        if (like instanceof Tetree) {
+            return createTetree();
+        }
+        if (like instanceof Prism) {
+            return createPrism();
+        }
+        throw new IllegalArgumentException("no factory for " + like.getClass().getName());
+    }
+
+    /** One timed window of {@code iterations} frustum culls, in nanoseconds. */
+    private long timeWindow(AbstractSpatialIndex<?, LongEntityID, String> index, Frustum3D frustum,
+                            Point3f cameraPos, boolean dsoc, int iterations) {
+        long start = System.nanoTime();
+        for (int i = 0; i < iterations; i++) {
+            index.frustumCullVisible(frustum, cameraPos);
+            if (dsoc && i % 10 == 0) {
+                index.nextFrame();
+            }
+        }
+        return System.nanoTime() - start;
+    }
+
+    private static long median(long[] values) {
+        var sorted = values.clone();
+        Arrays.sort(sorted);
+        return sorted[sorted.length / 2];
     }
     
+    /**
+     * Same pairing as {@link #measureFrustumCullingSpeedup} over the occluded scene (Luciferase-8znoq.71).
+     * <p>
+     * DSOC's occlusion path is entered only when the Z-buffer is already active ({@code DsocController.shouldSkipDSOC}
+     * and {@code frustumCullVisibleWithDSOC} both return the standard cull otherwise), and the Z-buffer is activated
+     * only from inside that path, so nothing here ever activates it: with {@code enableDSOC} alone this scene ran the
+     * standard cull on both sides (probe: dsocFrameCount 0, standardFrameCount 300, occludersRendered 0). The DSOC
+     * side therefore calls {@code forceZBufferActivation}, as {@code TetreeDSOCTest} does. That is skipped for the
+     * Prism: its occluded scene is unit scale, entities with no explicit bounds get a 0.1 box around the position,
+     * and {@code Frustum3D.intersectsAABB} throws on the negative minimum, so the DSOC path throws
+     * {@code IllegalArgumentException} there. The Prism figure is the standard cull on both sides.
+     * <p>
+     * Even forced, the scene does not occlude: the probe showed occludersRendered 0, entitiesOccluded 0 and all 1000
+     * entities visible, and the controller's shadow baseline measured DSOC at about 2.8x the standard cull on the
+     * Octree, which makes it skip DSOC after 5 samples (on the Tetree it auto-disables). The ratio is DSOC behind
+     * its own safety net.
+     */
     private double measureOccludedSceneSpeedup(AbstractSpatialIndex<?, LongEntityID, String> index, 
                                               int entityCount) {
-        clearIndex(index);
-        
-        // Create scene with occluders
-        populateOccludedScene(index, entityCount);
-        
         var s = scaleOf(index);
-        var frustum = createTestFrustum(s);
-        var cameraPos = new Point3f(0.5f * s, 0.5f * s, -2 * s);
-        
-        // Measure without DSOC
-        long withoutDSOC = measureFrustumCullingTime(index, frustum, cameraPos, false);
-        
-        // Clear and repopulate
-        clearIndex(index);
-        populateOccludedScene(index, entityCount);
-        
-        // Measure with DSOC
-        long withDSOC = measureFrustumCullingTime(index, frustum, cameraPos, true);
-        
-        return (double) withoutDSOC / withDSOC;
+        return medianPairSpeedup(index, entityCount, idx -> populateOccludedScene(idx, entityCount),
+                                 createTestFrustum(s), new Point3f(0.5f * s, 0.5f * s, -2 * s),
+                                 !(index instanceof Prism));
     }
     
     private double measureEntityUpdateOverhead(AbstractSpatialIndex<?, LongEntityID, String> index,
