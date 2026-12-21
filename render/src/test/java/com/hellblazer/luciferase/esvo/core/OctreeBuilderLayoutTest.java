@@ -156,4 +156,28 @@ class OctreeBuilderLayoutTest {
             assertTrue(offset > 16383, "an entry is only used for an offset a child pointer cannot hold: " + offset);
         }
     }
+
+    /**
+     * The far-pointer cap is an argument of the package-private overload. The 64 x 64 x 64 block needs 39 entries: a cap
+     * of 39 builds it and a cap of 38 does not, with a message that says how many were needed and what the cap was.
+     */
+    @Test
+    void aTreeNeedingMoreFarPointersThanTheCapFailsWithTheCountAndTheCap() {
+        var block = ContourFixtures.block(0, 64, 0, 64, 0, 64);
+        try (var builder = new OctreeBuilder(6)) {
+            assertEquals(FAR_POINTERS_OF_THE_FULL_BLOCK, builder.buildFromVoxels(block, 6, FAR_POINTERS_OF_THE_FULL_BLOCK)
+                                                                .getFarPointers().length);
+        }
+        try (var builder = new OctreeBuilder(6)) {
+            var e = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                                                                  () -> builder.buildFromVoxels(block, 6, 38));
+            assertTrue(e.getMessage().startsWith("ESVO far-pointer table overflow: 39 far pointers needed but the far-pointer "
+                                                 + "table caps at 38. Node "), e.getMessage());
+        }
+    }
+
+    @Test
+    void theCapOfThePublicMethodIsTheFarIndexLimit() {
+        assertEquals(16383, OctreeBuilder.MAX_FAR_POINTERS);
+    }
 }

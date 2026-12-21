@@ -317,8 +317,8 @@ class ESVTGPUIntegrationTest {
      *
      * <p>A pixel is lit when its colour is not the background. The CPU rays pass through the pixel centres of a
      * look-at camera built here from the camera position, the target and the field of view, independently of the
-     * renderer's matrices. The shader agrees when it lights at least 98 percent of the pixels the CPU hits and lights
-     * at most 2 percent more than that (the thresholds of the OpenCL parity test). The cameras sit off every symmetry
+     * renderer's matrices. The shader agrees when it misses at most {@link #allowedDifferences} of the pixels the CPU hits and lights
+     * at most that many more. The cameras sit off every symmetry
      * plane of the cube, one of them on the -x side, which the old single type-0 root did not cover, and one inside the
      * sphere, where every ray starts inside a leaf tetrahedron. The test fails
      * when fewer than 300 pixels are hit, so that a blank picture cannot agree with a blank mask.
@@ -379,6 +379,7 @@ class ESVTGPUIntegrationTest {
                                            new Vector3f(0.47f, 0.52f, 0.40f) };
             var cpu = new ESVTTraversal();
             var failures = new ArrayList<String>();
+            int maxMissed = 0, maxShaderOnly = 0;
             for (int cam = 0; cam < cameras.length; cam++) {
                 renderer.renderFrame(memory, cameras[cam], lookAt, fov);
                 var lit = readLitPixels(renderer.getOutputTexture(), size);
@@ -410,13 +411,17 @@ class ESVTGPUIntegrationTest {
                 if (cpuHits < 300) {
                     failures.add("camera " + cam + ": only " + cpuHits + " CPU hits, the view shows too little");
                 }
-                if (agreed < 0.98 * cpuHits) {
+                maxMissed = Math.max(maxMissed, cpuHits - agreed);
+                maxShaderOnly = Math.max(maxShaderOnly, shaderOnly);
+                if (cpuHits - agreed > allowedDifferences(cpuHits)) {
                     failures.add("camera " + cam + ": the shader lights " + agreed + " of " + cpuHits + " CPU hits");
                 }
-                if (shaderOnly > 0.02 * cpuHits) {
+                if (shaderOnly > allowedDifferences(cpuHits)) {
                     failures.add("camera " + cam + ": the shader lights " + shaderOnly + " pixels the CPU misses");
                 }
             }
+            System.out.printf("SHADER_PARITY maxima over %d cameras: CPU hits the shader misses %d, shader-only %d%n",
+                              cameras.length, maxMissed, maxShaderOnly);
             assertTrue(failures.isEmpty(), String.join("; ", failures));
         } finally {
             if (renderer != null) {
@@ -604,14 +609,15 @@ class ESVTGPUIntegrationTest {
      * stop. They are built here from the camera position, the target and the field of view, independently of the
      * matrices the renderer gets.
      *
-     * <p>A view passes when the shader lights at least 98 percent of the reader's hits and at most 2 percent more; when
-     * on at least 98 percent of the pixels both hit, the shader's colour is the reader's normal (the reader reports the
-     * face of the voxel it hit that the hit point is nearest, as the shader does); and, in a view that is not
-     * {@code lod}, the reader differs from the boxes on at most 1 percent of the box hits and its normal is the analytic
-     * entry face of the first voxel on at least 98 percent of the pixels whose entry point is not within 0.002 of an
-     * edge and whose ray starts outside the voxel. A {@code lod} view must also show that the size stop acts, by the
-     * reader hitting pixels the boxes do not. A view with too few hits fails, so a blank picture cannot agree with a
-     * blank reference.
+     * <p>A view passes when, in each of the following counts, at most {@link #allowedDifferences} pixels differ (0.1
+     * percent of the pixels compared, at least 8): the reader's hits the shader does not light, the pixels the shader
+     * lights and the reader misses, the pixels where both hit and the shader's colour is not the reader's normal (the
+     * reader reports the face of the voxel it hit that the unclamped hit point is nearest, as the shader does); and, in
+     * a view that is not {@code lod}, the reader against the boxes, and the reader's normal against the analytic entry
+     * face of the first voxel on the pixels whose entry point is not within 0.01 voxel of a voxel edge and whose ray starts
+     * outside the voxel. A {@code lod} view must also show that the size stop acts, by the reader hitting pixels the
+     * boxes do not. A view with too few hits fails, so a blank picture cannot agree with a blank reference. The maxima
+     * over the views are logged as an {@code ESVO_PARITY maxima} line.
      *
      * <p>The test lives in this class because the best-effort Mesa step selects it; it is not gating (owner decision).
      */
@@ -697,6 +703,7 @@ class ESVTGPUIntegrationTest {
             views.add(new EsvoView("sphere", "inside, in empty space", 128, new Vector3f(0.08f, 0.1f, 0.12f), target, 300, false));
 
             var failures = new ArrayList<String>();
+            var maxima = new int[5];
             com.hellblazer.luciferase.esvo.core.ESVOTraversal.Tree tree = null;
             for (var view : views) {
                 var scene = scenes.get(view.scene());
@@ -781,10 +788,12 @@ class ESVTGPUIntegrationTest {
                                 normalAgreed++;
                             } else if (shown.size() < 8) {
                                 shown.add("pixel (" + x + "," + y + ") colour (" + r + "," + g + "," + b + ") reader normal ("
-                                          + result.nx + "," + result.ny + "," + result.nz + ")");
+                                          + result.nx + "," + result.ny + "," + result.nz + "), entry point "
+                                          + entryEdgeDistance(ray, scene.boxes(), scene.name().equals("far block") ? 64 : scene.name().equals("unit cube") ? 2 : 32)
+                                          + " voxels from the nearest voxel edge along its face");
                             }
                             if (!view.lod()) {
-                                var entry = entryFace(ray, scene.boxes());
+                                var entry = entryFace(ray, scene.boxes(), scene.name().equals("far block") ? 64 : scene.name().equals("unit cube") ? 2 : 32);
                                 if (entry != null) {
                                     analyticPixels++;
                                     if (entry[0] == result.nx && entry[1] == result.ny && entry[2] == result.nz) {
@@ -809,7 +818,14 @@ class ESVTGPUIntegrationTest {
                                   readerVsBox, readerOnlyVsBox, analyticAgreed, analyticPixels);
                 shown.forEach(m -> System.out.println("   " + m));
                 var label = view.scene() + " " + view.label();
-                if (!view.lod() && readerVsBox > 0.01 * boxHits) {
+                maxima[0] = Math.max(maxima[0], cpuHits - agreed);
+                maxima[1] = Math.max(maxima[1], shaderOnly);
+                maxima[2] = Math.max(maxima[2], normalPixels - normalAgreed);
+                if (!view.lod()) {
+                    maxima[3] = Math.max(maxima[3], analyticPixels - analyticAgreed);
+                    maxima[4] = Math.max(maxima[4], readerVsBox);
+                }
+                if (!view.lod() && readerVsBox > allowedDifferences(boxHits)) {
                     failures.add(label + ": the CPU reader differs from the boxes on " + readerVsBox + " of " + boxHits
                                  + " pixels, so it is no reference");
                 }
@@ -819,20 +835,23 @@ class ESVTGPUIntegrationTest {
                 if (cpuHits < view.minHits()) {
                     failures.add(label + ": only " + cpuHits + " CPU hits, the view shows too little");
                 }
-                if (agreed < 0.98 * cpuHits) {
+                if (cpuHits - agreed > allowedDifferences(cpuHits)) {
                     failures.add(label + ": the shader lights " + agreed + " of " + cpuHits + " CPU hits");
                 }
-                if (shaderOnly > 0.02 * cpuHits) {
+                if (shaderOnly > allowedDifferences(cpuHits)) {
                     failures.add(label + ": the shader lights " + shaderOnly + " pixels the CPU misses");
                 }
-                if (normalAgreed < 0.98 * normalPixels) {
+                if (normalPixels - normalAgreed > allowedDifferences(normalPixels)) {
                     failures.add(label + ": the shader's normal is the reader's on " + normalAgreed + " of " + normalPixels + " pixels");
                 }
-                if (!view.lod() && analyticAgreed < 0.98 * analyticPixels) {
+                if (!view.lod() && analyticPixels - analyticAgreed > allowedDifferences(analyticPixels)) {
                     failures.add(label + ": the reader's normal is the analytic entry face on " + analyticAgreed + " of " + analyticPixels
                                  + " pixels");
                 }
             }
+            System.out.printf("ESVO_PARITY maxima over %d views: reader hits the shader misses %d, shader-only %d, colours that differ %d, "
+                              + "reader normal off the analytic face %d, reader off the boxes %d%n", views.size(), maxima[0], maxima[1],
+                              maxima[2], maxima[3], maxima[4]);
             assertTrue(failures.isEmpty(), String.join("; ", failures));
         } finally {
             for (var renderer : renderers.values()) {
@@ -853,11 +872,212 @@ class ESVTGPUIntegrationTest {
     }
 
     /**
-     * The unit normal of the face by which the ray enters the first of the boxes it meets, or null when the ray starts
-     * inside that box or its entry point is within 0.002 of an edge of the face (where the face nearest to it is not
-     * well defined). {nx, ny, nz}.
+     * Two ESVT renderers and an ESVO renderer, alive together, each draw the picture of its own camera.
+     *
+     * <p>The camera block (binding 2) and the render-flags block (binding 3) are global GL state. Each renderer's
+     * {@code initialize()} binds its own blocks there, and the ESVO renderer's camera block is a different layout from
+     * the ESVT one, so a renderer that binds them once at {@code initialize()} reads, in its next frame, the blocks of
+     * whichever renderer was created last (Luciferase-r8jrw: found for the ESVO renderer, where a 128 x 128 view drawn
+     * after a 32 x 32 renderer was created lit 5 to 50 percent of the reader's hits; the ESVT renderer had the same
+     * defect). Here renderers A and B (ESVT) and C (ESVO) are created in that order and then drawn A, B, C, A with
+     * different cameras, each compared with the CPU reader of its own format.
      */
-    private static float[] entryFace(double[] ray, java.util.List<double[]> boxes) {
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
+    void testTwoRenderersKeepTheirOwnCameras() throws Exception {
+        final int size = 128;
+        var errorCallback = GLFWErrorCallback.createPrint(System.err);
+        glfwSetErrorCallback(errorCallback);
+        boolean glfwInitialized = false;
+        long window = NULL;
+        ESVTGPUMemory esvtMemory = null;
+        com.hellblazer.luciferase.esvo.gpu.OctreeGPUMemory esvoMemory = null;
+        ESVTComputeRenderer a = null, b = null;
+        com.hellblazer.luciferase.esvo.gpu.ComputeShaderRenderer c = null;
+        try {
+            if (!glfwInit()) {
+                Assumptions.assumeTrue(false, "GLFW initialization failed");
+                return;
+            }
+            glfwInitialized = true;
+            glfwDefaultWindowHints();
+            glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+            glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+            if (Platform.get() == Platform.MACOSX) {
+                glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
+            }
+            window = glfwCreateWindow(size, size, "two renderers", NULL, NULL);
+            if (window == NULL) {
+                Assumptions.assumeTrue(false, "no OpenGL 4.3 context (macOS stops at 4.1)");
+                return;
+            }
+            glfwMakeContextCurrent(window);
+            GL.createCapabilities();
+
+            var esvtData = new ESVTBuilder(ESVTBuilder.NO_CONTOURS).buildFromVoxels(ContourFixtures.sphere(32, 32, 32, 14f), 5, 64);
+            esvtMemory = new ESVTGPUMemory(esvtData);
+            esvtMemory.uploadToGPU();
+            var esvoData = new com.hellblazer.luciferase.esvo.core.OctreeBuilder(5)
+                    .buildFromVoxels(ContourFixtures.block(8, 24, 8, 24, 8, 24), 5);
+            var esvoNodes = esvoData.nodes();
+            esvoMemory = new com.hellblazer.luciferase.esvo.gpu.OctreeGPUMemory(esvoNodes.length);
+            for (int i = 0; i < esvoNodes.length; i++) {
+                esvoMemory.writeNode(i, esvoNodes[i].getChildDescriptor(), esvoNodes[i].getContourDescriptor());
+            }
+            esvoMemory.uploadToGPU();
+
+            a = new ESVTComputeRenderer(size, size);
+            a.initialize();
+            b = new ESVTComputeRenderer(size, size);
+            b.initialize();
+            c = new com.hellblazer.luciferase.esvo.gpu.ComputeShaderRenderer(size, size);
+            c.initialize();
+            c.uploadData(esvoData);
+
+            var lookAt = new Vector3f(0.5f, 0.5f, 0.5f);
+            var failures = new ArrayList<String>();
+            var cpu = new ESVTTraversal();
+            // [renderer, camera]: A, B, C, A again with a third camera
+            var esvtCameras = new Vector3f[] { new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(-0.8f, 0.45f, 0.9f),
+                                               new Vector3f(0.55f, -0.8f, 0.35f) };
+            var plan = new Object[][] { { "A", esvtCameras[0] }, { "B", esvtCameras[1] }, { "C", new Vector3f(1.25f, 1.15f, 1.05f) },
+                                        { "A", esvtCameras[2] }, { "C", new Vector3f(-0.8f, 0.45f, 0.9f) } };
+            for (var step : plan) {
+                var name = (String) step[0];
+                var eye = (Vector3f) step[1];
+                int cpuHits = 0, agreed = 0, shaderOnly = 0;
+                if (name.equals("C")) {
+                    float fov = 40.0f, near = 0.1f, far = 20.0f;
+                    var frame = lookAtFrame(eye, lookAt, fov);
+                    var identity = new javax.vecmath.Matrix4f();
+                    identity.setIdentity();
+                    c.renderFrame(esvoMemory, viewMatrix(frame, eye), projectionMatrix(fov, near, far), identity, identity);
+                    var rgb = readRgb(c.getOutputTexture(), size);
+                    float tanHalf = (float) Math.tan(Math.toRadians(fov) / 2.0);
+                    var tree = com.hellblazer.luciferase.esvo.core.ESVOTraversal.Tree.of(esvoData);
+                    for (int y = 0; y < size; y++) {
+                        for (int x = 0; x < size; x++) {
+                            var r = nearFarRay(frame, eye, fov, near, far, x, y, size);
+                            var ray = new com.hellblazer.luciferase.esvo.core.ESVORay((float) r[0], (float) r[1], (float) r[2], (float) r[3],
+                                                                                       (float) r[4], (float) r[5],
+                                                                                       2.0f * near * tanHalf / size,
+                                                                                       2.0f * (far - near) * tanHalf / size);
+                            boolean hit = com.hellblazer.luciferase.esvo.core.ESVOTraversal.castRay(ray, tree).hit;
+                            int i = (y * size + x) * 4;
+                            boolean lit = Math.abs((rgb[i] & 0xFF) - 26) > 3 || Math.abs((rgb[i + 1] & 0xFF) - 26) > 3
+                                          || Math.abs((rgb[i + 2] & 0xFF) - 38) > 3;
+                            cpuHits += hit ? 1 : 0;
+                            agreed += hit && lit ? 1 : 0;
+                            shaderOnly += !hit && lit ? 1 : 0;
+                        }
+                    }
+                } else {
+                    var renderer = name.equals("A") ? a : b;
+                    renderer.renderFrame(esvtMemory, eye, lookAt, 40.0f);
+                    var lit = readLitPixels(renderer.getOutputTexture(), size);
+                    var rays = lookAtRays(eye, lookAt, 40.0f, size);
+                    for (int i = 0; i < size * size; i++) {
+                        boolean hit = cpu.castRay(rays[i], esvtData.nodes(), esvtData.contours(), esvtData.farPointers(), 0).hit;
+                        cpuHits += hit ? 1 : 0;
+                        agreed += hit && lit[i] ? 1 : 0;
+                        shaderOnly += !hit && lit[i] ? 1 : 0;
+                    }
+                }
+                System.out.printf("TWO_RENDERERS %s eye %s: reader hits %d, agreed %d, shader-only %d%n", name, eye, cpuHits, agreed,
+                                  shaderOnly);
+                if (cpuHits < 100) {
+                    failures.add(name + " " + eye + ": only " + cpuHits + " reader hits, the view shows too little");
+                }
+                if (cpuHits - agreed > allowedDifferences(cpuHits) || shaderOnly > allowedDifferences(cpuHits)) {
+                    failures.add(name + " " + eye + ": the shader lights " + agreed + " of " + cpuHits + " reader hits and "
+                                 + shaderOnly + " more");
+                }
+            }
+            assertTrue(failures.isEmpty(), String.join("; ", failures));
+        } finally {
+            for (var r : new ESVTComputeRenderer[] { a, b }) {
+                if (r != null) {
+                    r.dispose();
+                }
+            }
+            if (c != null) {
+                c.dispose();
+            }
+            if (esvtMemory != null) {
+                esvtMemory.dispose();
+            }
+            if (esvoMemory != null) {
+                esvoMemory.dispose();
+            }
+            if (window != NULL) {
+                glfwDestroyWindow(window);
+            }
+            if (glfwInitialized) {
+                glfwTerminate();
+            }
+            glfwSetErrorCallback(null);
+            errorCallback.free();
+        }
+    }
+
+    /**
+     * How far, in voxels, from the nearest voxel edge along the face the ray enters by, at the entry of the first box the
+     * ray meets; "n/a" when no box is entered from outside. A hit point this close to an edge is nearly equidistant
+     * from two faces of its voxel, so the face the shader and the reader pick can differ by rounding.
+     */
+    private static String entryEdgeDistance(double[] ray, java.util.List<double[]> boxes, int voxelsPerUnit) {
+        double best = Double.POSITIVE_INFINITY;
+        double[] bestBox = null;
+        int bestAxis = -1;
+        for (var box : boxes) {
+            double tMin = Double.NEGATIVE_INFINITY, tMax = Double.POSITIVE_INFINITY;
+            int axisOfMax = -1;
+            boolean empty = false;
+            for (int axis = 0; axis < 3; axis++) {
+                double o = ray[axis], d = ray[3 + axis];
+                if (Math.abs(d) < 1e-12) {
+                    if (o < box[axis] || o > box[3 + axis]) {
+                        empty = true;
+                        break;
+                    }
+                    continue;
+                }
+                double t1 = (box[axis] - o) / d, t2 = (box[3 + axis] - o) / d;
+                if (Math.min(t1, t2) > tMin) {
+                    tMin = Math.min(t1, t2);
+                    axisOfMax = axis;
+                }
+                tMax = Math.min(tMax, Math.max(t1, t2));
+            }
+            if (!empty && tMin <= tMax && tMax >= 0 && tMin <= 1 && tMin > 0 && tMin < best) {
+                best = tMin;
+                bestBox = box;
+                bestAxis = axisOfMax;
+            }
+        }
+        if (bestBox == null) {
+            return "n/a";
+        }
+        double nearest = Double.POSITIVE_INFINITY;
+        for (int axis = 0; axis < 3; axis++) {
+            if (axis != bestAxis) {
+                // The point in voxel units, and its distance to the nearest voxel edge on this axis
+                double p = (ray[axis] + best * ray[3 + axis]) * voxelsPerUnit;
+                double frac = p - Math.floor(p);
+                nearest = Math.min(nearest, Math.min(frac, 1.0 - frac));
+            }
+        }
+        return String.format("%.6f", nearest);
+    }
+
+    /**
+     * The unit normal of the face by which the ray enters the first of the boxes it meets, or null when the ray starts
+     * inside that box or its entry point is within 0.01 voxel of a voxel edge along the face (where the face nearest to
+     * it is a tie). {nx, ny, nz}.
+     */
+    private static float[] entryFace(double[] ray, java.util.List<double[]> boxes, int voxelsPerUnit) {
         double best = Double.POSITIVE_INFINITY;
         int bestAxis = -1;
         double[] bestBox = null;
@@ -898,14 +1118,25 @@ class ESVTGPUIntegrationTest {
             if (axis == bestAxis) {
                 continue;
             }
-            double p = ray[axis] + best * ray[3 + axis];
-            if (Math.min(p - bestBox[axis], bestBox[3 + axis] - p) < 0.002) {
+            // Within 0.01 voxel of a voxel edge the nearest face of the voxel is a tie, decided by rounding
+            double p = (ray[axis] + best * ray[3 + axis]) * voxelsPerUnit;
+            double frac = p - Math.floor(p);
+            if (Math.min(frac, 1.0 - frac) < 0.01) {
                 return null;
             }
         }
         var n = new float[3];
         n[bestAxis] = ray[3 + bestAxis] > 0 ? -1.0f : 1.0f;
         return n;
+    }
+
+    /**
+     * The most pixels of a view that may differ between the shader and the reference: 0.1 percent of the pixels compared,
+     * and at least 8. The Mesa log of Luciferase-r8jrw shows 0 differing hits and 0 shader-only pixels in every view,
+     * so this leaves room for a tie at a voxel edge and no more.
+     */
+    private static int allowedDifferences(int compared) {
+        return Math.max(8, (int) Math.ceil(0.001 * compared));
     }
 
     /** The camera's right, up and forward vectors: {right, up, forward}. */

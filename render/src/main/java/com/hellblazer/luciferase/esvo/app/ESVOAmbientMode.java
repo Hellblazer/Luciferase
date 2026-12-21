@@ -33,7 +33,8 @@ import java.util.concurrent.TimeUnit;
 public class ESVOAmbientMode {
     
     private static final int DEFAULT_AO_SAMPLES = 64;
-    private static final float DEFAULT_AO_RADIUS = 0.1f;
+    // More than one voxel diagonal of the AO tree (0.2165 at level 3): a shorter radius sees no voxel (see aoValue)
+    private static final float DEFAULT_AO_RADIUS = 0.5f;
     private static final int DEFAULT_THREADS = Runtime.getRuntime().availableProcessors();
     
     public static void runAmbient(ESVOCommandLine.Config config) {
@@ -80,6 +81,62 @@ public class ESVOAmbientMode {
     }
 
     /**
+     * The ambient occlusion at {@code vertex}: 1 minus the share of {@code samples} cosine-weighted rays in the
+     * hemisphere of {@code normal} that meet a voxel of {@code tree} within {@code radius} of the vertex (1 is fully lit,
+     * 0 fully occluded).
+     *
+     * <p>The tree holds the voxel the vertex itself is in, so a ray that started at the vertex would hit that voxel at
+     * t = 0 and every value would be 0 (the mode computed 0 everywhere before Luciferase-r8jrw). Each ray starts one
+     * voxel diagonal from the vertex along its direction, which is outside the vertex's voxel (no two points of a voxel
+     * are further apart), and ends at {@code radius}: it covers the distances from one diagonal to {@code radius}. A
+     * radius of no more than one diagonal leaves no ray, so the value is 1. What the value measures is the voxels at
+     * the level of the tree: the surface within one voxel of the vertex is not seen.
+     *
+     * @param level the level of the voxels of {@code tree}, which sets the size of a voxel
+     */
+    static float aoValue(ESVOTraversal.Tree tree, Vector3f vertex, Vector3f normal, int samples, float radius, int level) {
+        float diagonal = (float) (Math.sqrt(3.0) / (1 << level));
+        float length = radius - diagonal;
+        if (length <= 0.0f) {
+            return 1.0f;
+        }
+        int hits = 0;
+        for (int i = 0; i < samples; i++) {
+            var dir = hemisphereRay(normal, i, samples);
+            var ray = new ESVORay(vertex.x + dir.x * diagonal, vertex.y + dir.y * diagonal, vertex.z + dir.z * diagonal,
+                                  dir.x * length, dir.y * length, dir.z * length);
+            if (ESVOTraversal.castRay(ray, tree).hit) {
+                hits++;
+            }
+        }
+        return 1.0f - ((float) hits / samples);
+    }
+
+    /** The direction of sample {@code sampleIndex} of {@code samples}: cosine-weighted around {@code normal}. */
+    static Vector3f hemisphereRay(Vector3f normal, int sampleIndex, int samples) {
+        double theta = 2.0 * Math.PI * (sampleIndex / (double) samples);
+        double phi = Math.acos(Math.sqrt((sampleIndex + 0.5) / samples));
+
+        float x = (float) (Math.sin(phi) * Math.cos(theta));
+        float y = (float) (Math.sin(phi) * Math.sin(theta));
+        float z = (float) Math.cos(phi);
+
+        // A coordinate system from the normal
+        var up = Math.abs(normal.y) < 0.9f ? new Vector3f(0, 1, 0) : new Vector3f(1, 0, 0);
+        var tangent = new Vector3f();
+        var bitangent = new Vector3f();
+        tangent.cross(normal, up);
+        tangent.normalize();
+        bitangent.cross(normal, tangent);
+
+        var rayDir = new Vector3f(x * tangent.x + y * bitangent.x + z * normal.x,
+                                  x * tangent.y + y * bitangent.y + z * normal.y,
+                                  x * tangent.z + y * bitangent.z + z * normal.z);
+        rayDir.normalize();
+        return rayDir;
+    }
+
+    /**
      * Complete ambient occlusion computation pipeline
      */
     private static class AmbientOcclusionProcessor {
@@ -109,6 +166,11 @@ public class ESVOAmbientMode {
             System.out.println("Phase 2: Building acceleration structure...");
             buildOctree();
             
+            float diagonal = (float) (Math.sqrt(3.0) / (1 << aoLevel(config.numLevels)));
+            if (aoRadius <= diagonal) {
+                System.out.printf("Warning: the AO radius %.4f is not more than one voxel diagonal (%.4f) of the AO tree, so no ray "
+                                  + "can meet a voxel and every value is 1%n", aoRadius, diagonal);
+            }
             System.out.println("Phase 3: Computing ambient occlusion...");
             var aoValues = computeAOValues();
             
@@ -278,59 +340,8 @@ public class ESVOAmbientMode {
         }
         
         private float computeAOForVertex(int vertexIndex) {
-            var vertex = meshData.vertices.get(vertexIndex);
-            var normal = meshData.normals.get(vertexIndex);
-            
-            int hits = 0;
-            
-            // Cast AO rays in hemisphere around normal
-            for (int i = 0; i < aoSamples; i++) {
-                var rayDir = generateHemisphereRay(normal, i);
-                
-                // Create AO ray
-                var ray = new ESVORay(vertex.x, vertex.y, vertex.z, rayDir.x, rayDir.y, rayDir.z);
-                ray.originSize = 0.001f;
-                
-                // Cast ray using ESVO traversal
-                var result = ESVOTraversal.castRay(ray, octreeNodes);
-                
-                if (result.hit && result.t < aoRadius) {
-                    hits++;
-                }
-            }
-            
-            // Return AO value (1.0 = fully lit, 0.0 = fully occluded)
-            return 1.0f - ((float) hits / aoSamples);
-        }
-        
-        private Vector3f generateHemisphereRay(Vector3f normal, int sampleIndex) {
-            // Simple hemisphere sampling (Cosine-weighted)
-            double theta = 2.0 * Math.PI * (sampleIndex / (double) aoSamples);
-            double phi = Math.acos(Math.sqrt((sampleIndex + 0.5) / aoSamples));
-            
-            float x = (float) (Math.sin(phi) * Math.cos(theta));
-            float y = (float) (Math.sin(phi) * Math.sin(theta));
-            float z = (float) Math.cos(phi);
-            
-            // Transform to world space aligned with normal
-            var rayDir = new Vector3f();
-            
-            // Create coordinate system from normal
-            var up = Math.abs(normal.y) < 0.9f ? new Vector3f(0, 1, 0) : new Vector3f(1, 0, 0);
-            var tangent = new Vector3f();
-            var bitangent = new Vector3f();
-            
-            tangent.cross(normal, up);
-            tangent.normalize();
-            bitangent.cross(normal, tangent);
-            
-            // Transform sample to hemisphere
-            rayDir.x = x * tangent.x + y * bitangent.x + z * normal.x;
-            rayDir.y = x * tangent.y + y * bitangent.y + z * normal.y;
-            rayDir.z = x * tangent.z + y * bitangent.z + z * normal.z;
-            rayDir.normalize();
-            
-            return rayDir;
+            return aoValue(octreeNodes, meshData.vertices.get(vertexIndex), meshData.normals.get(vertexIndex), aoSamples,
+                           aoRadius, aoLevel(config.numLevels));
         }
         
         private void writeOutput(float[] aoValues) throws IOException {

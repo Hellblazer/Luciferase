@@ -66,10 +66,14 @@ public class ESVOTraversal {
      * @param farPointers The far-pointer table; may be null when no node has the far flag
      * @param rootNodeIdx Index of the root node (usually 0)
      * @return The traversal result; a miss when the nodes are empty
-     * @throws IllegalStateException when a node with the far flag names an entry the table does not have
+     * @throws IllegalStateException when a node with the far flag names an entry the table does not have, or a child
+     *         or the root is not a node of the array (the message names the node and the slot)
      */
     public static ESVOResult castRay(ESVORay ray, ESVONodeUnified[] nodes, int[] farPointers, int rootNodeIdx) {
         ESVOResult result = new ESVOResult();
+        if (nodes.length == 0) {
+            return result;
+        }
         ESVOStack stack = new ESVOStack();
 
         float rayOrigSize = ray.originSize;
@@ -151,11 +155,11 @@ public class ESVOTraversal {
             
             // Fetch child descriptor unless it is already valid
             if (childDescriptor == null) {
-                if (parentIdx >= 0 && parentIdx < nodes.length) {
-                    childDescriptor = nodes[parentIdx];
-                } else {
-                    break;  // Invalid parent
+                if (parentIdx < 0 || parentIdx >= nodes.length) {
+                    throw new IllegalStateException("node index out of bounds: " + parentIdx + " (nodes.length "
+                                                    + nodes.length + ")");
                 }
+                childDescriptor = nodes[parentIdx];
             }
             
             // Determine maximum t-value of the cube by evaluating
@@ -225,6 +229,11 @@ public class ESVOTraversal {
                     // The child node: parent + offset + the number of children that exist below this slot
                     int slot = childShift ^ 7;
                     int childNodeIdx = childDescriptor.getChildIndex(slot, parentIdx, resolvedFarPointers(childDescriptor, farPointers));
+                    if (childNodeIdx <= parentIdx || childNodeIdx >= nodes.length) {
+                        // A child comes after its parent; one that does not would loop, and one past the array is no node
+                        throw new IllegalStateException("child index out of bounds: " + childNodeIdx + " (node " + parentIdx
+                                                        + ", slot " + slot + ", nodes.length " + nodes.length + ")");
+                    }
                     
                     parentIdx = childNodeIdx;
                     
@@ -330,13 +339,10 @@ public class ESVOTraversal {
             posZ = 1.0f - scaleExp2 - posZ;
         }
         
-        // Clamp hit position to voxel bounds
         if (result.hit) {
-            result.x = Math.min(Math.max(result.x, posX + EPSILON), posX + scaleExp2 - EPSILON);
-            result.y = Math.min(Math.max(result.y, posY + EPSILON), posY + scaleExp2 - EPSILON);
-            result.z = Math.min(Math.max(result.z, posZ + EPSILON), posZ + scaleExp2 - EPSILON);
-
-            // The normal of the face of the voxel that the hit point is nearest to, as raycast.comp writes it
+            // The normal of the face of the voxel that the hit point is nearest to, as raycast.comp writes it: from the
+            // hit point itself. The clamp below moves a point by EPSILON, which turns a tie between two faces into a
+            // different winner than the shader's.
             float cx = result.x - (posX + scaleExp2 * 0.5f);
             float cy = result.y - (posY + scaleExp2 * 0.5f);
             float cz = result.z - (posZ + scaleExp2 * 0.5f);
@@ -348,6 +354,11 @@ public class ESVOTraversal {
             } else {
                 result.nz = cz < 0.0f ? -1.0f : 1.0f;
             }
+
+            // Clamp hit position to voxel bounds
+            result.x = Math.min(Math.max(result.x, posX + EPSILON), posX + scaleExp2 - EPSILON);
+            result.y = Math.min(Math.max(result.y, posY + EPSILON), posY + scaleExp2 - EPSILON);
+            result.z = Math.min(Math.max(result.z, posZ + EPSILON), posZ + scaleExp2 - EPSILON);
         }
         
         result.iterations = iter;
