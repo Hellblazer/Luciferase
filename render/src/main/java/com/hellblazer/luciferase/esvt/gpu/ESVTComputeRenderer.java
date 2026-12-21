@@ -288,6 +288,10 @@ public final class ESVTComputeRenderer {
         // Bind contour SSBO (binding 6) — placeholder if uploadData() has not run (Luciferase-z9qq4).
         ensureContourBoundWithPlaceholder();
 
+        // Bind this renderer's uniform blocks: the binding points are global GL state, and another renderer's
+        // initialize() or frame leaves its own blocks there (Luciferase-r8jrw)
+        bindUniformBuffers();
+
         // Update camera uniforms
         updateCameraUniforms(viewMatrix, projMatrix, objectToWorld, tetreeToObject);
 
@@ -387,6 +391,10 @@ public final class ESVTComputeRenderer {
 
         // Bind contour SSBO (binding 6) — placeholder if uploadData() has not run (Luciferase-z9qq4).
         ensureContourBoundWithPlaceholder();
+
+        // Bind this renderer's uniform blocks: the binding points are global GL state, and another renderer's
+        // initialize() or frame leaves its own blocks there (Luciferase-r8jrw)
+        bindUniformBuffers();
 
         // Update camera uniforms
         updateCameraUniforms(viewMatrix, projMatrix, objectToWorld, tetreeToObject);
@@ -673,6 +681,12 @@ public final class ESVTComputeRenderer {
             }
             return new String(is.readAllBytes(), StandardCharsets.UTF_8);
         }
+    }
+
+    /** Bind the camera block (binding 2) and the render-flags block (binding 3) of this renderer. */
+    private void bindUniformBuffers() {
+        glBindBufferBase(GL_UNIFORM_BUFFER, CAMERA_UBO_BINDING, cameraUBO.getOpenGLId());
+        glBindBufferBase(GL_UNIFORM_BUFFER, RENDER_FLAGS_UBO_BINDING, renderFlagsUBO.getOpenGLId());
     }
 
     private void createUniformBuffers() {

@@ -77,7 +77,7 @@ public class ESVOCommandLine {
         public float contourError = 0.001f;
         
         // Ambient mode options
-        public float aoRadius = 0.1f;
+        public float aoRadius = 0.5f;  // more than one voxel diagonal of the AO tree (see ESVOAmbientMode.aoValue)
         public boolean flipNormals = false;
         public int aoSamples = 64;
         
@@ -385,7 +385,7 @@ public class ESVOCommandLine {
         System.out.println();
         
         System.out.println("ambient <input> [options]");
-        System.out.println("  --radius <f>         AO radius (default: 0.1)");
+        System.out.println("  --radius <f>         AO radius (default: 0.5)");
         System.out.println("  --flip-normals       Flip surface normals");
         System.out.println();
         

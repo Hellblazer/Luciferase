@@ -333,6 +333,42 @@ class ESVOBridgeTest {
         assertFalse(failResult.isSuccess(), "isSuccess() must agree with ok flag");
     }
 
+    // castRay on a tree the builder wrote, against the analytic box of the voxels (Luciferase-r8jrw). The 16-voxel cube
+    // at depth 4 holds voxels 4 to 11 on every axis, the box [0.25, 0.75]^3.
+
+    @Test
+    void testCastRayHitsTheBoxOfTheBuilderTreeAtItsEntry() {
+        bridge.buildOctree(createSimpleVoxelCube(16), 4);
+
+        // Along +z from z = -1: enters the box at z = 0.25, a distance of 1.25, by its -z face
+        var hit = bridge.castRay(new Vector3f(0.5073f, 0.4931f, -1.0f), new Vector3f(0.0f, 0.0f, 1.0f));
+        assertTrue(hit.hit, "a ray through the middle of the box hits it");
+        assertEquals(1.25f, hit.distance, 2e-3f, "the entry of the box is 1.25 from the origin");
+        assertEquals(-1.0f, hit.normal.z, 1e-6f, "the face the ray enters by faces the origin");
+
+        // At an angle, from the other side: along -x from x = 2 it enters at x = 0.75, a distance of 1.25
+        var side = bridge.castRay(new Vector3f(2.0f, 0.4931f, 0.5073f), new Vector3f(-1.0f, 0.0f, 0.0f));
+        assertTrue(side.hit);
+        assertEquals(1.25f, side.distance, 2e-3f);
+        assertEquals(1.0f, side.normal.x, 1e-6f);
+    }
+
+    @Test
+    void testCastRayMissesBesideTheBoxOfTheBuilderTree() {
+        bridge.buildOctree(createSimpleVoxelCube(16), 4);
+
+        // Beside the box (x = 0.9 is outside [0.25, 0.75]) and past the whole cube
+        assertFalse(bridge.castRay(new Vector3f(0.9013f, 0.4931f, -1.0f), new Vector3f(0.0f, 0.0f, 1.0f)).hit);
+        assertFalse(bridge.castRay(new Vector3f(0.5073f, 0.4931f, 2.0f), new Vector3f(0.0f, 0.0f, 1.0f)).hit,
+                   "a ray that points away from the cube misses it");
+    }
+
+    @Test
+    void testCastRayOnAnEmptyTreeMisses() {
+        var octree = bridge.buildOctree(new ArrayList<>(), 3);
+        assertFalse(bridge.castRay(octree, new Vector3f(0.5f, 0.5f, -1.0f), new Vector3f(0.0f, 0.0f, 1.0f)).hit);
+    }
+
     // Helper method to create a simple cube of voxels
     private List<Point3i> createSimpleVoxelCube(int size) {
         var voxels = new ArrayList<Point3i>();

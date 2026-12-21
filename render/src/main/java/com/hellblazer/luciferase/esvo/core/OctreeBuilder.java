@@ -77,10 +77,10 @@ public class OctreeBuilder implements AutoCloseable {
      * x = bit 0, y = bit 1, z = bit 2), and the groups of children are laid out depth first. A node's child pointer is
      * the offset from the node to its first child, 14 bits. A node whose first child is further than 16383 away takes a
      * far pointer: the pointer holds an index into {@link ESVOOctreeData#getFarPointers()}, which also holds 14 bits, so
-     * at most 16383 nodes can have one. With this layout a node is that far from its children only when the subtrees of
-     * its earlier siblings hold more than 16383 nodes, so a dense 64 x 64 x 64 block at depth 6 (299593 nodes) needs 39
-     * far pointers. A tree would need more than 16383 only with that many such nodes, which is of the order of 2^28
-     * nodes; no test can build one, so the overflow message below is not exercised.
+     * at most 16383 nodes can have one; the builder throws an {@link IllegalStateException} when it needs more. Measured:
+     * a dense 64 x 64 x 64 block at depth 6 (299593 nodes) needs 39 far pointers, and the 56 x 56 x 56 block of the
+     * parity test (200897 nodes) needs 26. No tree that needs 16383 has been built; the overflow is tested with a
+     * smaller cap (the package-private overload).
      *
      * @param voxelList List of voxel positions (integer coordinates)
      * @param depth Maximum octree depth
@@ -88,6 +88,17 @@ public class OctreeBuilder implements AutoCloseable {
      * @throws IllegalStateException when the far-pointer table would exceed 16383 entries
      */
     public ESVOOctreeData buildFromVoxels(List<Point3i> voxelList, int depth) {
+        return buildFromVoxels(voxelList, depth, MAX_FAR_POINTERS);
+    }
+
+    /** The most far pointers a tree can have: the far index is 14 bits, and the child offset reaches 16383. */
+    static final int MAX_FAR_POINTERS = (1 << 14) - 1;
+
+    /**
+     * As {@link #buildFromVoxels(List, int)}, with the far-pointer table capped at {@code maxFarPointers} entries,
+     * for a test of the overflow message.
+     */
+    ESVOOctreeData buildFromVoxels(List<Point3i> voxelList, int depth, int maxFarPointers) {
         ensureNotClosed();
         
         if (voxelList == null || voxelList.isEmpty()) {
@@ -210,10 +221,10 @@ public class OctreeBuilder implements AutoCloseable {
                 // The 14-bit childPtr field that holds the far-array index caps the table at
                 // MAX_CHILD_PTR entries. Fail loud here rather than silently overflowing the
                 // bit-field and producing wrong child indices on the GPU.
-                if (farIndex >= MAX_CHILD_PTR) {
+                if (farIndex >= maxFarPointers) {
                     throw new IllegalStateException(
                         "ESVO far-pointer table overflow: " + (farIndex + 1) + " far pointers needed but "
-                        + "the 14-bit far index caps at " + MAX_CHILD_PTR + ". Node " + currentIndex
+                        + "the far-pointer table caps at " + maxFarPointers + ". Node " + currentIndex
                         + " (relativeOffset=" + relativeOffset + "). The tree is too wide for the current "
                         + "far-pointer encoding; a wider index or paged layout is required.");
                 }
@@ -390,9 +401,6 @@ public class OctreeBuilder implements AutoCloseable {
         return ((long) (level - 1) << 48) | parentMorton;
     }
     
-    /**
-     * Get the child key for a given node and child index.
-     */
     /** The key of the root: level 0, Morton code 0. */
     private static final long ROOT_KEY = 0L;
 
@@ -421,6 +429,9 @@ public class OctreeBuilder implements AutoCloseable {
         return next;
     }
 
+    /**
+     * Get the child key for a given node and child index.
+     */
     private long getChildKey(long nodeKey, int childIdx) {
         int level = (int) (nodeKey >> 48);
         long morton = nodeKey & 0xFFFFFFFFFFFFL;

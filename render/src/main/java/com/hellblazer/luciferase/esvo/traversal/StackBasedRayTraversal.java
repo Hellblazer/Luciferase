@@ -22,6 +22,8 @@ import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvo.core.CoordinateSpace;
 import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
 import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
+import com.hellblazer.luciferase.esvo.core.ESVORay;
+import com.hellblazer.luciferase.esvo.core.ESVOTraversal;
 
 /**
  * Phase 2: Stack-Based Deep Traversal Implementation
@@ -75,8 +77,11 @@ public class StackBasedRayTraversal {
         private final int maxDepth;
         private final Vector3f center;
         private final float size;
+        /** The tree of the builder's data, read by {@link ESVOTraversal}; null for the synthetic test octree. */
+        private final ESVOTraversal.Tree tree;
         
         public MultiLevelOctree(int maxDepth) {
+            this.tree = null;
             this.maxDepth = maxDepth;
             this.center = new Vector3f(0.5f, 0.5f, 0.5f); // Center of [0,1] space
             this.size = 1.0f; // Size of [0,1] space
@@ -98,6 +103,7 @@ public class StackBasedRayTraversal {
          */
         public MultiLevelOctree(ESVOOctreeData octreeData, int maxDepth) {
             this.maxDepth = maxDepth;
+            this.tree = treeOf(octreeData);
             this.center = new Vector3f(0.5f, 0.5f, 0.5f); // Center of [0,1] space
             this.size = 1.0f;
             
@@ -126,6 +132,22 @@ public class StackBasedRayTraversal {
             }
         }
         
+        /**
+         * The tree of {@code data} as {@link ESVOTraversal} reads it (child pointers, far-pointer table, leaf and
+         * child masks as {@code OctreeBuilder} writes them), an empty tree when it holds no node, or null when the node
+         * indices have gaps and the child offsets mean nothing (Luciferase-r8jrw).
+         */
+        private static ESVOTraversal.Tree treeOf(ESVOOctreeData data) {
+            if (data.getNodeCount() == 0) {
+                return new ESVOTraversal.Tree(new ESVONodeUnified[0], new int[0]);
+            }
+            try {
+                return ESVOTraversal.Tree.of(data);
+            } catch (IllegalArgumentException gaps) {
+                return null;
+            }
+        }
+
         private int calculateNodeCount(int depth) {
             // Limit node count to prevent memory issues
             // For testing, only allocate first few levels
@@ -245,6 +267,9 @@ public class StackBasedRayTraversal {
      * Implements the 3 critical GLSL shader bug fixes
      */
     public static DeepTraversalResult traverse(EnhancedRay ray, MultiLevelOctree octree) {
+        if (octree.tree != null) {
+            return traverseTree(ray, octree.tree);
+        }
         // Calculate intersection with octree bounds [0,1]
         var intersection = CoordinateSpace.calculateOctreeIntersection(ray.origin, ray.direction);
         if (intersection == null) {
@@ -338,6 +363,28 @@ public class StackBasedRayTraversal {
         
         // No intersection found
         return new DeepTraversalResult(false, 0, null, null, -1, maxDepth, iterations);
+    }
+    
+    /**
+     * Traverse a tree the builder wrote, with the reader that follows its layout: the child pointer of each node, the
+     * far-pointer table, the leaf mask that marks a voxel and the child mask that marks a child (Luciferase-r8jrw). The
+     * ray is cast over a span that reaches past the far side of the unit cube from wherever it starts; the distance in
+     * the result is in the units of the ray's direction, which {@link EnhancedRay} normalizes.
+     */
+    private static DeepTraversalResult traverseTree(EnhancedRay ray, ESVOTraversal.Tree tree) {
+        // The unit cube is at most sqrt(3) across, so |origin| + 2 reaches past it from any start
+        float span = ray.origin.length() + 2.0f;
+        var esvoRay = new ESVORay(ray.origin.x, ray.origin.y, ray.origin.z,
+                                  ray.direction.x * span, ray.direction.y * span, ray.direction.z * span,
+                                  ray.originSize, ray.directionSize);
+        var result = ESVOTraversal.castRay(esvoRay, tree);
+        if (!result.hit) {
+            return new DeepTraversalResult(false, 0, null, null, -1, 0, result.iterations);
+        }
+        return new DeepTraversalResult(true, result.t * span, new Vector3f(result.x, result.y, result.z),
+                                       new Vector3f(result.nx, result.ny, result.nz), result.nodeIndex,
+                                       CAST_STACK_DEPTH - 1 - result.stackPtr,
+                                       result.iterations);
     }
     
     /**
