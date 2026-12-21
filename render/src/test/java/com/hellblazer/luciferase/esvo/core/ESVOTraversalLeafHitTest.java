@@ -119,6 +119,40 @@ class ESVOTraversalLeafHitTest {
                      () -> ESVOTraversal.castRay(new ESVORay(0.7f, 0.7f, -0.5f, 0f, 0f, 2f), nodes, new int[] { 1 }, 0));
     }
 
+    /** A ray along +z through (0.7, 0.7): it enters the root's slot 7, [0.5,1]^3. */
+    private static ESVORay throughSlotSeven() {
+        return new ESVORay(0.7f, 0.7f, -0.5f, 0f, 0f, 2f);
+    }
+
+    @Test
+    void aChildPastTheEndOfTheArrayIsAnErrorThatNamesTheNodeAndTheSlot() {
+        var nodes = new ESVONodeUnified[] { node(0x00, 0x80, 5), node(0x01, 0x01, 0) };
+        var e = assertThrows(IllegalStateException.class, () -> ESVOTraversal.castRay(throughSlotSeven(), nodes, null, 0));
+        assertEquals("child index out of bounds: 5 (node 0, slot 7, nodes.length 2)", e.getMessage());
+    }
+
+    @Test
+    void aNegativeFarTableEntryIsAnErrorThatNamesTheNodeAndTheSlot() {
+        var nodes = new ESVONodeUnified[] { farNode(0x00, 0x80, 0), node(0x01, 0x01, 0) };
+        var e = assertThrows(IllegalStateException.class,
+                             () -> ESVOTraversal.castRay(throughSlotSeven(), nodes, new int[] { -3 }, 0));
+        assertEquals("child index out of bounds: -3 (node 0, slot 7, nodes.length 2)", e.getMessage());
+    }
+
+    @Test
+    void aChildThatIsNotAfterItsParentIsAnErrorNotALoop() {
+        var nodes = new ESVONodeUnified[] { node(0x00, 0x80, 0), node(0x01, 0x01, 0) };
+        var e = assertThrows(IllegalStateException.class, () -> ESVOTraversal.castRay(throughSlotSeven(), nodes, null, 0));
+        assertEquals("child index out of bounds: 0 (node 0, slot 7, nodes.length 2)", e.getMessage());
+    }
+
+    @Test
+    void aRootThatIsNotInTheArrayIsAnError() {
+        var nodes = new ESVONodeUnified[] { node(0x00, 0x80, 1), node(0x01, 0x01, 0) };
+        var e = assertThrows(IllegalStateException.class, () -> ESVOTraversal.castRay(throughSlotSeven(), nodes, null, 2));
+        assertEquals("node index out of bounds: 2 (nodes.length 2)", e.getMessage());
+    }
+
     @Test
     void aTreeWhoseIndicesHaveAGapIsRefused() {
         // Child offsets count positions in the node array, so the array must have no holes

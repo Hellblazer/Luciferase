@@ -6,6 +6,12 @@ import java.util.Deque;
 /**
  * CPU implementation of ESVO ray traversal that matches the GPU kernel algorithm.
  * This provides a reference implementation for validation and cross-checking.
+ *
+ * <p>It reads its own node layout, {@link OctreeNode}: the child mask in bits 0-7 of the descriptor, the child pointer
+ * (relative to the node) in bits 8-31, no far-pointer table, and a node with no children as a leaf. That is not the
+ * {@code ESVONodeUnified} layout (leaf mask in bits 0-7, child mask in bits 8-15, far flag, 14-bit pointer in bits 17-30)
+ * that {@code OctreeBuilder} writes, so this class does not read {@code OctreeBuilder} trees; use
+ * {@code ESVOTraversal.castRay(ray, Tree)} for those (Luciferase-r8jrw).
  */
 public class ESVOCPUTraversal {
     

@@ -105,4 +105,66 @@ class ESVOModesTreeTest {
         assertFalse(ESVOTraversal.castRay(alongZ(0.03f, 0.5f), tree).hit, "[0, 4/64) is outside the block");
         assertFalse(ESVOTraversal.castRay(alongZ(0.5f, 0.97f), tree).hit);
     }
+
+    /** A wall of voxels at level 3, x in [0.5, 0.625), over the whole of y and z, and the voxel of the vertex. */
+    private static ESVOTraversal.Tree wallAndVertex(Vector3f vertex) {
+        var points = new java.util.ArrayList<Vector3f>();
+        points.add(vertex);
+        for (int y = 0; y < 8; y++) {
+            for (int z = 0; z < 8; z++) {
+                points.add(new Vector3f(0.55f, (y + 0.5f) / 8, (z + 0.5f) / 8));
+            }
+        }
+        return ESVOAmbientMode.buildTree(points, 3);
+    }
+
+    /**
+     * Four samples around the normal (1,0,0): the direction of sample i has x = sqrt((i + 0.5) / 4) = 0.354, 0.612,
+     * 0.791, 0.935 (the tangent is (0,0,1), the bitangent (0,-1,0), so the x component is cos(phi)). The vertex is at
+     * x = 0.25 and the wall begins at x = 0.5; a ray of radius 0.4 reaches 0.25 + 0.4 x = 0.391, 0.495, 0.566, 0.624.
+     * Two of the four reach the wall, so the value is 1 - 2/4 = 0.5. Before Luciferase-r8jrw every ray started in the
+     * vertex's own voxel and hit it at t = 0: the value was 0 for the vertex beside the wall and for the one in open
+     * space.
+     */
+    @Test
+    void aVertexBesideAWallIsHalfOccludedAndOneInOpenSpaceIsNot() {
+        var vertex = new Vector3f(0.25f, 0.5f, 0.5f);
+        var normal = new Vector3f(1, 0, 0);
+        int level = ESVOAmbientMode.aoLevel(4);
+        assertEquals(0.5f, ESVOAmbientMode.aoValue(wallAndVertex(vertex), vertex, normal, 4, 0.4f, level), 1e-6f);
+
+        var alone = ESVOAmbientMode.buildTree(List.of(vertex), level);
+        assertEquals(1.0f, ESVOAmbientMode.aoValue(alone, vertex, normal, 4, 0.4f, level), 1e-6f);
+    }
+
+    @Test
+    void theSampleDirectionsAreTheOnesTheHandCountUses() {
+        var normal = new Vector3f(1, 0, 0);
+        float[] x = { 0.35355f, 0.61237f, 0.79057f, 0.93541f };
+        for (int i = 0; i < 4; i++) {
+            assertEquals(x[i], ESVOAmbientMode.hemisphereRay(normal, i, 4).x, 1e-4f, "sample " + i);
+        }
+    }
+
+    @Test
+    void theValueFollowsTheRadiusAndAWallBeyondItIsNotSeen() {
+        var vertex = new Vector3f(0.25f, 0.5f, 0.5f);
+        var normal = new Vector3f(1, 0, 0);
+        var tree = wallAndVertex(vertex);
+        // 0.25 + R x reaches 0.5 for x >= 0.25 / R: R = 0.3 reaches it for none of the four (0.935 * 0.3 = 0.28 > 0.25
+        // for sample 3 only) -- sample 3 alone: 1 - 1/4
+        assertEquals(0.75f, ESVOAmbientMode.aoValue(tree, vertex, normal, 4, 0.3f, 3), 1e-6f);
+        // R = 0.25 reaches 0.5 for x = 1.0: none
+        assertEquals(1.0f, ESVOAmbientMode.aoValue(tree, vertex, normal, 4, 0.25f, 3), 1e-6f);
+        // R = 0.7 reaches it for x >= 0.357: samples 1, 2, 3 (sample 0 has x = 0.354)
+        assertEquals(0.25f, ESVOAmbientMode.aoValue(tree, vertex, normal, 4, 0.7f, 3), 1e-6f);
+    }
+
+    @Test
+    void aRadiusOfNoMoreThanOneVoxelDiagonalLeavesNoRay() {
+        var vertex = new Vector3f(0.25f, 0.5f, 0.5f);
+        var tree = wallAndVertex(vertex);
+        // The diagonal at level 3 is sqrt(3) / 8 = 0.2165
+        assertEquals(1.0f, ESVOAmbientMode.aoValue(tree, vertex, new Vector3f(1, 0, 0), 4, 0.2165f, 3), 1e-6f);
+    }
 }
