@@ -292,28 +292,6 @@ public class ESVONode {
             getChildMask(), getLeafMask(), getChildPointer(), isFar(), getChildCount(), getContourMask());
     }
     
-    /**
-     * CRITICAL: Far pointer resolution algorithm.
-     * Implements the exact CUDA far pointer mechanism.
-     * 
-     * @param nodes Node array
-     * @param parentIdx Current parent index
-     * @return Final parent index after far pointer resolution
-     */
-    public static int resolveFarPointer(ESVONode[] nodes, int parentIdx) {
-        ESVONode parent = nodes[parentIdx];
-        int ofs = parent.getChildPointer();
-        
-        if (parent.isFar()) {
-            // CRITICAL: Far pointer resolution from ChromaDB
-            // "ofs = octree.nodes[parentIdx + ofs * 2].x;"
-            ofs = nodes[parentIdx + ofs * 2].childDescriptor;
-            return parentIdx + ofs * 2;
-        }
-        
-        return parentIdx + ofs * 2;
-    }
-    
     // BACKWARD COMPATIBILITY METHODS - deprecated but provided for migration
     
     /**

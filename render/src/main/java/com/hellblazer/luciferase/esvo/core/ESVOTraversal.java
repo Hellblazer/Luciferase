@@ -1,15 +1,20 @@
 package com.hellblazer.luciferase.esvo.core;
 
+import java.util.Objects;
+
 /**
- * ESVO ray traversal implementation validated against CUDA raycast.inl.
+ * CPU ESVO ray traversal over {@link ESVONodeUnified} nodes, the layout {@link OctreeBuilder}, the serializer and the
+ * {@code raycast.comp} shader use: bits 0-7 of a descriptor are the leaf mask (a set bit means the child is a leaf voxel),
+ * bits 8-15 the child mask (which children exist), bit 16 the far flag, bits 17-30 the child pointer and bit 31 the
+ * valid flag, which the traversal does not read. The pointer is a node offset from the parent; with the far flag set it
+ * is an index into the far-pointer table and the table holds the offset. The child in slot c is at
+ * {@code parent + offset + } the number of children that exist below c ({@link ESVONodeUnified#getChildIndex}).
  *
- * This is the final, validated implementation with all critical fixes applied:
- * 1. Uses consolidated ESVONode (validated correct node structure)
- * 2. Uses getValidMask() for sparse indexing (not getChildMask())
- * 3. Correct octant mirroring algorithm
- * 4. Proper [0,1] coordinate space (unified with ESVT)
- * 5. Reference-accurate sparse child indexing
- * 6. Correct far pointer handling
+ * <p>The algorithm is the traversal of Laine and Karras' {@code Raycast.inl}, adapted: the octree is [0,1] where the
+ * reference's is [1,2], so the POP bit tricks run on {@code position + 1}; the leaf mask has the opposite polarity to
+ * the reference's non-leaf mask (a set bit ends the descent instead of continuing it); and the child index counts
+ * every existing child, where the reference packs only the non-leaf ones. It is not a line-for-line port. The render
+ * test {@code ESVTGPUIntegrationTest.testEsvoShaderLitPixelsMatchTheCpuHits} checks it against analytic ray-box tests.
  */
 public class ESVOTraversal {
 
@@ -19,15 +24,51 @@ public class ESVOTraversal {
     private static final float EPSILON = (float)Math.pow(2, -CAST_STACK_DEPTH);
 
     /**
-     * Cast a ray through the octree.
-     * This is an exact port of the reference castRay() function, adapted for [0,1] space.
+     * The nodes of a tree and its far-pointer table, as the reader takes them.
+     *
+     * @param nodes the nodes in index order, none null
+     * @param farPointers the far-pointer table, empty when no node has the far flag
+     */
+    public record Tree(ESVONodeUnified[] nodes, int[] farPointers) {
+        public Tree {
+            Objects.requireNonNull(nodes, "nodes");
+            farPointers = farPointers == null ? new int[0] : farPointers;
+        }
+
+        /**
+         * The tree held by {@code data}; an empty tree when it holds no node.
+         *
+         * @throws IllegalArgumentException when the node indices are not 0 to n-1, since child offsets count positions
+         */
+        public static Tree of(ESVOOctreeData data) {
+            var indices = data.getNodeIndices();
+            for (int i = 0; i < indices.length; i++) {
+                if (indices[i] != i) {
+                    throw new IllegalArgumentException("the node indices must be 0 to " + (indices.length - 1) + " but index "
+                                                       + i + " is " + indices[i]);
+                }
+            }
+            return new Tree(data.nodes(), data.getFarPointers());
+        }
+    }
+
+    /** Cast a ray through {@code tree}, whose root is node 0. */
+    public static ESVOResult castRay(ESVORay ray, Tree tree) {
+        return castRay(ray, tree.nodes(), tree.farPointers(), 0);
+    }
+
+    /**
+     * Cast a ray through the octree, in [0,1] space. The ray is traversed over the span t in [0,1], so its direction
+     * is the extent of the span: the ray covers {@code origin + t * direction}.
      *
      * @param ray The ray to cast (will be modified for epsilon handling)
      * @param nodes The octree nodes array
+     * @param farPointers The far-pointer table; may be null when no node has the far flag
      * @param rootNodeIdx Index of the root node (usually 0)
-     * @return The traversal result
+     * @return The traversal result; a miss when the nodes are empty
+     * @throws IllegalStateException when a node with the far flag names an entry the table does not have
      */
-    public static ESVOResult castRay(ESVORay ray, ESVONode[] nodes, int rootNodeIdx) {
+    public static ESVOResult castRay(ESVORay ray, ESVONodeUnified[] nodes, int[] farPointers, int rootNodeIdx) {
         ESVOResult result = new ESVOResult();
         ESVOStack stack = new ESVOStack();
 
@@ -79,7 +120,7 @@ public class ESVOTraversal {
         // Initialize the current voxel to the first child of the root
         // For [0,1] space: start at origin (0,0,0) instead of (1,1,1)
         int parentIdx = rootNodeIdx;
-        ESVONode childDescriptor = null;  // Invalid until fetched
+        ESVONodeUnified childDescriptor = null;  // Invalid until fetched
         int idx = 0;
         float posX = 0.0f, posY = 0.0f, posZ = 0.0f;
         int scale = CAST_STACK_DEPTH - 1;
@@ -112,20 +153,6 @@ public class ESVOTraversal {
             if (childDescriptor == null) {
                 if (parentIdx >= 0 && parentIdx < nodes.length) {
                     childDescriptor = nodes[parentIdx];
-                    
-                    // If we've reached a leaf node, terminate with hit
-                    if (childDescriptor.isLeaf()) {
-                        result.hit = true;
-                        result.t = tMin;
-                        result.x = ray.originX + tMin * ray.directionX;
-                        result.y = ray.originY + tMin * ray.directionY;
-                        result.z = ray.originZ + tMin * ray.directionZ;
-                        result.nodeIndex = parentIdx;
-                        result.childIndex = idx ^ octantMask ^ 7;
-                        result.stackPtr = scale;
-                        result.iterations = iter;
-                        break;
-                    }
                 } else {
                     break;  // Invalid parent
                 }
@@ -142,13 +169,13 @@ public class ESVOTraversal {
             // and the active t-span is non-empty
             int childShift = idx ^ octantMask;  // Permute child slots based on mirroring
             
-            // CRITICAL FIX: Use exact CUDA algorithm - shift entire descriptor 
-            int rawDescriptor = childDescriptor.getRawChildDescriptor();
+            // Shift the whole descriptor so that this slot's child-mask bit lands at bit 15 and its leaf-mask bit at bit 7
+            int rawDescriptor = childDescriptor.getChildDescriptor();
             int childMasks = rawDescriptor << childShift;
             boolean childExists = (childMasks & 0x8000) != 0;
             if (childExists && tMin <= tMax) {
-                // Check if voxel is a leaf using CUDA algorithm
-                boolean isNonLeaf = (childMasks & 0x0080) != 0;
+                // Bit 7 of the shifted descriptor is the leaf-mask bit of this slot: a set bit is a leaf voxel
+                boolean isLeaf = (childMasks & 0x0080) != 0;
                 
                 // Terminate if the voxel is small enough (LOD check)
                 if (tcMax * ray.directionSize + rayOrigSize >= scaleExp2) {
@@ -171,29 +198,33 @@ public class ESVOTraversal {
                 float tyCenter = half * tyCoef + tyCorner;
                 float tzCenter = half * tzCoef + tzCorner;
                 
-                // Check if we can descend (non-leaf)
-                if (isNonLeaf && tMin <= tvMax) {
+                // The voxel exists and the ray is inside it: a leaf voxel is the hit (Raycast.inl: "Terminate if the
+                // voxel is a leaf"). Without this branch a leaf voxel was stepped over and the reader hit nothing
+                // but by the size test above.
+                if (isLeaf && tMin <= tvMax) {
+                    result.hit = true;
+                    result.t = tMin;
+                    result.x = ray.originX + tMin * ray.directionX;
+                    result.y = ray.originY + tMin * ray.directionY;
+                    result.z = ray.originZ + tMin * ray.directionZ;
+                    result.nodeIndex = parentIdx;
+                    result.childIndex = idx ^ octantMask ^ 7;
+                    result.stackPtr = scale;
+                    result.iterations = iter;
+                    break;
+                }
+
+                // The child exists and is not a leaf: descend
+                if (tMin <= tvMax) {
                     // PUSH - Write current parent to the stack
                     if (tcMax < h) {
                         stack.write(scale, parentIdx, tMax);
                     }
                     h = tcMax;
                     
-                    // Find child descriptor corresponding to the current voxel
-                    // This is the CRITICAL sparse indexing algorithm
-                    int childIdx = childShift ^ 7;  // Actual child index
-                    int childNodeIdx = childDescriptor.getChildNodeIndex(childIdx);
-                    
-                    if (childNodeIdx < 0) {
-                        // Child doesn't exist - shouldn't happen if masks are correct
-                        break;
-                    }
-                    
-                    // Handle far pointers if needed
-                    if (childDescriptor.isFar()) {
-                        // CRITICAL FIX: Use ESVONode for far pointer resolution
-                        childNodeIdx = ESVONode.resolveFarPointer(nodes, parentIdx + childNodeIdx);
-                    }
+                    // The child node: parent + offset + the number of children that exist below this slot
+                    int slot = childShift ^ 7;
+                    int childNodeIdx = childDescriptor.getChildIndex(slot, parentIdx, resolvedFarPointers(childDescriptor, farPointers));
                     
                     parentIdx = childNodeIdx;
                     
@@ -243,16 +274,20 @@ public class ESVOTraversal {
             
             // Proceed with pop if the bit flips disagree with the ray direction
             if ((idx & stepMask) != 0) {
-                // POP - Find the highest differing bit between the two positions
+                // POP - Find the highest differing bit between the two positions. These bit tricks are the CUDA
+                // reference's, written for an octree at [1,2), where the mantissa of a position is its fraction of
+                // the octree and a step out of the octree flips the exponent. This port keeps the octree at [0,1],
+                // where the exponent of a position changes with its value and a negative position has the sign bit
+                // set, so they ran on the wrong level for every pop. They run on position + 1.0, the reference's frame.
                 int differingBits = 0;
                 if ((stepMask & 1) != 0) {
-                    differingBits |= Float.floatToIntBits(posX) ^ Float.floatToIntBits(posX + scaleExp2);
+                    differingBits |= Float.floatToIntBits(posX + 1.0f) ^ Float.floatToIntBits(posX + 1.0f + scaleExp2);
                 }
                 if ((stepMask & 2) != 0) {
-                    differingBits |= Float.floatToIntBits(posY) ^ Float.floatToIntBits(posY + scaleExp2);
+                    differingBits |= Float.floatToIntBits(posY + 1.0f) ^ Float.floatToIntBits(posY + 1.0f + scaleExp2);
                 }
                 if ((stepMask & 4) != 0) {
-                    differingBits |= Float.floatToIntBits(posZ) ^ Float.floatToIntBits(posZ + scaleExp2);
+                    differingBits |= Float.floatToIntBits(posZ + 1.0f) ^ Float.floatToIntBits(posZ + 1.0f + scaleExp2);
                 }
                 
                 // Position of the highest bit
@@ -264,12 +299,12 @@ public class ESVOTraversal {
                 tMax = stack.readTmax(scale);
                 
                 // Round cube position and extract child slot index
-                int shx = Float.floatToIntBits(posX) >> scale;
-                int shy = Float.floatToIntBits(posY) >> scale;
-                int shz = Float.floatToIntBits(posZ) >> scale;
-                posX = Float.intBitsToFloat(shx << scale);
-                posY = Float.intBitsToFloat(shy << scale);
-                posZ = Float.intBitsToFloat(shz << scale);
+                int shx = Float.floatToIntBits(posX + 1.0f) >> scale;
+                int shy = Float.floatToIntBits(posY + 1.0f) >> scale;
+                int shz = Float.floatToIntBits(posZ + 1.0f) >> scale;
+                posX = Float.intBitsToFloat(shx << scale) - 1.0f;
+                posY = Float.intBitsToFloat(shy << scale) - 1.0f;
+                posZ = Float.intBitsToFloat(shz << scale) - 1.0f;
                 idx = (shx & 1) | ((shy & 1) << 1) | ((shz & 1) << 2);
                 
                 // Prevent same parent from being stored again and invalidate cached child descriptor
@@ -300,6 +335,19 @@ public class ESVOTraversal {
             result.x = Math.min(Math.max(result.x, posX + EPSILON), posX + scaleExp2 - EPSILON);
             result.y = Math.min(Math.max(result.y, posY + EPSILON), posY + scaleExp2 - EPSILON);
             result.z = Math.min(Math.max(result.z, posZ + EPSILON), posZ + scaleExp2 - EPSILON);
+
+            // The normal of the face of the voxel that the hit point is nearest to, as raycast.comp writes it
+            float cx = result.x - (posX + scaleExp2 * 0.5f);
+            float cy = result.y - (posY + scaleExp2 * 0.5f);
+            float cz = result.z - (posZ + scaleExp2 * 0.5f);
+            float ax = Math.abs(cx), ay = Math.abs(cy), az = Math.abs(cz);
+            if (ax > ay && ax > az) {
+                result.nx = cx < 0.0f ? -1.0f : 1.0f;
+            } else if (ay > az) {
+                result.ny = cy < 0.0f ? -1.0f : 1.0f;
+            } else {
+                result.nz = cz < 0.0f ? -1.0f : 1.0f;
+            }
         }
         
         result.iterations = iter;
@@ -307,12 +355,28 @@ public class ESVOTraversal {
     }
     
     /**
+     * The far-pointer table to read child offsets with: the table when the node has the far flag, else null (the
+     * table is not read). Fails when the flag is set and the table has no such entry, since the offset would be read
+     * as an index.
+     */
+    private static int[] resolvedFarPointers(ESVONodeUnified node, int[] farPointers) {
+        if (!node.isFar()) {
+            return null;
+        }
+        if (farPointers == null || node.getChildPtr() >= farPointers.length) {
+            throw new IllegalStateException("a node with the far flag names far-pointer entry " + node.getChildPtr()
+                                            + " and the table has " + (farPointers == null ? 0 : farPointers.length));
+        }
+        return farPointers;
+    }
+
+    /**
      * Cast multiple rays (batch processing)
      */
-    public static ESVOResult[] castRays(ESVORay[] rays, ESVONode[] nodes, int rootNodeIdx) {
+    public static ESVOResult[] castRays(ESVORay[] rays, Tree tree) {
         ESVOResult[] results = new ESVOResult[rays.length];
         for (int i = 0; i < rays.length; i++) {
-            results[i] = castRay(rays[i], nodes, rootNodeIdx);
+            results[i] = castRay(rays[i], tree);
         }
         return results;
     }

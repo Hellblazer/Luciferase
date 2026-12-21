@@ -69,28 +69,30 @@ export function decodeMorton3D(mortonCode) {
 // ============================================================================
 
 /**
- * Parse a childDescriptor int32 into its component fields.
+ * Parse a childDescriptor int32 into its component fields. The two formats differ in the top bits.
  *
- * Bit layout (MSB to LSB):
- *   bits 31-17    : childPtr (15 bits in the Java layout; the low 14 are read here)
+ * Common to both (ESVONodeUnified, ESVTNodeUnified):
  *   bit 16        : far (far-pointer flag)
  *   bits 15-8     : childMask (8 bits)
  *   bits 7-0      : leafMask (8 bits)
  *
- * There is no valid flag in the Java layout. Bit 31 is the top bit of the child pointer, and is clear in any tree
- * whose child pointers are below 16384, so it cannot say whether a node is valid. A node is valid when it has a
- * child or a leaf (childMask or leafMask non-zero), as in ESVTNodeUnified.isValid, the kernel and the shader
- * (Luciferase-r8jrw). Before that, `valid` read bit 31, so a tree from the server came out with valid = 0 at node 0.
+ * ESVO: bits 30-17 are childPtr (14 bits) and bit 31 is a valid flag.
+ *
+ * ESVT: bits 31-17 are childPtr (15 bits, up to 32767). There is no valid flag: bit 31 is the top bit of the child
+ * pointer. A node is valid when its childMask or leafMask is non-zero, as in ESVTNodeUnified.isValid, the kernel and
+ * the shader (Luciferase-r8jrw). Before that, `valid` read bit 31 for ESVT too, so a tree from the server came out
+ * with valid = 0 at node 0, and a child pointer of 16384 or more lost its top bit.
  *
  * @param {number} bits - Raw uint32 value of the childDescriptor field
+ * @param {boolean} esvt - true for an ESVT payload, false for ESVO
  * @returns {{ valid: number, childPtr: number, far: number, childMask: number, leafMask: number }}
  */
-function parseChildDescriptor(bits) {
+function parseChildDescriptor(bits, esvt) {
     const childMask = (bits >>> 8) & 0xFF;
     const leafMask  = bits & 0xFF;
     return {
-        valid:     (childMask | leafMask) !== 0 ? 1 : 0,
-        childPtr:  (bits >>> 17) & 0x3FFF,
+        valid:     esvt ? ((childMask | leafMask) !== 0 ? 1 : 0) : (bits >>> 31) & 1,
+        childPtr:  (bits >>> 17) & (esvt ? 0x7FFF : 0x3FFF),
         far:       (bits >>> 16) & 1,
         childMask,
         leafMask
@@ -273,7 +275,7 @@ export function parseEsvoPayload(bytes) {
         offset += NODE_SIZE_BYTES;
 
         nodes.push({
-            childDescriptor:   parseChildDescriptor(childRaw),
+            childDescriptor:   parseChildDescriptor(childRaw, false),
             contourDescriptor: parseContourDescriptor(contourRaw)
         });
     }
@@ -339,7 +341,7 @@ export function parseEsvtPayload(bytes) {
         offset += NODE_SIZE_BYTES;
 
         nodes.push({
-            childDescriptor:   parseChildDescriptor(childRaw),
+            childDescriptor:   parseChildDescriptor(childRaw, true),
             contourDescriptor: parseContourDescriptor(contourRaw)
         });
     }

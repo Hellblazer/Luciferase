@@ -295,4 +295,59 @@ class ESVOShaderSourcePinTest {
                 "raycast.comp sparse child offset must count childmask bits below the slot "
                 + "('bitCount(childMask8 & ...)') to match ESVONodeUnified.getChildOffset");
     }
+
+    /**
+     * The end of the active span is where the ray LEAVES the box, as in {@code ESVOTraversal.castRay}: the exit is at
+     * coordinate 0 of the mirrored frame. The shader had the entry expression of {@code t_min}, so the span was empty
+     * for every ray and nothing lit (Luciferase-r8jrw; the render test is
+     * {@code ESVTGPUIntegrationTest.testEsvoShaderLitPixelsMatchTheCpuHits}).
+     */
+    @Test
+    void raycast_tMax_isTheExitOfTheBox() {
+        assertTrue(compSource.contains("float t_max = min(min(0.0 * tx_coef - tx_bias, 0.0 * ty_coef - ty_bias), 0.0 * tz_coef - tz_bias);"),
+                "raycast.comp t_max must be the exit expression, 0.0 * coef - bias on each axis");
+        assertFalse(compSource.contains("float t_max = min(min(tx_coef - tx_bias,"),
+                "raycast.comp t_max must not be the entry expression of t_min");
+    }
+
+    /** The shader says whether it hit, and writes a background colour where it did not. */
+    @Test
+    void raycast_hasAHitFlagAndAMissColour() {
+        assertTrue(compSource.contains("bool castRay("), "castRay must return whether the ray hit");
+        assertTrue(compSource.contains("vec3 color = hit ? hitNormal * 0.5 + 0.5 : vec3(0.1, 0.1, 0.15);"),
+                "main must write the background colour where castRay reports a miss");
+    }
+
+    /**
+     * The traversal stack is indexed by scale on push and on pop, as the reference's is. It was written at a depth
+     * counter and read at the scale.
+     */
+    @Test
+    void raycast_stackIsIndexedByScale() {
+        assertTrue(compSource.contains("stack_nodes[stackBase + scale] = parentIdx;"), "the push writes at the scale");
+        assertTrue(compSource.contains("parentIdx = stack_nodes[stackBase + scale];"), "the pop reads at the scale");
+        assertFalse(compSource.contains("stackPtr"), "no depth counter: the stack is indexed by scale");
+    }
+
+    /**
+     * The POP bit tricks run on position + 1.0, the [1,2) frame of the CUDA reference they were written for. On a
+     * position in [0,1), or a negative one, they give the wrong level.
+     */
+    @Test
+    void raycast_popBitTricksRunInTheUnitFrame() {
+        assertTrue(compSource.contains("floatBitsToUint(pos.x + 1.0) ^ floatBitsToUint(pos.x + 1.0 + scale_exp2)"),
+                "the differing bits are taken of pos + 1.0");
+        assertTrue(compSource.contains("int shx = floatBitsToInt(pos.x + 1.0) >> scale;"), "the rounding is done on pos + 1.0");
+        assertTrue(compSource.contains("pos.x = intBitsToFloat(shx << scale) - 1.0;"), "and the frame is left again");
+    }
+
+    /**
+     * The ray runs from the near plane to the far plane over t in [0,1] and is not normalized: a normalized direction
+     * made the span end one unit past the near plane, so a camera more than a unit from the octree saw nothing.
+     */
+    @Test
+    void raycast_rayRunsFromTheNearPlaneToTheFarPlane() {
+        assertTrue(compSource.contains("ray.direction = octreeFar - octreeNear;"), "the direction is far - near");
+        assertFalse(compSource.contains("normalize(ray.direction)"), "the direction is not normalized");
+    }
 }
