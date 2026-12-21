@@ -364,8 +364,8 @@ public class HierarchicalZBuffer {
         if (depth >= 1.0f) {
             return -1L; // reaches the far plane: nothing can be proven behind it
         }
-        final int rowMin = Math.max(0, (int) Math.ceil(loY));
-        final int rowMax = Math.min(height - 1, (int) Math.floor(hiY) - 1);
+        final int rowMin = Math.max(0, (int) Math.ceil(loY + faceInset));
+        final int rowMax = Math.min(height - 1, (int) Math.floor(hiY - faceInset) - 1);
         final float[] base = zBuffers[0];
         int minPx = Integer.MAX_VALUE, maxPx = -1, minPy = Integer.MAX_VALUE, maxPy = -1;
         for (int row = rowMin; row <= rowMax; row++) {
