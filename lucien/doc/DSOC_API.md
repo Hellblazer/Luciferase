@@ -1,6 +1,6 @@
 # DSOC (dynamic scene occlusion culling) API
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
 **Status**: Current
 **Owner**: Project Maintainers
 
@@ -41,10 +41,18 @@ this document does not repeat them.
 ## Enabling DSOC
 
 ```java
-index.enableDSOC(config, 1280, 720);   // width and height of the Z-buffer
-index.enableDSOC(config);              // uses a 1024 x 1024 buffer
+index.enableDSOC(config, 1280, 720);   // width and height are stored; the Z-buffer size is chosen by AdaptiveZBufferConfig
+index.enableDSOC(config);
 boolean on = index.isDSOCEnabled();
 ```
+
+Enabling DSOC does not by itself switch the occlusion path on. `frustumCullVisible` runs the standard cull until the
+index holds at least 50 entities and a cull returns three or more entities with explicit bounds whose volume is above
+`config.getMinOccluderVolume()`; the next call after that takes the occlusion path. Entities inserted without bounds are
+never occluders. `minOccluderVolume` is in world units cubed, so the default (100) suits a scene hundreds of units wide
+and a smaller value is needed for a scene in the unit cube. The controller switches DSOC off again when it costs more
+than 1.2 times the standard cull. See [DSOC_CURRENT_STATUS.md](DSOC_CURRENT_STATUS.md) for what this was measured to
+save (nothing).
 
 ## Per-frame calls
 
@@ -53,6 +61,10 @@ index.updateCamera(viewMatrix, projectionMatrix, cameraPosition);  // float[] ma
 long frame = index.nextFrame();      // advances the frame counter and returns it
 long current = index.getCurrentFrame();
 ```
+
+The matrices are row-major with GL clip conventions: `m[row * 4 + col]`, the translation in elements 3, 7 and 11,
+`w > 0` in front of the camera and NDC z in [-1, 1]. A column-major matrix is read as its transpose, and then nothing is
+occluded. The frustum passed to `frustumCullVisible` must describe the same camera; DSOC does not check.
 
 Call `updateCamera` before the culling call in each frame. `nextFrame` and `getCurrentFrame` are on `AbstractSpatialIndex`.
 

@@ -49,6 +49,21 @@ public class HierarchicalZBuffer {
     private float[] viewMatrix = new float[16];
     private float[] projectionMatrix = new float[16];
     private float[] viewProjectionMatrix = new float[16];
+
+    /** Corners at or behind the eye plane ({@code clip w} not above this) have no screen position. */
+    private static final float MIN_CLIP_W = 1e-6f;
+    /**
+     * An entity is hidden only when its nearest corner is deeper than the occluder by more than this, in viewport
+     * depth units: rounding in the float depths must not decide a close call towards "hidden".
+     */
+    private static final float DEPTH_MARGIN = 1e-5f;
+    /** Pixels the inscribed rectangle of an occluder face is pulled in from the face's edges, for float rounding. */
+    private static final float EDGE_INSET = 1e-3f;
+
+    // Scratch for renderOccluder, which runs under the write lock: the box's eight projected corners and the quad of
+    // the face being rasterized.
+    private final float[] cornerX = new float[8], cornerY = new float[8], cornerDepth = new float[8];
+    private final float[] quadX = new float[4], quadY = new float[4];
     /**
      * Creates a hierarchical Z-buffer with specified dimensions
      * 
@@ -144,57 +159,234 @@ public class HierarchicalZBuffer {
     }
     
     /**
-     * Tests if a bounding volume is occluded
-     * 
+     * Tests if a bounding volume is provably hidden behind what has been rendered into the buffer.
+     *
+     * <p>The test is conservative: it answers {@code true} only when every pixel the box can cover holds an
+     * occluder depth that is nearer than the box's nearest corner. Any corner at or behind the eye plane
+     * ({@code clip w <= 0}), a box whose screen rectangle misses the viewport, and any pixel no occluder covers all
+     * answer {@code false} (Luciferase-8znoq.71).
+     *
      * @param bounds The bounds to test
      * @return true if the bounds are occluded
      */
     public boolean isOccluded(EntityBounds bounds) {
         lock.readLock().lock();
         try {
-            // Transform bounds to screen space
-            ScreenSpaceBounds screenBounds = projectBounds(bounds);
-            if (screenBounds == null) {
-                // Behind camera or outside frustum
-                return false;
+            final float minX = bounds.getMinX(), minY = bounds.getMinY(), minZ = bounds.getMinZ();
+            final float maxX = bounds.getMaxX(), maxY = bounds.getMaxY(), maxZ = bounds.getMaxZ();
+            float loX = Float.MAX_VALUE, loY = Float.MAX_VALUE, nearZ = Float.MAX_VALUE;
+            float hiX = -Float.MAX_VALUE, hiY = -Float.MAX_VALUE;
+            for (int i = 0; i < 8; i++) {
+                final float x = (i & 1) == 0 ? minX : maxX;
+                final float y = (i & 2) == 0 ? minY : maxY;
+                final float z = (i & 4) == 0 ? minZ : maxZ;
+                final float[] m = viewProjectionMatrix;
+                final float w = m[12] * x + m[13] * y + m[14] * z + m[15];
+                if (!(w > MIN_CLIP_W)) {
+                    return false; // not wholly in front of the eye: cannot be bounded on screen
+                }
+                final float px = ((m[0] * x + m[1] * y + m[2] * z + m[3]) / w + 1.0f) * 0.5f * width;
+                final float py = ((m[4] * x + m[5] * y + m[6] * z + m[7]) / w + 1.0f) * 0.5f * height;
+                final float depth = ((m[8] * x + m[9] * y + m[10] * z + m[11]) / w + 1.0f) * 0.5f;
+                loX = Math.min(loX, px);
+                hiX = Math.max(hiX, px);
+                loY = Math.min(loY, py);
+                hiY = Math.max(hiY, py);
+                nearZ = Math.min(nearZ, depth);
             }
-            
-            // Choose appropriate level based on screen size
-            int level = chooseLevelForBounds(screenBounds);
-            
-            // Test occlusion at chosen level
-            return testOcclusionAtLevel(screenBounds, level);
+            if (hiX < 0 || hiY < 0 || loX >= width || loY >= height) {
+                return false; // outside the viewport: nothing here says it is hidden
+            }
+            // Every pixel the box can touch, rounded outward.
+            final int pxMin = Math.max(0, (int) Math.floor(loX));
+            final int pyMin = Math.max(0, (int) Math.floor(loY));
+            final int pxMax = Math.min(width - 1, (int) Math.floor(hiX));
+            final int pyMax = Math.min(height - 1, (int) Math.floor(hiY));
+            final int level = chooseLevelForRect(pxMax - pxMin + 1, pyMax - pyMin + 1);
+            return testOcclusionAtLevel(pxMin, pyMin, pxMax, pyMax, nearZ, level);
         } finally {
             lock.readLock().unlock();
         }
     }
-    
+
     /**
-     * Updates the Z-buffer with a rendered occluder
-     * 
+     * Renders a solid box as an occluder.
+     *
+     * <p>Only what the box is sure to cover is written, with the depth by which it is sure to cover it: for each
+     * axis, the one of the two opposite faces that is nearer the camera is projected, and the pixels lying wholly
+     * inside that face's screen quadrilateral get the face's <em>deepest</em> corner depth. A pixel inside the face
+     * is covered by the box at a depth no greater than that value, so anything nearer than the stored depth is not
+     * hidden by it and anything deeper is. The earlier rasterizer wrote the box's nearest corner depth over the
+     * whole screen rectangle of the box, which marks the corners of the rectangle (outside the box's silhouette) and
+     * the deep part of a slanted face as covered at the nearest depth, and drops entities that can be seen
+     * (Luciferase-8znoq.71). A face with a corner at or behind the eye plane, nearer than the near plane or beyond
+     * the far plane is skipped.
+     *
      * @param bounds The bounds of the occluder
      */
     public void renderOccluder(EntityBounds bounds) {
         lock.writeLock().lock();
         try {
-            // Transform bounds to screen space
-            ScreenSpaceBounds screenBounds = projectBounds(bounds);
-            if (screenBounds == null) {
-                return;
+            final float[] m = viewProjectionMatrix;
+            final float[] cx = cornerX, cy = cornerY, cz = cornerDepth;
+            final float minX = bounds.getMinX(), minY = bounds.getMinY(), minZ = bounds.getMinZ();
+            final float maxX = bounds.getMaxX(), maxY = bounds.getMaxY(), maxZ = bounds.getMaxZ();
+            for (int i = 0; i < 8; i++) {
+                final float x = (i & 1) == 0 ? minX : maxX;
+                final float y = (i & 2) == 0 ? minY : maxY;
+                final float z = (i & 4) == 0 ? minZ : maxZ;
+                final float w = m[12] * x + m[13] * y + m[14] * z + m[15];
+                if (!(w > MIN_CLIP_W)) {
+                    // A corner at or behind the eye plane: its projection is not a point of the screen. Faces that
+                    // do not use it would still be sound, but a box that reaches the eye plane is the camera's
+                    // neighbour, not an occluder worth the care.
+                    cx[i] = Float.NaN;
+                    continue;
+                }
+                cx[i] = ((m[0] * x + m[1] * y + m[2] * z + m[3]) / w + 1.0f) * 0.5f * width;
+                cy[i] = ((m[4] * x + m[5] * y + m[6] * z + m[7]) / w + 1.0f) * 0.5f * height;
+                cz[i] = ((m[8] * x + m[9] * y + m[10] * z + m[11]) / w + 1.0f) * 0.5f;
             }
-            
-            // Rasterize at base level
-            rasterizeBounds(screenBounds, 0);
-            
-            // Update hierarchy (already holds writeLock — call unlocked variant)
-            updateHierarchyUnlocked();
+            int dirtyMinX = Integer.MAX_VALUE, dirtyMinY = Integer.MAX_VALUE;
+            int dirtyMaxX = -1, dirtyMaxY = -1;
+            for (int axis = 0; axis < 3; axis++) {
+                final int b = (axis + 1) % 3, c = (axis + 2) % 3;
+                int bestSide = -1;
+                float bestDepth = Float.MAX_VALUE;
+                for (int side = 0; side < 2; side++) {
+                    float sum = 0;
+                    boolean usable = true;
+                    for (int k = 0; k < 4; k++) {
+                        final int corner = faceCorner(axis, b, c, side, k);
+                        if (Float.isNaN(cx[corner])) {
+                            usable = false;
+                            break;
+                        }
+                        sum += cz[corner];
+                    }
+                    if (usable && sum < bestDepth) {
+                        bestDepth = sum;
+                        bestSide = side;
+                    }
+                }
+                if (bestSide < 0) {
+                    continue;
+                }
+                final long dirty = rasterizeFace(axis, b, c, bestSide);
+                if (dirty >= 0) {
+                    dirtyMinX = Math.min(dirtyMinX, (int) (dirty >>> 48) & 0xFFFF);
+                    dirtyMinY = Math.min(dirtyMinY, (int) (dirty >>> 32) & 0xFFFF);
+                    dirtyMaxX = Math.max(dirtyMaxX, (int) (dirty >>> 16) & 0xFFFF);
+                    dirtyMaxY = Math.max(dirtyMaxY, (int) dirty & 0xFFFF);
+                }
+            }
+            if (dirtyMaxX >= 0) {
+                updateHierarchyRegion(dirtyMinX, dirtyMinY, dirtyMaxX, dirtyMaxY);
+            }
         } finally {
             lock.writeLock().unlock();
         }
     }
-    
+
+    /** The k-th corner (cyclic order around the face) of the face on {@code side} of {@code axis}. */
+    private static int faceCorner(int axis, int b, int c, int side, int k) {
+        final int bb = (k == 1 || k == 2) ? 1 : 0;
+        final int cc = k >= 2 ? 1 : 0;
+        return (side << axis) | (bb << b) | (cc << c);
+    }
+
     /**
-     * Builds the Z-pyramid from the base level.
+     * Writes the face's deepest corner depth into every pixel that lies wholly inside the face's screen quadrilateral.
+     *
+     * @return the written pixel rectangle packed as {@code minX << 48 | minY << 32 | maxX << 16 | maxY}, or -1 when
+     *         nothing was written
+     */
+    private long rasterizeFace(int axis, int b, int c, int side) {
+        final float[] qx = quadX, qy = quadY;
+        float depth = -Float.MAX_VALUE, loY = Float.MAX_VALUE, hiY = -Float.MAX_VALUE;
+        for (int k = 0; k < 4; k++) {
+            final int corner = faceCorner(axis, b, c, side, k);
+            qx[k] = cornerX[corner];
+            qy[k] = cornerY[corner];
+            depth = Math.max(depth, cornerDepth[corner]);
+            if (cornerDepth[corner] < 0f) {
+                return -1L; // nearer than the near plane: a renderer clips it away, so it hides nothing here
+            }
+            loY = Math.min(loY, qy[k]);
+            hiY = Math.max(hiY, qy[k]);
+        }
+        if (depth >= 1.0f) {
+            return -1L; // reaches the far plane: nothing can be proven behind it
+        }
+        final int rowMin = Math.max(0, (int) Math.ceil(loY));
+        final int rowMax = Math.min(height - 1, (int) Math.floor(hiY) - 1);
+        final float[] base = zBuffers[0];
+        int minPx = Integer.MAX_VALUE, maxPx = -1, minPy = Integer.MAX_VALUE, maxPy = -1;
+        for (int row = rowMin; row <= rowMax; row++) {
+            // The row of pixels spans y in [row, row + 1]; the quad's cross section is convex, so its left edge is
+            // convex in y and its right edge concave: the interval common to the whole row is the intersection of
+            // the intervals at the row's two ends.
+            if (!crossSection(qx, qy, row, 0) || !crossSection(qx, qy, row + 1, 1)) {
+                continue;
+            }
+            final float left = Math.max(sectionLo[0], sectionLo[1]);
+            final float right = Math.min(sectionHi[0], sectionHi[1]);
+            final int first = Math.max(0, (int) Math.ceil(left + EDGE_INSET));
+            final int last = Math.min(width - 1, (int) Math.floor(right - EDGE_INSET) - 1);
+            if (first > last) {
+                continue;
+            }
+            final int rowBase = row * width;
+            for (int x = first; x <= last; x++) {
+                if (depth < base[rowBase + x]) {
+                    base[rowBase + x] = depth;
+                }
+            }
+            minPx = Math.min(minPx, first);
+            maxPx = Math.max(maxPx, last);
+            minPy = Math.min(minPy, row);
+            maxPy = Math.max(maxPy, row);
+        }
+        if (maxPx < 0) {
+            return -1L;
+        }
+        return ((long) minPx << 48) | ((long) minPy << 32) | ((long) maxPx << 16) | (long) maxPy;
+    }
+
+    // The two cross sections of a face's quad computed for one row (the row's top and bottom edges).
+    private final float[] sectionLo = new float[2];
+    private final float[] sectionHi = new float[2];
+
+    /**
+     * The x interval where the horizontal line {@code y} cuts the convex quad, stored in {@code slot} of
+     * {@link #sectionLo}/{@link #sectionHi}.
+     */
+    private boolean crossSection(float[] qx, float[] qy, float y, int slot) {
+        float lo = Float.MAX_VALUE, hi = -Float.MAX_VALUE;
+        for (int k = 0; k < 4; k++) {
+            final int n = (k + 1) & 3;
+            final float y0 = qy[k], y1 = qy[n];
+            if ((y0 <= y && y <= y1) || (y1 <= y && y <= y0)) {
+                if (y0 == y1) {
+                    lo = Math.min(lo, Math.min(qx[k], qx[n]));
+                    hi = Math.max(hi, Math.max(qx[k], qx[n]));
+                } else {
+                    final float x = qx[k] + (y - y0) * (qx[n] - qx[k]) / (y1 - y0);
+                    lo = Math.min(lo, x);
+                    hi = Math.max(hi, x);
+                }
+            }
+        }
+        if (lo > hi) {
+            return false;
+        }
+        sectionLo[slot] = lo;
+        sectionHi[slot] = hi;
+        return true;
+    }
+
+    /**
+     * Builds the whole Z-pyramid from the base level.
      * Acquires writeLock so external callers (e.g. HierarchicalOcclusionCuller.endFrame)
      * are safe; ReentrantReadWriteLock re-entry keeps the renderOccluder→updateHierarchy
      * path safe (renderOccluder already holds writeLock).
@@ -202,50 +394,54 @@ public class HierarchicalZBuffer {
     public void updateHierarchy() {
         lock.writeLock().lock();
         try {
-            updateHierarchyUnlocked();
+            updateHierarchyRegion(0, 0, width - 1, height - 1);
         } finally {
             lock.writeLock().unlock();
         }
     }
 
-    /** Pyramid build — caller must hold writeLock. */
-    private void updateHierarchyUnlocked() {
+    /**
+     * Rebuilds the cells of every coarser level that cover the base-level pixel rectangle (inclusive). A cell holds
+     * the deepest (largest) base depth among the base pixels that {@link #levelCoord} maps to it, so a coarse test
+     * never claims a pixel is covered by something nearer than it is. Caller must hold writeLock.
+     */
+    private void updateHierarchyRegion(int x0, int y0, int x1, int y1) {
+        final float[] base = zBuffers[0];
         for (int level = 1; level < levels; level++) {
-            int srcWidth = getWidthAtLevel(level - 1);
-            int srcHeight = getHeightAtLevel(level - 1);
-            int dstWidth = getWidthAtLevel(level);
-            int dstHeight = getHeightAtLevel(level);
-            
-            float[] srcBuffer = zBuffers[level - 1];
-            float[] dstBuffer = zBuffers[level];
-            
-            // Downsample using max depth (furthest)
-            for (int y = 0; y < dstHeight; y++) {
-                for (int x = 0; x < dstWidth; x++) {
-                    int dstIdx = y * dstWidth + x;
-                    
-                    // Sample 2x2 region from source
-                    int srcX = x * 2;
-                    int srcY = y * 2;
-                    
-                    // Seed 0.0 acts as -infinity here: depths are viewport depths in [0,1],
-                    // so the max over the (always >= 1) in-bounds samples is unaffected.
-                    // Out-of-bounds samples on odd-dimension levels are simply absent —
-                    // the cell's value is the max of its existing samples only.
-                    float maxDepth = 0.0f;
-                    for (int dy = 0; dy < 2 && srcY + dy < srcHeight; dy++) {
-                        for (int dx = 0; dx < 2 && srcX + dx < srcWidth; dx++) {
-                            int srcIdx = (srcY + dy) * srcWidth + (srcX + dx);
-                            maxDepth = Math.max(maxDepth, srcBuffer[srcIdx]);
+            final int lw = getWidthAtLevel(level);
+            final int lh = getHeightAtLevel(level);
+            final float[] dst = zBuffers[level];
+            final int cellX0 = levelCoord(x0, lw, width), cellX1 = levelCoord(x1, lw, width);
+            final int cellY0 = levelCoord(y0, lh, height), cellY1 = levelCoord(y1, lh, height);
+            for (int cy = cellY0; cy <= cellY1; cy++) {
+                final int srcY0 = firstBaseCoord(cy, lh, height);
+                final int srcY1 = firstBaseCoord(cy + 1, lh, height) - 1;
+                for (int cx = cellX0; cx <= cellX1; cx++) {
+                    final int srcX0 = firstBaseCoord(cx, lw, width);
+                    final int srcX1 = firstBaseCoord(cx + 1, lw, width) - 1;
+                    float deepest = 0.0f;
+                    for (int y = srcY0; y <= srcY1; y++) {
+                        final int rowBase = y * width;
+                        for (int x = srcX0; x <= srcX1; x++) {
+                            deepest = Math.max(deepest, base[rowBase + x]);
                         }
                     }
-                    
-                    dstBuffer[dstIdx] = maxDepth;
+                    dst[cy * lw + cx] = deepest;
                 }
             }
         }
     }
-    
+
+    /** The level cell that base coordinate {@code coord} falls in: {@code coord * levelDim / baseDim}. */
+    private static int levelCoord(int coord, int levelDim, int baseDim) {
+        return Math.min(levelDim - 1, (int) ((long) coord * levelDim / baseDim));
+    }
+
+    /** The first base coordinate that {@link #levelCoord} maps to {@code cell} or beyond. */
+    private static int firstBaseCoord(int cell, int levelDim, int baseDim) {
+        return (int) (((long) cell * baseDim + levelDim - 1) / levelDim);
+    }
+
     /**
      * Gets buffer width at specified level
      */
@@ -269,184 +465,48 @@ public class HierarchicalZBuffer {
     }
     
     /**
-     * Projects bounds to screen space
+     * Chooses appropriate hierarchy level for a screen rectangle of the given size in base pixels.
      */
-    private ScreenSpaceBounds projectBounds(EntityBounds bounds) {
-        // Get corners of bounding box
-        Point3f min = bounds.getMin();
-        Point3f max = bounds.getMax();
-        
-        Point3f[] corners = new Point3f[8];
-        corners[0] = new Point3f(min.x, min.y, min.z);
-        corners[1] = new Point3f(max.x, min.y, min.z);
-        corners[2] = new Point3f(min.x, max.y, min.z);
-        corners[3] = new Point3f(max.x, max.y, min.z);
-        corners[4] = new Point3f(min.x, min.y, max.z);
-        corners[5] = new Point3f(max.x, min.y, max.z);
-        corners[6] = new Point3f(min.x, max.y, max.z);
-        corners[7] = new Point3f(max.x, max.y, max.z);
-        
-        // Project each corner. A corner contributes only when it is usable:
-        //  - clip w > 0  — in front of the camera (a negative w means the corner is
-        //    behind the camera; the sign-flipping perspective divide would otherwise
-        //    produce NDC z > 1 that beats an EMPTY buffer and reports phantom occlusion)
-        //  - depth01 in [0,1] (NDC z in [-1,1]) — within the near/far depth range;
-        //    the lower bound is the behind test for orthographic projections (w == 1
-        //    always), the upper bound rejects beyond-far corners whose depth would
-        //    otherwise tie the buffer's far-plane init and report phantom occlusion
-        // Depths are GL viewport depths in [0,1]: 0 = near plane, 1 = far plane —
-        // matching the buffer convention (init 1.0, min-write, '< buffer' visibility).
-        float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE, minZ = Float.MAX_VALUE;
-        float maxX = -Float.MAX_VALUE, maxY = -Float.MAX_VALUE, maxZ = -Float.MAX_VALUE;
+    private int chooseLevelForRect(int rectWidth, int rectHeight) {
+        final int size = Math.max(rectWidth, rectHeight);
 
-        boolean anyInFront = false;
-        for (Point3f corner : corners) {
-            float[] projected = projectPoint(corner);
-            if (projected[3] > 0 && projected[2] >= 0 && projected[2] <= 1.0f) {
-                anyInFront = true;
-                minX = Math.min(minX, projected[0]);
-                minY = Math.min(minY, projected[1]);
-                minZ = Math.min(minZ, projected[2]);
-                maxX = Math.max(maxX, projected[0]);
-                maxY = Math.max(maxY, projected[1]);
-                maxZ = Math.max(maxZ, projected[2]);
-            }
-        }
-
-        if (!anyInFront) {
-            return null; // All corners behind camera or outside the near/far depth range
-        }
-
-        // Convert to pixel coordinates
-        int pixelMinX = Math.max(0, (int)(minX * width));
-        int pixelMinY = Math.max(0, (int)(minY * height));
-        int pixelMaxX = Math.min(width - 1, (int)(maxX * width));
-        int pixelMaxY = Math.min(height - 1, (int)(maxY * height));
-
-        return new ScreenSpaceBounds(pixelMinX, pixelMinY, pixelMaxX, pixelMaxY, minZ);
-    }
-
-    /**
-     * Projects a 3D point through the view-projection matrix.
-     *
-     * <p>Matrices are ROW-MAJOR ({@code m[row*4+col]}) with GL-style clip semantics:
-     * visible eye-space geometry has clip {@code w > 0} and NDC z in [-1, 1]
-     * (near plane → -1, far plane → +1).
-     *
-     * @return {@code [x01, y01, depth01, clipW]} where x01/y01 are screen coordinates
-     *         in [0,1], depth01 is the GL viewport depth {@code (ndcZ + 1) / 2}
-     *         (0 = near, 1 = far), and clipW is the pre-divide clip-space w used by
-     *         callers to reject behind-camera corners. When {@code clipW <= 0} the
-     *         divided components are meaningless and must not be used.
-     */
-    private float[] projectPoint(Point3f point) {
-        float[] homogeneous = new float[4];
-        homogeneous[0] = point.x;
-        homogeneous[1] = point.y;
-        homogeneous[2] = point.z;
-        homogeneous[3] = 1.0f;
-
-        float[] transformed = new float[4];
-        multiplyMatrixVector(viewProjectionMatrix, homogeneous, transformed);
-
-        float clipW = transformed[3];
-
-        // Perspective divide
-        if (clipW != 0) {
-            transformed[0] /= clipW;
-            transformed[1] /= clipW;
-            transformed[2] /= clipW;
-        }
-
-        // Convert to [0,1] range (x/y screen coords and GL viewport depth)
-        float[] result = new float[4];
-        result[0] = (transformed[0] + 1.0f) * 0.5f;
-        result[1] = (transformed[1] + 1.0f) * 0.5f;
-        result[2] = (transformed[2] + 1.0f) * 0.5f; // depth01: 0 = near plane, 1 = far plane
-        result[3] = clipW;
-
-        return result;
-    }
-    
-    /**
-     * Chooses appropriate hierarchy level for bounds
-     */
-    private int chooseLevelForBounds(ScreenSpaceBounds bounds) {
-        int width = bounds.maxX - bounds.minX + 1;
-        int height = bounds.maxY - bounds.minY + 1;
-        int size = Math.max(width, height);
-        
         // Use higher levels for smaller objects
         int level = 0;
         int threshold = Math.min(this.width, this.height) / 4;
-        
+
         while (level < levels - 1 && size < threshold) {
             level++;
             threshold /= 2;
         }
-        
+
         return level;
     }
-    
+
     /**
-     * Tests occlusion at specified level.
+     * Tests occlusion at the given level: true when every cell the pixel rectangle maps to holds an occluder depth
+     * that is nearer than {@code nearZ} by more than {@link #DEPTH_MARGIN}. A cell nothing has been rendered into
+     * holds the far-plane depth 1.0 and never occludes.
      *
-     * <p>Level coordinates are derived by proportional mapping:
-     * {@code levelCoord = baseCoord * levelDim / baseDim}, clamped to
-     * {@code [0, levelDim-1]}.  This matches the floor-halving used by
-     * {@link #getWidthAtLevel}/{@link #getHeightAtLevel} and is correct for
-     * non-power-of-two base dimensions (unlike the old {@code >> level} shift).
+     * <p>Level coordinates are derived by proportional mapping ({@link #levelCoord}), matching the floor-halving of
+     * {@link #getWidthAtLevel}/{@link #getHeightAtLevel} for non-power-of-two base dimensions.
      */
-    private boolean testOcclusionAtLevel(ScreenSpaceBounds bounds, int level) {
-        int levelWidth = getWidthAtLevel(level);
-        int levelHeight = getHeightAtLevel(level);
-        float[] buffer = zBuffers[level];
-
-        // Proportional mapping: coord * levelDim / baseDim, clamped to [0, levelDim-1].
-        int minX = Math.max(0, bounds.minX * levelWidth / width);
-        int minY = Math.max(0, bounds.minY * levelHeight / height);
-        int maxX = Math.min(levelWidth - 1, bounds.maxX * levelWidth / width);
-        int maxY = Math.min(levelHeight - 1, bounds.maxY * levelHeight / height);
-
-        // Test if any pixel passes depth test
+    private boolean testOcclusionAtLevel(int pxMin, int pyMin, int pxMax, int pyMax, float nearZ, int level) {
+        final int levelWidth = getWidthAtLevel(level);
+        final int levelHeight = getHeightAtLevel(level);
+        final float[] buffer = zBuffers[level];
+        final int minX = levelCoord(pxMin, levelWidth, width), maxX = levelCoord(pxMax, levelWidth, width);
+        final int minY = levelCoord(pyMin, levelHeight, height), maxY = levelCoord(pyMax, levelHeight, height);
         for (int y = minY; y <= maxY; y++) {
             for (int x = minX; x <= maxX; x++) {
-                int idx = y * levelWidth + x;
-                if (bounds.nearZ < buffer[idx]) {
-                    return false; // Not occluded
+                final float stored = buffer[y * levelWidth + x];
+                if (stored >= 1.0f || nearZ < stored + DEPTH_MARGIN) {
+                    return false; // uncovered, or not provably behind what covers it
                 }
             }
         }
-
-        return true; // Fully occluded
+        return true;
     }
-    
-    /**
-     * Rasterizes bounds into Z-buffer.
-     *
-     * <p>Uses proportional mapping (same as {@link #testOcclusionAtLevel}) so
-     * non-power-of-two base dimensions are handled correctly.
-     */
-    private void rasterizeBounds(ScreenSpaceBounds bounds, int level) {
-        int levelWidth = getWidthAtLevel(level);
-        int levelHeight = getHeightAtLevel(level);
-        float[] buffer = zBuffers[level];
 
-        // Proportional mapping: coord * levelDim / baseDim, clamped to [0, levelDim-1].
-        int minX = Math.max(0, bounds.minX * levelWidth / width);
-        int minY = Math.max(0, bounds.minY * levelHeight / height);
-        int maxX = Math.min(levelWidth - 1, bounds.maxX * levelWidth / width);
-        int maxY = Math.min(levelHeight - 1, bounds.maxY * levelHeight / height);
-
-        // Update depth values
-        for (int y = minY; y <= maxY; y++) {
-            for (int x = minX; x <= maxX; x++) {
-                int idx = y * levelWidth + x;
-                buffer[idx] = Math.min(buffer[idx], bounds.nearZ);
-            }
-        }
-    }
-    
     /**
      * Matrix multiplication: result = a * b
      */
@@ -459,19 +519,6 @@ public class HierarchicalZBuffer {
                 }
                 result[i * 4 + j] = sum;
             }
-        }
-    }
-    
-    /**
-     * Matrix-vector multiplication
-     */
-    private void multiplyMatrixVector(float[] matrix, float[] vector, float[] result) {
-        for (int i = 0; i < 4; i++) {
-            float sum = 0;
-            for (int j = 0; j < 4; j++) {
-                sum += matrix[i * 4 + j] * vector[j];
-            }
-            result[i] = sum;
         }
     }
     
@@ -552,19 +599,4 @@ public class HierarchicalZBuffer {
         return currentConfig != AdaptiveZBufferConfig.MAXIMUM;
     }
     
-    /**
-     * Screen space bounds representation
-     */
-    private static class ScreenSpaceBounds {
-        final int minX, minY, maxX, maxY;
-        final float nearZ;
-        
-        ScreenSpaceBounds(int minX, int minY, int maxX, int maxY, float nearZ) {
-            this.minX = minX;
-            this.minY = minY;
-            this.maxX = maxX;
-            this.maxY = maxY;
-            this.nearZ = nearZ;
-        }
-    }
 }

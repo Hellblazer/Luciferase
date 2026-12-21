@@ -325,7 +325,11 @@ public class Frustum3D {
         if (minX < 0 || minY < 0 || minZ < 0 || maxX < 0 || maxY < 0 || maxZ < 0) {
             throw new IllegalArgumentException("All coordinates must be positive");
         }
+        return containsBox(minX, minY, minZ, maxX, maxY, maxZ);
+    }
 
+    /** All eight corners inside the frustum. No coordinate validation: a box may extend below zero. */
+    private boolean containsBox(float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {
         // For each plane, check if all vertices of the box are on the inside
         Point3f[] vertices = { new Point3f(minX, minY, minZ), new Point3f(maxX, minY, minZ), new Point3f(minX, maxY,
                                                                                                          minZ),
@@ -334,7 +338,9 @@ public class Frustum3D {
                                new Point3f(minX, maxY, maxZ), new Point3f(maxX, maxY, maxZ) };
 
         for (Point3f vertex : vertices) {
-            if (!containsPoint(vertex)) {
+            if (!(nearPlane.distanceToPoint(vertex) <= 0 && farPlane.distanceToPoint(vertex) <= 0
+                  && leftPlane.distanceToPoint(vertex) <= 0 && rightPlane.distanceToPoint(vertex) <= 0
+                  && topPlane.distanceToPoint(vertex) <= 0 && bottomPlane.distanceToPoint(vertex) <= 0)) {
                 return false;
             }
         }
@@ -395,7 +401,11 @@ public class Frustum3D {
         if (minX < 0 || minY < 0 || minZ < 0 || maxX < 0 || maxY < 0 || maxZ < 0) {
             throw new IllegalArgumentException("All coordinates must be positive");
         }
+        return intersectsBox(minX, minY, minZ, maxX, maxY, maxZ);
+    }
 
+    /** Separating-plane box test. No coordinate validation: a box may extend below zero. */
+    private boolean intersectsBox(float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {
         // Test if the AABB is completely outside any frustum plane
         // If it is, then there's no intersection
         Plane3D[] planes = getPlanes();
@@ -456,14 +466,31 @@ public class Frustum3D {
     }
     
     /**
-     * Test if frustum intersects with entity bounds
-     * 
+     * Test if frustum intersects with entity bounds.
+     * <p>
+     * Unlike {@link #intersectsAABB}, an entity's bounds may extend below zero: an entity whose position is in the
+     * index's positive domain but whose extent crosses an axis (a box of half-size 0.1 around a point at x = 0.05)
+     * is a valid entity, and the frustum may reach the part of it that is below zero. The coordinate check belongs
+     * to the domain geometry (cells, points), not to an entity's extent (Luciferase-8znoq.71).
+     *
      * @param bounds the entity bounds to test
      * @return true if the bounds intersect the frustum
      */
     public boolean intersects(EntityBounds bounds) {
-        return intersectsAABB(bounds.getMinX(), bounds.getMinY(), bounds.getMinZ(),
-                            bounds.getMaxX(), bounds.getMaxY(), bounds.getMaxZ());
+        return intersectsBox(bounds.getMinX(), bounds.getMinY(), bounds.getMinZ(),
+                             bounds.getMaxX(), bounds.getMaxY(), bounds.getMaxZ());
+    }
+
+    /**
+     * Test if the entity bounds are completely inside the frustum. Same coordinate rule as
+     * {@link #intersects(EntityBounds)}: the bounds may extend below zero.
+     *
+     * @param bounds the entity bounds to test
+     * @return true if every corner of the bounds is inside the frustum
+     */
+    public boolean contains(EntityBounds bounds) {
+        return containsBox(bounds.getMinX(), bounds.getMinY(), bounds.getMinZ(),
+                           bounds.getMaxX(), bounds.getMaxY(), bounds.getMaxZ());
     }
 
     @Override

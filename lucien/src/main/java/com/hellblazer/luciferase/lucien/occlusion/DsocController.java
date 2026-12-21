@@ -312,7 +312,10 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
         // Use DSOC only when still enabled and hierarchical occlusion is configured and worthwhile
         if (isEnabled() && config.isEnableHierarchicalOcclusion()) {
             if (shouldSkipDSOC()) {
-                return measureAndExecute(() -> cullProvider.frustumCullVisibleStandard(frustum, cameraPosition), false);
+                var standard = measureAndExecute(() -> cullProvider.frustumCullVisibleStandard(frustum, cameraPosition),
+                                                 false);
+                activateZBufferIfOccludersVisible(standard);
+                return standard;
             }
             return measureDsocFrame(() -> frustumCullVisibleWithDSOC(frustum, cameraPosition),
                                     () -> cullProvider.frustumCullVisibleStandard(frustum, cameraPosition));
@@ -320,6 +323,39 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
 
         // Standard path, still measured so the perf comparison stays meaningful
         return measureAndExecute(() -> cullProvider.frustumCullVisibleStandard(frustum, cameraPosition), false);
+    }
+
+    /**
+     * The only way DSOC turns itself on (Luciferase-8znoq.71). The Z-buffer is allocated lazily, "when 3 or more
+     * occluders are present" (the design in {@code DSOC_CURRENT_STATUS.md}), but the code that counted occluders ran
+     * only inside the occlusion path, and that path returns the standard cull until the Z-buffer is active, so with
+     * {@code enableDSOC} alone nothing ever activated it.
+     * <p>
+     * The standard cull that just ran lists the visible entities. When at least
+     * {@link HierarchicalOcclusionCuller#MIN_OCCLUDERS_FOR_ACTIVATION} of them have explicit bounds with a volume
+     * above {@link DSOCConfiguration#getMinOccluderVolume()}, the scene has occluders and the Z-buffer is allocated,
+     * so the next frame takes the occlusion path. Entities with no explicit bounds are never counted (their box is
+     * the 0.1 box the cull makes up). The scan stops at the third occluder and runs only while the Z-buffer is
+     * inactive and the index holds enough entities for DSOC to run at all. The auto-disable safety valve is
+     * unchanged: it measures the occlusion path against the standard cull on the same query and switches DSOC off
+     * when it costs more than 20% extra.
+     */
+    private void activateZBufferIfOccludersVisible(List<FrustumIntersection<ID, Content>> visible) {
+        if (occlusionCuller == null || occlusionCuller.isActivated()
+            || core.entityManager().getEntityCount() < MIN_ENTITIES_FOR_DSOC) {
+            return;
+        }
+        int occluders = 0;
+        final float minVolume = config.getMinOccluderVolume();
+        for (var intersection : visible) {
+            var bounds = intersection.bounds();
+            if (bounds != null && bounds.volume() > minVolume
+                && ++occluders >= HierarchicalOcclusionCuller.MIN_OCCLUDERS_FOR_ACTIVATION) {
+                log.debug("Activating the DSOC Z-buffer: {} occluders in the visible set", occluders);
+                occlusionCuller.forceActivate();
+                return;
+            }
+        }
     }
 
     /** Perform frustum culling with occlusion testing. */

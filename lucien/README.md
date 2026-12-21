@@ -45,7 +45,7 @@ com.hellblazer.luciferase.lucien/
 ├── internal/        4 classes   pools and helpers
 ├── migration/       1 class     index type conversion
 ├── neighbor/        3 classes   neighbour detection
-├── occlusion/      13 classes   DSOC
+├── occlusion/      13 classes   DSOC (doc/DSOC_CURRENT_STATUS.md has the measured status)
 ├── octree/          5 classes   Octree, MortonKey; internal/ has 1 more
 ├── prism/           9 classes   Prism and its helpers
 ├── profiler/        1 class     profiling

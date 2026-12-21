@@ -59,7 +59,8 @@ public class HierarchicalOcclusionCuller<Key extends SpatialKey<Key>, ID extends
     // and the Z-buffer activation must be thread-safe or two threads can both activate the Z-buffer,
     // the second discarding the first buffer's occluders (Luciferase-b3uz3).
     private final AtomicInteger occluderCount = new AtomicInteger(0);
-    private static final int MIN_OCCLUDERS_FOR_ACTIVATION = 3;
+    /** Occluders (visible entities above the minimum volume) a scene must show before the Z-buffer is allocated. */
+    static final int MIN_OCCLUDERS_FOR_ACTIVATION = 3;
     private static final int MIN_ENTITIES_FOR_ZBUFFER = 100;
     private volatile boolean zBufferActivated = false;
     
@@ -185,9 +186,7 @@ public class HierarchicalOcclusionCuller<Key extends SpatialKey<Key>, ID extends
      * End the current frame
      */
     public void endFrame() {
-        if (isZBufferActive()) {
-            zBuffer.updateHierarchy();
-        }
+        // The pyramid is current: renderOccluder rebuilds the cells its pixels touch as it writes them.
         statistics.endFrame();
     }
     

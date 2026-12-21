@@ -1,6 +1,6 @@
 # DSOC performance testing guide
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
 **Status**: Current
 **Owner**: Project Maintainers
 
@@ -11,6 +11,22 @@ by hand or through the `performance` Maven profile. This guide lists the tests, 
 contains. It gives no reference timings, because the tests depend on the host.
 
 ## The tests
+
+### Occlusion timing test (run in the weekly job, not disabled)
+
+- Class: `DsocOcclusionTimingTest` (`lucien/src/test/java/com/hellblazer/luciferase/lucien/occlusion/`), methods
+  `dsocAgainstTheStandardCullOnASceneWithOccluders` and `whereTheOcclusionPathSpendsItsTime`, both
+  `@Tag("performance")`. Run one with `mvn test -pl lucien -Dtest=DsocOcclusionTimingTest`.
+- The scene is `DsocOcclusionScene`: seeded slab occluders between the camera and the entities, on Octree, Tetree and
+  Prism, 1,000, 10,000 and 50,000 entities, 4, 16 and 48 occluders. Three copies of each index (standard cull, DSOC as
+  shipped, DSOC forced on) are timed in alternating windows and compared by the median of the paired ratios, the method
+  `DSOCPerformanceRegressionTest` uses for its frustum-culling case.
+- It prints the table and asserts only what the measurement needs (the occlusion path returned fewer entities than the
+  standard cull, so the scene occludes). It asserts no speed bound, because DSOC wins nowhere on the laptop the figures
+  were taken on; the figures are in [DSOC_CURRENT_STATUS.md](DSOC_CURRENT_STATUS.md). Add a bound where a win is
+  measured.
+- `DsocOcclusionCorrectnessTest` is the untagged half: it checks that DSOC never drops an entity that an independent
+  oracle calls visible.
 
 ### Basic performance tests
 

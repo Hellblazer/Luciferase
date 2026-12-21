@@ -131,19 +131,12 @@ public class DSOCPerformanceRegressionTest {
         assertTrue(denseSpeedup > 1.0 / ACCEPTABLE_OVERHEAD, 
             "DSOC should not degrade performance significantly in dense scenes");
         
-        // Test with occluded scene (heavy occlusion). Luciferase-4zf: relaxed from "> 1.5x" hard speedup to
-        // overhead-bounded. On fast hardware with small workloads (1000 entities, ~elapsed 0.7s) DSOC's setup +
-        // per-frame Z-buffer cost can exceed its savings even in a deliberately occluded scene. Print a NOTICE
-        // when the observed ratio is below the aspirational 1.5x so the regression is visible.
-        double occludedSpeedup = measureOccludedSceneSpeedup(index, 1000);
-        System.out.printf("%s occluded scene speedup: %.2fx%n", indexType, occludedSpeedup);
-        if (occludedSpeedup < 1.5) {
-            System.out.printf("  NOTICE: occluded speedup %.2fx below aspirational 1.5x — DSOC overhead "
-                              + "dominates on this hardware/workload (Luciferase-4zf).%n", occludedSpeedup);
-        }
-        assertTrue(occludedSpeedup > 1.0 / ACCEPTABLE_OVERHEAD,
-                   "DSOC should not degrade occluded-scene performance beyond " + ((ACCEPTABLE_OVERHEAD - 1) * 100)
-                   + "% overhead");
+        // The occluded scene is not measured here any more (Luciferase-8znoq.71). This test's occluded scene was never
+        // a scene with occluders: the "occluders" were inserted without bounds (so none had a volume above the
+        // occluder minimum) and the camera matrices were column-major where the Z-buffer reads row-major, so nothing
+        // occluded and DSOC ran behind its own safety net; the bound asserted on it was a bound on that net.
+        // DsocOcclusionTimingTest measures DSOC against the standard cull on a seeded scene with real occluders,
+        // and DsocOcclusionCorrectnessTest checks what DSOC culls against an independent visibility oracle.
     }
     
     @ParameterizedTest(name = "{0}")
@@ -410,31 +403,6 @@ public class DSOCPerformanceRegressionTest {
         return sorted[sorted.length / 2];
     }
     
-    /**
-     * Same pairing as {@link #measureFrustumCullingSpeedup} over the occluded scene (Luciferase-8znoq.71).
-     * <p>
-     * DSOC's occlusion path is entered only when the Z-buffer is already active ({@code DsocController.shouldSkipDSOC}
-     * and {@code frustumCullVisibleWithDSOC} both return the standard cull otherwise), and the Z-buffer is activated
-     * only from inside that path, so nothing here ever activates it: with {@code enableDSOC} alone this scene ran the
-     * standard cull on both sides (probe: dsocFrameCount 0, standardFrameCount 300, occludersRendered 0). The DSOC
-     * side therefore calls {@code forceZBufferActivation}, as {@code TetreeDSOCTest} does. That is skipped for the
-     * Prism: its occluded scene is unit scale, entities with no explicit bounds get a 0.1 box around the position,
-     * and {@code Frustum3D.intersectsAABB} throws on the negative minimum, so the DSOC path throws
-     * {@code IllegalArgumentException} there. The Prism figure is the standard cull on both sides.
-     * <p>
-     * Even forced, the scene does not occlude: the probe showed occludersRendered 0, entitiesOccluded 0 and all 1000
-     * entities visible, and the controller's shadow baseline measured DSOC at about 2.8x the standard cull on the
-     * Octree, which makes it skip DSOC after 5 samples (on the Tetree it auto-disables). The ratio is DSOC behind
-     * its own safety net.
-     */
-    private double measureOccludedSceneSpeedup(AbstractSpatialIndex<?, LongEntityID, String> index, 
-                                              int entityCount) {
-        var s = scaleOf(index);
-        return medianPairSpeedup(index, entityCount, idx -> populateOccludedScene(idx, entityCount),
-                                 createTestFrustum(s), new Point3f(0.5f * s, 0.5f * s, -2 * s),
-                                 !(index instanceof Prism));
-    }
-    
     private double measureEntityUpdateOverhead(AbstractSpatialIndex<?, LongEntityID, String> index,
                                              int entityCount, boolean visible) {
         clearIndex(index);
@@ -543,22 +511,6 @@ public class DSOCPerformanceRegressionTest {
                 getClusteredPosition(i, index) : 
                 getValidPosition(i, index);
             index.insert(new LongEntityID(i), pos, levelOf(index), "Entity" + i);
-        }
-    }
-    
-    private void populateOccludedScene(AbstractSpatialIndex<?, LongEntityID, String> index, int count) {
-        // Create large occluders in front
-        var s = scaleOf(index);
-        for (int i = 0; i < 10; i++) {
-            var pos = new Point3f((0.1f + i * 0.08f) * s, (0.1f + i * 0.08f) * s, 0.1f * s);
-            index.insert(new LongEntityID(i), pos, (byte) 5, "Occluder" + i);
-        }
-        
-        // Create many small entities behind
-        for (int i = 10; i < count; i++) {
-            var pos = getValidPosition(i, index);
-            pos.z = (0.7f + (i % 100) * 0.002f) * s; // Place behind occluders
-            index.insert(new LongEntityID(i), pos, (byte) 15, "Occluded" + i);
         }
     }
     

@@ -469,14 +469,9 @@ implements FrustumCullProvider<Key, ID, Content> {
     private FrustumIntersection<ID, Content> frustumAABBIntersection(Frustum3D frustum, Point3f cameraPosition,
                                                                      ID entityId, Content content,
                                                                      EntityBounds bounds) {
-        var minX = bounds.getMinX();
-        var minY = bounds.getMinY();
-        var minZ = bounds.getMinZ();
-        var maxX = bounds.getMaxX();
-        var maxY = bounds.getMaxY();
-        var maxZ = bounds.getMaxZ();
-        var completelyInside = frustum.containsAABB(minX, minY, minZ, maxX, maxY, maxZ);
-        var intersects = frustum.intersectsAABB(minX, minY, minZ, maxX, maxY, maxZ);
+        // The entity-bounds overloads: an entity's extent may cross zero (Luciferase-8znoq.71).
+        var completelyInside = frustum.contains(bounds);
+        var intersects = frustum.intersects(bounds);
         if (!intersects) {
             return null;
         }
