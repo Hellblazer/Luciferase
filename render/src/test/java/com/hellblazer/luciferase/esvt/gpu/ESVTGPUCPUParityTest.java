@@ -215,8 +215,8 @@ class ESVTGPUCPUParityTest {
         float fov = 40.0f;
         // The first four sit on no symmetry plane of the cube (x = y, y = z, x = z). The next three put the centre
         // columns of rays exactly in the plane x = z that two root tetrahedra share: before the barycentric bounds
-        // got a shared tolerance (MollerTrumboreIntersection.BOUNDARY_TOLERANCE) the kernel missed 2 to 13 of the
-        // 116 to 236 hits there, and in some views hit a different tetrahedron than the CPU reader did. They are far
+        // got a shared tolerance (MollerTrumboreIntersection.BOUNDARY_TOLERANCE) the kernel missed 0 to 13 of the
+        // 116 to 236 CPU hits in a view, and in some views hit a different tetrahedron than the CPU reader did. They are far
         // away, so they have few hits (the floor is lower). The last is inside the sphere: every ray starts inside a
         // leaf tetrahedron, and all three readers take that as a hit at t = 0.
         Vector3f[] cameras = { new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(-0.8f, 0.45f, 0.9f),

@@ -109,4 +109,61 @@ class MollerTrumboreIntersectionTest {
         assertTrue(hits > 1000, "the rays reach the tetrahedron often enough to mean something: " + hits);
         assertTrue(grazing > 4000);
     }
+
+    // ---- the barycentric slack of intersectTriangle (BOUNDARY_TOLERANCE, 1e-5) ----------------------------------
+
+    /** A ray down -z through (x, y, 1) at the triangle (0,0,0), (1,0,0), (0,1,0): there u = x and v = y. */
+    private static boolean hitsTriangleAt(float x, float y) {
+        var result = new MollerTrumboreIntersection.TriangleResult();
+        return MollerTrumboreIntersection.create().intersectTriangle(new Point3f(x, y, 1), new Vector3f(0, 0, -1),
+                                                                      V0, V1, V2, result);
+    }
+
+    private static final float INSIDE = 0.5e-5f;   // within the 1e-5 slack
+    private static final float OUTSIDE = 2e-5f;    // past it
+
+    @Test
+    void theSlackOnTheLowUBoundIsOneTolerance() {
+        assertTrue(hitsTriangleAt(-INSIDE, 0.3f), "u = -0.5e-5 is within the slack");
+        assertFalse(hitsTriangleAt(-OUTSIDE, 0.3f), "u = -2e-5 is past it");
+    }
+
+    @Test
+    void theSlackOnTheHighUBoundIsOneTolerance() {
+        assertTrue(hitsTriangleAt(1 + INSIDE, 0.0f), "u = 1 + 0.5e-5 is within the slack");
+        assertFalse(hitsTriangleAt(1 + OUTSIDE, 0.0f), "u = 1 + 2e-5 is past it");
+    }
+
+    @Test
+    void theSlackOnTheLowVBoundIsOneTolerance() {
+        assertTrue(hitsTriangleAt(0.3f, -INSIDE), "v = -0.5e-5 is within the slack");
+        assertFalse(hitsTriangleAt(0.3f, -OUTSIDE), "v = -2e-5 is past it");
+    }
+
+    @Test
+    void theSlackOnTheUPlusVBoundIsOneTolerance() {
+        assertTrue(hitsTriangleAt(0.6f, 0.4f + INSIDE), "u + v = 1 + 0.5e-5 is within the slack");
+        assertFalse(hitsTriangleAt(0.6f, 0.4f + OUTSIDE), "u + v = 1 + 2e-5 is past it");
+    }
+
+    @Test
+    void aPointWellInsideAndWellOutsideStillBehave() {
+        assertTrue(hitsTriangleAt(0.25f, 0.25f));
+        assertFalse(hitsTriangleAt(0.8f, 0.8f));
+        assertFalse(hitsTriangleAt(-0.1f, 0.3f));
+    }
+
+    @Test
+    void theOriginInsideSlackIsOneTolerance() {
+        // In the corner tetrahedron V0..V3 the barycentric coordinates of (x, y, z) are x, y, z and 1 - x - y - z; each of the four is tested (the last by a sum of 1 + slack)
+        assertTrue(MollerTrumboreIntersection.containsPoint(new Point3f(-INSIDE, 0.2f, 0.2f), V0, V1, V2, V3));
+        assertFalse(MollerTrumboreIntersection.containsPoint(new Point3f(-OUTSIDE, 0.2f, 0.2f), V0, V1, V2, V3));
+        assertTrue(MollerTrumboreIntersection.containsPoint(new Point3f(0.2f, -INSIDE, 0.2f), V0, V1, V2, V3));
+        assertFalse(MollerTrumboreIntersection.containsPoint(new Point3f(0.2f, -OUTSIDE, 0.2f), V0, V1, V2, V3));
+        assertTrue(MollerTrumboreIntersection.containsPoint(new Point3f(0.2f, 0.2f, -INSIDE), V0, V1, V2, V3));
+        assertFalse(MollerTrumboreIntersection.containsPoint(new Point3f(0.2f, 0.2f, -OUTSIDE), V0, V1, V2, V3));
+        assertTrue(MollerTrumboreIntersection.containsPoint(new Point3f(0.4f, 0.3f, 0.3f + INSIDE), V0, V1, V2, V3));
+        assertFalse(MollerTrumboreIntersection.containsPoint(new Point3f(0.4f, 0.3f, 0.3f + OUTSIDE), V0, V1, V2, V3));
+        assertTrue(MollerTrumboreIntersection.containsPoint(new Point3f(0.2f, 0.2f, 0.2f), V0, V1, V2, V3));
+    }
 }

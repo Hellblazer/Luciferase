@@ -20,6 +20,10 @@
 // ray in a plane two root tetrahedra share crosses a tetrahedron along edges, where u or v is 0 or u + v is 1
 #define BOUNDARY_TOLERANCE 1e-5f
 
+// Slack on the barycentric coordinates of the "origin is inside" test (pointInTetrahedron), the same as
+// MollerTrumboreIntersection.INSIDE_TOLERANCE.
+#define INSIDE_TOLERANCE 1e-5f
+
 // ============================================================================
 // DATA STRUCTURES
 // ============================================================================
@@ -363,7 +367,7 @@ TriangleHit intersectTriangle(float3 rayOrigin, float3 rayDir,
 // ============================================================================
 
 // True when p is inside the tetrahedron (v0..v3) or within rounding of its boundary: all four barycentric
-// coordinates are at least -1e-5.
+// coordinates are at least -INSIDE_TOLERANCE.
 bool pointInTetrahedron(float3 p, float3 v0, float3 v1, float3 v2, float3 v3) {
     float3 a = v1 - v0;
     float3 b = v2 - v0;
@@ -379,7 +383,7 @@ bool pointInTetrahedron(float3 p, float3 v0, float3 v1, float3 v2, float3 v3) {
     float l2 = dot(a, cross(d, c)) * inv;
     float l3 = dot(a, cross(b, d)) * inv;
     float l0 = 1.0f - l1 - l2 - l3;
-    return l0 >= -1e-5f && l1 >= -1e-5f && l2 >= -1e-5f && l3 >= -1e-5f;
+    return l0 >= -INSIDE_TOLERANCE && l1 >= -INSIDE_TOLERANCE && l2 >= -INSIDE_TOLERANCE && l3 >= -INSIDE_TOLERANCE;
 }
 
 // INTEGER-BASED tetrahedron intersection (avoids macOS OpenCL crash patterns)

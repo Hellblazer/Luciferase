@@ -46,11 +46,18 @@ public final class MollerTrumboreIntersection {
     /**
      * Slack on the barycentric bounds of a triangle hit. A ray that lies in a plane two root tetrahedra share crosses
      * a tetrahedron only along edges, where u or v is 0 or u + v is 1, and the CPU reader, the OpenCL kernel and the
-     * GLSL shader round those values differently: the exact bounds let the kernel miss where the CPU hit (up to 13 of
-     * 140 hits on a voxel sphere seen from (1.7, 2.2, 1.7)). The same constant is in the kernel and the shader
+     * GLSL shader round those values differently: with the exact bounds the kernel missed 0 to 13 of the 116 to 236 CPU hits in a view,
+     * and in some views hit a different tetrahedron than the CPU reader did. The same constant is in the kernel and the shader
      * (Luciferase-r8jrw).
      */
     static final float BOUNDARY_TOLERANCE = 1e-5f;
+
+    /**
+     * Slack on the barycentric coordinates of the "origin is inside" test ({@link #containsPoint}): a coordinate of
+     * -INSIDE_TOLERANCE still counts as inside. The same constant, with the same value, is in the kernel's and the
+     * shader's {@code pointInTetrahedron} (Luciferase-r8jrw).
+     */
+    static final float INSIDE_TOLERANCE = 1e-5f;
 
     /**
      * Result of a single triangle intersection test.
@@ -185,7 +192,7 @@ public final class MollerTrumboreIntersection {
 
     /**
      * True when {@code p} is inside the tetrahedron (v0..v3) or within rounding of its boundary: all four
-     * barycentric coordinates are at least -1e-5. The same test as the kernel's and the shader's
+     * barycentric coordinates are at least -{@link #INSIDE_TOLERANCE}. The same test as the kernel's and the shader's
      * {@code pointInTetrahedron}.
      */
     static boolean containsPoint(Point3f p, Point3f v0, Point3f v1, Point3f v2, Point3f v3) {
@@ -206,7 +213,7 @@ public final class MollerTrumboreIntersection {
         // a . (b x d)
         float l3 = (ax * (by * dz - bz * dy) + ay * (bz * dx - bx * dz) + az * (bx * dy - by * dx)) * inv;
         float l0 = 1.0f - l1 - l2 - l3;
-        return l0 >= -1e-5f && l1 >= -1e-5f && l2 >= -1e-5f && l3 >= -1e-5f;
+        return l0 >= -INSIDE_TOLERANCE && l1 >= -INSIDE_TOLERANCE && l2 >= -INSIDE_TOLERANCE && l3 >= -INSIDE_TOLERANCE;
     }
 
     /**

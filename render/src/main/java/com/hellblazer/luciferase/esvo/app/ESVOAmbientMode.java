@@ -56,6 +56,29 @@ public class ESVOAmbientMode {
         }
     }
     
+    /** The level of the voxels the AO octree is built from. */
+    static int aoLevel(int numLevels) {
+        return Math.min(numLevels - 1, 3);
+    }
+
+    /**
+     * The AO tree of the voxels, at {@code level}, that contain {@code points} (octree space [0,1]), built by
+     * {@link OctreeBuilder} and read by {@link ESVOTraversal} in the one layout; empty when there are no points.
+     */
+    static ESVOTraversal.Tree buildTree(List<Vector3f> points, int level) {
+        int resolution = 1 << level;
+        var voxels = new java.util.LinkedHashSet<com.hellblazer.luciferase.geometry.Point3i>();
+        for (var point : points) {
+            int x = Math.max(0, Math.min(resolution - 1, (int) (point.x * resolution)));
+            int y = Math.max(0, Math.min(resolution - 1, (int) (point.y * resolution)));
+            int z = Math.max(0, Math.min(resolution - 1, (int) (point.z * resolution)));
+            voxels.add(new com.hellblazer.luciferase.geometry.Point3i(x, y, z));
+        }
+        try (var builder = new OctreeBuilder(level)) {
+            return ESVOTraversal.Tree.of(builder.buildFromVoxels(new ArrayList<>(voxels), level));
+        }
+    }
+
     /**
      * Complete ambient occlusion computation pipeline
      */
@@ -69,7 +92,7 @@ public class ESVOAmbientMode {
         
         // Mesh data
         private MeshData meshData;
-        private ESVONode[] octreeNodes;
+        private ESVOTraversal.Tree octreeNodes;
         
         public AmbientOcclusionProcessor(ESVOCommandLine.Config config) {
             this.config = config;
@@ -200,61 +223,16 @@ public class ESVOAmbientMode {
         }
         
         private void buildOctree() {
-            // For AO computation, we need an octree of the mesh geometry
-            // This is a simplified version - in practice would use existing octree building
-            var builder = new OctreeBuilder(config.numLevels);
-            
-            // Voxelize triangles into the octree
+            // For AO computation, we need an octree of the mesh geometry: the voxels the triangles' vertices fall in
+            var points = new ArrayList<Vector3f>();
             for (var triangle : meshData.triangles) {
-                voxelizeTriangle(builder, triangle);
+                points.add(meshData.vertices.get(triangle.v0));
+                points.add(meshData.vertices.get(triangle.v1));
+                points.add(meshData.vertices.get(triangle.v2));
             }
+            octreeNodes = buildTree(points, aoLevel(config.numLevels));
             
-            // Serialize to get nodes array (simplified)
-            var buffer = java.nio.ByteBuffer.allocate(1024 * 1024);
-            builder.serialize(buffer);
-            
-            // Create simple node structure for AO rays
-            octreeNodes = createSimpleOctreeNodes();
-            
-            System.out.println("Built octree acceleration structure");
-        }
-        
-        private void voxelizeTriangle(OctreeBuilder builder, Triangle triangle) {
-            // Simplified triangle voxelization
-            var v0 = meshData.vertices.get(triangle.v0);
-            var v1 = meshData.vertices.get(triangle.v1);
-            var v2 = meshData.vertices.get(triangle.v2);
-            
-            // Add voxels at triangle vertices (simplified approach)
-            addVoxelForPoint(builder, v0);
-            addVoxelForPoint(builder, v1);
-            addVoxelForPoint(builder, v2);
-        }
-        
-        private void addVoxelForPoint(OctreeBuilder builder, Vector3f point) {
-            // Convert to voxel coordinates and add
-            int level = Math.min(config.numLevels - 1, 3);
-            int resolution = 1 << level;
-            
-            int x = Math.max(0, Math.min(resolution - 1, (int)(point.x * resolution)));
-            int y = Math.max(0, Math.min(resolution - 1, (int)(point.y * resolution)));
-            int z = Math.max(0, Math.min(resolution - 1, (int)(point.z * resolution)));
-            
-            builder.addVoxel(x, y, z, level, 1.0f);
-        }
-        
-        private ESVONode[] createSimpleOctreeNodes() {
-            // Create minimal octree structure for AO ray casting
-            // In practice, would use the full octree building pipeline
-            var nodes = new ESVONode[8]; // Root + 7 children
-            
-            for (int i = 0; i < nodes.length; i++) {
-                nodes[i] = new ESVONode();
-                nodes[i].setNonLeafMask(i == 0 ? 0xFF : 0x00); // Root has children, others are leaves
-                nodes[i].setChildPointer(i == 0 ? 1 : 0);
-            }
-            
-            return nodes;
+            System.out.printf("Built octree acceleration structure: %d nodes%n", octreeNodes.nodes().length);
         }
         
         private float[] computeAOValues() throws InterruptedException {
@@ -314,7 +292,7 @@ public class ESVOAmbientMode {
                 ray.originSize = 0.001f;
                 
                 // Cast ray using ESVO traversal
-                var result = ESVOTraversal.castRay(ray, octreeNodes, 0);
+                var result = ESVOTraversal.castRay(ray, octreeNodes);
                 
                 if (result.hit && result.t < aoRadius) {
                     hits++;

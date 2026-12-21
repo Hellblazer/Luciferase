@@ -31,8 +31,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * Source pins for the cube root in the GPU readers (Luciferase-r8jrw). Headless: no GPU, no OpenCL, no GL.
  *
  * <p>The OpenCL kernel runs only where there is a GPU, and the GLSL shader is compiled by glslangValidator in the
- * "GPU Shader Validation" workflow and has not been executed on any machine for this change (this laptop has GL 4.1,
- * and the compute shader needs 4.3). What can be checked without running either is that the text they carry means
+ * "GPU Shader Validation" workflow, which also runs it under Mesa software GL 4.5 in a best-effort step (this laptop
+ * has GL 4.1, and the compute shader needs 4.3). What can be checked without running either is that the text they carry means
  * what the CPU reader means. These tests parse the cube-root table and the Bey child cases out of both sources and
  * evaluate them against {@link ESVTChildGeometry}, and pin the structure that carries the vertices through the
  * traversal. They fail if a source is edited back to a single root, to the scaled child formula, or to an order of
@@ -178,6 +178,59 @@ class ESVTCubeRootSourcePinTest {
         var shader = squash(compSource);
         assertTrue(shader.contains("hitCount == 1 && result.exitFace >= 0 && result.tExit > 0.0 && pointInTetrahedron("));
         assertEquals(4, shader.split("hitCount\\+\\+;", -1).length - 1, "one count for each face of the tetrahedron");
+    }
+
+    @Test
+    void theBoundaryToleranceIsTheSameInTheCpuReaderTheKernelAndTheShader() throws Exception {
+        // A ray in the plane two root tetrahedra share crosses a tetrahedron along edges, where the barycentric u and v
+        // are exactly 0 or 1 and float rounding decides. The three readers give the same answer there only while they
+        // allow the same slack, so the three values are pinned to each other, and each source must apply it to both
+        // bounds. The kernel and shader values are read out of their text; the CPU value by reflection.
+        var field = com.hellblazer.luciferase.esvt.traversal.MollerTrumboreIntersection.class
+                                                                                      .getDeclaredField("BOUNDARY_TOLERANCE");
+        field.setAccessible(true);
+        float cpu = field.getFloat(null);
+
+        var kernel = Pattern.compile("#define BOUNDARY_TOLERANCE ([0-9.eE+-]+)f").matcher(clSource);
+        assertTrue(kernel.find(), "the kernel defines BOUNDARY_TOLERANCE");
+        var shader = Pattern.compile("const float BOUNDARY_TOLERANCE = ([0-9.eE+-]+);").matcher(compSource);
+        assertTrue(shader.find(), "the shader declares BOUNDARY_TOLERANCE");
+
+        assertEquals(1e-5f, cpu, 0f, "the CPU value");
+        assertEquals(cpu, Float.parseFloat(kernel.group(1)), 0f, "the kernel value");
+        assertEquals(cpu, Float.parseFloat(shader.group(1)), 0f, "the shader value");
+
+        var cl = squash(clSource);
+        assertTrue(cl.contains("u < -BOUNDARY_TOLERANCE || u > 1.0f + BOUNDARY_TOLERANCE"));
+        assertTrue(cl.contains("v < -BOUNDARY_TOLERANCE || u + v > 1.0f + BOUNDARY_TOLERANCE"));
+        var comp = squash(compSource);
+        assertTrue(comp.contains("u < -BOUNDARY_TOLERANCE || u > 1.0 + BOUNDARY_TOLERANCE"));
+        assertTrue(comp.contains("v < -BOUNDARY_TOLERANCE || u + v > 1.0 + BOUNDARY_TOLERANCE"));
+    }
+
+    @Test
+    void theOriginInsideToleranceIsTheSameInTheCpuReaderTheKernelAndTheShader() throws Exception {
+        // The "origin is inside" test (a single forward hit is a hit at t = 0 only when the origin is inside) has its
+        // own slack on the barycentric coordinates. A value of -1e-5 written out in three places could drift in one;
+        // each copy is now a named constant, and the three values and their uses are pinned.
+        var field = com.hellblazer.luciferase.esvt.traversal.MollerTrumboreIntersection.class
+                                                                                      .getDeclaredField("INSIDE_TOLERANCE");
+        field.setAccessible(true);
+        float cpu = field.getFloat(null);
+
+        var kernel = Pattern.compile("#define INSIDE_TOLERANCE ([0-9.eE+-]+)f").matcher(clSource);
+        assertTrue(kernel.find(), "the kernel defines INSIDE_TOLERANCE");
+        var shader = Pattern.compile("const float INSIDE_TOLERANCE = ([0-9.eE+-]+);").matcher(compSource);
+        assertTrue(shader.find(), "the shader declares INSIDE_TOLERANCE");
+
+        assertEquals(1e-5f, cpu, 0f, "the CPU value");
+        assertEquals(cpu, Float.parseFloat(kernel.group(1)), 0f, "the kernel value");
+        assertEquals(cpu, Float.parseFloat(shader.group(1)), 0f, "the shader value");
+
+        var use = "l0 >= -INSIDE_TOLERANCE && l1 >= -INSIDE_TOLERANCE && l2 >= -INSIDE_TOLERANCE && l3 >= -INSIDE_TOLERANCE;";
+        assertTrue(squash(clSource).contains(use), "the kernel applies it to all four coordinates");
+        assertTrue(squash(compSource).contains(use), "the shader applies it to all four coordinates");
+        // The CPU copy is run at the boundary by MollerTrumboreIntersectionTest.theOriginInsideSlackIsOneTolerance
     }
 
     private static String squash(String source) {
