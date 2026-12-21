@@ -113,7 +113,15 @@ public class ESVTBuildMode {
             var inputType = detectInputType(inputPath);
             progress("Input type: " + inputType);
             var loadStart = clock.nanoTime();
-            var loaded = ModelLoader.load(inputPath, config.gridResolution);
+            ModelLoader.Loaded loaded;
+            try {
+                loaded = ModelLoader.load(inputPath, config.gridResolution);
+            } catch (OutOfMemoryError oom) {
+                error("Out of memory reading " + inputPath + " at grid " + config.gridResolution
+                      + "; lower --grid-resolution");
+                printFooter(false);
+                return 1;
+            }
             var loadTimeMs = (clock.nanoTime() - loadStart) / 1_000_000.0;
             var voxels = loaded.model().voxels();
             if (loaded.fromMesh()) {

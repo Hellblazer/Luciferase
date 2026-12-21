@@ -125,6 +125,29 @@ class ESVTStructureValidatorTest {
         assertFalse(errors.isEmpty(), "Invalid leaf mask should produce error");
     }
 
+    /**
+     * The build command used to write nodes whose child pointers ran past the array and the default validator called
+     * them valid, because "valid" was {@code !strictMode || totalErrors == 0} (Luciferase-r8jrw). Pointer errors make a
+     * structure invalid in the default mode and in the strict one.
+     */
+    @Test
+    void testPointerErrorsMakeTheStructureInvalidInEveryMode() {
+        var nodes = new ESVTNodeUnified[10];
+        for (int i = 0; i < nodes.length; i++) {
+            nodes[i] = new ESVTNodeUnified((byte) (i % 6));
+            nodes[i].setChildMask(0xFF);
+            nodes[i].setChildPtr(1000);   // far beyond the 10 nodes
+        }
+        var data = new ESVTData(nodes, new int[0], new int[0], 0, 4, 5, 5, 0, null);
+
+        var byDefault = new ESVTStructureValidator().validate(data);
+        assertTrue(byDefault.pointerErrors() > 0, "the pointers are reported");
+        assertFalse(byDefault.valid(), "and the default mode calls the structure invalid");
+        var strict = new ESVTStructureValidator(ESVTStructureValidator.Config.strictConfig()).validate(data);
+        assertFalse(strict.valid());
+        assertEquals(byDefault.pointerErrors(), strict.pointerErrors());
+    }
+
     @Test
     void testStrictModeConfig() {
         var strictValidator = new ESVTStructureValidator(
