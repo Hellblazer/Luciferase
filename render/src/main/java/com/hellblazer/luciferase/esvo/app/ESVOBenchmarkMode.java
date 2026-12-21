@@ -1,7 +1,6 @@
 package com.hellblazer.luciferase.esvo.app;
 
 import com.hellblazer.luciferase.common.time.Clock;
-import com.hellblazer.luciferase.esvo.core.ESVONode;
 import com.hellblazer.luciferase.esvo.core.ESVORay;
 import com.hellblazer.luciferase.esvo.core.ESVOTraversal;
 import com.hellblazer.luciferase.esvo.core.ESVOResult;
@@ -60,7 +59,7 @@ public class ESVOBenchmarkMode {
             // Phase 1: Load octree
             System.out.println("Phase 1: Loading octree...");
             var octreeNodes = loadOctree(config.inputFile);
-            System.out.printf("Loaded octree: %,d nodes%n", octreeNodes.length);
+            System.out.printf("Loaded octree: %,d nodes%n", octreeNodes.nodes().length);
             
             // Phase 2: Load camera paths
             System.out.println("\nPhase 2: Loading camera paths...");
@@ -130,7 +129,7 @@ public class ESVOBenchmarkMode {
         }
     }
     
-    private static ESVONode[] loadOctree(String inputFile) throws IOException {
+    static ESVOTraversal.Tree loadOctree(String inputFile) throws IOException {
         var reader = new OctreeReader();
         return reader.readOctree(inputFile);
     }
@@ -263,7 +262,7 @@ public class ESVOBenchmarkMode {
         return results;
     }
     
-    private static StressTestResults executeStressTests(BenchmarkFramework benchmark, ESVONode[] octreeNodes, 
+    private static StressTestResults executeStressTests(BenchmarkFramework benchmark, ESVOTraversal.Tree octreeNodes, 
                                                       ESVOCommandLine.Config config, Clock clock) {
         var results = new StressTestResults();
         
@@ -286,7 +285,7 @@ public class ESVOBenchmarkMode {
         return results;
     }
     
-    private static StressTestResult executeRandomRayTest(ESVONode[] octreeNodes, int numRays, Clock clock) {
+    private static StressTestResult executeRandomRayTest(ESVOTraversal.Tree octreeNodes, int numRays, Clock clock) {
         var random = ThreadLocalRandom.current();
         var startTime = clock.nanoTime();
         
@@ -304,7 +303,7 @@ public class ESVOBenchmarkMode {
                 random.nextFloat() * 2.0f - 1.0f
             );
             
-            var result = ESVOTraversal.castRay(ray, octreeNodes, 0);
+            var result = ESVOTraversal.castRay(ray, octreeNodes);
             if (result.hit) {
                 hits++;
             }
@@ -323,7 +322,7 @@ public class ESVOBenchmarkMode {
         );
     }
     
-    private static StressTestResult executeCoherentRayTest(ESVONode[] octreeNodes, int numRays, Clock clock) {
+    private static StressTestResult executeCoherentRayTest(ESVOTraversal.Tree octreeNodes, int numRays, Clock clock) {
         var startTime = clock.nanoTime();
         
         int hits = 0;
@@ -345,7 +344,7 @@ public class ESVOBenchmarkMode {
                     1.0f
                 );
                 
-                var result = ESVOTraversal.castRay(ray, octreeNodes, 0);
+                var result = ESVOTraversal.castRay(ray, octreeNodes);
                 if (result.hit) {
                     hits++;
                 }
@@ -366,7 +365,7 @@ public class ESVOBenchmarkMode {
         );
     }
     
-    private static StressTestResult executeWorstCaseTest(ESVONode[] octreeNodes, int numRays, Clock clock) {
+    private static StressTestResult executeWorstCaseTest(ESVOTraversal.Tree octreeNodes, int numRays, Clock clock) {
         var startTime = clock.nanoTime();
         
         int hits = 0;
@@ -379,7 +378,7 @@ public class ESVOBenchmarkMode {
                 0.999f, 0.001f, 0.001f // Nearly horizontal
             );
             
-            var result = ESVOTraversal.castRay(ray, octreeNodes, 0);
+            var result = ESVOTraversal.castRay(ray, octreeNodes);
             if (result.hit) {
                 hits++;
             }
@@ -398,18 +397,18 @@ public class ESVOBenchmarkMode {
         );
     }
     
-    private static StressTestResult executeMemoryBandwidthTest(ESVONode[] octreeNodes, Clock clock) {
+    private static StressTestResult executeMemoryBandwidthTest(ESVOTraversal.Tree octreeNodes, Clock clock) {
         var startTime = clock.nanoTime();
         
         long totalReads = 0;
         
         // Sequential memory access pattern
         for (int pass = 0; pass < 10; pass++) {
-            for (var node : octreeNodes) {
+            for (var node : octreeNodes.nodes()) {
                 // Simulate memory reads
-                int validMask = node.getValidMask();
-                int nonLeafMask = node.getNonLeafMask();
-                int childPointer = node.getChildPointer();
+                int childMask = node.getChildMask();
+                int leafMask = node.getLeafMask();
+                int childPointer = node.getChildPtr();
                 totalReads += 3; // Simulate 3 memory reads per node
             }
         }
@@ -561,38 +560,13 @@ public class ESVOBenchmarkMode {
         }
     }
     
-    private static ESVONode[] convertFromOctreeData(com.hellblazer.luciferase.esvo.core.ESVOOctreeData octreeData) {
-        int nodeCount = octreeData.getNodeCount();
-        var nodes = new ESVONode[nodeCount];
-        
-        int[] indices = octreeData.getNodeIndices();
-        for (int i = 0; i < indices.length; i++) {
-            var octreeNode = octreeData.getNode(indices[i]);
-            if (octreeNode != null) {
-                // Convert ESVONodeUnified to ESVONode
-                var esvoNode = new ESVONode();
-                esvoNode.setNonLeafMask(octreeNode.getChildMask() & 0xFF);
-                esvoNode.setContourMask(octreeNode.getContourMask());
-                esvoNode.setChildPointer(octreeNode.getChildPtr());
-                nodes[i] = esvoNode;
-            } else {
-                nodes[i] = new ESVONode(); // Create empty node
-            }
-        }
-        
-        System.out.printf("Converted octree data to %d ESVONodes for benchmarking%n", nodeCount);
-        return nodes;
-    }
-    
     // Placeholder classes that would be implemented elsewhere
     private static class OctreeReader {
-        ESVONode[] readOctree(String filename) throws IOException {
-            // Use real deserializer to read octree file
+        ESVOTraversal.Tree readOctree(String filename) throws IOException {
+            // Use real deserializer to read octree file; the reader takes its nodes and far pointers as they are
             var deserializer = new com.hellblazer.luciferase.esvo.io.ESVODeserializer();
             var octreeData = deserializer.deserialize(new File(filename).toPath());
-            
-            // Convert ESVOOctreeData to ESVONode array
-            return convertFromOctreeData(octreeData);
+            return ESVOTraversal.Tree.of(octreeData);
         }
     }
     
@@ -614,10 +588,10 @@ public class ESVOBenchmarkMode {
     
     private static class BenchmarkFramework {
         private final ESVOCommandLine.Config config;
-        private final ESVONode[] nodes;
+        private final ESVOTraversal.Tree nodes;
         private final Clock clock;
         
-        BenchmarkFramework(ESVOCommandLine.Config config, ESVONode[] nodes, Clock clock) {
+        BenchmarkFramework(ESVOCommandLine.Config config, ESVOTraversal.Tree nodes, Clock clock) {
             this.config = config;
             this.nodes = nodes;
             this.clock = Objects.requireNonNull(clock, "clock cannot be null");
@@ -637,7 +611,7 @@ public class ESVOBenchmarkMode {
                     var ray = generateRayThroughPixel(position, x, y, width, height);
                     
                     // Perform ray traversal on octree using ESVOTraversal
-                    var result = ESVOTraversal.castRay(ray, nodes, 0);
+                    var result = ESVOTraversal.castRay(ray, nodes);
                     
                     if (result.hit) {
                         hits++;

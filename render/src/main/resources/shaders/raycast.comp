@@ -47,51 +47,52 @@ struct Ray {
     float orig_sz;    // Screen-space size at ray origin
     float dir_sz;     // Screen-space size change per unit distance
     float tmin;
-    float tmax;
 };
 
 /**
- * Generate ray for pixel - CRITICAL: Must transform to octree space [0,1]!
+ * Generate ray for pixel, in octree space [0,1].
  *
- * BUG FIX #2: Missing Coordinate Space Transformation
- * Original code generated rays in world space but octree requires [0,1] coordinate space.
- * This transformation is ESSENTIAL or ray intersections will be completely wrong.
+ * The ray runs from the pixel's point on the near plane (t = 0) to its point on the far plane (t = 1), as in the
+ * Laine-Karras reference, which clamps the active span to t <= 1. The direction is therefore NOT normalized: its
+ * length is the distance between the two planes, so the far plane is where the span ends, and a camera more than
+ * one unit from the octree still reaches it. (Before Luciferase-r8jrw the direction was normalized, and the span
+ * stopped one unit after the near plane.)
+ *
+ * orig_sz is the footprint of one pixel at the near plane in octree units, and dir_sz the growth of that footprint
+ * over the whole ray, so that tc_max * dir_sz + orig_sz in castRay is the footprint at parameter tc_max.
  */
 Ray generateRay(ivec2 pixel) {
-    // Convert pixel to normalized device coordinates
-    vec2 ndc = (vec2(pixel) + 0.5) / vec2(imageSize(outputImage)) * 2.0 - 1.0;
-    
-    // Generate ray in world space
-    vec4 nearPoint = inverse(camera.projMatrix * camera.viewMatrix) * vec4(ndc, -1.0, 1.0);
-    vec4 farPoint = inverse(camera.projMatrix * camera.viewMatrix) * vec4(ndc, 1.0, 1.0);
-    
+    vec2 size = vec2(imageSize(outputImage));
+    // Pixel centre and the centre of the next pixel in x, in normalized device coordinates
+    vec2 ndc  = (vec2(pixel) + 0.5) / size * 2.0 - 1.0;
+    vec2 ndcX = ndc + vec2(2.0 / size.x, 0.0);
+
+    mat4 invViewProj = inverse(camera.projMatrix * camera.viewMatrix);
+    // World space to octree space: undo octreeToObject after objectToWorld
+    mat4 worldToOctree = inverse(camera.octreeToObject) * inverse(camera.objectToWorld);
+
+    vec4 nearPoint = invViewProj * vec4(ndc, -1.0, 1.0);
+    vec4 farPoint = invViewProj * vec4(ndc, 1.0, 1.0);
+    vec4 nearPointX = invViewProj * vec4(ndcX, -1.0, 1.0);
+    vec4 farPointX = invViewProj * vec4(ndcX, 1.0, 1.0);
     nearPoint /= nearPoint.w;
     farPoint /= farPoint.w;
-    
-    vec3 worldOrigin = nearPoint.xyz;
-    vec3 worldDirection = normalize(farPoint.xyz - nearPoint.xyz);
-    
-    // CRITICAL: Transform to octree coordinate space [0, 1]
-    // This is the missing transformation that causes complete rendering failure!
-    mat4 worldToOctree = inverse(camera.octreeToObject) * inverse(camera.objectToWorld);
-    
-    // Transform ray origin to octree space
-    vec4 octreeOrigin = worldToOctree * vec4(worldOrigin, 1.0);
-    // Transform ray direction to octree space (no translation for direction)
-    vec4 octreeDirection = worldToOctree * vec4(worldDirection, 0.0);
-    
+    nearPointX /= nearPointX.w;
+    farPointX /= farPointX.w;
+
+    vec3 octreeNear = (worldToOctree * vec4(nearPoint.xyz, 1.0)).xyz;
+    vec3 octreeFar = (worldToOctree * vec4(farPoint.xyz, 1.0)).xyz;
+
     Ray ray;
-    ray.origin = octreeOrigin.xyz;
-    ray.direction = normalize(octreeDirection.xyz);
-    
-    // Initialize screen-space size for LOD calculation
-    float pixelSize = 2.0 / float(imageSize(outputImage).x);
-    vec3 pixelDelta = (worldToOctree * vec4(pixelSize, 0.0, 0.0, 0.0)).xyz;
-    ray.orig_sz = length(pixelDelta);
-    ray.dir_sz = ray.orig_sz;
-    
+    ray.origin = octreeNear;
+    ray.direction = octreeFar - octreeNear;
+
+    float nearSize = length((worldToOctree * vec4(nearPointX.xyz, 1.0)).xyz - octreeNear);
+    float farSize = length((worldToOctree * vec4(farPointX.xyz, 1.0)).xyz - octreeFar);
+    ray.orig_sz = nearSize;
+    ray.dir_sz = farSize - nearSize;
+
     ray.tmin = 0.0;
-    ray.tmax = 1.0;
     return ray;
 }
 
@@ -101,14 +102,16 @@ Ray generateRay(ivec2 pixel) {
  * BUG FIX #1: POP Operation Double-Stack-Read
  * BUG FIX #2: Missing Coordinate Space Transformation (in generateRay)
  * BUG FIX #3: Iteration Limit Always Active
+ *
+ * Returns true on a hit and false on a miss (the ray leaves the octree, or the iteration limit is reached).
  */
-void castRay(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal) {
+bool castRay(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal) {
     float epsilon = EPSILON;
     
     // Avoid division by zero in ray direction
-    if (abs(ray.direction.x) < epsilon) ray.direction.x = sign(ray.direction.x) * epsilon;
-    if (abs(ray.direction.y) < epsilon) ray.direction.y = sign(ray.direction.y) * epsilon;
-    if (abs(ray.direction.z) < epsilon) ray.direction.z = sign(ray.direction.z) * epsilon;
+    if (abs(ray.direction.x) < epsilon) ray.direction.x = (ray.direction.x < 0.0 ? -epsilon : epsilon);
+    if (abs(ray.direction.y) < epsilon) ray.direction.y = (ray.direction.y < 0.0 ? -epsilon : epsilon);
+    if (abs(ray.direction.z) < epsilon) ray.direction.z = (ray.direction.z < 0.0 ? -epsilon : epsilon);
     
     // Precompute ray coefficients for octree space [0, 1]
     float tx_coef = 1.0 / -abs(ray.direction.x);
@@ -127,13 +130,15 @@ void castRay(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal) {
 
     // Initialize t-span for octree box [0, 1]
     float t_min = max(max(1.0 * tx_coef - tx_bias, 1.0 * ty_coef - ty_bias), 1.0 * tz_coef - tz_bias);
-    float t_max = min(min(tx_coef - tx_bias, ty_coef - ty_bias), tz_coef - tz_bias);
+    // The span ends where the ray leaves the box [0,1]: the exit is at coordinate 0 in the mirrored frame (the
+    // coefficients are negative), as in ESVOTraversal.castRay. This line
+    // used the entry expression of t_min, so t_max == t_min and the span was empty for every ray.
+    float t_max = min(min(0.0 * tx_coef - tx_bias, 0.0 * ty_coef - ty_bias), 0.0 * tz_coef - tz_bias);
     float h = t_max;  // Push optimization tracker
     t_min = max(t_min, 0.0);
     t_max = min(t_max, 1.0);
     
     // Initialize traversal state
-    int stackPtr = 0;
     int threadIdx = int(gl_LocalInvocationIndex);
     int stackBase = threadIdx * CAST_STACK_DEPTH;
     
@@ -153,6 +158,7 @@ void castRay(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal) {
     
     // BUG FIX #3: Conditional iteration limit (like C++)
     int iter = 0;
+    bool hit = false;
     
     // Main traversal loop - CRITICAL: iteration limit only active if MAX_RAYCAST_ITERATIONS > 0
     while (scale < CAST_STACK_DEPTH && (MAX_RAYCAST_ITERATIONS == 0 || iter < MAX_RAYCAST_ITERATIONS)) {
@@ -206,6 +212,7 @@ void castRay(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal) {
             // Check if we should terminate (voxel small enough for screen space)
             float ray_size = tc_max * ray.dir_sz + ray.orig_sz;
             if (ray_size >= scale_exp2) {
+                hit = true;
                 break; // Hit voxel - it's small enough to be visible
             }
 
@@ -228,14 +235,16 @@ void castRay(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal) {
                 // The CUDA reference stores non-leaf=1 and descends on set; with the Java
                 // encoder we terminate on set instead. Fix: Luciferase-7stji (Luciferase-0bn1q).
                 if ((childMasks & 0x0080u) != 0u) {
+                    hit = true;
                     break; // leaf voxel hit at t_min
                 }
 
-                // PUSH - Save parent on stack (with optimization to avoid redundant pushes)
-                if (tc_max < h && stackPtr < CAST_STACK_DEPTH - 1) {
-                    stack_nodes[stackBase + stackPtr] = parentIdx;
-                    stack_tmax[stackBase + stackPtr] = t_max;
-                    stackPtr++;
+                // PUSH - Save parent on stack (with optimization to avoid redundant pushes). The stack is indexed
+                // by scale, as the reference's is: the pop below reads the entry of the scale it climbs to. This
+                // wrote at a depth counter, so the pop read an entry that was never written for that scale.
+                if (tc_max < h) {
+                    stack_nodes[stackBase + scale] = parentIdx;
+                    stack_tmax[stackBase + scale] = t_max;
                 }
                 h = tc_max;
                 
@@ -294,10 +303,16 @@ void castRay(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal) {
         // POP if necessary
         if ((idx & step_mask) != 0u) {
             // BUG FIX #1: Calculate scale FIRST, then do SINGLE stack read
+            // The bit tricks below are the CUDA reference's, written for an octree at [1,2): there the mantissa of a
+            // position is its fraction of the octree, so the highest bit in which pos and pos + scale_exp2 differ
+            // is the level of the common ancestor, and a step out of the octree flips the exponent (scale 23).
+            // This shader keeps the octree at [0,1], where the exponent of a position changes with its value and a
+            // negative position has the sign bit set: the tricks gave the wrong level for every pop and so the rays
+            // lost voxels behind the first one they left. They run on pos + 1.0, which is the reference's frame.
             uint differing_bits = 0u;
-            if ((step_mask & 1u) != 0u) differing_bits |= floatBitsToUint(pos.x) ^ floatBitsToUint(pos.x + scale_exp2);
-            if ((step_mask & 2u) != 0u) differing_bits |= floatBitsToUint(pos.y) ^ floatBitsToUint(pos.y + scale_exp2);
-            if ((step_mask & 4u) != 0u) differing_bits |= floatBitsToUint(pos.z) ^ floatBitsToUint(pos.z + scale_exp2);
+            if ((step_mask & 1u) != 0u) differing_bits |= floatBitsToUint(pos.x + 1.0) ^ floatBitsToUint(pos.x + 1.0 + scale_exp2);
+            if ((step_mask & 2u) != 0u) differing_bits |= floatBitsToUint(pos.y + 1.0) ^ floatBitsToUint(pos.y + 1.0 + scale_exp2);
+            if ((step_mask & 4u) != 0u) differing_bits |= floatBitsToUint(pos.z + 1.0) ^ floatBitsToUint(pos.z + 1.0 + scale_exp2);
             
             // CRITICAL: Calculate scale from highest bit position (matches C++)
             scale = (floatBitsToInt(float(differing_bits)) >> 23) - 127;
@@ -311,12 +326,12 @@ void castRay(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal) {
             t_max = stack_tmax[stackBase + scale];
             
             // Round cube position and extract child slot index
-            int shx = floatBitsToInt(pos.x) >> scale;
-            int shy = floatBitsToInt(pos.y) >> scale;
-            int shz = floatBitsToInt(pos.z) >> scale;
-            pos.x = intBitsToFloat(shx << scale);
-            pos.y = intBitsToFloat(shy << scale);
-            pos.z = intBitsToFloat(shz << scale);
+            int shx = floatBitsToInt(pos.x + 1.0) >> scale;
+            int shy = floatBitsToInt(pos.y + 1.0) >> scale;
+            int shz = floatBitsToInt(pos.z + 1.0) >> scale;
+            pos.x = intBitsToFloat(shx << scale) - 1.0;
+            pos.y = intBitsToFloat(shy << scale) - 1.0;
+            pos.z = intBitsToFloat(shz << scale) - 1.0;
             idx = (shx & 1) | ((shy & 1) << 1) | ((shz & 1) << 2);
             
             // Reset push optimization to prevent same parent being stored again
@@ -327,22 +342,32 @@ void castRay(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal) {
         }
     }
     
-    // Calculate hit point
+    // Undo the octant mirroring of the voxel position: in a mirrored axis the voxel [pos, pos + size) is
+    // [1 - size - pos, 1 - pos) in octree space (as in ESVOTraversal.castRay)
+    if ((octantMask & 1) == 0) pos.x = 1.0 - scale_exp2 - pos.x;
+    if ((octantMask & 2) == 0) pos.y = 1.0 - scale_exp2 - pos.y;
+    if ((octantMask & 4) == 0) pos.z = 1.0 - scale_exp2 - pos.z;
+
     hitPoint = ray.origin + ray.direction * t_min;
-    
-    // Calculate normal from voxel face intersection
+    hitNormal = vec3(0.0);
+    if (!hit) {
+        return false;
+    }
+
+    // Normal from the voxel face the hit point is closest to
     vec3 voxelCenter = pos + vec3(scale_exp2 * 0.5);
     vec3 toHit = hitPoint - voxelCenter;
     vec3 absToHit = abs(toHit);
-    
+
     // Find which face was hit based on maximum component
     if (absToHit.x > absToHit.y && absToHit.x > absToHit.z) {
-        hitNormal = vec3(sign(toHit.x), 0.0, 0.0);
+        hitNormal = vec3(toHit.x < 0.0 ? -1.0 : 1.0, 0.0, 0.0);
     } else if (absToHit.y > absToHit.z) {
-        hitNormal = vec3(0.0, sign(toHit.y), 0.0);
+        hitNormal = vec3(0.0, toHit.y < 0.0 ? -1.0 : 1.0, 0.0);
     } else {
-        hitNormal = vec3(0.0, 0.0, sign(toHit.z));
+        hitNormal = vec3(0.0, 0.0, toHit.z < 0.0 ? -1.0 : 1.0);
     }
+    return true;
 }
 
 /**
@@ -360,9 +385,9 @@ void main() {
     
     // Cast ray through octree (with all critical bug fixes)
     vec3 hitPoint, hitNormal;
-    castRay(ray, hitPoint, hitNormal);
-    
-    // Output normal as color (for debugging/visualization)
-    vec3 color = hitNormal * 0.5 + 0.5;
+    bool hit = castRay(ray, hitPoint, hitNormal);
+
+    // A hit writes the normal as colour (debugging visualization); a miss writes the background colour
+    vec3 color = hit ? hitNormal * 0.5 + 0.5 : vec3(0.1, 0.1, 0.15);
     imageStore(outputImage, pixel, vec4(color, 1.0));
 }

@@ -253,6 +253,20 @@
    ],
    "decision": "proposed: needs a device (OpenCL or OpenGL) or a vendor that GitHub runners lack. 1 @EnabledIfEnvironmentVariable gate(s) on the class: RUN_GPU_TESTS (1); a gated test skips unless that variable is set to the named value. The maven.yml test jobs set none of these variables; gpu-shader-validation.yml sets RUN_GPU_TESTS=true for its Mesa steps (the gl-software group and ESVTGPUIntegrationTest only), and the vendor jobs of gpu-vendor-tests.yml are commented out. History: the CI guard came in under Luciferase-41a and the macOS fork crash that device probing causes under Luciferase-vkl96 (both closed)."
   },
+  "render/src/test/java/com/hellblazer/luciferase/esvo/gpu/ESVOOpenCLRendererBuilderTreeTest.java": {
+   "annotations": 0,
+   "env_reads": 0,
+   "disabled": 0,
+   "enabled_if_env": 1,
+   "requires_javafx": 0,
+   "assumes": 1,
+   "conditions": 0,
+   "reasons": [
+    "needs an OpenCL device; set RUN_GPU_TESTS=true",
+    "no OpenCL device"
+   ],
+   "decision": "proposed: needs a device (OpenCL) that GitHub runners lack. 1 @EnabledIfEnvironmentVariable gate on an individual test: RUN_GPU_TESTS (1); the kernel-against-reader parity case skips unless it is set. The other test (the builder writes no contour pointer on any node) has no gate and runs in CI."
+  },
   "render/src/test/java/com/hellblazer/luciferase/esvo/gpu/ESVOOpenCLRendererFarPointerTest.java": {
    "annotations": 0,
    "env_reads": 0,
@@ -573,13 +587,16 @@
    "annotations": 0,
    "env_reads": 0,
    "disabled": 0,
-   "enabled_if_env": 2,
+   "enabled_if_env": 5,
    "requires_javafx": 0,
-   "assumes": 3,
+   "assumes": 6,
    "conditions": 0,
    "reasons": [
     "GLFW initialization failed",
     "Failed to create GLFW window",
+    "GLFW initialization failed",
+    "GLFW initialization failed",
+    "GLFW initialization failed",
     "GLFW initialization failed"
    ],
    "decision": "proposed: needs a GL context and RUN_GPU_TESTS=true. The mesa-software-test job runs it that way as a best-effort, non-gating step (gpu-shader-validation.yml, 'Run ESVT GPU rendering test with Mesa'); the maven.yml jobs skip it."

@@ -417,7 +417,7 @@ export class VoxelRenderer extends EventTarget {
             return this._buildWireframeBounds(bounds, 0xffffff);
         }
 
-        const voxels = this._collectLeafVoxels(payload, bounds);
+        const voxels = this._collectLeafVoxels(payload, bounds, format);
 
         if (voxels.length === 0) {
             // Empty region: dim wireframe to indicate region boundary
@@ -437,15 +437,16 @@ export class VoxelRenderer extends EventTarget {
      *
      * @param {object} payload      - Parsed ESVO or ESVT payload from frame-parser.js
      * @param {{ min: number[], max: number[] }} regionBounds - World-space region bounds
+     * @param {number} format       - FORMAT_ESVO or FORMAT_ESVT; only an ESVT tree can have a cube root
      * @returns {Array<{ min: number[], max: number[] }>}
      */
-    _collectLeafVoxels(payload, regionBounds) {
+    _collectLeafVoxels(payload, regionBounds, format) {
         const { nodes, farPointers, maxDepth } = payload;
         if (!nodes || nodes.length === 0) return [];
 
         const renderDepth = Math.min(maxDepth, this._maxRenderDepth);
         const voxels = [];
-        this._traverseNode(nodes, farPointers, 0, regionBounds, 0, renderDepth, voxels);
+        this._traverseNode(nodes, farPointers, 0, regionBounds, 0, renderDepth, voxels, format === FORMAT_ESVT);
         return voxels;
     }
 
@@ -453,7 +454,8 @@ export class VoxelRenderer extends EventTarget {
      * Recursively traverse an ESVO node and accumulate leaf voxel bounds.
      *
      * Child pointer arithmetic (Laine & Karras CUDA reference):
-     *   - childPtr (14 bits): relative offset from current node index to child block
+     *   - childPtr (14 bits for ESVO, 15 for ESVT; frame-parser.js has cut it to the right width): relative offset
+     *     from current node index to child block
      *   - far flag: when set, childPtr indexes farPointers[]; the stored value is the offset
      *   - sparse offset: i-th active child is at  nodeIdx + relOffset + popcount(childMask & ((1<<i)-1))
      *
@@ -466,8 +468,10 @@ export class VoxelRenderer extends EventTarget {
      * @param {number} depth     - Current traversal depth
      * @param {number} maxDepth  - Depth at which to stop and treat node as a leaf
      * @param {Array}  voxels    - Accumulator
+     * @param {boolean} esvt     - true for an ESVT payload: in ESVO the low byte of the second word is a contour mask,
+     *                             and bits 1-3 of it are not a type
      */
-    _traverseNode(nodes, farPointers, nodeIdx, bounds, depth, maxDepth, voxels) {
+    _traverseNode(nodes, farPointers, nodeIdx, bounds, depth, maxDepth, voxels, esvt) {
         if (voxels.length >= MAX_VOXELS_PER_REGION) return;
         if (nodeIdx < 0 || nodeIdx >= nodes.length) return;
 
@@ -499,7 +503,7 @@ export class VoxelRenderer extends EventTarget {
         // second word, which parseContourDescriptor leaves in the low byte (contourMask). Descend each slot with the
         // full bounds and the same depth; the cube root is not a level of the tree. Below it a node is walked as
         // octants of its bounds, as before (the viewer draws boxes, not tetrahedra).
-        if (nodeIdx === 0 && ((node.contourDescriptor.contourMask >>> 1) & 0x7) === CUBE_ROOT_TYPE) {
+        if (esvt && nodeIdx === 0 && ((node.contourDescriptor.contourMask >>> 1) & 0x7) === CUBE_ROOT_TYPE) {
             for (let slot = 0; slot < 6; slot++) {
                 const slotBit = 1 << slot;
                 if (!(childMask & slotBit)) continue;
@@ -507,7 +511,9 @@ export class VoxelRenderer extends EventTarget {
                     voxels.push(bounds);
                 } else {
                     const slotIdx = nodeIdx + relOffset + popcount8(childMask & (slotBit - 1));
-                    this._traverseNode(nodes, farPointers, slotIdx, bounds, depth, maxDepth, voxels);
+                    // Children come after their parent. A slot that points back would recurse with no depth increment.
+                    if (slotIdx <= nodeIdx) continue;
+                    this._traverseNode(nodes, farPointers, slotIdx, bounds, depth, maxDepth, voxels, esvt);
                 }
             }
             return;
@@ -535,7 +541,7 @@ export class VoxelRenderer extends EventTarget {
                 const sparseOffset = popcount8(childMask & ((1 << i) - 1));
                 const childNodeIdx = nodeIdx + relOffset + sparseOffset;
                 this._traverseNode(nodes, farPointers, childNodeIdx,
-                                   childBounds, depth + 1, maxDepth, voxels);
+                                   childBounds, depth + 1, maxDepth, voxels, esvt);
             }
         }
     }

@@ -163,6 +163,14 @@ public final class ComputeShaderRenderer {
     /**
      * Render a frame using the octree data
      *
+     * <p>The matrices are vecmath matrices in vecmath's layout: a point is a column vector and the translation is in
+     * column 3 ({@code m03}, {@code m13}, {@code m23}). They are uploaded column-major, as the shader's std140
+     * {@code mat4} reads them. Before Luciferase-r8jrw they were written row by row, so every render whose matrices
+     * are not symmetric (a view or projection matrix is not) came out different from what it does now.
+     *
+     * <p>The shader writes the hit voxel's face normal as the colour of a pixel the ray hit, and
+     * (0.1, 0.1, 0.15) where it did not.
+     *
      * @param octreeMemory GPU memory containing octree node data
      * @param viewMatrix Camera view matrix
      * @param projMatrix Camera projection matrix
@@ -194,6 +202,11 @@ public final class ComputeShaderRenderer {
             glBufferData(GL_SHADER_STORAGE_BUFFER, placeholder, GL_STATIC_DRAW);
         }
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, FAR_POINTER_BUFFER_BINDING, farPointerSSBO.getOpenGLId());
+
+        // Bind the camera block. Binding 2 is global GL state: another renderer's initialize() binds its own block
+        // there, so a block bound once at initialize() is read by the shader of a renderer made earlier as the
+        // later renderer's camera (Luciferase-r8jrw).
+        glBindBufferBase(GL_UNIFORM_BUFFER, CAMERA_UBO_BINDING, cameraUBO.getOpenGLId());
 
         // Update camera uniforms
         updateCameraUniforms(viewMatrix, projMatrix, objectToWorld, octreeToObject);
@@ -348,7 +361,7 @@ public final class ComputeShaderRenderer {
         try (MemoryStack stack = stackPush()) {
             FloatBuffer buffer = stack.mallocFloat(CAMERA_UBO_SIZE / 4);
             
-            // Pack matrices into buffer (row-major order)
+            // Pack matrices into buffer (column by column, as std140 mat4)
             putMatrixInBuffer(viewMatrix, buffer);
             putMatrixInBuffer(projMatrix, buffer);
             putMatrixInBuffer(objectToWorld, buffer);
@@ -381,11 +394,17 @@ public final class ComputeShaderRenderer {
         return new Vector3f(-viewMatrix.m02, -viewMatrix.m12, -viewMatrix.m22);
     }
     
+    /**
+     * Write a matrix into a std140 {@code mat4}: GLSL stores a {@code mat4} by column, so the buffer takes the matrix
+     * column by column. The vecmath fields are named {@code mRC} (row, column), and this wrote them row by row, which
+     * gave the shader the transpose; its {@code inverse(proj * view)} then unprojected every pixel to the wrong ray
+     * (Luciferase-r8jrw, found in the ESVT renderer's identical method and shown for this shader by
+     * {@code ESVTGPUIntegrationTest.testEsvoCameraBlockReachesTheShaderAsTheMatricesWereGiven}).
+     */
     private void putMatrixInBuffer(Matrix4f matrix, FloatBuffer buffer) {
-        // Put matrix values in row-major order (OpenGL convention)
-        buffer.put(matrix.m00).put(matrix.m01).put(matrix.m02).put(matrix.m03);
-        buffer.put(matrix.m10).put(matrix.m11).put(matrix.m12).put(matrix.m13);
-        buffer.put(matrix.m20).put(matrix.m21).put(matrix.m22).put(matrix.m23);
-        buffer.put(matrix.m30).put(matrix.m31).put(matrix.m32).put(matrix.m33);
+        buffer.put(matrix.m00).put(matrix.m10).put(matrix.m20).put(matrix.m30);
+        buffer.put(matrix.m01).put(matrix.m11).put(matrix.m21).put(matrix.m31);
+        buffer.put(matrix.m02).put(matrix.m12).put(matrix.m22).put(matrix.m32);
+        buffer.put(matrix.m03).put(matrix.m13).put(matrix.m23).put(matrix.m33);
     }
 }

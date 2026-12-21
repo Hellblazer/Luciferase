@@ -73,11 +73,32 @@ public class OctreeBuilder implements AutoCloseable {
      * Constructs octree structure by adding each voxel and building proper node hierarchy
      * with child masks and indices.
      * 
+     * <p>Layout: node 0 is the root; the children of a node take consecutive indices in octant order (slot c is
+     * x = bit 0, y = bit 1, z = bit 2), and the groups of children are laid out depth first. A node's child pointer is
+     * the offset from the node to its first child, 14 bits. A node whose first child is further than 16383 away takes a
+     * far pointer: the pointer holds an index into {@link ESVOOctreeData#getFarPointers()}, which also holds 14 bits, so
+     * at most 16383 nodes can have one; the builder throws an {@link IllegalStateException} when it needs more. Measured:
+     * a dense 64 x 64 x 64 block at depth 6 (299593 nodes) needs 39 far pointers, and the 56 x 56 x 56 block of the
+     * parity test (200897 nodes) needs 26. No tree that needs 16383 has been built; the overflow is tested with a
+     * smaller cap (the package-private overload).
+     *
      * @param voxelList List of voxel positions (integer coordinates)
      * @param depth Maximum octree depth
      * @return ESVOOctreeData containing the constructed octree
+     * @throws IllegalStateException when the far-pointer table would exceed 16383 entries
      */
     public ESVOOctreeData buildFromVoxels(List<Point3i> voxelList, int depth) {
+        return buildFromVoxels(voxelList, depth, MAX_FAR_POINTERS);
+    }
+
+    /** The most far pointers a tree can have: the far index is 14 bits, and the child offset reaches 16383. */
+    static final int MAX_FAR_POINTERS = (1 << 14) - 1;
+
+    /**
+     * As {@link #buildFromVoxels(List, int)}, with the far-pointer table capped at {@code maxFarPointers} entries,
+     * for a test of the overflow message.
+     */
+    ESVOOctreeData buildFromVoxels(List<Point3i> voxelList, int depth, int maxFarPointers) {
         ensureNotClosed();
         
         if (voxelList == null || voxelList.isEmpty()) {
@@ -118,22 +139,29 @@ public class OctreeBuilder implements AutoCloseable {
             }
         }
         
+        int leafVoxels = 0;
+        int internalNodes = 0;
         // Convert to ESVOOctreeData structure
         int estimatedSize = nodeMap.size() * 8; // 8 bytes per node
         ESVOOctreeData octreeData = new ESVOOctreeData(estimatedSize);
         
         // Build ESVO nodes with proper child masks
-        int nodeIndex = 0;
         Map<Long, Integer> keyToIndex = new HashMap<>();
         
-        // First pass: assign indices to all nodes in breadth-first order
-        for (int level = 0; level <= depth; level++) {
-            for (Map.Entry<Long, OctreeNode> entry : nodeMap.entrySet()) {
-                if (entry.getValue().level == level) {
-                    keyToIndex.put(entry.getKey(), nodeIndex++);
-                }
-            }
+        // First pass: assign indices. The root is node 0. The children of one node must take consecutive indices in
+        // octant order, because a reader finds child c of a node at childPtr + the number of children below c
+        // (ESVONodeUnified.getChildOffset). They used to follow the iteration order of the HashMap, which interleaves
+        // the children of different parents: on a block of 4096 voxels the decoded tree had 2048 of them missing and
+        // 1848 that were never added. The groups of children are laid out depth first, each group right after its
+        // parent's group is finished with the groups of the siblings before it, so a node sits near its children. A
+        // level-by-level layout puts a node a whole level's width from its children, and a tree whose levels are wider
+        // than 16383 nodes needs a far pointer for most of them: a 64 x 64 x 64 block of voxels at depth 6 needed
+        // more far pointers than the table holds and the builder threw.
+        if (!nodeMap.containsKey(ROOT_KEY)) {
+            throw new IllegalStateException("the tree has no root: no node has key " + ROOT_KEY + " (level 0, Morton code 0)");
         }
+        keyToIndex.put(ROOT_KEY, 0);
+        placeChildren(ROOT_KEY, nodeMap, keyToIndex, 1);
         
         // Far pointer support: max value for 14-bit child pointer
         final int MAX_CHILD_PTR = (1 << 14) - 1; // 16383
@@ -193,10 +221,10 @@ public class OctreeBuilder implements AutoCloseable {
                 // The 14-bit childPtr field that holds the far-array index caps the table at
                 // MAX_CHILD_PTR entries. Fail loud here rather than silently overflowing the
                 // bit-field and producing wrong child indices on the GPU.
-                if (farIndex >= MAX_CHILD_PTR) {
+                if (farIndex >= maxFarPointers) {
                     throw new IllegalStateException(
                         "ESVO far-pointer table overflow: " + (farIndex + 1) + " far pointers needed but "
-                        + "the 14-bit far index caps at " + MAX_CHILD_PTR + ". Node " + currentIndex
+                        + "the far-pointer table caps at " + maxFarPointers + ". Node " + currentIndex
                         + " (relativeOffset=" + relativeOffset + "). The tree is too wide for the current "
                         + "far-pointer encoding; a wider index or paged layout is required.");
                 }
@@ -223,6 +251,10 @@ public class OctreeBuilder implements AutoCloseable {
             );
 
             octreeData.setNode(currentIndex, esvoNode);
+            if (!node.isLeaf) {
+                internalNodes++;
+                leafVoxels += Integer.bitCount(leafMask);
+            }
         }
 
         // Set far pointers array on octree data
@@ -231,6 +263,14 @@ public class OctreeBuilder implements AutoCloseable {
             octreeData.setFarPointers(farPointersArray);
             log.debug("Created {} far pointers", farPointersArray.length);
         }
+
+        // A voxel takes a slot in the node array, because a child's slot counts all its siblings, but it has no children
+        // of its own: leafCount is the voxels and internalCount the nodes that have children. The header of a serialized
+        // tree carries these. The viewer's ESVO path stops at maxDepth, so a tree that says 0
+        // is drawn as one box over its whole region (Luciferase-r8jrw).
+        octreeData.setMaxDepth(depth);
+        octreeData.setLeafCount(leafVoxels);
+        octreeData.setInternalCount(internalNodes);
 
         log.debug("Built octree with {} nodes from {} voxels",
                  nodeMap.size(), voxelList.size());
@@ -361,6 +401,34 @@ public class OctreeBuilder implements AutoCloseable {
         return ((long) (level - 1) << 48) | parentMorton;
     }
     
+    /** The key of the root: level 0, Morton code 0. */
+    private static final long ROOT_KEY = 0L;
+
+    /**
+     * Give the children of {@code nodeKey} the next consecutive indices in octant order, then lay out the children of
+     * each of them in the same way, depth first.
+     *
+     * @return the next free index
+     */
+    private int placeChildren(long nodeKey, Map<Long, OctreeNode> nodeMap, Map<Long, Integer> keyToIndex, int next) {
+        if (nodeMap.get(nodeKey).isLeaf) {
+            return next;
+        }
+        var group = new long[8];
+        int count = 0;
+        for (int childIdx = 0; childIdx < 8; childIdx++) {
+            long childKey = getChildKey(nodeKey, childIdx);
+            if (nodeMap.containsKey(childKey)) {
+                group[count++] = childKey;
+                keyToIndex.put(childKey, next++);
+            }
+        }
+        for (int i = 0; i < count; i++) {
+            next = placeChildren(group[i], nodeMap, keyToIndex, next);
+        }
+        return next;
+    }
+
     /**
      * Get the child key for a given node and child index.
      */

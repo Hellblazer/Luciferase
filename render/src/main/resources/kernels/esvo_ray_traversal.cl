@@ -160,11 +160,14 @@ __kernel void traverseOctree(
         
         // Leaf node - check for voxel
         if (childMask == 0 || current.scale >= maxDepth) {
-            // Extract contour data for voxel information
+            // A voxel is a node with the leaf mask 0xFF (the convention OctreeBuilder writes, and it writes
+            // contour pointer 0 on every node) or a node with a contour pointer (hand-built trees).
+            // Luciferase-r8jrw: with the contour pointer as the only test the kernel hit nothing on a builder tree.
             uint contourPtr = (node.contourData >> 8) & 0xFFFFFF;
-            if (contourPtr != 0 && current.tEntry < closestHit) {
+            bool isVoxel = ((node.childDescriptor & LEAF_MASK_BITS) == LEAF_MASK_BITS) || contourPtr != 0;
+            if (isVoxel && current.tEntry < closestHit) {
                 closestHit = current.tEntry;
-                hitVoxel = contourPtr;  // Use contour pointer as voxel data
+                hitVoxel = contourPtr != 0 ? contourPtr : 1u;  // Contour pointer as voxel data when there is one
                 hitPoint = ray.origin + ray.direction * closestHit;
             }
             continue;

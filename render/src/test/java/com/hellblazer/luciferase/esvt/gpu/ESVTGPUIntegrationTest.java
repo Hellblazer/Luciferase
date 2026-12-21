@@ -317,8 +317,8 @@ class ESVTGPUIntegrationTest {
      *
      * <p>A pixel is lit when its colour is not the background. The CPU rays pass through the pixel centres of a
      * look-at camera built here from the camera position, the target and the field of view, independently of the
-     * renderer's matrices. The shader agrees when it lights at least 98 percent of the pixels the CPU hits and lights
-     * at most 2 percent more than that (the thresholds of the OpenCL parity test). The cameras sit off every symmetry
+     * renderer's matrices. The shader agrees when it misses at most {@link #allowedDifferences} of the pixels the CPU hits and lights
+     * at most that many more. The cameras sit off every symmetry
      * plane of the cube, one of them on the -x side, which the old single type-0 root did not cover, and one inside the
      * sphere, where every ray starts inside a leaf tetrahedron. The test fails
      * when fewer than 300 pixels are hit, so that a blank picture cannot agree with a blank mask.
@@ -379,6 +379,7 @@ class ESVTGPUIntegrationTest {
                                            new Vector3f(0.47f, 0.52f, 0.40f) };
             var cpu = new ESVTTraversal();
             var failures = new ArrayList<String>();
+            int maxMissed = 0, maxShaderOnly = 0;
             for (int cam = 0; cam < cameras.length; cam++) {
                 renderer.renderFrame(memory, cameras[cam], lookAt, fov);
                 var lit = readLitPixels(renderer.getOutputTexture(), size);
@@ -410,13 +411,17 @@ class ESVTGPUIntegrationTest {
                 if (cpuHits < 300) {
                     failures.add("camera " + cam + ": only " + cpuHits + " CPU hits, the view shows too little");
                 }
-                if (agreed < 0.98 * cpuHits) {
+                maxMissed = Math.max(maxMissed, cpuHits - agreed);
+                maxShaderOnly = Math.max(maxShaderOnly, shaderOnly);
+                if (cpuHits - agreed > allowedDifferences(cpuHits)) {
                     failures.add("camera " + cam + ": the shader lights " + agreed + " of " + cpuHits + " CPU hits");
                 }
-                if (shaderOnly > 0.02 * cpuHits) {
+                if (shaderOnly > allowedDifferences(cpuHits)) {
                     failures.add("camera " + cam + ": the shader lights " + shaderOnly + " pixels the CPU misses");
                 }
             }
+            System.out.printf("SHADER_PARITY maxima over %d cameras: CPU hits the shader misses %d, shader-only %d%n",
+                              cameras.length, maxMissed, maxShaderOnly);
             assertTrue(failures.isEmpty(), String.join("; ", failures));
         } finally {
             if (renderer != null) {
@@ -436,19 +441,802 @@ class ESVTGPUIntegrationTest {
         }
     }
 
+    /**
+     * The ESVO compute shader ({@code raycast.comp}) reads its camera from a std140 uniform block of four {@code mat4}.
+     * GLSL stores a {@code mat4} by column, so {@code ComputeShaderRenderer.putMatrixInBuffer} has to write each matrix
+     * column by column; it wrote rows, and the shader got the transpose of every matrix (Luciferase-r8jrw: the same
+     * defect as {@code ESVTComputeRenderer}'s, where the ESVT picture was wrong).
+     *
+     * <p>This runs the repo's own upload ({@code updateCameraUniforms}, reached by reflection because it is private)
+     * and a one-line compute shader that carries the uniform block text out of {@code raycast.comp} unchanged, and
+     * compares {@code camera.viewMatrix * p} and the other three products with the same products computed on the CPU.
+     * A picture would be a better test, but {@code raycast.comp} has no miss colour (it writes the normal as colour for
+     * every pixel), and under Mesa its picture of a solid cube seen from the front is not a square even with the
+     * fix, so there is no pixel oracle; that is a separate matter and is not claimed fixed here.
+     *
+     * <p>Needs a GL 4.3 context, like the other test in this class that carries the RUN_GPU_TESTS gate.
+     */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
+    void testEsvoCameraBlockReachesTheShaderAsTheMatricesWereGiven() throws Exception {
+        var errorCallback = GLFWErrorCallback.createPrint(System.err);
+        glfwSetErrorCallback(errorCallback);
+        boolean glfwInitialized = false;
+        long window = NULL;
+        com.hellblazer.luciferase.esvo.gpu.ComputeShaderRenderer renderer = null;
+        int program = 0, shader = 0, ssbo = 0;
+        try {
+            if (!glfwInit()) {
+                Assumptions.assumeTrue(false, "GLFW initialization failed");
+                return;
+            }
+            glfwInitialized = true;
+            glfwDefaultWindowHints();
+            glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+            glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+            if (Platform.get() == Platform.MACOSX) {
+                glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
+            }
+            window = glfwCreateWindow(64, 64, "ESVO camera block", NULL, NULL);
+            if (window == NULL) {
+                Assumptions.assumeTrue(false, "no OpenGL 4.3 context (macOS stops at 4.1)");
+                return;
+            }
+            glfwMakeContextCurrent(window);
+            GL.createCapabilities();
+
+            renderer = new com.hellblazer.luciferase.esvo.gpu.ComputeShaderRenderer(64, 64);
+            renderer.initialize();
+
+            // Four matrices that are not symmetric, so that a transpose shows
+            var view = new javax.vecmath.Matrix4f(0.6f, 0.0f, -0.8f, 0.3f,  -0.3f, 0.9f, -0.2f, -1.1f,
+                                                  0.7f, 0.4f, 0.5f, -2.0f,   0.0f, 0.0f, 0.0f, 1.0f);
+            var proj = new javax.vecmath.Matrix4f(1.7f, 0.0f, 0.0f, 0.0f,  0.0f, 1.9f, 0.0f, 0.0f,
+                                                  0.0f, 0.0f, -1.2f, -0.6f,  0.0f, 0.0f, -1.0f, 0.0f);
+            var objectToWorld = new javax.vecmath.Matrix4f(2.0f, 0.0f, 0.0f, 1.5f,  0.0f, 0.5f, 0.0f, -0.5f,
+                                                           0.0f, 0.0f, 1.25f, 3.0f,  0.0f, 0.0f, 0.0f, 1.0f);
+            var octreeToObject = new javax.vecmath.Matrix4f(1.0f, 0.2f, 0.0f, 0.1f,  0.0f, 1.0f, 0.3f, 0.2f,
+                                                            0.4f, 0.0f, 1.0f, 0.3f,  0.0f, 0.0f, 0.0f, 1.0f);
+
+            var update = renderer.getClass().getDeclaredMethod("updateCameraUniforms", javax.vecmath.Matrix4f.class,
+                    javax.vecmath.Matrix4f.class, javax.vecmath.Matrix4f.class, javax.vecmath.Matrix4f.class);
+            update.setAccessible(true);
+            update.invoke(renderer, view, proj, objectToWorld, octreeToObject);
+
+            // The uniform block, as raycast.comp declares it
+            var source = new String(getClass().getResourceAsStream("/shaders/raycast.comp").readAllBytes(),
+                                    java.nio.charset.StandardCharsets.UTF_8);
+            int blockStart = source.indexOf("layout(std140, binding = 2) uniform CameraData {");
+            int blockEnd = source.indexOf("} camera;", blockStart) + "} camera;".length();
+            assertTrue(blockStart >= 0 && blockEnd > blockStart, "raycast.comp declares the CameraData block");
+            var probe = "#version 430\nlayout(local_size_x = 1) in;\n" + source.substring(blockStart, blockEnd) + "\n"
+                        + "layout(std430, binding = 5) buffer Out { vec4 result[]; };\n"
+                        + "void main() {\n  vec4 p = vec4(1.0, 2.0, 3.0, 1.0);\n"
+                        + "  result[0] = camera.viewMatrix * p;\n  result[1] = camera.projMatrix * p;\n"
+                        + "  result[2] = camera.objectToWorld * p;\n  result[3] = camera.octreeToObject * p;\n}\n";
+            shader = glCreateShader(GL_COMPUTE_SHADER);
+            glShaderSource(shader, probe);
+            glCompileShader(shader);
+            assertEquals(GL_TRUE, glGetShaderi(shader, GL_COMPILE_STATUS), glGetShaderInfoLog(shader));
+            program = glCreateProgram();
+            glAttachShader(program, shader);
+            glLinkProgram(program);
+            assertEquals(GL_TRUE, glGetProgrami(program, GL_LINK_STATUS), glGetProgramInfoLog(program));
+
+            ssbo = glGenBuffers();
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, ssbo);
+            glBufferData(GL_SHADER_STORAGE_BUFFER, 4 * 16, GL_DYNAMIC_READ);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, ssbo);
+            glUseProgram(program);
+            glDispatchCompute(1, 1, 1);
+            glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
+            var out = ByteBuffer.allocateDirect(4 * 16).order(java.nio.ByteOrder.nativeOrder());
+            glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, out);
+            assertEquals(GL_NO_ERROR, glGetError());
+
+            var matrices = new javax.vecmath.Matrix4f[] { view, proj, objectToWorld, octreeToObject };
+            var names = new String[] { "viewMatrix", "projMatrix", "objectToWorld", "octreeToObject" };
+            for (int m = 0; m < 4; m++) {
+                var expected = new javax.vecmath.Vector4f(1.0f, 2.0f, 3.0f, 1.0f);
+                matrices[m].transform(expected);
+                var got = new float[] { out.getFloat(m * 16), out.getFloat(m * 16 + 4), out.getFloat(m * 16 + 8),
+                                        out.getFloat(m * 16 + 12) };
+                System.out.printf("ESVO_CAMERA_BLOCK %s * (1,2,3,1): shader (%.4f, %.4f, %.4f, %.4f), CPU (%.4f, %.4f, %.4f, %.4f)%n",
+                                  names[m], got[0], got[1], got[2], got[3], expected.x, expected.y, expected.z, expected.w);
+                assertArrayEquals(new float[] { expected.x, expected.y, expected.z, expected.w }, got, 1e-4f,
+                                  names[m] + " * (1,2,3,1) in the shader");
+            }
+        } finally {
+            if (ssbo != 0) {
+                glDeleteBuffers(ssbo);
+            }
+            if (program != 0) {
+                glDeleteProgram(program);
+            }
+            if (shader != 0) {
+                glDeleteShader(shader);
+            }
+            if (renderer != null) {
+                renderer.dispose();
+            }
+            if (window != NULL) {
+                glfwDestroyWindow(window);
+            }
+            if (glfwInitialized) {
+                glfwTerminate();
+            }
+            glfwSetErrorCallback(null);
+            errorCallback.free();
+        }
+    }
+
+    /** A scene of the ESVO parity test: the tree and the voxel boxes {x0,y0,z0,x1,y1,z1} it holds. */
+    private record EsvoScene(String name, com.hellblazer.luciferase.esvo.core.ESVOOctreeData data, java.util.List<double[]> boxes) {
+    }
+
+    /**
+     * One camera of the ESVO parity test. {@code lod} marks a view whose pixels are wider than a leaf voxel, where the
+     * size-based stop ends the traversal at a voxel larger than a leaf: the analytic boxes are not the reference there,
+     * only the reader is. {@code inside} marks a camera inside the octree.
+     */
+    private record EsvoView(String scene, String label, int size, Vector3f eye, Vector3f target, int minHits, boolean lod) {
+    }
+
+    /**
+     * Runs the ESVO compute shader ({@code raycast.comp}) on four octrees and compares the pixels it lights, and the
+     * colour of each, with the CPU reader {@code ESVOTraversal.castRay} on the same tree and with analytic ray-box tests.
+     *
+     * <ul>
+     *   <li>a single node whose eight children are all leaves, which is the unit cube;</li>
+     *   <li>a solid block of voxels built by {@code OctreeBuilder} (depth 5, [8,24)^3 of 32, the box
+     *       [0.25,0.75]^3);</li>
+     *   <li>a solid sphere of voxels built by {@code OctreeBuilder} (depth 5), whose analytic reference is every voxel
+     *       box;</li>
+     *   <li>a solid block at depth 6 ([4,60)^3 of 64, 175616 voxels, 200897 nodes), which the builder lays out with far
+     *       pointers (26 of them): nodes whose children are more than 16383 nodes away read their offset from the
+     *       far-pointer table, in the reader and in the shader.</li>
+     * </ul>
+     *
+     * <p>The views: four cameras at 128 x 128 for the first three scenes (the fourth 4.2 from the target, past the unit
+     * that the shader's normalized ray could cover before Luciferase-r8jrw) and three for the far-pointer block; a
+     * 32 x 32 view of the block and 32 x 32 and 16 x 16 views of the sphere in which a pixel is two to six leaf voxels
+     * wide, so that the size-based stop acts; and cameras inside the octree, in empty space and inside the solid.
+     *
+     * <p>The rays are the shader's: from the pixel's point on the near plane to its point on the far plane, with the
+     * span t in [0,1], and the footprint of a pixel at the near plane and its growth to the far plane for the size
+     * stop. They are built here from the camera position, the target and the field of view, independently of the
+     * matrices the renderer gets.
+     *
+     * <p>A view passes when, in each of the following counts, at most {@link #allowedDifferences} pixels differ (0.1
+     * percent of the pixels compared, at least 8): the reader's hits the shader does not light, the pixels the shader
+     * lights and the reader misses, the pixels where both hit and the shader's colour is not the reader's normal (the
+     * reader reports the face of the voxel it hit that the unclamped hit point is nearest, as the shader does); and, in
+     * a view that is not {@code lod}, the reader against the boxes, and the reader's normal against the analytic entry
+     * face of the first voxel on the pixels whose entry point is not within 0.01 voxel of a voxel edge and whose ray starts
+     * outside the voxel. A {@code lod} view must also show that the size stop acts, by the reader hitting pixels the
+     * boxes do not. A view with too few hits fails, so a blank picture cannot agree with a blank reference. The maxima
+     * over the views are logged as an {@code ESVO_PARITY maxima} line.
+     *
+     * <p>The test lives in this class because the best-effort Mesa step selects it; it is not gating (owner decision).
+     */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
+    void testEsvoShaderLitPixelsMatchTheCpuHits() throws Exception {
+        final float fov = 40.0f, near = 0.1f, far = 20.0f;
+        var errorCallback = GLFWErrorCallback.createPrint(System.err);
+        glfwSetErrorCallback(errorCallback);
+        boolean glfwInitialized = false;
+        long window = NULL;
+        com.hellblazer.luciferase.esvo.gpu.OctreeGPUMemory memory = null;
+        var renderers = new java.util.HashMap<Integer, com.hellblazer.luciferase.esvo.gpu.ComputeShaderRenderer>();
+        try {
+            if (!glfwInit()) {
+                Assumptions.assumeTrue(false, "GLFW initialization failed");
+                return;
+            }
+            glfwInitialized = true;
+            glfwDefaultWindowHints();
+            glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+            glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+            if (Platform.get() == Platform.MACOSX) {
+                glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
+            }
+            window = glfwCreateWindow(128, 128, "ESVO shader parity", NULL, NULL);
+            if (window == NULL) {
+                Assumptions.assumeTrue(false, "no OpenGL 4.3 context (macOS stops at 4.1)");
+                return;
+            }
+            glfwMakeContextCurrent(window);
+            GL.createCapabilities();
+            System.out.println("ESVO_PARITY context: " + glGetString(GL_RENDERER) + ", " + glGetString(GL_VERSION));
+
+            // The scenes
+            var scenes = new java.util.LinkedHashMap<String, EsvoScene>();
+            var unitCube = new com.hellblazer.luciferase.esvo.core.ESVOOctreeData(1024);
+            unitCube.setNode(0, new com.hellblazer.luciferase.esvo.core.ESVONodeUnified((byte) 0xFF, (byte) 0xFF, false, 0,
+                                                                                         (byte) 0, 0));
+            scenes.put("unit cube", new EsvoScene("unit cube", unitCube, java.util.List.of(new double[] { 0, 0, 0, 1, 1, 1 })));
+            try (var builder = new com.hellblazer.luciferase.esvo.core.OctreeBuilder(5)) {
+                var block = builder.buildFromVoxels(ContourFixtures.block(8, 24, 8, 24, 8, 24), 5);
+                scenes.put("block", new EsvoScene("block", block, java.util.List.of(new double[] { 0.25, 0.25, 0.25, 0.75, 0.75, 0.75 })));
+            }
+            try (var builder = new com.hellblazer.luciferase.esvo.core.OctreeBuilder(5)) {
+                var voxels = ContourFixtures.sphere(16, 16, 16, 10f);
+                var boxes = new ArrayList<double[]>();
+                for (var v : voxels) {
+                    boxes.add(new double[] { v.x / 32.0, v.y / 32.0, v.z / 32.0, (v.x + 1) / 32.0, (v.y + 1) / 32.0, (v.z + 1) / 32.0 });
+                }
+                scenes.put("sphere", new EsvoScene("sphere", builder.buildFromVoxels(voxels, 5), boxes));
+            }
+            try (var builder = new com.hellblazer.luciferase.esvo.core.OctreeBuilder(6)) {
+                var farBlock = builder.buildFromVoxels(ContourFixtures.block(4, 60, 4, 60, 4, 60), 6);
+                assertTrue(farBlock.getFarPointers().length > 0, "the far-pointer scene must use far pointers");
+                scenes.put("far block", new EsvoScene("far block", farBlock,
+                                                       java.util.List.of(new double[] { 4 / 64.0, 4 / 64.0, 4 / 64.0, 60 / 64.0, 60 / 64.0, 60 / 64.0 })));
+                System.out.println("ESVO_PARITY far block: " + farBlock.getNodeCount() + " nodes, " + farBlock.getFarPointers().length
+                                   + " far pointers");
+            }
+
+            var target = new Vector3f(0.5f, 0.5f, 0.5f);
+            var cameras = new Vector3f[] { new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(-0.8f, 0.45f, 0.9f),
+                                           new Vector3f(0.55f, -0.8f, 0.35f), new Vector3f(2.4f, 1.8f, 3.2f) };
+            var views = new ArrayList<EsvoView>();
+            for (var scene : new String[] { "unit cube", "block", "sphere" }) {
+                for (int cam = 0; cam < cameras.length; cam++) {
+                    views.add(new EsvoView(scene, "camera " + cam, 128, cameras[cam], target, 300, false));
+                }
+            }
+            for (int cam = 0; cam < 3; cam++) {
+                views.add(new EsvoView("far block", "camera " + cam, 128, cameras[cam], target, 300, false));
+            }
+            views.add(new EsvoView("block", "32x32 camera B", 32, cameras[3], target, 30, false));
+            views.add(new EsvoView("sphere", "32x32 camera B", 32, cameras[3], target, 30, true));
+            views.add(new EsvoView("sphere", "16x16 camera A", 16, new Vector3f(1.9f, 1.4f, 2.0f), target, 20, true));
+            views.add(new EsvoView("sphere", "16x16 camera B", 16, cameras[3], target, 8, true));
+            views.add(new EsvoView("unit cube", "inside the solid", 128, new Vector3f(0.5f, 0.45f, 0.4f), new Vector3f(0.5f, 0.5f, 0.9f), 300, false));
+            views.add(new EsvoView("block", "inside, in empty space", 128, new Vector3f(0.12f, 0.15f, 0.1f), target, 300, false));
+            views.add(new EsvoView("block", "inside the solid", 128, new Vector3f(0.5f, 0.45f, 0.4f), new Vector3f(0.5f, 0.5f, 0.9f), 300, false));
+            views.add(new EsvoView("sphere", "inside, in empty space", 128, new Vector3f(0.08f, 0.1f, 0.12f), target, 300, false));
+
+            var failures = new ArrayList<String>();
+            var maxima = new int[5];
+            com.hellblazer.luciferase.esvo.core.ESVOTraversal.Tree tree = null;
+            for (var view : views) {
+                var scene = scenes.get(view.scene());
+                var data = scene.data();
+                int size = view.size();
+                var renderer = renderers.get(size);
+                if (renderer == null) {
+                    renderer = new com.hellblazer.luciferase.esvo.gpu.ComputeShaderRenderer(size, size);
+                    renderer.initialize();
+                    renderers.put(size, renderer);
+                }
+                // The tree is on the GPU once per scene and renderer size
+                var nodes = data.nodes();
+                tree = com.hellblazer.luciferase.esvo.core.ESVOTraversal.Tree.of(data);
+                if (memory != null) {
+                    memory.dispose();
+                }
+                memory = new com.hellblazer.luciferase.esvo.gpu.OctreeGPUMemory(nodes.length);
+                for (int i = 0; i < nodes.length; i++) {
+                    memory.writeNode(i, nodes[i].getChildDescriptor(), nodes[i].getContourDescriptor());
+                }
+                memory.uploadToGPU();
+                renderer.uploadData(data);
+
+                var frame = lookAtFrame(view.eye(), view.target(), fov);
+                var viewMatrix = viewMatrix(frame, view.eye());
+                var proj = projectionMatrix(fov, near, far);
+                var identity = new javax.vecmath.Matrix4f();
+                identity.setIdentity();
+                renderer.renderFrame(memory, viewMatrix, proj, identity, identity);
+                var rgb = readRgb(renderer.getOutputTexture(), size);
+
+                // The footprint of a pixel at the near plane and its growth to the far plane
+                float tanHalf = (float) Math.tan(Math.toRadians(fov) / 2.0);
+                float originSize = 2.0f * near * tanHalf / size;
+                float directionSize = 2.0f * (far - near) * tanHalf / size;
+
+                int cpuHits = 0, agreed = 0, shaderOnly = 0, litTotal = 0, boxHits = 0, readerVsBox = 0, readerOnlyVsBox = 0;
+                int normalPixels = 0, normalAgreed = 0, analyticPixels = 0, analyticAgreed = 0;
+                var shown = new ArrayList<String>();
+                for (int y = 0; y < size; y++) {
+                    for (int x = 0; x < size; x++) {
+                        var ray = nearFarRay(frame, view.eye(), fov, near, far, x, y, size);
+                        boolean boxHit = false;
+                        for (var box : scene.boxes()) {
+                            if (rayHitsBox(ray, box)) {
+                                boxHit = true;
+                                break;
+                            }
+                        }
+                        var readerRay = new com.hellblazer.luciferase.esvo.core.ESVORay((float) ray[0], (float) ray[1], (float) ray[2],
+                                                                                       (float) ray[3], (float) ray[4], (float) ray[5],
+                                                                                       originSize, directionSize);
+                        var result = com.hellblazer.luciferase.esvo.core.ESVOTraversal.castRay(readerRay, tree);
+                        boolean cpuHit = result.hit;
+                        int i = y * size + x;
+                        int r = rgb[i * 4] & 0xFF, g = rgb[i * 4 + 1] & 0xFF, b = rgb[i * 4 + 2] & 0xFF;
+                        boolean shaderHit = Math.abs(r - 26) > 3 || Math.abs(g - 26) > 3 || Math.abs(b - 38) > 3;
+                        if (boxHit) {
+                            boxHits++;
+                        }
+                        if (boxHit != cpuHit) {
+                            readerVsBox++;
+                        }
+                        if (cpuHit && !boxHit) {
+                            readerOnlyVsBox++;
+                        }
+                        if (cpuHit) {
+                            cpuHits++;
+                        }
+                        if (shaderHit) {
+                            litTotal++;
+                        }
+                        if (cpuHit && shaderHit) {
+                            agreed++;
+                            // The shader writes the normal as n * 0.5 + 0.5
+                            normalPixels++;
+                            boolean same = Math.abs((r / 255.0f * 2 - 1) - result.nx) < 0.05f
+                                           && Math.abs((g / 255.0f * 2 - 1) - result.ny) < 0.05f
+                                           && Math.abs((b / 255.0f * 2 - 1) - result.nz) < 0.05f;
+                            if (same) {
+                                normalAgreed++;
+                            } else if (shown.size() < 8) {
+                                shown.add("pixel (" + x + "," + y + ") colour (" + r + "," + g + "," + b + ") reader normal ("
+                                          + result.nx + "," + result.ny + "," + result.nz + "), entry point "
+                                          + entryEdgeDistance(ray, scene.boxes(), scene.name().equals("far block") ? 64 : scene.name().equals("unit cube") ? 2 : 32)
+                                          + " voxels from the nearest voxel edge along its face");
+                            }
+                            if (!view.lod()) {
+                                var entry = entryFace(ray, scene.boxes(), scene.name().equals("far block") ? 64 : scene.name().equals("unit cube") ? 2 : 32);
+                                if (entry != null) {
+                                    analyticPixels++;
+                                    if (entry[0] == result.nx && entry[1] == result.ny && entry[2] == result.nz) {
+                                        analyticAgreed++;
+                                    }
+                                }
+                            }
+                        } else if (shaderHit) {
+                            shaderOnly++;
+                        }
+                        if (cpuHit != shaderHit && shown.size() < 8) {
+                            shown.add("pixel (" + x + "," + y + ") reader " + cpuHit + " shader " + shaderHit + " box " + boxHit);
+                        }
+                    }
+                }
+                System.out.printf("ESVO_PARITY %s %s (%dx%d): reader hits %d, shader lit %d, agreed %d (%.2f%% of reader hits), "
+                                  + "shader-only %d (%.2f%%); normals agree on %d of %d; analytic box hits %d, reader differs from "
+                                  + "boxes on %d (reader-only %d), analytic normal agrees on %d of %d%n",
+                                  view.scene(), view.label(), size, size, cpuHits, litTotal, agreed,
+                                  cpuHits == 0 ? 0.0 : 100.0 * agreed / cpuHits, shaderOnly,
+                                  cpuHits == 0 ? 0.0 : 100.0 * shaderOnly / cpuHits, normalAgreed, normalPixels, boxHits,
+                                  readerVsBox, readerOnlyVsBox, analyticAgreed, analyticPixels);
+                shown.forEach(m -> System.out.println("   " + m));
+                var label = view.scene() + " " + view.label();
+                maxima[0] = Math.max(maxima[0], cpuHits - agreed);
+                maxima[1] = Math.max(maxima[1], shaderOnly);
+                maxima[2] = Math.max(maxima[2], normalPixels - normalAgreed);
+                if (!view.lod()) {
+                    maxima[3] = Math.max(maxima[3], analyticPixels - analyticAgreed);
+                    maxima[4] = Math.max(maxima[4], readerVsBox);
+                }
+                if (!view.lod() && readerVsBox > allowedDifferences(boxHits)) {
+                    failures.add(label + ": the CPU reader differs from the boxes on " + readerVsBox + " of " + boxHits
+                                 + " pixels, so it is no reference");
+                }
+                if (view.lod() && readerOnlyVsBox < 0.02 * cpuHits) {
+                    failures.add(label + ": the reader hits only " + readerOnlyVsBox + " pixels the boxes miss, so the size stop does not act");
+                }
+                if (cpuHits < view.minHits()) {
+                    failures.add(label + ": only " + cpuHits + " CPU hits, the view shows too little");
+                }
+                if (cpuHits - agreed > allowedDifferences(cpuHits)) {
+                    failures.add(label + ": the shader lights " + agreed + " of " + cpuHits + " CPU hits");
+                }
+                if (shaderOnly > allowedDifferences(cpuHits)) {
+                    failures.add(label + ": the shader lights " + shaderOnly + " pixels the CPU misses");
+                }
+                if (normalPixels - normalAgreed > allowedDifferences(normalPixels)) {
+                    failures.add(label + ": the shader's normal is the reader's on " + normalAgreed + " of " + normalPixels + " pixels");
+                }
+                if (!view.lod() && analyticPixels - analyticAgreed > allowedDifferences(analyticPixels)) {
+                    failures.add(label + ": the reader's normal is the analytic entry face on " + analyticAgreed + " of " + analyticPixels
+                                 + " pixels");
+                }
+            }
+            System.out.printf("ESVO_PARITY maxima over %d views: reader hits the shader misses %d, shader-only %d, colours that differ %d, "
+                              + "reader normal off the analytic face %d, reader off the boxes %d%n", views.size(), maxima[0], maxima[1],
+                              maxima[2], maxima[3], maxima[4]);
+            assertTrue(failures.isEmpty(), String.join("; ", failures));
+        } finally {
+            for (var renderer : renderers.values()) {
+                renderer.dispose();
+            }
+            if (memory != null) {
+                memory.dispose();
+            }
+            if (window != NULL) {
+                glfwDestroyWindow(window);
+            }
+            if (glfwInitialized) {
+                glfwTerminate();
+            }
+            glfwSetErrorCallback(null);
+            errorCallback.free();
+        }
+    }
+
+    /**
+     * Two ESVT renderers and an ESVO renderer, alive together, each draw the picture of its own camera.
+     *
+     * <p>The camera block (binding 2) and the render-flags block (binding 3) are global GL state. Each renderer's
+     * {@code initialize()} binds its own blocks there, and the ESVO renderer's camera block is a different layout from
+     * the ESVT one, so a renderer that binds them once at {@code initialize()} reads, in its next frame, the blocks of
+     * whichever renderer was created last (Luciferase-r8jrw: found for the ESVO renderer, where a 128 x 128 view drawn
+     * after a 32 x 32 renderer was created lit 5 to 50 percent of the reader's hits; the ESVT renderer had the same
+     * defect). Here renderers A and B (ESVT) and C (ESVO) are created in that order and then drawn A, B, C, A with
+     * different cameras, each compared with the CPU reader of its own format.
+     */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
+    void testTwoRenderersKeepTheirOwnCameras() throws Exception {
+        final int size = 128;
+        var errorCallback = GLFWErrorCallback.createPrint(System.err);
+        glfwSetErrorCallback(errorCallback);
+        boolean glfwInitialized = false;
+        long window = NULL;
+        ESVTGPUMemory esvtMemory = null;
+        com.hellblazer.luciferase.esvo.gpu.OctreeGPUMemory esvoMemory = null;
+        ESVTComputeRenderer a = null, b = null;
+        com.hellblazer.luciferase.esvo.gpu.ComputeShaderRenderer c = null;
+        try {
+            if (!glfwInit()) {
+                Assumptions.assumeTrue(false, "GLFW initialization failed");
+                return;
+            }
+            glfwInitialized = true;
+            glfwDefaultWindowHints();
+            glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+            glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+            if (Platform.get() == Platform.MACOSX) {
+                glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
+            }
+            window = glfwCreateWindow(size, size, "two renderers", NULL, NULL);
+            if (window == NULL) {
+                Assumptions.assumeTrue(false, "no OpenGL 4.3 context (macOS stops at 4.1)");
+                return;
+            }
+            glfwMakeContextCurrent(window);
+            GL.createCapabilities();
+
+            var esvtData = new ESVTBuilder(ESVTBuilder.NO_CONTOURS).buildFromVoxels(ContourFixtures.sphere(32, 32, 32, 14f), 5, 64);
+            esvtMemory = new ESVTGPUMemory(esvtData);
+            esvtMemory.uploadToGPU();
+            var esvoData = new com.hellblazer.luciferase.esvo.core.OctreeBuilder(5)
+                    .buildFromVoxels(ContourFixtures.block(8, 24, 8, 24, 8, 24), 5);
+            var esvoNodes = esvoData.nodes();
+            esvoMemory = new com.hellblazer.luciferase.esvo.gpu.OctreeGPUMemory(esvoNodes.length);
+            for (int i = 0; i < esvoNodes.length; i++) {
+                esvoMemory.writeNode(i, esvoNodes[i].getChildDescriptor(), esvoNodes[i].getContourDescriptor());
+            }
+            esvoMemory.uploadToGPU();
+
+            a = new ESVTComputeRenderer(size, size);
+            a.initialize();
+            b = new ESVTComputeRenderer(size, size);
+            b.initialize();
+            c = new com.hellblazer.luciferase.esvo.gpu.ComputeShaderRenderer(size, size);
+            c.initialize();
+            c.uploadData(esvoData);
+
+            var lookAt = new Vector3f(0.5f, 0.5f, 0.5f);
+            var failures = new ArrayList<String>();
+            var cpu = new ESVTTraversal();
+            // [renderer, camera]: A, B, C, A again with a third camera
+            var esvtCameras = new Vector3f[] { new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(-0.8f, 0.45f, 0.9f),
+                                               new Vector3f(0.55f, -0.8f, 0.35f) };
+            var plan = new Object[][] { { "A", esvtCameras[0] }, { "B", esvtCameras[1] }, { "C", new Vector3f(1.25f, 1.15f, 1.05f) },
+                                        { "A", esvtCameras[2] }, { "C", new Vector3f(-0.8f, 0.45f, 0.9f) } };
+            for (var step : plan) {
+                var name = (String) step[0];
+                var eye = (Vector3f) step[1];
+                int cpuHits = 0, agreed = 0, shaderOnly = 0;
+                if (name.equals("C")) {
+                    float fov = 40.0f, near = 0.1f, far = 20.0f;
+                    var frame = lookAtFrame(eye, lookAt, fov);
+                    var identity = new javax.vecmath.Matrix4f();
+                    identity.setIdentity();
+                    c.renderFrame(esvoMemory, viewMatrix(frame, eye), projectionMatrix(fov, near, far), identity, identity);
+                    var rgb = readRgb(c.getOutputTexture(), size);
+                    float tanHalf = (float) Math.tan(Math.toRadians(fov) / 2.0);
+                    var tree = com.hellblazer.luciferase.esvo.core.ESVOTraversal.Tree.of(esvoData);
+                    for (int y = 0; y < size; y++) {
+                        for (int x = 0; x < size; x++) {
+                            var r = nearFarRay(frame, eye, fov, near, far, x, y, size);
+                            var ray = new com.hellblazer.luciferase.esvo.core.ESVORay((float) r[0], (float) r[1], (float) r[2], (float) r[3],
+                                                                                       (float) r[4], (float) r[5],
+                                                                                       2.0f * near * tanHalf / size,
+                                                                                       2.0f * (far - near) * tanHalf / size);
+                            boolean hit = com.hellblazer.luciferase.esvo.core.ESVOTraversal.castRay(ray, tree).hit;
+                            int i = (y * size + x) * 4;
+                            boolean lit = Math.abs((rgb[i] & 0xFF) - 26) > 3 || Math.abs((rgb[i + 1] & 0xFF) - 26) > 3
+                                          || Math.abs((rgb[i + 2] & 0xFF) - 38) > 3;
+                            cpuHits += hit ? 1 : 0;
+                            agreed += hit && lit ? 1 : 0;
+                            shaderOnly += !hit && lit ? 1 : 0;
+                        }
+                    }
+                } else {
+                    var renderer = name.equals("A") ? a : b;
+                    renderer.renderFrame(esvtMemory, eye, lookAt, 40.0f);
+                    var lit = readLitPixels(renderer.getOutputTexture(), size);
+                    var rays = lookAtRays(eye, lookAt, 40.0f, size);
+                    for (int i = 0; i < size * size; i++) {
+                        boolean hit = cpu.castRay(rays[i], esvtData.nodes(), esvtData.contours(), esvtData.farPointers(), 0).hit;
+                        cpuHits += hit ? 1 : 0;
+                        agreed += hit && lit[i] ? 1 : 0;
+                        shaderOnly += !hit && lit[i] ? 1 : 0;
+                    }
+                }
+                System.out.printf("TWO_RENDERERS %s eye %s: reader hits %d, agreed %d, shader-only %d%n", name, eye, cpuHits, agreed,
+                                  shaderOnly);
+                if (cpuHits < 100) {
+                    failures.add(name + " " + eye + ": only " + cpuHits + " reader hits, the view shows too little");
+                }
+                if (cpuHits - agreed > allowedDifferences(cpuHits) || shaderOnly > allowedDifferences(cpuHits)) {
+                    failures.add(name + " " + eye + ": the shader lights " + agreed + " of " + cpuHits + " reader hits and "
+                                 + shaderOnly + " more");
+                }
+            }
+            assertTrue(failures.isEmpty(), String.join("; ", failures));
+        } finally {
+            for (var r : new ESVTComputeRenderer[] { a, b }) {
+                if (r != null) {
+                    r.dispose();
+                }
+            }
+            if (c != null) {
+                c.dispose();
+            }
+            if (esvtMemory != null) {
+                esvtMemory.dispose();
+            }
+            if (esvoMemory != null) {
+                esvoMemory.dispose();
+            }
+            if (window != NULL) {
+                glfwDestroyWindow(window);
+            }
+            if (glfwInitialized) {
+                glfwTerminate();
+            }
+            glfwSetErrorCallback(null);
+            errorCallback.free();
+        }
+    }
+
+    /**
+     * How far, in voxels, from the nearest voxel edge along the face the ray enters by, at the entry of the first box the
+     * ray meets; "n/a" when no box is entered from outside. A hit point this close to an edge is nearly equidistant
+     * from two faces of its voxel, so the face the shader and the reader pick can differ by rounding.
+     */
+    private static String entryEdgeDistance(double[] ray, java.util.List<double[]> boxes, int voxelsPerUnit) {
+        double best = Double.POSITIVE_INFINITY;
+        double[] bestBox = null;
+        int bestAxis = -1;
+        for (var box : boxes) {
+            double tMin = Double.NEGATIVE_INFINITY, tMax = Double.POSITIVE_INFINITY;
+            int axisOfMax = -1;
+            boolean empty = false;
+            for (int axis = 0; axis < 3; axis++) {
+                double o = ray[axis], d = ray[3 + axis];
+                if (Math.abs(d) < 1e-12) {
+                    if (o < box[axis] || o > box[3 + axis]) {
+                        empty = true;
+                        break;
+                    }
+                    continue;
+                }
+                double t1 = (box[axis] - o) / d, t2 = (box[3 + axis] - o) / d;
+                if (Math.min(t1, t2) > tMin) {
+                    tMin = Math.min(t1, t2);
+                    axisOfMax = axis;
+                }
+                tMax = Math.min(tMax, Math.max(t1, t2));
+            }
+            if (!empty && tMin <= tMax && tMax >= 0 && tMin <= 1 && tMin > 0 && tMin < best) {
+                best = tMin;
+                bestBox = box;
+                bestAxis = axisOfMax;
+            }
+        }
+        if (bestBox == null) {
+            return "n/a";
+        }
+        double nearest = Double.POSITIVE_INFINITY;
+        for (int axis = 0; axis < 3; axis++) {
+            if (axis != bestAxis) {
+                // The point in voxel units, and its distance to the nearest voxel edge on this axis
+                double p = (ray[axis] + best * ray[3 + axis]) * voxelsPerUnit;
+                double frac = p - Math.floor(p);
+                nearest = Math.min(nearest, Math.min(frac, 1.0 - frac));
+            }
+        }
+        return String.format("%.6f", nearest);
+    }
+
+    /**
+     * The unit normal of the face by which the ray enters the first of the boxes it meets, or null when the ray starts
+     * inside that box or its entry point is within 0.01 voxel of a voxel edge along the face (where the face nearest to
+     * it is a tie). {nx, ny, nz}.
+     */
+    private static float[] entryFace(double[] ray, java.util.List<double[]> boxes, int voxelsPerUnit) {
+        double best = Double.POSITIVE_INFINITY;
+        int bestAxis = -1;
+        double[] bestBox = null;
+        for (var box : boxes) {
+            double tMin = Double.NEGATIVE_INFINITY, tMax = Double.POSITIVE_INFINITY;
+            int axisOfMax = -1;
+            boolean empty = false;
+            for (int axis = 0; axis < 3; axis++) {
+                double o = ray[axis], d = ray[3 + axis], lo = box[axis], hi = box[3 + axis];
+                if (Math.abs(d) < 1e-12) {
+                    if (o < lo || o > hi) {
+                        empty = true;
+                        break;
+                    }
+                    continue;
+                }
+                double t1 = (lo - o) / d, t2 = (hi - o) / d;
+                double enter = Math.min(t1, t2);
+                if (enter > tMin) {
+                    tMin = enter;
+                    axisOfMax = axis;
+                }
+                tMax = Math.min(tMax, Math.max(t1, t2));
+            }
+            if (empty || tMin > tMax || tMax < 0 || tMin > 1) {
+                continue;
+            }
+            if (tMin < best) {
+                best = tMin;
+                bestAxis = axisOfMax;
+                bestBox = box;
+            }
+        }
+        if (bestBox == null || best <= 0 || bestAxis < 0) {
+            return null;
+        }
+        for (int axis = 0; axis < 3; axis++) {
+            if (axis == bestAxis) {
+                continue;
+            }
+            // Within 0.01 voxel of a voxel edge the nearest face of the voxel is a tie, decided by rounding
+            double p = (ray[axis] + best * ray[3 + axis]) * voxelsPerUnit;
+            double frac = p - Math.floor(p);
+            if (Math.min(frac, 1.0 - frac) < 0.01) {
+                return null;
+            }
+        }
+        var n = new float[3];
+        n[bestAxis] = ray[3 + bestAxis] > 0 ? -1.0f : 1.0f;
+        return n;
+    }
+
+    /**
+     * The most pixels of a view that may differ between the shader and the reference: 0.1 percent of the pixels compared,
+     * and at least 8. The Mesa log of Luciferase-r8jrw shows 0 differing hits and 0 shader-only pixels in every view,
+     * so this leaves room for a tie at a voxel edge and no more.
+     */
+    private static int allowedDifferences(int compared) {
+        return Math.max(8, (int) Math.ceil(0.001 * compared));
+    }
+
+    /** The camera's right, up and forward vectors: {right, up, forward}. */
+    private static Vector3f[] lookAtFrame(Vector3f eye, Vector3f target, float fovDegrees) {
+        var forward = new Vector3f(target.x - eye.x, target.y - eye.y, target.z - eye.z);
+        forward.normalize();
+        var right = new Vector3f();
+        right.cross(forward, new Vector3f(0, 1, 0));
+        right.normalize();
+        var up = new Vector3f();
+        up.cross(right, forward);
+        return new Vector3f[] { right, up, forward };
+    }
+
+    /** The view matrix for {@link #lookAtFrame}, in vecmath's layout (translation in column 3). */
+    private static javax.vecmath.Matrix4f viewMatrix(Vector3f[] frame, Vector3f eye) {
+        var right = frame[0];
+        var up = frame[1];
+        var forward = frame[2];
+        var view = new javax.vecmath.Matrix4f();
+        view.setIdentity();
+        view.m00 = right.x; view.m01 = right.y; view.m02 = right.z; view.m03 = -right.dot(eye);
+        view.m10 = up.x; view.m11 = up.y; view.m12 = up.z; view.m13 = -up.dot(eye);
+        view.m20 = -forward.x; view.m21 = -forward.y; view.m22 = -forward.z; view.m23 = forward.dot(eye);
+        return view;
+    }
+
+    /** An OpenGL perspective matrix for a square viewport, in vecmath's layout. */
+    private static javax.vecmath.Matrix4f projectionMatrix(float fovDegrees, float near, float far) {
+        float f = (float) (1.0 / Math.tan(Math.toRadians(fovDegrees) / 2.0));
+        var proj = new javax.vecmath.Matrix4f();
+        proj.setZero();
+        proj.m00 = f;
+        proj.m11 = f;
+        proj.m22 = (far + near) / (near - far);
+        proj.m23 = 2 * far * near / (near - far);
+        proj.m32 = -1;
+        return proj;
+    }
+
+    /** The ray of pixel (x, y): {origin x,y,z, direction x,y,z}, from its near-plane point to its far-plane point. */
+    private static double[] nearFarRay(Vector3f[] frame, Vector3f eye, float fovDegrees, float near, float far, int x, int y,
+                                       int size) {
+        double tanHalf = Math.tan(Math.toRadians(fovDegrees) / 2.0);
+        double ndcX = (x + 0.5) / size * 2.0 - 1.0;
+        double ndcY = (y + 0.5) / size * 2.0 - 1.0;
+        var point = new double[2][3];
+        float[] depths = { near, far };
+        for (int k = 0; k < 2; k++) {
+            double d = depths[k];
+            point[k][0] = eye.x + d * (frame[2].x + ndcX * tanHalf * frame[0].x + ndcY * tanHalf * frame[1].x);
+            point[k][1] = eye.y + d * (frame[2].y + ndcX * tanHalf * frame[0].y + ndcY * tanHalf * frame[1].y);
+            point[k][2] = eye.z + d * (frame[2].z + ndcX * tanHalf * frame[0].z + ndcY * tanHalf * frame[1].z);
+        }
+        return new double[] { point[0][0], point[0][1], point[0][2], point[1][0] - point[0][0], point[1][1] - point[0][1],
+                              point[1][2] - point[0][2] };
+    }
+
+    /** Whether the ray origin + t * direction, t in [0,1], meets the box {x0,y0,z0,x1,y1,z1}. */
+    private static boolean rayHitsBox(double[] ray, double[] box) {
+        double tMin = 0.0, tMax = 1.0;
+        for (int axis = 0; axis < 3; axis++) {
+            double o = ray[axis], d = ray[3 + axis], lo = box[axis], hi = box[3 + axis];
+            if (Math.abs(d) < 1e-12) {
+                if (o < lo || o > hi) {
+                    return false;
+                }
+            } else {
+                double t1 = (lo - o) / d, t2 = (hi - o) / d;
+                tMin = Math.max(tMin, Math.min(t1, t2));
+                tMax = Math.min(tMax, Math.max(t1, t2));
+                if (tMin > tMax) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     /** Pixels of the renderer's RGBA8 output texture that are not the shader's background colour, row 0 first. */
     private static boolean[] readLitPixels(int texture, int size) {
-        var pixels = ByteBuffer.allocateDirect(size * size * 4);
-        glBindTexture(GL_TEXTURE_2D, texture);
-        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-        assertEquals(GL_NO_ERROR, glGetError(), "reading the output texture back");
+        var rgb = readRgb(texture, size);
         var lit = new boolean[size * size];
         for (int i = 0; i < lit.length; i++) {
-            int r = pixels.get(i * 4) & 0xFF, g = pixels.get(i * 4 + 1) & 0xFF, b = pixels.get(i * 4 + 2) & 0xFF;
+            int r = rgb[i * 4] & 0xFF, g = rgb[i * 4 + 1] & 0xFF, b = rgb[i * 4 + 2] & 0xFF;
             // The shader writes (0.1, 0.1, 0.15) for a miss; a hit colour is a unit normal mapped to 0..1
             lit[i] = Math.abs(r - 26) > 3 || Math.abs(g - 26) > 3 || Math.abs(b - 38) > 3;
         }
         return lit;
+    }
+
+    /** The RGBA8 bytes of the output texture, row 0 first. */
+    private static byte[] readRgb(int texture, int size) {
+        var pixels = ByteBuffer.allocateDirect(size * size * 4);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        assertEquals(GL_NO_ERROR, glGetError(), "reading the output texture back");
+        var bytes = new byte[size * size * 4];
+        pixels.get(bytes);
+        return bytes;
     }
 
     /** One ray per pixel centre of a size x size look-at camera (up = +y), pixel row 0 at the bottom, as the shader. */

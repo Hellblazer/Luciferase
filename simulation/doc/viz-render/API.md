@@ -189,7 +189,7 @@ Then `nodeCount` nodes (8 bytes each), `contourCount` int32 contour entries, and
 
 `rootType` 6 is a cube root (`ESVTNodeUnified.CUBE_ROOT_TYPE`), which every tree built from voxels or from a Tetree now has. Node 0 is the cube root and its child slots 0-5 are the six root tetrahedra that tile the unit cube: slot `k` is the type-`k` root tetrahedron, over the whole cube, and slots 6 and 7 are empty. They are not octants and they are not a level of the tree: the nodes below slot `k` are Bey children of that tetrahedron. A node's type is in bits 1-3 of its second word (`contourDescriptor`). A tree with `rootType` 0-5 is the older single-root form: node 0 is one tetrahedron, one sixth of the cube.
 
-ESVT `childDescriptor`: bits 0-7 leafmask, bits 8-15 childmask, bit 16 far flag, bits 17-31 child pointer. There is no valid flag: bit 31 is the top bit of the child pointer. A node is valid when its childmask or its leafmask is non-zero. `web/frame-parser.js` reads 14 bits of the child pointer.
+ESVT `childDescriptor`: bits 0-7 leafmask, bits 8-15 childmask, bit 16 far flag, bits 17-31 child pointer. There is no valid flag: bit 31 is the top bit of the child pointer. A node is valid when its childmask or its leafmask is non-zero. `web/frame-parser.js` reads all 15 bits of it for ESVT (14 for ESVO, where bit 31 is a valid flag).
 
 #### Parsing an ESVO payload
 
