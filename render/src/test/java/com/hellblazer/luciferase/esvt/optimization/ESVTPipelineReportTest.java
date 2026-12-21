@@ -108,18 +108,19 @@ class ESVTPipelineReportTest {
     @Test
     void eachStageSaysWhetherItChangedTheLayout() {
         var steps = ESVTOptimizationPipeline.createDefaultPipeline().optimize(sphere).report().steps();
-        var memory = steps.get(0).details();
+        // The default pipeline ends depth first: coalescing, bandwidth, memory, traversal
+        var coalescing = steps.get(0).details();
         var bandwidth = steps.get(1).details();
-        var coalescing = steps.get(2).details();
+        var memory = steps.get(2).details();
         var traversal = steps.get(3).details();
         assertEquals(true, memory.get("layoutChanged"));
         assertEquals(true, coalescing.get("layoutChanged"));
-        // The measured counts: the builder's layout has 576 of 958 blocks across a line, the memory stage leaves 27,
-        // and the coalescing stage, which lays out from the structure, 48
-        assertEquals(576, memory.get("blocksAcrossCacheLinesBefore"));
-        assertEquals(27, memory.get("blocksAcrossCacheLinesAfter"));
-        assertEquals(27, coalescing.get("blocksAcrossCacheLinesBefore"));
+        // The measured counts: the builder's layout has 576 of 958 blocks across a line, the coalescing stage, which
+        // lays out from the structure, leaves 48, and the memory stage after it 27
+        assertEquals(576, coalescing.get("blocksAcrossCacheLinesBefore"));
         assertEquals(48, coalescing.get("blocksAcrossCacheLinesAfter"));
+        assertEquals(48, memory.get("blocksAcrossCacheLinesBefore"));
+        assertEquals(27, memory.get("blocksAcrossCacheLinesAfter"));
         for (var details : new java.util.Map[] { bandwidth, traversal }) {
             assertEquals(false, details.get("layoutChanged"));
             assertEquals("this stage does not reorder nodes", details.get("layoutLeftAsIs"));

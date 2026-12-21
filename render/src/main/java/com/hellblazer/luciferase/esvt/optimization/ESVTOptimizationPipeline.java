@@ -46,22 +46,39 @@ import java.util.Map;
 public class ESVTOptimizationPipeline extends AbstractOptimizationPipeline<ESVTData> {
 
     /**
-     * Create a default pipeline with recommended optimizers.
+     * Create a default pipeline with recommended optimizers. The tree it returns is laid out depth first.
      *
      * <p><b>What each stage does to the tree.</b> Every stage returns a tree that casts the same rays as its input,
      * with every child pointer, far pointer and per-leaf voxel coordinate following its node:
      * <ol>
-     *   <li><b>MemoryOptimizer</b> - depth-first sibling blocks, none across a 64 byte cache line.</li>
+     *   <li><b>CoalescingOptimizer</b> - breadth-first sibling blocks, none across a 64 byte cache line.</li>
      *   <li><b>BandwidthOptimizer</b> - leaves the nodes as they are.</li>
-     *   <li><b>CoalescingOptimizer</b> - breadth-first sibling blocks, none across a 64 byte cache line. It lays out
-     *       the tree from its structure, not from the order it is given, so it replaces the order the memory stage
-     *       chose: in the default pipeline the layout the caller gets is the coalescing layout.</li>
+     *   <li><b>MemoryOptimizer</b> - depth-first sibling blocks, none across a 64 byte cache line.</li>
      *   <li><b>TraversalOptimizer</b> - works on ray coherence and returns the data unchanged.</li>
      * </ol>
+     * Both layout stages lay the tree out from its structure, not from the order they are given, so the last of them
+     * to run decides the layout. Memory runs last here: the owner chose depth first as the default on 2026-12-20. The
+     * distinct 64 byte lines a ray touches ({@code ESVTLineMeasureTest} prints the table) are within 4 percent of each
+     * other for the two orders on the sphere and block scenes, and on the 219,406 node tree depth first reads the far
+     * table in 0.710 lines per ray against 2.347 for breadth first.
+     * {@link #createBreadthFirstPipeline()} is the same four stages with coalescing last.
      *
      * @return configured pipeline with all default optimizers
      */
     public static ESVTOptimizationPipeline createDefaultPipeline() {
+        var pipeline = new ESVTOptimizationPipeline();
+        pipeline.addOptimizer(new ESVTCoalescingOptimizer());
+        pipeline.addOptimizer(new ESVTBandwidthOptimizer());
+        pipeline.addOptimizer(new ESVTMemoryOptimizer());
+        pipeline.addOptimizer(new ESVTTraversalOptimizer());
+        return pipeline;
+    }
+
+    /**
+     * The four default stages with the breadth-first stage (coalescing) last, so the tree comes back laid out breadth
+     * first. This was the default order before 2026-12-20; {@code esvt optimize --layout breadth-first} selects it.
+     */
+    public static ESVTOptimizationPipeline createBreadthFirstPipeline() {
         var pipeline = new ESVTOptimizationPipeline();
         pipeline.addOptimizer(new ESVTMemoryOptimizer());
         pipeline.addOptimizer(new ESVTBandwidthOptimizer());

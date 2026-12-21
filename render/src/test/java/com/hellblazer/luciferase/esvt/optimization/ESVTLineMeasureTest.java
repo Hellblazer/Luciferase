@@ -120,6 +120,38 @@ class ESVTLineMeasureTest {
         }
     }
 
+    /**
+     * The default pipeline's result is the depth-first layout, and the lines per ray are the table's depth-first row
+     * (the owner's decision of 2026-12-20); the breadth-first pipeline's result is the breadth-first row.
+     */
+    @Test
+    void theDefaultPipelineEndsDepthFirstAndTheBreadthFirstPipelineEndsBreadthFirst() {
+        var memory = new ESVTMemoryOptimizer();
+        var coalescing = new ESVTCoalescingOptimizer();
+        for (var scene : SCENES.entrySet()) {
+            var data = scene.getValue();
+            var deflt = ESVTOptimizationPipeline.createDefaultPipeline().optimize(data).optimizedData();
+            var breadth = ESVTOptimizationPipeline.createBreadthFirstPipeline().optimize(data).optimizedData();
+            // The far-pointer table of a tree that needs one is numbered in the order its input was laid out, so on the
+            // large tree the two routes to the same node order differ in the far indices; the node order is checked
+            // by the lines per ray below, and exactly on the two trees without a far table
+            if (data.farPointerCount() == 0) {
+                assertTrue(ESVTLayout.sameLayout(deflt, memory.optimizeMemoryLayout(data)),
+                           scene.getKey() + ": default is depth first");
+                assertTrue(ESVTLayout.sameLayout(breadth, coalescing.optimizeForCoalescing(data)),
+                           scene.getKey() + ": breadth-first pipeline is breadth first");
+            }
+            assertTrue(!ESVTLayout.sameLayout(deflt, breadth), scene.getKey() + ": the two differ");
+            var row = EXPECTED.get(scene.getKey());
+            var figures = ESVTLineMeasure.measure(deflt);
+            System.out.printf("DEFAULT PIPELINE %s: %.3f node lines/ray, %.3f far lines/ray (depth first row %.3f / %.3f)%n",
+                              scene.getKey(), figures.nodeLinesPerRay(), figures.farLinesPerRay(), row[1][0], row[1][2]);
+            assertEquals(row[1][0], figures.nodeLinesPerRay(), 0.0006, scene.getKey() + " default");
+            assertEquals(row[2][0], ESVTLineMeasure.measure(breadth).nodeLinesPerRay(), 0.0006,
+                         scene.getKey() + " breadth first");
+        }
+    }
+
     /** The figures agree with a count made by a separate trace over the same rays. */
     @Test
     void figuresMatchAnIndependentCount() {

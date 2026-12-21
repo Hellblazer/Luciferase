@@ -120,6 +120,10 @@ public class ESVTCommandLine {
         public boolean optimizeMemory = true;
         public boolean optimizeBandwidth = true;
         public boolean optimizeCoalescing = true;
+        /** The layout the optimized tree ends in: depth first (default) or, with {@code --layout breadth-first}, breadth first. */
+        public boolean breadthFirst = false;
+        /** Set by the parser when {@code --layout} had no usable value; {@link #validate} reports it. */
+        public String layoutError;
         public int optimizationPasses = 3;
 
         // Inspect options
@@ -159,6 +163,10 @@ public class ESVTCommandLine {
                 if (inputFile != null && !Files.exists(Path.of(inputFile))) {
                     errors.add("Input file does not exist: " + inputFile);
                 }
+            }
+
+            if (layoutError != null) {
+                errors.add(layoutError);
             }
 
             if (maxDepth < 1 || maxDepth > 21) {
@@ -283,6 +291,18 @@ public class ESVTCommandLine {
                 case "--no-bandwidth" -> config.optimizeBandwidth = false;
                 case "--coalescing" -> config.optimizeCoalescing = true;
                 case "--no-coalescing" -> config.optimizeCoalescing = false;
+                case "--layout" -> {
+                    if (i + 1 < args.length) {
+                        var value = args[++i];
+                        switch (value) {
+                            case "depth-first" -> config.breadthFirst = false;
+                            case "breadth-first" -> config.breadthFirst = true;
+                            default -> config.layoutError = "--layout takes depth-first or breadth-first, not '" + value + "'";
+                        }
+                    } else {
+                        config.layoutError = "--layout needs depth-first or breadth-first";
+                    }
+                }
                 case "-v", "--verbose" -> config.verbose = true;
                 case "-q", "--quiet" -> config.quiet = true;
                 case "--debug" -> config.debug = true;
@@ -352,6 +372,8 @@ public class ESVTCommandLine {
         out.println("  --no-bandwidth         Disable bandwidth optimization");
         out.println("  --coalescing           Enable coalescing optimization (default)");
         out.println("  --no-coalescing        Disable coalescing optimization");
+        out.println("  --layout <order>       depth-first (default) or breadth-first: the order the optimized tree");
+        out.println("                         is laid out in; the stage that runs last decides it");
         out.println();
         out.println("Inspect Options:");
         out.println("  --validate             Validate structure (default)");

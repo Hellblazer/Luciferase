@@ -87,7 +87,8 @@ class ESVTOptimizeModeReportTest {
         var out = new PrintStream(bytes, true, StandardCharsets.UTF_8);
         int code = failingStage ? new WithAFailingStage(config, out).execute() : new ESVTOptimizeMode(config, out).execute();
         var text = bytes.toString(StandardCharsets.UTF_8);
-        assertEquals(0, code, text);
+        // A run in which a stage failed exits 1 (and still writes the file); any other run exits 0
+        assertEquals(failingStage ? 1 : 0, code, text);
         return text;
     }
 
@@ -129,8 +130,8 @@ class ESVTOptimizeModeReportTest {
         var text = run(data, false);
 
         assertTrue(text.contains("layout left as it is: the pointers do not form a tree"), text);
-        assertTrue(text.contains("The layout was left as it is: ESVTMemoryOptimizer: the pointers do not form a tree; "
-                                 + "ESVTCoalescingOptimizer: the pointers do not form a tree."), text);
+        assertTrue(text.contains("The layout was left as it is: ESVTCoalescingOptimizer: the pointers do not form a tree; "
+                                 + "ESVTMemoryOptimizer: the pointers do not form a tree."), text);
         assertTrue(text.contains("Pointers form a tree: no"), text);
         assertFalse(text.toLowerCase().contains("improvement"), text);
     }
@@ -144,5 +145,53 @@ class ESVTOptimizeModeReportTest {
         assertTrue(text.contains("Stage Throwing failed: IllegalStateException: stage broke; the layout went on "
                                  + "without it."), text);
         assertTrue(text.contains("ESVTMemoryOptimizer") && text.contains("layout changed"), "the other stages ran:\n" + text);
+        // run() asserted exit code 1; the failure is also named in the output and the file is still written
+        assertTrue(text.contains("1 optimization stage(s) failed: [Throwing]"), text);
+        assertTrue(java.nio.file.Files.exists(dir.resolve("out.esvt")), "the output file is written");
+    }
+
+    private ESVTData optimizeWith(String... args) throws Exception {
+        var input = dir.resolve("lay-in.esvt");
+        var output = dir.resolve("lay-out.esvt");
+        try (var serializer = new ESVTSerializer()) {
+            serializer.serialize(sphere, input);
+        }
+        var all = new java.util.ArrayList<String>(java.util.List.of("optimize", "-i", input.toString(), "-o",
+                                                                   output.toString(), "-q"));
+        all.addAll(java.util.List.of(args));
+        var config = ESVTCommandLine.parse(all.toArray(String[]::new));
+        assertTrue(config.getValidationErrors().isEmpty(), config.getValidationErrors().toString());
+        var bytes = new ByteArrayOutputStream();
+        assertEquals(0, new ESVTOptimizeMode(config, new PrintStream(bytes, true, StandardCharsets.UTF_8)).execute(),
+                     bytes.toString(StandardCharsets.UTF_8));
+        try (var in = new com.hellblazer.luciferase.esvt.io.ESVTDeserializer()) {
+            return in.deserialize(output);
+        }
+    }
+
+    /** The owner's decision of 2026-12-20: the optimize command ends depth first unless asked for breadth first. */
+    @Test
+    void theCommandWritesADepthFirstLayoutByDefaultAndBreadthFirstOnRequest() throws Exception {
+        var depthFirst = com.hellblazer.luciferase.esvt.optimization.ESVTLayout.relayout(
+            sphere, com.hellblazer.luciferase.esvt.optimization.ESVTLayout.Order.DEPTH_FIRST, 8);
+        var breadthFirst = com.hellblazer.luciferase.esvt.optimization.ESVTLayout.relayout(
+            sphere, com.hellblazer.luciferase.esvt.optimization.ESVTLayout.Order.BREADTH_FIRST, 8);
+        assertFalse(com.hellblazer.luciferase.esvt.optimization.ESVTLayout.sameLayout(depthFirst, breadthFirst),
+                    "the two layouts differ on this tree, or this proves nothing");
+
+        assertTrue(com.hellblazer.luciferase.esvt.optimization.ESVTLayout.sameLayout(depthFirst, optimizeWith()),
+                   "default: depth first");
+        assertTrue(com.hellblazer.luciferase.esvt.optimization.ESVTLayout.sameLayout(depthFirst,
+                                                                                    optimizeWith("--layout", "depth-first")));
+        assertTrue(com.hellblazer.luciferase.esvt.optimization.ESVTLayout.sameLayout(breadthFirst,
+                                                                                    optimizeWith("--layout", "breadth-first")),
+                   "--layout breadth-first: breadth first");
+    }
+
+    @Test
+    void aLayoutOptionWithoutAUsableValueIsAConfigurationError() {
+        var config = ESVTCommandLine.parse(new String[] { "optimize", "-i", "x", "--layout", "sideways" });
+        assertTrue(config.getValidationErrors().stream().anyMatch(e -> e.contains("--layout takes depth-first or breadth-first")),
+                   config.getValidationErrors().toString());
     }
 }

@@ -135,6 +135,15 @@ public class ESVTOptimizeMode {
                 saveOutput(optimizedData, Path.of(config.outputFile));
             }
 
+            // A stage that threw is reported above and its input went on unchanged; the run still wrote its output,
+            // but it is not a clean run, so the exit code says so.
+            var failed = optimizationResult.report().steps().stream().filter(OptimizationStep::hasError).toList();
+            if (!failed.isEmpty()) {
+                error(failed.size() + " optimization stage(s) failed: "
+                      + failed.stream().map(OptimizationStep::optimizerName).toList());
+                printFooter(false);
+                return 1;
+            }
             printFooter(true);
             return 0;
 
@@ -177,21 +186,40 @@ public class ESVTOptimizeMode {
         var pipeline = new ESVTOptimizationPipeline();
         pipeline.setClock(clock);
 
-        // Add optimizers based on configuration
-        if (config.optimizeMemory) {
-            pipeline.addOptimizer(new ESVTMemoryOptimizer());
-        }
-        if (config.optimizeBandwidth) {
-            pipeline.addOptimizer(new ESVTBandwidthOptimizer());
-        }
-        if (config.optimizeCoalescing) {
-            pipeline.addOptimizer(new ESVTCoalescingOptimizer());
+        // The two layout stages each lay the tree out from its structure, so the one added last decides the layout:
+        // memory (depth first) last by default, coalescing (breadth first) last with --layout breadth-first.
+        if (config.breadthFirst) {
+            addMemory(pipeline);
+            addBandwidth(pipeline);
+            addCoalescing(pipeline);
+        } else {
+            addCoalescing(pipeline);
+            addBandwidth(pipeline);
+            addMemory(pipeline);
         }
 
         // Add traversal optimizer by default
         pipeline.addOptimizer(new ESVTTraversalOptimizer());
 
         return pipeline;
+    }
+
+    private void addMemory(ESVTOptimizationPipeline pipeline) {
+        if (config.optimizeMemory) {
+            pipeline.addOptimizer(new ESVTMemoryOptimizer());
+        }
+    }
+
+    private void addBandwidth(ESVTOptimizationPipeline pipeline) {
+        if (config.optimizeBandwidth) {
+            pipeline.addOptimizer(new ESVTBandwidthOptimizer());
+        }
+    }
+
+    private void addCoalescing(ESVTOptimizationPipeline pipeline) {
+        if (config.optimizeCoalescing) {
+            pipeline.addOptimizer(new ESVTCoalescingOptimizer());
+        }
     }
 
     private void reportPipelineConfig(ESVTOptimizationPipeline pipeline) {
@@ -203,6 +231,8 @@ public class ESVTOptimizeMode {
         progress("Memory optimization:     " + (config.optimizeMemory ? "enabled" : "disabled"));
         progress("Bandwidth optimization:  " + (config.optimizeBandwidth ? "enabled" : "disabled"));
         progress("Coalescing optimization: " + (config.optimizeCoalescing ? "enabled" : "disabled"));
+        progress("Final layout:            " + (config.breadthFirst ? "breadth first" : "depth first")
+                 + " (the layout stage that runs last decides it)");
     }
 
     private void reportOptimizationResult(
