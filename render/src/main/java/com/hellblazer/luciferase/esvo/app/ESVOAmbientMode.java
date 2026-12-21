@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -57,8 +58,16 @@ public class ESVOAmbientMode {
         }
     }
     
-    /** The level of the voxels the AO octree is built from. */
+    /**
+     * The level of the voxels the AO octree is built from.
+     *
+     * @throws IllegalArgumentException when {@code numLevels} is less than 1: there is no tree of no level, and the
+     *                                  negative level that {@code numLevels - 1} gives is no grid
+     */
     static int aoLevel(int numLevels) {
+        if (numLevels <= 0) {
+            throw new IllegalArgumentException("the number of levels must be at least 1, but it is " + numLevels);
+        }
         return Math.min(numLevels - 1, 3);
     }
 
@@ -89,12 +98,19 @@ public class ESVOAmbientMode {
      * t = 0 and every value would be 0 (the mode computed 0 everywhere before Luciferase-r8jrw). Each ray starts one
      * voxel diagonal from the vertex along its direction, which is outside the vertex's voxel (no two points of a voxel
      * are further apart), and ends at {@code radius}: it covers the distances from one diagonal to {@code radius}. A
-     * radius of no more than one diagonal leaves no ray, so the value is 1. What the value measures is the voxels at
-     * the level of the tree: the surface within one voxel of the vertex is not seen.
+     * radius of no more than one diagonal leaves no ray, so the value is 1.
+     *
+     * <p>The surface the vertex is on is voxels too, and a ray that leaves at a low angle starts inside the layer of
+     * them around the vertex, or meets a neighbour in it, whatever lies above. A hit that is less than one voxel
+     * diagonal above the plane through the vertex, perpendicular to {@code normal}, belongs to that layer (a voxel
+     * reaches no further than a diagonal from a point of it): it is not counted, and the ray goes on past it. So a
+     * vertex on a flat surface with nothing above it reads 1, and a wall counts from one diagonal above the plane up.
+     * What the value measures is the voxels of the tree further than a diagonal from the vertex along its normal.
      *
      * @param level the level of the voxels of {@code tree}, which sets the size of a voxel
      */
     static float aoValue(ESVOTraversal.Tree tree, Vector3f vertex, Vector3f normal, int samples, float radius, int level) {
+        float voxel = 1.0f / (1 << level);
         float diagonal = (float) (Math.sqrt(3.0) / (1 << level));
         float length = radius - diagonal;
         if (length <= 0.0f) {
@@ -103,10 +119,26 @@ public class ESVOAmbientMode {
         int hits = 0;
         for (int i = 0; i < samples; i++) {
             var dir = hemisphereRay(normal, i, samples);
-            var ray = new ESVORay(vertex.x + dir.x * diagonal, vertex.y + dir.y * diagonal, vertex.z + dir.z * diagonal,
-                                  dir.x * length, dir.y * length, dir.z * length);
-            if (ESVOTraversal.castRay(ray, tree).hit) {
-                hits++;
+            float ox = vertex.x + dir.x * diagonal, oy = vertex.y + dir.y * diagonal, oz = vertex.z + dir.z * diagonal;
+            float remaining = length;
+            // a ray rises at least 0.35 of its length (the first of 4 samples, cos of phi), so it is out of the layer
+            // after a few voxels; the bound is a guard, not a limit that is reached
+            for (int step = 0; step < 256 && remaining > 0.0f; step++) {
+                var result = ESVOTraversal.castRay(new ESVORay(ox, oy, oz, dir.x * remaining, dir.y * remaining, dir.z * remaining), tree);
+                if (!result.hit) {
+                    break;
+                }
+                float height = (result.x - vertex.x) * normal.x + (result.y - vertex.y) * normal.y + (result.z - vertex.z) * normal.z;
+                if (height >= diagonal) {
+                    hits++;
+                    break;
+                }
+                // a voxel of the layer of the vertex: go on from half a voxel past where the ray met it
+                float advance = result.t * remaining + 0.5f * voxel;
+                ox += dir.x * advance;
+                oy += dir.y * advance;
+                oz += dir.z * advance;
+                remaining -= advance;
             }
         }
         return 1.0f - ((float) hits / samples);
@@ -134,6 +166,48 @@ public class ESVOAmbientMode {
                                   x * tangent.z + y * bitangent.z + z * normal.z);
         rayDir.normalize();
         return rayDir;
+    }
+
+    /** The value of one vertex. */
+    @FunctionalInterface
+    interface VertexValue {
+        float of(int vertex);
+    }
+
+    /**
+     * The value of each of {@code count} vertices, computed on {@code numThreads} threads.
+     *
+     * @throws IllegalStateException when a vertex fails: its value would stay 0, which reads as fully occluded, in a
+     *                               file that says the computation is done
+     */
+    static float[] computeInParallel(int count, int numThreads, VertexValue value) throws InterruptedException {
+        var values = new float[count];
+        var executor = Executors.newFixedThreadPool(Math.max(1, numThreads));
+        var tasks = new ArrayList<Future<?>>();
+        try {
+            int perTask = Math.max(1, count / Math.max(1, numThreads));
+            for (int start = 0; start < count; start += perTask) {
+                final int from = start, to = Math.min(start + perTask, count);
+                tasks.add(executor.submit(() -> {
+                    for (int i = from; i < to; i++) {
+                        values[i] = value.of(i);
+                    }
+                }));
+            }
+            for (var task : tasks) {
+                try {
+                    task.get();
+                } catch (ExecutionException e) {
+                    throw new IllegalStateException("AO computation failed: " + e.getCause(), e.getCause());
+                }
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+        if (!executor.awaitTermination(30, TimeUnit.SECONDS)) {
+            throw new IllegalStateException("AO computation did not stop within 30 seconds");
+        }
+        return values;
     }
 
     /**
@@ -298,47 +372,9 @@ public class ESVOAmbientMode {
         }
         
         private float[] computeAOValues() throws InterruptedException {
-            var aoValues = new float[meshData.vertices.size()];
-            
-            // Multi-threaded AO computation
-            var executor = Executors.newFixedThreadPool(numThreads);
-            var tasks = new ArrayList<Future<?>>();
-            
-            int verticesPerTask = Math.max(1, meshData.vertices.size() / numThreads);
-            
-            for (int start = 0; start < meshData.vertices.size(); start += verticesPerTask) {
-                final int taskStart = start;
-                final int taskEnd = Math.min(start + verticesPerTask, meshData.vertices.size());
-                var task = executor.submit(() -> computeAOForRange(aoValues, taskStart, taskEnd));
-                tasks.add(task);
-            }
-            
-            // Wait for all tasks to complete
-            for (var task : tasks) {
-                try {
-                    task.get();
-                } catch (Exception e) {
-                    System.err.println("AO computation task failed: " + e.getMessage());
-                }
-            }
-            
-            executor.shutdown();
-            executor.awaitTermination(30, TimeUnit.SECONDS);
-            
-            return aoValues;
+            return computeInParallel(meshData.vertices.size(), numThreads, this::computeAOForVertex);
         }
-        
-        private void computeAOForRange(float[] aoValues, int start, int end) {
-            for (int i = start; i < end; i++) {
-                aoValues[i] = computeAOForVertex(i);
-                
-                if ((i - start) % 100 == 0) {
-                    System.out.printf("Thread processing vertices %d-%d: %d%% complete%n", 
-                        start, end, (100 * (i - start)) / (end - start));
-                }
-            }
-        }
-        
+
         private float computeAOForVertex(int vertexIndex) {
             return aoValue(octreeNodes, meshData.vertices.get(vertexIndex), meshData.normals.get(vertexIndex), aoSamples,
                            aoRadius, aoLevel(config.numLevels));

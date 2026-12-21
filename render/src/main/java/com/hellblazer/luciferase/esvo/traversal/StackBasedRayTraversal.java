@@ -77,9 +77,15 @@ public class StackBasedRayTraversal {
         private final int maxDepth;
         private final Vector3f center;
         private final float size;
-        /** The tree of the builder's data, read by {@link ESVOTraversal}; null for the synthetic test octree. */
+        /** The tree of the builder's data, read by {@link ESVOTraversal}; null for the synthetic octree of {@link #MultiLevelOctree(int)}. */
         private final ESVOTraversal.Tree tree;
         
+        /**
+         * A synthetic octree for tests that need nodes but no scene (the clock test of
+         * {@code measureDeepTraversalPerformance}): its nodes sit at {@code 8 * node + 1 + rank} with a made-up mask
+         * pattern, which no builder writes, and it is traversed by the old model of {@link #traverse}. Nothing reads a
+         * built tree through it; {@link #MultiLevelOctree(ESVOOctreeData, int)} is the octree of data.
+         */
         public MultiLevelOctree(int maxDepth) {
             this.tree = null;
             this.maxDepth = maxDepth;
@@ -106,46 +112,25 @@ public class StackBasedRayTraversal {
             this.tree = treeOf(octreeData);
             this.center = new Vector3f(0.5f, 0.5f, 0.5f); // Center of [0,1] space
             this.size = 1.0f;
-            
-            // Get node count from octree data
-            int nodeCount = octreeData.getNodeCount();
-            if (nodeCount == 0) {
-                this.nodes = new ESVONodeUnified[1];
-                this.nodes[0] = new ESVONodeUnified((byte)0, (byte)0, false, 0, (byte)0, 0);
-                return;
-            }
-            
-            // Allocate array to hold all nodes
-            int[] indices = octreeData.getNodeIndices();
-            int maxIndex = 0;
-            for (int idx : indices) {
-                if (idx > maxIndex) maxIndex = idx;
-            }
-            this.nodes = new ESVONodeUnified[maxIndex + 1];
-            
-            // Copy nodes from ESVOOctreeData
-            for (int index : indices) {
-                ESVONodeUnified node = octreeData.getNode(index);
-                if (node != null) {
-                    this.nodes[index] = node;
-                }
-            }
+            this.nodes = tree.nodes().length == 0 ? new ESVONodeUnified[] { new ESVONodeUnified((byte) 0, (byte) 0, false, 0, (byte) 0, 0) }
+                                                  : tree.nodes();
         }
-        
+
         /**
          * The tree of {@code data} as {@link ESVOTraversal} reads it (child pointers, far-pointer table, leaf and
-         * child masks as {@code OctreeBuilder} writes them), an empty tree when it holds no node, or null when the node
-         * indices have gaps and the child offsets mean nothing (Luciferase-r8jrw).
+         * child masks as {@code OctreeBuilder} writes them), or an empty tree when it holds no node.
+         *
+         * @throws IllegalArgumentException when the node indices have gaps: the child offsets count positions, so they
+         *                                  mean nothing over a gap (Luciferase-r8jrw)
          */
         private static ESVOTraversal.Tree treeOf(ESVOOctreeData data) {
+            if (data == null) {
+                throw new IllegalArgumentException("octreeData cannot be null");
+            }
             if (data.getNodeCount() == 0) {
                 return new ESVOTraversal.Tree(new ESVONodeUnified[0], new int[0]);
             }
-            try {
-                return ESVOTraversal.Tree.of(data);
-            } catch (IllegalArgumentException gaps) {
-                return null;
-            }
+            return ESVOTraversal.Tree.of(data);
         }
 
         private int calculateNodeCount(int depth) {
@@ -374,17 +359,20 @@ public class StackBasedRayTraversal {
     private static DeepTraversalResult traverseTree(EnhancedRay ray, ESVOTraversal.Tree tree) {
         // The unit cube is at most sqrt(3) across, so |origin| + 2 reaches past it from any start
         float span = ray.origin.length() + 2.0f;
+        // The reader counts the footprint of a ray per unit of its t, which is {@code span} units of distance
         var esvoRay = new ESVORay(ray.origin.x, ray.origin.y, ray.origin.z,
                                   ray.direction.x * span, ray.direction.y * span, ray.direction.z * span,
-                                  ray.originSize, ray.directionSize);
+                                  ray.originSize, ray.directionSize * span);
         var result = ESVOTraversal.castRay(esvoRay, tree);
         if (!result.hit) {
             return new DeepTraversalResult(false, 0, null, null, -1, 0, result.iterations);
         }
+        // The reader names the parent and the slot; the node that stopped the ray is the child of the parent in the slot.
+        // The parent is at level (CAST_STACK_DEPTH - 1 - scale), the child one below, the root's children being level 1.
+        int node = tree.childOf(result.nodeIndex, result.childIndex);
+        int level = CAST_STACK_DEPTH - result.stackPtr;
         return new DeepTraversalResult(true, result.t * span, new Vector3f(result.x, result.y, result.z),
-                                       new Vector3f(result.nx, result.ny, result.nz), result.nodeIndex,
-                                       CAST_STACK_DEPTH - 1 - result.stackPtr,
-                                       result.iterations);
+                                       new Vector3f(result.nx, result.ny, result.nz), node, level, result.iterations);
     }
     
     /**

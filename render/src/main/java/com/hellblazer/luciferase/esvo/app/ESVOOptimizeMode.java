@@ -1,78 +1,91 @@
 package com.hellblazer.luciferase.esvo.app;
 
-import com.hellblazer.luciferase.esvo.core.ESVONode;
+import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
+import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
+import com.hellblazer.luciferase.esvo.core.ESVOTreeShape;
+import com.hellblazer.luciferase.esvo.core.OctreeBuilder;
+import com.hellblazer.luciferase.esvo.io.ESVODeserializer;
+import com.hellblazer.luciferase.esvo.io.ESVOSerializer;
 
 import java.io.File;
-import java.io.IOException;
-import java.time.Duration;
-import java.time.Instant;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.TreeSet;
 
 /**
- * ESVO Optimize Mode - Optimize octree structure and memory layout.
- * 
- * This is the Java port of the runOptimize() function from App.hpp:
- * void runOptimize(const String& inFile, const String& outFile, 
- *                  int numLevels, bool includeMesh);
- * 
- * Functionality:
- * - Load existing octree from input file
- * - Analyze and optimize tree structure for better performance
- * - Reduce memory footprint through compression techniques
- * - Optimize memory layout for cache efficiency
- * - Remove redundant nodes and consolidate sparse regions
- * - Save optimized octree to output file
+ * ESVO Optimize Mode: lay an octree file out again.
+ *
+ * <p>It works on the unified layout ({@link ESVONodeUnified}) that {@code OctreeBuilder} writes: the children of a node
+ * are in consecutive indices in slot order, a node reaches them by a pointer relative to itself, and by an entry of
+ * the far-pointer table when the offset does not fit in 14 bits. Every pass keeps the leaf mask, the child mask, the
+ * contour fields and the voxels of each node, rebuilds the far-pointer table, and keeps the tree: the output casts the
+ * same rays as the input (Luciferase-r8jrw, {@code ESVOOptimizeModeTest}).
+ *
+ * <p>The passes:
+ * <ol>
+ *   <li>Remove orphaned nodes: nodes no walk from the root reaches are dropped and the rest keep their order.</li>
+ *   <li>Consolidate sparse regions: not done. A node with one child cannot be merged into its parent without
+ *       changing the size and position of what lies below it.</li>
+ *   <li>Lay the nodes out depth first: the children of a node take the next free consecutive indices and the groups
+ *       are placed one after the other, so a node's children are near it and the far-pointer table stays short. It is
+ *       the layout {@code OctreeBuilder} writes. A breadth-first layout puts a node a whole level's width from its
+ *       children and overflows the far-pointer table on a large tree.</li>
+ *   <li>Remove redundant nodes: not done; the format has no shared subtree a pass could point two parents at without
+ *       breaking the consecutive children.</li>
+ * </ol>
+ * A pass that cannot be made correct on the tree it is given returns the tree as it is and prints why. The output
+ * states counts and sizes of the tree before and after, and nothing it did not measure.
  */
 public class ESVOOptimizeMode {
-    
+
+    /** The largest far-pointer table the builder allows, 16383 entries: one fewer than the 14-bit far index could address. */
+    static final int MAX_FAR_POINTERS = OctreeBuilder.MAX_FAR_POINTERS;
+    /** The largest offset a node holds in its own child pointer. */
+    private static final int MAX_NEAR_OFFSET = (1 << 14) - 1;
+
+    /** The command: optimize the file and exit with status 1 on a failure. */
     public static void runOptimize(ESVOCommandLine.Config config) {
-        System.out.println("=== ESVO Optimize Mode ===");
-        System.out.println("Input file: " + config.inputFile);
-        System.out.println("Output file: " + config.outputFile);
-        System.out.println("Target levels: " + config.numLevels);
-        System.out.println("Include mesh: " + config.includeMesh);
-        System.out.println();
-        
-        validateInputs(config);
-        
         try {
-            // Phase 1: Load original octree
-            System.out.println("Phase 1: Loading original octree...");
-            var originalNodes = loadOctree(config.inputFile);
-            System.out.printf("Loaded %,d nodes%n", originalNodes.length);
-            
-            // Phase 2: Analyze original structure
-            System.out.println("\nPhase 2: Analyzing original structure...");
-            var originalAnalysis = analyzeOctreeStructure(originalNodes);
-            printStructureAnalysis("Original", originalAnalysis);
-            
-            // Phase 3: Apply optimization passes
-            System.out.println("\nPhase 3: Applying optimization passes...");
-            var optimizer = new OctreeOptimizer(config);
-            var optimizedNodes = optimizer.optimize(originalNodes);
-            
-            // Phase 4: Analyze optimized structure
-            System.out.println("\nPhase 4: Analyzing optimized structure...");
-            var optimizedAnalysis = analyzeOctreeStructure(optimizedNodes);
-            printStructureAnalysis("Optimized", optimizedAnalysis);
-            
-            // Phase 5: Save optimized octree
-            System.out.println("\nPhase 5: Saving optimized octree...");
-            saveOctree(optimizedNodes, config.outputFile);
-            
-            // Phase 6: Report optimization results
-            System.out.println("\nPhase 6: Optimization summary...");
-            printOptimizationSummary(originalAnalysis, optimizedAnalysis);
-            
-            System.out.println("\n✓ Optimization completed successfully!");
-            
+            optimizeFile(config);
         } catch (Exception e) {
-            System.err.println("\n✗ Optimization failed: " + e.getMessage());
+            System.err.println("\nOptimization failed: " + e.getMessage());
             e.printStackTrace();
             System.exit(1);
         }
     }
-    
+
+    /** The command without the exit: read the input file, run the passes, write the output file. */
+    static void optimizeFile(ESVOCommandLine.Config config) throws Exception {
+        System.out.println("=== ESVO Optimize Mode ===");
+        System.out.println("Input file: " + config.inputFile);
+        System.out.println("Output file: " + config.outputFile);
+        System.out.println();
+
+        validateInputs(config);
+
+        System.out.println("Phase 1: Loading octree...");
+        var original = new ESVODeserializer().deserialize(new File(config.inputFile).toPath());
+        System.out.printf("Loaded %,d nodes and %,d far pointers%n", original.getNodeCount(), original.getFarPointers().length);
+
+        System.out.println("\nPhase 2: Analyzing original structure...");
+        printStructure("Original", original);
+
+        System.out.println("\nPhase 3: Applying optimization passes...");
+        var optimized = optimize(original);
+
+        System.out.println("\nPhase 4: Analyzing optimized structure...");
+        printStructure("Optimized", optimized);
+
+        System.out.println("\nPhase 5: Saving optimized octree...");
+        new ESVOSerializer().serialize(optimized, new File(config.outputFile).toPath());
+        System.out.printf("Wrote %,d bytes%n", new File(config.outputFile).length());
+
+        System.out.println("\nPhase 6: Summary...");
+        printSummary(original, optimized);
+        System.out.println("\nOptimization completed.");
+    }
+
     private static void validateInputs(ESVOCommandLine.Config config) {
         var inputFile = new File(config.inputFile);
         if (!inputFile.exists()) {
@@ -81,365 +94,237 @@ public class ESVOOptimizeMode {
         if (!inputFile.canRead()) {
             throw new IllegalArgumentException("Cannot read input file: " + config.inputFile);
         }
-        
-        var outputFile = new File(config.outputFile);
-        var outputDir = outputFile.getParentFile();
-        if (outputDir != null && !outputDir.exists()) {
-            if (!outputDir.mkdirs()) {
-                throw new IllegalArgumentException("Cannot create output directory: " + outputDir);
-            }
-        }
-        
-        if (config.numLevels <= 0 || config.numLevels > 20) {
-            throw new IllegalArgumentException("Target levels must be between 1 and 20, got: " + config.numLevels);
+        var outputDir = new File(config.outputFile).getParentFile();
+        if (outputDir != null && !outputDir.exists() && !outputDir.mkdirs()) {
+            throw new IllegalArgumentException("Cannot create output directory: " + outputDir);
         }
     }
-    
-    private static ESVONode[] loadOctree(String inputFile) throws IOException {
-        // Use real deserializer to read octree file
-        var deserializer = new com.hellblazer.luciferase.esvo.io.ESVODeserializer();
-        var octreeData = deserializer.deserialize(new File(inputFile).toPath());
-        
-        // Convert ESVOOctreeData to ESVONode array
-        return convertFromOctreeData(octreeData);
-    }
-    
-    private static ESVONode[] convertFromOctreeData(com.hellblazer.luciferase.esvo.core.ESVOOctreeData octreeData) {
-        int nodeCount = octreeData.getNodeCount();
-        var nodes = new ESVONode[nodeCount];
-        
-        int[] indices = octreeData.getNodeIndices();
-        for (int i = 0; i < indices.length; i++) {
-            var octreeNode = octreeData.getNode(indices[i]);
-            if (octreeNode != null) {
-                var esvoNode = new ESVONode();
-                esvoNode.setNonLeafMask(octreeNode.getChildMask() & 0xFF);
-                esvoNode.setContourMask(octreeNode.getContourMask());
-                esvoNode.setChildPointer(octreeNode.getChildPtr());
-                nodes[i] = esvoNode;
-            } else {
-                nodes[i] = new ESVONode();
-            }
-        }
-        
+
+    // ------------------------------------------------------------------------------------------------------------
+    // The passes
+    // ------------------------------------------------------------------------------------------------------------
+
+    /** Run the passes over {@code data}; the result is {@code data} itself when no pass changed it. */
+    public static ESVOOctreeData optimize(ESVOOctreeData data) {
+        System.out.println("Starting optimization pipeline...");
+        var nodes = data;
+        System.out.println("  Pass 1: Removing orphaned nodes...");
+        nodes = removeOrphanedNodes(nodes);
+        System.out.println("  Pass 2: Consolidating sparse regions...");
+        System.out.println("    not changed: a node with one child cannot be merged into its parent without changing the size and"
+                           + " position of what lies below it; no consolidation is done");
+        System.out.println("  Pass 3: Laying the nodes out depth first...");
+        nodes = layOutDepthFirst(nodes);
+        System.out.println("  Pass 4: Removing redundant nodes...");
+        System.out.println("    not changed: the format has no shared subtree a pass could point two parents at without breaking"
+                           + " the consecutive children; no redundant node is removed");
+        System.out.printf("Pipeline: %,d -> %,d nodes%n", data.getNodeCount(), nodes.getNodeCount());
         return nodes;
     }
-    
-    private static void saveOctree(ESVONode[] nodes, String outputFile) throws IOException {
-        // Convert ESVONode array to ESVOOctreeData for serialization
-        var octreeData = convertToOctreeData(nodes);
-        
-        // Use real serializer to write octree file
-        var serializer = new com.hellblazer.luciferase.esvo.io.ESVOSerializer();
-        serializer.serialize(octreeData, new File(outputFile).toPath());
-        
-        long bytesWritten = new File(outputFile).length();
-        System.out.printf("Wrote %,d bytes (%.2f MB)%n", 
-            bytesWritten, bytesWritten / (1024.0 * 1024.0));
-    }
-    
-    private static com.hellblazer.luciferase.esvo.core.ESVOOctreeData convertToOctreeData(ESVONode[] nodes) {
-        var octreeData = new com.hellblazer.luciferase.esvo.core.ESVOOctreeData(nodes.length * 8);
-        
-        for (int i = 0; i < nodes.length; i++) {
-            var esvoNode = nodes[i];
-            var octreeNode = new com.hellblazer.luciferase.esvo.core.ESVONodeUnified(
-                (byte)0, // leafMask - ESVONode doesn't have leaf mask
-                (byte) esvoNode.getNonLeafMask(), // childMask
-                false, // isFar - default to false
-                esvoNode.getChildPointer(), // childPtr
-                (byte) esvoNode.getContourMask(), // contourMask
-                0 // contourPtr - ESVONode doesn't have contour pointer
-            );
-            octreeData.setNode(i, octreeNode);
+
+    /** The reason {@code data} cannot be rewritten, or null. */
+    private static String unreadable(ESVOTreeShape shape, ESVOOctreeData data) {
+        if (shape.reachable() == 0) {
+            return "the data has no root (no node 0)";
         }
-        
-        return octreeData;
+        if (shape.invalidEdges() > 0) {
+            return shape.invalidEdges() + " child slots name a child that is not a node or a far-pointer entry the table does not have";
+        }
+        return null;
     }
-    
-    private static StructureAnalysis analyzeOctreeStructure(ESVONode[] nodes) {
-        var analysis = new StructureAnalysis();
-        analysis.totalNodes = nodes.length;
-        
-        var referencedNodes = new HashSet<Integer>();
-        
-        for (int i = 0; i < nodes.length; i++) {
-            var node = nodes[i];
-            if (node == null) {
-                analysis.nullNodes++;
+
+    static ESVOOctreeData removeOrphanedNodes(ESVOOctreeData data) {
+        var shape = ESVOTreeShape.of(data);
+        var problem = unreadable(shape, data);
+        if (problem != null) {
+            System.out.println("    not changed: " + problem);
+            return data;
+        }
+        if (shape.orphaned() == 0) {
+            System.out.println("    not changed: no orphaned node");
+            return data;
+        }
+        var reachable = new TreeSet<Integer>();
+        collect(data, 0, reachable);
+        var newIndex = new HashMap<Integer, Integer>();
+        int next = 0;
+        for (int old : reachable) {
+            newIndex.put(old, next++);
+        }
+        var result = rewrite(data, newIndex);
+        if (result.reason() != null) {
+            System.out.println("    not changed: " + result.reason());
+            return data;
+        }
+        System.out.printf("    Removed %,d orphaned nodes%n", shape.orphaned());
+        return result.data();
+    }
+
+    static ESVOOctreeData layOutDepthFirst(ESVOOctreeData data) {
+        var shape = ESVOTreeShape.of(data);
+        var problem = unreadable(shape, data);
+        if (problem == null && shape.revisits() > 0) {
+            problem = shape.revisits() + " child slots lead to a node another parent already reaches; laying the tree out again would copy it";
+        }
+        if (problem == null && shape.orphaned() > 0) {
+            problem = shape.orphaned() + " orphaned nodes remain; the layout covers the nodes a walk from the root reaches";
+        }
+        if (problem != null) {
+            System.out.println("    not changed: " + problem);
+            return data;
+        }
+        var newIndex = new HashMap<Integer, Integer>();
+        newIndex.put(0, 0);
+        place(data, 0, newIndex, 1);
+        var result = rewrite(data, newIndex);
+        if (result.reason() != null) {
+            System.out.println("    not changed: " + result.reason());
+            return data;
+        }
+        if (sameLayout(data, result.data())) {
+            System.out.println("    not changed: the nodes are already in depth-first order");
+            return data;
+        }
+        System.out.printf("    Laid out %,d nodes depth first; far pointers %,d -> %,d%n", result.data().getNodeCount(),
+                          data.getFarPointers().length, result.data().getFarPointers().length);
+        return result.data();
+    }
+
+    private static void collect(ESVOOctreeData data, int index, java.util.Set<Integer> found) {
+        var stack = new java.util.ArrayDeque<Integer>();
+        stack.push(index);
+        found.add(index);
+        while (!stack.isEmpty()) {
+            int at = stack.pop();
+            var node = data.getNode(at);
+            for (int slot = 0; slot < 8; slot++) {
+                int child = ESVOTreeShape.childIndex(data, node, at, slot);
+                if (child >= 0 && found.add(child)) {
+                    stack.push(child);
+                }
+            }
+        }
+    }
+
+    /** The children of {@code parent} take the next consecutive indices, then each child's children in turn. */
+    private static int place(ESVOOctreeData data, int parent, Map<Integer, Integer> newIndex, int next) {
+        var node = data.getNode(parent);
+        if (node.getChildMask() == 0) {
+            return next;
+        }
+        var group = new int[8];
+        int count = 0;
+        for (int slot = 0; slot < 8; slot++) {
+            int child = ESVOTreeShape.childIndex(data, node, parent, slot);
+            if (child >= 0) {
+                group[count++] = child;
+                newIndex.put(child, next++);
+            }
+        }
+        for (int i = 0; i < count; i++) {
+            next = place(data, group[i], newIndex, next);
+        }
+        return next;
+    }
+
+    private record Rewritten(ESVOOctreeData data, String reason) {}
+
+    /**
+     * The nodes of {@code data} that {@code newIndex} names, each at its new index, with child pointers (and a rebuilt
+     * far-pointer table) that lead to the children where they are now.
+     */
+    private static Rewritten rewrite(ESVOOctreeData data, Map<Integer, Integer> newIndex) {
+        var out = new ESVOOctreeData(data.getMaxSizeBytes());
+        var far = new ArrayList<Integer>();
+        for (var entry : newIndex.entrySet()) {
+            int old = entry.getKey(), at = entry.getValue();
+            var node = data.getNode(old);
+            if (node.getChildMask() == 0) {
+                out.setNode(at, node);
                 continue;
             }
-            
-            if (node.isLeaf()) {
-                analysis.leafNodes++;
-            } else {
-                analysis.internalNodes++;
-                
-                // Track referenced children
-                int childMask = node.getNonLeafMask();
-                int childPointer = node.getChildPointer();
-                
-                for (int j = 0; j < 8; j++) {
-                    if ((childMask & (1 << j)) != 0 && childPointer + j < nodes.length) {
-                        referencedNodes.add(childPointer + j);
-                    }
+            int first = -1, previous = -1;
+            for (int slot = 0; slot < 8; slot++) {
+                int child = ESVOTreeShape.childIndex(data, node, old, slot);
+                if (child < 0) {
+                    continue;
                 }
+                int moved = newIndex.get(child);
+                if (first < 0) {
+                    first = moved;
+                } else if (moved != previous + 1) {
+                    return new Rewritten(null, "the children of node " + old + " are not in consecutive indices after the change");
+                }
+                previous = moved;
             }
-            
-            if (node.getContourMask() != 0) {
-                analysis.contouredNodes++;
+            int offset = first - at;
+            boolean isFar = offset > MAX_NEAR_OFFSET || offset < 0;
+            int pointer = offset;
+            if (isFar) {
+                if (far.size() >= MAX_FAR_POINTERS) {
+                    return new Rewritten(null, "the layout needs more than " + MAX_FAR_POINTERS + " far pointers, the most the builder allows"
+                                               + " (" + MAX_FAR_POINTERS + "; the 14-bit far index could address one more)");
+                }
+                pointer = far.size();
+                far.add(offset);
             }
+            out.setNode(at, new ESVONodeUnified((byte) node.getLeafMask(), (byte) node.getChildMask(), isFar, pointer,
+                                                (byte) node.getContourMask(), node.getContourPtr()));
         }
-        
-        analysis.reachableNodes = referencedNodes.size() + 1; // +1 for root
-        analysis.orphanedNodes = analysis.totalNodes - analysis.reachableNodes;
-        
-        return analysis;
+        out.setFarPointers(far.stream().mapToInt(Integer::intValue).toArray());
+        out.updateStatistics();
+        return new Rewritten(out, null);
     }
-    
-    private static void printStructureAnalysis(String label, StructureAnalysis analysis) {
-        System.out.printf("=== %s Structure Analysis ===%n", label);
-        System.out.printf("Total nodes: %,d%n", analysis.totalNodes);
-        System.out.printf("Leaf nodes: %,d (%.1f%%)%n", 
-            analysis.leafNodes, 100.0 * analysis.leafNodes / analysis.totalNodes);
-        System.out.printf("Internal nodes: %,d (%.1f%%)%n", 
-            analysis.internalNodes, 100.0 * analysis.internalNodes / analysis.totalNodes);
-        System.out.printf("Reachable nodes: %,d (%.1f%%)%n", 
-            analysis.reachableNodes, 100.0 * analysis.reachableNodes / analysis.totalNodes);
-        System.out.printf("Orphaned nodes: %,d (%.1f%%)%n", 
-            analysis.orphanedNodes, 100.0 * analysis.orphanedNodes / analysis.totalNodes);
-        System.out.printf("Contoured nodes: %,d (%.1f%%)%n", 
-            analysis.contouredNodes, 100.0 * analysis.contouredNodes / analysis.totalNodes);
-        System.out.printf("Memory usage: %,d bytes (%.2f MB)%n", 
-            analysis.totalNodes * ESVONode.SIZE_BYTES, 
-            analysis.totalNodes * ESVONode.SIZE_BYTES / (1024.0 * 1024.0));
+
+    /** Whether each node of {@code a} has the masks and the first child of the node of {@code b} at its index. */
+    private static boolean sameLayout(ESVOOctreeData a, ESVOOctreeData b) {
+        if (a.getNodeCount() != b.getNodeCount()) {
+            return false;
+        }
+        for (int index : a.getNodeIndices()) {
+            var x = a.getNode(index);
+            var y = b.getNode(index);
+            if (y == null || x.getChildMask() != y.getChildMask() || x.getLeafMask() != y.getLeafMask()
+                || x.getContourDescriptor() != y.getContourDescriptor()) {
+                return false;
+            }
+            if (x.getChildMask() != 0) {
+                int slot = Integer.numberOfTrailingZeros(x.getChildMask());
+                if (ESVOTreeShape.childIndex(a, x, index, slot) != ESVOTreeShape.childIndex(b, y, index, slot)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
-    
-    private static void printOptimizationSummary(StructureAnalysis original, StructureAnalysis optimized) {
-        System.out.println("=== Optimization Results ===");
-        
-        int nodeDiff = original.totalNodes - optimized.totalNodes;
-        double nodeReduction = 100.0 * nodeDiff / original.totalNodes;
-        System.out.printf("Node count: %,d → %,d (%+,d, %.1f%% reduction)%n", 
-            original.totalNodes, optimized.totalNodes, -nodeDiff, nodeReduction);
-        
-        int orphanDiff = original.orphanedNodes - optimized.orphanedNodes;
-        System.out.printf("Orphaned nodes: %,d → %,d (%+,d removed)%n", 
-            original.orphanedNodes, optimized.orphanedNodes, -orphanDiff);
-        
-        long originalMemory = original.totalNodes * ESVONode.SIZE_BYTES;
-        long optimizedMemory = optimized.totalNodes * ESVONode.SIZE_BYTES;
-        long memoryReduction = originalMemory - optimizedMemory;
-        double memoryReductionPercent = 100.0 * memoryReduction / originalMemory;
-        
-        System.out.printf("Memory usage: %,d → %,d bytes (%+,d bytes, %.1f%% reduction)%n", 
-            originalMemory, optimizedMemory, -memoryReduction, memoryReductionPercent);
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Output
+    // ------------------------------------------------------------------------------------------------------------
+
+    private static long bytes(ESVOOctreeData data) {
+        return (long) data.getNodeCount() * ESVONodeUnified.SIZE_BYTES + 4L * data.getFarPointers().length;
     }
-    
-    // Data structures
-    private static class StructureAnalysis {
-        int totalNodes;
-        int leafNodes;
-        int internalNodes;
-        int nullNodes;
-        int reachableNodes;
-        int orphanedNodes;
-        int contouredNodes;
+
+    private static void printStructure(String label, ESVOOctreeData data) {
+        var shape = ESVOTreeShape.of(data);
+        System.out.printf("=== %s Structure ===%n", label);
+        System.out.printf("Total nodes: %,d%n", shape.nodes());
+        System.out.printf("Reachable nodes: %,d%n", shape.reachable());
+        System.out.printf("Orphaned nodes: %,d%n", shape.orphaned());
+        System.out.printf("Interior nodes: %,d%n", shape.interior());
+        System.out.printf("Voxels: %,d%n", shape.voxels());
+        System.out.printf("Depth: %d%n", shape.depth());
+        System.out.printf("Far pointers: %,d (nodes with the far flag: %,d)%n", data.getFarPointers().length, shape.farNodes());
+        System.out.printf("Invalid child slots: %,d%n", shape.invalidEdges());
+        System.out.printf("Size: %,d bytes%n", bytes(data));
     }
-    
-    private static class OctreeOptimizer {
-        private final ESVOCommandLine.Config config;
-        
-        OctreeOptimizer(ESVOCommandLine.Config config) {
-            this.config = config;
-        }
-        
-        ESVONode[] optimize(ESVONode[] originalNodes) {
-            System.out.println("Starting optimization pipeline...");
-            
-            var nodes = Arrays.copyOf(originalNodes, originalNodes.length);
-            
-            // Pass 1: Remove orphaned nodes
-            System.out.println("  Pass 1: Removing orphaned nodes...");
-            nodes = removeOrphanedNodes(nodes);
-            
-            // Pass 2: Consolidate sparse regions
-            System.out.println("  Pass 2: Consolidating sparse regions...");
-            nodes = consolidateSparseRegions(nodes);
-            
-            // Pass 3: Optimize memory layout
-            System.out.println("  Pass 3: Optimizing memory layout...");
-            nodes = optimizeMemoryLayout(nodes);
-            
-            // Pass 4: Remove redundant nodes
-            System.out.println("  Pass 4: Removing redundant nodes...");
-            nodes = removeRedundantNodes(nodes);
-            
-            System.out.printf("Optimization completed: %,d → %,d nodes%n", 
-                originalNodes.length, nodes.length);
-            
-            return nodes;
-        }
-        
-        private ESVONode[] removeOrphanedNodes(ESVONode[] nodes) {
-            // Build reachability map from root
-            var reachable = new HashSet<Integer>();
-            var toVisit = new ArrayDeque<Integer>();
-            
-            // Start from root
-            reachable.add(0);
-            toVisit.add(0);
-            
-            while (!toVisit.isEmpty()) {
-                int nodeIndex = toVisit.poll();
-                var node = nodes[nodeIndex];
-                
-                if (node != null && !node.isLeaf()) {
-                    int childMask = node.getNonLeafMask();
-                    int childPointer = node.getChildPointer();
-                    
-                    for (int i = 0; i < 8; i++) {
-                        if ((childMask & (1 << i)) != 0) {
-                            int childIndex = childPointer + i;
-                            if (childIndex < nodes.length && !reachable.contains(childIndex)) {
-                                reachable.add(childIndex);
-                                toVisit.add(childIndex);
-                            }
-                        }
-                    }
-                }
-            }
-            
-            // Create compacted array with only reachable nodes
-            var reachableList = new ArrayList<>(reachable);
-            reachableList.sort(Integer::compareTo);
-            
-            var indexMapping = new HashMap<Integer, Integer>();
-            for (int i = 0; i < reachableList.size(); i++) {
-                indexMapping.put(reachableList.get(i), i);
-            }
-            
-            var compactedNodes = new ESVONode[reachableList.size()];
-            for (int i = 0; i < reachableList.size(); i++) {
-                var originalNode = nodes[reachableList.get(i)];
-                var newNode = new ESVONode();
-                newNode.setNonLeafMask(originalNode.getNonLeafMask());
-                newNode.setContourMask(originalNode.getContourMask());
-                
-                // Update child pointer to new index
-                if (!originalNode.isLeaf()) {
-                    int oldChildPointer = originalNode.getChildPointer();
-                    Integer newChildPointer = indexMapping.get(oldChildPointer);
-                    if (newChildPointer != null) {
-                        newNode.setChildPointer(newChildPointer);
-                    } else {
-                        // Child not reachable, make this a leaf
-                        newNode.setNonLeafMask(0);
-                        newNode.setChildPointer(0);
-                    }
-                }
-                
-                compactedNodes[i] = newNode;
-            }
-            
-            System.out.printf("    Removed %,d orphaned nodes%n", 
-                nodes.length - compactedNodes.length);
-            
-            return compactedNodes;
-        }
-        
-        private ESVONode[] consolidateSparseRegions(ESVONode[] nodes) {
-            // Simple consolidation: merge nodes with only one child
-            var consolidated = new ArrayList<ESVONode>();
-            var indexMapping = new HashMap<Integer, Integer>();
-            
-            for (int i = 0; i < nodes.length; i++) {
-                var node = nodes[i];
-                if (node.isLeaf() || Integer.bitCount(node.getNonLeafMask()) > 1) {
-                    // Keep leaf nodes and nodes with multiple children
-                    indexMapping.put(i, consolidated.size());
-                    consolidated.add(node);
-                } else {
-                    // Node has only one child - could be consolidated
-                    indexMapping.put(i, consolidated.size());
-                    consolidated.add(node);
-                }
-            }
-            
-            // Update child pointers
-            for (var node : consolidated) {
-                if (!node.isLeaf()) {
-                    int oldPointer = node.getChildPointer();
-                    Integer newPointer = indexMapping.get(oldPointer);
-                    if (newPointer != null) {
-                        node.setChildPointer(newPointer);
-                    }
-                }
-            }
-            
-            return consolidated.toArray(new ESVONode[0]);
-        }
-        
-        private ESVONode[] optimizeMemoryLayout(ESVONode[] nodes) {
-            // Reorder nodes for better cache locality (breadth-first order)
-            var reordered = new ArrayList<ESVONode>();
-            var newIndexMap = new HashMap<Integer, Integer>();
-            var queue = new ArrayDeque<Integer>();
-            var visited = new HashSet<Integer>();
-            
-            // Start with root
-            queue.add(0);
-            visited.add(0);
-            
-            while (!queue.isEmpty()) {
-                int oldIndex = queue.poll();
-                int newIndex = reordered.size();
-                newIndexMap.put(oldIndex, newIndex);
-                reordered.add(nodes[oldIndex]);
-                
-                // Add children to queue
-                var node = nodes[oldIndex];
-                if (!node.isLeaf()) {
-                    int childMask = node.getNonLeafMask();
-                    int childPointer = node.getChildPointer();
-                    
-                    for (int i = 0; i < 8; i++) {
-                        if ((childMask & (1 << i)) != 0) {
-                            int childIndex = childPointer + i;
-                            if (childIndex < nodes.length && !visited.contains(childIndex)) {
-                                queue.add(childIndex);
-                                visited.add(childIndex);
-                            }
-                        }
-                    }
-                }
-            }
-            
-            // Update child pointers in reordered array
-            for (var node : reordered) {
-                if (!node.isLeaf()) {
-                    int oldPointer = node.getChildPointer();
-                    Integer newPointer = newIndexMap.get(oldPointer);
-                    if (newPointer != null) {
-                        node.setChildPointer(newPointer);
-                    }
-                }
-            }
-            
-            System.out.printf("    Optimized memory layout for %,d nodes%n", reordered.size());
-            return reordered.toArray(new ESVONode[0]);
-        }
-        
-        private ESVONode[] removeRedundantNodes(ESVONode[] nodes) {
-            // Remove nodes that are identical to their siblings or have no content
-            var optimized = new ArrayList<ESVONode>();
-            
-            for (var node : nodes) {
-                // Keep all nodes for now - more complex redundancy detection would go here
-                optimized.add(node);
-            }
-            
-            return optimized.toArray(new ESVONode[0]);
-        }
+
+    private static void printSummary(ESVOOctreeData original, ESVOOctreeData optimized) {
+        System.out.println("=== Result ===");
+        System.out.printf("Nodes: %,d -> %,d%n", original.getNodeCount(), optimized.getNodeCount());
+        System.out.printf("Far pointers: %,d -> %,d%n", original.getFarPointers().length, optimized.getFarPointers().length);
+        System.out.printf("Size: %,d -> %,d bytes%n", bytes(original), bytes(optimized));
+        System.out.printf("Voxels: %,d -> %,d%n", ESVOTreeShape.of(original).voxels(), ESVOTreeShape.of(optimized).voxels());
     }
 }

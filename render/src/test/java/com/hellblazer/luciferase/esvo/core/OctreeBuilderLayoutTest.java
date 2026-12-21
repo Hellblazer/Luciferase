@@ -159,7 +159,8 @@ class OctreeBuilderLayoutTest {
 
     /**
      * The far-pointer cap is an argument of the package-private overload. The 64 x 64 x 64 block needs 39 entries: a cap
-     * of 39 builds it and a cap of 38 does not, with a message that says how many were needed and what the cap was.
+     * of 39 builds it and a cap of 38 does not, with a message that names the cap (the builder stops at the first entry past it, so
+     * the message does not give the number the tree needs).
      */
     @Test
     void aTreeNeedingMoreFarPointersThanTheCapFailsWithTheCountAndTheCap() {
@@ -171,13 +172,19 @@ class OctreeBuilderLayoutTest {
         try (var builder = new OctreeBuilder(6)) {
             var e = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
                                                                   () -> builder.buildFromVoxels(block, 6, 38));
-            assertTrue(e.getMessage().startsWith("ESVO far-pointer table overflow: 39 far pointers needed but the far-pointer "
-                                                 + "table caps at 38. Node "), e.getMessage());
+            assertTrue(e.getMessage().startsWith("ESVO far-pointer table overflow: the tree needs more than 38 far pointers, "
+                                                 + "the most the far-pointer table holds. The builder stopped at node "), e.getMessage());
         }
     }
 
+    /** The public method builds with the cap the constant names, which is one below the 16384 entries 14 bits address. */
     @Test
     void theCapOfThePublicMethodIsTheFarIndexLimit() {
         assertEquals(16383, OctreeBuilder.MAX_FAR_POINTERS);
+        try (var builder = new OctreeBuilder(3)) {
+            builder.buildFromVoxels(ContourFixtures.block(0, 4, 0, 4, 0, 4), 3);
+            assertEquals(OctreeBuilder.MAX_FAR_POINTERS, builder.farPointerCapOfTheLastBuild,
+                         "buildFromVoxels(voxels, depth) passes the cap");
+        }
     }
 }

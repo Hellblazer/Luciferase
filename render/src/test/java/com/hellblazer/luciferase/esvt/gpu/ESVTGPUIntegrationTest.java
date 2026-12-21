@@ -317,8 +317,7 @@ class ESVTGPUIntegrationTest {
      *
      * <p>A pixel is lit when its colour is not the background. The CPU rays pass through the pixel centres of a
      * look-at camera built here from the camera position, the target and the field of view, independently of the
-     * renderer's matrices. The shader agrees when it misses at most {@link #allowedDifferences} of the pixels the CPU hits and lights
-     * at most that many more. The cameras sit off every symmetry
+     * renderer's matrices. The shader agrees when it misses none of the pixels the CPU hits ({@link #NO_DIFFERENCE}) and lights none more. The cameras sit off every symmetry
      * plane of the cube, one of them on the -x side, which the old single type-0 root did not cover, and one inside the
      * sphere, where every ray starts inside a leaf tetrahedron. The test fails
      * when fewer than 300 pixels are hit, so that a blank picture cannot agree with a blank mask.
@@ -413,10 +412,10 @@ class ESVTGPUIntegrationTest {
                 }
                 maxMissed = Math.max(maxMissed, cpuHits - agreed);
                 maxShaderOnly = Math.max(maxShaderOnly, shaderOnly);
-                if (cpuHits - agreed > allowedDifferences(cpuHits)) {
+                if (cpuHits - agreed > NO_DIFFERENCE) {
                     failures.add("camera " + cam + ": the shader lights " + agreed + " of " + cpuHits + " CPU hits");
                 }
-                if (shaderOnly > allowedDifferences(cpuHits)) {
+                if (shaderOnly > NO_DIFFERENCE) {
                     failures.add("camera " + cam + ": the shader lights " + shaderOnly + " pixels the CPU misses");
                 }
             }
@@ -609,12 +608,13 @@ class ESVTGPUIntegrationTest {
      * stop. They are built here from the camera position, the target and the field of view, independently of the
      * matrices the renderer gets.
      *
-     * <p>A view passes when, in each of the following counts, at most {@link #allowedDifferences} pixels differ (0.1
-     * percent of the pixels compared, at least 8): the reader's hits the shader does not light, the pixels the shader
-     * lights and the reader misses, the pixels where both hit and the shader's colour is not the reader's normal (the
+     * <p>A view passes when the reader's hits the shader does not light, the pixels the shader lights and the reader misses, and
+     * the reader against the boxes are 0 ({@link #NO_DIFFERENCE}), and in each of the following counts at most
+     * {@link #allowedDifferences} pixels differ (5 percent of the pixels compared, at most 8): the pixels where both hit
+     * and the shader's colour is not the reader's normal (2 in all views on Mesa, both at entry points 0.000005 voxel from an edge) (the
      * reader reports the face of the voxel it hit that the unclamped hit point is nearest, as the shader does); and, in
-     * a view that is not {@code lod}, the reader against the boxes, and the reader's normal against the analytic entry
-     * face of the first voxel on the pixels whose entry point is not within 0.01 voxel of a voxel edge and whose ray starts
+     * a view that is not {@code lod}, 0 pixels where the reader's normal differs from the analytic entry
+     * face of the first voxel on the pixels whose entry point is not within {@link #TIE_VOXELS} voxel of a voxel edge and whose ray starts
      * outside the voxel. A {@code lod} view must also show that the size stop acts, by the reader hitting pixels the
      * boxes do not. A view with too few hits fails, so a blank picture cannot agree with a blank reference. The maxima
      * over the views are logged as an {@code ESVO_PARITY maxima} line.
@@ -825,7 +825,7 @@ class ESVTGPUIntegrationTest {
                     maxima[3] = Math.max(maxima[3], analyticPixels - analyticAgreed);
                     maxima[4] = Math.max(maxima[4], readerVsBox);
                 }
-                if (!view.lod() && readerVsBox > allowedDifferences(boxHits)) {
+                if (!view.lod() && readerVsBox > NO_DIFFERENCE) {
                     failures.add(label + ": the CPU reader differs from the boxes on " + readerVsBox + " of " + boxHits
                                  + " pixels, so it is no reference");
                 }
@@ -835,16 +835,16 @@ class ESVTGPUIntegrationTest {
                 if (cpuHits < view.minHits()) {
                     failures.add(label + ": only " + cpuHits + " CPU hits, the view shows too little");
                 }
-                if (cpuHits - agreed > allowedDifferences(cpuHits)) {
+                if (cpuHits - agreed > NO_DIFFERENCE) {
                     failures.add(label + ": the shader lights " + agreed + " of " + cpuHits + " CPU hits");
                 }
-                if (shaderOnly > allowedDifferences(cpuHits)) {
+                if (shaderOnly > NO_DIFFERENCE) {
                     failures.add(label + ": the shader lights " + shaderOnly + " pixels the CPU misses");
                 }
                 if (normalPixels - normalAgreed > allowedDifferences(normalPixels)) {
                     failures.add(label + ": the shader's normal is the reader's on " + normalAgreed + " of " + normalPixels + " pixels");
                 }
-                if (!view.lod() && analyticPixels - analyticAgreed > allowedDifferences(analyticPixels)) {
+                if (!view.lod() && analyticPixels - analyticAgreed > NO_DIFFERENCE) {
                     failures.add(label + ": the reader's normal is the analytic entry face on " + analyticAgreed + " of " + analyticPixels
                                  + " pixels");
                 }
@@ -942,8 +942,10 @@ class ESVTGPUIntegrationTest {
             // [renderer, camera]: A, B, C, A again with a third camera
             var esvtCameras = new Vector3f[] { new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(-0.8f, 0.45f, 0.9f),
                                                new Vector3f(0.55f, -0.8f, 0.35f) };
+            // "A-beam" is renderer A on its two-pass beam path (a coarse pass, then the pass that skips empty space by it)
             var plan = new Object[][] { { "A", esvtCameras[0] }, { "B", esvtCameras[1] }, { "C", new Vector3f(1.25f, 1.15f, 1.05f) },
-                                        { "A", esvtCameras[2] }, { "C", new Vector3f(-0.8f, 0.45f, 0.9f) } };
+                                        { "A", esvtCameras[2] }, { "C", new Vector3f(-0.8f, 0.45f, 0.9f) },
+                                        { "A-beam", esvtCameras[0] }, { "B", esvtCameras[0] }, { "A-beam", esvtCameras[1] } };
             for (var step : plan) {
                 var name = (String) step[0];
                 var eye = (Vector3f) step[1];
@@ -974,8 +976,17 @@ class ESVTGPUIntegrationTest {
                         }
                     }
                 } else {
-                    var renderer = name.equals("A") ? a : b;
-                    renderer.renderFrame(esvtMemory, eye, lookAt, 40.0f);
+                    var renderer = name.startsWith("A") ? a : b;
+                    if (name.equals("A-beam")) {
+                        float fov = 40.0f;
+                        var frame = lookAtFrame(eye, lookAt, fov);
+                        var identity = new javax.vecmath.Matrix4f();
+                        identity.setIdentity();
+                        renderer.renderFrameWithBeamOptimization(esvtMemory, viewMatrix(frame, eye), projectionMatrix(fov, 0.1f, 100.0f),
+                                                                 identity, identity);
+                    } else {
+                        renderer.renderFrame(esvtMemory, eye, lookAt, 40.0f);
+                    }
                     var lit = readLitPixels(renderer.getOutputTexture(), size);
                     var rays = lookAtRays(eye, lookAt, 40.0f, size);
                     for (int i = 0; i < size * size; i++) {
@@ -990,7 +1001,14 @@ class ESVTGPUIntegrationTest {
                 if (cpuHits < 100) {
                     failures.add(name + " " + eye + ": only " + cpuHits + " reader hits, the view shows too little");
                 }
-                if (cpuHits - agreed > allowedDifferences(cpuHits) || shaderOnly > allowedDifferences(cpuHits)) {
+                // The beam path skips the start of each ray by the nearest hit of the four coarse rays around its pixel, less 1
+                // percent: a pixel whose ray hits a voxel of a stair step nearer than that is lost. It is an
+                // optimisation that is exact to a few pixels in a thousand, not to the pixel: Mesa shows 1 of 2597 and 3
+                // of 1954 reader hits lost, and none lit that the reader misses. So its misses are compared with the
+                // 5 percent rule, not with 0.
+                boolean beam = name.equals("A-beam");
+                int allowedMissed = beam ? allowedDifferences(cpuHits) : NO_DIFFERENCE;
+                if (cpuHits - agreed > allowedMissed || shaderOnly > NO_DIFFERENCE) {
                     failures.add(name + " " + eye + ": the shader lights " + agreed + " of " + cpuHits + " reader hits and "
                                  + shaderOnly + " more");
                 }
@@ -1074,7 +1092,7 @@ class ESVTGPUIntegrationTest {
 
     /**
      * The unit normal of the face by which the ray enters the first of the boxes it meets, or null when the ray starts
-     * inside that box or its entry point is within 0.01 voxel of a voxel edge along the face (where the face nearest to
+     * inside that box or its entry point is within {@link #TIE_VOXELS} voxel of a voxel edge along the face (where the face nearest to
      * it is a tie). {nx, ny, nz}.
      */
     private static float[] entryFace(double[] ray, java.util.List<double[]> boxes, int voxelsPerUnit) {
@@ -1118,10 +1136,10 @@ class ESVTGPUIntegrationTest {
             if (axis == bestAxis) {
                 continue;
             }
-            // Within 0.01 voxel of a voxel edge the nearest face of the voxel is a tie, decided by rounding
+            // Within TIE_VOXELS of a voxel edge the nearest face of the voxel is a tie, decided by rounding
             double p = (ray[axis] + best * ray[3 + axis]) * voxelsPerUnit;
             double frac = p - Math.floor(p);
-            if (Math.min(frac, 1.0 - frac) < 0.01) {
+            if (Math.min(frac, 1.0 - frac) < TIE_VOXELS) {
                 return null;
             }
         }
@@ -1131,13 +1149,24 @@ class ESVTGPUIntegrationTest {
     }
 
     /**
-     * The most pixels of a view that may differ between the shader and the reference: 0.1 percent of the pixels compared,
-     * and at least 8. The Mesa log of Luciferase-r8jrw shows 0 differing hits and 0 shader-only pixels in every view,
-     * so this leaves room for a tie at a voxel edge and no more.
+     * How close to a voxel edge, in voxels, the entry point of a ray is when the face of the voxel it is nearest to is a
+     * tie that rounding decides. The 0.01 of the first version held for every view with room to spare: the closest
+     * entry points on Mesa were 0.000005 voxel from an edge, so the rule is 1e-4 (Luciferase-r8jrw).
+     */
+    private static final double TIE_VOXELS = 1e-4;
+
+    /**
+     * The most pixels of a view that may differ between the shader and the reference: 5 percent of the pixels compared,
+     * and no more than 8. It was 8 or 0.1 percent, whichever is more, which let 8 pixels differ in a view with 24 hits
+     * (a third of them). The Mesa log shows 0 differing hits and 0 shader-only pixels in every view, so a count that
+     * must be 0 is checked against 0 ({@link #NO_DIFFERENCE}); this is for the one that has a tie in it, the colour.
      */
     private static int allowedDifferences(int compared) {
-        return Math.max(8, (int) Math.ceil(0.001 * compared));
+        return Math.min(8, (int) Math.ceil(0.05 * compared));
     }
+
+    /** Pixels the shader may light that the reader does not hit, or the reverse: none was seen on Mesa in any view. */
+    private static final int NO_DIFFERENCE = 0;
 
     /** The camera's right, up and forward vectors: {right, up, forward}. */
     private static Vector3f[] lookAtFrame(Vector3f eye, Vector3f target, float fovDegrees) {

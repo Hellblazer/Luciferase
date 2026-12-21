@@ -82,15 +82,17 @@ class ESVOShaderSourcePinTest {
      * The pre-fix kernel omits {@code current.nodeIdx} in the near case, giving
      * wrong absolute indices for any non-root interior node.
      *
-     * <p>Expected post-fix text: {@code childPtr = current.nodeIdx + rawChildPtr;}
+     * <p>Expected post-fix text: {@code base = nodeIdx + rawChildPtr;}
      * This test is RED before Fix 1.
      */
     @Test
     void cl_nearBranch_includesNodeIdx() {
-        assertTrue(clSource.contains("current.nodeIdx + rawChildPtr"),
+        assertTrue(clSource.contains("base = nodeIdx + rawChildPtr;"),
                 "esvo_ray_traversal.cl near branch must assign "
-                + "'childPtr = current.nodeIdx + rawChildPtr;' — pre-fix assigns 'childPtr = rawChildPtr;' "
+                + "'base = nodeIdx + rawChildPtr;' — pre-fix assigns the raw child pointer, "
                 + "which is wrong for non-root interior nodes");
+        assertTrue(clSource.contains("base = nodeIdx + (uint) farPointers[rawChildPtr];"),
+                "esvo_ray_traversal.cl far branch must add the node index to the far-pointer table entry");
     }
 
     /**
@@ -154,9 +156,41 @@ class ESVOShaderSourcePinTest {
      */
     @Test
     void cl_traversalStack_isPrivate() {
-        assertFalse(clSource.contains("__local StackEntry"),
+        assertFalse(clSource.contains("__local Frame") || clSource.contains("__local StackEntry"),
                 "esvo_ray_traversal.cl traversal stack must not be __local — a workgroup-shared "
                 + "stack with no per-thread offset is a data race across the 64-thread workgroup");
+    }
+
+    /**
+     * The voxel rule: a node with no children and the leaf mask 0xFF is a voxel (Luciferase-r8jrw).
+     *
+     * <p>{@code OctreeBuilder} writes contour pointer 0 on every node, so a kernel that counts a node a hit only for a
+     * non-zero contour pointer hits nothing on a builder tree. Both halves of the rule are pinned: the mask test
+     * (reverting it makes the kernel blind to builder trees) and the contour test (dropping it breaks hand-built trees).
+     */
+    @Test
+    void cl_voxelRule_isTheLeafMaskOrAContourPointer() {
+        assertTrue(clSource.contains("(node.childDescriptor & LEAF_MASK_BITS) == LEAF_MASK_BITS"),
+                "esvo_ray_traversal.cl must count a node with the leaf mask 0xFF a voxel");
+        assertTrue(clSource.contains("|| contourPtr != 0"),
+                "esvo_ray_traversal.cl must still count a node with a contour pointer a voxel");
+        assertTrue(clSource.contains("isVoxel(node)"), "the voxel rule must be the one the leaf test calls");
+        assertTrue(clSource.contains("scale > 0 && isVoxel(node)"), "the root is never a voxel, as in the reader");
+    }
+
+    /**
+     * The traversal stack holds one frame per level of the tree, not one entry per pending child
+     * (Luciferase-r8jrw). With an entry per child 16 slots were spent by a path of about 6 levels and the children
+     * that did not fit were dropped without a word. An overflow is reported: the ray is marked RAY_OVERFLOW.
+     */
+    @Test
+    void cl_traversalStack_isOneFramePerLevelAndOverflowIsReported() {
+        assertTrue(clSource.contains("Frame stack[MAX_TRAVERSAL_DEPTH];"), "one frame per level");
+        assertFalse(clSource.contains("StackEntry"), "the one-entry-per-child stack is gone");
+        assertTrue(clSource.contains("#define MAX_TRAVERSAL_DEPTH 24"),
+                "the default holds the 23 levels of the format and the root");
+        assertTrue(clSource.contains("RAY_OVERFLOW"), "a ray that ran out of stack is flagged, not dropped silently");
+        assertFalse(clSource.contains("stackOverflowed"), "no silent overflow flag that is never read");
     }
 
     // -------------------------------------------------------------------------

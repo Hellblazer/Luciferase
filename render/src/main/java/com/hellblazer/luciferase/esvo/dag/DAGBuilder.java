@@ -57,6 +57,10 @@ import java.util.function.Supplier;
  */
 public final class DAGBuilder {
 
+    /** The 14-bit child pointer of a node indexes the child-pointer array, so a node's children must start below this entry. */
+    static final int MAX_CHILD_POINTER_ENTRIES = 1 << 14;
+
+
     private final ESVOOctreeData source;
     private HashAlgorithm hashAlgorithm = HashAlgorithm.SHA256;
     private CompressionStrategy strategy = CompressionStrategy.BALANCED;
@@ -348,7 +352,16 @@ public final class DAGBuilder {
 
             // Build child pointer indirection
             if (oldNode.getChildMask() != 0) {
-                // childPtr points to the start of this node's children in the childPointers array
+                // childPtr points to the start of this node's children in the childPointers array. It is a 14-bit field,
+                // so the children of a node must start below entry 16384: say so, instead of the node class's bare "must fit in 14 bits"
+                // (Luciferase-r8jrw)
+                if (childPointerList.size() >= MAX_CHILD_POINTER_ENTRIES) {
+                    throw new DAGBuildException.InvalidInputException(
+                        "the children of unique node " + newIdx + " (of " + canonicalNodes.size() + ") start at entry "
+                        + childPointerList.size() + " of the child-pointer array, but the 14-bit child pointer of a node addresses "
+                        + "entries 0 to " + (MAX_CHILD_POINTER_ENTRIES - 1) + ": a source tree with this little sharing does not fit "
+                        + "the DAG format");
+                }
                 newNode.setChildPtr(childPointerList.size());
                 newNode.setFar(false);
 

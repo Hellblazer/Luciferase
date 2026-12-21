@@ -21,11 +21,14 @@ import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
 import com.hellblazer.luciferase.resource.compute.ComputeKernel;
 import com.hellblazer.luciferase.sparse.core.CoordinateSpace;
 import com.hellblazer.luciferase.sparse.gpu.AbstractOpenCLRenderer;
+import com.hellblazer.luciferase.resource.compute.opencl.OpenCLBuffer;
+import com.hellblazer.luciferase.resource.compute.opencl.OpenCLBuffer.BufferAccess;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
 
 import static org.lwjgl.opencl.CL10.*;
 import static org.lwjgl.system.MemoryUtil.*;
@@ -61,6 +64,14 @@ public final class ESVOOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUni
     // Raw cl_mem handles for ByteBuffer upload
     private long clNodeBuffer;
     private long clFarPointerBuffer;
+
+    // Normal of the voxel face a ray hit and the status of the ray (see RAY_* in esvo_ray_traversal.cl)
+    private static final int NORMAL_SIZE_FLOATS = 4;
+    private static final float RAY_OVERFLOW = 2.0f;
+    private OpenCLBuffer normalBuffer;
+    private FloatBuffer cpuNormalBuffer;
+    private final float[] normalData = new float[NORMAL_SIZE_FLOATS];
+    private int overflowedRays;
 
     // Scene bounds derived from coordinate space (ESVO now uses [0,1] normalized coordinates)
     private static final CoordinateSpace COORD_SPACE = CoordinateSpace.UNIT_CUBE;
@@ -102,6 +113,38 @@ public final class ESVOOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUni
         // Initialize empty node and far-pointer buffers
         clNodeBuffer = 0;
         clFarPointerBuffer = 0;
+
+        cpuNormalBuffer = memAllocFloat(rayCount * NORMAL_SIZE_FLOATS);
+        normalBuffer = OpenCLBuffer.create(rayCount * NORMAL_SIZE_FLOATS, BufferAccess.WRITE_ONLY);
+    }
+
+    /**
+     * The hit results of the last frame, 4 floats per ray: hit point and distance (distance below 0 when the ray hit
+     * nothing). The distance is in units of the ray direction, the same t the rays were sent with.
+     * <p><b>For testing only.</b>
+     */
+    public FloatBuffer getResultBufferForTesting() {
+        cpuResultBuffer.rewind();
+        return cpuResultBuffer;
+    }
+
+    /**
+     * The normals of the last frame, 4 floats per ray: the normal of the face of the voxel the ray hit and the status
+     * of the ray (0 miss, 1 hit, 2 the traversal stack was too small).
+     * <p><b>For testing only.</b>
+     */
+    public FloatBuffer getNormalBufferForTesting() {
+        cpuNormalBuffer.rewind();
+        return cpuNormalBuffer;
+    }
+
+    /**
+     * How many rays of the last frame the kernel gave up on because its traversal stack was too small for the tree.
+     * The stack holds one frame per level of the tree ({@code MAX_TRAVERSAL_DEPTH}, 24 by default, the format has 23
+     * levels at most), so this is 0 unless a build option set it lower than the depth of the tree.
+     */
+    public int overflowedRays() {
+        return overflowedRays;
     }
 
     @Override
@@ -159,7 +202,9 @@ public final class ESVOOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUni
      * via indirection. See Luciferase-7wzml.222.
      */
     private ByteBuffer octreeToByteBuffer(ESVOOctreeData data) {
-        int nodeCount = data.getNodeCount();
+        // A tree of no node still gets one node of zeros (no children, no voxel): OpenCL refuses a buffer of no bytes,
+        // and the kernel reads node 0 first.
+        int nodeCount = Math.max(1, data.getNodeCount());
         var buffer = memAlloc(nodeCount * ESVONodeUnified.SIZE_BYTES);
         buffer.order(ByteOrder.nativeOrder());
 
@@ -178,6 +223,9 @@ public final class ESVOOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUni
             }
         }
 
+        while (buffer.hasRemaining()) {
+            buffer.put((byte) 0);
+        }
         buffer.flip();
         return buffer;
     }
@@ -200,11 +248,35 @@ public final class ESVOOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUni
         // args 5, 6: scene bounds
         setFloat3Arg(5, sceneMin[0], sceneMin[1], sceneMin[2]);
         setFloat3Arg(6, sceneMax[0], sceneMax[1], sceneMax[2]);
+
+        // arg 7: normal and status of each ray (write)
+        kernel.setBufferArg(7, normalBuffer, ComputeKernel.BufferAccess.WRITE);
     }
 
     @Override
     protected void readTypeSpecificResults() {
-        // No additional results to read for ESVO
+        cpuNormalBuffer.clear();
+        normalBuffer.download(cpuNormalBuffer);
+        cpuNormalBuffer.rewind();
+        int overflowed = 0;
+        for (int i = 0; i < rayCount; i++) {
+            if (cpuNormalBuffer.get(i * NORMAL_SIZE_FLOATS + 3) == RAY_OVERFLOW) {
+                overflowed++;
+            }
+        }
+        overflowedRays = overflowed;
+        if (overflowed > 0) {
+            log.error("{} of {} rays ran out of traversal stack: the tree is deeper than MAX_TRAVERSAL_DEPTH; those rays show no hit",
+                      overflowed, rayCount);
+        }
+    }
+
+    @Override
+    protected float[] readPixelExtraData() {
+        for (int i = 0; i < NORMAL_SIZE_FLOATS; i++) {
+            normalData[i] = cpuNormalBuffer.get();
+        }
+        return normalData;
     }
 
     @Override
@@ -257,6 +329,14 @@ public final class ESVOOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUni
 
     @Override
     protected void disposeTypeSpecificBuffers() {
+        if (normalBuffer != null) {
+            normalBuffer.close();
+            normalBuffer = null;
+        }
+        if (cpuNormalBuffer != null) {
+            memFree(cpuNormalBuffer);
+            cpuNormalBuffer = null;
+        }
         if (clNodeBuffer != 0) {
             clReleaseMemObject(clNodeBuffer);
             untrackRawHandle(clNodeBuffer);

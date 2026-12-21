@@ -265,10 +265,10 @@ class DAGMemoryBenchmarkTest {
     // ==================== Overflow Handling Validation ====================
 
     /**
-     * Validates overflow handling sets hit=1
+     * An overflowed ray is not a hit (Luciferase-r8jrw: the kernel took it for one, with a made-up distance).
      */
     @Test
-    @DisplayName("Overflow handling sets hit=1 for graceful degradation")
+    @DisplayName("Overflow handling reports the ray and is not a hit")
     void testOverflowHandlingHit() {
         var renderer = new DAGOpenCLRenderer(512, 512);
         var source = renderer.getKernelSource();
@@ -277,8 +277,8 @@ class DAGMemoryBenchmarkTest {
         assertTrue(overflowIdx > 0, "Kernel should check for stack overflow");
 
         var overflowBlock = source.substring(overflowIdx, Math.min(overflowIdx + 200, source.length()));
-        assertTrue(overflowBlock.contains("result.hit = 1"),
-                "Overflow should set hit=1 for graceful degradation");
+        assertFalse(overflowBlock.contains("hit = 1"), "an overflowed ray is not a hit");
+        assertTrue(overflowBlock.contains("result.hit = 0"), "an overflowed ray has no hit");
     }
 
     /**

@@ -16,15 +16,18 @@
  */
 package com.hellblazer.luciferase.esvo.traversal;
 
+import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
 import com.hellblazer.luciferase.esvo.core.OctreeBuilder;
 import com.hellblazer.luciferase.esvo.traversal.StackBasedRayTraversal.MultiLevelOctree;
 import com.hellblazer.luciferase.esvt.builder.ContourFixtures;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import javax.vecmath.Vector3f;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -157,5 +160,133 @@ class StackBasedRayTraversalBuilderTreeTest {
                     new EnhancedRay(new Vector3f(0.5f, 0.5f, -1.0f), new Vector3f(0.0f, 0.0f, 1.0f)), new MultiLevelOctree(data, 3));
             assertFalse(result.hit);
         }
+    }
+
+    private static ESVOOctreeData data(int depth, int[]... blocks) {
+        var voxels = new ArrayList<com.hellblazer.luciferase.geometry.Point3i>();
+        for (var b : blocks) {
+            voxels.addAll(ContourFixtures.block(b[0], b[1], b[2], b[3], b[4], b[5]));
+        }
+        try (var builder = new OctreeBuilder(depth)) {
+            return builder.buildFromVoxels(voxels, depth);
+        }
+    }
+
+    /**
+     * The node of the voxel (x, y, z) at {@code depth}, by walking the child pointers from the root the way the format
+     * says (slot bit 0 is x, bit 1 is y, bit 2 is z), not by the reader under test.
+     */
+    private static int voxelNode(ESVOOctreeData data, int depth, int x, int y, int z) {
+        int node = 0;
+        for (int level = 1; level <= depth; level++) {
+            int bit = depth - level;
+            int slot = ((x >> bit) & 1) | (((y >> bit) & 1) << 1) | (((z >> bit) & 1) << 2);
+            assertTrue(data.getNode(node).hasChild(slot), "the voxel has a path: level " + level);
+            node = data.getNode(node).getChildIndex(slot, node, data.getFarPointers());
+        }
+        return node;
+    }
+
+    private static void assertHit(ESVOOctreeData data, int depth, StackBasedRayTraversal.DeepTraversalResult result, float distance,
+                                  Vector3f point, Vector3f normal, int[] voxel) {
+        assertTrue(result.hit, "the ray hits");
+        assertEquals(distance, result.distance, 2e-3, "distance");
+        assertEquals(point.x, result.hitPoint.x, 2e-3, "hit point x");
+        assertEquals(point.y, result.hitPoint.y, 2e-3, "hit point y");
+        assertEquals(point.z, result.hitPoint.z, 2e-3, "hit point z");
+        assertEquals(normal.x, result.normal.x, 1e-6, "normal x");
+        assertEquals(normal.y, result.normal.y, 1e-6, "normal y");
+        assertEquals(normal.z, result.normal.z, 1e-6, "normal z");
+        assertEquals(voxelNode(data, depth, voxel[0], voxel[1], voxel[2]), result.leafNode,
+                     "leafNode is the node of the voxel " + java.util.Arrays.toString(voxel) + ", not its parent");
+        assertEquals(depth, result.traversalDepth, "traversalDepth is the level of the voxel: the root's children are level 1");
+        var node = data.getNode(result.leafNode);
+        assertEquals(0, node.getChildMask(), "the node of the voxel has no children");
+        assertEquals(0xFF, node.getLeafMask(), "the node of the voxel has the leaf mask 0xFF");
+    }
+
+    @Test
+    void theResultNamesTheVoxelItHitAndItsLevel() {
+        var data = data(5, new int[] { 8, 24, 8, 24, 8, 24 });
+        var octree = new MultiLevelOctree(data, 5);
+        // along +x at y = 0.51, z = 0.49 (voxels 16 and 15): enters the block at x = 8/32, 0.75 from the origin
+        var result = StackBasedRayTraversal.traverse(new EnhancedRay(new Vector3f(-0.5f, 0.51f, 0.49f), new Vector3f(1, 0, 0)), octree);
+        assertHit(data, 5, result, 0.75f, new Vector3f(0.25f, 0.51f, 0.49f), new Vector3f(-1, 0, 0), new int[] { 8, 16, 15 });
+        // from the far side, -y: enters at y = 24/32
+        result = StackBasedRayTraversal.traverse(new EnhancedRay(new Vector3f(0.52f, 1.75f, 0.48f), new Vector3f(0, -1, 0)), octree);
+        assertHit(data, 5, result, 1.0f, new Vector3f(0.52f, 0.75f, 0.48f), new Vector3f(0, 1, 0), new int[] { 16, 23, 15 });
+    }
+
+    @Test
+    void theVoxelIsNamedThroughTheFarPointerTableToo() {
+        var data = data(6, new int[] { 4, 60, 4, 60, 4, 60 });
+        assertTrue(data.getFarPointers().length > 0, "far pointers in the tree");
+        var octree = new MultiLevelOctree(data, 6);
+        var result = StackBasedRayTraversal.traverse(new EnhancedRay(new Vector3f(-0.5f, 0.51f, 0.49f), new Vector3f(1, 0, 0)), octree);
+        assertHit(data, 6, result, 0.5f + 4.0f / 64, new Vector3f(4.0f / 64, 0.51f, 0.49f), new Vector3f(-1, 0, 0), new int[] { 4, 32, 31 });
+    }
+
+    @Test
+    void aRayStartingInsideTheBlockHitsAtOnce() {
+        var data = data(5, new int[] { 8, 24, 8, 24, 8, 24 });
+        var octree = new MultiLevelOctree(data, 5);
+        var origin = new Vector3f(0.51f, 0.49f, 0.53f);   // voxel (16, 15, 16)
+        var result = StackBasedRayTraversal.traverse(new EnhancedRay(origin, new Vector3f(1, 0, 0)), octree);
+        assertTrue(result.hit, "a ray that starts inside a voxel hits it");
+        assertEquals(0.0f, result.distance, 1e-3, "at the origin");
+        assertEquals(origin.x, result.hitPoint.x, 2e-3);
+        assertEquals(voxelNode(data, 5, 16, 15, 16), result.leafNode, "the voxel the ray starts in");
+        assertEquals(5, result.traversalDepth);
+    }
+
+    @Test
+    void aNonConvexSceneIsHitFrontToBackFromInsideTheGapAndFromOutside() {
+        // two blocks in x with a gap between them: [2,8) and [20,30), both y, z in [8,24)
+        var data = data(5, new int[] { 2, 8, 8, 24, 8, 24 }, new int[] { 20, 30, 8, 24, 8, 24 });
+        var octree = new MultiLevelOctree(data, 5);
+        var y = 0.51f; var z = 0.49f;   // voxels 16 and 15
+        // from the left: the first block, at x = 2/32
+        assertHit(data, 5, StackBasedRayTraversal.traverse(new EnhancedRay(new Vector3f(-0.5f, y, z), new Vector3f(1, 0, 0)), octree),
+                  0.5f + 2.0f / 32, new Vector3f(2.0f / 32, y, z), new Vector3f(-1, 0, 0), new int[] { 2, 16, 15 });
+        // from the gap going right: the second block, at x = 20/32
+        assertHit(data, 5, StackBasedRayTraversal.traverse(new EnhancedRay(new Vector3f(0.5f, y, z), new Vector3f(1, 0, 0)), octree),
+                  20.0f / 32 - 0.5f, new Vector3f(20.0f / 32, y, z), new Vector3f(-1, 0, 0), new int[] { 20, 16, 15 });
+        // from the gap going left: the far face of the first block, at x = 8/32
+        assertHit(data, 5, StackBasedRayTraversal.traverse(new EnhancedRay(new Vector3f(0.5f, y, z), new Vector3f(-1, 0, 0)), octree),
+                  0.5f - 8.0f / 32, new Vector3f(8.0f / 32, y, z), new Vector3f(1, 0, 0), new int[] { 7, 16, 15 });
+        // from the right: the second block, at x = 30/32
+        assertHit(data, 5, StackBasedRayTraversal.traverse(new EnhancedRay(new Vector3f(1.5f, y, z), new Vector3f(-1, 0, 0)), octree),
+                  1.5f - 30.0f / 32, new Vector3f(30.0f / 32, y, z), new Vector3f(1, 0, 0), new int[] { 29, 16, 15 });
+        // above the gap, along x: nothing
+        assertFalse(StackBasedRayTraversal.traverse(new EnhancedRay(new Vector3f(-0.5f, 0.9f, z), new Vector3f(1, 0, 0)), octree).hit);
+    }
+
+    /**
+     * {@code directionSize} is the growth of the ray's footprint per unit of distance; the reader counts it per unit of
+     * its t, which spans {@code |origin| + 2} units. A ray that widens by one unit per unit of distance is wider than
+     * the first voxels of the block long before it reaches it, so it stops at a coarse level, not at the voxel.
+     */
+    @Test
+    void aWideningRayStopsAtACoarserLevelThanAThinOne() {
+        var data = data(5, new int[] { 8, 24, 8, 24, 8, 24 });
+        var octree = new MultiLevelOctree(data, 5);
+        var origin = new Vector3f(-0.5f, 0.51f, 0.49f);
+        var thin = StackBasedRayTraversal.traverse(new EnhancedRay(origin, 0.0f, new Vector3f(1, 0, 0), 0.0f), octree);
+        var wide = StackBasedRayTraversal.traverse(new EnhancedRay(origin, 0.0f, new Vector3f(1, 0, 0), 1.0f), octree);
+        assertEquals(5, thin.traversalDepth, "a thin ray goes to the voxel");
+        assertTrue(wide.hit, "a wide ray still hits");
+        assertTrue(wide.traversalDepth < 5 && wide.traversalDepth >= 1, "a wide ray stops above the voxels: level " + wide.traversalDepth);
+        // it stops at the entry into a coarse cell of the tree: the cube is entered at x = 0, 0.5 from the origin
+        assertTrue(wide.distance >= 0.5f - 1e-3f && wide.distance < thin.distance, "at a coarse cell before the block: " + wide.distance);
+        assertTrue(wide.leafNode > 0 && wide.leafNode < data.getNodeCount(), "the node the ray stopped at is a node of the tree");
+    }
+
+    @Test
+    void dataWithGapsInItsNodeIndicesIsRefused() {
+        var data = new ESVOOctreeData(1024);
+        data.setNode(0, new com.hellblazer.luciferase.esvo.core.ESVONodeUnified());
+        data.setNode(5, new com.hellblazer.luciferase.esvo.core.ESVONodeUnified());
+        var e = assertThrows(IllegalArgumentException.class, () -> new MultiLevelOctree(data, 4));
+        assertTrue(e.getMessage().contains("0 to"), e.getMessage());
     }
 }

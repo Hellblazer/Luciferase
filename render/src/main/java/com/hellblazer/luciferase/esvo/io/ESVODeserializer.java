@@ -43,6 +43,8 @@ public class ESVODeserializer {
             ESVOFileFormat.Header header = readHeader(channel);
             ESVOOctreeData octree = new ESVOOctreeData(Math.max(header.nodeCount * 8 + 1024, 100000));
             readNodes(channel, octree, header);
+            // The file holds no depth or counts; they are read from the tree (Luciferase-r8jrw)
+            octree.updateStatistics();
             return octree;
         }
     }
@@ -53,6 +55,7 @@ public class ESVODeserializer {
             ESVOFileFormat.Header header = readHeader(channel);
             ESVOOctreeData octree = new ESVOOctreeData(Math.max(header.nodeCount * 8 + 1024, 100000));
             readNodes(channel, octree, header);
+            octree.updateStatistics();
 
             ESVOMetadata metadata = null;
             if (header.version >= ESVOFileFormat.VERSION_2 && header.metadataOffset > 0) {

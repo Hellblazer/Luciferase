@@ -63,8 +63,9 @@ public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, D
 
     // Raw cl_mem handles for ByteBuffer upload
     private long clNodeBuffer;
-    private long clDummyChildPointersBuffer; // Minimal buffer for absolute addressing (unused in kernel)
+    private long clChildPointersBuffer; // The node indices the children of a node are read from (absolute addressing)
     private int nodeCount; // Number of nodes in DAG (for kernel arg2)
+    private int overflowedRays;
 
     // Scene bounds derived from coordinate space (ESVO uses [0,1] normalized coordinates)
     private static final CoordinateSpace COORD_SPACE = CoordinateSpace.UNIT_CUBE;
@@ -444,7 +445,7 @@ public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, D
     protected void allocateTypeSpecificBuffers() {
         // Initialize empty buffers
         clNodeBuffer = 0;
-        clDummyChildPointersBuffer = 0;
+        clChildPointersBuffer = 0;
     }
 
     @Override
@@ -464,10 +465,10 @@ public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, D
             untrackRawHandle(clNodeBuffer);
             clNodeBuffer = 0;
         }
-        if (clDummyChildPointersBuffer != 0) {
-            clReleaseMemObject(clDummyChildPointersBuffer);
-            untrackRawHandle(clDummyChildPointersBuffer);
-            clDummyChildPointersBuffer = 0;
+        if (clChildPointersBuffer != 0) {
+            clReleaseMemObject(clChildPointersBuffer);
+            untrackRawHandle(clChildPointersBuffer);
+            clChildPointersBuffer = 0;
         }
 
         // Store node count for kernel arguments (Phase 4.2.2a)
@@ -485,18 +486,24 @@ public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, D
             memFree(nodeData);
         }
 
-        // Phase 4.2.2a: Create minimal dummy buffer for childPointers parameter
-        // For absolute addressing, childPointers is not actually used by the kernel
-        // (child pointers come from node.childDescriptor), but the kernel signature
-        // expects it. This minimal 1-uint buffer satisfies the parameter requirement.
-        var dummyPointerData = memAlloc(4);
+        // The child-pointer array: the child of a node in a slot is childPointers[childPtr + rank of the slot], so the
+        // kernel reads it (it used to be a 1-uint dummy and the kernel took childPtr + octant as the child index,
+        // Luciferase-r8jrw). A tree of one node has no entries; OpenCL refuses a buffer of no bytes, so a stub stands in.
+        var childPointers = data.getFarPointers();
+        int entries = childPointers == null ? 0 : childPointers.length;
+        var pointerData = memAlloc(Math.max(1, entries) * Integer.BYTES);
+        pointerData.order(ByteOrder.nativeOrder());
         try {
-            dummyPointerData.putInt(0);
-            dummyPointerData.flip();
-            clDummyChildPointersBuffer = createRawBuffer(dummyPointerData,
-                                                         CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR);
+            for (int i = 0; i < entries; i++) {
+                pointerData.putInt(childPointers[i]);
+            }
+            while (pointerData.hasRemaining()) {
+                pointerData.put((byte) 0);
+            }
+            pointerData.flip();
+            clChildPointersBuffer = createRawBuffer(pointerData, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR);
         } finally {
-            memFree(dummyPointerData);
+            memFree(pointerData);
         }
     }
 
@@ -562,7 +569,7 @@ public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, D
         // Use activeKernel directly (no shared-field mutation) so concurrent executeKernel
         // calls cannot observe each other's kernel choice via the shared 'kernel' field.
         activeKernel.setRawBufferArg(0, clNodeBuffer);                      // arg0: nodePool
-        activeKernel.setRawBufferArg(1, clDummyChildPointersBuffer);        // arg1: childPointers (minimal dummy for absolute addressing)
+        activeKernel.setRawBufferArg(1, clChildPointersBuffer);        // arg1: childPointers (node indices the children are read from)
         activeKernel.setIntArg(2, nodeCount);                               // arg2: nodeCount
         activeKernel.setBufferArg(3, rayBuffer, ComputeKernel.BufferAccess.READ);  // arg3: rays
         activeKernel.setIntArg(4, rayCount);                                // arg4: rayCount
@@ -675,8 +682,32 @@ public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, D
 
     @Override
     protected void readTypeSpecificResults() {
-        // DAG traversal produces same result format as ESVO
-        // No additional per-pixel data to read
+        // The result of a ray is the hit point and the distance: -1 for a miss, -2 for a ray that ran out of stack
+        int overflowed = 0;
+        for (int i = 0; i < rayCount; i++) {
+            if (cpuResultBuffer.get(i * RESULT_SIZE_FLOATS + 3) == -2.0f) {
+                overflowed++;
+            }
+        }
+        overflowedRays = overflowed;
+        if (overflowed > 0) {
+            log.error("{} of {} rays ran out of traversal stack: the DAG is deeper than MAX_TRAVERSAL_DEPTH; those rays show no hit",
+                      overflowed, rayCount);
+        }
+    }
+
+    /** How many rays of the last frame the kernel gave up on because its stack was too small for the tree. */
+    public int overflowedRays() {
+        return overflowedRays;
+    }
+
+    /**
+     * The hit results of the last frame, 4 floats per ray: hit point and distance (-1 for a miss, -2 for a stack overflow).
+     * <p><b>For testing only.</b>
+     */
+    public java.nio.FloatBuffer getResultBufferForTesting() {
+        cpuResultBuffer.rewind();
+        return cpuResultBuffer;
     }
 
     @Override
@@ -717,10 +748,10 @@ public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, D
         }
 
         // Phase 4.2.2a: Release dummy childPointers buffer
-        if (clDummyChildPointersBuffer != 0) {
-            clReleaseMemObject(clDummyChildPointersBuffer);
-            untrackRawHandle(clDummyChildPointersBuffer);
-            clDummyChildPointersBuffer = 0;
+        if (clChildPointersBuffer != 0) {
+            clReleaseMemObject(clChildPointersBuffer);
+            untrackRawHandle(clChildPointersBuffer);
+            clChildPointersBuffer = 0;
         }
 
         // Phase 4.2.2b: Dispose batch kernel

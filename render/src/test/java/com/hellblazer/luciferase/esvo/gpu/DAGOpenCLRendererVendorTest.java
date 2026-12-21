@@ -270,6 +270,9 @@ class DAGOpenCLRendererVendorTest {
         var renderer = createRendererForVendor(GPUVendor.APPLE);
         var dag = createMinimalTestDAG();
 
+        // Luciferase-r8jrw: uploadData needs an initialized renderer (as in DAGOpenCLRendererTest, Luciferase-7f77k); the
+        // test threw "Renderer not initialized" on a machine with the vendor and RUN_GPU_TESTS=true
+        renderer.initialize();
         assertDoesNotThrow(() -> {
             renderer.uploadData(dag);
         }, "Apple M2 Max execution should succeed");
@@ -284,6 +287,9 @@ class DAGOpenCLRendererVendorTest {
         var renderer = createRendererForVendor(GPUVendor.APPLE);
         var dag = createMinimalTestDAG();
 
+        // Luciferase-r8jrw: uploadData needs an initialized renderer (as in DAGOpenCLRendererTest, Luciferase-7f77k); the
+        // test threw "Renderer not initialized" on a machine with the vendor and RUN_GPU_TESTS=true
+        renderer.initialize();
         assertDoesNotThrow(() -> {
             renderer.uploadData(dag);
         }, "Apple M3 Max execution should succeed");
@@ -302,6 +308,9 @@ class DAGOpenCLRendererVendorTest {
         var renderer = createRendererForVendor(detector.getVendor());
         var dag = createMinimalTestDAG();
 
+        // Luciferase-r8jrw: uploadData needs an initialized renderer (as in DAGOpenCLRendererTest, Luciferase-7f77k); the
+        // test threw "Renderer not initialized" on a machine with the vendor and RUN_GPU_TESTS=true
+        renderer.initialize();
         assertDoesNotThrow(() -> {
             renderer.uploadData(dag);
         }, "Detected GPU execution with workarounds should succeed");

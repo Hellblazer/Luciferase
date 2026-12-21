@@ -2,24 +2,26 @@
  * F3.1: DAG Ray Traversal Kernel
  *
  * GPU-accelerated ray traversal for Sparse Voxel DAGs
- * Uses absolute addressing for child node lookups
+ * Uses absolute addressing for child node lookups: the child of a node in slot s is
+ * childPointers[childPtr + popcount(childMask & ((1 << s) - 1))], where childPtr is the 14-bit field of the node
+ * (Luciferase-r8jrw: the kernel decoded the descriptor as the 8-bit mask and 24-bit pointer of an older format, took
+ * childPtr + octant as the child, never read childPointers and read rays and results with a struct stride the host
+ * does not write, so it hit nothing right)
  *
  * Phase 3 GPU Acceleration Implementation
  * Target: 10x-25x speedup over CPU DAG traversal
  *
  * Tuning Parameters (can be overridden at compile time):
- * - MAX_TRAVERSAL_DEPTH: Stack depth [8, 32], default 16
- *   - Lower depth: higher occupancy, faster
- *   - Sufficient for 2^depth voxels per dimension
- *   - 16 = 65K³ resolution (typical maximum)
+ * - MAX_TRAVERSAL_DEPTH: levels of the tree the stack holds [8, 32], default 24 (one frame per level, the format has
+ *   23 levels at most). A tree deeper than the stack is reported (the result distance is -2), not drawn wrong.
  *   - Override with: -D MAX_TRAVERSAL_DEPTH=24
  */
 
 // ==================== Constants ====================
 
-// Can be overridden at compile time: -D MAX_TRAVERSAL_DEPTH=16
+// Can be overridden at compile time: -D MAX_TRAVERSAL_DEPTH=24
 #ifndef MAX_TRAVERSAL_DEPTH
-#define MAX_TRAVERSAL_DEPTH 16    // Default: Stream A optimized for occupancy
+#define MAX_TRAVERSAL_DEPTH 24    // One frame per level of the tree; the format has 23 levels
 #endif
 
 // Vendor-configurable epsilon: Intel GPUs need relaxed precision (1e-5f)
@@ -82,17 +84,31 @@ typedef struct {
 // ==================== Utility Functions ====================
 
 /**
- * Extract child mask from node descriptor (lower 8 bits)
+ * The layout of ESVONodeUnified: bits 0-7 leaf mask (a set bit is a leaf voxel), 8-15 child mask, 16 far flag,
+ * 17-30 child pointer (here an index into the child-pointer array), 31 valid.
+ */
+#define LEAF_MASK_BITS 0xFFu
+
+/**
+ * Extract child mask from node descriptor (bits 8-15)
  */
 uint getChildMask(uint descriptor) {
-    return descriptor & 0xFF;
+    return (descriptor >> 8) & 0xFF;
 }
 
 /**
- * Extract child pointer from node descriptor (upper 24 bits)
+ * Extract child pointer from node descriptor (bits 17-30): the index of the first child in the child-pointer array
  */
 uint getChildPtr(uint descriptor) {
-    return (descriptor >> 8) & 0xFFFFFF;
+    return (descriptor >> 17) & 0x3FFF;
+}
+
+/**
+ * A node with no children and the leaf mask 0xFF is a voxel (what OctreeBuilder writes, and DAGBuilder keeps), and so
+ * is one with a contour pointer in its attributes (bits 8-31, the pointer of ESVONodeUnified's contour word).
+ */
+bool isVoxelNode(DAGNode node) {
+    return ((node.childDescriptor & LEAF_MASK_BITS) == LEAF_MASK_BITS) || ((node.attributes >> 8) & 0xFFFFFFu) != 0;
 }
 
 /**
@@ -159,7 +175,10 @@ DAGNode loadNodeCached(
  * Returns true if intersection exists, updates tMin and tMax
  */
 bool rayAABBIntersection(Ray ray, float3 boxMin, float3 boxMax, float* tMin, float* tMax) {
-    float3 inv_dir = 1.0f / (ray.direction + (float3)(EPSILON));
+    // A component of the direction that is 0 would divide by 0 (and 0 * inf is NaN on a box face): use a tiny one of the
+    // same sign. Adding EPSILON to every component, as this did, moved every t by EPSILON / |d| of itself.
+    float3 dir = select(ray.direction, (float3)(1e-9f), fabs(ray.direction) < (float3)(1e-9f));
+    float3 inv_dir = 1.0f / dir;
 
     float3 t0 = (boxMin - ray.origin) * inv_dir;
     float3 t1 = (boxMax - ray.origin) * inv_dir;
@@ -182,16 +201,32 @@ bool rayAABBIntersection(Ray ray, float3 boxMin, float3 boxMax, float* tMin, flo
 // ==================== DAG Traversal ====================
 
 /**
+ * One frame per level of the tree on the path from the root: the node, the children of it the ray has not been through
+ * yet, and where its cell is.
+ */
+typedef struct {
+    uint childPtr;     // index of the first child of the node in childPointers
+    uint childMask;    // the children the node has
+    uint pending;      // the children the ray has not tried yet
+    uint scale;        // level of the node, the root being 0
+    float3 pos;        // minimum corner of the cell of the node
+} Frame;
+
+/**
  * Traverse DAG from root to find ray intersection
  *
- * Uses stack-based depth-first traversal with absolute addressing.
- * DAG child index = childPtr + octant (no parent offset needed).
+ * Depth first, the children of a node in the order of the distance at which the ray enters them: the first voxel the ray
+ * reaches is the nearest, so it ends the search. The stack holds one frame per level (Luciferase-r8jrw: it held every
+ * pending child, and the children that did not fit were dropped, or the ray was taken for a hit, without a word).
  *
- * Stream A: Now uses shared memory cache for node access optimization
+ * The child of a node in a slot is childPointers[childPtr + popcount(childMask & ((1 << slot) - 1))]: the pointer is an
+ * index into that array and the array holds node indices (absolute addressing, so a node can be the child of many).
+ *
+ * Stream A: uses shared memory cache for node access optimization
  *
  * nodePool: Array of DAG nodes
  * nodeCache: Shared memory cache for frequently accessed nodes (can be NULL)
- * childPointers: Array of child pointer redirections (for absolute addressing)
+ * childPointers: Array of node indices the children of a node are read from
  * nodeCount: Total number of nodes
  */
 IntersectionResult traverseDAG(
@@ -208,92 +243,152 @@ IntersectionResult traverseDAG(
     result.nodeIndex = 0;
     result.overflow = 0;  // Stream A: No overflow initially
     result.normal = (float3)(0.0f, 1.0f, 0.0f);
+    result.voxelValue = 0;
 
     // Early exit for invalid ray
-    if (ray.tMax <= ray.tMin || ray.tMax < 0.0f) {
+    if (ray.tMax <= ray.tMin || ray.tMax < 0.0f || nodeCount == 0) {
         return result;
     }
 
-    // Stack-based DFS traversal
-    uint stack[MAX_TRAVERSAL_DEPTH];
-    uint stackPtr = 0;
+    // The ray must enter the unit cube at all
+    float cubeEntry, cubeExit;
+    if (!rayAABBIntersection(ray, (float3)(0.0f), (float3)(1.0f), &cubeEntry, &cubeExit)) {
+        return result;
+    }
 
-    // Initialize traversal from root at origin in unit cube [0,1]^3
-    stack[stackPtr++] = 0;
+    // PRIVATE (per work-item) stack of frames, one per level
+    Frame stack[MAX_TRAVERSAL_DEPTH];
+    int stackPtr = 0;
+    float closest = ray.tMax;
 
-    // Node dimensions at each level (voxel size halves with each level)
-    float nodeSize = 1.0f;
-    float3 nodeMin = (float3)(0.0f, 0.0f, 0.0f);
+    // The node being entered: the root first, then each child the ray goes into
+    uint nodeIdx = 0;
+    uint scale = 0;
+    float3 cellMin = (float3)(0.0f);
+    float cellEntry = cubeEntry;
+    bool entering = true;
 
-    // Traverse until stack empty
-    while (stackPtr > 0 && result.hit == 0) {
-        // Stack limit check - graceful overflow handling (Stream A)
-        // Treat overflow as hitting a leaf to prevent visual artifacts
-        if (stackPtr >= MAX_TRAVERSAL_DEPTH) {
-            result.hit = 1;
-            result.t = ray.tMin;
-            result.overflow = 1;  // Mark as overflow for debugging
-            break;
-        }
+    while (true) {
+        if (entering) {
+            entering = false;
+            result.iterations++;
+            if (nodeIdx >= nodeCount) {
+                // a child that is no node: nothing here
+                if (stackPtr == 0) {
+                    break;
+                }
+            } else {
+                // Load node - Stream A: Use cached access if cache available
+                DAGNode node = (nodeCache != NULL)
+                    ? loadNodeCached(nodePool, nodeCache, nodeIdx)
+                    : nodePool[nodeIdx];
+                uint childMask = getChildMask(node.childDescriptor);
 
-        uint nodeIdx = stack[--stackPtr];
-        result.iterations++;
-
-        // Bounds check
-        if (nodeIdx >= nodeCount) {
-            continue;
-        }
-
-        // Load node - Stream A: Use cached access if cache available
-        DAGNode node = (nodeCache != NULL)
-            ? loadNodeCached(nodePool, nodeCache, nodeIdx)
-            : nodePool[nodeIdx];
-        uint childMask = getChildMask(node.childDescriptor);
-        uint childPtr = getChildPtr(node.childDescriptor);
-
-        // Check if leaf node (no children)
-        if (childMask == 0) {
-            // Found intersection with leaf
-            result.hit = 1;
-            result.voxelValue = node.attributes;
-            result.nodeIndex = nodeIdx;
-            result.t = ray.tMin; // Simplified: actual distance computation needed
-            break;
-        }
-
-        // Internal node: check ray-AABB intersection with children
-        // and push intersecting children to stack
-
-        float halfSize = nodeSize * 0.5f;
-
-        for (uint octant = 0; octant < 8; octant++) {
-            if (hasChild(childMask, octant)) {
-                // Compute child AABB
-                float3 offset = (float3)(
-                    (octant & 1) ? halfSize : 0.0f,
-                    (octant & 2) ? halfSize : 0.0f,
-                    (octant & 4) ? halfSize : 0.0f
-                );
-
-                float3 childMin = nodeMin + offset;
-                float3 childMax = childMin + (float3)(halfSize, halfSize, halfSize);
-
-                // Ray-AABB intersection test
-                float tMin = ray.tMin;
-                float tMax = ray.tMax;
-
-                if (rayAABBIntersection(ray, childMin, childMax, &tMin, &tMax)) {
-                    // Intersects: push to stack using absolute addressing
-                    uint childIdx = childPtr + octant;
-                    if (childIdx < nodeCount && stackPtr < MAX_TRAVERSAL_DEPTH) {
-                        stack[stackPtr++] = childIdx;
+                if (childMask == 0) {
+                    // A leaf: a hit when it is a voxel. The root is the cube itself and is never one.
+                    if (scale > 0 && isVoxelNode(node) && cellEntry < closest) {
+                        closest = cellEntry;
+                        result.hit = 1;
+                        result.t = cellEntry;
+                        result.voxelValue = node.attributes;
+                        result.nodeIndex = nodeIdx;
+                        // The face of the voxel the hit point is nearest to
+                        float cell = 1.0f / (float) (1u << scale);
+                        float3 toHit = (ray.origin + ray.direction * cellEntry) - (cellMin + (float3)(cell * 0.5f));
+                        float3 a = fabs(toHit);
+                        if (a.x > a.y && a.x > a.z) {
+                            result.normal = (float3)(toHit.x < 0.0f ? -1.0f : 1.0f, 0.0f, 0.0f);
+                        } else if (a.y > a.z) {
+                            result.normal = (float3)(0.0f, toHit.y < 0.0f ? -1.0f : 1.0f, 0.0f);
+                        } else {
+                            result.normal = (float3)(0.0f, 0.0f, toHit.z < 0.0f ? -1.0f : 1.0f);
+                        }
                     }
+                } else {
+                    // Stack limit check: the tree is deeper than the stack. The ray is reported, not drawn wrong.
+                    if (stackPtr >= MAX_TRAVERSAL_DEPTH) {
+                        result.hit = 0;
+                        result.overflow = 1;
+                        break;
+                    }
+                    stack[stackPtr].childPtr = getChildPtr(node.childDescriptor);
+                    stack[stackPtr].childMask = childMask;
+                    stack[stackPtr].pending = childMask;
+                    stack[stackPtr].scale = scale;
+                    stack[stackPtr].pos = cellMin;
+                    stackPtr++;
                 }
             }
         }
+
+        if (stackPtr == 0) {
+            break;
+        }
+
+        // The pending child of the top frame the ray enters first
+        int top = stackPtr - 1;
+        float side = 1.0f / (float) (2u << stack[top].scale);   // side of a child cell
+        int best = -1;
+        float bestEntry = INFINITY;
+        for (int i = 0; i < 8; i++) {
+            if (!(stack[top].pending & (1u << i))) {
+                continue;
+            }
+            float3 childMin = stack[top].pos + (float3)((i & 1) ? side : 0.0f, (i & 2) ? side : 0.0f, (i & 4) ? side : 0.0f);
+            float childEntry, childExit;
+            if (rayAABBIntersection(ray, childMin, childMin + (float3)(side), &childEntry, &childExit) && childEntry < closest) {
+                if (childEntry < bestEntry) {
+                    best = i;
+                    bestEntry = childEntry;
+                }
+            } else {
+                stack[top].pending &= ~(1u << i);   // the ray does not go into it, or goes in behind the hit
+            }
+        }
+        if (best < 0) {
+            stackPtr--;
+            continue;
+        }
+        stack[top].pending &= ~(1u << best);
+
+        nodeIdx = childPointers[stack[top].childPtr + popcount(stack[top].childMask & ((1u << best) - 1u))];
+        scale = stack[top].scale + 1;
+        cellMin = stack[top].pos + (float3)((best & 1) ? side : 0.0f, (best & 2) ? side : 0.0f, (best & 4) ? side : 0.0f);
+        cellEntry = bestEntry;
+        entering = true;
     }
 
     return result;
+}
+
+// ==================== Ray and result buffers ====================
+
+// The host (AbstractOpenCLRenderer) packs rays tightly, 8 floats per ray: origin, direction, tMin, tMax. A struct with
+// float3 members has a 48-byte stride, which read garbage for every ray after the first (Luciferase-r8jrw, as
+// Luciferase-gva5z found for esvo_ray_traversal.cl).
+#define RAY_STRIDE 8
+
+Ray loadRay(__global const float* rays, uint index) {
+    uint b = index * RAY_STRIDE;
+    Ray ray;
+    ray.origin = (float3)(rays[b], rays[b + 1], rays[b + 2]);
+    ray.direction = (float3)(rays[b + 3], rays[b + 4], rays[b + 5]);
+    ray.tMin = rays[b + 6];
+    ray.tMax = rays[b + 7];
+    return ray;
+}
+
+// The host reads 4 floats per ray: the hit point and the distance. A miss has distance -1; a ray that ran out of
+// stack has distance -2 (the host counts those).
+void storeResult(__global float4* results, uint index, Ray ray, IntersectionResult result) {
+    if (result.overflow != 0) {
+        results[index] = (float4)(0.0f, 0.0f, 0.0f, -2.0f);
+    } else if (result.hit != 0) {
+        float3 p = ray.origin + ray.direction * result.t;
+        results[index] = (float4)(p.x, p.y, p.z, result.t);
+    } else {
+        results[index] = (float4)(0.0f, 0.0f, 0.0f, -1.0f);
+    }
 }
 
 // ==================== Kernel Entry Point ====================
@@ -309,10 +404,10 @@ __kernel void rayTraverseDAG(
     __global const uint* childPointers,
     const uint nodeCount,
 
-    __global const Ray* rays,
+    __global const float* rays,
     const uint rayCount,
 
-    __global IntersectionResult* results
+    __global float4* results
 ) {
     // Stream A: Allocate shared memory cache for this workgroup
     __local CacheEntry nodeCache[CACHE_SIZE];
@@ -336,13 +431,13 @@ __kernel void rayTraverseDAG(
     }
 
     // Load ray
-    Ray ray = rays[gid];
+    Ray ray = loadRay(rays, gid);
 
     // Traverse DAG with shared memory cache
     IntersectionResult result = traverseDAG(nodePool, nodeCache, childPointers, nodeCount, ray);
 
     // Store result
-    results[gid] = result;
+    storeResult(results, gid, ray, result);
 }
 
 /**
@@ -354,11 +449,11 @@ __kernel void rayTraverseDAGBatch(
     __global const uint* childPointers,
     const uint nodeCount,
 
-    __global const Ray* rays,
+    __global const float* rays,
     const uint rayCount,
     const uint raysPerItem,
 
-    __global IntersectionResult* results
+    __global float4* results
 ) {
     // Stream A: Allocate shared memory cache for this workgroup
     __local CacheEntry nodeCache[CACHE_SIZE];
@@ -379,8 +474,8 @@ __kernel void rayTraverseDAGBatch(
     uint rayEnd = min(rayStart + raysPerItem, rayCount);
 
     for (uint i = rayStart; i < rayEnd; i++) {
-        Ray ray = rays[i];
+        Ray ray = loadRay(rays, i);
         IntersectionResult result = traverseDAG(nodePool, nodeCache, childPointers, nodeCount, ray);
-        results[i] = result;
+        storeResult(results, i, ray, result);
     }
 }

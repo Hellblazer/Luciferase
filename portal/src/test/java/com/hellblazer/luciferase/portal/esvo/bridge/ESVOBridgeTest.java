@@ -364,6 +364,24 @@ class ESVOBridgeTest {
     }
 
     @Test
+    void testRaysShareOneViewOfTheDataAndANewOctreeGetsItsOwn() {
+        bridge.buildOctree(createSimpleVoxelCube(16), 4);
+        var first = bridge.castRay(new Vector3f(0.5073f, 0.4931f, -1.0f), new Vector3f(0.0f, 0.0f, 1.0f));
+        for (int i = 0; i < 50; i++) {
+            bridge.castRay(new Vector3f(0.5073f + i * 0.001f, 0.4931f, -1.0f), new Vector3f(0.0f, 0.0f, 1.0f));
+        }
+        assertEquals(1, bridge.traversalBuilds(), "51 rays over one octree build the reader's view once");
+
+        bridge.buildOctree(createSimpleVoxelCube(8), 4);   // a smaller block: a different data object
+        // the new block is voxels 2 to 5 on every axis, the box [0.125, 0.375]^3, its face at z = 0.125
+        var second = bridge.castRay(new Vector3f(0.2573f, 0.2431f, -1.0f), new Vector3f(0.0f, 0.0f, 1.0f));
+        assertEquals(2, bridge.traversalBuilds(), "a new octree is read afresh");
+        assertEquals(1.25f, first.distance, 2e-3f);
+        assertTrue(second.hit, "the ray reads the new data, not the cached old: the old box does not reach x = 0.2573");
+        assertEquals(1.125f, second.distance, 2e-3f);
+    }
+
+    @Test
     void testCastRayOnAnEmptyTreeMisses() {
         var octree = bridge.buildOctree(new ArrayList<>(), 3);
         assertFalse(bridge.castRay(octree, new Vector3f(0.5f, 0.5f, -1.0f), new Vector3f(0.0f, 0.0f, 1.0f)).hit);

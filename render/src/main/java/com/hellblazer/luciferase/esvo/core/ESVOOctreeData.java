@@ -170,10 +170,10 @@ public class ESVOOctreeData implements SpatialData, CompressibleOctreeData {
             }
         }
 
-        // Estimate depth from node count (log8 of node count)
-        if (!nodes.isEmpty()) {
-            maxDepth = Math.max(1, (int) Math.ceil(Math.log(nodes.size()) / Math.log(8)));
-        }
+        // The depth of the tree, read from the tree: the level of the deepest node a walk from node 0 reaches (the
+        // root is level 0). It was estimated as ceil(log8(node count)), which is below the real depth of a sparse
+        // tree, and the OpenCL kernel treats a node at maxDepth as a leaf (Luciferase-r8jrw).
+        maxDepth = ESVOTreeShape.of(this).depth();
     }
 
     /**

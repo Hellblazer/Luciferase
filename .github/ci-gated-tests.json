@@ -218,6 +218,20 @@
    "reasons": [],
    "decision": "proposed: needs a GPU for the endpoint (@EnabledIfEnvironmentVariable RUN_GPU_TESTS); opt-in."
   },
+  "render/src/test/java/com/hellblazer/luciferase/esvo/gpu/DAGOpenCLRendererBuilderTreeTest.java": {
+   "annotations": 0,
+   "env_reads": 0,
+   "disabled": 0,
+   "enabled_if_env": 1,
+   "requires_javafx": 0,
+   "assumes": 1,
+   "conditions": 0,
+   "reasons": [
+    "needs an OpenCL device; set RUN_GPU_TESTS=true",
+    "no OpenCL device"
+   ],
+   "decision": "proposed: needs a device (OpenCL) that GitHub runners lack. 1 @EnabledIfEnvironmentVariable gate: RUN_GPU_TESTS; the DAG kernel-against-reader parity case skips unless it is set. Run on the laptop's OpenCL device for Luciferase-r8jrw (9 views, 0 pixels differ)."
+  },
   "render/src/test/java/com/hellblazer/luciferase/esvo/gpu/DAGOpenCLRendererTest.java": {
    "annotations": 0,
    "env_reads": 0,
@@ -257,11 +271,19 @@
    "annotations": 0,
    "env_reads": 0,
    "disabled": 0,
-   "enabled_if_env": 1,
+   "enabled_if_env": 5,
    "requires_javafx": 0,
-   "assumes": 1,
+   "assumes": 5,
    "conditions": 0,
    "reasons": [
+    "needs an OpenCL device; set RUN_GPU_TESTS=true",
+    "no OpenCL device",
+    "needs an OpenCL device; set RUN_GPU_TESTS=true",
+    "no OpenCL device",
+    "needs an OpenCL device; set RUN_GPU_TESTS=true",
+    "no OpenCL device",
+    "needs an OpenCL device; set RUN_GPU_TESTS=true",
+    "no OpenCL device",
     "needs an OpenCL device; set RUN_GPU_TESTS=true",
     "no OpenCL device"
    ],
@@ -808,6 +830,19 @@
     "TODO: Investigate session state interaction between tests"
    ],
    "decision": "proposed: @Disabled with the source's reason, 'TODO: Investigate session state interaction between tests'; the investigation has not been done."
+  },
+  "simulation/src/test/java/com/hellblazer/luciferase/simulation/viz/render/protocol/ViewerReadersTreeTest.java": {
+   "annotations": 0,
+   "env_reads": 0,
+   "disabled": 0,
+   "enabled_if_env": 0,
+   "requires_javafx": 0,
+   "assumes": 0,
+   "conditions": 1,
+   "reasons": [
+    "node is not on the PATH"
+   ],
+   "decision": "proposed: the test runs the browser viewer's readers under node and skips when node is not on the PATH (an @EnabledIf on a probe that runs `node --version`). GitHub's ubuntu runners carry node, so it is expected to run in CI, and the simulation floor in .github/test-floors.json counts it: a runner without node fails the floor instead of passing vacuously."
   },
   "simulation/src/test/java/com/hellblazer/luciferase/simulation/von/SpatialNeighborIndexBaselineBenchmark.java": {
    "annotations": 0,
