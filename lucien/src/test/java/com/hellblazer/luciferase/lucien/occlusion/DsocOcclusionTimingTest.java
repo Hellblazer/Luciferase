@@ -330,7 +330,8 @@ class DsocOcclusionTimingTest {
             var boxes = new ArrayList<EntityBounds>();
             var occluderBoxes = new ArrayList<EntityBounds>();
             for (var id : scene.smallIds) {
-                boxes.add(scene.index.getEntityBounds(id));
+                var b = scene.index.getEntityBounds(id);
+                boxes.add(b != null ? b : EntityBounds.point(scene.index.getEntityPosition(id)));
             }
             for (var id : scene.occluderIds) {
                 occluderBoxes.add(scene.index.getEntityBounds(id));
