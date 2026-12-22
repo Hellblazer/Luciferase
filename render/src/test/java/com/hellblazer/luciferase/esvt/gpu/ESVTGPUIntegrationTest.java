@@ -1107,9 +1107,6 @@ class ESVTGPUIntegrationTest {
                     }
                 };
                 var data = new ESVTBuilder(ESVTBuilder.NO_CONTOURS).buildFromVoxels(voxels, 5, 32);
-                var wallOnly = scene.equals("rods")
-                               ? new ESVTBuilder(ESVTBuilder.NO_CONTOURS).buildFromVoxels(ContourFixtures.block(4, 28, 4, 28, 25, 28), 5, 32)
-                               : null;
                 if (memory != null) {
                     memory.dispose();
                 }
@@ -1120,9 +1117,6 @@ class ESVTGPUIntegrationTest {
                     var forward = new Vector3f(lookAt.x - eye.x, lookAt.y - eye.y, lookAt.z - eye.z);
                     forward.normalize();
                     var readerT = readerDistances(data, lookAtRays(eye, lookAt, 40.0f, size), forward, 0.1f, size);
-                    // the rods alone: a pixel the beam path loses to a hole in the wall has no hit here (see the assertions below)
-                    var wallOnlyT = wallOnly == null ? null
-                                                     : readerDistances(wallOnly, lookAtRays(eye, lookAt, 40.0f, size), forward, 0.1f, size);
                     renderer.renderFrame(memory, eye, lookAt, 40.0f);
                     var plain = readDistances(renderer.getOutputTexture(), size);
                     float fov = 40.0f;
@@ -1134,24 +1128,13 @@ class ESVTGPUIntegrationTest {
                     var beam = readDistances(renderer.getOutputTexture(), size);
                     var coarse = readCoarse(renderer);
 
-                    int readerHits = 0, plainWrong = 0, ties = 0, missed = 0, extra = 0, farther = 0, nearer = 0, beamWrong = 0, unexplained = 0;
+                    int readerHits = 0, plainWrong = 0, missed = 0, extra = 0, farther = 0, nearer = 0, beamWrong = 0;
                     var lost = new ArrayList<String>();
                     for (int i = 0; i < size * size; i++) {
                         boolean reader = !Float.isNaN(readerT[i]), pl = !Float.isNaN(plain[i]), bm = !Float.isNaN(beam[i]);
                         readerHits += reader ? 1 : 0;
-                        boolean tie = false;
                         if (reader != pl || reader && Math.abs(readerT[i] - plain[i]) > 2e-4f) {
-                            // The shader builds its ray from a float32 inverse of projection x view; a pixel centre that lies a few
-                            // thousandths of a pixel from a grazing voxel edge can land on the next layer. It is a tie when the
-                            // reader, cast through a point 0.01 pixel from the centre, gives the shader's answer.
-                            tie = readerGivesAnswerNearTheCentre(data, eye, lookAt, size, i % size, i / size, forward, plain[i]);
-                            if (tie) {
-                                ties++;
-                                System.out.println("BEAM_TIE " + scene + " eye " + eye + " pixel (" + (i % size) + "," + (i / size)
-                                                   + "): reader " + readerT[i] + ", plain " + plain[i]);
-                            } else {
-                                plainWrong++;
-                            }
+                            plainWrong++;
                         }
                         boolean different = false;
                         if (pl && !bm) {
@@ -1167,48 +1150,33 @@ class ESVTGPUIntegrationTest {
                                 nearer++;
                             }
                         }
-                        if (reader && !tie && (!bm || Math.abs(beam[i] - readerT[i]) > 2e-4f)) {
+                        if (reader && (!bm || Math.abs(beam[i] - readerT[i]) > 2e-4f)) {
                             beamWrong++;
-                        }
-                        if (wallOnlyT != null && different) {
-                            // The rods scene: a pixel the beam path changes must be one whose ray, past the rod, meets the wall
-                            // where plain would have met the rod (farther: the beam distance is the wall's) or meets no wall at all
-                            // (missed: the wall is made of tetrahedra that leave holes, and the ray goes through one)
-                            boolean wallNothing = Float.isNaN(wallOnlyT[i]);
-                            boolean explained = pl && !bm ? wallNothing : !wallNothing && Math.abs(beam[i] - wallOnlyT[i]) <= 2e-4f;
-                            if (!explained) {
-                                unexplained++;
-                            }
                         }
                         if (different && lost.size() < 6) {
                             lost.add(lostPixel(i % size, i / size, readerT[i], plain[i], beam[i], coarse, renderer));
                         }
                     }
-                    System.out.printf("BEAM_DISTANCE %s eye %s: reader hits %d, plain differs from reader %d (ties %d), beam: missed %d, extra %d, "
-                                      + "farther %d, nearer %d, differs from reader %d, unexplained %d%n", scene, eye, readerHits, plainWrong,
-                                      ties, missed, extra, farther, nearer, beamWrong, unexplained);
+                    System.out.printf("BEAM_DISTANCE %s eye %s: reader hits %d, plain differs from reader %d beam: missed %d, extra %d, "
+                                      + "farther %d, nearer %d, differs from reader %d%n", scene, eye, readerHits, plainWrong,
+                                      missed, extra, farther, nearer, beamWrong);
                     lost.forEach(l -> System.out.println("BEAM_LOST " + scene + " " + l));
                     if (readerHits < 100) {
                         failures.add(scene + " " + eye + ": only " + readerHits + " reader hits");
                     }
-                    // The one tie is pixel (31,97) of the slabs scene from eye (0.55, -0.8, 0.35) (reader 0.9025, shader 0.9341, the
-                    // rays beside it about 0.906): the centre lies 0.001 to 0.002 pixel from a grazing voxel edge and the shader builds
-                    // its ray from a float32 inverse(proj * view), which lands on the next voxel layer (1/32). Not a traversal defect.
-                    // A pixel counts as a tie only when the reader, cast 0.01 pixel from the centre, gives the shader's answer, and
-                    // only in that view; every other view must have none.
-                    int tiesAllowed = scene.equals("slabs") && eye.x == 0.55f && eye.y == -0.8f && eye.z == 0.35f ? 1 : 0;
-                    if (plainWrong != 0 || ties > tiesAllowed) {
-                        failures.add(scene + " " + eye + ": the plain path differs from the reader at " + plainWrong + " pixels and ties at "
-                                     + ties);
-                    }
-                    if (unexplained != 0) {
-                        failures.add(scene + " " + eye + ": " + unexplained + " pixels the beam path changes are not explained by the wall");
+                    // Every pixel: the plain path equals the reader, and the beam path equals the plain path, in all eight views. On
+                    // Mesa with the builder of PR 411 the rods views have 0 pixels the beam path loses or puts on the wall behind a
+                    // rod; before it they had 6 lost and 5 farther in one view and 8 farther in the other (Luciferase-r8jrw). The
+                    // tree of the wall alone is not whole: a reader ray along +z through the centre of each voxel column of a
+                    // 24 x 24 block finds no hit in the outer 2 columns all round, so this equality does not rest on a whole wall.
+                    if (plainWrong != 0) {
+                        failures.add(scene + " " + eye + ": the plain path differs from the reader at " + plainWrong + " pixels");
                     }
                     if (extra != 0 || nearer != 0) {
                         failures.add(scene + " " + eye + ": the beam path lights " + extra + " pixels the plain path leaves dark and hits "
                                      + nearer + " nearer");
                     }
-                    if (!scene.equals("rods") && (missed != 0 || farther != 0 || beamWrong > plainWrong)) {
+                    if (missed != 0 || farther != 0 || beamWrong != 0) {
                         failures.add(scene + " " + eye + ": the beam path misses " + missed + " pixels, hits " + farther
                                      + " farther than the plain path, and differs from the reader at " + beamWrong + "; first "
                                      + lost);
@@ -1236,9 +1204,11 @@ class ESVTGPUIntegrationTest {
 
     /**
      * The beam path is opt-in (Luciferase-r8jrw): with {@code setBeamOptimizationEnabled(true)} the ordinary
-     * {@code renderFrame} call takes the two-pass path and gives the frame {@code renderFrameWithBeamOptimization} gives; with
-     * it off (the default) it gives the plain frame. The scene is the rods in front of a wall, a view in which the two frames
-     * differ, so a flag that did nothing would show.
+     * {@code renderFrame} call runs the coarse pass and the fine pass, and with it off (the default) it runs the plain pass
+     * only. The frames of the two paths are equal on every scene of {@link #testBeamPathAgainstPlainPathInHitDistance}, so the
+     * test tells them apart by the coarse texture, which only the beam path writes: it holds the first frame's depths after
+     * a plain render of another view, and takes the new view's after a beam render of it. The frame the flag gives equals
+     * the one {@code renderFrameWithBeamOptimization} gives.
      */
     @Test
     @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
@@ -1282,27 +1252,35 @@ class ESVTGPUIntegrationTest {
             }
             memory = new ESVTGPUMemory(new ESVTBuilder(ESVTBuilder.NO_CONTOURS).buildFromVoxels(all, 5, 32));
             memory.uploadToGPU();
-            var eye = new Vector3f(0.43f, 0.52f, -1.6f);
+            var eyeA = new Vector3f(0.43f, 0.52f, -1.6f);
+            var eyeB = new Vector3f(0.61f, 0.4f, -1.3f);
             var lookAt = new Vector3f(0.5f, 0.5f, 0.5f);
             float fov = 40.0f;
-            var frame = lookAtFrame(eye, lookAt, fov);
             var identity = new javax.vecmath.Matrix4f();
             identity.setIdentity();
 
-            renderer.renderFrame(memory, eye, lookAt, fov);
-            var plain = readRgb(renderer.getOutputTexture(), size);
-            renderer.renderFrameWithBeamOptimization(memory, viewMatrix(frame, eye), projectionMatrix(fov, 0.1f, 100.0f), identity, identity);
-            var beam = readRgb(renderer.getOutputTexture(), size);
-            assertFalse(java.util.Arrays.equals(plain, beam), "this view has pixels the beam path changes, or the test shows nothing");
-
+            // flag on, as the first call of a new renderer: the ordinary call runs the coarse pass, and its frame is the beam
+            // frame. (The coarse pass of a renderer's first beam frame wrote nothing on Mesa while no image was bound at the
+            // output unit; the renderer binds it now.)
             renderer.setBeamOptimizationEnabled(true);
             assertTrue(renderer.isBeamOptimizationEnabled());
-            renderer.renderFrame(memory, eye, lookAt, fov);
-            assertArrayEquals(beam, readRgb(renderer.getOutputTexture(), size), "flag on: renderFrame gives the beam frame");
+            renderer.renderFrame(memory, eyeA, lookAt, fov);
+            var coarseA = readCoarse(renderer);
+            assertTrue(hits(coarseA) > 100, "the coarse pass wrote the depths of view A: " + hits(coarseA) + " texels");
+            var frameOn = readRgb(renderer.getOutputTexture(), size);
+            renderer.renderFrameWithBeamOptimization(memory, viewMatrix(lookAtFrame(eyeA, lookAt, fov), eyeA),
+                                                     projectionMatrix(fov, 0.1f, 100.0f), identity, identity);
+            assertArrayEquals(readRgb(renderer.getOutputTexture(), size), frameOn, "flag on: renderFrame gives the beam frame");
 
+            // flag off: the plain pass of another view leaves the coarse texture as it was
             renderer.setBeamOptimizationEnabled(false);
-            renderer.renderFrame(memory, eye, lookAt, fov);
-            assertArrayEquals(plain, readRgb(renderer.getOutputTexture(), size), "flag off: renderFrame gives the plain frame");
+            renderer.renderFrame(memory, eyeB, lookAt, fov);
+            assertArrayEquals(coarseA, readCoarse(renderer), "flag off: renderFrame runs no coarse pass");
+
+            // flag on again: the coarse texture takes the depths of view B
+            renderer.setBeamOptimizationEnabled(true);
+            renderer.renderFrame(memory, eyeB, lookAt, fov);
+            assertFalse(java.util.Arrays.equals(coarseA, readCoarse(renderer)), "flag on: renderFrame runs the coarse pass of view B");
         } finally {
             if (renderer != null) {
                 renderer.dispose();
@@ -1319,26 +1297,6 @@ class ESVTGPUIntegrationTest {
             glfwSetErrorCallback(null);
             errorCallback.free();
         }
-    }
-
-    /**
-     * Whether the reader, with its ray through a point 0.01 pixel from the centre of the pixel in either axis, gives
-     * {@code shader}: a hit within 2e-4 of it, or a miss when the shader missed.
-     */
-    private static boolean readerGivesAnswerNearTheCentre(ESVTData data, Vector3f eye, Vector3f lookAt, int size, int x, int y,
-                                                          Vector3f forward, float shader) {
-        var cpu = new ESVTTraversal();
-        for (float[] offset : new float[][] { { 0.01f, 0 }, { -0.01f, 0 }, { 0, 0.01f }, { 0, -0.01f }, { 0.01f, 0.01f }, { -0.01f, -0.01f },
-                                              { 0.01f, -0.01f }, { -0.01f, 0.01f } }) {
-            var ray = lookAtRay(eye, lookAt, 40.0f, size, x, y, offset[0], offset[1]);
-            var r = cpu.castRay(ray, data.nodes(), data.contours(), data.farPointers(), 0);
-            float cos = ray.directionX * forward.x + ray.directionY * forward.y + ray.directionZ * forward.z;
-            float t = r.hit ? r.t - 0.1f / cos : Float.NaN;
-            if (Float.isNaN(t) ? Float.isNaN(shader) : !Float.isNaN(shader) && Math.abs(t - shader) <= 2e-4f) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /**
@@ -1365,6 +1323,17 @@ class ESVTGPUIntegrationTest {
             t[i] = Float.intBitsToFloat(bits);
         }
         return t;
+    }
+
+    /** The coarse texels that hold a depth (the rest are 1e30 for a miss). */
+    private static int hits(float[] coarse) {
+        int n = 0;
+        for (float t : coarse) {
+            if (t > 0.0f && t < 1.0e29f) {
+                n++;
+            }
+        }
+        return n;
     }
 
     /** The coarse texture, row by row from row 0. */
