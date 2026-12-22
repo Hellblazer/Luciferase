@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.balancing;
 
+import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.balancing.fault.InFlightOperationTracker;
@@ -107,7 +108,7 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
      */
     public DefaultParallelBalancer(BalanceConfiguration configuration, InFlightOperationTracker operationTracker,
                                    Clock clock) {
-        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
+        this.clock = TimingClocks.requireTiming(clock);
         this.configuration = Objects.requireNonNull(configuration, "Configuration cannot be null");
         this.metrics = new BalanceMetrics();
         this.operationTracker = operationTracker != null ? operationTracker : new InFlightOperationTracker();
@@ -122,10 +123,11 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
     /**
      * Inject a clock for deterministic time (Luciferase-mt7hi). It times this balancer and the phases it builds.
      *
-     * @param clock the clock to use; must not be null
+     * @param clock the clock to use
+     * @throws IllegalArgumentException if the clock has no {@code nanoTime()}; nothing changes
      */
     public void setClock(Clock clock) {
-        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
+        this.clock = TimingClocks.requireTiming(clock);
     }
 
     @Override

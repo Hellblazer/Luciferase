@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien;
 
+import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 
@@ -64,7 +65,7 @@ public class DeferredSubdivisionManager<Key extends SpatialKey<Key>, ID extends 
 
     public DeferredSubdivisionManager(int maxDeferredNodes, boolean priorityBasedProcessing,
                                       double subdivisionThreshold, Clock clock) {
-        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
+        this.clock = TimingClocks.requireTiming(clock);
         this.candidates = new ConcurrentHashMap<>();
         this.maxDeferredNodes = maxDeferredNodes;
         this.priorityBasedProcessing = priorityBasedProcessing;

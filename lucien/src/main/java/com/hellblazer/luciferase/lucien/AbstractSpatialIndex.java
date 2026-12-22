@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien;
 
+import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.lucien.FineGrainedLockingStrategy.LockingConfig;
 import com.hellblazer.luciferase.lucien.balancing.DefaultBalancingStrategy;
 import com.hellblazer.luciferase.lucien.balancing.TreeBalancer;
@@ -175,6 +176,9 @@ implements SpatialIndex<Key, ID, Content>,
     // What the parts this index builds read time through, so that setClock reaches them (Luciferase-mt7hi).
     private final   Clock                                            indexClock               = new DelegatingClock(
     () -> clock);
+    // Held while the clock is replaced and while enableDSOC builds a controller from it, so that a controller is never
+    // published with a clock the index has just replaced.
+    private final   Object                                           clockMonitor             = new Object();
 
     /**
      * Constructor with common parameters
@@ -1310,13 +1314,26 @@ implements SpatialIndex<Key, ID, Content>,
      * Inject a clock for deterministic time control in tests (Luciferase-7wzml.125 / mt7hi).
      * Defaults to {@link Clock#system()} at construction time. It reaches everything the index builds: the entity
      * manager, locking strategy, tree builder, subdivision manager, balancer, bulk operations, entity lifecycle, ghost
-     * manager and occlusion culling. The clock must support {@link Clock#nanoTime()}, which times bulk work, so
-     * {@link Clock#fixed} is not enough.
+     * manager and occlusion culling.
+     * <p>
+     * The clock must support {@link Clock#nanoTime()}, which times bulk work, rebalancing and culls, so
+     * {@link Clock#fixed} is refused. {@code Clock} has a default {@code nanoTime()} that reads the system, so a clock
+     * written as a lambda sets the millisecond timestamps only; the durations still run on real time.
+     *
+     * @param clock the clock to use
+     * @throws NullPointerException     if the clock is null
+     * @throws IllegalArgumentException if the clock has no {@code nanoTime()}, or is this index's own
+     *                                  {@link #indexClock()}; nothing changes
      */
     public void setClock(Clock clock) {
-        this.clock = Objects.requireNonNull(clock, "clock must not be null");
-        if (dsoc != null) {
-            dsoc.setClock(clock);
+        Objects.requireNonNull(clock, "clock must not be null");
+        DelegatingClock.refuseSelf(clock, indexClock);
+        TimingClocks.requireTiming(clock);
+        synchronized (clockMonitor) {
+            this.clock = clock;
+            if (dsoc != null) {
+                dsoc.setClock(clock);
+            }
         }
     }
 
@@ -3348,10 +3365,13 @@ implements SpatialIndex<Key, ID, Content>,
                 previous.applyAllDeferred();
             }
             // RDR-008 P1: the DSOC cluster is encapsulated in DsocController.
-            var created = new DsocController<>(core, new FrustumGeometryImpl(), culler, config, bufferWidth, bufferHeight,
-                                               this.clock);
-            created.setMoveApplier((id, position, level) -> entityLifecycle.applyDeferredUpdate(id, position, level));
-            this.dsoc = created;
+            synchronized (clockMonitor) {
+                var created = new DsocController<>(core, new FrustumGeometryImpl(), culler, config, bufferWidth,
+                                                   bufferHeight, this.clock);
+                created.setMoveApplier(
+                (id, position, level) -> entityLifecycle.applyDeferredUpdate(id, position, level));
+                this.dsoc = created;
+            }
         } finally {
             lock.writeLock().unlock();
         }

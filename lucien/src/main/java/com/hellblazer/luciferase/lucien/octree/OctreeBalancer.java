@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.octree;
 
+import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.geometry.MortonCurve;
@@ -380,8 +381,12 @@ public class OctreeBalancer<ID extends EntityID> implements TreeBalancer<MortonK
         this.balancingStrategy = strategy;
     }
 
+    /**
+     * @param clock the clock rebalancing is timed on
+     * @throws IllegalArgumentException if the clock has no {@code nanoTime()}; nothing changes
+     */
     public void setClock(Clock clock) {
-        this.clock = java.util.Objects.requireNonNull(clock, "clock cannot be null");
+        this.clock = TimingClocks.requireTiming(clock);
     }
 
     @Override

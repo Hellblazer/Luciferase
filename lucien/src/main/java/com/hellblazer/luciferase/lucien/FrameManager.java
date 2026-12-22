@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien;
 
+import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.common.time.Clock;
 
 import java.util.Objects;
@@ -71,7 +72,7 @@ public class FrameManager {
      */
     public FrameManager(long initialFrame, Clock clock) {
         this.frameCounter = new AtomicLong(initialFrame);
-        Objects.requireNonNull(clock, "clock cannot be null");
+        TimingClocks.requireTiming(clock);
         this.origin = new Origin(clock, clock.nanoTime());
     }
 
@@ -81,7 +82,7 @@ public class FrameManager {
      * @param clock the time source; must support {@code nanoTime()}
      */
     public synchronized void setClock(Clock clock) {
-        Objects.requireNonNull(clock, "clock cannot be null");
+        TimingClocks.requireTiming(clock);
         var elapsed = origin.elapsedNanos();
         origin = new Origin(clock, clock.nanoTime() - elapsed);
     }

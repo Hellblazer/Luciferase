@@ -38,6 +38,23 @@ public final class DelegatingClock implements Clock {
         this.owner = Objects.requireNonNull(owner, "owner");
     }
 
+    /**
+     * For a setter whose object hands out {@code own}: refuses a clock that reads {@code own}, directly or through
+     * other delegating clocks, which would make every later read call itself.
+     *
+     * @param clock the clock being offered
+     * @param own   the delegating clock of the object taking it
+     * @throws IllegalArgumentException if {@code clock} leads back to {@code own}
+     */
+    public static void refuseSelf(Clock clock, Clock own) {
+        for (var link = clock; link instanceof DelegatingClock delegating; link = delegating.owner.get()) {
+            if (delegating == own) {
+                throw new IllegalArgumentException(
+                "the clock reads this object's own clock, so every read would call itself");
+            }
+        }
+    }
+
     @Override
     public long currentTimeMillis() {
         return owner.get().currentTimeMillis();

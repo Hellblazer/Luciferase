@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.occlusion;
 
+import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
@@ -114,16 +115,21 @@ public class HierarchicalOcclusionCuller<Key extends SpatialKey<Key>, ID extends
     /**
      * Injects a clock for deterministic time control (primarily for testing).
      *
-     * @param clock the clock to use for frame timing; must support {@code nanoTime()}
+     * @param clock the clock to use for frame timing
+     * @throws IllegalArgumentException if the clock has no {@code nanoTime()}; nothing changes
      */
     public void setClock(Clock clock) {
-        this.clock = java.util.Objects.requireNonNull(clock, "clock cannot be null");
-        this.statistics.setClock(clock);
-        if (this.zBuffer != null) {
-            this.zBuffer.setClock(clock);
-        }
-        synchronized (idleBuffers) {
-            frameBuffers.forEach(b -> b.setClock(clock));
+        TimingClocks.requireTiming(clock);
+        // this: against activateZBuffer. idleBuffers: against takeBuffer publishing a new frame buffer.
+        synchronized (this) {
+            synchronized (idleBuffers) {
+                this.clock = clock;
+                this.statistics.setClock(clock);
+                if (this.zBuffer != null) {
+                    this.zBuffer.setClock(clock);
+                }
+                frameBuffers.forEach(b -> b.setClock(clock));
+            }
         }
     }
 
@@ -289,12 +295,17 @@ public class HierarchicalOcclusionCuller<Key extends SpatialKey<Key>, ID extends
                 frameBuffers.remove(idle);
             }
         }
-        var created = new HierarchicalZBuffer(current);
-        created.setClock(clock);
+        var created = newFrameBuffer(current);
         synchronized (idleBuffers) {
+            created.setClock(clock);
             frameBuffers.add(created);
         }
         return created;
+    }
+
+    /** A new buffer for a frame (tests replace it). */
+    HierarchicalZBuffer newFrameBuffer(AdaptiveZBufferConfig.DimensionConfig size) {
+        return new HierarchicalZBuffer(size);
     }
 
     /** Back to the idle ones, unless the culler's Z-buffer has been resized since it was made. */

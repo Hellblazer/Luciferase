@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.occlusion;
 
+import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.FrameManager;
 import com.hellblazer.luciferase.lucien.Frustum3D;
@@ -171,7 +172,7 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
     public DsocController(SpatialIndexCore<Key, ID, Content> core, FrustumGeometry<Key, ID, Content> callback,
                           FrustumCullProvider<Key, ID, Content> cullProvider, DSOCConfiguration config,
                           int bufferWidth, int bufferHeight, Clock clock) {
-        this.clock = java.util.Objects.requireNonNull(clock, "clock cannot be null");
+        this.clock = TimingClocks.requireTiming(clock);
         this.core = core;
         this.callback = callback;
         this.cullProvider = cullProvider;
@@ -283,10 +284,11 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
      * Inject a clock for deterministic time (Luciferase-7wzml.144, mt7hi): it times the culls compared by the
      * auto-disable ratio, the frame manager and the occlusion culler.
      *
-     * @param clock clock supplying {@code nanoTime()} for the measurements; must not be null
+     * @param clock clock supplying {@code nanoTime()} for the measurements
+     * @throws IllegalArgumentException if the clock has no {@code nanoTime()}; nothing changes
      */
-    public void setClock(Clock clock) {
-        this.clock = java.util.Objects.requireNonNull(clock, "clock cannot be null");
+    public synchronized void setClock(Clock clock) {
+        this.clock = TimingClocks.requireTiming(clock);
         if (frameManager != null) {
             frameManager.setClock(clock);
         }

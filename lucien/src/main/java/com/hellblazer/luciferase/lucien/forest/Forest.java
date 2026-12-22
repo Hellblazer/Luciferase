@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.Spatial;
@@ -89,6 +90,9 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     /** What the tree nodes and metadata built here read time through, so that setClock reaches them. */
     private final Clock forestClock = new DelegatingClock(() -> clock);
 
+    /** Held while the clock is replaced and while a new tree is published and given it, so neither undoes the other. */
+    private final Object clockMonitor = new Object();
+
     /**
      * Create a new Forest with the specified configuration.
      *
@@ -119,13 +123,25 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * Inject a clock for deterministic time (Luciferase-mt7hi). It times the forest and its tree nodes, and it is given
      * to the spatial index of every tree in the forest, including trees added later. A forest that was never given a
      * clock leaves each index's clock alone.
+     * <p>
+     * The trees' indexes time work with {@link Clock#nanoTime()}, so {@link Clock#fixed} is refused. {@code Clock} has
+     * a default {@code nanoTime()} that reads the system, so a clock written as a lambda sets the millisecond
+     * timestamps only; the durations still run on real time.
      *
-     * @param clock the clock to use; must not be null
+     * @param clock the clock to use
+     * @throws NullPointerException     if the clock is null
+     * @throws IllegalArgumentException if the clock has no {@code nanoTime()}, or is this forest's own
+     *                                  {@link #clock()}; nothing changes
      */
     public void setClock(Clock clock) {
-        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
-        this.clockInjected = true;
-        treeMap.values().forEach(tree -> tree.getSpatialIndex().setClock(clock));
+        Objects.requireNonNull(clock, "clock cannot be null");
+        DelegatingClock.refuseSelf(clock, forestClock);
+        TimingClocks.requireTiming(clock);
+        synchronized (clockMonitor) {
+            this.clock = clock;
+            this.clockInjected = true;
+            treeMap.values().forEach(tree -> tree.getSpatialIndex().setClock(clock));
+        }
     }
 
     /**
@@ -159,10 +175,12 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         }
         
         // Single atomic publication via treeMap; no dual-structure inconsistency window.
-        treeMap.put(treeId, treeNode);
-        // Read after publication: a concurrent setClock either sees this tree or has already set the flag.
-        if (clockInjected) {
-            spatialIndex.setClock(clock);
+        synchronized (clockMonitor) {
+            // The clock goes to the index first: nothing is published if the index refuses it.
+            if (clockInjected) {
+                spatialIndex.setClock(clock);
+            }
+            treeMap.put(treeId, treeNode);
         }
         
         // Update statistics

@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.profiler;
 
+import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
@@ -98,8 +99,8 @@ public class SpatialIndexProfiler<Key extends SpatialKey<Key>, ID extends Entity
      * @param clock        time source for operation durations
      */
     public SpatialIndexProfiler(SpatialIndex<Key, ID, Content> spatialIndex, Clock clock) {
+        this.clock = TimingClocks.requireTiming(clock);
         this.spatialIndex = spatialIndex;
-        this.clock = java.util.Objects.requireNonNull(clock, "clock cannot be null");
         
         // Initialize operation stats
         for (var type : OperationType.values()) {

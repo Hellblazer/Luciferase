@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.entity;
 
+import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.BulkOperationProcessor;
 import com.hellblazer.luciferase.lucien.LevelSelector;
@@ -105,10 +106,10 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     public EntityLifecycleManager(SpatialIndexCore<Key, ID, Content> core,
                                   EntityLifecycleGeometry<Key, ID, Content> callback,
                                   EntityLifecycleHost<Key, ID, Content> host, Clock clock) {
+        this.clock = TimingClocks.requireTiming(clock);
         this.core = core;
         this.callback = callback;
         this.host = host;
-        this.clock = java.util.Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     // ===== Read-only entity accessors =====

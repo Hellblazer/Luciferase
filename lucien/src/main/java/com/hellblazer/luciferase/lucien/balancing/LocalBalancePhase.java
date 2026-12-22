@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.balancing;
 
+import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
@@ -74,7 +75,7 @@ public class LocalBalancePhase<Key extends SpatialKey<Key>, ID extends EntityID,
      * @param clock         time source for the round and phase durations
      */
     public LocalBalancePhase(BalanceConfiguration configuration, BalanceMetrics metrics, Clock clock) {
-        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
+        this.clock = TimingClocks.requireTiming(clock);
         this.configuration = Objects.requireNonNull(configuration, "Configuration cannot be null");
         this.metrics = Objects.requireNonNull(metrics, "Metrics cannot be null");
         this.boundaryGhosts = new ArrayList<>();
@@ -83,10 +84,11 @@ public class LocalBalancePhase<Key extends SpatialKey<Key>, ID extends EntityID,
     /**
      * Inject a clock for deterministic time (Luciferase-mt7hi). Defaults to {@code Clock.system()}.
      *
-     * @param clock the clock to use; must not be null
+     * @param clock the clock to use
+     * @throws IllegalArgumentException if the clock has no {@code nanoTime()}; nothing changes
      */
     public void setClock(Clock clock) {
-        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
+        this.clock = TimingClocks.requireTiming(clock);
     }
 
     private Duration since(long startNanos) {
