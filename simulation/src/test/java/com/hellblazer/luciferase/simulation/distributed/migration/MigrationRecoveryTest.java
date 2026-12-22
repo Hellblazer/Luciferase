@@ -439,7 +439,7 @@ class MigrationRecoveryTest {
                     // a pass that reaches this with a list read before the first pass settled: wait until it has
                     secondInTryHold.countDown();
                     try {
-                        secondMayHold.await(60, TimeUnit.SECONDS);
+                        assertTrue(secondMayHold.await(60, TimeUnit.SECONDS), "timed out");
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                     }
@@ -607,6 +607,7 @@ class MigrationRecoveryTest {
             lock.unlock();
         }
         worker.join(60_000);
+        assertFalse(worker.isAlive(), "thread did not finish");
 
         assertNotNull(done.get());
         assertEquals(Outcome.ALREADY_AT_SOURCE, done.get().getFirst().outcome());

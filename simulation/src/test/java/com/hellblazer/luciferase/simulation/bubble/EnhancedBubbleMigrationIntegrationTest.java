@@ -560,7 +560,8 @@ class EnhancedBubbleMigrationIntegrationTest {
         }
         latch.countDown();
         for (var w : workers) {
-            w.join(15_000);
+            w.join(60_000);
+            assertFalse(w.isAlive(), "thread did not finish");
         }
 
         int expected = threads * rollbacksPerThread;

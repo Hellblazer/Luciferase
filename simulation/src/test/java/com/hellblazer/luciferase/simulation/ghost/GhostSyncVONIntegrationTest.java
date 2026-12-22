@@ -432,7 +432,7 @@ class GhostSyncVONIntegrationTest {
         var gated = new GhostSyncVONIntegration(vonNode, manager, neighborIndex, id -> {
             entered.countDown();
             try {
-                release.await(30, java.util.concurrent.TimeUnit.SECONDS);
+                assertTrue(release.await(60, java.util.concurrent.TimeUnit.SECONDS), "timed out");
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -446,8 +446,10 @@ class GhostSyncVONIntegrationTest {
         assertTrue(leave.isAlive(), "the leave waits for the admission that holds the lock");
 
         release.countDown();
-        admission.join(30_000);
-        leave.join(30_000);
+        admission.join(60_000);
+        assertFalse(admission.isAlive(), "thread did not finish");
+        leave.join(60_000);
+        assertFalse(leave.isAlive(), "thread did not finish");
 
         assertTrue(vonNode.neighbors().isEmpty(), "the admission came wholly before the leave, so the leave removed it");
         var order = org.mockito.Mockito.inOrder(manager);

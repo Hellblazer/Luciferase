@@ -575,7 +575,8 @@ class RegionBuilderTest {
 
             assertTrue(done.await(60, TimeUnit.SECONDS), "submitters must finish");
             stopSampler.set(true);
-            sampler.join(2000);
+            sampler.join(60_000);
+            assertFalse(sampler.isAlive(), "thread did not finish");
             pool.shutdownNow();
 
             assertTrue(maxObserved.get() <= maxQueueDepth,
@@ -811,7 +812,7 @@ class RegionBuilderTest {
             builder.afterClaimHook = () -> {
                 started.countDown();
                 try {
-                    release.await(60, TimeUnit.SECONDS);
+                    assertTrue(release.await(60, TimeUnit.SECONDS), "timed out");
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
@@ -834,6 +835,7 @@ class RegionBuilderTest {
 
             release.countDown();
             worker.join(60_000);
+            assertFalse(worker.isAlive(), "thread did not finish");
             held.runAll();
 
             assertNotNull(invisible.get(0).get(), "the running build finished normally");

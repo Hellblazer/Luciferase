@@ -25,6 +25,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -125,7 +126,8 @@ class VonDeserializationHardeningTest {
                 accepted.setSoTimeout(SocketServer.READ_TIMEOUT_MS);
                 observedTimeouts.set(accepted.getSoTimeout());
             }
-            connectThread.join(500);
+            connectThread.join(60_000);
+            assertFalse(connectThread.isAlive(), "thread did not finish");
         }
 
         assertEquals(SocketServer.READ_TIMEOUT_MS, observedTimeouts.get(),

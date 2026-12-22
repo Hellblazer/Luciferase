@@ -13,6 +13,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -87,7 +88,8 @@ class EnhancedVolumeAnimatorTest {
         latch.countDown(); // Release all threads at once
 
         for (var t : futures) {
-            t.join(5000);
+            t.join(60_000);
+            assertFalse(t.isAlive(), "thread did not finish");
         }
 
         assertEquals(expected, animator.getFrameCount(),
@@ -125,7 +127,8 @@ class EnhancedVolumeAnimatorTest {
             animator.tick();
         }
         writerDone.countDown();
-        reader.join(2000);
+        reader.join(60_000);
+        assertFalse(reader.isAlive(), "thread did not finish");
 
         assertEquals(ticksTotal, animator.getFrameCount(),
             "Final frameCount must equal total ticks");

@@ -142,12 +142,12 @@ class FirefliesGrpcSecurityTest {
     void tearDown() throws Exception {
         for (var channel : channels) {
             channel.shutdownNow();
-            channel.awaitTermination(5, TimeUnit.SECONDS);
+            assertTrue(channel.awaitTermination(60, TimeUnit.SECONDS), "timed out");
         }
         managers.forEach(GhostCommunicationManager::shutdown);
         for (var server : servers) {
             server.shutdownNow();
-            server.awaitTermination(5, TimeUnit.SECONDS);
+            assertTrue(server.awaitTermination(60, TimeUnit.SECONDS), "timed out");
         }
         services.forEach(BalanceCoordinatorServer::shutdown);
     }

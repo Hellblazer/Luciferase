@@ -583,7 +583,8 @@ class DeadReckoningEstimatorTest {
                 }
                 latch.countDown();
                 for (var th : threads) {
-                    th.join(5000);
+                    th.join(60_000);
+                    assertFalse(th.isAlive(), "thread did not finish");
                 }
             }
 

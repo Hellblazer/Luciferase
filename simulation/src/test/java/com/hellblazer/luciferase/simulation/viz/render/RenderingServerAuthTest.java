@@ -282,7 +282,7 @@ class RenderingServerAuthTest {
                         })
                         .get(5, TimeUnit.SECONDS);
 
-                    closeLatch.await(2, TimeUnit.SECONDS);
+                    assertTrue(closeLatch.await(60, TimeUnit.SECONDS), "timed out");
                 } catch (Exception e) {
                     // Expected for rejected connections
                 } finally {
@@ -340,7 +340,7 @@ class RenderingServerAuthTest {
                 })
                 .get(5, TimeUnit.SECONDS);
 
-            closeLatch.await(2, TimeUnit.SECONDS);
+            assertTrue(closeLatch.await(60, TimeUnit.SECONDS), "timed out");
             ws.sendClose(1000, "Normal close").get(1, TimeUnit.SECONDS);
         }
 
@@ -364,7 +364,7 @@ class RenderingServerAuthTest {
                 })
                 .get(5, TimeUnit.SECONDS);
 
-            closeLatch.await(2, TimeUnit.SECONDS);
+            assertTrue(closeLatch.await(60, TimeUnit.SECONDS), "timed out");
         }
 
         // Compute timing statistics
@@ -448,7 +448,7 @@ class RenderingServerAuthTest {
                 })
                 .get(5, TimeUnit.SECONDS);
 
-            closeLatch.await(2, TimeUnit.SECONDS);
+            assertTrue(closeLatch.await(60, TimeUnit.SECONDS), "timed out");
         }
 
         // Then: First 10 attempts rejected as "Unauthorized", attempts 11-15 blocked
@@ -475,7 +475,7 @@ class RenderingServerAuthTest {
                     }
                 })
                 .get(5, TimeUnit.SECONDS);
-            closeLatch.await(2, TimeUnit.SECONDS);
+            assertTrue(closeLatch.await(60, TimeUnit.SECONDS), "timed out");
         }
 
         // Then, make a successful auth
@@ -516,7 +516,7 @@ class RenderingServerAuthTest {
                     }
                 })
                 .get(5, TimeUnit.SECONDS);
-            closeLatch.await(2, TimeUnit.SECONDS);
+            assertTrue(closeLatch.await(60, TimeUnit.SECONDS), "timed out");
         }
 
         // All 10 should be "Unauthorized" (not blocked) because rate limiter was reset

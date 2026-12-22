@@ -432,7 +432,7 @@ class CrossProcessMigrationWalResolutionTest {
         dest.onAdd = () -> {
             inAdd.countDown();
             try {
-                release.await(30, TimeUnit.SECONDS);
+                assertTrue(release.await(60, TimeUnit.SECONDS), "timed out");
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -685,7 +685,7 @@ class CrossProcessMigrationWalResolutionTest {
         dest.onAdd = () -> {
             inAdd.countDown();
             try {
-                release.await(30, TimeUnit.SECONDS);
+                assertTrue(release.await(60, TimeUnit.SECONDS), "timed out");
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -798,7 +798,7 @@ class CrossProcessMigrationWalResolutionTest {
             try (var hold = migration.tryHold(ENTITY)) {
                 if (hold != null) {
                     held.countDown();
-                    releaseHold.await(60, TimeUnit.SECONDS);
+                    assertTrue(releaseHold.await(60, TimeUnit.SECONDS), "timed out");
                 }
             } catch (Exception e) {
                 throw new IllegalStateException(e);
@@ -815,6 +815,7 @@ class CrossProcessMigrationWalResolutionTest {
         } finally {
             releaseHold.countDown();
             holder.join(60_000);
+            assertFalse(holder.isAlive(), "thread did not finish");
         }
 
         assertEquals(0, dedup.requestCount(), "the request id was freed");

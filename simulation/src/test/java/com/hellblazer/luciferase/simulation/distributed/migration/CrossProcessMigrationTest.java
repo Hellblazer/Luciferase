@@ -423,7 +423,8 @@ class CrossProcessMigrationTest {
                        "Metrics must record the already-migrating rejection");
         } finally {
             releaseLatch.countDown();
-            holder.join(2000);
+            holder.join(60_000);
+            assertFalse(holder.isAlive(), "thread did not finish");
         }
     }
 
@@ -510,7 +511,7 @@ class CrossProcessMigrationTest {
             }
         });
 
-        latch.await(5, TimeUnit.SECONDS);
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "timed out");
 
         // Both should succeed
         assertEquals(2, successCount.get(), "Both migrations should succeed");

@@ -1033,7 +1033,8 @@ class RegionCacheTest {
 
         assertTrue(cache.pin(key));
         cache.pinHook = null;
-        putter.join(5000);
+        putter.join(60_000);
+        assertFalse(putter.isAlive(), "thread did not finish");
 
         assertEquals(2L, cache.get(key).orElseThrow().builtRegion().buildVersion(),
                      "The put that raced the pin must win");
@@ -1222,6 +1223,7 @@ class RegionCacheTest {
             start.countDown();
             for (var t : threads) {
                 t.join(60_000);
+                assertFalse(t.isAlive(), "thread did not finish");
             }
 
             assertEquals(10, pinned.get(), "exactly as many pins as the cap holds");

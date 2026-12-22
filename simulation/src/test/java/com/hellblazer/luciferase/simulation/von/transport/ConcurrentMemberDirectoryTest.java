@@ -232,8 +232,10 @@ class ConcurrentMemberDirectoryTest {
 
         // Wait for completion
         try {
-            churnThread.join(5000);
-            routeThread.join(5000);
+            churnThread.join(60_000);
+            assertFalse(churnThread.isAlive(), "thread did not finish");
+            routeThread.join(60_000);
+            assertFalse(routeThread.isAlive(), "thread did not finish");
         } catch (InterruptedException e) {
             fail("Test interrupted");
         }

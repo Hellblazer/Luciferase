@@ -118,7 +118,8 @@ class VolumeAnimatorCloseTest {
             callerHadNullAfterClose.set(Kairos.queryController() == null);
         });
         t.start();
-        t.join(5_000);
+        t.join(60_000);
+        assertFalse(t.isAlive(), "thread did not finish");
 
         assertTrue(callerHadNullAfterClose.get(),
                 "Kairos binding on the animator's thread must be null after close()");

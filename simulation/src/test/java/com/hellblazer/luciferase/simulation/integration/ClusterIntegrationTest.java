@@ -36,6 +36,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -384,7 +385,7 @@ public class ClusterIntegrationTest {
             received.set(0);
             receiveComplete.set(new CountDownLatch(1));
             channel1.sendBatch(neighborId, ghosts);
-            receiveComplete.get().await(2, TimeUnit.SECONDS);
+            assertTrue(receiveComplete.get().await(60, TimeUnit.SECONDS), "timed out");
         }
 
         // Measure steady-state latency: best of 3 timed runs.
@@ -394,7 +395,7 @@ public class ClusterIntegrationTest {
             receiveComplete.set(new CountDownLatch(1));
             long startNs = System.nanoTime();
             channel1.sendBatch(neighborId, ghosts);
-            receiveComplete.get().await(2, TimeUnit.SECONDS);
+            assertTrue(receiveComplete.get().await(60, TimeUnit.SECONDS), "timed out");
             bestLatencyMs = Math.min(bestLatencyMs, (System.nanoTime() - startNs) / 1_000_000);
             assertThat(received.get()).isGreaterThanOrEqualTo(100); // all 100 ghosts delivered (correctness)
         }
