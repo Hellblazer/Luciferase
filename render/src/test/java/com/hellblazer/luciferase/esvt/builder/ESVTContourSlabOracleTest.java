@@ -48,7 +48,7 @@ class ESVTContourSlabOracleTest {
 
     /** What the oracle found for one build. */
     record Verdict(String label, int leaves, int contoured, int samples, int sampledInContoured, int outside,
-                   double worst, double meanThicknessPitches, int emptySlabs) {
+                   double worst, double meanThicknessPitches, int emptySlabs, int floatOutside) {
     }
 
     /** Cell key of a point at {@code depth}, over the unit cube. */
@@ -91,7 +91,7 @@ class ESVTContourSlabOracleTest {
                 }
             }
         }
-        int samples = 0, inContoured = 0, outside = 0;
+        int samples = 0, inContoured = 0, outside = 0, floatOutside = 0;
         double worst = 0;
         double pitch = fx.spacing();
         for (var p : scene.surface()) {
@@ -119,6 +119,13 @@ class ESVTContourSlabOracleTest {
                 float[] pt = ESVTContour.decodePosThick(contour);
                 double s = (n.x * (p[0] - anchor[0]) + n.y * (p[1] - anchor[1]) + n.z * (p[2] - anchor[2])) / h;
                 double lo = pt[0] - pt[1] / 2, hi = pt[0] + pt[1] / 2;
+                // The same test in 32-bit floats as the readers make it: the plane distance of the point from the
+                // anchor against pos and half the thickness, each scaled by the leaf's size
+                float dot = n.x * (pf[0] - (float) anchor[0]) + n.y * (pf[1] - (float) anchor[1])
+                            + n.z * (pf[2] - (float) anchor[2]);
+                if (Math.abs(dot - pt[0] * h) > pt[1] * h * 0.5f) {
+                    floatOutside++;
+                }
                 double excursion = Math.max(lo - s, s - hi);
                 if (excursion > 0) {
                     double pitches = excursion / n.length() * h / pitch;
@@ -130,7 +137,8 @@ class ESVTContourSlabOracleTest {
             }
         }
         return new Verdict(scene.name() + " depth " + depth, drawn.leafNodes().size(), contoured, samples, inContoured,
-                           outside, worst, contoured == emptySlabs ? 0 : thickness / (contoured - emptySlabs), emptySlabs);
+                           outside, worst, contoured == emptySlabs ? 0 : thickness / (contoured - emptySlabs), emptySlabs,
+                           floatOutside);
     }
 
     private static int autoDepth(ContourScenes.Scene scene) {
@@ -140,58 +148,87 @@ class ESVTContourSlabOracleTest {
     }
 
     /**
-     * Check the scene at depths 5, 6 and the auto depth; the counts are printed for the report. A scene that examines
-     * fewer than {@code minExamined} surface samples in contoured leaves fails, because it proves nothing.
+     * Check the scene at depths 5, 6 and the auto depth; the counts are printed for the report. A depth that examines
+     * fewer than {@code minPerDepth} surface samples in contoured leaves fails, because it proves nothing; the
+     * minimum applies to each depth, not to their sum. With {@code exact} no sample may lie past the slab at all (the
+     * tolerance of {@link #TOLERANCE} is for the voxel inputs, whose surface is a sampled sphere).
      */
-    private void run(ContourScenes.Scene scene, boolean contoursAtEveryDepth, int minExamined) {
-        var depths = new java.util.TreeSet<Integer>(List.of(5, 6, autoDepth(scene)));
+    private void run(ContourScenes.Scene scene, boolean contoursAtEveryDepth, int minPerDepth, boolean exact) {
+        run(scene, new java.util.TreeSet<>(List.of(5, 6, autoDepth(scene))), contoursAtEveryDepth, minPerDepth, exact);
+    }
+
+    private void run(ContourScenes.Scene scene, java.util.Set<Integer> depths, boolean contoursAtEveryDepth,
+                     int minPerDepth, boolean exact) {
         var failures = new ArrayList<String>();
-        int examined = 0;
         for (int depth : depths) {
             var v = check(scene, depth, 0.001f);
             System.out.printf("SLAB %s: %d leaves, %d contoured; %d surface samples, %d in contoured leaves; "
-                              + "%d outside the slab, worst %.4f pitch; mean slab %.3f pitch; %d empty slabs%n", v.label,
-                              v.leaves, v.contoured, v.samples, v.sampledInContoured, v.outside, v.worst,
+                              + "%d outside the slab, worst %.6f pitch, %d in 32-bit floats; mean slab %.3f pitch; %d empty slabs%n", v.label,
+                              v.leaves, v.contoured, v.samples, v.sampledInContoured, v.outside, v.worst, v.floatOutside,
                               v.meanThicknessPitches, v.emptySlabs);
             // A voxel input at a depth where the leaf is finer than the voxel has no contour: the slab, grown by half a
             // voxel, is wider than the leaf and trims nothing
             assertTrue(!contoursAtEveryDepth || v.contoured > 0, v.label + ": the scene has contoured leaves");
-            examined += v.sampledInContoured;
-            if (v.outside != 0) {
+            if (exact && v.floatOutside != 0) {
+                failures.add(v.label + ": " + v.floatOutside + " surface samples lie outside the slab when a reader "
+                             + "tests them in 32-bit floats");
+            }
+            if (v.outside != 0 || (exact && v.worst > 0)) {
                 failures.add(v.label + ": " + v.outside + " surface samples lie outside the slab of the contoured "
                              + "leaf that holds them, worst " + v.worst + " pitch");
             }
+            if (v.sampledInContoured < minPerDepth) {
+                failures.add(v.label + ": the oracle examined only " + v.sampledInContoured + " surface samples in "
+                             + "contoured leaves, fewer than " + minPerDepth);
+            }
         }
         assertTrue(failures.isEmpty(), String.join("; ", failures));
-        // a scene that examined nothing proves nothing
-        assertTrue(examined >= minExamined, scene.name() + ": the oracle examined only " + examined
-                                       + " surface samples in contoured leaves");
     }
 
     // Voxel inputs: the voxels are all the builder has
     @Test
     void sphereVoxelSlabHoldsTheSurface() {
-        run(ContourScenes.sphere(64, 32, 14f), false, 10_000);
-        run(ContourScenes.sphere(40, 20, 12f), false, 10_000);
+        // depth 7 (auto at grid 64) has no contoured leaf for a voxel input, so only depths 5 and 6 are checked
+        run(ContourScenes.sphere(64, 32, 14f), java.util.Set.of(5, 6), true, 10_000, false);
+        // depth 6 puts 719 samples in contoured leaves at this grid, too few: depth 5 only
+        run(ContourScenes.sphere(40, 20, 12f), java.util.Set.of(5), true, 10_000, false);
     }
 
     @Test
     void blockVoxelSlabHoldsTheSurface() {
-        run(ContourScenes.block(64, 16, 48, 16, 48, 12, 30), false, 10_000);
+        run(ContourScenes.block(64, 16, 48, 16, 48, 12, 30), java.util.Set.of(5, 6), true, 10_000, false);
+    }
+
+    /**
+     * Spheres of a few voxels, where nearly every leaf is at a corner or an edge of a voxel box: the surface lies half
+     * a voxel past a box, so a voxel that touches a leaf only across a face, an edge or a corner can put surface in it.
+     */
+    @Test
+    void smallSpheresHoldTheSurfaceAtCornersAndEdges() {
+        // a large grid, so that a leaf at depth 5 or 6 is wider than the two-voxel slab
+        run(ContourScenes.sphere(128, 64, 6f), java.util.Set.of(5, 6), true, 100, false);
+        run(ContourScenes.sphere(128, 64, 9.5f), java.util.Set.of(5, 6), true, 100, false);
+        run(ContourScenes.sphere(96, 48, 7.3f), java.util.Set.of(5, 6), true, 100, false);
     }
 
     @Test
     void meshesAsVoxelFilesHoldTheSurface() throws Exception {
-        run(ContourScenes.sphereMesh(40).asVoxelInput(), false, 500);
-        // not the boxes mesh: its planes lie on voxel faces, which are leaf boundaries, so no sample is inside a leaf
-        run(ContourScenes.tiltedCubeMesh(40).asVoxelInput(), false, 500);
+        // a large grid, so that a leaf is wider than the two-voxel slab at depths 5 and 6
+        run(ContourScenes.sphereMesh(96).asVoxelInput(), java.util.Set.of(5, 6), true, 500, false);
+        run(ContourScenes.tiltedCubeMesh(96).asVoxelInput(), java.util.Set.of(5, 6), true, 500, false);
     }
 
-    // Mesh inputs: the builder also has the triangles
+    // Mesh inputs: the builder also has the triangles. No sample may lie past a slab, by any amount.
     @Test
     void meshSlabHoldsTheSurface() throws Exception {
-        run(ContourScenes.sphereMesh(40), true, 100_000);
-        run(ContourScenes.boxesMesh(40), true, 100_000);
-        run(ContourScenes.tiltedCubeMesh(40), true, 100_000);
+        run(ContourScenes.sphereMesh(40), true, 100_000, true);
+        run(ContourScenes.boxesMesh(40), true, 100_000, true);
+        run(ContourScenes.tiltedCubeMesh(40), true, 100_000, true);
+    }
+
+    /** Depth 9, where a leaf is 1/512 of the cube and the float error of a reader's plane test is a visible fraction of it. */
+    @Test
+    void aDeepMeshSlabHoldsTheSurface() throws Exception {
+        run(ContourScenes.sheetMesh(40), java.util.Set.of(9), true, 5_000, true);
     }
 }

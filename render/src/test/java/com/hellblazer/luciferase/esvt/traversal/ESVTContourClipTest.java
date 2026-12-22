@@ -94,6 +94,16 @@ class ESVTContourClipTest {
 
     /** Cast every ray of the scene through {@code data} as the reader is set, and compare with the mesh. */
     static Figures measure(String reader, ContourScenes.Scene scene, ESVTData data, boolean contours, boolean clip) {
+        return measure(reader, scene, data, contours, clip, 0, 0);
+    }
+
+    /**
+     * As above with the ray lattice moved by ({@code shiftA}, {@code shiftB}) in the image plane. The lattice is
+     * dyadic-friendly: with a zero shift some rays lie exactly in the face plane of a leaf, or through an edge that six
+     * leaves share, where which leaf a ray meets is decided by rounding.
+     */
+    static Figures measure(String reader, ContourScenes.Scene scene, ESVTData data, boolean contours, boolean clip,
+                           double shiftA, double shiftB) {
         var tri = unitTriangles(scene);
         var traversal = new ESVTTraversal();
         traversal.setSlabClip(clip);
@@ -114,7 +124,7 @@ class ESVTContourClipTest {
             up.cross(d, side);
             for (int i = 0; i < RAYS_PER_SIDE; i++) {
                 for (int j = 0; j < RAYS_PER_SIDE; j++) {
-                    double a = ((i + 0.5) / RAYS_PER_SIDE * 2 - 1) * EXTENT, b = ((j + 0.5) / RAYS_PER_SIDE * 2 - 1) * EXTENT;
+                    double a = ((i + 0.5) / RAYS_PER_SIDE * 2 - 1) * EXTENT + shiftA, b = ((j + 0.5) / RAYS_PER_SIDE * 2 - 1) * EXTENT + shiftB;
                     var o = new double[] { 0.5 - 1.5 * dd[0] + a * side.x + b * up.x, 0.5 - 1.5 * dd[1] + a * side.y + b * up.y,
                                            0.5 - 1.5 * dd[2] + a * side.z + b * up.z };
                     double truth = meshT(tri, o, dd);
@@ -159,13 +169,18 @@ class ESVTContourClipTest {
 
     /** The three readers on one build; returns {plain, refine only, clip}. */
     private static Figures[] threeWays(ContourScenes.Scene scene, boolean withTriangles, int depth) {
+        return threeWays(scene, withTriangles, depth, 0, 0);
+    }
+
+    private static Figures[] threeWays(ContourScenes.Scene scene, boolean withTriangles, int depth, double shiftA,
+                                       double shiftB) {
         var data = new ESVTBuilder().buildFromVoxels(scene.voxels(), depth, scene.grid(), null,
                                                      withTriangles ? scene.triangles() : null);
         assertTrue(data.hasContours());
         var label = scene.name() + (withTriangles ? " from triangles" : " from voxels only");
-        var plain = measure("no contours", scene, data, false, true);
-        var refine = measure("contour, no clip", scene, data, true, false);
-        var clip = measure("contour, clipped", scene, data, true, true);
+        var plain = measure("no contours", scene, data, false, true, shiftA, shiftB);
+        var refine = measure("contour, no clip", scene, data, true, false, shiftA, shiftB);
+        var clip = measure("contour, clipped", scene, data, true, true, shiftA, shiftB);
         for (var f : new Figures[] { plain, refine, clip }) {
             print(label, depth, f);
         }
@@ -213,6 +228,26 @@ class ESVTContourClipTest {
         assertTrue(f[2].falsePositives <= 0.15 * f[0].falsePositives,
                    "false hits " + f[2].falsePositives + " against " + f[0].falsePositives);
         assertTrue(f[2].meanError <= 0.15 * f[0].meanError, "mean error " + f[2].meanError + " against " + f[0].meanError);
+    }
+
+    /**
+     * Depth 9, where a leaf is 1/512 of the cube: the float error of a reader's plane test (about 3e-7 of the unit cube
+     * for a camera two units away) is a tenth of a percent of the leaf and reaches the slab's padding of 1e-4 of the
+     * leaf, so a hit at the slab's edge can be dropped. Every ray the mesh meets must hit.
+     *
+     * <p>The ray lattice is shifted off the dyadic planes. Unshifted, 9 of the sheet's 698 rays miss: each lies in a
+     * face plane of the leaves and meets the sheet exactly on the diagonal edge that six leaves share, where which
+     * leaves the ray enters is decided by rounding (the traversal enters the ones the sheet only touches). A known
+     * limit of the clip, see the README.
+     */
+    @Test
+    void aDeepTreeClipsNoRayTheMeshMeets() throws Exception {
+        var scene = ContourScenes.sheetMesh(40);
+        var f = threeWays(scene, true, 9, 0.000613, -0.000377);
+        assertTrue(f[0].meshHits > 500, "the sheet must meet at least 500 rays, got " + f[0].meshHits);
+        assertEquals(0, f[0].falseNegatives, "the plain tree misses no ray the mesh meets");
+        assertEquals(0, f[2].falseNegatives, "the clip drops " + f[2].falseNegatives + " of " + f[0].meshHits
+                                             + " rays the mesh meets");
     }
 
     @Test

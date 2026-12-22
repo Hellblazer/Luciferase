@@ -145,10 +145,14 @@ public final class ESVTContour {
 
         // Decode position to compute thickness
         float pos = (float) (value << 7) * EXP2_NEG25 * (3.0f / 4.0f);
-        float thick = Math.max(pos - lo, hi - pos) * 2.0f;
+        // The decoded thickness is 0.75 * (thickBits + low), with low the fraction the lower 25 bits of the value add
+        // (decodePosThick reads the whole value). Round the thickness up, in double, so that the decoded slab holds
+        // [lo, hi]: the earlier "+ 0.99999f" rounded down when the fraction was within 1e-5 above an integer.
+        double thick = Math.max((double) pos - lo, (double) hi - pos) * 2.0;
 
         // Encode thickness: bits 25-31
-        int thickBits = clamp((int) (thick * (4.0f / 3.0f) - value * EXP2_NEG25 + 0.99999f), 0, 127);
+        double low = (double) value * EXP2_NEG25;
+        int thickBits = clamp((int) Math.min(127.0, Math.max(0.0, Math.ceil(thick * (4.0 / 3.0) - low))), 0, 127);
         value |= thickBits << 25;
 
         return value;

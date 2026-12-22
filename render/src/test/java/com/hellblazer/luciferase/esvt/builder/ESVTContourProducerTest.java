@@ -276,4 +276,50 @@ class ESVTContourProducerTest {
         }
         assertTrue(oblique.skippedOutOfRange() > 0, "a diagonal normal must put some planes out of range");
     }
+
+    /**
+     * A voxel outside the leaf puts surface in it when its box, grown by {@link ESVTContourProducer#SURFACE_REACH},
+     * meets the leaf: the surface lies up to that far past a box. The leaf is the root tetrahedron, three voxels
+     * across. Voxel V = (0,1,1) meets it and carries the normal; voxel W = (3,1,1) is across the leaf's x = 1 face, and
+     * only its grown box reaches in. With W the slab spans the leaf along x, so the trim rule skips the contour; with W
+     * one voxel farther (4,1,1) its grown box stays out and the slab is kept.
+     */
+    @Test
+    void aVoxelAcrossAFaceOfTheLeafWidensTheSlabByItsReach() {
+        float scale = ContourFixtures.COORDINATE_RANGE / 3f;
+        var voxels = List.of(new Point3i(0, 1, 1), new Point3i(3, 1, 1));
+        var normals = new ArrayList<Vector3f>();
+        normals.add(new Vector3f(1, 0, 0));
+        normals.add(null);
+        var root = new Tet(0, 0, 0, (byte) 0, (byte) 0);
+        var cell = ContourFixtures.cell(root);
+
+        var touching = new ESVTContourProducer(voxels, normals, 0.1f, scale, 0f, 0f, 0f);
+        assertEquals(0, touching.contourFor(ContourFixtures.verts(root), cell[0], cell[1], cell[2], new int[] { 0 }),
+                     "the slab covers the leaf along x");
+        assertEquals(1, touching.skippedByTrim());
+
+        // the same leaf with W one voxel farther: its reach (2.5 voxels from the leaf's face at 3) stops short of it
+        var apart = new ESVTContourProducer(List.of(voxels.get(0), new Point3i(4, 1, 1)), normals, 0.1f, scale, 0f, 0f,
+                                            0f);
+        assertNotEquals(0, apart.contourFor(ContourFixtures.verts(root), cell[0], cell[1], cell[2], new int[] { 0 }),
+                        "a voxel beyond the reach leaves the slab trimmed");
+    }
+
+    /**
+     * The padding of the slab past the farthest clipped vertex has a floor for the float error of the readers' plane
+     * test: 2e-6 of the unit cube, which in units of the leaf is 2e-6 / h, so it grows as the leaf shrinks (see
+     * {@link ESVTContourProducer#slabPad}).
+     */
+    @Test
+    void theSlabPadCoversTheFloatErrorOfAReaderAtEveryDepth() {
+        for (int depth = 1; depth <= 14; depth++) {
+            double h = 1.0 / (1 << depth);
+            double pad = ESVTContourProducer.slabPad(h);
+            assertTrue(pad >= 1e-4, "depth " + depth + ": pad " + pad + " is under 1e-4 of the leaf");
+            assertTrue(pad * h >= ESVTContourProducer.FLOAT_PLANE_ERROR,
+                       "depth " + depth + ": pad " + pad + " leaves " + pad * h + " of the unit cube, under the float error "
+                       + ESVTContourProducer.FLOAT_PLANE_ERROR);
+        }
+    }
 }

@@ -160,6 +160,17 @@ public final class ContourScenes {
         return mesh("boxes mesh", SolidOracle.mesh(), grid);
     }
 
+    /**
+     * One tilted sliver triangle, open: the surface of the deep cases (depth 9), which a closed mesh cannot reach
+     * inside the leaf budget. Its longest side spans the grid and it is about a tenth as wide, so a few hundred voxels
+     * cover it.
+     */
+    public static Scene sheetMesh(int grid) throws Exception {
+        var v = new float[] {0, 0, 0, 4, 0.5f, 1, 3.7f, 0.9f, 1.3f};
+        var tri = new int[] {0, 1, 2};
+        return mesh("sheet mesh", SurfaceMesh.of(v, tri), grid);
+    }
+
     /** The cube mesh turned about y by 30 degrees and about x by 20 degrees: oblique planes, thin shell. */
     public static Scene tiltedCubeMesh(int grid) throws Exception {
         var cube = ModelFixtures.cube(4f);

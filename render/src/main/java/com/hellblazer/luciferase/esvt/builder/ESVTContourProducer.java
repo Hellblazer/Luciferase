@@ -20,9 +20,8 @@ import com.hellblazer.luciferase.esvt.core.ESVTContour;
 import com.hellblazer.luciferase.geometry.Point3i;
 
 import javax.vecmath.Vector3f;
-import java.util.HashSet;
+import java.util.Arrays;
 import java.util.List;
-import java.util.Set;
 
 /**
  * Computes the contour of one ESVT surface leaf from the voxels that meet it (Luciferase-r8jrw).
@@ -72,7 +71,7 @@ final class ESVTContourProducer {
     private final float contourError;
     private final float scale;
     private final float offsetX, offsetY, offsetZ;
-    private final Set<Point3i> occupied;
+    private final VoxelIndex occupied;
     private final Vector3f[] normals;
     private final boolean[] normalKnown;
     /** 0 not computed, 1 boundary voxel, 2 not. */
@@ -109,7 +108,7 @@ final class ESVTContourProducer {
         this.offsetX = offsetX;
         this.offsetY = offsetY;
         this.offsetZ = offsetZ;
-        this.occupied = new HashSet<>(voxels);
+        this.occupied = new VoxelIndex(voxels);
         this.normals = new Vector3f[voxels.size()];
         this.normalKnown = new boolean[voxels.size()];
         this.boundary = new byte[voxels.size()];
@@ -143,7 +142,7 @@ final class ESVTContourProducer {
         for (int dz = -2; dz <= 2; dz++) {
             for (int dy = -2; dy <= 2; dy++) {
                 for (int dx = -2; dx <= 2; dx++) {
-                    if ((dx | dy | dz) == 0 || !occupied.contains(new Point3i(v.x + dx, v.y + dy, v.z + dz))) {
+                    if ((dx | dy | dz) == 0 || !occupied.contains(v.x + dx, v.y + dy, v.z + dz)) {
                         continue;
                     }
                     float d2 = dx * dx + dy * dy + dz * dz;
@@ -163,9 +162,9 @@ final class ESVTContourProducer {
     }
 
     private boolean hasEmptyFaceNeighbour(Point3i v) {
-        return !occupied.contains(new Point3i(v.x + 1, v.y, v.z)) || !occupied.contains(new Point3i(v.x - 1, v.y, v.z))
-               || !occupied.contains(new Point3i(v.x, v.y + 1, v.z)) || !occupied.contains(new Point3i(v.x, v.y - 1, v.z))
-               || !occupied.contains(new Point3i(v.x, v.y, v.z + 1)) || !occupied.contains(new Point3i(v.x, v.y, v.z - 1));
+        return !occupied.contains(v.x + 1, v.y, v.z) || !occupied.contains(v.x - 1, v.y, v.z)
+               || !occupied.contains(v.x, v.y + 1, v.z) || !occupied.contains(v.x, v.y - 1, v.z)
+               || !occupied.contains(v.x, v.y, v.z + 1) || !occupied.contains(v.x, v.y, v.z - 1);
     }
 
     /** Leaves with a surface that got no contour because the slab trims less than {@code contourError}. */
@@ -273,42 +272,44 @@ final class ESVTContourProducer {
         d = Math.max(lo, Math.min(hi, d));
 
         // The slab must hold every part of the surface inside the leaf, because a reader clips the ray to it. The
-        // surface lies in the boxes of the boundary voxels that meet the leaf, and, for a solid sampled at voxel
-        // centres, up to half a voxel past them (between the centre of a set voxel and the centre of an empty
-        // neighbour). So the slab reaches, from the plane, to the farthest of the projections of those boxes grown by
-        // SURFACE_REACH of a voxel on every side.
+        // surface lies in the boxes of the boundary voxels, and, for a solid sampled at voxel centres, up to
+        // SURFACE_REACH of a voxel past them (between the centre of a set voxel and the centre of an empty neighbour).
+        // So the slab reaches, from the plane, to the farthest of the projections of the boundary voxels' boxes grown
+        // by SURFACE_REACH on every side, over every voxel whose grown box meets the leaf: the voxels whose box meets
+        // it (voxelIndices) and the ones whose box lies just outside it, which only the grown box reaches in.
+        float pad = (float) slabPad(h);
         float needLo = Float.POSITIVE_INFINITY, needHi = Float.NEGATIVE_INFINITY;
         for (int idx : voxelIndices) {
             if (!isBoundaryVoxel(idx)) {
                 continue;
             }
-            var v = voxels.get(idx);
-            float p0 = 0, p1 = 0;
-            float[] axisLo = {boxEdge(v.x - SURFACE_REACH, offsetX) - cellX, boxEdge(v.y - SURFACE_REACH, offsetY) - cellY,
-                              boxEdge(v.z - SURFACE_REACH, offsetZ) - cellZ};
-            float[] axisHi = {boxEdge(v.x + 1 + SURFACE_REACH, offsetX) - cellX,
-                              boxEdge(v.y + 1 + SURFACE_REACH, offsetY) - cellY,
-                              boxEdge(v.z + 1 + SURFACE_REACH, offsetZ) - cellZ};
-            float[] component = {n.x, n.y, n.z};
-            for (int a = 0; a < 3; a++) {
-                float c0 = component[a] * axisLo[a] / h, c1 = component[a] * axisHi[a] / h;
-                p0 += Math.min(c0, c1);
-                p1 += Math.max(c0, c1);
-            }
-            needLo = Math.min(needLo, p0);
-            needHi = Math.max(needHi, p1);
+            float[] reach = grownProjection(voxels.get(idx), n, cellX, cellY, cellZ, h);
+            needLo = Math.min(needLo, reach[0]);
+            needHi = Math.max(needHi, reach[1]);
         }
-        if (needLo <= needHi) {
-            // only the part of the slab inside the tetrahedron matters
-            e = Math.max(e, Math.max(d - Math.max(needLo, lo), Math.min(needHi, hi) - d));
-        }
-
-        float clippedWidth = Math.min(hi, d + e) - Math.max(lo, d - e);
-        float trim = 1.0f - clippedWidth / (hi - lo);
+        float width = widen(e, d, lo, hi, needLo, needHi) + pad;
+        float trim = trimOf(d, width, lo, hi);
+        // More voxels only widen the slab and so only lower the trim: a leaf already below the threshold stays so
         if (trim < contourError) {
             skippedByTrim++;
             return 0;
         }
+        // The voxels outside the leaf that the surface reaches into it from
+        var outer = voxelsReachingIn(tetVerts, voxelIndices);
+        for (int idx : outer) {
+            float[] reach = grownProjection(voxels.get(idx), n, cellX, cellY, cellZ, h);
+            needLo = Math.min(needLo, reach[0]);
+            needHi = Math.max(needHi, reach[1]);
+        }
+        if (outer.length > 0) {
+            width = widen(e, d, lo, hi, needLo, needHi) + pad;
+            trim = trimOf(d, width, lo, hi);
+            if (trim < contourError) {
+                skippedByTrim++;
+                return 0;
+            }
+        }
+        e = width;
 
         // The contour frame is exactly these units: n . u = pos with u from the anchor in units of h, and the
         // decoded normal has length `magnitude`
@@ -319,6 +320,170 @@ final class ESVTContourProducer {
             return 0;
         }
         return ESVTContour.encodeBounds(encodedNormal, slabLo, slabHi);
+    }
+
+    /** Slab half-width after reaching to the farthest need inside the leaf's extent [lo, hi]. */
+    private static float widen(float e, float d, float lo, float hi, float needLo, float needHi) {
+        if (needLo <= needHi) {
+            return Math.max(e, Math.max(d - Math.max(needLo, lo), Math.min(needHi, hi) - d));
+        }
+        return e;
+    }
+
+    /** The fraction of the leaf's extent along the normal that the slab [d - e, d + e] trims away. */
+    private static float trimOf(float d, float e, float lo, float hi) {
+        float clippedWidth = Math.min(hi, d + e) - Math.max(lo, d - e);
+        return 1.0f - clippedWidth / (hi - lo);
+    }
+
+    /**
+     * The projection on {@code n} of the box of voxel {@code v} grown by {@link #SURFACE_REACH} on every side, in
+     * units of {@code h} from the anchor of the cell: {lo, hi}.
+     */
+    private float[] grownProjection(Point3i v, Vector3f n, float cellX, float cellY, float cellZ, float h) {
+        float[] axisLo = {boxEdge(v.x - SURFACE_REACH, offsetX) - cellX, boxEdge(v.y - SURFACE_REACH, offsetY) - cellY,
+                          boxEdge(v.z - SURFACE_REACH, offsetZ) - cellZ};
+        float[] axisHi = {boxEdge(v.x + 1 + SURFACE_REACH, offsetX) - cellX,
+                          boxEdge(v.y + 1 + SURFACE_REACH, offsetY) - cellY,
+                          boxEdge(v.z + 1 + SURFACE_REACH, offsetZ) - cellZ};
+        float[] component = {n.x, n.y, n.z};
+        float p0 = 0, p1 = 0;
+        for (int a = 0; a < 3; a++) {
+            float c0 = component[a] * axisLo[a] / h, c1 = component[a] * axisHi[a] / h;
+            p0 += Math.min(c0, c1);
+            p1 += Math.max(c0, c1);
+        }
+        return new float[] {p0, p1};
+    }
+
+    /**
+     * The boundary voxels that are not in {@code known} and whose box, grown by {@link #SURFACE_REACH}, meets the
+     * leaf: voxels the leaf touches across a face, an edge or a corner, or lies half a voxel from.
+     */
+    private int[] voxelsReachingIn(float[] tetVerts, int[] known) {
+        var tet = new double[12];
+        double lx = Double.MAX_VALUE, ly = Double.MAX_VALUE, lz = Double.MAX_VALUE;
+        double hx = -Double.MAX_VALUE, hy = -Double.MAX_VALUE, hz = -Double.MAX_VALUE;
+        for (int v = 0; v < 4; v++) {
+            for (int a = 0; a < 3; a++) {
+                tet[3 * v + a] = (double) tetVerts[3 * v + a] * COORDINATE_RANGE;
+            }
+            lx = Math.min(lx, tet[3 * v]);
+            ly = Math.min(ly, tet[3 * v + 1]);
+            lz = Math.min(lz, tet[3 * v + 2]);
+            hx = Math.max(hx, tet[3 * v]);
+            hy = Math.max(hy, tet[3 * v + 1]);
+            hz = Math.max(hz, tet[3 * v + 2]);
+        }
+        int x0 = (int) Math.floor((lx - offsetX) / scale - SURFACE_REACH) - 1, x1 = (int) Math.floor((hx - offsetX) / scale + SURFACE_REACH) + 1;
+        int y0 = (int) Math.floor((ly - offsetY) / scale - SURFACE_REACH) - 1, y1 = (int) Math.floor((hy - offsetY) / scale + SURFACE_REACH) + 1;
+        int z0 = (int) Math.floor((lz - offsetZ) / scale - SURFACE_REACH) - 1, z1 = (int) Math.floor((hz - offsetZ) / scale + SURFACE_REACH) + 1;
+        int[] found = new int[16];
+        int count = 0;
+        for (int z = z0; z <= z1; z++) {
+            for (int y = y0; y <= y1; y++) {
+                for (int x = x0; x <= x1; x++) {
+                    int idx = occupied.indexOf(x, y, z);
+                    if (idx < 0 || contains(known, idx) || !isBoundaryVoxel(idx)) {
+                        continue;
+                    }
+                    if (!ESVTVoxelOverlap.overlaps(tet, (x - SURFACE_REACH) * scale + offsetX,
+                                                   (y - SURFACE_REACH) * scale + offsetY,
+                                                   (z - SURFACE_REACH) * scale + offsetZ,
+                                                   (x + 1 + SURFACE_REACH) * scale + offsetX,
+                                                   (y + 1 + SURFACE_REACH) * scale + offsetY,
+                                                   (z + 1 + SURFACE_REACH) * scale + offsetZ)) {
+                        continue;
+                    }
+                    if (count == found.length) {
+                        found = Arrays.copyOf(found, 2 * count);
+                    }
+                    found[count++] = idx;
+                }
+            }
+        }
+        return count == found.length ? found : Arrays.copyOf(found, count);
+    }
+
+    private static boolean contains(int[] values, int value) {
+        for (int v : values) {
+            if (v == value) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Open-addressing map from voxel coordinates to their index in the input list; no allocation per lookup. */
+    private static final class VoxelIndex {
+        private final int[] xs, ys, zs, indices;
+        private final int mask;
+
+        VoxelIndex(List<Point3i> voxels) {
+            int capacity = Integer.highestOneBit(Math.max(16, voxels.size() * 2 - 1)) << 1;
+            xs = new int[capacity];
+            ys = new int[capacity];
+            zs = new int[capacity];
+            indices = new int[capacity];
+            Arrays.fill(indices, -1);
+            mask = capacity - 1;
+            for (int i = 0; i < voxels.size(); i++) {
+                var v = voxels.get(i);
+                int slot = slot(v.x, v.y, v.z);
+                while (indices[slot] >= 0 && !(xs[slot] == v.x && ys[slot] == v.y && zs[slot] == v.z)) {
+                    slot = (slot + 1) & mask;
+                }
+                if (indices[slot] < 0) {
+                    xs[slot] = v.x;
+                    ys[slot] = v.y;
+                    zs[slot] = v.z;
+                    indices[slot] = i;
+                }
+            }
+        }
+
+        private int slot(int x, int y, int z) {
+            int h = x * 0x9E3779B1 + y * 0x85EBCA6B + z * 0xC2B2AE35;
+            h ^= h >>> 15;
+            h *= 0x2C1B3C6D;
+            h ^= h >>> 12;
+            return h & mask;
+        }
+
+        int indexOf(int x, int y, int z) {
+            int slot = slot(x, y, z);
+            while (indices[slot] >= 0) {
+                if (xs[slot] == x && ys[slot] == y && zs[slot] == z) {
+                    return indices[slot];
+                }
+                slot = (slot + 1) & mask;
+            }
+            return -1;
+        }
+
+        boolean contains(int x, int y, int z) {
+            return indexOf(x, y, z) >= 0;
+        }
+    }
+
+    /**
+     * Float error of a reader's plane test, in units of the unit cube (a plane distance), that the slab is padded
+     * by. A reader computes {@code n . (origin - anchor)} in 32-bit floats for a ray origin up to 4 from the anchor
+     * (a camera within about 3 of the cube): the subtraction rounds each coordinate by at most 4 * 2^-24 = 2.4e-7,
+     * and the three products and two sums round by at most 5 * 2^-24 of their size, which for a normal whose
+     * components sum to at most 1.74 of its length and a difference of at most 4 is 5 * 6e-8 * 1.74 * 4 = 2.1e-6 in
+     * the worst case (about 3e-7 for a typical one, the roundings not adding up). The bound used is 2e-6.
+     */
+    static final double FLOAT_PLANE_ERROR = 2e-6;
+
+    /**
+     * Padding of a slab, in units of the leaf's size {@code h} (an edge of its cube in the unit cube): 1e-4 of the
+     * leaf, or the float error of a reader's plane test, {@link #FLOAT_PLANE_ERROR} over {@code h}, when that is
+     * more. The error is in units of the unit cube, so a smaller leaf needs a larger fraction of itself: at depth 8
+     * the floor is 5.1e-4 of the leaf, at depth 12 8.2e-3.
+     */
+    static double slabPad(double h) {
+        return Math.max(1e-4, FLOAT_PLANE_ERROR / h);
     }
 
     /**
@@ -337,7 +502,7 @@ final class ESVTContourProducer {
         for (int dz = -1; dz <= 1; dz++) {
             for (int dy = -1; dy <= 1; dy++) {
                 for (int dx = -1; dx <= 1; dx++) {
-                    if ((dx | dy | dz) != 0 && !occupied.contains(new Point3i(v.x + dx, v.y + dy, v.z + dz))) {
+                    if ((dx | dy | dz) != 0 && !occupied.contains(v.x + dx, v.y + dy, v.z + dz)) {
                         return true;
                     }
                 }
@@ -370,9 +535,6 @@ final class ESVTContourProducer {
 
     /** Relative slack, in tetrahedron sizes, with which a triangle is clipped to the tetrahedron. */
     private static final double CLIP_SLACK = 1e-6;
-
-    /** Padding of the slab past the farthest clipped vertex, in tetrahedron sizes. */
-    private static final double SLAB_PAD = 1e-4;
 
     /**
      * The contour of a leaf from the source triangles: every triangle that reaches the leaf is clipped to the
@@ -501,8 +663,9 @@ final class ESVTContourProducer {
                 hi = Math.max(hi, p);
             }
         }
-        lo -= SLAB_PAD;
-        hi += SLAB_PAD;
+        double pad = slabPad(h);
+        lo -= pad;
+        hi += pad;
 
         // extent of the tetrahedron along n, for the trim test
         double tetLo = Double.POSITIVE_INFINITY, tetHi = Double.NEGATIVE_INFINITY;
