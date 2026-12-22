@@ -216,6 +216,7 @@ public final class TriangleVoxelizer {
         }
         int i = 3 * best, j = 3 * ((best + 1) % 3);
         int steps = (int) Math.min(1 << 20, Math.ceil(bestLen * 4)) + 1;
+        set.charge(steps + 1L);
         for (int s = 0; s <= steps; s++) {
             double f = (double) s / steps;
             int x = clamp((int) Math.floor(p[i] + f * (p[j] - p[i])), grid);

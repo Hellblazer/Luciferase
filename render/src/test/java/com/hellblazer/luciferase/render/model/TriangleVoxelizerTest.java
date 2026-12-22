@@ -383,6 +383,23 @@ class TriangleVoxelizerTest {
                    e.getMessage());
     }
 
+    @Test
+    void aCollinearTriangleRepeatedWithoutEndIsRefusedOnTheWorkBudget() {
+        // zero-area triangles sample their longest edge (about 16,000 samples at grid 4096) and used to skip the budget
+        float[] v = {0, 0, 0, 100, 0, 0, 50, 0, 0};
+        int[] once = {0, 1, 2};
+        assertDoesNotThrow(() -> TriangleVoxelizer.voxelize(SurfaceMesh.of(v, once), 4096, FILE, "-g/--grid"));
+        int[] t = new int[3 * 13_000];
+        for (int i = 0; i < 13_000; i++) {
+            t[3 * i + 1] = 1;
+            t[3 * i + 2] = 2;
+        }
+        var mesh = SurfaceMesh.of(v, t);
+        var e = assertThrows(ModelFormatException.class, () -> TriangleVoxelizer.voxelize(mesh, 4096, FILE, "-g/--grid"));
+        assertTrue(e.getMessage().contains("too much work") && e.getMessage().contains("lower -g/--grid"),
+                   e.getMessage());
+    }
+
     // ------------------------------------------------------------------ the clip oracle (F8)
 
     /**

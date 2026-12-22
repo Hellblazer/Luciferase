@@ -124,8 +124,9 @@ public class ESVTMemoryOptimizer implements Optimizer<ESVTData> {
     }
 
     /**
-     * Optimize memory layout for better cache performance: depth-first sibling blocks, none across a 64 byte line
-     * where a later block can take its place. Every child pointer, far pointer and voxel coordinate follows its
+     * Optimize memory layout for better cache performance: depth-first sibling blocks, moved off a 64 byte line
+     * where a later block can take its place (a tree of full 8-node blocks keeps many on a line: 7,783 of 18,679 on a
+     * solid sphere of radius 20 voxels, against 793 of 1,003 on the builder's layout of a solid sphere of radius 14 voxels). Every child pointer, far pointer and voxel coordinate follows its
      * node, node 0 stays first and the node count is unchanged.
      *
      * @return the reordered tree; {@code originalData} when it is empty or its pointers do not form a tree

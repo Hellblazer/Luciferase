@@ -32,9 +32,7 @@ import java.util.Objects;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Files;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 
 /**
  * Build mode: reads a model file and writes an ESVT file built from it.
@@ -47,8 +45,9 @@ import java.nio.file.StandardCopyOption;
  *   <li>{@code .vox}, {@code .binvox} - voxel files, used at their own resolution and solid as stored
  *       ({@code -g/--grid} does not apply)</li>
  * </ul>
- * The model is centred in the unit cube and scaled by one factor (aspect kept); no axis conversion is made between
- * the y-up and z-up conventions of the formats.
+ * The grid cube (a cube as long as the model's longest side) is scaled to fill 0.1 to 0.9 of the unit cube and the
+ * model sits at its low corner on every axis, so it is scaled by one factor (aspect kept) and not centred on its shorter
+ * axes; no axis conversion is made between the y-up and z-up conventions of the formats.
  *
  * <p>Build phases: validate the input path, load the model, build with
  * {@link ESVTBuilder#buildFromVoxels(java.util.List, int, int)} at {@code -d/--depth} (contours on unless
@@ -58,8 +57,8 @@ import java.nio.file.StandardCopyOption;
  * write leaves nothing under the output name.
  *
  * <p>Depth and grid: every voxel marks all the leaf tetrahedra of the requested depth its box meets, so the leaves
- * cover the voxels at any depth and {@code -d/--depth} means what was asked. The leaf count grows about four-fold per
- * level for a shell and eight-fold for a solid once leaves are smaller than voxels, and the builder has a leaf budget
+ * cover the voxels at any depth and {@code -d/--depth} means what was asked. The leaf count grows about 6 times per
+ * level for a sphere shell at grid 40 (5,244 leaves at depth 4, 161,224 at 6, 1,043,672 at 7), and the builder has a leaf budget
  * ({@link ESVTBuilder#DEFAULT_MAX_LEAVES}). When the depth asked for needs more, the build uses the deepest depth that
  * fits and says so on the error stream, whatever {@code -q} says.
  *
@@ -276,23 +275,13 @@ public class ESVTBuildMode {
 
     private void saveESVT(ESVTData data, Path outputPath) throws IOException {
         // Write beside the output and move it into place: a failed write leaves no half file under the output name
-        var parent = outputPath.toAbsolutePath().getParent();
-        Files.createDirectories(parent);
-        var temp = Files.createTempFile(parent, ".esvt-build-", ".tmp");
-        try {
+        com.hellblazer.luciferase.render.model.AtomicOutput.write(outputPath, temp -> {
             if (config.useCompression) {
                 new ESVTCompressedSerializer(clock).serialize(data, temp);
             } else {
                 new ESVTSerializer().serialize(data, temp);
             }
-            try {
-                Files.move(temp, outputPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(temp, outputPath, StandardCopyOption.REPLACE_EXISTING);
-            }
-        } finally {
-            Files.deleteIfExists(temp);
-        }
+        });
     }
 
     private void reportStatistics(ESVTData data, double buildTimeMs, long fileSize) {

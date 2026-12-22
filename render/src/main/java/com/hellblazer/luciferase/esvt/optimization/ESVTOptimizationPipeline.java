@@ -51,16 +51,22 @@ public class ESVTOptimizationPipeline extends AbstractOptimizationPipeline<ESVTD
      * <p><b>What each stage does to the tree.</b> Every stage returns a tree that casts the same rays as its input,
      * with every child pointer, far pointer and per-leaf voxel coordinate following its node:
      * <ol>
-     *   <li><b>CoalescingOptimizer</b> - breadth-first sibling blocks, none across a 64 byte cache line.</li>
+     *   <li><b>CoalescingOptimizer</b> - breadth-first sibling blocks, moved off a 64 byte cache line where a later block can take the place.</li>
      *   <li><b>BandwidthOptimizer</b> - leaves the nodes as they are.</li>
-     *   <li><b>MemoryOptimizer</b> - depth-first sibling blocks, none across a 64 byte cache line.</li>
+     *   <li><b>MemoryOptimizer</b> - depth-first sibling blocks, moved off a 64 byte cache line where a later block can take the place.</li>
      *   <li><b>TraversalOptimizer</b> - works on ray coherence and returns the data unchanged.</li>
      * </ol>
      * Both layout stages lay the tree out from its structure, not from the order they are given, so the last of them
      * to run decides the layout. Memory runs last here: the owner chose depth first as the default on 2026-12-20. The
-     * distinct 64 byte lines a ray touches ({@code ESVTLineMeasureTest} prints the table) are within 4 percent of each
-     * other for the two orders on the sphere and block scenes, and on the 219,406 node tree depth first reads the far
-     * table in 0.710 lines per ray against 2.347 for breadth first.
+     * distinct 64 byte lines a ray touches per ray ({@code ESVTLineMeasureTest} prints the table, over 4 cameras of 48 x 48
+     * rays): sphere 4.033 on the builder's layout, 3.812 depth first, 3.395 breadth first; block 3.707, 3.624, 3.575;
+     * large sphere (134,059 nodes, far pointers) 7.210, 6.915, 6.704. Breadth first touches fewer lines than depth
+     * first on all three scenes, by 11 percent on the sphere. On the large sphere it also reads the far table less,
+     * 0.190 lines per ray against 0.675 for depth first (the builder's layout reads 0.672). Depth first stays the
+     * default: that is the owner's decision of 2026-12-20, and the figures above are not a reason to reverse it
+     * without one. Neither optimizer takes every block off a line: on the large sphere 7,783 of 18,679 blocks still
+     * straddle after the memory optimizer and 84 after the coalescing one, because 14,982 of the blocks are full
+     * 8-node blocks that can only be exchanged for one another.
      * {@link #createBreadthFirstPipeline()} is the same four stages with coalescing last.
      *
      * @return configured pipeline with all default optimizers

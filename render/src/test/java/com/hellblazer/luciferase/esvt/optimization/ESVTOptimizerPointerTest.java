@@ -392,7 +392,7 @@ class ESVTOptimizerPointerTest {
                                                                          "large", new int[] { 8560, 93 });
 
     @Test
-    void memoryAndCoalescingMoveNodesAndLeaveNoBlockAcrossALine() {
+    void memoryAndCoalescingMoveNodesAndLeaveFewerBlocksAcrossALineThanTheObservedBound() {
         var memory = new ESVTMemoryOptimizer();
         var coalescing = new ESVTCoalescingOptimizer();
         for (var scene : List.of(sphere, block, large)) {

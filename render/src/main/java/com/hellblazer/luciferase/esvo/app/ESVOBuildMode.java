@@ -3,9 +3,7 @@ package com.hellblazer.luciferase.esvo.app;
 import java.io.File;
 import java.io.IOException;
 import java.io.PrintStream;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Objects;
@@ -135,20 +133,11 @@ public class ESVOBuildMode {
             // Phase 5: save
             out.println("\nPhase 5: Saving octree...");
             var target = new File(config.outputFile).getAbsoluteFile().toPath();
-            Files.createDirectories(target.getParent());
-            var temp = Files.createTempFile(target.getParent(), ".esvo-build-", ".tmp");
-            try {
+            com.hellblazer.luciferase.render.model.AtomicOutput.write(target, temp -> {
                 try (var serializer = new ESVOSerializer()) {
                     serializer.serialize(octree, temp);
                 }
-                try {
-                    Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-                } catch (AtomicMoveNotSupportedException e) {
-                    Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
-                }
-            } finally {
-                Files.deleteIfExists(temp);
-            }
+            });
             out.printf("Wrote %,d bytes to %s%n", Files.size(target), target);
 
             printFinalStatistics(out, octree, buildTime, cells.size());

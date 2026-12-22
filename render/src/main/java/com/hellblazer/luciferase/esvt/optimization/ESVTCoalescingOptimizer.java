@@ -191,8 +191,9 @@ public class ESVTCoalescingOptimizer implements Optimizer<ESVTData> {
     }
 
     /**
-     * Optimize ESVT data layout for better GPU coalescing: breadth-first sibling blocks, none across a 64 byte line
-     * where a later block can take its place. Every child pointer, far pointer and voxel coordinate follows its node,
+     * Optimize ESVT data layout for better GPU coalescing: breadth-first sibling blocks, moved off a 64 byte line
+     * where a later block can take its place (84 of 18,679 stay across a line on a solid sphere of radius 20 voxels,
+     * 124 of 1,003 on a solid sphere of radius 14 voxels). Every child pointer, far pointer and voxel coordinate follows its node,
      * node 0 stays first and the node count is unchanged.
      *
      * @return the reordered tree; {@code originalData} when it has fewer than two nodes, is not a tree, or no layout fits the pointers

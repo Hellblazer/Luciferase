@@ -39,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * the one leaf it fell in, and leaves smaller than a voxel left holes between the points.
  *
  * <ul>
- *   <li>{@link #everyVoxelIsInsideTheLeafTheReadersDrawForIt}: the leaves are exactly the tetrahedra that lucien's own
+ *   <li>{@link #theLeavesAreTheTetrahedraThatMeetAVoxelAndEveryVoxelCentreIsInOne}: the leaves are exactly the tetrahedra that lucien's own
  *       geometry says meet a voxel, every voxel centre lies in a drawn leaf, and the voxel recorded for a leaf meets it.</li>
  *   <li>{@link #theBuilderReportsNoLeafDrawnElsewhere}: the build log's count of moved leaves is 0.</li>
  *   <li>{@link #aSphereIsDrawnAsASphereFromEveryDirection}: CPU rays against the analytic sphere.</li>
@@ -168,7 +168,7 @@ class ESVTVoxelTreeGeometryTest {
     }
 
     @Test
-    void everyVoxelIsInsideTheLeafTheReadersDrawForIt() {
+    void theLeavesAreTheTetrahedraThatMeetAVoxelAndEveryVoxelCentreIsInOne() {
         assertVoxelsInTheirLeaves("sphere", sphereScene());
         assertVoxelsInTheirLeaves("block", blockScene());
         assertVoxelsInTheirLeaves("off-centre sphere", offCentreSphereScene());
@@ -366,9 +366,12 @@ class ESVTVoxelTreeGeometryTest {
                           + "contoured %.5f (%.1f%% closer); leaf %.4f%n", plainHits, plainMean, contouredMean,
                           100.0 * (1 - contouredMean / plainMean), LEAF);
         assertEquals(plainHits, contouredHits);
-        // 5.3 percent closer when this was written (17.4 before the leaves covered the voxel boxes: the solid then
-        // reached less far past the sphere, and a slab trimmed more of it); a contour that helped by a fraction of a
-        // percent would pass a bare "closer than"
+        // 5.3 percent closer when this was written (17.4 before the leaves covered the voxel boxes). The contour did
+        // not get worse: the mean distance of a contoured hit went from 0.0071 to 0.0193 and that of a plain hit from
+        // 0.0086 to 0.0204, so the gap stayed about 0.001 while the baseline grew, as the leaves now reach past the
+        // voxel boxes. ESVTTraversal.refineWithContour moves a hit only when the contour plane crosses inside the span
+        // of the tetrahedron the ray is in, and never removes a hit, so the gain is bounded by that span. A contour
+        // that helped by a fraction of a percent would pass a bare "closer than"
         assertTrue(contouredMean <= 0.96 * plainMean, "contoured " + contouredMean + " is not at least 4% closer than plain "
                                                         + plainMean);
     }

@@ -53,7 +53,7 @@ import com.hellblazer.luciferase.render.model.ModelLoader;
  * <ul>
  *   <li>a ray that passes through the sphere's inscribed ball (0.985 of the radius) must hit: the surface voxels are
  *       boxes and the leaves cover the boxes;</li>
- *   <li>a hit lies within {@code sqrt(3) * (pitch + leaf)} of the sphere (and the mesh's own deviation of 0.0034): a
+ *   <li>a hit lies within {@code sqrt(3) * (pitch + leaf)} of the sphere (and the mesh's deviation, bounded by 0.0034): a
  *       leaf that meets a voxel box lies in the cell around it, a box holds a point of the surface;</li>
  *   <li>the count of rays that hit lies between the count of those two silhouettes.</li>
  * </ul>
@@ -66,7 +66,7 @@ class ESVTRealBuildTest {
 
     static final int GRID = 40;
     static final int DEPTH = 6;
-    /** The mesh sphere's deviation from the sphere through its vertices, in the unit cube (cos(pi / 24) at radius 0.4). */
+    /** An upper bound on the mesh sphere's deviation from the sphere through its vertices, in the unit cube: 0.4 * (1 - cos(pi / 24)) = 0.00342 (the mesh's own deviation is smaller). */
     static final float MESH_DEVIATION = 0.0034f;
 
     @TempDir

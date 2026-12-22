@@ -17,6 +17,7 @@
 package com.hellblazer.luciferase.render.model;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -485,7 +486,50 @@ class ModelReadersTest {
         }
         w.shape(41, 0);
         var f2 = write("fan2.vox", w.bytes());
-        assertThrows(ModelFormatException.class, () -> VoxReader.read(f2));
+        refused(assertThrows(ModelFormatException.class, () -> VoxReader.read(f2)), f2, "shape instances");
+    }
+
+    @Test
+    void voxRefusesAFileThatDefinesMoreNodesModelsLayersOrChildReferencesThanItMayHold() throws IOException {
+        // each is held in memory as it is read: 2,000,000 empty groups in 48 MB ran a 256 MB heap out of memory
+        var nodes = new ModelFixtures.Vox(200).model(2, 2, 2, new int[] {0, 0, 0});
+        for (int g = 0; g <= ModelLimits.MAX_VOX_NODES; g++) {
+            nodes.group(g);
+        }
+        var f = write("nodes.vox", nodes.bytes());
+        refused(assertThrows(ModelFormatException.class, () -> VoxReader.read(f)), f,
+                "more than " + ModelLimits.MAX_VOX_NODES + " scene graph nodes");
+        var models = new ModelFixtures.Vox(200);
+        for (int m = 0; m <= ModelLimits.MAX_VOX_INSTANCES; m++) {
+            models.model(2, 2, 2);
+        }
+        var g = write("models.vox", models.bytes());
+        refused(assertThrows(ModelFormatException.class, () -> VoxReader.read(g)), g,
+                "more than " + ModelLimits.MAX_VOX_INSTANCES + " models");
+        var layers = new ModelFixtures.Vox(200).model(2, 2, 2, new int[] {0, 0, 0});
+        for (int l = 0; l <= ModelLimits.MAX_VOX_NODES; l++) {
+            layers.layer(l, true);
+        }
+        var h = write("layers.vox", layers.bytes());
+        refused(assertThrows(ModelFormatException.class, () -> VoxReader.read(h)), h,
+                "more than " + ModelLimits.MAX_VOX_NODES + " hidden layers");
+        // child references: groups of 200,000 children (each under the chunk limit) past the total
+        var refs = new ModelFixtures.Vox(200).model(2, 2, 2, new int[] {0, 0, 0});
+        var kids = new int[200_000];
+        for (int g2 = 0; g2 <= ModelLimits.MAX_VOX_VISITS / kids.length; g2++) {
+            refs.group(g2, kids);
+        }
+        var i = write("refs.vox", refs.bytes());
+        refused(assertThrows(ModelFormatException.class, () -> VoxReader.read(i)), i,
+                "more than " + ModelLimits.MAX_VOX_VISITS + " child references");
+        // and a file just inside the node limit is not refused for it (a chain of groups is another refusal)
+        var ok = new ModelFixtures.Vox(200).model(2, 2, 2, new int[] {0, 0, 0});
+        for (int g3 = 0; g3 < 1000; g3++) {
+            ok.group(g3);
+        }
+        var j = write("fewnodes.vox", ok.bytes());
+        var e = assertThrows(ModelFormatException.class, () -> VoxReader.read(j));
+        assertFalse(e.getMessage().contains("more than"), e.getMessage());
     }
 
     @Test
@@ -507,7 +551,8 @@ class ModelReadersTest {
         }
         nested.shape(7, 0);
         var f = write("nested.vox", nested.bytes());
-        assertThrows(ModelFormatException.class, () -> VoxReader.read(f), "four translations of 2^23");
+        refused(assertThrows(ModelFormatException.class, () -> VoxReader.read(f), "four translations of 2^23"), f,
+                "translations down the scene graph add up to");
         // two shapes 2^24 apart: every translation is in range and the model still spans over the extent limit
         var wide = new ModelFixtures.Vox(200).model(2, 2, 2, new int[] {0, 0, 0}).transform(0, 1, -1, false, null, null)
                                               .group(1, 2, 4)
@@ -521,8 +566,18 @@ class ModelReadersTest {
     void voxRefusesAChunkOverItsKindsLimitBeforeAllocatingIt() throws IOException {
         // V3: the declared length is checked against the kind's maximum before a buffer of that size is made
         var big = new byte[(1 << 20) + 1];
-        var f = write("bigtrn.vox", new ModelFixtures.Vox(200).chunk("nTRN", big).bytes());
-        refused(assertThrows(ModelFormatException.class, () -> VoxReader.read(f)), f, "nTRN");
+        for (var kind : new String[] {"nTRN", "nGRP", "nSHP", "LAYR"}) {
+            var f = write("big" + kind + ".vox", new ModelFixtures.Vox(200).chunk(kind, big).bytes());
+            refused(assertThrows(ModelFormatException.class, () -> VoxReader.read(f)), f, "chunk '" + kind + "' holds",
+                    "this reader accepts for it");
+            // a chunk of exactly the limit is not refused for its length
+            var ok = write("limit" + kind + ".vox", new ModelFixtures.Vox(200).chunk(kind, new byte[1 << 20]).bytes());
+            try {
+                VoxReader.read(ok);
+            } catch (ModelFormatException e) {
+                assertFalse(e.getMessage().contains("this reader accepts for it"), kind + ": " + e.getMessage());
+            }
+        }
         var g = write("bigsize.vox", new ModelFixtures.Vox(150).chunk("SIZE", new byte[13]).bytes());
         refused(assertThrows(ModelFormatException.class, () -> VoxReader.read(g)), g, "SIZE");
         // a length the file could hold but a heap could not: the chunk runs past the file, refused as such
@@ -530,7 +585,13 @@ class ModelReadersTest {
         var bytes = new ModelFixtures.Vox(150).model(2, 2, 2, new int[] {0, 0, 0}).bytes();
         ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putInt(24, Integer.MAX_VALUE);
         Files.write(h, bytes);
-        assertThrows(ModelFormatException.class, () -> VoxReader.read(h));
+        refused(assertThrows(ModelFormatException.class, () -> VoxReader.read(h)), h, "runs past");
+        // a chunk the file does hold, over its kind's limit: the per-kind check refuses it before a buffer is made
+        var xyzi = new byte[4 + 4 * ModelLimits.MAX_VOXELS + 4];
+        var k = write("bigxyzi.vox", new ModelFixtures.Vox(150).chunk("SIZE", ModelFixtures.Vox.le(12).putInt(2).putInt(2).putInt(2).array())
+                                                           .chunk("XYZI", xyzi).bytes());
+        refused(assertThrows(ModelFormatException.class, () -> VoxReader.read(k)), k, "chunk 'XYZI' holds",
+                "this reader accepts for it");
     }
 
     @Test

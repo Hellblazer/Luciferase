@@ -57,8 +57,9 @@ import com.hellblazer.luciferase.geometry.Point3i;
  * of the file; a first chunk that is not {@code MAIN}; {@code XYZI} before any {@code SIZE}; a voxel outside its
  * model; a count that does not match the chunk length; a string or dictionary larger than the chunk; a graph with a
  * missing node, a cycle, no root or several roots, an invalid rotation byte, a shape naming a model that is not in the
- * file; more than {@link ModelLimits#MAX_VOX_INSTANCES} instances; more than {@link ModelLimits#MAX_VOXELS} voxels
- * stored or placed; a scene graph walk of more than {@link ModelLimits#MAX_VOX_VISITS} node visits (a group that lists
+ * file; more than {@link ModelLimits#MAX_VOX_INSTANCES} instances; more than {@link ModelLimits#MAX_VOX_INSTANCES}
+ * models, {@link ModelLimits#MAX_VOX_NODES} nodes or hidden layers, or {@link ModelLimits#MAX_VOX_VISITS} child
+ * references (each held in memory as it is read); more than {@link ModelLimits#MAX_VOXELS} voxels stored or placed; a scene graph walk of more than {@link ModelLimits#MAX_VOX_VISITS} node visits (a group that lists
  * a child twice, forty times down, is 2^40 visits and places nothing: every visit is counted, not only the instances);
  * a transform that moves a component more than 2^24 voxels, alone or summed down a path; a placed model that spans more
  * than 2^20 voxels on one axis; a chunk longer than its kind allows, refused before a buffer of that length is made
@@ -131,6 +132,7 @@ public final class VoxReader {
         var models = new ArrayList<Model>();
         var nodes = new HashMap<Integer, Node>();
         var hiddenLayers = new HashSet<Integer>();
+        long[] childRefs = new long[1];
         int[] size = null;
         long storedVoxels = 0;
 
@@ -183,6 +185,9 @@ public final class VoxReader {
                         xyz[3 * i + 1] = (byte) y;
                         xyz[3 * i + 2] = (byte) z;
                     }
+                    if (models.size() >= ModelLimits.MAX_VOX_INSTANCES) {
+                        throw c.error("more than " + ModelLimits.MAX_VOX_INSTANCES + " models");
+                    }
                     models.add(new Model(size[0], size[1], size[2], xyz));
                     size = null;
                 }
@@ -225,6 +230,9 @@ public final class VoxReader {
                     if (kids < 0 || (long) kids * 4 > c.remaining()) {
                         throw c.error("child count " + kids + " does not fit the chunk");
                     }
+                    if ((childRefs[0] += kids) > ModelLimits.MAX_VOX_VISITS) {
+                        throw c.error("more than " + ModelLimits.MAX_VOX_VISITS + " child references in the graph");
+                    }
                     node.children = new int[kids];
                     for (int i = 0; i < kids; i++) {
                         node.children[i] = c.int32("child id");
@@ -256,6 +264,9 @@ public final class VoxReader {
                     int lid = c.int32("layer id");
                     var attrs = c.dict();
                     if ("1".equals(attrs.get("_hidden"))) {
+                        if (hiddenLayers.size() >= ModelLimits.MAX_VOX_NODES) {
+                            throw c.error("more than " + ModelLimits.MAX_VOX_NODES + " hidden layers");
+                        }
                         hiddenLayers.add(lid);
                     }
                 }
@@ -284,6 +295,9 @@ public final class VoxReader {
     }
 
     private static void putNode(Map<Integer, Node> nodes, int id, Node node, Cursor c) throws IOException {
+        if (nodes.size() >= ModelLimits.MAX_VOX_NODES) {
+            throw c.error("more than " + ModelLimits.MAX_VOX_NODES + " scene graph nodes");
+        }
         if (nodes.put(id, node) != null) {
             throw c.error("node id " + id + " is defined twice");
         }

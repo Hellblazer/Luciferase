@@ -130,6 +130,9 @@ public class ESVTBuilder {
         return maxLeaves;
     }
 
+    /** The deepest tree the Tetree's 21 levels allow. */
+    public static final int MAX_DEPTH = 21;
+
     /**
      * A voxel build needs more leaves than the builder's budget: at the requested depth the leaves are small against
      * the voxels, and every voxel marks all the leaves its box meets, so the leaf count grows about eight-fold with
@@ -175,8 +178,8 @@ public class ESVTBuilder {
     /**
      * How a voxel list maps into the unit cube the readers see: {@code unit = (voxel * scale + offset) / 2^21}, in
      * the Tetree's integer coordinates scaled to 2^21. A voxel {@code i} is the box from its mapped point to the
-     * mapped point of {@code i + 1} on each axis, so the grid {@code [0, g]} fills 80 percent of the cube (centred,
-     * with the aspect ratio kept).
+     * mapped point of {@code i + 1} on each axis, so the grid {@code [0, g]} fills 80 percent of the cube (the grid cube
+     * is centred; a model shorter than the grid on an axis sits at the low end of that axis, with the aspect ratio kept).
      */
     public record VoxelFrame(float scale, float offsetX, float offsetY, float offsetZ, int gridResolution) {
 
@@ -324,7 +327,7 @@ public class ESVTBuilder {
      * @param normals        One surface normal per voxel, or null
      * @return ESVTData ready for GPU transfer, with contours on its surface leaves
      * @throws IllegalArgumentException if {@code normals} is non-null and its size differs from {@code voxels}, or
-     *                                  {@code maxDepth} is below 1
+     *                                  {@code maxDepth} is below 1 or above {@link #MAX_DEPTH}
      */
     public ESVTData buildFromVoxels(List<Point3i> voxels, int maxDepth, int gridResolution,
                                     List<Vector3f> normals) {
@@ -332,8 +335,8 @@ public class ESVTBuilder {
             throw new IllegalArgumentException("normals must run parallel to voxels: " + normals.size()
                                                + " normals for " + voxels.size() + " voxels");
         }
-        if (maxDepth < 1) {
-            throw new IllegalArgumentException("maxDepth must be at least 1, got: " + maxDepth);
+        if (maxDepth < 1 || maxDepth > MAX_DEPTH) {
+            throw new IllegalArgumentException("maxDepth must be between 1 and " + MAX_DEPTH + ", got: " + maxDepth);
         }
         leavesDrawnElsewhere = 0;
         if (voxels == null || voxels.isEmpty()) {
@@ -474,6 +477,9 @@ public class ESVTBuilder {
      * @param gridResolution as for {@code buildFromVoxels}
      */
     public int deepestDepthWithinBudget(List<Point3i> voxels, int maxDepth, int gridResolution) {
+        if (maxDepth > MAX_DEPTH) {
+            throw new IllegalArgumentException("maxDepth must be at most " + MAX_DEPTH + ", got: " + maxDepth);
+        }
         var boxes = voxelBoxes(voxels, voxelFrame(voxels, gridResolution));
         int fit = 0;
         for (int depth = 1; depth <= maxDepth; depth++) {

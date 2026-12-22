@@ -350,8 +350,9 @@ public class ESVTCommandLine {
         out.println("  --help                 Show this help message");
         out.println();
         out.println("Build Options:");
-        out.println("  -d, --depth <n>        Depth of the leaves (1-21, default: 12); lowered, with a notice on stderr,");
-        out.println("                         when it needs more leaves than the builder's budget");
+        out.println("  -d, --depth <n>        Depth of the leaves (1-21, default: 12). A depth that needs more leaves than the");
+        out.println("                         builder's budget (3,000,000) is lowered, with a notice on stderr, so the default");
+        out.println("                         is always lowered at the grids a model is voxelized at (grid 40 builds at 7)");
         out.println("  -g, --grid <n>         Grid resolution (16-4096, default: 256): voxels along the longest side of an");
         out.println("                         .obj or .ply mesh; .vox and .binvox files keep their own");
         out.println("  --contours             Build contour data (default)");

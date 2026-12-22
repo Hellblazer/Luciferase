@@ -26,6 +26,7 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -303,6 +304,104 @@ class BuildModeHardeningTest {
         try (var files = Files.list(out)) {
             assertEquals(List.of("o.esvo"), files.map(p -> p.getFileName().toString()).toList());
         }
+    }
+
+    /** A file the process creates itself, in the same directory: the permissions a plain create gives. */
+    private String plainPermissions() throws IOException {
+        var plain = Files.writeString(dir.resolve("plain-" + System.identityHashCode(this) + ".txt"), "x");
+        try {
+            return PosixFilePermissions.toString(Files.getPosixFilePermissions(plain));
+        } finally {
+            Files.delete(plain);
+        }
+    }
+
+    @Test
+    void theOutputsOfAllThreeCommandsHaveThePermissionsAPlainCreateWouldGive() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+            java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix"), "POSIX only");
+        var want = plainPermissions();
+        // under a umask of 077 a plain create is 0600 too and the check could not tell the two apart
+        org.junit.jupiter.api.Assumptions.assumeFalse(want.equals("rw-------"), "umask 077: nothing to tell apart");
+        var obj = ModelFixtures.writeObj(dir.resolve("s.obj"), ModelFixtures.sphere());
+        var esvt = dir.resolve("p.esvt");
+        var config = new ESVTCommandLine.Config();
+        config.inputFile = obj.toString();
+        config.outputFile = esvt.toString();
+        config.gridResolution = 16;
+        config.maxDepth = 5;
+        var sink = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
+        assertEquals(0, new ESVTBuildMode(config, sink, sink, Clock.system(), ESVTBuilder.DEFAULT_MAX_LEAVES).execute());
+        assertEquals(want, PosixFilePermissions.toString(Files.getPosixFilePermissions(esvt)), "esvt build");
+
+        var optimized = dir.resolve("p-opt.esvt");
+        var oc = new ESVTCommandLine.Config();
+        oc.inputFile = esvt.toString();
+        oc.outputFile = optimized.toString();
+        assertEquals(0, new ESVTOptimizeMode(oc, sink).execute());
+        assertEquals(want, PosixFilePermissions.toString(Files.getPosixFilePermissions(optimized)), "esvt optimize");
+
+        var esvo = dir.resolve("p.esvo");
+        var vc = new ESVOCommandLine.Config();
+        vc.inputFile = obj.toString();
+        vc.outputFile = esvo.toString();
+        vc.numLevels = 5;
+        assertEquals(0, ESVOBuildMode.build(vc, Clock.system(), sink, sink));
+        assertEquals(want, PosixFilePermissions.toString(Files.getPosixFilePermissions(esvo)), "esvo build");
+        // and nothing else is left in the directory by the three writes
+        try (var files = Files.list(dir)) {
+            assertTrue(files.noneMatch(p -> p.getFileName().toString().endsWith(".tmp")));
+        }
+    }
+
+    @Test
+    void optimizeWritesThroughATempFileAndIsOneRefusalOnOutOfMemory() throws Exception {
+        var obj = ModelFixtures.writeObj(dir.resolve("s.obj"), ModelFixtures.sphere());
+        var input = dir.resolve("in.esvt");
+        var bc = new ESVTCommandLine.Config();
+        bc.inputFile = obj.toString();
+        bc.outputFile = input.toString();
+        bc.gridResolution = 16;
+        bc.maxDepth = 5;
+        var sink = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
+        assertEquals(0, new ESVTBuildMode(bc, sink, sink, Clock.system(), ESVTBuilder.DEFAULT_MAX_LEAVES).execute());
+
+        // the output name is a non-empty directory: the move fails after the file was written, and nothing is left
+        var out = dir.resolve("opt");
+        var target = out.resolve("blocked.esvt");
+        Files.createDirectories(target);
+        Files.writeString(target.resolve("keep"), "x");
+        var config = new ESVTCommandLine.Config();
+        config.inputFile = input.toString();
+        config.outputFile = target.toString();
+        assertEquals(1, new ESVTOptimizeMode(config, sink).execute());
+        try (var files = Files.list(out)) {
+            assertEquals(List.of("blocked.esvt"), files.map(p -> p.getFileName().toString()).toList());
+        }
+
+        // out of memory in any phase: exit 1 and a message, no output
+        for (var phase : new String[] {"Loading ESVT File", "Configuring Optimization Pipeline", "Running Optimization"}) {
+            var oc = new ESVTCommandLine.Config();
+            oc.inputFile = input.toString();
+            oc.outputFile = dir.resolve("oom.esvt").toString();
+            var exploding = new Exploding(phase);
+            assertEquals(1, new ESVTOptimizeMode(oc, exploding).execute(), phase);
+            assertTrue(exploding.printed().contains("Out of memory"), phase + ": " + exploding.printed());
+            assertFalse(Files.exists(dir.resolve("oom.esvt")), phase);
+        }
+    }
+
+    @Test
+    void theBuilderRefusesADepthTheTetreeDoesNotHave() {
+        var voxels = List.of(new com.hellblazer.luciferase.geometry.Point3i(1, 1, 1));
+        for (int depth : new int[] {0, ESVTBuilder.MAX_DEPTH + 1, 100}) {
+            var e = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                                                                  () -> new ESVTBuilder().buildFromVoxels(voxels, depth, 4));
+            assertTrue(e.getMessage().contains("between 1 and 21"), e.getMessage());
+        }
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+            () -> new ESVTBuilder().deepestDepthWithinBudget(voxels, ESVTBuilder.MAX_DEPTH + 1, 4));
+        assertEquals(21, ESVTBuilder.MAX_DEPTH);
     }
 
     // ------------------------------------------------------------------ one out-of-memory catch (F6)
