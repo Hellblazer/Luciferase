@@ -75,7 +75,7 @@ export function statusRows(status) {
     const refusedText = isNumber(refused.total)
         ? `${refused.total} (${isNumber(refused.thisTick) ? '+' + refused.thisTick : DASH})`
         : DASH;
-    return [
+    const rows = [
         ['Tick', show(status.tick)],
         ['Ghosts held', String(sum('ghostsHeld'))],
         ['Ghosts sent', String(sum('ghostsSent'))],
@@ -85,6 +85,27 @@ export function statusRows(status) {
         ['Slack beyond clearance', show(status.slackBeyondClearance)],
         ['Adverts, non-candidate', show(status.advertsFromNonCandidates)]
     ];
+    const speed = playbackText(status.playback);
+    if (speed !== null) {
+        rows.splice(1, 0, ['Speed', speed]);
+    }
+    return rows;
+}
+
+/**
+ * The Speed row of a status's `playback` ({speed, reachedSpeed, behind}): the speed asked for, as `3x`, or, when the
+ * demo is behind, the speed reached and the one asked for, as `2.1x of 3x`. Null when there is no playback or no speed
+ * in it (a demo that is driven by a test has none), so no row is shown.
+ */
+export function playbackText(playback) {
+    if (!playback || !isNumber(playback.speed)) {
+        return null;
+    }
+    const x = (value) => `${Number(value.toFixed(1))}x`;
+    if (playback.behind === true && isNumber(playback.reachedSpeed)) {
+        return `${x(playback.reachedSpeed)} of ${x(playback.speed)}`;
+    }
+    return x(playback.speed);
 }
 
 /** Colour and opacity of the entity boxes. */
