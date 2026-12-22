@@ -550,4 +550,28 @@ class GhostPhysicsIntegrationTest {
         }
     }
 
+    /**
+     * A ghost that has left this bubble's bounds is still where its updates say it is. The drawn position is clamped
+     * to the bounds; the estimate the validator compares must not be, or a correct estimate reads as an error.
+     */
+    @Test
+    void testValidatorDoesNotClampTheEstimateToTheBubble() {
+        var clock = new com.hellblazer.luciferase.common.time.TestClock(1_000L);
+        ghostStateManager.setClock(clock);
+        validator.setClock(clock);
+        var entityId = new StringEntityID("departed-entity");
+        transitionToGhostState(entityId);
+        var position = new Point3f(-5, 100, 200);
+        ghostStateManager.updateGhost(sourceBubbleId,
+                                      new EntityUpdateEvent(entityId, position, new Point3f(-1, 0, 0), 1_000L, 1L));
+        clock.setTime(1_100L);
+        var truth = new Point3f(-5.1f, 100, 200);
+
+        assertFalse(bounds.contains(truth), "the ghost is outside the bubble");
+        assertTrue(ghostStateManager.getGhostPosition(entityId, 1_100L).distance(truth) > 1f,
+                   "and is drawn at the bounds");
+        var report = validator.validateConsistency(entityId, truth, new Vector3f(-1, 0, 0));
+        assertEquals(0f, report.positionDelta(), 1e-3f, report.message());
+        assertTrue(report.positionValid(), report.message());
+    }
 }
