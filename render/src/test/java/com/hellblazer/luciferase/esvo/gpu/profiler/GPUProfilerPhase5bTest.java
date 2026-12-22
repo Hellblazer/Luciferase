@@ -92,9 +92,8 @@ class GPUProfilerPhase5bTest {
         assertTrue(metrics.throughputRaysPerMicrosecond() > 0, "Throughput should be positive");
 
         // Optimized should have cache hit rate > 0
-        assertTrue(metrics.cacheHitRate() >= 0.0 && metrics.cacheHitRate() <= 1.0,
-                   "Cache hit rate should be in [0, 1]");
-        assertTrue(metrics.cacheHitRate() > 0.0, "Optimized should have cache hits");
+        // The model puts the optimized hit rate within 0.05 of 0.65
+        assertEquals(0.65f, metrics.cacheHitRate(), 0.05f);
 
         System.out.println("Optimized metrics: " + metrics);
     }
@@ -134,7 +133,7 @@ class GPUProfilerPhase5bTest {
 
         assertNotNull(metrics, "Metrics should not be null");
         assertEquals(100_000, metrics.rayCount(), "Ray count should match config");
-        assertTrue(metrics.cacheHitRate() >= 0.0, "Cache hit rate should be non-negative");
+        assertEquals(0.65f, metrics.cacheHitRate(), "the model's hit rate with the cache on");
 
         System.out.println("Custom config (cache enabled): " + metrics);
     }

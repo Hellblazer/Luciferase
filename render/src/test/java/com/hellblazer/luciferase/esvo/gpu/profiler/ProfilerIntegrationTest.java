@@ -94,9 +94,9 @@ class ProfilerIntegrationTest {
 
         // Step 2: Analyze ray coherence
         var coherence = coherenceProfiler.analyzeDetailed(testRays, testDAG);
-        assertNotNull(coherence);
-        assertTrue(coherence.coherenceScore() >= 0.0);
-        assertTrue(coherence.coherenceScore() <= 1.0);
+        // The analysis met the tree, and its score is the base analyzer's for the same rays
+        assertTrue(coherence.totalNodeVisits() > 0);
+        assertEquals(new CoherenceProfiler().analyzeCoherence(testRays, testDAG), coherence.coherenceScore(), 1e-12);
 
         // Step 3: Generate report with coherence
         var report = new PerformanceReport(baseline, optimized, coherence);

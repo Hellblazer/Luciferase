@@ -24,6 +24,7 @@ import com.hellblazer.luciferase.esvo.gpu.profiler.GPUPerformanceProfiler;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import com.hellblazer.luciferase.esvo.gpu.profiler.PerformanceMetrics;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -193,12 +194,26 @@ class StreamCPerformanceEvaluationTest {
     @Test
     @DisplayName("Evaluation should work with custom profiler")
     void testEvaluate_CustomProfiler() {
-        var customProfiler = new GPUPerformanceProfiler();
+        var calls = new java.util.ArrayList<String>();
+        var customProfiler = new GPUPerformanceProfiler() {
+            @Override
+            public PerformanceMetrics profileBaseline(DAGOctreeData dag, int rayCount, boolean mockMode) {
+                calls.add("baseline " + rayCount);
+                return super.profileBaseline(dag, rayCount, mockMode);
+            }
+
+            @Override
+            public PerformanceMetrics profileOptimized(DAGOctreeData dag, int rayCount, boolean mockMode) {
+                calls.add("optimized " + rayCount);
+                return super.profileOptimized(dag, rayCount, mockMode);
+            }
+        };
         var customEvaluation = new StreamCPerformanceEvaluation(customProfiler);
 
         var result = customEvaluation.evaluate(testDag, 100_000, true);
 
-        assertNotNull(result, "Custom profiler evaluation should succeed");
+        assertEquals(java.util.List.of("baseline 100000", "optimized 100000"), calls);
+        assertEquals(100_000, result.optimized().rayCount());
     }
 
     /**
