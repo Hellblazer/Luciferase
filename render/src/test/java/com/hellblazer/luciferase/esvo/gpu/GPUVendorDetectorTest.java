@@ -78,6 +78,7 @@ class GPUVendorDetectorTest {
         assertNotNull(capabilities, "Capabilities should never be null");
         assertNotNull(capabilities.vendor(), "Vendor in capabilities should not be null");
         assertNotNull(capabilities.deviceName(), "Device name in capabilities should not be null");
+        assertEquals(detector.getVendor(), capabilities.vendor());
     }
 
     @Test

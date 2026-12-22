@@ -54,9 +54,9 @@ class GPUTestExtensionTest {
     @Test
     @DisplayName("GPUTestExtension is available")
     void testExtensionExists() {
-        assertNotNull(GPUTestExtension.class);
-        var extension = new GPUTestExtension();
-        assertNotNull(extension);
+        // @GPUTest is what puts the extension on a test
+        var extensions = GPUTest.class.getAnnotation(org.junit.jupiter.api.extension.ExtendWith.class);
+        assertArrayEquals(new Class<?>[] { GPUTestExtension.class }, extensions.value());
     }
 
     @Test
@@ -114,8 +114,11 @@ class GPUTestExtensionTest {
 
             System.out.println("Running on: " + vendor + " - " + deviceName);
 
-            assertNotNull(vendor);
-            assertNotNull(deviceName);
+            // The extension ran this test, so there is a device, and the detector describes it
+            var capabilities = detector.getCapabilities();
+            assertTrue(capabilities.isValid());
+            assertEquals(capabilities.vendor(), vendor);
+            assertEquals(capabilities.deviceName(), deviceName);
         }
 
         @GPUTest(minComputeUnits = 1)
@@ -207,8 +210,8 @@ class GPUTestExtensionTest {
         @Test
         @DisplayName("Multiple tests inherit class annotation")
         void testSecondMethodInherits() {
-            var detector = GPUVendorDetector.getInstance();
-            assertNotNull(detector.getVendor());
+            // The class annotation disables the method without a device
+            assertTrue(GPUVendorDetector.getInstance().getCapabilities().isValid());
         }
     }
 

@@ -203,6 +203,8 @@ class GPUTuningProfileLoaderTest {
         var resource = getClass().getResourceAsStream("/gpu-tuning-profiles.json");
 
         assertNotNull(resource, "gpu-tuning-profiles.json should exist in resources");
+        assertEquals(128, loader.loadProfile("NVIDIA_RTX_4090").orElseThrow().workgroupSize());
+        assertEquals(24, loader.loadProfile("APPLE_M3_PRO").orElseThrow().maxTraversalDepth());
     }
 
     @Test

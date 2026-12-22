@@ -134,15 +134,14 @@ class F314MultiVendorValidationTest {
         @DisplayName("Always returns valid vendor (never null)")
         void testNeverReturnsNull() {
             var detector = GPUVendorDetector.getInstance();
-            assertNotNull(detector.getVendor(), "Vendor should never be null");
-            assertNotNull(detector.getCapabilities(), "Capabilities should never be null");
+            assertEquals(detector.getCapabilities().vendor(), detector.getVendor());
         }
 
         @Test
         @DisplayName("Device name is available")
         void testDeviceNameAvailable() {
             var detector = GPUVendorDetector.getInstance();
-            assertNotNull(detector.getDeviceName(), "Device name should not be null");
+            assertEquals(detector.getCapabilities().deviceName(), detector.getDeviceName());
         }
 
         @Test
@@ -207,8 +206,7 @@ class F314MultiVendorValidationTest {
         @DisplayName("All vendors have configurations")
         void testAllVendorsHaveConfigs() {
             for (var vendor : GPUVendor.values()) {
-                var config = VendorKernelConfig.forVendor(vendor);
-                assertNotNull(config, "Config for " + vendor + " should exist");
+                assertEquals(vendor, VendorKernelConfig.forVendor(vendor).getVendor());
             }
         }
 
@@ -216,9 +214,12 @@ class F314MultiVendorValidationTest {
         @DisplayName("Compiler flags are non-null")
         void testCompilerFlagsNonNull() {
             for (var vendor : GPUVendor.values()) {
-                var config = VendorKernelConfig.forVendor(vendor);
-                assertNotNull(config.getCompilerFlags(),
-                    "Compiler flags for " + vendor + " should not be null");
+                var flags = VendorKernelConfig.forVendor(vendor).getCompilerFlags();
+                // Apple and unknown devices compile with no flags, the others with OpenCL ones
+                assertEquals(vendor == GPUVendor.APPLE || vendor == GPUVendor.UNKNOWN, flags.isEmpty(), vendor + ": " + flags);
+                for (var flag : flags.split(" ")) {
+                    assertTrue(flag.isEmpty() || flag.startsWith("-cl-"), vendor + ": " + flag);
+                }
             }
         }
 
@@ -273,9 +274,10 @@ class F314MultiVendorValidationTest {
         @Test
         @DisplayName("Detected GPU config works")
         void testDetectedGPUConfig() {
+            var detector = GPUVendorDetector.getInstance();
             var config = VendorKernelConfig.forDetectedGPU();
-            assertNotNull(config, "Detected GPU config should not be null");
-            assertNotNull(config.getCompilerFlags());
+            assertEquals(detector.getVendor(), config.getVendor());
+            assertEquals(detector.getCapabilities(), config.getCapabilities());
         }
     }
 
@@ -338,16 +340,16 @@ class F314MultiVendorValidationTest {
         @Test
         @DisplayName("Tier 1: Mock tests run without GPU")
         void testTier1MockTests() {
-            // This test always runs - validates mock-GPU CI/CD compatibility
+            // Tier 1: these should always run
+
+            // Vendor configuration
             var config = VendorKernelConfig.forVendor(GPUVendor.NVIDIA);
-            assertNotNull(config);
+            assertTrue(config.applyPreprocessorDefinitions("source").contains("#define GPU_VENDOR_NVIDIA 1"));
 
-            var detector = GPUVendorDetector.getInstance();
-            assertNotNull(detector.getVendor());
-
-            // Can create report without actual GPU
-            var report = new MultiVendorConsistencyReport();
-            assertNotNull(report.generateReport());
+            // Report generation, with no results recorded yet
+            var report = new MultiVendorConsistencyReport().generateReport();
+            assertTrue(report.startsWith("# Multi-Vendor GPU Consistency Report"), report);
+            assertTrue(report.contains("- **Total Tests**: 0"), report);
         }
 
         @Test
@@ -405,16 +407,18 @@ class F314MultiVendorValidationTest {
         @Test
         @DisplayName("All mock tests pass without GPU hardware")
         void testMockTestsPassWithoutGPU() {
-            // Validate that tier 1 tests work in CI without GPU
-            // These operations must not fail
+            // This test verifies that mock-based testing works
+            // even when no GPU is available
             var vendor = GPUVendorDetector.getInstance().getVendor();
             var config = VendorKernelConfig.forVendor(vendor);
             var capabilities = GPUVendorDetector.getInstance().getCapabilities();
 
-            assertNotNull(vendor);
-            assertNotNull(config);
-            assertNotNull(capabilities);
-            assertNotNull(capabilities.summary());
+            assertEquals(vendor, config.getVendor());
+            if (capabilities.isValid()) {
+                assertTrue(capabilities.summary().contains(capabilities.deviceName()), capabilities.summary());
+            } else {
+                assertEquals("No GPU available", capabilities.summary());
+            }
         }
 
         @Test

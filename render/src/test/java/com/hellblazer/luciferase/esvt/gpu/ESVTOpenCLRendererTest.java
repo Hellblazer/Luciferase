@@ -132,27 +132,9 @@ class ESVTOpenCLRendererTest {
             assertNotNull(output);
             assertEquals(256 * 256 * 4, output.remaining());
 
-            // Verify output buffer is properly filled (rendering pipeline executed)
-            // Note: Hit count depends on coordinate space alignment between tetree and scene bounds
-            // which is a separate integration concern - this test validates the GPU pipeline works
-            int hitCount = 0;
-            output.rewind();
-            for (int i = 0; i < 256 * 256; i++) {
-                byte r = output.get();
-                byte g = output.get();
-                byte b = output.get();
-                output.get(); // alpha channel (unused)
-
-                // Background is (20, 20, 30, 255)
-                if (r != 20 || g != 20 || b != 30) {
-                    hitCount++;
-                }
-            }
-
-            System.out.println("Pixels with hits: " + hitCount + " / " + (256 * 256));
-            // Pipeline validation: output buffer was written (all pixels have valid RGBA)
-            assertTrue(output.remaining() == 0 || output.position() == 256 * 256 * 4,
-                "Output buffer should be fully processed");
+            // The sphere is in the middle of the view and the corners are background
+            var hitCount = foreground(output);
+            assertTrue(hitCount > 0 && hitCount < 256 * 256, "pixels with hits: " + hitCount);
         }
     }
 
@@ -198,9 +180,9 @@ class ESVTOpenCLRendererTest {
                 long elapsed = System.nanoTime() - start;
 
                 ByteBuffer output = renderer.getOutputImage();
-                assertNotNull(output);
-
                 System.out.printf("Frame %d: %.2fms%n", i, elapsed / 1_000_000.0);
+                var hitCount = foreground(output);
+                assertTrue(hitCount > 0 && hitCount < 256 * 256, "frame " + i + " pixels with hits: " + hitCount);
             }
         }
     }
@@ -289,4 +271,16 @@ class ESVTOpenCLRendererTest {
 
         return builder.build(tetree);
     }
+    /** The pixels of a 256x256 RGBA frame that are not the background (20, 20, 30). */
+    private static int foreground(ByteBuffer output) {
+        assertEquals(256 * 256 * 4, output.remaining());
+        var count = 0;
+        for (int at = output.position(); at < output.limit(); at += 4) {
+            if (output.get(at) != 20 || output.get(at + 1) != 20 || output.get(at + 2) != 30) {
+                count++;
+            }
+        }
+        return count;
+    }
+
 }
