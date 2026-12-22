@@ -302,6 +302,147 @@ class MultiDirectionalMigrationTest {
         assertTrue(throwing.containsKey(LOST), "its velocity entry stays");
     }
 
+    // ========== Swallowed failures are counted in SimulationMetrics (once each) ==========
+
+    private MultiDirectionalMigration counting(com.hellblazer.luciferase.simulation.config.SimulationMetrics counters) {
+        var counting = new MultiDirectionalMigration(gridConfig, bubbleGrid, velocities);
+        counting.setSimulationMetrics(counters);
+        return counting;
+    }
+
+    /** The take from the source throws: one migration failure, no rollback (nothing was moved). */
+    @Test
+    void aFailedTakeFromTheSourceIsCountedOnce() {
+        var counters = new com.hellblazer.luciferase.simulation.config.SimulationMetrics();
+        var sourceCoord = new BubbleCoordinate(0, 1);
+        var source = install(sourceCoord);
+        source.putRecord(northBoundRecord(sourceCoord));
+        source.failTakes = true;
+
+        var result = counting(counters).checkMigrations(1);
+
+        assertEquals(1, result.failed());
+        assertEquals(1, counters.getMigrationFailures());
+        assertEquals(0, counters.getMigrationRollbackFailures());
+    }
+
+    /** The target refuses the record and so does the source: one migration failure and one failed restore. */
+    @Test
+    void aRefusedMoveWhoseRestoreIsRefusedIsCountedAsOneFailureAndOneRollbackFailure() {
+        var counters = new com.hellblazer.luciferase.simulation.config.SimulationMetrics();
+        var sourceCoord = new BubbleCoordinate(0, 1);
+        var source = install(sourceCoord);
+        var target = install(new BubbleCoordinate(1, 1));
+        source.putRecord(northBoundRecord(sourceCoord));
+        source.failPuts = true;
+        target.failPuts = true;
+
+        counting(counters).checkMigrations(1);
+
+        assertEquals(1, counters.getMigrationFailures());
+        assertEquals(1, counters.getMigrationRollbackFailures());
+    }
+
+    /** A refused move whose restore works is a migration failure and no rollback failure. */
+    @Test
+    void aRefusedMoveThatIsRestoredIsCountedAsOneFailureOnly() {
+        var counters = new com.hellblazer.luciferase.simulation.config.SimulationMetrics();
+        var sourceCoord = new BubbleCoordinate(0, 1);
+        var source = install(sourceCoord);
+        var target = install(new BubbleCoordinate(1, 1));
+        source.putRecord(northBoundRecord(sourceCoord));
+        target.failPuts = true;
+
+        counting(counters).checkMigrations(1);
+
+        assertEquals(1, counters.getMigrationFailures());
+        assertEquals(0, counters.getMigrationRollbackFailures());
+        assertTrue(source.getEntities().contains(LOST), "the entity is back in the source");
+    }
+
+    /** A failure after the target took the record, and the source refuses the rollback: failure plus rollback failure. */
+    @Test
+    void aFailureAfterTheTargetTookItWhoseRollbackIsRefusedIsCountedTwice() {
+        var counters = new com.hellblazer.luciferase.simulation.config.SimulationMetrics();
+        var throwing = new ConcurrentHashMap<String, Vector3f>() {
+            @Override
+            public Vector3f put(String key, Vector3f value) {
+                throw new IllegalStateException("injected velocity map failure");
+            }
+        };
+        var failing = new MultiDirectionalMigration(gridConfig, bubbleGrid, throwing);
+        failing.setSimulationMetrics(counters);
+        var sourceCoord = new BubbleCoordinate(0, 1);
+        var source = install(sourceCoord);
+        install(new BubbleCoordinate(1, 1));
+        source.putRecord(northBoundRecord(sourceCoord));
+        throwing.putIfAbsent(LOST, new Vector3f(0f, 1f, 0f));
+        source.failPuts = true;
+
+        failing.checkMigrations(1);
+
+        assertEquals(1, counters.getMigrationFailures());
+        assertEquals(1, counters.getMigrationRollbackFailures());
+    }
+
+    /** The rollback cannot take the record out of the target: failure plus rollback failure. */
+    @Test
+    void aRollbackThatCannotTakeFromTheTargetIsCountedAsARollbackFailure() {
+        var counters = new com.hellblazer.luciferase.simulation.config.SimulationMetrics();
+        var throwing = new ConcurrentHashMap<String, Vector3f>() {
+            @Override
+            public Vector3f put(String key, Vector3f value) {
+                throw new IllegalStateException("injected velocity map failure");
+            }
+        };
+        var failing = new MultiDirectionalMigration(gridConfig, bubbleGrid, throwing);
+        failing.setSimulationMetrics(counters);
+        var sourceCoord = new BubbleCoordinate(0, 1);
+        var source = install(sourceCoord);
+        var target = install(new BubbleCoordinate(1, 1));
+        source.putRecord(northBoundRecord(sourceCoord));
+        throwing.putIfAbsent(LOST, new Vector3f(0f, 1f, 0f));
+        target.failTakes = true;
+
+        failing.checkMigrations(1);
+
+        assertEquals(1, counters.getMigrationFailures());
+        assertEquals(1, counters.getMigrationRollbackFailures());
+    }
+
+    /** Declaring an entity lost drops its velocity entry; when that throws it is counted as a rollback failure. */
+    @Test
+    void aVelocityEntryThatCannotBeDroppedForALostEntityIsCounted() {
+        var counters = new com.hellblazer.luciferase.simulation.config.SimulationMetrics();
+        var stubborn = new ConcurrentHashMap<String, Vector3f>() {
+            @Override
+            public Vector3f remove(Object key) {
+                throw new IllegalStateException("injected remove failure");
+            }
+        };
+        var failing = new MultiDirectionalMigration(gridConfig, bubbleGrid, stubborn);
+        failing.setSimulationMetrics(counters);
+
+        failing.declareLost(northBoundRecord(new BubbleCoordinate(0, 1)), "a test");
+
+        assertEquals(0, counters.getMigrationFailures());
+        assertEquals(1, counters.getMigrationRollbackFailures());
+    }
+
+    /** A pass with no failure counts nothing, and a migration with no counters set still runs. */
+    @Test
+    void aSuccessfulPassCountsNothing() {
+        var counters = new com.hellblazer.luciferase.simulation.config.SimulationMetrics();
+        var sourceCoord = new BubbleCoordinate(0, 1);
+        bubbleGrid.getBubble(sourceCoord).putRecord(northBoundRecord(sourceCoord));
+
+        var result = counting(counters).checkMigrations(1);
+
+        assertEquals(1, result.migrated());
+        assertEquals(0, counters.getMigrationFailures());
+        assertEquals(0, counters.getMigrationRollbackFailures());
+    }
+
     // ========== Cardinal Direction Tests ==========
 
     @Test

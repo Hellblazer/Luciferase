@@ -71,6 +71,37 @@ class GridMultiBubbleSimulationTickFailureTest {
         }
     }
 
+    /** FlockingBehavior whose per-tick buffer swap throws an Error, which {@code runTick} does not catch. */
+    private static final class ErrorThrowingFlocking extends FlockingBehavior {
+        ErrorThrowingFlocking() {
+            super(new java.util.Random(1));
+        }
+
+        @Override
+        public void swapVelocityBuffers() {
+            throw new AssertionError("test-injected Error");
+        }
+    }
+
+    /**
+     * An Error that gets out of the scheduled tick ends the periodic task without a word, and the simulation would go
+     * on reporting itself as running. It is counted (the tick-failure count and the metrics' failed ticks), logged,
+     * the simulation enters the terminal FAILED state, and the Error is thrown again.
+     */
+    @Test
+    void anErrorEndingTheScheduledTickIsCountedAndFailsTheSimulation() {
+        var config = GridConfiguration.DEFAULT_2X2;
+        try (var sim = new GridMultiBubbleSimulation(config, 50, WorldBounds.DEFAULT, new ErrorThrowingFlocking())) {
+            sim.start();
+
+            await("the Error to fail the simulation").atMost(Duration.ofSeconds(10)).until(sim::isFailed);
+
+            assertFalse(sim.isRunning(), "a simulation whose task ended is not running");
+            assertEquals(1L, sim.getTickFailureCount(), "the Error is counted, once: the task ended");
+            assertEquals(1L, sim.getMetrics().getFailedTicks());
+        }
+    }
+
     @Test
     void sustainedTickFailuresCircuitBreakToTerminalFailedState() {
         var config = GridConfiguration.DEFAULT_2X2;

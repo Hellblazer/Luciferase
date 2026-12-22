@@ -19,7 +19,6 @@ package com.hellblazer.luciferase.render.benchmark;
 
 import com.hellblazer.luciferase.render.benchmark.scenes.CameraMovementScene;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
@@ -160,26 +159,58 @@ class Phase5a5BenchmarkTest {
 
     // Camera Movement Tests
 
+    /**
+     * The run measures the frames from index {@code warmupIterations} on, one comparison each, and reports the average of their
+     * node counts. The expected counts are computed here frame by frame with a comparator of the test's own.
+     *
+     * <p>This test cannot tell a moving camera from a static one, and cannot tell the frames the runner measures from the
+     * ones it skips, and does not claim to: the BeamTree node counts depend on the structure of the ray grid, which a pan and
+     * a slide carry along, so every frame, 0 to 9, gives the same counts (measured: 1,365 global and 1,280 tiled nodes, 256
+     * coherent and 0 incoherent tiles; the coherence differs between frames by under 1e-7). That the frames themselves
+     * differ is asserted by {@link #testCameraMovementResultIsValidOverMovingFrames}.
+     */
     @Test
-    @Disabled("CameraMovementScene generates identical static frames — cache-hit/invalidation assertions require real camera movement; see CameraMovementScene.generateFrames() TODO")
-    void testCameraMovementCacheHits() {
+    void testCameraMovementReportsTheAverageNodeCountsOfTheMeasuredFrames() {
         var result = runner.benchmarkCameraMovement();
 
         assertNotNull(result);
-        // Camera movement test measures frame-to-frame efficiency
-        // Later frames should be faster due to coherence caching
+        assertEquals("CameraMovementScene", result.sceneName());
         assertTrue(result.executionTimeMs() > 0, "Execution time should be positive");
+
+        var frames = new CameraMovementScene(FRAME_WIDTH, FRAME_HEIGHT).generateFrames();
+        var tiles = com.hellblazer.luciferase.render.tile.TileConfiguration.from(FRAME_WIDTH, FRAME_HEIGHT, config.tileSize());
+        var comparator = new NodeReductionComparator(new SimpleRayCoherenceAnalyzer());
+        long global = 0, tiled = 0;
+        int measured = 0;
+        for (int i = config.warmupIterations(); i < frames.size(); i++) {
+            var cmp = comparator.compare(frames.get(i), tiles, config.coherenceThreshold(), FRAME_WIDTH, FRAME_HEIGHT);
+            global += cmp.globalNodes();
+            tiled += cmp.tiledNodes();
+            measured++;
+        }
+        assertEquals(frames.size() - config.warmupIterations(), measured, "one comparison per frame from the end of the warm-up");
+        assertTrue(measured > 1, "more than one frame is measured: " + measured);
+        assertTrue(global > 0 && tiled > 0, "the frames build real BeamTrees");
+        assertEquals((int) (global / measured), result.globalNodes(), "the global node count is the average over the measured frames");
+        assertEquals((int) (tiled / measured), result.tiledNodes(), "the tiled node count is the average over the measured frames");
     }
 
+    /** The result is valid over frames that all differ from each other. */
     @Test
-    @Disabled("CameraMovementScene generates identical static frames — cache-hit/invalidation assertions require real camera movement; see CameraMovementScene.generateFrames() TODO")
-    void testCameraMovementInvalidation() {
-        // This tests that coherence cache is properly invalidated on camera movement
+    void testCameraMovementResultIsValidOverMovingFrames() {
+        var frames = new CameraMovementScene(FRAME_WIDTH, FRAME_HEIGHT).generateFrames();
+        for (int i = 1; i < frames.size(); i++) {
+            assertNotEquals(frames.get(i - 1)[0], frames.get(i)[0], "frame " + i + " differs from frame " + (i - 1));
+        }
         var result = runner.benchmarkCameraMovement();
 
         assertNotNull(result);
-        // Result should be valid even with multiple frames
         assertFalse(Double.isNaN(result.reductionRatio()), "Reduction ratio should be valid");
+        // The ratio is 1 - tiled / global. It is below 1 whenever tiled > 0, and it is not bounded below by 0: tiling can cost
+        // more nodes than one tree over the frame (BenchmarkResult accepts down to -0.01 and rejects less), so no lower bound
+        // beyond the record's is asserted; the ratio must be the node counts' ratio, the one thing it is.
+        assertTrue(result.tiledNodes() > 0 && result.reductionRatio() < 1.0, "Reduction ratio " + result.reductionRatio());
+        assertEquals(1.0 - (double) result.tiledNodes() / result.globalNodes(), result.reductionRatio(), 1e-9);
     }
 
     @Test
@@ -220,7 +251,7 @@ class Phase5a5BenchmarkTest {
         assertNotEquals(0.6, cameraResult.avgCoherence(), 1e-9,
                         "Camera movement avgCoherence must not be the hardcoded 0.6 constant");
         // Use CameraMovementScene's own expected range so this test stays correct when the
-        // static-scene TODO is resolved and coherence values change. CameraMovementScene
+        // scene changes and coherence values change. CameraMovementScene
         // declares getExpectedCoherenceRange() = [0.8, 1.0], consistent with parallel rays.
         var scene = new CameraMovementScene(FRAME_WIDTH, FRAME_HEIGHT);
         double[] range = scene.getExpectedCoherenceRange();

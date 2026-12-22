@@ -15,6 +15,10 @@
 #else
 #define EPSILON 1e-7f  // Default for NVIDIA/AMD/Apple (tighter for tetrahedra)
 #endif
+
+// The smallest direction component the traversal divides by: 2^-21, as ESVTRay.EPSILON of the CPU reader (EPSILON above is the
+// tolerance of the intersection tests and is vendor-tuned)
+#define DIR_EPSILON 4.7683716e-7f
 #define TET_TYPES 6
 // Slack on the barycentric bounds of a triangle hit, the same as MollerTrumboreIntersection.BOUNDARY_TOLERANCE: a
 // ray in a plane two root tetrahedra share crosses a tetrahedron along edges, where u or v is 0 or u + v is 1
@@ -698,9 +702,12 @@ __kernel void traverseESVT(
     float absX = (rayDir.x >= 0.0f) ? rayDir.x : -rayDir.x;
     float absY = (rayDir.y >= 0.0f) ? rayDir.y : -rayDir.y;
     float absZ = (rayDir.z >= 0.0f) ? rayDir.z : -rayDir.z;
-    if (absX < EPSILON) rayDir.x = EPSILON;
-    if (absY < EPSILON) rayDir.y = EPSILON;
-    if (absZ < EPSILON) rayDir.z = EPSILON;
+    // The clamp of the CPU reader ESVTRay.prepareForTraversal: a component under 2^-21 becomes 2^-21 with its sign, by
+    // copySign, so by the sign bit (as_int, not a comparison: -0.0 gives -2^-21). It was EPSILON (1e-7) for any
+    // component under it, whatever its sign, which dropped the sign of a tiny negative one (Luciferase-r8jrw).
+    if (absX < DIR_EPSILON) rayDir.x = (as_int(rayDir.x) < 0) ? -DIR_EPSILON : DIR_EPSILON;
+    if (absY < DIR_EPSILON) rayDir.y = (as_int(rayDir.y) < 0) ? -DIR_EPSILON : DIR_EPSILON;
+    if (absZ < DIR_EPSILON) rayDir.z = (as_int(rayDir.z) < 0) ? -DIR_EPSILON : DIR_EPSILON;
 
     // Local stack
     StackEntry stack[CAST_STACK_DEPTH];

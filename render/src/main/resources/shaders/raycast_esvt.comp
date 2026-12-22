@@ -29,6 +29,8 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 const int CAST_STACK_DEPTH = 22;          // 21 levels + root
 const int MAX_RAYCAST_ITERATIONS = 10000;
 const float EPSILON = 1e-7;
+// The smallest direction component the traversal divides by: 2^-21, as ESVTRay.EPSILON of the CPU reader
+const float DIR_EPSILON = 4.7683716e-7;
 // Slack on the barycentric bounds of a triangle hit, the same as MollerTrumboreIntersection.BOUNDARY_TOLERANCE: a ray
 // in a plane two root tetrahedra share crosses a tetrahedron along edges, where u or v is 0 or u + v is 1
 const float BOUNDARY_TOLERANCE = 1e-5;
@@ -772,9 +774,11 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
     hitNormal = vec3(0.0, 1.0, 0.0);
 
     // Avoid division by zero
-    if (abs(ray.direction.x) < EPSILON) ray.direction.x = EPSILON;
-    if (abs(ray.direction.y) < EPSILON) ray.direction.y = EPSILON;
-    if (abs(ray.direction.z) < EPSILON) ray.direction.z = EPSILON;
+    // The clamp of the CPU reader ESVTRay.prepareForTraversal: a component under 2^-21 becomes 2^-21 with its sign, by
+    // the sign bit (copySign: -0.0 gives -2^-21). It was EPSILON (1e-7) for any component under it, whatever its sign.
+    if (abs(ray.direction.x) < DIR_EPSILON) ray.direction.x = (floatBitsToInt(ray.direction.x) < 0) ? -DIR_EPSILON : DIR_EPSILON;
+    if (abs(ray.direction.y) < DIR_EPSILON) ray.direction.y = (floatBitsToInt(ray.direction.y) < 0) ? -DIR_EPSILON : DIR_EPSILON;
+    if (abs(ray.direction.z) < DIR_EPSILON) ray.direction.z = (floatBitsToInt(ray.direction.z) < 0) ? -DIR_EPSILON : DIR_EPSILON;
 
     // Stack initialization
     int threadIdx = int(gl_LocalInvocationIndex);

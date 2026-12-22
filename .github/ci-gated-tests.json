@@ -12,19 +12,6 @@
    "reasons": [],
    "decision": "accepted: helper class; it implements the gate that other tests use, and holds no tests of its own. (owner, 2026-12-22)"
   },
-  "lucien/src/test/java/com/hellblazer/luciferase/lucien/balancing/fault/PhaseA2FaultTolerantDistributedForestTest.java": {
-   "annotations": 0,
-   "env_reads": 0,
-   "disabled": 1,
-   "enabled_if_env": 0,
-   "requires_javafx": 0,
-   "assumes": 0,
-   "conditions": 0,
-   "reasons": [
-    "Failover coordinator not yet implemented"
-   ],
-   "decision": "proposed: failover coordinator is not implemented (@Disabled reason); the test waits for it."
-  },
   "lucien/src/test/java/com/hellblazer/luciferase/lucien/benchmark/DSOCBenchmarkRunner.java": {
    "annotations": 0,
    "env_reads": 0,
@@ -50,33 +37,6 @@
     "JMH benchmark - run manually"
    ],
    "decision": "accepted: manual benchmark; it measures, it asserts nothing a PR could break. Run it by hand when the measured code changes. (owner, 2026-12-22)"
-  },
-  "lucien/src/test/java/com/hellblazer/luciferase/lucien/tetree/BeyRefinementValidationTest.java": {
-   "annotations": 0,
-   "env_reads": 0,
-   "disabled": 1,
-   "enabled_if_env": 0,
-   "requires_javafx": 0,
-   "assumes": 0,
-   "conditions": 0,
-   "reasons": [
-    "t8code has known parent-child consistency issues"
-   ],
-   "decision": "proposed: the t8code port has known parent-child consistency issues (@Disabled reason); the same property is checked by T8codeDtetOracleTest, which runs in CI."
-  },
-  "lucien/src/test/java/com/hellblazer/luciferase/lucien/tetree/TetGeometricSubdivisionTest.java": {
-   "annotations": 0,
-   "env_reads": 0,
-   "disabled": 2,
-   "enabled_if_env": 0,
-   "requires_javafx": 0,
-   "assumes": 0,
-   "conditions": 0,
-   "reasons": [
-    "t8code geometric subdivision has known containment issues",
-    "t8code geometric subdivision has known containment issues"
-   ],
-   "decision": "proposed: t8code geometric subdivision has known containment issues (@Disabled reason); T8codeDtetOracleTest covers the subdivision in CI."
   },
   "lucien/src/test/java/com/hellblazer/luciferase/lucien/tetree/benchmark/TetreeLevelCacheBenchmark.java": {
    "annotations": 0,
@@ -194,19 +154,6 @@
    ],
    "decision": "accepted: needs the full JavaFX toolkit. The portal CI command runs under xvfb and excludes the javafx tag as unreliable there (maven.yml), and JavaFXTestCondition disables on CI. The portal tests that can run headless carry no gate. (owner, 2026-12-22)"
   },
-  "portal/src/test/java/com/hellblazer/luciferase/portal/web/ConcurrentAccessTest.java": {
-   "annotations": 0,
-   "env_reads": 0,
-   "disabled": 1,
-   "enabled_if_env": 0,
-   "requires_javafx": 0,
-   "assumes": 0,
-   "conditions": 0,
-   "reasons": [
-    "Flaky concurrent test: Race condition where one of five concurrent sessions intermittently fails under load"
-   ],
-   "decision": "proposed: @Disabled with the source's reason: \"Flaky concurrent test: Race condition where one of five concurrent sessions intermittently fails under load\". The cause is not diagnosed here, so the test stays disabled until someone reproduces the failure."
-  },
   "portal/src/test/java/com/hellblazer/luciferase/portal/web/GpuEndpointTest.java": {
    "annotations": 0,
    "env_reads": 0,
@@ -222,9 +169,9 @@
    "annotations": 0,
    "env_reads": 0,
    "disabled": 0,
-   "enabled_if_env": 3,
+   "enabled_if_env": 4,
    "requires_javafx": 0,
-   "assumes": 3,
+   "assumes": 4,
    "conditions": 0,
    "reasons": [
     "needs an OpenCL device; set RUN_GPU_TESTS=true",
@@ -232,9 +179,11 @@
     "needs an OpenCL device; set RUN_GPU_TESTS=true",
     "no OpenCL device",
     "needs an OpenCL device; set RUN_GPU_TESTS=true",
+    "no OpenCL device",
+    "needs an OpenCL device; set RUN_GPU_TESTS=true",
     "no OpenCL device"
    ],
-   "decision": "proposed: needs a device (OpenCL) that GitHub runners lack. 1 @EnabledIfEnvironmentVariable gate: RUN_GPU_TESTS; the DAG kernel-against-reader parity case skips unless it is set. Run on the laptop's OpenCL device for Luciferase-r8jrw (9 views, 0 pixels differ)."
+   "decision": "proposed: needs a device (OpenCL) that GitHub runners lack. 4 tests carry @EnabledIfEnvironmentVariable(RUN_GPU_TESTS): the kernel-against-reader parity cases on builder trees (9 views, 0 pixels differ) and the DAG of many pages (20,000 and 100,000 scattered voxels, 31,595 and 97,311 nodes, 16 and 48 pages, single-ray and batch kernel: every one of the reader's 36,981 and 170,632 hits lit, 5 and 21 grazing kernel-only pixels, each on a voxel). The reader and the file round trip of the same trees run in CI (DAGBuilderTreeTest, DAGScatterTest, DAGFileChildPointersTest). Run on the laptop's OpenCL device for Luciferase-r8jrw."
   },
   "render/src/test/java/com/hellblazer/luciferase/esvo/gpu/DAGOpenCLRendererTest.java": {
    "annotations": 0,
@@ -295,7 +244,7 @@
     "needs an OpenCL device; set RUN_GPU_TESTS=true",
     "no OpenCL device"
    ],
-   "decision": "proposed: needs a device (OpenCL) that GitHub runners lack. 1 @EnabledIfEnvironmentVariable gate on an individual test: RUN_GPU_TESTS (1); the kernel-against-reader parity case skips unless it is set. The other test (the builder writes no contour pointer on any node) has no gate and runs in CI."
+   "decision": "proposed: needs a device (OpenCL) that GitHub runners lack. 7 tests carry @EnabledIfEnvironmentVariable(RUN_GPU_TESTS): the kernel-against-reader parity on builder trees, the empty and root-only trees, one voxel, a deserialized sparse deep tree, the upload refusals and the invalid-index flag. The other test (the builder writes no contour pointer on any node) has no gate and runs in CI. Run on the laptop's OpenCL device for Luciferase-r8jrw."
   },
   "render/src/test/java/com/hellblazer/luciferase/esvo/gpu/ESVOOpenCLRendererFarPointerTest.java": {
    "annotations": 0,
@@ -329,8 +278,9 @@
    "enabled_if_env": 0,
    "requires_javafx": 0,
    "assumes": 0,
-   "conditions": 8,
+   "conditions": 9,
    "reasons": [
+    "gpu-macos surefire profile adds -XstartOnFirstThread; memAlignedAlloc must run on OS main thread \u2014 surefire forks are not",
     "gpu-macos surefire profile adds -XstartOnFirstThread; memAlignedAlloc must run on OS main thread \u2014 surefire forks are not",
     "gpu-macos surefire profile adds -XstartOnFirstThread; memAlignedAlloc must run on OS main thread \u2014 surefire forks are not",
     "gpu-macos surefire profile adds -XstartOnFirstThread; memAlignedAlloc must run on OS main thread \u2014 surefire forks are not",
@@ -340,20 +290,7 @@
     "gpu-macos surefire profile adds -XstartOnFirstThread; memAlignedAlloc must run on OS main thread \u2014 surefire forks are not",
     "gpu-macos surefire profile adds -XstartOnFirstThread; memAlignedAlloc must run on OS main thread \u2014 surefire forks are not"
    ],
-   "decision": "accepted: @DisabledOnOs(MAC) on the class, 8 places (conditions): the tests skip on macOS only and run in CI on Linux. The reason is that the gpu-macos surefire profile adds -XstartOnFirstThread, memAlignedAlloc has to run on the OS main thread, and surefire forks are not. The class has no CI gate; nothing here depends on CI. (owner, 2026-12-22)"
-  },
-  "render/src/test/java/com/hellblazer/luciferase/esvo/gpu/batch/BatchKernelValidationTest.java": {
-   "annotations": 0,
-   "env_reads": 0,
-   "disabled": 1,
-   "enabled_if_env": 0,
-   "requires_javafx": 0,
-   "assumes": 0,
-   "conditions": 0,
-   "reasons": [
-    "ByteBuffer epsilon tolerance comparison needs refinement - skipping for now"
-   ],
-   "decision": "proposed: ByteBuffer epsilon comparison needs refinement (@Disabled reason); the test stays until it does."
+   "decision": "proposed: @DisabledOnOs(MAC) on the class, 9 places (conditions): the tests skip on macOS only and run in CI on Linux. The reason is that the gpu-macos surefire profile adds -XstartOnFirstThread, memAlignedAlloc has to run on the OS main thread, and surefire forks are not. The class has no CI gate; nothing here depends on CI."
   },
   "render/src/test/java/com/hellblazer/luciferase/esvo/gpu/profiler/GPUPerformanceProfilerTest.java": {
    "annotations": 0,
@@ -507,17 +444,16 @@
   },
   "render/src/test/java/com/hellblazer/luciferase/esvo/opengl/ESVOGLComputeTest.java": {
    "annotations": 0,
-   "env_reads": 1,
+   "env_reads": 0,
    "disabled": 0,
-   "enabled_if_env": 0,
+   "enabled_if_env": 1,
    "requires_javafx": 0,
-   "assumes": 2,
+   "assumes": 0,
    "conditions": 0,
    "reasons": [
-    "Skipping OpenGL compute tests - headless environment or CI detected",
-    "Skipping OpenGL test - no GPU available in CI environment"
+    "GL 4.3 compute context required: run under the mesa-software-test CI job (LIBGL_ALWAYS_SOFTWARE=1, MESA_GL_VERSION_OVERRIDE=4.5, Xvfb) or RUN_GPU_TESTS=true on GL-4.3 hardware"
    ],
-   "decision": "proposed: skips in @BeforeAll when CI=true, DISPLAY is unset or the JVM is headless, so it skips on every runner, the mesa-software-test job included. That job selects -Dgroups=gl-software and this class does not carry the tag; whether the class would pass under Mesa software GL has not been tried. It runs on a developer machine with a display."
+   "decision": "proposed: needs a GL 4.3 compute context. The class carries @Tag(\"gl-software\") and @EnabledIfEnvironmentVariable(RUN_GPU_TESTS), so the mesa-software-test job (Xvfb, llvmpipe, MESA_GL_VERSION_OVERRIDE=4.5) runs it: 3 tests pass there (Docker luci-mesa:1, 2026-12-22). The old gate (skip when CI is set, DISPLAY is unset or the JVM is headless) kept it out of that job and every other; it is gone. When no context can be made the class goes through GLInitFailurePolicy: it fails on a Linux CI runner (the Mesa job installs xvfb and Mesa, and its executed-count guard is met by other classes, so a skip would pass unseen) and skips on macOS and off CI. The other jobs skip it through RUN_GPU_TESTS."
   },
   "render/src/test/java/com/hellblazer/luciferase/esvo/performance/ESVOvsESVTGPUBenchmark.java": {
    "annotations": 0,
@@ -546,20 +482,6 @@
    ],
    "decision": "proposed: GPU benchmark tagged performance; @EnabledIfEnvironmentVariable(RUN_GPU_TESTS=true) on the class, and two tests assume an OpenCL device. Its one assertion is assertTrue(fps >= 1.0) at each resolution, a wall-clock floor, so it belongs under the performance tag and a device."
   },
-  "render/src/test/java/com/hellblazer/luciferase/esvo/traversal/DAGTraversalCorrectnessTest.java": {
-   "annotations": 0,
-   "env_reads": 0,
-   "disabled": 2,
-   "enabled_if_env": 0,
-   "requires_javafx": 0,
-   "assumes": 0,
-   "conditions": 0,
-   "reasons": [
-    "Tree depth calculation has issues with complex tree structures in test infrastructure",
-    "Tree depth calculation has issues with complex tree structures in test infrastructure"
-   ],
-   "decision": "proposed: tree depth calculation in the test infrastructure is wrong for complex trees (@Disabled reason); two tests wait for it."
-  },
   "render/src/test/java/com/hellblazer/luciferase/esvo/traversal/GPUAddressingModeTest.java": {
    "annotations": 1,
    "env_reads": 0,
@@ -580,18 +502,18 @@
   "render/src/test/java/com/hellblazer/luciferase/esvo/validation/ESVOAlgorithmValidationTest.java": {
    "annotations": 0,
    "env_reads": 0,
-   "disabled": 1,
-   "enabled_if_env": 0,
+   "disabled": 0,
+   "enabled_if_env": 2,
    "requires_javafx": 0,
-   "assumes": 3,
+   "assumes": 2,
    "conditions": 0,
    "reasons": [
-    "Pending gpu-framework integration - OpenCL not functional on Apple Silicon",
-    "GPU not available for cross-validation",
-    "GPU not available for cross-validation",
-    "GPU not available for performance testing"
+    "needs an OpenCL device; set RUN_GPU_TESTS=true",
+    "no OpenCL device",
+    "needs an OpenCL device; set RUN_GPU_TESTS=true",
+    "no OpenCL device"
    ],
-   "decision": "proposed: needs the gpu-framework integration, and OpenCL does not work on Apple Silicon (@Disabled reason)."
+   "decision": "proposed: the kernel-against-reader case needs an OpenCL device (RUN_GPU_TESTS=true) that GitHub runners lack; the timing case is @Tag(\"performance\") and gated the same way. The class is no longer @Disabled: it builds trees with OctreeBuilder and draws them with ESVOOpenCLRenderer (the old hand-built kernel arguments and node layout no longer exist), and its CPU half (the reader against the geometry of a block on corner, outside, inside, boundary and axis rays) runs in CI. OpenCL works on Apple Silicon: 5 edge-case eyes, 0 pixels differ (2026-12-22, Apple OpenCL GPU; no other device tried). The zero direction clamp of the kernel is pinned in source by KernelDirectionClampPinTest, which CI runs."
   },
   "render/src/test/java/com/hellblazer/luciferase/esvt/gpu/ESVTGPUCPUParityTest.java": {
    "annotations": 0,
@@ -646,8 +568,9 @@
    "enabled_if_env": 0,
    "requires_javafx": 0,
    "assumes": 0,
-   "conditions": 9,
+   "conditions": 10,
    "reasons": [
+    "gpu-macos surefire profile adds -XstartOnFirstThread; memAlignedAlloc must run on OS main thread \u2014 surefire forks are not",
     "gpu-macos surefire profile adds -XstartOnFirstThread; memAlignedAlloc must run on OS main thread \u2014 surefire forks are not",
     "gpu-macos surefire profile adds -XstartOnFirstThread; memAlignedAlloc must run on OS main thread \u2014 surefire forks are not",
     "gpu-macos surefire profile adds -XstartOnFirstThread; memAlignedAlloc must run on OS main thread \u2014 surefire forks are not",
@@ -658,7 +581,7 @@
     "gpu-macos surefire profile adds -XstartOnFirstThread; memAlignedAlloc must run on OS main thread \u2014 surefire forks are not",
     "gpu-macos surefire profile adds -XstartOnFirstThread; memAlignedAlloc must run on OS main thread \u2014 surefire forks are not"
    ],
-   "decision": "accepted: @DisabledOnOs(MAC) on the class, 9 places (conditions): the tests skip on macOS only and run in CI on Linux. The reason is that the gpu-macos surefire profile adds -XstartOnFirstThread, memAlignedAlloc has to run on the OS main thread, and surefire forks are not. The class has no CI gate; nothing here depends on CI. (owner, 2026-12-22)"
+   "decision": "proposed: @DisabledOnOs(MAC) on the class, 10 places (conditions): the tests skip on macOS only and run in CI on Linux. The reason is that the gpu-macos surefire profile adds -XstartOnFirstThread, memAlignedAlloc has to run on the OS main thread, and surefire forks are not. The class has no CI gate; nothing here depends on CI."
   },
   "render/src/test/java/com/hellblazer/luciferase/esvt/gpu/ESVTOpenCLRendererDebugTest.java": {
    "annotations": 0,
@@ -716,20 +639,6 @@
     "GL 4.3 compute context required \u2014 run under the mesa-software-test CI job (LIBGL_ALWAYS_SOFTWARE=1, MESA_GL_VERSION_OVERRIDE=4.5) or RUN_GPU_TESTS=true on GL-4.3 hardware"
    ],
    "decision": "accepted: abstract helper with no @Test. Its @EnabledIfEnvironmentVariable is not @Inherited, so it gates nothing in the subclasses, which run in test-other-modules under xvfb and Mesa (tag gl-software); a GLFW failure fails the test on Linux CI (GLInitFailurePolicy). (owner, 2026-12-22)"
-  },
-  "render/src/test/java/com/hellblazer/luciferase/render/benchmark/Phase5a5BenchmarkTest.java": {
-   "annotations": 0,
-   "env_reads": 0,
-   "disabled": 2,
-   "enabled_if_env": 0,
-   "requires_javafx": 0,
-   "assumes": 0,
-   "conditions": 0,
-   "reasons": [
-    "CameraMovementScene generates identical static frames \u2014 cache-hit/invalidation assertions require real camera movement; see CameraMovementScene.generateFrames() TODO",
-    "CameraMovementScene generates identical static frames \u2014 cache-hit/invalidation assertions require real camera movement; see CameraMovementScene.generateFrames() TODO"
-   ],
-   "decision": "proposed: CameraMovementScene produces identical static frames, so the cache assertions cannot hold (@Disabled reason); the two tests wait for a scene with real camera movement."
   },
   "render/src/test/java/com/hellblazer/luciferase/render/tile/TileBasedDispatcherIntegrationTest.java": {
    "annotations": 0,
@@ -819,33 +728,6 @@
     "Multi-process integration test: spawns child JVMs and asserts entity-count conservation across migration. CI scheduling makes the assertion non-deterministic. See simulation/doc/DISABLED_TESTS_POLICY.md."
    ],
    "decision": "accepted: spawns child JVMs; the weekly workflow runs it through failsafe with CI=false (weekly-integration.yml), so it executes once a week instead of on every PR. History: Luciferase-nz5 (closed; a different topic). The open bead for the weekly job and its flakiness is Luciferase-8znoq.54. (owner, 2026-12-22)"
-  },
-  "simulation/src/test/java/com/hellblazer/luciferase/simulation/bubble/MultiBubbleSimulationGhostSyncTest.java": {
-   "annotations": 0,
-   "env_reads": 0,
-   "disabled": 2,
-   "enabled_if_env": 0,
-   "requires_javafx": 0,
-   "assumes": 0,
-   "conditions": 0,
-   "reasons": [
-    "Long-running memory test - enable manually for performance validation",
-    "Large-scale performance test - enable manually for stress testing"
-   ],
-   "decision": "proposed: two long-running memory and scale tests, run by hand (@Disabled reasons)."
-  },
-  "simulation/src/test/java/com/hellblazer/luciferase/simulation/viz/render/RegionStreamerValidationTest.java": {
-   "annotations": 0,
-   "env_reads": 0,
-   "disabled": 1,
-   "enabled_if_env": 0,
-   "requires_javafx": 0,
-   "assumes": 0,
-   "conditions": 0,
-   "reasons": [
-    "TODO: Investigate session state interaction between tests"
-   ],
-   "decision": "proposed: @Disabled with the source's reason, 'TODO: Investigate session state interaction between tests'; the investigation has not been done."
   },
   "simulation/src/test/java/com/hellblazer/luciferase/simulation/viz/render/protocol/ViewerReadersTreeTest.java": {
    "annotations": 0,

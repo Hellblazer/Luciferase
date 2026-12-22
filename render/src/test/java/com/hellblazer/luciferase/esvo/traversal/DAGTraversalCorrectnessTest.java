@@ -18,14 +18,14 @@ package com.hellblazer.luciferase.esvo.traversal;
 
 import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
 import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
+import com.hellblazer.luciferase.esvo.core.OctreeBuilder;
 import com.hellblazer.luciferase.esvo.dag.DAGBuilder;
 import com.hellblazer.luciferase.esvo.dag.DAGOctreeData;
+import com.hellblazer.luciferase.geometry.Point3i;
 import com.hellblazer.luciferase.sparse.core.PointerAddressingMode;
 import com.hellblazer.luciferase.sparse.core.SparseVoxelData;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Disabled;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -104,32 +104,66 @@ class DAGTraversalCorrectnessTest {
     }
 
     /**
-     * Test that SVO and DAG produce structurally equivalent trees.
-     *
-     * <p>While the actual indices may differ, the tree structure (which nodes
-     * exist, which are leaves) should be identical.
+     * The DAG unfolds to the source tree: walking both from the root through {@code resolveChildIndex}, every position holds a
+     * node with the same child mask and the same leaf mask, and the walks visit the same number of positions. The indices
+     * differ (the DAG shares subtrees, so its pool is shorter); what is compared is the tree each one stands for. Checked on
+     * the corners tree, which shares nothing between its 8 chains but their tails, and on a tree of a block repeated in every
+     * cell of a coarse grid, where the DAG must be much smaller than the source (so the sharing is real, not assumed).
      */
     @Test
-    @DisplayName("SVO and DAG produce structurally equivalent trees")
-    @Disabled("Tree depth calculation has issues with complex tree structures in test infrastructure")
+    @DisplayName("SVO and DAG unfold to the same tree, node for node")
     void testStructuralEquivalence() {
-        var svo = createMultiLevelSVO(3);  // 3-level tree
-        var dag = DAGBuilder.from(svo).build();
+        var corners = createMultiLevelSVO(3);
+        var cornersDag = DAGBuilder.from(corners).build();
+        assertEquals(corners.maxDepth(), cornersDag.maxDepth(), "SVO and DAG should have same max depth");
+        assertUnfoldEqual(corners, cornersDag, "corners");
 
-        // Verify both have same root structure
-        var svoRoot = svo.getNode(0);
-        var dagRoot = dag.getNode(0);
+        var repeated = createRepeatedBlockSVO(6);
+        var repeatedDag = DAGBuilder.from(repeated).build();
+        assertTrue(repeatedDag.nodeCount() * 3 < repeated.nodeCount(),
+                   "the repeated block is shared: " + repeatedDag.nodeCount() + " DAG nodes of " + repeated.nodeCount());
+        assertUnfoldEqual(repeated, repeatedDag, "repeated block");
+    }
 
-        assertNotNull(svoRoot);
-        assertNotNull(dagRoot);
+    /** Walks the two trees in step; returns the positions visited. */
+    private static void assertUnfoldEqual(SparseVoxelData<ESVONodeUnified> source, SparseVoxelData<ESVONodeUnified> dag, String name) {
+        int[] visited = { 0 };
+        assertUnfoldEqual(source, 0, dag, 0, name, "root", visited);
+        assertTrue(visited[0] >= source.nodeCount(), name + ": the walk visits every node of the source, " + visited[0] + " of " + source.nodeCount());
+    }
 
-        // Root should have same child mask
-        assertEquals(svoRoot.getChildMask(), dagRoot.getChildMask(),
-            "SVO and DAG roots should have same child mask");
+    private static void assertUnfoldEqual(SparseVoxelData<ESVONodeUnified> source, int s, SparseVoxelData<ESVONodeUnified> dag, int d,
+                                          String name, String path, int[] visited) {
+        var a = source.getNode(s);
+        var b = dag.getNode(d);
+        visited[0]++;
+        assertEquals(a.getChildMask(), b.getChildMask(), name + " at " + path + ": child mask");
+        assertEquals(a.getLeafMask(), b.getLeafMask(), name + " at " + path + ": leaf mask");
+        for (int octant = 0; octant < 8; octant++) {
+            if (a.hasChild(octant)) {
+                assertUnfoldEqual(source, source.resolveChildIndex(s, a, octant), dag, dag.resolveChildIndex(d, b, octant),
+                                  name, path + "/" + octant, visited);
+            }
+        }
+    }
 
-        // Verify tree depth matches
-        assertEquals(svo.maxDepth(), dag.maxDepth(),
-            "SVO and DAG should have same max depth");
+    /** A 3-voxel pattern repeated in each cell of 8 x 8 x 8 voxels of a cube of {@code 2^depth}: much sharing. */
+    private ESVOOctreeData createRepeatedBlockSVO(int depth) {
+        var voxels = new java.util.ArrayList<Point3i>();
+        int cells = (1 << depth) / 8;
+        for (int cx = 0; cx < cells; cx++) {
+            for (int cy = 0; cy < cells; cy++) {
+                for (int cz = 0; cz < cells; cz++) {
+                    int x = cx * 8, y = cy * 8, z = cz * 8;
+                    voxels.add(new Point3i(x + 1, y + 2, z + 3));
+                    voxels.add(new Point3i(x + 6, y + 6, z + 1));
+                    voxels.add(new Point3i(x + 2, y + 5, z + 7));
+                }
+            }
+        }
+        try (var builder = new OctreeBuilder(depth)) {
+            return builder.buildFromVoxels(voxels, depth);
+        }
     }
 
     /**
@@ -137,7 +171,6 @@ class DAGTraversalCorrectnessTest {
      */
     @Test
     @DisplayName("Traversal works at various tree depths")
-    @Disabled("Tree depth calculation has issues with complex tree structures in test infrastructure")
     void testVariousTreeDepths() {
         int[] depths = {3, 5, 8};
 
@@ -271,56 +304,26 @@ class DAGTraversalCorrectnessTest {
     }
 
     /**
-     * Create a multi-level SVO for testing.
+     * Create a multi-level SVO of {@code depth} levels below the root, from {@link OctreeBuilder}: one voxel in each of
+     * the 8 corners of the cube, so the root has 8 children and each is a chain of {@code depth - 1} nodes. The tree
+     * the test built by hand put the first child's grandchildren between the first and second child, so the children of a
+     * node were not contiguous, which the layout requires; the depth it reported was the depth of a different tree, and
+     * the test was disabled over "tree depth calculation" (Luciferase-r8jrw).
      *
      * @param depth tree depth (number of levels)
      */
     private ESVOOctreeData createMultiLevelSVO(int depth) {
-        // Estimate node count (upper bound for complete tree)
-        int maxNodes = (int) ((Math.pow(8, depth) - 1) / 7);
-        var nodes = new java.util.ArrayList<ESVONodeUnified>();
-
-        // Build tree recursively
-        buildTree(nodes, 0, depth, 0);
-
-        return ESVOOctreeData.fromNodes(nodes.toArray(new ESVONodeUnified[0]));
-    }
-
-    /**
-     * Recursively build a test tree.
-     */
-    private void buildTree(java.util.ArrayList<ESVONodeUnified> nodes,
-                           int currentDepth, int maxDepth, int nodeIdx) {
-        if (currentDepth >= maxDepth) {
-            return;  // Max depth reached
-        }
-
-        // Ensure node exists
-        while (nodes.size() <= nodeIdx) {
-            var newNode = new ESVONodeUnified();
-            newNode.setValid(true);
-            nodes.add(newNode);
-        }
-
-        var node = nodes.get(nodeIdx);
-        node.setValid(true);
-
-        // Add children at alternating octants (0, 2, 4, 6)
-        node.setChildMask(0b01010101);
-        int childPtr = nodes.size();
-        node.setChildPtr(childPtr - nodeIdx);  // relative offset
-
-        // Create child nodes
-        for (int i = 0; i < 8; i++) {
-            if ((node.getChildMask() & (1 << i)) != 0) {
-                int childIdx = nodes.size();
-                var childNode = new ESVONodeUnified();
-                childNode.setValid(true);
-                nodes.add(childNode);
-
-                // Recursively build child subtree
-                buildTree(nodes, currentDepth + 1, maxDepth, childIdx);
+        int far = (1 << depth) - 1;
+        var voxels = new java.util.ArrayList<Point3i>();
+        for (int x = 0; x <= far; x += far) {
+            for (int y = 0; y <= far; y += far) {
+                for (int z = 0; z <= far; z += far) {
+                    voxels.add(new Point3i(x, y, z));
+                }
             }
+        }
+        try (var builder = new OctreeBuilder(depth)) {
+            return builder.buildFromVoxels(voxels, depth);
         }
     }
 

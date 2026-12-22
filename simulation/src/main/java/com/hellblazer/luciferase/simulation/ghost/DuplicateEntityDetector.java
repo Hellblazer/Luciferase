@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.simulation.ghost;
 
+import com.hellblazer.luciferase.simulation.config.SimulationMetrics;
 import com.hellblazer.luciferase.simulation.von.transport.LogText;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.MutationLocks;
@@ -80,6 +81,9 @@ public class DuplicateEntityDetector {
     private final DuplicateDetectionConfig config;
     private final DuplicateEntityMetrics metrics;
 
+    /** Where a copy that reconciliation could not remove is counted; null until a simulation sets it. */
+    private volatile SimulationMetrics failureCounters = null;
+
     /**
      * Create a duplicate entity detector.
      *
@@ -96,6 +100,16 @@ public class DuplicateEntityDetector {
         this.migrationLog = Objects.requireNonNull(migrationLog, "MigrationLog cannot be null");
         this.config = Objects.requireNonNull(config, "Config cannot be null");
         this.metrics = new DuplicateEntityMetrics();
+    }
+
+    /**
+     * Count copies that reconciliation could not remove (the removal threw, or the bubble was gone) in
+     * {@code counters}. Each is logged and reconciliation goes on, so the counters are what a caller can read after.
+     *
+     * @param counters the counters to use; null stops counting
+     */
+    public void setSimulationMetrics(SimulationMetrics counters) {
+        this.failureCounters = counters;
     }
 
     /**
@@ -241,9 +255,11 @@ public class DuplicateEntityDetector {
                                         LogText.bounded(entityId), sourceBubble, bubbleId);
                             }
                         } catch (Exception e) {
+                            recordReconcileFailure();
                             log.error("Failed to remove duplicate: entity={} bubble={}", LogText.bounded(entityId), bubbleId, LogText.loggable(e));
                         }
                     } else {
+                        recordReconcileFailure();
                         log.error("Bubble not found during reconciliation: entity={} bubble={}", LogText.bounded(entityId), bubbleId);
                     }
                 }
@@ -295,6 +311,13 @@ public class DuplicateEntityDetector {
         }
 
         return result;
+    }
+
+    private void recordReconcileFailure() {
+        var counters = failureCounters;
+        if (counters != null) {
+            counters.recordDuplicateReconcileFailure();
+        }
     }
 
     /**
