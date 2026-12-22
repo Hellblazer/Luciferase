@@ -238,6 +238,24 @@ class GhostBoundarySyncTest {
         assertEquals(0, sync.getExpiredGhostCount());
     }
 
+    /**
+     * The sender drops an entry at the age the receivers drop their copy (both adapters use {@code <=}): age
+     * {@code GHOST_TTL_BUCKETS - 1} stays, age {@code GHOST_TTL_BUCKETS} goes.
+     */
+    @Test
+    void testTTLBoundaryMatchesTheReceivers() {
+        var neighborId = UUID.randomUUID();
+        var sourceBubbleId = UUID.randomUUID();
+        sync.addGhost(createGhostEntity(new TestEntityID("entity-1"), 0.5f), sourceBubbleId, neighborId, 100L);
+
+        sync.expireStaleGhosts(100L + GhostBoundarySync.GHOST_TTL_BUCKETS - 1);
+        assertEquals(1, sync.getActiveGhostCount(), "age TTL-1 stays");
+
+        sync.expireStaleGhosts(100L + GhostBoundarySync.GHOST_TTL_BUCKETS);
+        assertEquals(0, sync.getActiveGhostCount(), "age TTL is removed, as the receivers remove it");
+        assertEquals(1, sync.getExpiredGhostCount());
+    }
+
     @Test
     void testMemoryLimit() {
         var neighborId = UUID.randomUUID();

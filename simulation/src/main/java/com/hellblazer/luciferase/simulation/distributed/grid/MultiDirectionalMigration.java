@@ -10,6 +10,7 @@ package com.hellblazer.luciferase.simulation.distributed.grid;
 
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.MutationLocks;
+import com.hellblazer.luciferase.simulation.config.SimulationMetrics;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -66,6 +67,8 @@ public class MultiDirectionalMigration {
     private final Map<String, Long> migrationCooldowns = new ConcurrentHashMap<>();
     // Entities no bubble holds any more: a record that neither the target nor the source would take
     private final java.util.Set<String> lostEntities = ConcurrentHashMap.newKeySet();
+    /** Where a swallowed failure is counted; null until a simulation sets it. */
+    private volatile SimulationMetrics failureCounters = null;
 
     public MultiDirectionalMigration(
         GridConfiguration gridConfig,
@@ -77,6 +80,34 @@ public class MultiDirectionalMigration {
         this.velocities = velocities;
         this.router = new MigrationRouter(gridConfig);
         this.metrics = new MigrationMetrics();
+    }
+
+    /**
+     * Count the failures this class catches and logs in {@code counters}: a migration that ends on an exception
+     * ({@code migrationFailures}, once per such migration) and each failed step of putting a record back
+     * ({@code migrationRollbackFailures}: the restore into the source, the take out of the target, the put into the
+     * source, the removal of a lost entity's velocity entry). A migration refused without an exception (the source
+     * no longer holds the entity, a stale intent) is in {@link MigrationMetrics} and in the {@link PassResult}, and
+     * is not counted here.
+     *
+     * @param counters the counters to use; null stops counting
+     */
+    public void setSimulationMetrics(SimulationMetrics counters) {
+        this.failureCounters = counters;
+    }
+
+    private void countMigrationFailure() {
+        var counters = failureCounters;
+        if (counters != null) {
+            counters.recordMigrationFailure();
+        }
+    }
+
+    private void countRollbackFailure() {
+        var counters = failureCounters;
+        if (counters != null) {
+            counters.recordMigrationRollbackFailure();
+        }
     }
 
     /**
@@ -307,6 +338,7 @@ public class MultiDirectionalMigration {
             try {
                 taken = sourceBubble.takeRecord(entityId);
             } catch (Exception e) {
+                countMigrationFailure();
                 metrics.recordFailure();
                 return MigrationResult.failure(entityId, intent.direction(), "Failed to take from source: " + e.getMessage());
             }
@@ -321,6 +353,7 @@ public class MultiDirectionalMigration {
                 targetBubble.putRecord(arriving);
             } catch (Exception e) {
                 // Put failed: the entity goes back to the source whole
+                countMigrationFailure();
                 var restored = restoreToSource(sourceBubble, taken, e);
                 metrics.recordFailure();
                 var failure = MigrationResult.failure(
@@ -351,6 +384,7 @@ public class MultiDirectionalMigration {
 
             } catch (Exception e) {
                 // Rollback: take the record back out of the target and put it back into the source
+                countMigrationFailure();
                 var lostRecord = rollbackMigration(intent, taken, e);
                 metrics.recordFailure();
                 var failure = MigrationResult.failure(
@@ -371,6 +405,7 @@ public class MultiDirectionalMigration {
         } catch (Exception restoreError) {
             log.error("Restore to source failed for {}: original error={}, restore error={}", taken.id(),
                       cause.getMessage(), restoreError.getMessage());
+            countRollbackFailure();
             return false;
         }
     }
@@ -399,6 +434,7 @@ public class MultiDirectionalMigration {
             log.error("Rollback failed for {}: it could not be taken out of the target and stays there; "
                       + "original error={}, rollback error={}", taken.id(), cause.getMessage(),
                       rollbackError.getMessage());
+            countRollbackFailure();
             return false;
         }
         // The record as the target holds it (it may have been changed since); the source's copy if the target lost it
@@ -411,6 +447,7 @@ public class MultiDirectionalMigration {
         } catch (Exception rollbackError) {
             log.error("Rollback failed for {}: original error={}, rollback error={}",
                       taken.id(), cause.getMessage(), rollbackError.getMessage());
+            countRollbackFailure();
             declareLost(toPut, "the rollback took it out of the target and the source would not take it back: "
                                + rollbackError);
             return true;
@@ -428,6 +465,7 @@ public class MultiDirectionalMigration {
             velocities.remove(record.id());
         } catch (RuntimeException e) {
             log.error("Could not drop the velocity entry of lost entity {}: {}", record.id(), e.getMessage(), e);
+            countRollbackFailure();
         }
         migrationCooldowns.remove(record.id());
         lostEntities.add(record.id());
