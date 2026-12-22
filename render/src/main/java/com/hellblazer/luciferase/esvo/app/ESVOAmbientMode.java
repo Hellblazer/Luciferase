@@ -46,9 +46,9 @@ public class ESVOAmbientMode {
         System.out.println();
         
         try {
-            var processor = new AmbientOcclusionProcessor(config);
-            processor.computeAmbientOcclusion();
+            var bake = computeAmbient(config);
             
+            System.out.println(skippedMessage(bake.skippedVertices()));
             System.out.println("Ambient occlusion computation completed successfully");
             
         } catch (Exception e) {
@@ -57,6 +57,55 @@ public class ESVOAmbientMode {
         }
     }
     
+    /** The bake of one mesh: a value per vertex, and how many vertices were not computed (see {@link #bake}). */
+    record Bake(float[] values, int skippedVertices) {
+    }
+
+    /** The line the command prints: how many vertices got the unoccluded value for want of a normal. */
+    static String skippedMessage(int skippedVertices) {
+        return skippedVertices == 0
+               ? "Skipped vertices: 0"
+               : "Skipped vertices: " + skippedVertices + " (a normal of zero length: no hemisphere to sample, so the value is 1.0, unoccluded)";
+    }
+
+    /** Runs the whole bake of {@code config.inputFile} and writes the output file. */
+    static Bake computeAmbient(ESVOCommandLine.Config config) throws IOException, InterruptedException {
+        return new AmbientOcclusionProcessor(config).computeAmbientOcclusion();
+    }
+
+    /** True for a normal of zero length (no direction, finite): the one a bake skips. A NaN or infinite normal is a fault in the data and is refused. */
+    static boolean hasZeroLength(Vector3f normal) {
+        float length2 = normal.x * normal.x + normal.y * normal.y + normal.z * normal.z;
+        return Float.isFinite(length2) && length2 < 1.0e-12f;
+    }
+
+    /**
+     * The value of each vertex. A vertex whose normal has zero length has no side to sample: it is skipped, it gets 1.0
+     * (unoccluded), the bake goes on, and the result counts it (owner decision of 2026-12-22; before it, the first such
+     * vertex failed the bake and no value was written). A normal that is not a number or is infinite is still refused, naming
+     * the vertex.
+     *
+     * @param level the level of the voxels of {@code tree}
+     * @throws IllegalStateException when a vertex fails for another reason
+     */
+    static Bake bake(ESVOTraversal.Tree tree, List<Vector3f> vertices, List<Vector3f> normals, int samples, float radius, int level,
+                     int numThreads) throws InterruptedException {
+        var skipped = new java.util.concurrent.atomic.AtomicInteger();
+        var values = computeInParallel(vertices.size(), numThreads, i -> {
+            var normal = normals.get(i);
+            if (hasZeroLength(normal)) {
+                skipped.incrementAndGet();
+                return 1.0f;
+            }
+            try {
+                return aoValue(tree, vertices.get(i), normal, samples, radius, level);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("vertex " + i + " at " + vertices.get(i) + ": " + e.getMessage(), e);
+            }
+        });
+        return new Bake(values, skipped.get());
+    }
+
     /**
      * The level of the voxels the AO octree is built from.
      *
@@ -292,7 +341,7 @@ public class ESVOAmbientMode {
             this.numThreads = config.maxThreads > 0 ? config.maxThreads : DEFAULT_THREADS;
         }
         
-        public void computeAmbientOcclusion() throws IOException, InterruptedException {
+        public Bake computeAmbientOcclusion() throws IOException, InterruptedException {
             System.out.println("Phase 1: Loading mesh data...");
             loadMesh();
             
@@ -300,12 +349,13 @@ public class ESVOAmbientMode {
             buildOctree();
             
             System.out.println("Phase 3: Computing ambient occlusion...");
-            var aoValues = computeAOValues();
+            var bake = computeAOValues();
             
             System.out.println("Phase 4: Writing output...");
-            writeOutput(aoValues);
+            writeOutput(bake);
             
             System.out.println("AO computation complete. Processed " + meshData.vertices.size() + " vertices with " + aoSamples + " samples each.");
+            return bake;
         }
         
         private void loadMesh() throws IOException {
@@ -394,6 +444,9 @@ public class ESVOAmbientMode {
                 
                 var faceNormal = new Vector3f();
                 faceNormal.cross(edge1, edge2);
+                if (faceNormal.lengthSquared() == 0.0f) {
+                    continue;   // a degenerate triangle has no normal; normalizing it gave NaN, which then failed the bake
+                }
                 faceNormal.normalize();
                 
                 if (flipNormals) {
@@ -408,7 +461,9 @@ public class ESVOAmbientMode {
             
             // Normalize vertex normals
             for (var normal : meshData.normals) {
-                normal.normalize();
+                if (normal.lengthSquared() > 0.0f) {
+                    normal.normalize();   // a vertex no triangle uses, or whose face normals cancel, keeps zero length: the bake skips it
+                }
             }
         }
         
@@ -425,20 +480,12 @@ public class ESVOAmbientMode {
             System.out.printf("Built octree acceleration structure: %d nodes%n", octreeNodes.nodes().length);
         }
         
-        private float[] computeAOValues() throws InterruptedException {
-            return computeInParallel(meshData.vertices.size(), numThreads, this::computeAOForVertex);
-        }
-
-        private float computeAOForVertex(int vertexIndex) {
-            try {
-                return aoValue(octreeNodes, meshData.vertices.get(vertexIndex), meshData.normals.get(vertexIndex), aoSamples,
-                               aoRadius, aoLevel(config.numLevels));
-            } catch (IllegalArgumentException e) {
-                throw new IllegalArgumentException("vertex " + vertexIndex + " at " + meshData.vertices.get(vertexIndex) + ": " + e.getMessage(), e);
-            }
+        private Bake computeAOValues() throws InterruptedException {
+            return bake(octreeNodes, meshData.vertices, meshData.normals, aoSamples, aoRadius, aoLevel(config.numLevels), numThreads);
         }
         
-        private void writeOutput(float[] aoValues) throws IOException {
+        private void writeOutput(Bake bake) throws IOException {
+            var aoValues = bake.values();
             // Write AO values to output file
             var outputPath = config.outputFile != null ? Paths.get(config.outputFile) : 
                              Paths.get(config.inputFile.replace(".", "_ao."));
@@ -449,6 +496,7 @@ public class ESVOAmbientMode {
                 writer.write("# Vertex Count: " + meshData.vertices.size() + "\n");
                 writer.write("# AO Samples: " + aoSamples + "\n");
                 writer.write("# AO Radius: " + aoRadius + "\n");
+                writer.write("# " + skippedMessage(bake.skippedVertices()) + "\n");
                 writer.write("\n");
                 
                 for (int i = 0; i < aoValues.length; i++) {
