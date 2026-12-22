@@ -32,6 +32,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static com.hellblazer.luciferase.simulation.distributed.migration.MigrationAwait.await;
 import static org.junit.jupiter.api.Assertions.*;
@@ -355,12 +356,13 @@ class CrossProcessMigrationIdempotencyTest {
     }
 
     /**
-     * Notes whether the caller's future was already complete the first time its outcome was recorded. A caller that
-     * sees the future complete must find the request recorded, so the answer has to be no, on every path that
-     * completes it.
+     * Notes whether a caller's future was already complete the first time the outcome was recorded, by repeating the
+     * request from inside the record. A caller that sees its future complete must find the request recorded, so the
+     * answer has to be no, on every path that completes it.
      */
     private static final class RecordingStore extends IdempotencyStore {
-        final AtomicReference<Boolean> doneAtFirstRecord = new AtomicReference<>();
+        final AtomicReference<Boolean>                             doneAtFirstRecord = new AtomicReference<>();
+        volatile Supplier<CompletableFuture<MigrationResult>> repeat;
 
         RecordingStore() {
             super(60_000L);
@@ -368,7 +370,10 @@ class CrossProcessMigrationIdempotencyTest {
 
         @Override
         public void completeRequest(UUID requestId, CompletableFuture<MigrationResult> future, MigrationResult result) {
-            doneAtFirstRecord.compareAndSet(null, future.isDone());
+            var again = repeat;
+            if (again != null && doneAtFirstRecord.get() == null) {
+                doneAtFirstRecord.set(again.get().isDone());
+            }
             super.completeRequest(requestId, future, result);
         }
     }
@@ -385,7 +390,9 @@ class CrossProcessMigrationIdempotencyTest {
         var store = new RecordingStore();
         var m = recordingMigration(store);
         try {
-            assertTrue(await(m.migrate(UUID.randomUUID(), ENTITY, a, b)).success());
+            var id = UUID.randomUUID();
+            store.repeat = () -> m.migrate(id, ENTITY, a, b);
+            assertTrue(await(m.migrate(id, ENTITY, a, b)).success());
             assertEquals(Boolean.FALSE, store.doneAtFirstRecord.get(), "recorded while the future was still open");
         } finally {
             m.stop();
@@ -397,7 +404,10 @@ class CrossProcessMigrationIdempotencyTest {
         var store = new RecordingStore();
         var m = recordingMigration(store);
         try {
-            var result = await(m.migrate(UUID.randomUUID(), ENTITY, new PlainBubble(), b));
+            var id = UUID.randomUUID();
+            var plain = new PlainBubble();
+            store.repeat = () -> m.migrate(id, ENTITY, plain, b);
+            var result = await(m.migrate(id, ENTITY, plain, b));
             assertEquals("NO_ENTITY_STORE", result.reason());
             assertEquals(Boolean.FALSE, store.doneAtFirstRecord.get(), "recorded while the future was still open");
             assertEquals(0, store.requestCount(), "a failure is forgotten by the time the caller sees it");
@@ -414,7 +424,9 @@ class CrossProcessMigrationIdempotencyTest {
             throw new IllegalStateException("no controller");
         });
         try {
-            var future = m.migrate(UUID.randomUUID(), ENTITY, a, b);
+            var id = UUID.randomUUID();
+            store.repeat = () -> m.migrate(id, ENTITY, a, b);
+            var future = m.migrate(id, ENTITY, a, b);
             assertTrue(future.isCompletedExceptionally());
             assertEquals(Boolean.FALSE, store.doneAtFirstRecord.get(), "recorded while the future was still open");
             assertEquals(0, store.requestCount());
@@ -429,7 +441,9 @@ class CrossProcessMigrationIdempotencyTest {
         var m = recordingMigration(store);
         m.setEntityStarterForTesting(entity -> { });  // never runs, so only the orphan pass can end it
         try {
-            var future = m.migrate(UUID.randomUUID(), ENTITY, a, b);
+            var id = UUID.randomUUID();
+            store.repeat = () -> m.migrate(id, ENTITY, a, b);
+            var future = m.migrate(id, ENTITY, a, b);
             assertFalse(future.isDone());
             clock.advance(6 * 60_000L);
             m.triggerOrphanCleanupForTesting();
@@ -450,7 +464,9 @@ class CrossProcessMigrationIdempotencyTest {
         m.setClock(clock);
         try (var hold = m.tryHold(ENTITY)) {  // held by this thread: the migration's thread cannot take it
             assertNotNull(hold);
-            var result = await(m.migrate(UUID.randomUUID(), ENTITY, a, b));
+            var id = UUID.randomUUID();
+            store.repeat = () -> m.migrate(id, ENTITY, a, b);
+            var result = await(m.migrate(id, ENTITY, a, b));
             assertEquals("ALREADY_MIGRATING", result.reason());
             assertEquals(Boolean.FALSE, store.doneAtFirstRecord.get(), "recorded while the future was still open");
             assertEquals(0, store.requestCount());

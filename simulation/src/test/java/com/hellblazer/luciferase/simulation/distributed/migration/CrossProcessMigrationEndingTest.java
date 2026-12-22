@@ -27,7 +27,11 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.nio.file.Path;
 
 import java.util.List;
 import java.util.UUID;
@@ -35,6 +39,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
@@ -58,6 +63,11 @@ class CrossProcessMigrationEndingTest {
     private static final String ORPHANED   = "ORPHANED_CLEANUP";
     private static final long   ORPHAN_AGE = 5 * 60_000L;
 
+    @TempDir
+    Path tempDir;
+
+    private final List<AutoCloseable> closeAfter = new CopyOnWriteArrayList<>();
+
     private TestClock             clock;
     private MigrationMetrics      metrics;
     private IdempotencyStore      store;
@@ -76,8 +86,11 @@ class CrossProcessMigrationEndingTest {
     }
 
     @AfterEach
-    void tearDown() {
+    void tearDown() throws Exception {
         migration.stop();
+        for (var closeable : closeAfter) {
+            closeable.close();
+        }
     }
 
     // ---- the store cannot record ----
@@ -163,13 +176,12 @@ class CrossProcessMigrationEndingTest {
 
     @Test
     void stopWaitsForARunningMigration() throws Exception {
-        migration.stop();
-        coordinator(new IdempotencyStore(60_000L), new MigrationConfig(100L, 60_000L, 5_000_000L, 10));
+        migration.setStopWaitForTesting(60_000L);
         var inAdd = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         b.onAdd = () -> block(inAdd, release);
         var future = migration.migrate(UUID.randomUUID(), ENTITY, a, b);
-        assertTrue(inAdd.await(30, TimeUnit.SECONDS));
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
 
         var stopper = new Thread(migration::stop, "stopper");
         stopper.start();
@@ -179,7 +191,7 @@ class CrossProcessMigrationEndingTest {
         } finally {
             release.countDown();
         }
-        stopper.join(TimeUnit.SECONDS.toMillis(30));
+        stopper.join(TimeUnit.SECONDS.toMillis(60));
 
         assertTrue(future.isDone(), "and its future is complete when stop returns");
         assertTrue(await(future).success(), "with its real result");
@@ -187,16 +199,17 @@ class CrossProcessMigrationEndingTest {
 
     @Test
     void stopGivesUpOnAStuckMigrationButKeepsItsId() throws Exception {
+        migration.setStopWaitForTesting(0);
         var inAdd = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         b.onAdd = () -> block(inAdd, release);
         var id = UUID.randomUUID();
         var future = migration.migrate(id, ENTITY, a, b);
-        assertTrue(inAdd.await(30, TimeUnit.SECONDS));
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
         try {
             migration.stop();
 
-            assertRefused(future, STOPPED);
+            assertUnknown(future, MigrationResult.OUTCOME_UNKNOWN_STOPPED);
             assertEquals(1, store.requestCount(), "it may still move the entity: the id stays claimed");
         } finally {
             release.countDown();
@@ -215,13 +228,13 @@ class CrossProcessMigrationEndingTest {
         b.onAdd = () -> block(inAdd, release);
         var id = UUID.randomUUID();
         var future = migration.migrate(id, ENTITY, a, b);
-        assertTrue(inAdd.await(30, TimeUnit.SECONDS));
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
         try {
             clock.advance(ORPHAN_AGE + 1);
             migration.triggerOrphanCleanupForTesting();
 
-            assertRefused(future, ORPHANED);
-            assertRefused(migration.migrate(id, ENTITY, a, b), ORPHANED);
+            assertUnknown(future, MigrationResult.OUTCOME_UNKNOWN_ORPHANED);
+            assertUnknown(migration.migrate(id, ENTITY, a, b), MigrationResult.OUTCOME_UNKNOWN_ORPHANED);
             assertEquals(1, migration.getActiveEntityCount(), "it is still running, so still tracked");
             assertNull(migration.tryHold(ENTITY));
         } finally {
@@ -250,6 +263,368 @@ class CrossProcessMigrationEndingTest {
 
         migration.setEntityStarterForTesting(entity -> entity.startMigration());
         assertTrue(await(migration.migrate(id, ENTITY, a, b)).success());
+    }
+
+    // ---- an answer never contradicts where the entity ends up ----
+
+    @Test
+    void stopNeverReportsAFailureForAMoveThatHappens() throws Exception {
+        var wal = useWal();
+        migration.setStopWaitForTesting(0);
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        b.beforeAdd = () -> block(inAdd, release);
+        var id = UUID.randomUUID();
+        var future = migration.migrate(id, ENTITY, a, b);
+        var repeat = migration.migrate(id, ENTITY, a, b);
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+        try {
+            migration.stop();
+
+            assertUnknown(future, MigrationResult.OUTCOME_UNKNOWN_STOPPED);
+            assertUnknown(repeat, MigrationResult.OUTCOME_UNKNOWN_STOPPED);
+            assertUnknown(migration.migrate(id, ENTITY, a, b), MigrationResult.OUTCOME_UNKNOWN_STOPPED);
+            assertRefused(migration.migrate(UUID.randomUUID(), ENTITY, a, b), STOPPED);  // never ran
+        } finally {
+            release.countDown();
+        }
+        poll(() -> migration.getActiveEntityCount() == 0);
+
+        assertTrue(b.holds(ENTITY) && !a.holds(ENTITY), "it moved, as the answer allowed for");
+        var later = migration.migrate(id, ENTITY, a, b);
+        assertTrue(later.isDone() && later.join().success(), "a repeat learns the recorded outcome: " + later);
+        assertEquals(1, metrics.getSuccessfulMigrations());
+        assertEquals(0, metrics.getFailedMigrations());
+        assertEquals(1, metrics.getOutcomeUnknownMigrations());
+        assertTrue(wal.loadIncomplete().isEmpty(), "and the log agrees: committed");
+    }
+
+    @Test
+    void theOrphanPassNeverReportsAFailureForAMoveThatHappens() throws Exception {
+        var wal = useWal();
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        b.beforeAdd = () -> block(inAdd, release);
+        var id = UUID.randomUUID();
+        var future = migration.migrate(id, ENTITY, a, b);
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+        try {
+            clock.advance(ORPHAN_AGE + 1);
+            migration.triggerOrphanCleanupForTesting();
+            migration.triggerOrphanCleanupForTesting();
+
+            assertUnknown(future, MigrationResult.OUTCOME_UNKNOWN_ORPHANED);
+        } finally {
+            release.countDown();
+        }
+        poll(() -> migration.getActiveEntityCount() == 0);
+
+        assertTrue(b.holds(ENTITY) && !a.holds(ENTITY));
+        assertTrue(await(migration.migrate(id, ENTITY, a, b)).success());
+        assertEquals(1, metrics.getSuccessfulMigrations());
+        assertEquals(0, metrics.getFailedMigrations());
+        assertEquals(1, metrics.getOutcomeUnknownMigrations(), "given up once, however often the pass runs");
+        assertTrue(wal.loadIncomplete().isEmpty());
+    }
+
+    @Test
+    void aGivenUpMigrationThatThenFailsIsCountedOnce() throws Exception {
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        b.beforeAdd = () -> block(inAdd, release);
+        b.rejectAdds = true;
+        var id = UUID.randomUUID();
+        var future = migration.migrate(id, ENTITY, a, b);
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+        try {
+            clock.advance(ORPHAN_AGE + 1);
+            migration.triggerOrphanCleanupForTesting();
+            assertUnknown(future, MigrationResult.OUTCOME_UNKNOWN_ORPHANED);
+        } finally {
+            release.countDown();
+        }
+        poll(() -> migration.getActiveEntityCount() == 0);
+
+        assertTrue(a.holds(ENTITY), "rolled back");
+        assertEquals(1, metrics.getFailedMigrations());
+        assertEquals(0, metrics.getSuccessfulMigrations());
+        assertEquals(1, metrics.getOutcomeUnknownMigrations());
+        b.rejectAdds = false;
+        b.beforeAdd = null;
+        dedupPass();
+
+        var learnt = await(migration.migrate(id, ENTITY, a, b));
+        assertFalse(learnt.success());
+        assertFalse(learnt.outcomeUnknown(), "the outcome, now that there is one: " + learnt);
+        assertTrue(a.holds(ENTITY) && !b.holds(ENTITY), "and asking did not move it");
+        assertTrue(await(migration.migrate(id, ENTITY, a, b)).success(), "having learnt it, the id may be used again");
+    }
+
+    @Test
+    void aStartThatThrowsAfterTheMigrationIsRunningDoesNotSayItFailed() throws Exception {
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        b.beforeAdd = () -> block(inAdd, release);
+        migration.setEntityStarterForTesting(entity -> {
+            entity.startMigration();
+            try {
+                assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                throw new AssertionError(e);
+            }
+            throw new IllegalStateException("thrown after the start");
+        });
+
+        var future = migration.migrate(ENTITY, a, b);
+        try {
+            assertFalse(future.isDone(), "it is running: nothing is known yet");
+        } finally {
+            release.countDown();
+        }
+
+        assertTrue(await(future).success());
+        assertTrue(b.holds(ENTITY));
+    }
+
+    @Test
+    void aStoppedCoordinatorReportsTheFailureOfAMigrationItGaveUpOn() throws Exception {
+        migration.setStopWaitForTesting(0);
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        b.beforeAdd = () -> block(inAdd, release);
+        b.rejectAdds = true;
+        var id = UUID.randomUUID();
+        var future = migration.migrate(id, ENTITY, a, b);
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+        try {
+            migration.stop();
+            assertUnknown(future, MigrationResult.OUTCOME_UNKNOWN_STOPPED);
+        } finally {
+            release.countDown();
+        }
+        poll(() -> migration.getActiveEntityCount() == 0);
+
+        var later = await(migration.migrate(id, ENTITY, a, b));
+
+        assertFalse(later.success());
+        assertFalse(later.outcomeUnknown());
+        assertNotEquals(STOPPED, later.reason(), "the recorded outcome");
+        assertTrue(a.holds(ENTITY));
+    }
+
+    @Test
+    void anUnreadFailureIsForgottenAfterTheTimeToLive() {
+        var src = UUID.randomUUID();
+        var dst = UUID.randomUUID();
+        var id = UUID.randomUUID();
+        var claim = store.claim(id, ENTITY, src, dst, store.now());
+        var failure = MigrationResult.failure(ENTITY, "COMMIT_FAILED");
+
+        assertTrue(store.holdForRepeat(id, claim.future()));
+        store.completeRequest(id, claim.future(), failure);
+        claim.future().complete(failure);
+        store.cleanup();
+        assertEquals(1, store.requestCount(), "kept for the repeat that will ask");
+        var other = store.claimRequest(id, ENTITY, src, UUID.randomUUID());
+        assertEquals("REQUEST_ID_REUSED", other.future().join().reason(), "another migration's claim does not read it");
+        clock.advance(60_001L);
+        store.cleanup();
+
+        assertEquals(0, store.requestCount());
+        assertFalse(store.holdForRepeat(id, claim.future()), "nothing left to hold");
+    }
+
+    // ---- coordinators sharing a store ----
+
+    @Test
+    void aRepeatAtAnotherCoordinatorLearnsThatTheOutcomeIsUnknown() throws Exception {
+        var other = sharing();
+        migration.setStopWaitForTesting(0);
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        b.beforeAdd = () -> block(inAdd, release);
+        var id = UUID.randomUUID();
+        var future = migration.migrate(id, ENTITY, a, b);
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+        try {
+            var joinedBefore = other.migrate(id, ENTITY, a, b);
+            assertFalse(joinedBefore.isDone(), "it is running");
+
+            migration.stop();
+
+            assertUnknown(future, MigrationResult.OUTCOME_UNKNOWN_STOPPED);
+            assertUnknown(joinedBefore, MigrationResult.OUTCOME_UNKNOWN_STOPPED);
+            assertUnknown(other.migrate(id, ENTITY, a, b), MigrationResult.OUTCOME_UNKNOWN_STOPPED);
+        } finally {
+            release.countDown();
+        }
+        poll(() -> migration.getActiveEntityCount() == 0);
+
+        assertTrue(await(other.migrate(id, ENTITY, a, b)).success(), "and then the outcome");
+    }
+
+    @Test
+    void stoppingACoordinatorEndsTheRepeatsItHandedOut() throws Exception {
+        var other = sharing();
+        other.setStopWaitForTesting(0);
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        b.beforeAdd = () -> block(inAdd, release);
+        var id = UUID.randomUUID();
+        var future = migration.migrate(id, ENTITY, a, b);
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+        try {
+            var joined = other.migrate(id, ENTITY, a, b);
+
+            other.stop();
+
+            assertUnknown(joined, MigrationResult.OUTCOME_UNKNOWN_STOPPED);
+            assertFalse(future.isDone(), "the coordinator running it was not stopped");
+        } finally {
+            release.countDown();
+        }
+
+        assertTrue(await(future).success());
+    }
+
+    // ---- what a caller's future hands its dependents ----
+
+    @Test
+    void aStartFailureReachesEveryKindOfDependentUnwrapped() {
+        var injected = new IllegalStateException("start refused");
+        var id = UUID.randomUUID();
+        var seen = new java.util.ArrayList<AtomicReference<Throwable>>();
+        Consumer<CompletableFuture<MigrationResult>> observe = future -> {
+            var complete = new AtomicReference<Throwable>();
+            var handled = new AtomicReference<Throwable>();
+            var recovered = new AtomicReference<Throwable>();
+            future.whenComplete((result, exception) -> complete.set(exception));
+            future.handle((result, exception) -> {
+                handled.set(exception);
+                return null;
+            });
+            future.exceptionally(exception -> {
+                recovered.set(exception);
+                return null;
+            });
+            seen.add(complete);
+            seen.add(handled);
+            seen.add(recovered);
+        };
+        migration.setEntityStarterForTesting(entity -> {
+            observe.accept(migration.migrate(id, ENTITY, a, b));  // a repeat, registered while it is pending
+            throw injected;
+        });
+
+        observe.accept(migration.migrate(id, ENTITY, a, b));  // the first caller, registered after it failed
+
+        assertEquals(6, seen.size());
+        for (var reference : seen) {
+            assertSame(injected, reference.get());
+        }
+        assertEquals(1, metrics.getFailedMigrations(), "a request that could not start is a failure, counted once");
+    }
+
+    @Test
+    void stopReportsTheKnownOutcomeOfAMigrationStillBeingRecorded() throws Exception {
+        migration.stop();
+        var recording = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        store = new IdempotencyStore(60_000L) {
+            @Override
+            public void completeRequest(UUID requestId, CompletableFuture<MigrationResult> future,
+                                        MigrationResult result) {
+                block(recording, release);
+                super.completeRequest(requestId, future, result);
+            }
+        };
+        migration = new CrossProcessMigration(store, metrics);
+        migration.setClock(clock);
+        migration.setStopWaitForTesting(0);
+        var future = migration.migrate(ENTITY, a, b);
+        assertTrue(recording.await(60, TimeUnit.SECONDS));
+        try {
+            migration.stop();
+
+            assertTrue(await(future).success(), "it has ended: its outcome is known");
+            assertEquals(0, metrics.getOutcomeUnknownMigrations());
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    void aLockWaitRejectionThatAGiveUpRacesIsEndedAndCountedOnce() throws Exception {
+        migration.stop();
+        metrics = new MigrationMetrics() {
+            @Override
+            public void recordAlreadyMigrating() {
+                clock.advance(ORPHAN_AGE + 1);
+                migration.triggerOrphanCleanupForTesting();
+                super.recordAlreadyMigrating();
+            }
+        };
+        migration = new CrossProcessMigration(store, metrics, new MigrationConfig(100L, 300L, 1_000_000L, 1));
+        migration.setClock(clock);
+        try (var hold = migration.tryHold(ENTITY)) {  // the migration's thread cannot take the lock
+            assertNotNull(hold);
+
+            assertEquals("ALREADY_MIGRATING", await(migration.migrate(ENTITY, a, b)).reason());
+        }
+
+        assertEquals(1, metrics.getAlreadyMigrating());
+        assertEquals(0, metrics.getFailedMigrations());
+        assertEquals(0, metrics.getOutcomeUnknownMigrations());
+    }
+
+    // ---- the narrow windows ----
+
+    @Test
+    void anEndedMigrationIsUntrackedBeforeItsCallerSeesIt() throws Exception {
+        var held = holdStarts();
+        var future = migration.migrate(ENTITY, a, b);
+        var tracked = new AtomicInteger(-1);
+        future.whenComplete((result, exception) -> tracked.set(migration.getActiveEntityCount()));
+
+        runAndWait(held.get(0));
+
+        assertTrue(await(future).success());
+        assertEquals(0, tracked.get());
+    }
+
+    @Test
+    void aStopWhileARequestIsBeingAcceptedEndsIt() {
+        var stopping = new java.util.concurrent.atomic.AtomicBoolean(true);
+        // the store reads its clock between migrate()'s first look at stopped and the start
+        store.setClock(() -> {
+            if (stopping.getAndSet(false)) {
+                migration.stop();
+            }
+            return clock.currentTimeMillis();
+        });
+
+        var future = migration.migrate(ENTITY, a, b);
+
+        assertRefused(future, STOPPED);
+        assertEquals(0, store.requestCount());
+        assertTrue(a.holds(ENTITY));
+    }
+
+    @Test
+    void theOrphanPassAgesFromTheClockThatStampedTheAcceptance() {
+        migration.stop();
+        store = new IdempotencyStore(60_000L);
+        migration = new CrossProcessMigration(store, metrics);
+        store.setClock(clock);  // the store's clock only
+        holdStarts();
+        var future = migration.migrate(ENTITY, a, b);
+
+        migration.triggerOrphanCleanupForTesting();
+        assertFalse(future.isDone(), "just accepted");
+        clock.advance(ORPHAN_AGE + 1);
+        migration.triggerOrphanCleanupForTesting();
+
+        assertRefused(future, ORPHANED);
     }
 
     // ---- every migration that has not ended is tracked ----
@@ -406,6 +781,34 @@ class CrossProcessMigrationEndingTest {
         poll(() -> controller.getTotalEvents() > before);
     }
 
+    private MigrationLogPersistence useWal() throws IOException {
+        migration.stop();
+        var wal = new MigrationLogPersistence(UUID.randomUUID(), tempDir);
+        closeAfter.add(wal::close);
+        store = new IdempotencyStore(60_000L);
+        migration = new CrossProcessMigration(store, metrics, MigrationConfig.defaults(), wal);
+        migration.setClock(clock);
+        return wal;
+    }
+
+    /** What the coordinator's maintenance pass does to the store. */
+    private void dedupPass() {
+        store.cleanup();
+    }
+
+    /** A second coordinator on the same store. */
+    private CrossProcessMigration sharing() {
+        var other = new CrossProcessMigration(store, new MigrationMetrics(), MigrationConfig.defaults());
+        other.setClock(clock);
+        closeAfter.add(other);
+        return other;
+    }
+
+    private static void assertUnknown(CompletableFuture<MigrationResult> future, String reason) {
+        assertRefused(future, reason);
+        assertTrue(future.join().outcomeUnknown(), "not a failure: the move may still complete");
+    }
+
     private static void assertRefused(CompletableFuture<MigrationResult> future, String reason) {
         assertTrue(future.isDone(), "the future is complete");
         var result = future.join();
@@ -416,7 +819,7 @@ class CrossProcessMigrationEndingTest {
     private static void block(CountDownLatch entered, CountDownLatch release) {
         entered.countDown();
         try {
-            release.await(30, TimeUnit.SECONDS);
+            release.await(60, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -437,7 +840,7 @@ class CrossProcessMigrationEndingTest {
 
     /** Wait for another thread, with a hang guard. */
     private static void poll(BooleanSupplier condition) {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
         while (!condition.getAsBoolean()) {
             assertTrue(System.nanoTime() < deadline, "timed out waiting");
             Thread.onSpinWait();
