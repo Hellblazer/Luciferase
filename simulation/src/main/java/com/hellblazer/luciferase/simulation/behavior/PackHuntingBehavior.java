@@ -170,16 +170,18 @@ public class PackHuntingBehavior implements EntityBehavior {
         // is used: chaseRange and packRadius lie inside the aoi, and a nearest prey beyond chaseRange means no hunt.
         var neighbors = perception.nearest(NEIGHBOUR_COUNT, aoiRadius);
 
-        // Separate predators and prey
-        var packMembers = neighbors.stream()
-            .filter(n -> !n.id().equals(entityId))
-            .filter(n -> n.content() instanceof EntityType && n.content() == EntityType.PREDATOR)
-            .filter(n -> distance(position, n.position()) < packRadius)
-            .toList();
-
-        var nearbyPrey = neighbors.stream()
-            .filter(n -> n.content() instanceof EntityType && n.content() == EntityType.PREY)
-            .toList();
+        // Separate predators and prey in one pass, each list keeping the neighbours' id order.
+        var packMembers = new ArrayList<EnhancedBubble.EntityRecord>();
+        var nearbyPrey = new ArrayList<EnhancedBubble.EntityRecord>();
+        for (var n : neighbors) {
+            var content = n.content();
+            if (content == EntityType.PREY) {
+                nearbyPrey.add(n);
+            } else if (content == EntityType.PREDATOR && !n.id().equals(entityId)
+                       && distance(position, n.position()) < packRadius) {
+                packMembers.add(n);
+            }
+        }
 
         // Determine pack role and target
         PackRole role = determinePackRole(entityId, position, packMembers, nearbyPrey);
