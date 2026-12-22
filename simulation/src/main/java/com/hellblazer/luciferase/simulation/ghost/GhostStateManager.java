@@ -334,13 +334,31 @@ public class GhostStateManager {
     }
 
     /**
+     * The dead-reckoned position from the newest update alone, without the smoothing that
+     * {@link #getGhostPosition} applies for drawing. Use it to compare a ghost with the truth.
+     *
+     * @param entityId    Entity to get the estimate for
+     * @param currentTime Current simulation time (milliseconds)
+     * @return the estimate (clamped to bounds), or null if the ghost doesn't exist
+     */
+    public Point3f getGhostEstimate(StringEntityID entityId, long currentTime) {
+        var state = ghostStates.get(entityId);
+        if (state == null) {
+            return null;
+        }
+        return clampToBounds(deadReckoning.estimate(new GhostStateAdapter(state, entityId), currentTime));
+    }
+
+    /**
      * Tick ghost state on simulation step.
-     * Updates dead reckoning estimates and culls stale ghosts.
+     * Advances dead reckoning corrections by one frame and culls stale ghosts.
      *
      * @param currentTime Current simulation time (milliseconds)
      */
     public void tick(long currentTime) {
-        // Dead reckoning estimator handles prediction internally
+        // One tick is one frame of smoothing; reading a position does not advance it
+        deadReckoning.advanceFrame();
+
         // Delegate staleness detection to lifecycle state machine
 
         // Use the exact set of IDs the lifecycle just expired to target our removals,

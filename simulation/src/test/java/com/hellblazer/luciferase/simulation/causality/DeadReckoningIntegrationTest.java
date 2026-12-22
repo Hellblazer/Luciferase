@@ -142,8 +142,7 @@ class DeadReckoningIntegrationTest {
             if (estimator.hasActiveCorrection(new StringEntityID(entityId))) {
                 framesWithCorrection++;
             }
-            // Simulate frame advance (predict for next frame)
-            estimator.predict(updatedGhost, startTime + 200L + (frame * 16L));  // 16ms per frame ~60fps
+            estimator.advanceFrame();
         }
 
         assertEquals(DeadReckoningEstimator.CORRECTION_FRAMES, framesWithCorrection,
@@ -168,7 +167,9 @@ class DeadReckoningIntegrationTest {
         estimator.onAuthoritativeUpdate(updatedGhost, authoritativePosition);
 
         // Then: Correction per frame is clamped
+        estimator.advanceFrame();
         var predicted1 = estimator.predict(updatedGhost, startTime + 116L);  // First frame correction
+        estimator.advanceFrame();
         var predicted2 = estimator.predict(updatedGhost, startTime + 132L);  // Second frame correction
 
         var frameDelta = predicted2.distance(predicted1);

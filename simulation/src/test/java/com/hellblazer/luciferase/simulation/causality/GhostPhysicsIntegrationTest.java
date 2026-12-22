@@ -513,4 +513,41 @@ class GhostPhysicsIntegrationTest {
             }
         }
     }
+    /**
+     * While a correction is being smoothed in, the drawn position lags the estimate. The validator compares the
+     * estimate, so the lag is not reported as an error and a real error still is.
+     */
+    @Test
+    void testValidatorMeasuresTheEstimateNotTheSmoothedPosition() {
+        var clock = new com.hellblazer.luciferase.common.time.TestClock(1_000L);
+        ghostStateManager.setClock(clock);
+        validator.setClock(clock);
+        var entityId = new StringEntityID("corrected-entity");
+        transitionToGhostState(entityId);
+        var velocity = new Point3f(1, 0, 0);
+        ghostStateManager.updateGhost(sourceBubbleId, new EntityUpdateEvent(entityId, new Point3f(500, 100, 200),
+                                                                            velocity, 1_000L, 1L));
+        // 100 ms later the entity is 1 unit ahead of where the estimate had it
+        ghostStateManager.updateGhost(sourceBubbleId, new EntityUpdateEvent(entityId, new Point3f(501.1f, 100, 200),
+                                                                            velocity, 1_100L, 2L));
+        var expectedVelocity = new Vector3f(1, 0, 0);
+
+        for (int frame = 1; frame <= 6; frame++) {
+            var now = 1_100L + 10 * frame;
+            clock.setTime(now);
+            ghostStateManager.tick(now);
+            var truth = 501.1f + 0.01f * frame;
+
+            assertEquals(truth - 1f + 0.05f * frame, ghostStateManager.getGhostPosition(entityId, now).x, 1e-3f,
+                         "drawn, frame " + frame);
+            var report = validator.validateConsistency(entityId, new Point3f(truth, 100, 200), expectedVelocity);
+            assertEquals(0f, report.positionDelta(), 1e-3f, report.message());
+            assertTrue(report.positionValid(), report.message());
+
+            var wrong = validator.validateConsistency(entityId, new Point3f(truth + 0.2f, 100, 200), expectedVelocity);
+            assertEquals(0.2f, wrong.positionDelta(), 1e-3f, wrong.message());
+            assertFalse(wrong.positionValid(), wrong.message());
+        }
+    }
+
 }

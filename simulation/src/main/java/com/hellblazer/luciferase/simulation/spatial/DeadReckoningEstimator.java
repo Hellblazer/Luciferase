@@ -2,8 +2,6 @@ package com.hellblazer.luciferase.simulation.spatial;
 
 import com.hellblazer.luciferase.simulation.ghost.*;
 
-import com.hellblazer.luciferase.simulation.spatial.*;
-
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 
 import javax.vecmath.Point3f;
@@ -14,26 +12,37 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Dead reckoning estimator for smooth ghost entity position prediction.
  * <p>
- * Provides smooth animation between authoritative updates using:
- * - **Linear Prediction**: position + velocity × time
- * - **Smooth Correction**: Spread error over N frames when authoritative state arrives
- * - **Correction Clamping**: Max correction per frame to prevent jarring snaps
- * <p>
- * Algorithm:
+ * Two positions exist for a ghost:
+ * <ul>
+ *   <li>the <b>estimate</b>, {@code lastKnownPosition + velocity × (time - lastUpdateTime)}, from the newest
+ *       authoritative state alone ({@link #estimate}); and</li>
+ *   <li>the <b>drawn position</b>, the estimate less the correction still pending ({@link #predict}).</li>
+ * </ul>
+ * An authoritative update moves the estimate at once. The drawn position does not move with it: the difference
+ * becomes pending correction, which frames ({@link #advanceFrame}) consume.
  * <pre>
- * // Prediction phase (every frame)
- * predictedPosition = lastKnownPosition + velocity × (currentTime - lastUpdateTime)
+ * // on an authoritative update
+ * pending = pending + (authoritativePosition - previousEstimate(updateTime))
  *
- * // Correction phase (when authoritative update arrives)
- * error = authoritativePosition - predictedPosition
- * correctionPerFrame = error / CORRECTION_FRAMES
- * if (correctionPerFrame.length() > velocity.length() × MAX_CORRECTION_PER_FRAME)
- *     correctionPerFrame = clamp(correctionPerFrame, velocity.length() × MAX_CORRECTION_PER_FRAME)
+ * // on each frame
+ * step = pending / max(1, framesRemaining)          // framesRemaining starts at CORRECTION_FRAMES
+ * if (velocity is not zero and step.length() &gt; velocity.length() × MAX_CORRECTION_PER_FRAME)
+ *     step = clamp(step, velocity.length() × MAX_CORRECTION_PER_FRAME)
+ * pending = pending - step                          // carried until it is zero
  *
- * // Apply correction over next N frames
- * for (frame in 1..CORRECTION_FRAMES)
- *     position += correctionPerFrame
+ * // on each read
+ * drawn = estimate(time) - pending
  * </pre>
+ * A small error is gone after {@link #CORRECTION_FRAMES} frames. A larger one takes
+ * {@code error / (velocity.length() × MAX_CORRECTION_PER_FRAME)} frames, rounded up, and there is no distance at
+ * which the ghost jumps. A ghost that is not moving has no velocity to scale the clamp by, so its error is spread
+ * over {@link #CORRECTION_FRAMES} frames whatever its size.
+ * <p>
+ * The drawn position is continuous across an update read at the update's own time, and across any later time when
+ * the velocity did not change. When it did, a read after the update time also moves by the velocity change times
+ * the elapsed time.
+ * <p>
+ * Reads have no effect: two reads between two frames return the same position.
  * <p>
  * Performance targets:
  * - Prediction error < 10% of actual movement
@@ -41,7 +50,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * - Works with up to 200ms latency
  * - No visible jitter during normal operation
  * <p>
- * Thread-safe: All operations use concurrent data structures.
+ * Thread-safe: each ghost's state is one immutable value, replaced atomically.
  *
  * @author hal.hildebrand
  */
@@ -84,7 +93,8 @@ public class DeadReckoningEstimator {
      * Tracks ongoing error correction to smooth out prediction mismatches.
      *
      * @param totalError      Remaining error to correct
-     * @param framesRemaining Number of frames to spread correction over
+     * @param framesRemaining Number of frames to spread correction over; stays at 1 while the clamp holds the
+     *                        remainder back
      */
     public record CorrectionState(
         Vector3f totalError,
@@ -92,138 +102,114 @@ public class DeadReckoningEstimator {
     ) {
     }
 
-    // Prediction state per entity
-    private final Map<EntityID, PredictionState> predictions = new ConcurrentHashMap<>();
+    /** The newest authoritative state of a ghost and the correction still pending, or {@code null} when none is. */
+    private record Track(PredictionState prediction, CorrectionState correction) {
+    }
 
-    // Active correction state per entity
-    private final Map<EntityID, CorrectionState> corrections = new ConcurrentHashMap<>();
+    /** Errors below this are not smoothed: 1mm. */
+    private static final float NEGLIGIBLE_ERROR = 0.001f;
+
+    private final Map<EntityID, Track> tracks = new ConcurrentHashMap<>();
 
     /**
-     * Predict entity position at current time.
-     * <p>
-     * Uses linear extrapolation: position + velocity × Δt
-     * Applies smooth correction if active.
+     * The position to draw at the given time: the estimate less the correction still pending. Reading changes
+     * nothing; {@link #advanceFrame} moves the correction on.
      *
-     * @param ghost       Ghost entity to predict
+     * @param ghost         Ghost entity to predict
      * @param currentTimeMs Current time in milliseconds
-     * @return Predicted position (may include partial correction)
+     * @return the drawn position, or the ghost's own position when nothing has been heard about it
      */
     public Point3f predict(GhostEntity ghost, long currentTimeMs) {
-        var predictionState = predictions.get(ghost.id());
-
-        // No prediction state yet - return current position
-        if (predictionState == null) {
+        var track = tracks.get(ghost.id());
+        if (track == null) {
             return new Point3f(ghost.position());
         }
-
-        // Calculate time delta (convert ms to seconds)
-        long deltaMs = currentTimeMs - predictionState.timestamp();
-        float deltaSec = deltaMs / 1000f;
-
-        // Linear prediction: position + velocity × time
-        var predicted = new Point3f(predictionState.position());
-        var velocity = new Vector3f(predictionState.velocity());
-        predicted.scaleAdd(deltaSec, velocity, predicted);
-
-        // Apply smooth correction if active.
-        //
-        // The read-modify-write on `corrections` must be atomic: two concurrent
-        // predict() calls for the same entity (animation renderer + tick loop)
-        // would otherwise both observe the same CorrectionState, both consume the
-        // same frame, and the counter would advance by 2 with a double-applied
-        // correction (Luciferase-0frcy.55). We compute the next state atomically
-        // and capture what is still uncorrected after this frame.
-        float velocityMagnitude = velocity.length();
-        var uncorrected = new Vector3f[1];
-        corrections.compute(ghost.id(), (id, correction) -> {
-            if (correction == null || correction.framesRemaining() <= 0) {
-                return null;
-            }
-            // Calculate correction for this frame
-            var correctionThisFrame = new Vector3f(correction.totalError());
-            correctionThisFrame.scale(1f / correction.framesRemaining());
-
-            // Clamp correction to prevent jarring snaps
-            if (velocityMagnitude > 0.001f) {  // Avoid division by zero
-                float maxCorrection = velocityMagnitude * MAX_CORRECTION_PER_FRAME;
-                if (correctionThisFrame.length() > maxCorrection) {
-                    correctionThisFrame.normalize();
-                    correctionThisFrame.scale(maxCorrection);
-                }
-            }
-
-            // Update correction state for next frame
-            var remainingError = new Vector3f(correction.totalError());
-            remainingError.sub(correctionThisFrame);
-            uncorrected[0] = remainingError;
-
-            int newFramesRemaining = correction.framesRemaining() - 1;
-            if (newFramesRemaining > 0) {
-                return new CorrectionState(remainingError, newFramesRemaining);
-            }
-            // Cleanup correction state when complete
-            return null;
-        });
-
-        // `predicted` already stands on the authoritative state, so smoothing holds it back by the
-        // error not yet corrected. Adding the frame's share instead would push it past that state.
-        if (uncorrected[0] != null) {
-            predicted.sub(uncorrected[0]);
+        var drawn = extrapolate(track.prediction(), currentTimeMs);
+        if (track.correction() != null) {
+            drawn.sub(track.correction().totalError());
         }
+        return drawn;
+    }
 
-        return predicted;
+    /**
+     * The dead-reckoned position at the given time from the newest authoritative state alone, without the smoothing
+     * of {@link #predict}. This is the value to compare with the truth.
+     *
+     * @param ghost         Ghost entity to estimate
+     * @param currentTimeMs Current time in milliseconds
+     * @return the estimate, or the ghost's own position when nothing has been heard about it
+     */
+    public Point3f estimate(GhostEntity ghost, long currentTimeMs) {
+        var track = tracks.get(ghost.id());
+        return track == null ? new Point3f(ghost.position()) : extrapolate(track.prediction(), currentTimeMs);
+    }
+
+    /**
+     * Advance every pending correction by one frame. Call once per simulation tick.
+     */
+    public void advanceFrame() {
+        for (var id : tracks.keySet()) {
+            tracks.computeIfPresent(id, (key, track) -> advance(track));
+        }
     }
 
     /**
      * Handle authoritative position update.
      * <p>
-     * Calculates prediction error and initiates smooth correction
-     * over CORRECTION_FRAMES frames.
+     * Moves the estimate to the new state and adds the difference to the pending correction, so the drawn position
+     * carries on from where it was.
      *
      * @param ghost         Ghost entity that received update
      * @param authoritative Authoritative position from server
      */
     public void onAuthoritativeUpdate(GhostEntity ghost, Point3f authoritative) {
-        var lastPrediction = predictions.get(ghost.id());
+        var next = new PredictionState(new Point3f(authoritative), new Vector3f(ghost.velocity()), ghost.timestamp());
+        tracks.compute(ghost.id(), (id, track) -> {
+            // First update - nothing drawn yet, nothing to correct
+            if (track == null) {
+                return new Track(next, null);
+            }
+            var pending = new Vector3f();
+            pending.sub(authoritative, extrapolate(track.prediction(), next.timestamp()));
+            if (track.correction() != null) {
+                pending.add(track.correction().totalError());
+            }
+            var correction = pending.length() > NEGLIGIBLE_ERROR ? new CorrectionState(pending, CORRECTION_FRAMES)
+                                                                 : null;
+            return new Track(next, correction);
+        });
+    }
 
-        // First update - no prediction to correct
-        if (lastPrediction == null) {
-            predictions.put(ghost.id(),
-                new PredictionState(
-                    new Point3f(authoritative),
-                    new Vector3f(ghost.velocity()),
-                    ghost.timestamp()
-                ));
-            return;
+    private static Point3f extrapolate(PredictionState state, long timeMs) {
+        float deltaSec = (timeMs - state.timestamp()) / 1000f;
+        var position = new Point3f(state.position());
+        position.scaleAdd(deltaSec, state.velocity(), position);
+        return position;
+    }
+
+    private static Track advance(Track track) {
+        var correction = track.correction();
+        if (correction == null) {
+            return track;
+        }
+        var step = new Vector3f(correction.totalError());
+        step.scale(1f / correction.framesRemaining());
+
+        float speed = track.prediction().velocity().length();
+        if (speed > NEGLIGIBLE_ERROR) {
+            float maxStep = speed * MAX_CORRECTION_PER_FRAME;
+            if (step.length() > maxStep) {
+                step.normalize();
+                step.scale(maxStep);
+            }
         }
 
-        // Calculate what we would have predicted at this timestamp
-        long deltaMs = ghost.timestamp() - lastPrediction.timestamp();
-        float deltaSec = deltaMs / 1000f;
-
-        var wouldHavePredicted = new Point3f(lastPrediction.position());
-        wouldHavePredicted.scaleAdd(deltaSec, lastPrediction.velocity(), wouldHavePredicted);
-
-        // Calculate prediction error: authoritative - predicted
-        var error = new Vector3f();
-        error.sub(authoritative, wouldHavePredicted);
-
-        // Only start correction if there's meaningful error
-        if (error.length() > 0.001f) {  // 1mm threshold
-            corrections.put(ghost.id(),
-                new CorrectionState(
-                    new Vector3f(error),
-                    CORRECTION_FRAMES
-                ));
-        }
-
-        // Update prediction state with authoritative data
-        predictions.put(ghost.id(),
-            new PredictionState(
-                new Point3f(authoritative),
-                new Vector3f(ghost.velocity()),
-                ghost.timestamp()
-            ));
+        var remaining = new Vector3f(correction.totalError());
+        remaining.sub(step);
+        var next = remaining.length() > NEGLIGIBLE_ERROR
+                   ? new CorrectionState(remaining, Math.max(1, correction.framesRemaining() - 1))
+                   : null;
+        return new Track(track.prediction(), next);
     }
 
     /**
@@ -234,16 +220,14 @@ public class DeadReckoningEstimator {
      * @param entityId Entity to clear
      */
     public void clearEntity(EntityID entityId) {
-        predictions.remove(entityId);
-        corrections.remove(entityId);
+        tracks.remove(entityId);
     }
 
     /**
      * Clear all prediction and correction state.
      */
     public void clear() {
-        predictions.clear();
-        corrections.clear();
+        tracks.clear();
     }
 
     /**
@@ -252,7 +236,7 @@ public class DeadReckoningEstimator {
      * @return Entity count
      */
     public int getTrackedEntityCount() {
-        return predictions.size();
+        return tracks.size();
     }
 
     /**
@@ -262,13 +246,13 @@ public class DeadReckoningEstimator {
      * @return true if correction active
      */
     public boolean hasActiveCorrection(EntityID entityId) {
-        var correction = corrections.get(entityId);
-        return correction != null && correction.framesRemaining() > 0;
+        var track = tracks.get(entityId);
+        return track != null && track.correction() != null;
     }
 
     @Override
     public String toString() {
-        return String.format("DeadReckoningEstimator{tracked=%d, correcting=%d}",
-                            predictions.size(), corrections.size());
+        var correcting = tracks.values().stream().filter(t -> t.correction() != null).count();
+        return String.format("DeadReckoningEstimator{tracked=%d, correcting=%d}", tracks.size(), correcting);
     }
 }

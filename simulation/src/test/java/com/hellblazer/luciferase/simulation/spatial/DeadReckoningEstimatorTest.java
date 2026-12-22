@@ -226,8 +226,11 @@ class DeadReckoningEstimatorTest {
 
         // The ghost was drawn on the old line (10 * t), 0.3 behind. A third of that is made up on each frame,
         // and the third frame lands on the new line (1.3 + 10 * (t - 1.1)).
+        estimator.advanceFrame();
         assertEquals(1.46f - 0.2f, estimator.predict(ghost2, 1116L).x, 1e-4f, "frame 1: 1/3 corrected");
+        estimator.advanceFrame();
         assertEquals(1.63f - 0.1f, estimator.predict(ghost2, 1133L).x, 1e-4f, "frame 2: 2/3 corrected");
+        estimator.advanceFrame();
         assertEquals(1.80f, estimator.predict(ghost2, 1150L).x, 1e-4f, "frame 3: on the new line");
     }
 
@@ -251,6 +254,7 @@ class DeadReckoningEstimatorTest {
         estimator.onAuthoritativeUpdate(ghost2, ghost2.position());
 
         // Predict one frame later at t=1116 (16ms, one frame at 60fps)
+        estimator.advanceFrame();
         var predicted = estimator.predict(ghost2, 1116L);
 
         // The old line is at 1.16 here and the new one at 5.16. One frame moves at most 5% of the velocity
@@ -366,9 +370,9 @@ class DeadReckoningEstimatorTest {
         estimator.onAuthoritativeUpdate(ghost2, ghost2.position());
 
         // Apply corrections for 3 frames (16ms each at 60fps)
-        estimator.predict(ghost2, 1116L);  // Frame 1
-        estimator.predict(ghost2, 1133L);  // Frame 2
-        estimator.predict(ghost2, 1150L);  // Frame 3
+        estimator.advanceFrame();
+        estimator.advanceFrame();
+        estimator.advanceFrame();
 
         // After 3 frames, correction should be complete or nearly complete
         assertFalse(estimator.hasActiveCorrection(ghost2.id()),
@@ -483,97 +487,182 @@ class DeadReckoningEstimatorTest {
         assertEquals(new Point3f(10.2f, 5, 0), predicted, "100 ms at 2 units a second, with no correction");
     }
 
+    /** A clamped correction is carried until it is used up: 10 units at 0.05 a frame takes 200 frames. */
+    @Test
+    void testClampedCorrectionIsCarriedUntilUsedUp() {
+        var v = new Vector3f(1, 0, 0);
+        estimator.onAuthoritativeUpdate(new TestGhostEntity("e1", new Point3f(0, 0, 0), v, 1000L), new Point3f(0, 0, 0));
+        var update = new TestGhostEntity("e1", new Point3f(10.1f, 0, 0), v, 1100L);
+        estimator.onAuthoritativeUpdate(update, update.position());
+
+        assertEquals(0.1f, estimator.predict(update, 1100L).x, 1e-3f, "still where it was drawn");
+        for (int frame = 1; frame <= 200; frame++) {
+            assertTrue(estimator.hasActiveCorrection(update.id()), "frame " + frame);
+            estimator.advanceFrame();
+            assertEquals(0.1f + 0.05f * frame, estimator.predict(update, 1100L).x, 1e-3f, "frame " + frame);
+        }
+        assertFalse(estimator.hasActiveCorrection(update.id()));
+        estimator.advanceFrame();
+        assertEquals(10.1f, estimator.predict(update, 1100L).x, 1e-4f);
+    }
+
+    /** An update that arrives in the middle of a correction leaves the drawn position where it was. */
+    @Test
+    void testUpdateMidCorrectionStartsFromTheDrawnPosition() {
+        var still = new Vector3f(0, 0, 0);
+        estimator.onAuthoritativeUpdate(new TestGhostEntity("e1", new Point3f(10, 0, 0), still, 1000L),
+                                        new Point3f(10, 0, 0));
+        var second = new TestGhostEntity("e1", new Point3f(20, 0, 0), still, 1100L);
+        estimator.onAuthoritativeUpdate(second, second.position());
+        estimator.advanceFrame();
+        assertEquals(13.333333f, estimator.predict(second, 1100L).x, 1e-4f);
+
+        var third = new TestGhostEntity("e1", new Point3f(30, 0, 0), still, 1200L);
+        estimator.onAuthoritativeUpdate(third, third.position());
+
+        assertEquals(13.333333f, estimator.predict(third, 1200L).x, 1e-4f, "no jump on the update");
+        for (var expected : new float[] { 18.888889f, 24.444445f, 30f, 30f, 30f, 30f }) {
+            estimator.advanceFrame();
+            assertEquals(expected, estimator.predict(third, 1200L).x, 1e-4f);
+        }
+    }
+
+    /** The same while moving, with the update stamped before the time it is next drawn. */
+    @Test
+    void testUpdateMidCorrectionWhileMovingIsContinuous() {
+        var v = new Vector3f(10, 0, 0);
+        estimator.onAuthoritativeUpdate(new TestGhostEntity("e1", new Point3f(0, 0, 0), v, 1000L), new Point3f(0, 0, 0));
+        var second = new TestGhostEntity("e1", new Point3f(3, 0, 0), v, 1100L);    // 2 ahead of the line
+        estimator.onAuthoritativeUpdate(second, second.position());
+        estimator.advanceFrame();                                                  // 0.5, the clamp
+        var drawn = estimator.predict(second, 1250L).x;
+        assertEquals(3f + 1.5f - 1.5f, drawn, 1e-4f);
+
+        var third = new TestGhostEntity("e1", new Point3f(5, 0, 0), v, 1200L);    // 1 ahead again
+        estimator.onAuthoritativeUpdate(third, third.position());
+
+        assertEquals(drawn, estimator.predict(third, 1250L).x, 1e-4f, "no jump on the update");
+        // 2.5 pending, taken 0.5 a frame
+        for (int frame = 1; frame <= 6; frame++) {
+            estimator.advanceFrame();
+            assertEquals(5.5f - Math.max(0f, 2.5f - 0.5f * frame), estimator.predict(third, 1250L).x, 1e-4f,
+                         "frame " + frame);
+        }
+    }
+
+    /** No frame moves the drawn position further than 5% of the velocity towards the estimate. */
+    @Test
+    void testEveryFrameRespectsTheClamp() {
+        var v = new Vector3f(10, 0, 0);
+        estimator.onAuthoritativeUpdate(new TestGhostEntity("e1", new Point3f(0, 0, 0), v, 1000L), new Point3f(0, 0, 0));
+        var update = new TestGhostEntity("e1", new Point3f(5, 0, 0), v, 1100L);
+        estimator.onAuthoritativeUpdate(update, update.position());
+
+        assertEquals(1.0f, estimator.predict(update, 1100L).x, 1e-4f);
+        for (var expected : new float[] { 1.5f, 2f, 2.5f, 3f, 3.5f, 4f, 4.5f, 5f, 5f }) {
+            estimator.advanceFrame();
+            assertEquals(expected, estimator.predict(update, 1100L).x, 1e-4f);
+        }
+    }
+
+    /** Reading moves nothing; only a frame does, once. */
+    @Test
+    void testReadingDoesNotAdvanceTheCorrection() {
+        var v = new Vector3f(10, 0, 0);
+        estimator.onAuthoritativeUpdate(new TestGhostEntity("e1", new Point3f(0, 0, 0), v, 1000L), new Point3f(0, 0, 0));
+        var update = new TestGhostEntity("e1", new Point3f(5, 0, 0), v, 1100L);
+        estimator.onAuthoritativeUpdate(update, update.position());
+
+        for (int read = 0; read < 10; read++) {
+            assertEquals(1.0f, estimator.predict(update, 1100L).x, 1e-4f);
+        }
+        for (int frame = 1; frame <= 6; frame++) {
+            estimator.advanceFrame();
+            var first = estimator.predict(update, 1100L);
+            assertEquals(1.0f + 0.5f * frame, first.x, 1e-4f, "frame " + frame);
+            assertEquals(first, estimator.predict(update, 1100L), "a second read in the frame");
+            assertEquals(5f, estimator.estimate(update, 1100L).x, 1e-4f, "the estimate is not smoothed");
+        }
+    }
+
     /**
-     * Luciferase-0frcy.55: predict() must perform its correction-state
-     * read-modify-write atomically. With the non-atomic get/put, concurrent
-     * predict() calls for the same entity over-consume the correction: each
-     * caller observes the same CorrectionState and the framesRemaining counter
-     * is decremented more than once per logical frame, so an active correction
-     * is reported finished after fewer total predict() calls than there are
-     * correction frames. We drive a large authoritative error so a correction
-     * is active, then hammer predict() concurrently and require that the
-     * correction is consumed in EXACTLY CORRECTION_FRAMES logical advances:
-     * after fewer calls than that it must still be active, and it must
-     * eventually clear. The atomic compute() path makes the consumption count
-     * deterministic regardless of thread interleaving.
+     * Luciferase-0frcy.55: a frame is consumed once, by {@code advanceFrame}. Reads consume none, and the number of
+     * frames a correction takes is fixed by its size: a third of it per frame, or the clamp.
      */
     @Test
     void testCorrectionConsumedInExactlyCorrectionFramesCalls() {
-        // Deterministic contract: a fresh active correction must take EXACTLY
-        // CORRECTION_FRAMES sequential predict() calls to fully consume — one
-        // frame per call. A non-atomic RMW that lost updates (or double-consumed)
-        // would clear it in fewer calls (Luciferase-0frcy.55).
-        int frames = DeadReckoningEstimator.CORRECTION_FRAMES;
+        assertEquals(DeadReckoningEstimator.CORRECTION_FRAMES, framesToConsume(12f),
+                     "12 units at 100 a second: 4 a frame is under the clamp of 5");
+        assertEquals(80, framesToConsume(400f), "400 units at 5 a frame");
+    }
+
+    private int framesToConsume(float error) {
         var est = new DeadReckoningEstimator();
         var seed = new TestGhostEntity("g", new Point3f(0, 0, 0), new Vector3f(100, 0, 0), 0L);
         est.onAuthoritativeUpdate(seed, new Point3f(0, 0, 0));
         var updated = new TestGhostEntity("g", new Point3f(0, 0, 0), new Vector3f(100, 0, 0), 1000L);
-        est.onAuthoritativeUpdate(updated, new Point3f(500, 0, 0));
+        est.onAuthoritativeUpdate(updated, new Point3f(100f + error, 0, 0));
 
-        int calls = 0;
-        while (est.hasActiveCorrection(updated.id()) && calls < frames * 4) {
+        int frames = 0;
+        while (est.hasActiveCorrection(updated.id()) && frames < 1000) {
             est.predict(updated, 1000L);
-            calls++;
+            est.advanceFrame();
+            frames++;
         }
-        assertEquals(frames, calls,
-            "Correction must consume exactly CORRECTION_FRAMES frames, one per predict() call");
+        return frames;
     }
 
     /**
-     * Concurrency stress companion for Luciferase-0frcy.55 — see the deterministic
-     * contract test above. Hammers predict() concurrently; the atomic compute()
-     * path must leave the correction fully and cleanly consumed.
+     * Concurrency companion: reads from several threads consume nothing, and concurrent {@code advanceFrame} calls
+     * consume one frame each.
      */
     @Test
     void testConcurrentPredictDoesNotOverConsumeCorrection() throws InterruptedException {
-        int frames = DeadReckoningEstimator.CORRECTION_FRAMES;
-        // Run the race many times to surface the lost-update under contention.
-        for (int trial = 0; trial < 50; trial++) {
-            var est = new DeadReckoningEstimator();
-            var id = "ghost-" + trial;
-            // Seed prediction state with a non-trivial velocity (so clamping does
-            // not zero the correction) at t=0.
-            var seed = new TestGhostEntity(id, new Point3f(0, 0, 0), new Vector3f(100, 0, 0), 0L);
-            est.onAuthoritativeUpdate(seed, new Point3f(0, 0, 0));
-            // Authoritative update arriving with a large position error -> active correction.
-            var updated = new TestGhostEntity(id, new Point3f(0, 0, 0), new Vector3f(100, 0, 0), 1000L);
-            est.onAuthoritativeUpdate(updated, new Point3f(500, 0, 0));
+        var est = new DeadReckoningEstimator();
+        var seed = new TestGhostEntity("g", new Point3f(0, 0, 0), new Vector3f(100, 0, 0), 0L);
+        est.onAuthoritativeUpdate(seed, new Point3f(0, 0, 0));
+        var updated = new TestGhostEntity("g", new Point3f(0, 0, 0), new Vector3f(100, 0, 0), 1000L);
+        est.onAuthoritativeUpdate(updated, new Point3f(500, 0, 0));        // 400 units, 80 frames
 
-            assertTrue(est.hasActiveCorrection(updated.id()),
-                "Correction must be active before consumption");
-
-            // Fire 2 concurrent predict() calls (same logical frame). If the RMW
-            // were non-atomic both would consume the same frame, advancing the
-            // counter by 2. With atomic compute() the two calls serialize and
-            // consume exactly 2 frames total.
-            int concurrentCallers = 2;
-            for (int consumed = 0; consumed < frames; consumed += concurrentCallers) {
-                var latch = new java.util.concurrent.CountDownLatch(1);
-                var threads = new Thread[concurrentCallers];
-                for (int t = 0; t < concurrentCallers; t++) {
-                    threads[t] = new Thread(() -> {
-                        try {
-                            latch.await();
-                        } catch (InterruptedException ignored) {
-                            Thread.currentThread().interrupt();
-                        }
-                        est.predict(updated, 1000L);
-                    });
-                    threads[t].start();
-                }
-                latch.countDown();
-                for (var th : threads) {
-                    th.join(60_000);
-                    assertFalse(th.isAlive(), "thread did not finish");
-                }
+        inTwoThreads(() -> {
+            for (int i = 0; i < 100; i++) {
+                est.predict(updated, 1000L);
             }
+        });
+        assertEquals(100f, est.predict(updated, 1000L).x, 1e-3f, "reads consumed nothing");
 
-            // After exactly `frames` logical advances (frames/concurrentCallers
-            // rounds of concurrentCallers calls), the correction must be fully
-            // consumed — never left active (which would mean a frame was skipped
-            // by a double-consume) — and predict must remain side-effect-stable.
-            assertFalse(est.hasActiveCorrection(updated.id()),
-                "Correction must be fully consumed without double-counting (trial " + trial + ")");
+        inTwoThreads(() -> {
+            for (int i = 0; i < 39; i++) {
+                est.advanceFrame();
+            }
+        });
+        assertEquals(100f + 78 * 5f, est.predict(updated, 1000L).x, 1e-2f);
+        assertTrue(est.hasActiveCorrection(updated.id()));
+        est.advanceFrame();
+        est.advanceFrame();
+        assertFalse(est.hasActiveCorrection(updated.id()));
+    }
+
+    private static void inTwoThreads(Runnable work) throws InterruptedException {
+        var failures = new java.util.concurrent.ConcurrentLinkedQueue<Throwable>();
+        var latch = new java.util.concurrent.CountDownLatch(1);
+        var threads = new Thread[2];
+        for (int t = 0; t < threads.length; t++) {
+            threads[t] = new Thread(() -> {
+                try {
+                    assertTrue(latch.await(60, java.util.concurrent.TimeUnit.SECONDS));
+                    work.run();
+                } catch (Throwable e) {
+                    failures.add(e);
+                }
+            });
+            threads[t].start();
         }
+        latch.countDown();
+        for (var thread : threads) {
+            thread.join(60_000);
+            assertFalse(thread.isAlive(), "thread did not finish");
+        }
+        assertEquals(java.util.List.of(), java.util.List.copyOf(failures));
     }
 }
