@@ -264,14 +264,33 @@ class PredatorPreyGridPlaybackTest {
     }
 
     /**
-     * A frame is sent when it is published, not at the stream timer's next 33 ms turn: 30 frames, each published once the
-     * one before has arrived, take 30 timer turns (about a second) if only the timer sends them.
+     * A frame is sent when it is published, not at the stream timer's next turn. The timer here runs once a minute, and
+     * its one run at connect can carry at most the first frame, so frames 2 to 30 can only have been sent by the
+     * publish; with the timer alone the wait for the second would pass its 10 second deadline. No wall-clock bound: a
+     * bound of 500 ms for 30 frames failed on hellmini at 638 ms (weekly-performance run 51034510457, 2026-12-22).
+     * {@link #publishedFramesArriveWellAheadOfTheStreamTimer} holds the bound on how soon.
+     */
+    @Test
+    void aPublishedFrameIsSentWithoutWaitingForTheStreamTimer() throws Exception {
+        publishThirtyFrames(60_000L);
+    }
+
+    /**
+     * The send at publish is prompt, not merely within the 10 second wait: with a 200 ms stream timer, 30 frames each
+     * published once the one before has arrived need 29 timer turns, 5.8 seconds, if the timer sends them, and must
+     * arrive in under half of that. They took 638 ms on hellmini with the default timer.
      */
     @Test
     @org.junit.jupiter.api.Tag("performance")
-    void aPublishedFrameIsSentWithoutWaitingForTheStreamTimer() throws Exception {
+    void publishedFramesArriveWellAheadOfTheStreamTimer() throws Exception {
+        long millis = publishThirtyFrames(200L);
+        assertTrue(millis < 2_900, "30 frames took " + millis + " ms; a 200 ms stream timer alone needs 5800");
+    }
+
+    /** Publishes 30 frames, each once the one before has arrived, and returns the milliseconds from the 2nd to the 30th. */
+    private static long publishThirtyFrames(long streamIntervalMs) throws Exception {
         var frames = new ConcurrentLinkedQueue<String>();
-        var server = new MultiBubbleVisualizationServer(0);
+        var server = new MultiBubbleVisualizationServer(0, streamIntervalMs);
         try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
             PredatorPreyGridDemo.wire(sim, server, 1);
             server.start();
@@ -283,18 +302,22 @@ class PredatorPreyGridPlaybackTest {
                 sim.tick();
                 awaitTicks(frames, 1);
                 long t0 = System.nanoTime();
-                for (int i = 2; i <= 31; i++) {
+                for (int i = 2; i <= 30; i++) {
                     sim.tick();
                     awaitTicks(frames, i);
                 }
-                long millis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
-                assertTrue(millis < 500, "30 frames took " + millis + " ms; the stream timer alone needs about 990");
+                return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
             } finally {
                 ws.abort();
             }
         } finally {
             server.stop();
         }
+    }
+
+    @Test
+    void aStreamIntervalBelowOneIsRefused() {
+        assertThrows(IllegalArgumentException.class, () -> new MultiBubbleVisualizationServer(0, 0L));
     }
 
     @Test

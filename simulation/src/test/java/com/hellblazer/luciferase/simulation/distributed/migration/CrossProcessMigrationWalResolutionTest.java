@@ -339,6 +339,8 @@ class CrossProcessMigrationWalResolutionTest {
         assertEquals(1, orphaned.size(), "the removal may have happened: the tombstone says so");
         assertTrue(orphaned.getFirst().reason().startsWith("INTERNAL_ERROR"));
 
+        assertFalse(migration.isEntityLocked(ENTITY), "the entity lock is free");
+
         // the entity can be migrated again: the lock was released
         var retry = await(migration.migrate(ENTITY, source, dest));
         assertTrue(retry.success(), retry.reason());
@@ -369,6 +371,7 @@ class CrossProcessMigrationWalResolutionTest {
         assertTrue(source.holds(ENTITY), "nothing moved");
         assertTrue(wal.loadIncomplete().isEmpty());
         assertEquals(0, migration.getActiveEntityCount());
+        assertFalse(migration.isEntityLocked(ENTITY), "the entity lock is free");
 
         var retry = await(migration.migrate(ENTITY, source, dest));
         assertTrue(retry.success(), "the lock was released: " + retry.reason());
