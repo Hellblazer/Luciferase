@@ -20,6 +20,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static com.hellblazer.luciferase.lucien.balancing.fault.RecoveryAssertions.assertRecovered;
 
 /**
  * Tests for CascadingRecoveryImpl.
@@ -87,7 +88,7 @@ class CascadingRecoveryExecutorTest {
 
         var result = recovery.recover(partitionId, handler).get(10, TimeUnit.SECONDS);
 
-        assertTrue(result.success(), "recovery must succeed via FULL_REBUILD");
+        assertRecovered(result, "recovery must succeed via FULL_REBUILD");
         assertTrue(result.statusMessage().contains("full rebuild") || result.statusMessage().contains("Level 3"),
                    "success message must mention full rebuild, got: " + result.statusMessage());
         assertEquals(EnumSet.allOf(CascadingRecoveryImpl.RecoveryLevel.class), levelsAttempted,
@@ -117,7 +118,7 @@ class CascadingRecoveryExecutorTest {
 
         var result = recovery.recover(partitionId, handler).get(10, TimeUnit.SECONDS);
 
-        assertTrue(result.success(), "recovery must succeed via STATE_TRANSFER");
+        assertRecovered(result, "recovery must succeed via STATE_TRANSFER");
         assertTrue(result.statusMessage().contains("state transfer") || result.statusMessage().contains("Level 2"),
                    "must succeed at Level 2: " + result.statusMessage());
         assertTrue(levelsAttempted.contains(CascadingRecoveryImpl.RecoveryLevel.BARRIER), "BARRIER must be attempted");
@@ -177,7 +178,7 @@ class CascadingRecoveryExecutorTest {
 
         var result = recovery.recover(partitionId, handler).get(10, TimeUnit.SECONDS);
 
-        assertTrue(result.success(), "recovery must succeed at STATE_TRANSFER after BARRIER retries");
+        assertRecovered(result, "recovery must succeed at STATE_TRANSFER after BARRIER retries");
         assertEquals(2, barrierCallCount.get(),
                      "BARRIER verifyRecovery called exactly 2 times (maxRecoveryRetries=2), "
                      + "proving retry/backoff loop ran >1 attempt (Luciferase-7wzml.11)");
@@ -197,7 +198,7 @@ class CascadingRecoveryExecutorTest {
 
         var result = recovery.recover(partitionId, handler).get(10, TimeUnit.SECONDS);
 
-        assertTrue(result.success(), "default: BARRIER must succeed on first attempt");
+        assertRecovered(result, "default: BARRIER must succeed on first attempt");
         assertTrue(result.statusMessage().contains("barrier") || result.statusMessage().contains("Level 1"),
                    "must succeed at Level 1: " + result.statusMessage());
         assertEquals(1, handler.getCallCount("markHealthy"), "markHealthy called exactly once");

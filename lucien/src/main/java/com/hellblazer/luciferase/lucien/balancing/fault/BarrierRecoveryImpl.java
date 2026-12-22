@@ -148,7 +148,7 @@ public final class BarrierRecoveryImpl implements PartitionRecovery {
 
         var startTime = clock.currentTimeMillis();
 
-        return CompletableFuture.supplyAsync(() -> {
+        return RecoveryTask.supplyAsync(executor, () -> {
             try {
                 return executeRecoveryWithRetries(partitionId, handler, startTime);
             } catch (Exception e) {
@@ -166,7 +166,7 @@ public final class BarrierRecoveryImpl implements PartitionRecovery {
                     e
                 );
             }
-        }, executor);
+        });
     }
 
     private RecoveryResult executeRecoveryWithRetries(

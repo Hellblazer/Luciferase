@@ -1,5 +1,6 @@
 package com.hellblazer.luciferase.lucien.balancing.fault;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -21,11 +22,19 @@ class Phase43RecoveryIntegrationTest {
 
     private PartitionTopology topology;
     private FaultHandler handler;
+    private InterruptibleRecovery interruptible;
 
     @BeforeEach
     void setUp() {
         topology = new InMemoryPartitionTopology();
         handler = new SimpleFaultHandler(FaultConfiguration.defaultConfig());
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (interruptible != null) {
+            interruptible.close();
+        }
     }
 
     @Test
@@ -87,6 +96,7 @@ class Phase43RecoveryIntegrationTest {
         topology.register(partitionId, 0);
 
         var recovery = new InterruptibleRecovery(partitionId, topology);
+        interruptible = recovery;
 
         // Track phase transitions
         var phases = new ArrayList<RecoveryPhase>();
@@ -318,9 +328,18 @@ class Phase43RecoveryIntegrationTest {
             assertTrue(started.await(60, TimeUnit.SECONDS), "recovery should start");
         }
 
-        public void interrupt() {
-            executingThread.interrupt();
-            executor.shutdown();
+        /** Interrupts the recovery thread once it is running; the executor ends with it. */
+        public void interrupt() throws InterruptedException {
+            try {
+                awaitStarted();
+                executingThread.interrupt();
+            } finally {
+                executor.shutdown();
+            }
+        }
+
+        public void close() {
+            executor.shutdownNow();
         }
     }
 

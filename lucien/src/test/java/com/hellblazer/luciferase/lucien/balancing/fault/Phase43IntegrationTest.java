@@ -36,6 +36,7 @@ class Phase43IntegrationTest {
 
     private IntegrationTestFixture fixture;
     private TestClock testClock;
+    private InterruptibleRecovery interruptible;
 
     @BeforeEach
     void setUp() {
@@ -46,6 +47,9 @@ class Phase43IntegrationTest {
 
     @AfterEach
     void tearDown() {
+        if (interruptible != null) {
+            interruptible.close();
+        }
         if (fixture != null && !fixture.isCleanedUp()) {
             fixture.tearDown();
         }
@@ -212,7 +216,9 @@ class Phase43IntegrationTest {
 
         // At least one should succeed
         if (!(result1.success() || result2.success())) {
-            assertRecovered(result1, "At least one concurrent recovery should succeed (first result)");
+            fail("At least one concurrent recovery should succeed; first: [" + result1.statusMessage() + ", cause "
+                 + result1.failureReason() + "], second: [" + result2.statusMessage() + ", cause "
+                 + result2.failureReason() + "]", result1.failureReason());
         }
 
         // And: Both should have attempted recovery
@@ -253,6 +259,7 @@ class Phase43IntegrationTest {
 
         // Use a recovery coordinator that blocks during recovery
         var recovery = new InterruptibleRecovery(failedPartition, topology);
+        interruptible = recovery;
 
         var phases = new CopyOnWriteArrayList<RecoveryPhase>();
         recovery.subscribe(phases::add);
@@ -522,9 +529,18 @@ class Phase43IntegrationTest {
             assertTrue(started.await(60, TimeUnit.SECONDS), "recovery should start");
         }
 
-        public void interrupt() {
-            executingThread.interrupt();
-            executor.shutdown();
+        /** Interrupts the recovery thread once it is running; the executor ends with it. */
+        public void interrupt() throws InterruptedException {
+            try {
+                awaitStarted();
+                executingThread.interrupt();
+            } finally {
+                executor.shutdown();
+            }
+        }
+
+        public void close() {
+            executor.shutdownNow();
         }
     }
 

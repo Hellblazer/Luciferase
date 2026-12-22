@@ -102,9 +102,14 @@ public class DefaultPartitionRecovery implements PartitionRecovery {
      * Create recovery coordinator that runs its recoveries on the given executor.
      * <p>
      * Without an executor they run on the common pool. An executor of your own gives a recovery a thread of its own,
-     * so an interrupt aimed at it cannot reach unrelated work, and a test can control where it runs. Whichever
-     * executor runs it, the recovery drops a stale interrupt flag when it starts and clears the flag when it ends
-     * (see {@link RecoveryTask}); an interrupt while it runs ends it as failed with an "interrupted" message.
+     * so an interrupt aimed at it cannot reach unrelated work, and a test can control where it runs.
+     * <p>
+     * Interrupt contract (see {@link RecoveryTask}): the interrupt flag of the thread that runs the recovery ends it as
+     * failed with an "interrupted" message, whether it is set before the recovery starts or while it sleeps between
+     * phases. On a {@link java.util.concurrent.ForkJoinPool} worker, whose flag can outlive a task, a flag found at
+     * entry is dropped (and logged at WARN) and the flag is cleared when the recovery ends. On any other thread the
+     * flag is left alone: an executor that runs the task inline or was stopped with {@code shutdownNow} gets a failed
+     * recovery, and the flag stays set for its owner.
      *
      * @param partitionId partition to recover
      * @param topology partition topology for rank mapping
@@ -154,6 +159,13 @@ public class DefaultPartitionRecovery implements PartitionRecovery {
         return this;
     }
 
+    /**
+     * Run the simulated recovery asynchronously on this instance's executor.
+     * <p>
+     * Cancelling the returned future does not stop the recovery: the phase machine runs on to COMPLETE or FAILED and
+     * the phase listeners fire. Only an interrupt of the thread that runs it ends it early, and only at one of its
+     * sleeps between phases: an interrupt that arrives elsewhere is not observed until the next sleep.
+     */
     @Override
     public CompletableFuture<RecoveryResult> recover(UUID partitionId, FaultHandler handler) {
         if (partitionId == null) {
