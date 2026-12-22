@@ -26,7 +26,7 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * // on each frame
  * step = pending / max(1, framesRemaining)          // framesRemaining starts at CORRECTION_FRAMES
- * if (velocity is not zero and step.length() &gt; velocity.length() × MAX_CORRECTION_PER_FRAME)
+ * if (velocity.length() &gt; 0.001 and step.length() &gt; velocity.length() × MAX_CORRECTION_PER_FRAME)
  *     step = clamp(step, velocity.length() × MAX_CORRECTION_PER_FRAME)
  * pending = pending - step                          // carried until it is zero
  *
@@ -35,8 +35,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * </pre>
  * A small error is gone after {@link #CORRECTION_FRAMES} frames. A larger one takes
  * {@code error / (velocity.length() × MAX_CORRECTION_PER_FRAME)} frames, rounded up, and there is no distance at
- * which the ghost jumps. A ghost that is not moving has no velocity to scale the clamp by, so its error is spread
- * over {@link #CORRECTION_FRAMES} frames whatever its size.
+ * which the ghost jumps. A ghost at 0.001 units a second or less is not clamped, so its error is spread over
+ * {@link #CORRECTION_FRAMES} frames whatever its size.
  * <p>
  * The drawn position is continuous across an update read at the update's own time, and across any later time when
  * the velocity did not change. When it did, a read after the update time also moves by the velocity change times
