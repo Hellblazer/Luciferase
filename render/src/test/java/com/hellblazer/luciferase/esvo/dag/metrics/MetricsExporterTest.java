@@ -315,4 +315,41 @@ class MetricsExporterTest {
         assertTrue(lines.get(1).contains("200")); // New data
         assertFalse(lines.get(1).contains("100")); // Old data gone
     }
+    /** CSV and JSON numbers have a decimal point whatever the default locale is. */
+    @Test
+    void testExportsUseADecimalPointUnderACommaLocale() throws Exception {
+        var compression = new CompressionMetrics(100, 500, 10, 50, Duration.ofMillis(123), 0L);
+        var collector = new CacheMetricsCollector();
+        collector.recordHit();
+        collector.recordHit();
+        collector.recordMiss();
+
+        var written = new java.util.HashMap<String, String>();
+        var previous = java.util.Locale.getDefault();
+        try {
+            java.util.Locale.setDefault(java.util.Locale.GERMANY);
+            for (var format : FileMetricsExporter.Format.values()) {
+                var compressionFile = tempDir.resolve("compression." + format);
+                var exporter = new FileMetricsExporter(compressionFile, format);
+                exporter.exportCompression(compression);
+                exporter.close();
+                written.put("compression " + format, Files.readString(compressionFile));
+
+                var cacheFile = tempDir.resolve("cache." + format);
+                exporter = new FileMetricsExporter(cacheFile, format);
+                exporter.exportCache(collector.getMetrics());
+                exporter.close();
+                written.put("cache " + format, Files.readString(cacheFile));
+            }
+        } finally {
+            java.util.Locale.setDefault(previous);
+        }
+
+        assertEquals("0,500,100,10,50,5.00,80.00,3200,123", written.get("compression CSV").split("\n")[1]);
+        assertEquals("2,1,0,0.6667", written.get("cache CSV").split("\n")[1]);
+        var json = written.get("compression JSON");
+        assertTrue(json.contains("\"compressionRatio\": 5.00,"), json);
+        assertTrue(json.contains("\"compressionPercent\": 80.00,"), json);
+        assertTrue(written.get("cache JSON").contains("\"hitRate\": 0.6667"), written.get("cache JSON"));
+    }
 }

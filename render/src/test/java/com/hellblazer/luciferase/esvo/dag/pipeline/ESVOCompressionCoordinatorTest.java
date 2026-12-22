@@ -97,7 +97,7 @@ class ESVOCompressionCoordinatorTest {
         var data = coordinator.getOctreeData("octree1");
 
         // Then: Returns original data (wrapped as CompressibleOctreeData)
-        assertNotNull(data);
+        assertSame(mockScene.get("octree1"), data);
     }
 
     @Test

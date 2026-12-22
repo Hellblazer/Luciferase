@@ -105,7 +105,6 @@ class DAGPipelineAdapterTest {
         var metrics = capturedMetrics.get();
         assertNotNull(metrics);
         assertTrue(metrics.compressionRatio() >= 1.0f);
-        assertTrue(metrics.buildTime().toMillis() >= 0);
     }
 
     @Test
@@ -120,7 +119,8 @@ class DAGPipelineAdapterTest {
         assertNotNull(estimate);
         assertTrue(estimate.estimatedCompressionRatio() >= 1.0f);
         assertTrue(estimate.estimatedUniqueNodeCount() > 0);
-        assertTrue(estimate.estimatedMemorySaved() >= 0);
+        // 8 bytes for each node the estimate takes to be a duplicate
+        assertEquals((testOctree.nodeCount() - estimate.estimatedUniqueNodeCount()) * 8L, estimate.estimatedMemorySaved());
     }
 
     @Test
@@ -142,7 +142,7 @@ class DAGPipelineAdapterTest {
         // Given: Adapter with WARN policy and tiny budget
         var config = CompressionConfiguration.builder()
             .memoryPolicy(MemoryPolicy.WARN)
-            .memoryBudgetBytes(10L)
+            .memoryBudgetBytes(1L) // the one-node source is estimated at 8 bytes
             .build();
         var adapter = new DAGPipelineAdapter(config);
 
@@ -150,7 +150,7 @@ class DAGPipelineAdapterTest {
         var result = assertDoesNotThrow(() -> adapter.compress(testOctree));
 
         // Then: Compression succeeds despite budget exceeded
-        assertNotNull(result);
+        assertInstanceOf(DAGOctreeData.class, result, "WARN compresses although the budget is exceeded");
     }
 
     @Test
@@ -158,7 +158,7 @@ class DAGPipelineAdapterTest {
         // Given: Adapter with ADAPTIVE policy and tiny budget
         var config = CompressionConfiguration.builder()
             .memoryPolicy(MemoryPolicy.ADAPTIVE)
-            .memoryBudgetBytes(10L)
+            .memoryBudgetBytes(1L) // the one-node source is estimated at 8 bytes
             .build();
         var adapter = new DAGPipelineAdapter(config);
 
@@ -167,7 +167,7 @@ class DAGPipelineAdapterTest {
 
         // Then: Returns original data (compression skipped)
         // Note: ADAPTIVE may return original as CompressibleOctreeData wrapper
-        assertNotNull(result);
+        assertSame(testOctree, result, "ADAPTIVE returns the source uncompressed");
     }
 
     @Test
@@ -195,7 +195,9 @@ class DAGPipelineAdapterTest {
         var result = adapter.compress(testOctree);
 
         // Then: Compression succeeds with custom config
-        assertNotNull(result);
+        var metadata = assertInstanceOf(DAGOctreeData.class, result).getMetadata();
+        assertEquals(CompressionStrategy.AGGRESSIVE, metadata.strategy());
+        assertEquals(HashAlgorithm.SHA256, metadata.hashAlgorithm());
     }
 
     @Test

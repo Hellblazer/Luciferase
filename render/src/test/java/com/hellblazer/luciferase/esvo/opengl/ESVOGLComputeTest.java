@@ -7,6 +7,7 @@ import org.lwjgl.BufferUtils;
 
 import java.nio.ByteBuffer;
 
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.lwjgl.opengl.GL43.*;
 
@@ -149,6 +150,7 @@ public class ESVOGLComputeTest extends GLComputeHeadlessTest {
     
     @Test
     public void testBasicRayTraversal() {
+        assumeTrue(isGPUAvailable(), "no GPU");
         withGPU(context -> {
             // Compile shader
             int shader = compileComputeShader(COMPUTE_SHADER_SOURCE);
@@ -198,12 +200,8 @@ public class ESVOGLComputeTest extends GLComputeHeadlessTest {
     
     @Test
     public void testPerformanceBenchmark() {
+        assumeTrue(isGPUAvailable(), "no GPU");
         withGPU(context -> {
-            if (!isGPUAvailable()) {
-                System.out.println("Skipping performance test - no GPU");
-                return;
-            }
-            
             int[] rayCounts = {1000, 10000, 100000};
             
             for (int rayCount : rayCounts) {
@@ -261,6 +259,7 @@ public class ESVOGLComputeTest extends GLComputeHeadlessTest {
     
     @Test
     public void testMultipleDispatches() {
+        assumeTrue(isGPUAvailable(), "no GPU");
         withGPU(context -> {
             int shader = compileComputeShader(COMPUTE_SHADER_SOURCE);
             int program = createComputeProgram(shader);

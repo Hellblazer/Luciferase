@@ -10,6 +10,7 @@ package com.hellblazer.luciferase.simulation.distributed.grid;
 
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -57,13 +58,19 @@ class MigrationRouterEdgeCellTest {
     @Test
     void getValidDirectionsAtEveryCellDoesNotThrow() {
         var router = router(4, 5);
-        assertDoesNotThrow(() -> {
-            for (int r = 0; r < 4; r++) {
-                for (int c = 0; c < 5; c++) {
-                    var dirs = router.getValidDirections(new BubbleCoordinate(r, c));
-                    assertNotNull(dirs);
+        for (int r = 0; r < 4; r++) {
+            for (int c = 0; c < 5; c++) {
+                // a direction is valid exactly when it leads to another cell of the 4 by 5 grid
+                var expected = new java.util.ArrayList<MigrationDirection>();
+                for (var direction : MigrationDirection.values()) {
+                    var row = r + direction.deltaRow();
+                    var column = c + direction.deltaColumn();
+                    if (row >= 0 && row < 4 && column >= 0 && column < 5) {
+                        expected.add(direction);
+                    }
                 }
+                assertEquals(expected, router.getValidDirections(new BubbleCoordinate(r, c)), r + "," + c);
             }
-        });
+        }
     }
 }

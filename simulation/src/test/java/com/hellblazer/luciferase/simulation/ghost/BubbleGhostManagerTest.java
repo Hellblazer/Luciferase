@@ -19,6 +19,7 @@ import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.ArrayList;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -362,30 +363,31 @@ class BubbleGhostManagerTest {
         int threadCount = 10;
         int operationsPerThread = 100;
         var executor = Executors.newFixedThreadPool(threadCount);
-        var latch = new CountDownLatch(threadCount);
+        var remoteNeighbor = UUID.randomUUID();
+        serverRegistry.registerBubble(remoteNeighbor, UUID.randomUUID());   // another server, so it gets ghosts
 
+        var tasks = new ArrayList<Future<?>>();
         for (int t = 0; t < threadCount; t++) {
-            executor.submit(() -> {
+            tasks.add(executor.submit(() -> {
                 for (int i = 0; i < operationsPerThread; i++) {
-                    var ghost = createTestGhost(neighborId, 1L);
+                    var ghost = createTestGhost(remoteNeighbor, 1L);
                     manager.notifyEntityNearBoundary(
                         ghost.entityId(),
                         ghost.position(),
                         ghost.content(),
-                        neighborId,
+                        remoteNeighbor,
                         1L
                     );
                 }
-                latch.countDown();
-            });
+            }));
         }
-
-        assertTrue(latch.await(60, TimeUnit.SECONDS), "all threads must finish");
+        for (var task : tasks) {
+            task.get(60, TimeUnit.SECONDS);   // rethrows what the task threw
+        }
         executor.shutdown();
 
-        // Verify no exceptions and reasonable ghost count
-        assertTrue(manager.getActiveGhostCount() >= 0);
-        assertTrue(manager.getActiveGhostCount() <= 1000); // Memory limit enforced
+        // 1000 distinct entities for one neighbour, which is also its limit: none lost
+        assertEquals(threadCount * operationsPerThread, manager.getActiveGhostCount());
     }
 
     @Test

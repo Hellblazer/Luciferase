@@ -22,6 +22,9 @@ import com.hellblazer.delos.membership.Member;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.when;
@@ -122,13 +125,26 @@ class QuorumCalculationTest {
      * This validates our assumption that context.toleranceLevel() returns a valid int.
      */
     @Test
-    void testToleranceLevelAlwaysAvailable() {
-        // Mock should return valid tolerance levels
+    void testToleranceLevelAlwaysAvailable() throws Exception {
+        // The ballot box takes its quorum from the context's tolerance level: 3 gives 4 approvals
         when(mockContext.size()).thenReturn(7);
         when(mockContext.toleranceLevel()).thenReturn(3);
+        var ballotBox = new CommitteeBallotBox(mockContext);
+        var proposalId = UUID.randomUUID();
+        var result = ballotBox.getResult(proposalId);
 
-        assertDoesNotThrow(() -> mockContext.toleranceLevel(), "toleranceLevel() should always return valid int");
-        assertTrue(mockContext.toleranceLevel() >= 0, "toleranceLevel should be non-negative");
+        for (int voter = 0; voter < 3; voter++) {
+            ballotBox.addVote(proposalId, approval(proposalId, voter));
+        }
+        assertFalse(result.isDone(), "3 approvals are below the quorum of 4");
+
+        ballotBox.addVote(proposalId, approval(proposalId, 3));
+        assertTrue(result.get(60, TimeUnit.SECONDS));
+    }
+
+    private static Vote approval(UUID proposalId, int voter) {
+        return new Vote(proposalId, DigestAlgorithm.DEFAULT.digest("voter-" + voter), true,
+                        DigestAlgorithm.DEFAULT.getOrigin());
     }
 
     /**

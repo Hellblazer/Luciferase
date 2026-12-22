@@ -174,8 +174,9 @@ class VendorTuningProfileTest {
         // Try with partial model name
         var rx6900Config = profile.getConfigForDevice("RX 6900");
 
-        assertNotNull(rx6900Config);
-        // Should match the RX_6900_XT override
+        // The RX_6900_XT override: its throughput is not the AMD default's 2.8
+        assertEquals(3.8f, rx6900Config.expectedThroughput());
+        assertEquals(64, rx6900Config.workgroupSize());
     }
 
     // ==================== Candidate Conversion Tests ====================

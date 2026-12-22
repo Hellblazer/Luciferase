@@ -209,8 +209,8 @@ class DAGESVTRegressionTest {
     @DisplayName("ESVOOctreeData coordinate space unchanged")
     void testESVOCoordinateSpace() {
         var esvo = createTestESVO();
-        assertNotNull(esvo.getCoordinateSpace(),
-                     "ESVOOctreeData should have non-null coordinate space");
+        assertEquals(com.hellblazer.luciferase.sparse.core.CoordinateSpace.UNIT_CUBE, esvo.getCoordinateSpace(),
+                     "ESVOOctreeData is in the [0,1] cube");
     }
 
     @Test

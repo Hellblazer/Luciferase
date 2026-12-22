@@ -21,6 +21,7 @@ import com.hellblazer.luciferase.esvt.core.ESVTNodeUnified;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -46,17 +47,26 @@ class ESVTOpenCLRendererFarPointerTest {
     // Headless CPU-side correctness tests
     // -------------------------------------------------------------------------
 
+    /** Each node's two descriptors in order, and nothing more. */
+    private static void assertHoldsEveryNode(ESVTData data, java.nio.ByteBuffer buffer) {
+        var nodes = data.nodes();
+        assertEquals(nodes.length * ESVTNodeUnified.SIZE_BYTES, buffer.limit());
+        for (int i = 0; i < nodes.length; i++) {
+            assertEquals(nodes[i].getChildDescriptor(), buffer.getInt(i * ESVTNodeUnified.SIZE_BYTES),
+                         "child descriptor of node " + i);
+            assertEquals(nodes[i].getContourDescriptor(),
+                         buffer.getInt(i * ESVTNodeUnified.SIZE_BYTES + Integer.BYTES), "contour descriptor of node " + i);
+        }
+    }
+
     /**
      * A near-only tree (no far pointers) must NOT throw.
      */
     @Test
     void nearOnlyTree_doesNotThrow() {
         var data = buildNearOnlyTree();
-        assertDoesNotThrow(() -> {
-            // ESVTData.nodesToByteBuffer() exercises the serialisation path used by the renderer
-            var buf = data.nodesToByteBuffer();
-            assertNotNull(buf, "ByteBuffer must be non-null for near-only tree");
-        }, "Near-only tree must not throw");
+        // ESVTData.nodesToByteBuffer() is the serialisation the renderer uploads
+        assertHoldsEveryNode(data, data.nodesToByteBuffer());
     }
 
     /**
@@ -65,10 +75,8 @@ class ESVTOpenCLRendererFarPointerTest {
     @Test
     void farPointerTree_doesNotThrow() {
         var data = buildFarPointerTree();
-        assertDoesNotThrow(() -> {
-            var buf = data.nodesToByteBuffer();
-            assertNotNull(buf, "ByteBuffer must be non-null for far-pointer tree");
-        }, "Far-pointer tree must not throw");
+        // ESVTData.nodesToByteBuffer() is the serialisation the renderer uploads
+        assertHoldsEveryNode(data, data.nodesToByteBuffer());
     }
 
     /**
@@ -294,10 +302,7 @@ class ESVTOpenCLRendererFarPointerTest {
     @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true",
             disabledReason = "GPU test requires a real OpenCL device — set RUN_GPU_TESTS=true")
     void farPointerTree_gpuRendersWithoutThrowing() {
-        if (!ESVTOpenCLRenderer.isOpenCLAvailable()) {
-            System.out.println("OpenCL not available on this machine — skipping GPU far-pointer render test");
-            return;
-        }
+        assumeTrue(ESVTOpenCLRenderer.isOpenCLAvailable(), "no OpenCL device");
 
         // Use a non-degenerate 6-node tree (far node at index 2, children at 5, farPointers[0]=3)
         // to avoid the root-only coincidence where relative == absolute.

@@ -256,22 +256,34 @@ class BubbleGridTest {
         var grid = createFullyPopulatedGrid(config);
 
         // Multiple threads reading concurrently
+        var failures = new java.util.concurrent.ConcurrentLinkedQueue<Throwable>();
+        var reads = new java.util.concurrent.atomic.AtomicInteger();
         var threads = new Thread[10];
         for (int i = 0; i < threads.length; i++) {
             threads[i] = new Thread(() -> {
-                for (int j = 0; j < 100; j++) {
-                    var coord = new BubbleCoordinate(j % 3, (j / 3) % 3);
-                    assertNotNull(grid.getBubble(coord));
-                    var neighbors = grid.getNeighbors(coord);
-                    assertNotNull(neighbors);
+                try {
+                    for (int j = 0; j < 100; j++) {
+                        var coord = new BubbleCoordinate(j % 3, (j / 3) % 3);
+                        assertNotNull(grid.getBubble(coord));
+                        // A cell of a 3x3 grid touches 2 or 3 rows and 2 or 3 columns
+                        var rows = coord.row() == 1 ? 3 : 2;
+                        var columns = coord.column() == 1 ? 3 : 2;
+                        assertEquals(rows * columns - 1, grid.getNeighbors(coord).size(), coord.toString());
+                        reads.incrementAndGet();
+                    }
+                } catch (Throwable t) {
+                    failures.add(t);
                 }
             });
             threads[i].start();
         }
 
         for (var thread : threads) {
-            thread.join();
+            thread.join(60_000);
+            assertFalse(thread.isAlive(), "reader finished");
         }
+        assertEquals(java.util.List.of(), java.util.List.copyOf(failures));
+        assertEquals(1_000, reads.get());
     }
 
     @Test

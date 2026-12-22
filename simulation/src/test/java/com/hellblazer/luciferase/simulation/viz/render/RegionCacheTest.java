@@ -794,7 +794,9 @@ class RegionCacheTest {
             // Thread B: Concurrent removal during eviction
             Thread removalThread = new Thread(() -> {
                 try {
-                    evictionStarted.await(1, java.util.concurrent.TimeUnit.SECONDS);
+                    if (!evictionStarted.await(60, java.util.concurrent.TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("eviction did not start");
+                    }
                     // Remove regions concurrently while Thread A is evicting
                     for (int i = 0; i < 4; i++) {
                         smallCache.invalidate(new RegionCache.CacheKey(new RegionId(i, 0), 0));
@@ -1033,7 +1035,8 @@ class RegionCacheTest {
 
         assertTrue(cache.pin(key));
         cache.pinHook = null;
-        putter.join(5000);
+        putter.join(60_000);
+        assertFalse(putter.isAlive(), "thread did not finish");
 
         assertEquals(2L, cache.get(key).orElseThrow().builtRegion().buildVersion(),
                      "The put that raced the pin must win");
@@ -1222,6 +1225,7 @@ class RegionCacheTest {
             start.countDown();
             for (var t : threads) {
                 t.join(60_000);
+                assertFalse(t.isAlive(), "thread did not finish");
             }
 
             assertEquals(10, pinned.get(), "exactly as many pins as the cap holds");

@@ -182,6 +182,9 @@ class ESVTGPUIntegrationTest {
     void testESVTShaderFileExists() {
         var shaderStream = getClass().getResourceAsStream("/shaders/raycast_esvt.comp");
         assertNotNull(shaderStream, "ESVT shader file should exist in resources");
+        var source = assertDoesNotThrow(() -> new String(shaderStream.readAllBytes(),
+                                                         java.nio.charset.StandardCharsets.UTF_8));
+        assertTrue(source.startsWith("#version 450"), "the shader starts with its version");
     }
 
     /**

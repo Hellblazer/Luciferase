@@ -66,8 +66,11 @@ class FourBubbleGridMigrationTest {
         }
 
         for (var entity : entities) {
-            assertTrue(migrator.getDeferredQueueSize(entity) >= 0);
+            assertEquals(0, migrator.getDeferredQueueSize(entity), "nothing is queued yet");
+            migrator.queueDeferredUpdate(entity, new float[] { 1, 2, 3 }, new float[] { 0, 0, 0 });
+            assertEquals(1, migrator.getDeferredQueueSize(entity), "the migration accepts a deferred update");
         }
+        assertEquals(4, migrator.getPendingDeferredCount());
         log.info("Grid migrations initiated");
     }
 

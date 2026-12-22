@@ -347,7 +347,15 @@ class GhostStateManagerTest {
         var extrapolatedPos = manager.getGhostPosition(entityId, 1100L);
 
         // Position should be extrapolated (not null)
-        assertNotNull(extrapolatedPos, "Extrapolated position should not be null");
+        assertEquals(1.1f, extrapolatedPos.x, 1e-4f, "100 ms at one unit a second");
+
+        // Far outside the bubble the extrapolation is clamped back into it
+        var runaway = new StringEntityID("runaway");
+        manager.updateGhost(sourceBubbleId, new EntityUpdateEvent(runaway, position, new Point3f(1_000_000f, 0f, 0f),
+                                                                  1000L, 2L));
+        var clamped = manager.getGhostPosition(runaway, 1100L);
+        assertTrue(bounds.contains(clamped), "clamped position: " + clamped);
+        assertTrue(clamped.x < 100_000f, "clamped position: " + clamped);
 
         // Bounds clamping is tested implicitly - position is returned successfully
         // Even if extrapolation goes outside bounds, it should be clamped back in

@@ -9,6 +9,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import javax.vecmath.Point3f;
+import com.hellblazer.luciferase.simulation.spatial.Cursor;
+import java.util.ArrayList;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -36,22 +38,24 @@ class VolumeAnimatorIntegrationTest {
     void testBasicTracking() {
         animator = new VolumeAnimator("test-tracking");
 
-        var position = new Point3f(1000f, 1000f, 1000f);
-        var cursor = animator.track(position);
+        var cursor = animator.track(new Point3f(1000f, 1000f, 1000f));
 
-        assertNotNull(cursor, "Should track entity");
+        assertEquals(indexed(1000f, 1000f, 1000f), cursor.getLocation(), "Should track entity");
     }
 
     @Test
     void testMultipleEntities() {
         animator = new VolumeAnimator("test-multiple");
 
+        var cursors = new ArrayList<Cursor>();
         for (int i = 0; i < 10; i++) {
             var x = 1000f + i * 100f;
-            var y = 1000f + i * 100f;
-            var z = 1000f + i * 100f;
-            var cursor = animator.track(new Point3f(x, y, z));
-            assertNotNull(cursor, "Should track entity " + i);
+            cursors.add(animator.track(new Point3f(x, x, x)));
+        }
+
+        for (int i = 0; i < 10; i++) {
+            var x = 1000f + i * 100f;
+            assertEquals(indexed(x, x, x), cursors.get(i).getLocation(), "Should track entity " + i);
         }
     }
 
@@ -70,7 +74,7 @@ class VolumeAnimatorIntegrationTest {
     void testEdgePositions() {
         animator = new VolumeAnimator("test-edge");
 
-        // Test positions at the boundaries
+        // Valid positions span 0 to 32200 (the index holds them divided by that scale)
         var positions = new Point3f[]{
             new Point3f(0f, 0f, 0f),
             new Point3f(32200f, 32200f, 32200f),
@@ -79,8 +83,9 @@ class VolumeAnimatorIntegrationTest {
 
         for (var pos : positions) {
             var cursor = animator.track(pos);
-            assertNotNull(cursor, "Should track edge position: " + pos);
+            assertEquals(indexed(pos.x, pos.y, pos.z), cursor.getLocation(), "Should track edge position: " + pos);
         }
+        assertNull(animator.track(new Point3f(32201f, 0f, 0f)), "a position past the edge is refused");
     }
 
     @Test
@@ -88,11 +93,11 @@ class VolumeAnimatorIntegrationTest {
     void testBackwardCompatibilityDeprecatedConstructor() {
         // Test deprecated constructor still works
         var deprecatedAnimator = new VolumeAnimator("test-deprecated", new Object(), new Object());
-
-        assertNotNull(deprecatedAnimator, "Deprecated constructor should work");
+        animator = deprecatedAnimator;
 
         var cursor = deprecatedAnimator.track(new Point3f(1000f, 1000f, 1000f));
-        assertNotNull(cursor, "Deprecated animator should track entities");
+
+        assertEquals(indexed(1000f, 1000f, 1000f), cursor.getLocation(), "Deprecated animator should track entities");
     }
 
     @Test
@@ -160,5 +165,9 @@ class VolumeAnimatorIntegrationTest {
         assertTrue(errors.isEmpty(), "Concurrent tracking must not throw: " + errors);
         // Every position is inside the world, so each of the 4 x 25 tracks yields a cursor
         assertEquals(100, cursors.get(), "every concurrent track() must return a cursor");
+    }
+
+    private static Point3f indexed(float x, float y, float z) {
+        return new Point3f(x / 32200f, y / 32200f, z / 32200f);
     }
 }

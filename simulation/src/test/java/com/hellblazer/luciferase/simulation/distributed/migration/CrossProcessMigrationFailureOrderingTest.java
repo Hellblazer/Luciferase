@@ -342,7 +342,7 @@ class CrossProcessMigrationFailureOrderingTest {
             try (var hold = migration.tryHold(ENTITY)) {
                 if (hold != null) {
                     held.countDown();
-                    releaseHold.await(60, TimeUnit.SECONDS);
+                    assertTrue(releaseHold.await(60, TimeUnit.SECONDS), "timed out");
                 }
             } catch (Exception e) {
                 throw new IllegalStateException(e);
@@ -360,6 +360,7 @@ class CrossProcessMigrationFailureOrderingTest {
         } finally {
             releaseHold.countDown();
             holder.join(60_000);
+            assertFalse(holder.isAlive(), "thread did not finish");
         }
         assertFalse(migration.isEntityLocked(ENTITY), "the holder released the lock and the migration never held it");
         assertEquals(0, migration.getActiveEntityCount());

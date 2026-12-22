@@ -247,29 +247,28 @@ class P42RealFaultHandlerIntegrationTest {
      */
     @Test
     void testRealFaultHandler_metricsTracked() {
-        // Given: Partition undergoes failure/recovery cycle
         var partitionId = UUID.randomUUID();
         topology.register(partitionId, 0);
         faultHandler.startMonitoring();
+        faultHandler.registerRecovery(partitionId, succeedingRecovery(300));
 
-        // Fail the partition
+        // Trigger failure
         faultHandler.reportBarrierTimeout(partitionId);
         faultHandler.reportBarrierTimeout(partitionId);
         clock.advance(1100);
         faultHandler.checkTimeouts();
 
-        // Recover the partition
-        faultHandler.notifyRecoveryComplete(partitionId, true);
+        // Recover in the two phases the forest uses: initiateRecovery counts, notifyRecoveryComplete changes status
+        var success = faultHandler.initiateRecovery(partitionId).join();
+        faultHandler.notifyRecoveryComplete(partitionId, success);
 
-        // When: Query metrics
+        // Check metrics
         var metrics = faultHandler.getMetrics(partitionId);
 
-        // Then: Metrics should be recorded
-        assertThat(metrics).isNotNull();
-        // Metrics may or may not have latency recorded depending on internal tracking
-        // The key assertion is that metrics are retrievable
-        assertThat(metrics.failedRecoveries()).isGreaterThanOrEqualTo(0);
-        assertThat(metrics.successfulRecoveries()).isGreaterThanOrEqualTo(0);
+        assertThat(metrics.recoveryAttempts()).isEqualTo(1);
+        assertThat(metrics.successfulRecoveries()).isEqualTo(1);
+        assertThat(metrics.failedRecoveries()).isZero();
+        assertThat(metrics.recoveryLatencyMs()).isEqualTo(300);
     }
 
     // ========== Test 6: Concurrent events are thread-safe ==========
@@ -416,5 +415,30 @@ class P42RealFaultHandlerIntegrationTest {
             float z = Math.max(0.1f, center.z);
             bubble.addEntity("entity-" + i, new Point3f(x, y, z), "content-" + i);
         }
+    }
+    /** A recovery that succeeds after {@code millis} on the clock. */
+    private PartitionRecovery succeedingRecovery(long millis) {
+        return new PartitionRecovery() {
+            @Override
+            public CompletableFuture<RecoveryResult> recover(UUID partitionId, FaultHandler handler) {
+                clock.advance(millis);
+                return CompletableFuture.completedFuture(RecoveryResult.success(partitionId, millis, getStrategyName(), 1));
+            }
+
+            @Override
+            public boolean canRecover(UUID partitionId, FaultHandler handler) {
+                return true;
+            }
+
+            @Override
+            public String getStrategyName() {
+                return "succeeding";
+            }
+
+            @Override
+            public FaultConfiguration getConfiguration() {
+                return FaultConfiguration.defaultConfig();
+            }
+        };
     }
 }

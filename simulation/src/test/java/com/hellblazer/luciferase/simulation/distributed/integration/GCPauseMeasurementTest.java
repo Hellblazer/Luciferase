@@ -295,6 +295,7 @@ class GCPauseMeasurementTest {
         measurement.start();
 
         // When: Concurrent access from multiple threads
+        var failures = new java.util.concurrent.CopyOnWriteArrayList<Throwable>();
         var threads = new Thread[5];
         for (int i = 0; i < 5; i++) {
             threads[i] = new Thread(() -> {
@@ -304,6 +305,7 @@ class GCPauseMeasurementTest {
                     var p99 = measurement.p99Ms();
                 }
             });
+            threads[i].setUncaughtExceptionHandler((t, e) -> failures.add(e));
             threads[i].start();
         }
 
@@ -320,7 +322,8 @@ class GCPauseMeasurementTest {
 
         // Then: Should not throw or corrupt state
         var finalStats = measurement.getStats();
-        assertNotNull(finalStats, "Stats should still be valid after concurrent access");
+        assertEquals(measurement.getPauseCount(), finalStats.pauseCount());
+        assertEquals(java.util.List.of(), failures, "no reader may fail");
     }
 
     @Test

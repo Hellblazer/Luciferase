@@ -74,7 +74,8 @@ public final class TetreeBubbleFactory {
      * @param maxLevel             Maximum tree level for distribution (0-21)
      * @param maxEntitiesPerBubble Target entity capacity per bubble (for optimization)
      * @throws NullPointerException     if grid is null
-     * @throws IllegalArgumentException if bubbleCount <= 0, maxLevel invalid, or maxEntitiesPerBubble <= 0
+     * @throws IllegalArgumentException if bubbleCount <= 0, maxLevel invalid, maxEntitiesPerBubble <= 0, or
+     *                                  bubbleCount is more than levels 0 to maxLevel hold
      */
     public static void createBubbles(TetreeBubbleGrid grid,
                                      int bubbleCount,

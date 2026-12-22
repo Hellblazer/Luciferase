@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /**
  * Concurrency safety tests for {@link OctreeGPUMemory}.
@@ -208,13 +209,13 @@ class OctreeGPUMemoryConcurrencyTest {
                 // Small yield to let accessor threads get into their loops
                 Thread.yield();
                 mem.dispose();
-            } catch (Exception e) {
-                Thread.currentThread().interrupt();
+            } catch (Throwable e) {
+                unexpectedFailure.compareAndSet(null, e);
             }
         }));
 
         executor.shutdown();
-        executor.awaitTermination(30, TimeUnit.SECONDS);
+        assertTrue(executor.awaitTermination(60, TimeUnit.SECONDS), "the accessors and the dispose thread ended");
 
         // Re-throw any unexpected failure to fail the test
         Throwable bad = unexpectedFailure.get();
@@ -262,13 +263,19 @@ class OctreeGPUMemoryConcurrencyTest {
             var disposer = new Thread(() -> {
                 latch.countDown();
                 try { latch.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }
-                mem.dispose();
+                try {
+                    mem.dispose();
+                } catch (Throwable t) {
+                    unexpected.compareAndSet(null, t);
+                }
             });
 
             accessor.start();
             disposer.start();
-            accessor.join(5000);
-            disposer.join(5000);
+            accessor.join(60_000);
+            assertFalse(accessor.isAlive(), "accessor ended");
+            disposer.join(60_000);
+            assertFalse(disposer.isAlive(), "disposer ended");
 
             Throwable bad = unexpected.get();
             if (bad != null) {
@@ -338,13 +345,13 @@ class OctreeGPUMemoryConcurrencyTest {
                     barrier.await();
                     Thread.yield();
                     mem.dispose();
-                } catch (Exception e) {
-                    Thread.currentThread().interrupt();
+                } catch (Throwable e) {
+                    unexpectedFailure.compareAndSet(null, e);
                 }
             }));
 
             executor.shutdown();
-            executor.awaitTermination(15, TimeUnit.SECONDS);
+            assertTrue(executor.awaitTermination(60, TimeUnit.SECONDS), "the accessors and the dispose thread ended");
 
             Throwable bad = unexpectedFailure.get();
             if (bad != null) {
@@ -384,8 +391,10 @@ class OctreeGPUMemoryConcurrencyTest {
             var t2 = new Thread(disposeTask);
             t1.start();
             t2.start();
-            t1.join(5000);
-            t2.join(5000);
+            t1.join(60_000);
+            assertFalse(t1.isAlive(), "t1 ended");
+            t2.join(60_000);
+            assertFalse(t2.isAlive(), "t2 ended");
 
             Throwable bad = unexpected.get();
             if (bad != null) {

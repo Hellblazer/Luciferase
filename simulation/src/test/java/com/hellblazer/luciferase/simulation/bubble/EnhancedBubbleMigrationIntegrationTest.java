@@ -135,18 +135,19 @@ class EnhancedBubbleMigrationIntegrationTest {
     @Test
     @DisplayName("FSM listener observes GHOST → MIGRATING_IN transition")
     void testMigratingInTransition() {
-        // Test that integration processes arriving entities (GHOST → MIGRATING_IN)
-        // This happens when a target bubble receives an entity arrival notification
+        // Bring the entity to GHOST, then let it arrive; the integration listens to the FSM
+        migrationFsm.initializeOwned(entityId);
+        for (var next : new EntityMigrationState[] { EntityMigrationState.MIGRATING_OUT, EntityMigrationState.DEPARTED,
+                                                     EntityMigrationState.GHOST }) {
+            assertTrue(migrationFsm.transition(entityId, next).success, "to " + next);
+        }
+        assertTrue(integration.getMetrics().contains("pending=0"), integration.getMetrics());
 
-        // Simulate the integration coordinating migrations
-        integration.processMigrations();
+        assertTrue(migrationFsm.transition(entityId, EntityMigrationState.MIGRATING_IN).success);
 
-        // The integration manages FSM transitions internally
-        // We verify the system is operational
-        assertNotNull(migrationFsm);
-        assertNotNull(optimisticMigrator);
-
-        log.info("Integration coordination for GHOST → MIGRATING_IN transition validated");
+        assertEquals(EntityMigrationState.MIGRATING_IN, migrationFsm.getState(entityId));
+        assertTrue(integration.getMetrics().contains("pending=1"),
+                   "the integration tracks the arrival for stability: " + integration.getMetrics());
     }
 
     @Test
@@ -319,23 +320,20 @@ class EnhancedBubbleMigrationIntegrationTest {
     @Test
     @DisplayName("Integration handles rapid state transitions")
     void testRapidStateTransitions() {
-        // Rapid transitions
         for (int i = 0; i < 10; i++) {
             var id = UUID.randomUUID();
-            migrationFsm.transition(id, EntityMigrationState.OWNED);
-            migrationFsm.transition(id, EntityMigrationState.MIGRATING_OUT);
+            migrationFsm.initializeOwned(id);
+            assertTrue(migrationFsm.transition(id, EntityMigrationState.MIGRATING_OUT).success);
 
             if (i % 2 == 0) {
-                migrationFsm.transition(id, EntityMigrationState.DEPARTED);
+                assertTrue(migrationFsm.transition(id, EntityMigrationState.DEPARTED).success);
             }
         }
 
-        // Verify integration remains stable
-        assertNotNull(integration);
-        var metrics = integration.getMetrics();
-        assertNotNull(metrics);
-
-        log.info("Rapid transitions handled: {}", metrics);
+        assertEquals(5, migrationFsm.getEntitiesInState(EntityMigrationState.DEPARTED).size());
+        assertEquals(5, migrationFsm.getEntitiesInState(EntityMigrationState.MIGRATING_OUT).size());
+        // Departures are not arrivals: nothing waits for stability
+        assertTrue(integration.getMetrics().contains("pending=0"), integration.getMetrics());
     }
 
     @Test
@@ -560,7 +558,8 @@ class EnhancedBubbleMigrationIntegrationTest {
         }
         latch.countDown();
         for (var w : workers) {
-            w.join(15_000);
+            w.join(60_000);
+            assertFalse(w.isAlive(), "thread did not finish");
         }
 
         int expected = threads * rollbacksPerThread;

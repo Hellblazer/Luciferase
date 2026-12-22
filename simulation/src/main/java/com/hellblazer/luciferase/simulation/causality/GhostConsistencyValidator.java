@@ -207,9 +207,10 @@ public class GhostConsistencyValidator {
             );
         }
 
-        // Get extrapolated position via dead reckoning
+        // Get extrapolated position via dead reckoning. The drawn position lags by the correction still being
+        // smoothed in, which is not an error of the estimate, so compare with the estimate itself.
         var currentTime = clock.currentTimeMillis();
-        var extrapolatedPosition = ghostStateManager.getGhostPosition(
+        var extrapolatedPosition = ghostStateManager.getGhostEstimate(
             (com.hellblazer.luciferase.simulation.entity.StringEntityID) entityId,
             currentTime
         );

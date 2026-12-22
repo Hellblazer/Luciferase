@@ -25,6 +25,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -150,21 +152,28 @@ class EntityMigrationLoadGeneratorTest {
 
     @Test
     void testQueueDepth() throws InterruptedException {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
         generator = new EntityMigrationLoadGenerator(100, 100, entity -> {
+            entered.countDown();
             try {
-                Thread.sleep(50);
+                release.await();
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
         });
 
         generator.start();
-        Thread.sleep(200);
+        assertTrue(entered.await(60, TimeUnit.SECONDS), "a request reached the consumer");
 
+        // The one request is held in the consumer: it is pending and not yet generated
         var metrics = generator.getMetrics();
-        assertTrue(metrics.pendingRequests() >= 0, "Pending requests should be non-negative");
+        assertEquals(1, metrics.pendingRequests());
+        assertEquals(0, metrics.totalGenerated());
 
+        release.countDown();
         generator.stop();
+        assertEquals(0, generator.getMetrics().pendingRequests());
     }
 
     @Test

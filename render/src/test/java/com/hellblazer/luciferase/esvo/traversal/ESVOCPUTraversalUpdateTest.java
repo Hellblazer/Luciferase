@@ -23,6 +23,7 @@ import com.hellblazer.luciferase.esvo.dag.DAGBuilder;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import com.hellblazer.luciferase.esvo.dag.DAGOctreeData;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -57,8 +58,10 @@ class ESVOCPUTraversalUpdateTest {
 
         var result = ESVOCPUTraversal.traverseRay(ray, nodes, sceneMin, sceneMax, 8);
 
-        assertNotNull(result, "Traversal should return result");
-        assertTrue(result.iterations > 0, "Should have performed iterations");
+        // The origin is inside the voxel at corner 0
+        assertEquals(1, result.hit);
+        assertEquals(0.0f, result.t);
+        assertEquals(1 << 8, result.voxelValue);
     }
 
     /**
@@ -85,8 +88,9 @@ class ESVOCPUTraversalUpdateTest {
 
         var result = ESVOCPUTraversal.traverseRay(ray, nodes, sceneMin, sceneMax, 8);
 
-        assertNotNull(result, "DAG traversal should return result");
-        assertTrue(result.iterations > 0, "Should have performed iterations");
+        assertEquals(1, result.hit);
+        assertEquals(0.0f, result.t);
+        assertEquals(1 << 8, result.voxelValue);
     }
 
     /**
@@ -102,8 +106,8 @@ class ESVOCPUTraversalUpdateTest {
         var dagNodes = convertToOctreeNodes(dag);
 
         var ray = new ESVOCPUTraversal.Ray(
-            0.5f, 0.5f, 0.5f,  // center
-            1.0f, 0.0f, 0.0f,  // along X
+            -0.5f, 0.75f, 0.75f,  // before the far corner voxel
+            1.0f, 0.0f, 0.0f,     // along X
             0.0f, 5.0f
         );
 
@@ -113,15 +117,11 @@ class ESVOCPUTraversalUpdateTest {
         var svoResult = ESVOCPUTraversal.traverseRay(ray, svoNodes, sceneMin, sceneMax, 8);
         var dagResult = ESVOCPUTraversal.traverseRay(ray, dagNodes, sceneMin, sceneMax, 8);
 
-        // Both should agree on hit/miss
-        assertEquals(svoResult.hit, dagResult.hit,
-            "SVO and DAG should agree on hit/miss");
-
-        if (svoResult.hit == 1 && dagResult.hit == 1) {
-            // If both hit, distances should be approximately equal
-            assertEquals(svoResult.t, dagResult.t, 0.001f,
-                "SVO and DAG hit distances should match");
-        }
+        // The ray passes beside the voxel at corner 0 and enters the one at corner 7 at x = 0.5
+        assertEquals(1, svoResult.hit);
+        assertEquals(1.0f, svoResult.t);
+        assertEquals(1, dagResult.hit);
+        assertEquals(1.0f, dagResult.t);
     }
 
     /**
@@ -134,8 +134,7 @@ class ESVOCPUTraversalUpdateTest {
     @Tag("performance")
     @DisplayName("Performance overhead <5% for polymorphic traversal")
     void testPerformanceOverhead() {
-        var svo = createLargeSVO();
-        var nodes = convertToOctreeNodes(svo);
+        var nodes = createLargeTree();
 
         var rays = createTestRays(100);  // 100 test rays
 
@@ -191,7 +190,8 @@ class ESVOCPUTraversalUpdateTest {
         }
 
         // At least some rays should hit (depends on scene)
-        assertTrue(hitCount >= 0, "Hit count should be non-negative");
+        // Every origin (t,t,t), t < 1, is before the far corner, so each diagonal ray passes through the voxel there
+        assertEquals(rays.length, hitCount);
     }
 
     // === Helper Methods ===
@@ -225,71 +225,41 @@ class ESVOCPUTraversalUpdateTest {
         return ESVOOctreeData.fromNodes(nodes);
     }
 
-    /**
-     * Create larger SVO for performance testing.
-     */
-    private ESVOOctreeData createLargeSVO() {
-        var nodes = new java.util.ArrayList<ESVONodeUnified>();
-        buildTree(nodes, 0, 5, 0);  // 5-level tree
-        return ESVOOctreeData.fromNodes(nodes.toArray(new ESVONodeUnified[0]));
+    /** A full tree of five levels below the root, breadth first, with voxel data in the deepest nodes. */
+    private ESVOCPUTraversal.OctreeNode[] createLargeTree() {
+        int internal = 1 + 8 + 64 + 512 + 4096;
+        var nodes = new ESVOCPUTraversal.OctreeNode[internal + 32768];
+        for (int i = 0; i < nodes.length; i++) {
+            nodes[i] = i < internal ? new ESVOCPUTraversal.OctreeNode(0xFF | ((8 * i + 1 - i) << 8), 0)
+                                    : new ESVOCPUTraversal.OctreeNode(0, 1);
+        }
+        return nodes;
     }
 
     /**
-     * Recursively build tree.
-     */
-    private void buildTree(java.util.ArrayList<ESVONodeUnified> nodes,
-                           int currentDepth, int maxDepth, int nodeIdx) {
-        if (currentDepth >= maxDepth) {
-            return;
-        }
-
-        while (nodes.size() <= nodeIdx) {
-            var newNode = new ESVONodeUnified();
-            newNode.setValid(true);
-            nodes.add(newNode);
-        }
-
-        var node = nodes.get(nodeIdx);
-        node.setChildMask(0b11111111);  // full node
-        node.setValid(true);
-        int childPtr = nodes.size();
-        node.setChildPtr(childPtr - nodeIdx);
-
-        for (int i = 0; i < 8; i++) {
-            int childIdx = nodes.size();
-            var childNode = new ESVONodeUnified();
-            childNode.setValid(true);
-            // Mark leaf nodes with non-zero attributes
-            if (currentDepth + 1 >= maxDepth) {
-                childNode.setContourPtr(1);
-            }
-            nodes.add(childNode);
-            buildTree(nodes, currentDepth + 1, maxDepth, childIdx);
-        }
-    }
-
-    /**
-     * Convert SparseVoxelData to OctreeNode[] for CPU traversal.
+     * The tree of {@code data} in the layout {@link ESVOCPUTraversal} reads: the child mask in bits 0-7 of the
+     * descriptor, the children of a node in one block, the block's offset from the node in bits 8-31. A DAG is
+     * unfolded through its own child resolution.
      */
     private ESVOCPUTraversal.OctreeNode[] convertToOctreeNodes(
         com.hellblazer.luciferase.sparse.core.SparseVoxelData<ESVONodeUnified> data) {
 
-        int nodeCount = data.nodeCount();
-        var nodes = new ESVOCPUTraversal.OctreeNode[nodeCount];
-
-        for (int i = 0; i < nodeCount; i++) {
-            var node = data.getNode(i);
-            if (node != null) {
-                nodes[i] = new ESVOCPUTraversal.OctreeNode(
-                    node.getChildDescriptor(),
-                    node.getContourDescriptor()
-                );
-            } else {
-                nodes[i] = new ESVOCPUTraversal.OctreeNode(0, 0);
+        var sources = new java.util.ArrayList<>(java.util.List.of(0));
+        var nodes = new java.util.ArrayList<ESVOCPUTraversal.OctreeNode>();
+        for (int at = 0; at < sources.size(); at++) {
+            int index = sources.get(at);
+            var node = data.getNode(index);
+            int first = sources.size();
+            for (int octant = 0; octant < 8; octant++) {
+                if (node.hasChild(octant)) {
+                    sources.add(data instanceof DAGOctreeData dag ? dag.resolveChildIndex(index, node, octant)
+                                                                  : node.getChildIndex(octant, index, null));
+                }
             }
+            nodes.add(new ESVOCPUTraversal.OctreeNode(node.getChildMask() | ((first - at) << 8),
+                                                      node.getContourDescriptor()));
         }
-
-        return nodes;
+        return nodes.toArray(ESVOCPUTraversal.OctreeNode[]::new);
     }
 
     /**
