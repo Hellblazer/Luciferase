@@ -218,9 +218,14 @@ public class GhostCommunicationManager<Key extends SpatialKey<Key>, ID extends E
     }
     
     /**
-     * Sets the clock the outbound channels' re-verification of a server runs on; call it before the first request.
+     * Sets the clock of the embedded service and client: the service stamps its responses with it, and the outbound
+     * channels' re-verification of a server runs on it. Call it before the first request.
+     *
+     * @param clock the time source; must not be null
      */
     public void setClock(com.hellblazer.luciferase.common.time.Clock clock) {
+        java.util.Objects.requireNonNull(clock, "clock");
+        serviceImpl.setClock(clock);
         client.setClock(clock);
     }
 

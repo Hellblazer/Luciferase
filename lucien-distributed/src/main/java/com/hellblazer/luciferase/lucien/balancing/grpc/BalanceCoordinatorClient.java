@@ -150,7 +150,7 @@ public class BalanceCoordinatorClient {
      * @param clock the clock to use; {@code Clock.system()} by default
      */
     public void setClock(Clock clock) {
-        this.clock = clock;
+        this.clock = java.util.Objects.requireNonNull(clock, "clock");
     }
 
     /**
