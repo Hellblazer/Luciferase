@@ -62,9 +62,11 @@ public class ESVTDeserializer implements AutoCloseable {
         try (var channel = FileChannel.open(inputFile, StandardOpenOption.READ)) {
             // Read and validate header
             var header = readHeader(channel);
+            ESVTFileFormat.requireCubeRoot(inputFile.toString(), header.rootType, header.nodeCount);
 
             // Read nodes
             var nodes = readNodes(channel, header);
+            ESVTFileFormat.requireNodeZeroMatches(inputFile.toString(), header.rootType, nodes);
 
             // Read contours
             var contours = readContours(channel, header);
@@ -109,7 +111,9 @@ public class ESVTDeserializer implements AutoCloseable {
 
         try (var channel = FileChannel.open(inputFile, StandardOpenOption.READ)) {
             var header = readHeader(channel);
+            ESVTFileFormat.requireCubeRoot(inputFile.toString(), header.rootType, header.nodeCount);
             var nodes = readNodes(channel, header);
+            ESVTFileFormat.requireNodeZeroMatches(inputFile.toString(), header.rootType, nodes);
             var contours = readContours(channel, header);
             var farPointers = readFarPointers(channel, header);
 

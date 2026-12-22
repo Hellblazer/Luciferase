@@ -85,8 +85,8 @@ class ESVTModesClockTest {
 
     /** A one-node tree that a ray can traverse (the build mode's placeholder has dangling child pointers). */
     private Path traversableEsvtFile() throws Exception {
-        var root = new ESVTNodeUnified((byte) 0);
-        var data = new ESVTData(new ESVTNodeUnified[] {root}, new int[0], new int[0], (byte) 0, 1, 1, 0, 8, null);
+        var root = new ESVTNodeUnified(ESVTNodeUnified.CUBE_ROOT_TYPE);
+        var data = new ESVTData(new ESVTNodeUnified[] {root}, new int[0], new int[0], ESVTNodeUnified.CUBE_ROOT_TYPE, 1, 1, 0, 8, null);
         var file = dir.resolve("tiny.esvt");
         new ESVTSerializer().serialize(data, file);
         return file;

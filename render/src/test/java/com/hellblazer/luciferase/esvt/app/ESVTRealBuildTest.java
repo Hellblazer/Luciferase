@@ -208,8 +208,13 @@ class ESVTRealBuildTest {
     @Test
     void eachFormatBuildsATreeThatRaysHitWhereTheSphereIs() throws Exception {
         var failures = new ArrayList<String>();
-        // grid, depth, contours: the whole matrix plain, the contoured tree at the two corners
-        int[][] runs = {{40, 6, 0}, {40, 6, 1}, {40, 5, 0}, {24, 6, 0}, {24, 5, 0}, {24, 5, 1}};
+        // grid, depth, contours, voxel formats contoured: the whole matrix plain, the contoured tree at the corners. A
+        // mesh (.obj, .ply) carries its triangles to the builder and gets thin slabs at every depth; a voxel file
+        // (.vox, .binvox) has only its voxels, so its slab is the boxes grown by half a voxel, and where every leaf is
+        // no wider than that slab (grid 24 depth 5) nothing is trimmed and the tree has no contour at all; grid 40
+        // depth 6 and grid 24 depth 4 still have some
+        int[][] runs = {{40, 6, 0, 0}, {40, 6, 1, 1}, {40, 5, 0, 0}, {24, 6, 0, 0}, {24, 5, 0, 0}, {24, 5, 1, 0},
+                        {24, 4, 1, 1}};
         for (var run : runs) {
             int grid = run[0], depth = run[1];
             boolean contours = run[2] == 1;
@@ -225,7 +230,8 @@ class ESVTRealBuildTest {
                 var verdict = new ESVTStructureValidator().validate(data);
                 assertTrue(verdict.valid(), label + ": " + verdict.errors());
                 assertTrue(ESVTLayout.isTree(data), label + ": the child pointers form a tree");
-                assertEquals(contours, data.hasContours(), label);
+                boolean meshInput = e.getKey().endsWith(".obj") || e.getKey().endsWith(".ply");
+                assertEquals(contours && (meshInput || run[3] == 1), data.hasContours(), label);
                 assertTrue(data.leafCount() >= 1000, label + ": a shell of this sphere is thousands of voxels, got "
                                                      + data.leafCount() + " leaves");
                 int totalMust = 0, totalMay = 0, totalHits = 0, totalAnalytic = 0;

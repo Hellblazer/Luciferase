@@ -254,11 +254,21 @@ class ESVTBuilderContourTest {
             n.normalize();
             assertTrue(n.x > 0.98f, "caller normal +x must win, got " + n);
         }
-        // Caller normals also make interior voxels surface voxels: +z everywhere gives more contoured leaves
+        // Caller normals also make interior voxels surface voxels: with +z on every voxel, leaves inside the block
+        // that the gradient leaves without a contour get one. (Before the slab held the surface this showed as more
+        // contoured leaves in all; now an interior voxel's box must be inside the slab of its leaf, so the slabs of the
+        // leaves that already had one grow, a few of them past the trim threshold, and the total can fall. The leaves
+        // that gain a contour are the evidence that the interior voxels count as surface.)
         var everywhere = new ESVTBuilder().buildFromVoxels(block, DEPTH, GRID, up);
-        assertTrue(contouredLeaves(everywhere) > contouredLeaves(blockData),
-                   "caller normals on interior voxels add contoured leaves: " + contouredLeaves(everywhere) + " vs "
-                   + contouredLeaves(blockData));
+        assertEquals(blockData.nodeCount(), everywhere.nodeCount(), "the normals change no node");
+        int gained = 0;
+        for (int i = 0; i < everywhere.nodes().length; i++) {
+            if (everywhere.nodes()[i].getContourMask() != 0 && blockData.nodes()[i].getContourMask() == 0) {
+                gained++;
+            }
+        }
+        assertTrue(gained > 0, "caller normals on interior voxels add contoured leaves: " + gained + " leaves gained one, "
+                               + contouredLeaves(everywhere) + " contoured against " + contouredLeaves(blockData));
     }
 
     @Test

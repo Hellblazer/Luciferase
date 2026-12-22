@@ -96,7 +96,7 @@ class ESVTGPUIntegrationTest {
     void testESVTDataByteBufferSerialization() throws IOException {
         // Create nodes
         var nodes = new ESVTNodeUnified[2];
-        nodes[0] = new ESVTNodeUnified((byte) 0);
+        nodes[0] = new ESVTNodeUnified(ESVTNodeUnified.CUBE_ROOT_TYPE);
         nodes[0].setValid(true);
         nodes[0].setChildMask(0b00000001);
         nodes[0].setLeafMask(0b00000001);
@@ -105,7 +105,7 @@ class ESVTGPUIntegrationTest {
         nodes[1] = new ESVTNodeUnified((byte) 0);
         nodes[1].setValid(true);
 
-        var esvtData = new ESVTData(nodes, 0, 1, 1, 1);
+        var esvtData = new ESVTData(nodes, ESVTNodeUnified.CUBE_ROOT_TYPE, 1, 1, 1);
 
         // Verify node-only GPU buffer is still intact
         ByteBuffer buffer = esvtData.toByteBuffer();
@@ -421,6 +421,325 @@ class ESVTGPUIntegrationTest {
             }
             System.out.printf("SHADER_PARITY maxima over %d cameras: CPU hits the shader misses %d, shader-only %d%n",
                               cameras.length, maxMissed, maxShaderOnly);
+            assertTrue(failures.isEmpty(), String.join("; ", failures));
+        } finally {
+            if (renderer != null) {
+                renderer.dispose();
+            }
+            if (memory != null) {
+                memory.dispose();
+            }
+            if (window != NULL) {
+                glfwDestroyWindow(window);
+            }
+            if (glfwInitialized) {
+                glfwTerminate();
+            }
+            glfwSetErrorCallback(null);
+            errorCallback.free();
+        }
+    }
+
+    /**
+     * The shader against the CPU reader on a tree built from a mesh and its triangles (Luciferase-r8jrw, owner decision
+     * 2026-12-22): thin contour slabs, and the empty slab on every leaf no triangle crosses. Both clip the ray to the
+     * slab, so the pixels lit are those of the clipped picture. As in
+     * {@link #testCubeRootShaderLitPixelsMatchTheCpuReader} it passes when the shader misses at most
+     * {@link #NO_DIFFERENCE} of the CPU's hits and lights as many extra; and in each view the CPU reader with the clip
+     * off hits at least 3 percent more rays than with it on, so a shader that did not clip would light the extra
+     * pixels and fail. The same tree without its clip stamps must not be clipped by either reader, and with the second
+     * half of its contour table gone the leaves that point past the end are no contour. The tree has far pointers and
+     * contours, so the test calls {@code uploadData}, which uploads both tables. Needs a GL 4.3 context (mesa-software-test, RUN_GPU_TESTS=true).
+     */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
+    void testClippedMeshTreeShaderLitPixelsMatchTheCpuReader() throws Exception {
+        // 256 pixels, not 128: the shader stops at a node whose size is below the pixel footprint
+        // (raySize = (1 + t) * 2 / width), which at 128 pixels is any level-5 node a ray enters past t = 1, an interior
+        // node with no contour, so the shader would light those rays unclipped where the reader clips them. At 256 the
+        // same stop needs t >= 3, and every camera here meets the surface before that.
+        final int size = 256;
+        var errorCallback = GLFWErrorCallback.createPrint(System.err);
+        glfwSetErrorCallback(errorCallback);
+        boolean glfwInitialized = false;
+        long window = NULL;
+        ESVTGPUMemory memory = null;
+        ESVTComputeRenderer renderer = null;
+        try {
+            if (!glfwInit()) {
+                Assumptions.assumeTrue(false, "GLFW initialization failed");
+                return;
+            }
+            glfwInitialized = true;
+            glfwDefaultWindowHints();
+            glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+            glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+            if (Platform.get() == Platform.MACOSX) {
+                glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
+            }
+            window = glfwCreateWindow(size, size, "ESVT shader parity", NULL, NULL);
+            if (window == NULL) {
+                Assumptions.assumeTrue(false, "no OpenGL 4.3 context (macOS stops at 4.1)");
+                return;
+            }
+            glfwMakeContextCurrent(window);
+            GL.createCapabilities();
+            System.out.println("SHADER_PARITY context: " + glGetString(GL_RENDERER) + ", " + glGetString(GL_VERSION));
+
+            renderer = new ESVTComputeRenderer(size, size);
+            renderer.initialize();
+            // a mesh-built tree, whose slabs are thin and clip a fifth of the rays that meet the shell, and a
+            // voxel-built tree, whose slabs are two voxels thick and clip next to nothing
+            var scene = com.hellblazer.luciferase.esvt.builder.ContourScenes.sphereMesh(40);
+            var trees = new java.util.LinkedHashMap<String, ESVTData>();
+            var builder = new ESVTBuilder();
+            trees.put("mesh", builder.buildFromVoxels(scene.voxels(), 6, scene.grid(), null, scene.triangles()));
+            assertEquals(0, builder.leavesDrawnElsewhere());
+            trees.put("voxels", new ESVTBuilder().buildFromVoxels(ContourFixtures.sphere(32, 32, 32, 14f), 5, 64));
+            // the mesh tree as an earlier builder wrote it (no clip stamps): neither reader clips it
+            var meshTree = trees.get("mesh");
+            trees.put("mesh unstamped", ContourFixtures.withoutClipStamp(meshTree));
+            // the mesh tree with the second half of its contour table gone: a contour index past the end is no contour
+            trees.put("mesh truncated", new ESVTData(meshTree.nodes(),
+                                                     java.util.Arrays.copyOf(meshTree.contours(), meshTree.contours().length / 2),
+                                                     meshTree.farPointers(), meshTree.rootType(), meshTree.maxDepth(),
+                                                     meshTree.leafCount(), meshTree.internalCount(),
+                                                     meshTree.gridResolution(), meshTree.leafVoxelCoords()));
+            var failures = new ArrayList<String>();
+            int maxMissed = 0, maxShaderOnly = 0, totalKnifeEdges = 0;
+            for (var tree : trees.entrySet()) {
+            var data = tree.getValue();
+            assertTrue(data.hasContours());
+            assertEquals(ESVTNodeUnified.CUBE_ROOT_TYPE, data.nodes()[0].getTetType(), "a builder tree has a cube root");
+            if (memory != null) {
+                memory.dispose();
+            }
+            memory = new ESVTGPUMemory(data);
+            memory.uploadToGPU();
+            // the contour table and the far-pointer table reach the shader through uploadData, not through the memory
+            renderer.uploadData(data);
+            boolean thin = tree.getKey().equals("mesh");  // the trees whose clip the test shows at work
+
+            var lookAt = new Vector3f(0.5f, 0.5f, 0.5f);
+            // The (2,2,2) camera puts its centre column of rays in the plane x = z that two root tetrahedra share. The
+            // camera 4 sits inside the sphere: every ray starts inside a leaf tetrahedron, so every pixel is a
+            // hit at t = 0 in all three readers (the origin-inside rule of Luciferase-r8jrw). The mesh tree is also
+            // seen from 2.65 away (cameras 5 to 8, along four near-axis directions, with the field of view that fills the
+            // frame with the sphere): a ray enters the cube more than 2 away, so the shader moves it to start 0.25 before
+            // the cube (REORIGIN_DISTANCE), and its footprint stop, tmin and hit point must use the distance from the
+            // camera, as the reader does. The cameras go no farther: the shader stops at a node smaller than a pixel by
+            // (1 + t) * 2 / width, whatever the field of view, so from 3 away (grazing rays at t = 3, a node of 1/32)
+            // it lights 4% to 6% extra pixels, and from 100 away every ray stops at a node of depth 5 or less and it
+            // lights the whole frame (with the move off, the same figures: it is that stop, not the move); the far
+            // camera at 100 is the OpenCL test's and the CPU reader's.
+            var cameraList = new ArrayList<Vector3f>(java.util.List.of(new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(-0.8f, 0.45f, 0.9f),
+                                           new Vector3f(0.55f, -0.8f, 0.35f), new Vector3f(2.0f, 2.0f, 2.0f),
+                                           new Vector3f(0.47f, 0.52f, 0.40f)));
+            var fovList = new ArrayList<Float>(java.util.List.of(40.0f, 40.0f, 40.0f, 40.0f, 40.0f));
+            if (thin) {
+                for (var direction : new Vector3f[] { new Vector3f(0.15f, 0.1f, 1.0f), new Vector3f(-0.1f, 0.2f, -1.0f),
+                                                      new Vector3f(1.0f, 0.1f, 0.15f), new Vector3f(-1.0f, -0.15f, 0.1f) }) {
+                    var far = new Vector3f(direction);
+                    far.normalize();
+                    far.scale(2.65f);
+                    far.add(lookAt);
+                    // every ray of the view enters the cube more than 2 away, so every one is moved
+                    float nearest = (float) Math.sqrt(Math.pow(Math.max(0, Math.max(-far.x, far.x - 1)), 2)
+                                                      + Math.pow(Math.max(0, Math.max(-far.y, far.y - 1)), 2)
+                                                      + Math.pow(Math.max(0, Math.max(-far.z, far.z - 1)), 2));
+                    assertTrue(nearest > 2.0f, "the camera is " + nearest + " from the cube");
+                    cameraList.add(far);
+                    fovList.add((float) Math.toDegrees(2 * Math.atan(0.7 / 2.65)));
+                }
+            }
+            var cameras = cameraList.toArray(new Vector3f[0]);
+            var cpu = new ESVTTraversal();
+            var unclipped = new ESVTTraversal();
+            unclipped.setSlabClip(false);
+            for (int cam = 0; cam < cameras.length; cam++) {
+                float fov = fovList.get(cam);
+                renderer.renderFrame(memory, cameras[cam], lookAt, fov);
+                var lit = readLitPixels(renderer.getOutputTexture(), size);
+                var rays = lookAtRays(cameras[cam], lookAt, fov, size);
+                int cpuHits = 0, agreed = 0, shaderOnly = 0, litTotal = 0, noClipHits = 0, knifeEdges = 0, knifeEdgeHits = 0;
+                var shown = new ArrayList<String>();
+                for (int i = 0; i < size * size; i++) {
+                    boolean cpuHit = cpu.castRay(rays[i], data.nodes(), data.contours(), data.farPointers(), 0).hit;
+                    if (cpuHit) {
+                        cpuHits++;
+                    }
+                    if (unclipped.castRay(rays[i], data.nodes(), data.contours(), data.farPointers(), 0).hit) {
+                        noClipHits++;
+                    }
+                    if (lit[i]) {
+                        litTotal++;
+                    }
+                    if (cpuHit != lit[i] && isKnifeEdge(cpu, rays[i], data, cpuHit)) {
+                        // the CPU reader itself answers the other way for a nudge of the ray of 1e-7 (see isKnifeEdge)
+                        knifeEdges++;
+                        if (cpuHit) {
+                            knifeEdgeHits++;
+                        }
+                        System.out.println("   knife-edge pixel (" + (i % size) + "," + (i / size) + ") cpu " + cpuHit
+                                           + " shader " + lit[i]);
+                        continue;
+                    }
+                    if (cpuHit && lit[i]) {
+                        agreed++;
+                    } else if (lit[i]) {
+                        shaderOnly++;
+                    }
+                    if (cpuHit != lit[i] && shown.size() < 8) {
+                        shown.add("pixel (" + (i % size) + "," + (i / size) + ") cpu " + cpuHit + " shader " + lit[i]);
+                    }
+                }
+                System.out.printf("SHADER_PARITY clipped %s tree camera %d: CPU hits %d (%d without the clip), shader lit %d, agreed %d (%.2f%% of CPU hits), "
+                                  + "shader-only %d (%.2f%%)%n", tree.getKey(), cam, cpuHits, noClipHits, litTotal, agreed,
+                                  cpuHits == 0 ? 0.0 : 100.0 * agreed / cpuHits, shaderOnly,
+                                  cpuHits == 0 ? 0.0 : 100.0 * shaderOnly / cpuHits);
+                shown.forEach(m -> System.out.println("   " + m));
+                // the last camera is inside the shell: every ray hits the far side, clipped or not
+                if (tree.getKey().equals("mesh unstamped") && noClipHits != cpuHits) {
+                    failures.add("mesh unstamped camera " + cam + ": the CPU reader hits " + cpuHits + " rays and " + noClipHits
+                                 + " with the clip off; an unstamped tree is not clipped");
+                }
+                if (thin && cam != 4 && noClipHits < 1.03 * cpuHits) {
+                    failures.add(tree.getKey() + " camera " + cam + ": the clip removes only " + (noClipHits - cpuHits) + " of "
+                                 + noClipHits + " hits, too few to show a shader clipping");
+                }
+                if (cpuHits < 300) {
+                    failures.add(tree.getKey() + " camera " + cam + ": only " + cpuHits + " CPU hits, the view shows too little");
+                }
+                maxMissed = Math.max(maxMissed, cpuHits - agreed - knifeEdgeHits);
+                maxShaderOnly = Math.max(maxShaderOnly, shaderOnly);
+                totalKnifeEdges += knifeEdges;
+                if (knifeEdges > KNIFE_EDGES_PER_VIEW) {
+                    failures.add(tree.getKey() + " camera " + cam + ": " + knifeEdges + " knife-edge pixels, over "
+                                 + KNIFE_EDGES_PER_VIEW + " a view");
+                }
+                // an excused pixel is neither agreed nor missed nor extra: it is left out of all three
+                if (cpuHits - agreed - knifeEdgeHits > NO_DIFFERENCE) {
+                    failures.add(tree.getKey() + " camera " + cam + ": the shader lights " + agreed + " of " + cpuHits + " CPU hits");
+                }
+                if (shaderOnly > NO_DIFFERENCE) {
+                    failures.add(tree.getKey() + " camera " + cam + ": the shader lights " + shaderOnly + " pixels the CPU misses");
+                }
+            }
+            }
+            System.out.printf("SHADER_PARITY clipped maxima over %d trees (5 cameras each, 9 for the mesh tree): CPU hits the shader misses %d, shader-only %d, "
+                              + "knife-edge pixels excused %d%n", trees.size(), maxMissed, maxShaderOnly, totalKnifeEdges);
+            if (totalKnifeEdges > KNIFE_EDGES_ALLOWED) {
+                failures.add(totalKnifeEdges + " knife-edge pixels, over " + KNIFE_EDGES_ALLOWED);
+            }
+            assertTrue(failures.isEmpty(), String.join("; ", failures));
+        } finally {
+            if (renderer != null) {
+                renderer.dispose();
+            }
+            if (memory != null) {
+                memory.dispose();
+            }
+            if (window != NULL) {
+                glfwDestroyWindow(window);
+            }
+            if (glfwInitialized) {
+                glfwTerminate();
+            }
+            glfwSetErrorCallback(null);
+            errorCallback.free();
+        }
+    }
+
+    /**
+     * Pins a known behaviour of the shader at 128 pixels (Luciferase-r8jrw). The shader stops descending at a node whose
+     * size is below the pixel footprint ({@code raySize = (1 + t) * 2 / width}); at 128 pixels that is any level-5
+     * interior node a ray enters past t = 1, and an interior node has no contour, so the shader lights the ray at the
+     * node's entry, unclipped, where the CPU reader goes on down and clips it (or misses). So at 128 pixels the shader
+     * lights pixels the CPU reader does not, and the shader misses no pixel the CPU reader hits. Measured on Mesa
+     * llvmpipe on 2026-12-22: 9 to 22 percent more pixels than the CPU hits, in each of four views. Part of those pixels
+     * are hits of the CPU reader with the clip off, the rest are interior nodes the clipless reader also descends past.
+     * If the footprint stop changes, this test says so; the 256-pixel test above is the one that pins the clip. Needs a
+     * GL 4.3 context (mesa-software-test, RUN_GPU_TESTS=true).
+     */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
+    void testShaderLightsMorePixelsThanTheClippedReaderAtTheFootprintStopAt128Pixels() throws Exception {
+        final int size = 128;
+        var errorCallback = GLFWErrorCallback.createPrint(System.err);
+        glfwSetErrorCallback(errorCallback);
+        boolean glfwInitialized = false;
+        long window = NULL;
+        ESVTGPUMemory memory = null;
+        ESVTComputeRenderer renderer = null;
+        try {
+            if (!glfwInit()) {
+                Assumptions.assumeTrue(false, "GLFW initialization failed");
+                return;
+            }
+            glfwInitialized = true;
+            glfwDefaultWindowHints();
+            glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+            glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+            if (Platform.get() == Platform.MACOSX) {
+                glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
+            }
+            window = glfwCreateWindow(size, size, "ESVT shader footprint stop", NULL, NULL);
+            if (window == NULL) {
+                Assumptions.assumeTrue(false, "no OpenGL 4.3 context (macOS stops at 4.1)");
+                return;
+            }
+            glfwMakeContextCurrent(window);
+            GL.createCapabilities();
+
+            renderer = new ESVTComputeRenderer(size, size);
+            renderer.initialize();
+            var scene = com.hellblazer.luciferase.esvt.builder.ContourScenes.sphereMesh(40);
+            var data = new ESVTBuilder().buildFromVoxels(scene.voxels(), 6, scene.grid(), null, scene.triangles());
+            memory = new ESVTGPUMemory(data);
+            memory.uploadToGPU();
+            renderer.uploadData(data);
+            var lookAt = new Vector3f(0.5f, 0.5f, 0.5f);
+            float fov = 40.0f;
+            var cameras = new Vector3f[] { new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(-0.8f, 0.45f, 0.9f),
+                                           new Vector3f(0.55f, -0.8f, 0.35f), new Vector3f(2.0f, 2.0f, 2.0f) };
+            var cpu = new ESVTTraversal();
+            var unclipped = new ESVTTraversal();
+            unclipped.setSlabClip(false);
+            var failures = new ArrayList<String>();
+            for (int cam = 0; cam < cameras.length; cam++) {
+                renderer.renderFrame(memory, cameras[cam], lookAt, fov);
+                var lit = readLitPixels(renderer.getOutputTexture(), size);
+                var rays = lookAtRays(cameras[cam], lookAt, fov, size);
+                int cpuHits = 0, missed = 0, shaderOnly = 0, shaderOnlyNotUnclipped = 0;
+                for (int i = 0; i < size * size; i++) {
+                    boolean cpuHit = cpu.castRay(rays[i], data.nodes(), data.contours(), data.farPointers(), 0).hit;
+                    cpuHits += cpuHit ? 1 : 0;
+                    if (cpuHit && !lit[i]) {
+                        missed++;
+                    }
+                    if (lit[i] && !cpuHit) {
+                        shaderOnly++;
+                        if (!unclipped.castRay(rays[i], data.nodes(), data.contours(), data.farPointers(), 0).hit) {
+                            shaderOnlyNotUnclipped++;
+                        }
+                    }
+                }
+                System.out.printf("SHADER_FOOTPRINT 128 px camera %d: CPU hits %d, shader misses %d, shader-only %d "
+                                  + "(%d of them not hits with the clip off)%n", cam, cpuHits, missed, shaderOnly,
+                                  shaderOnlyNotUnclipped);
+                if (missed > NO_DIFFERENCE) {
+                    failures.add("camera " + cam + ": the shader misses " + missed + " CPU hits");
+                }
+                if (shaderOnly < 0.05 * cpuHits) {
+                    failures.add("camera " + cam + ": the shader lights only " + shaderOnly + " pixels the CPU reader does not "
+                                 + "(" + cpuHits + " CPU hits); the footprint stop no longer reaches interior nodes here, so "
+                                 + "this pin and the 256-pixel choice of the clip test need a look");
+                }
+            }
             assertTrue(failures.isEmpty(), String.join("; ", failures));
         } finally {
             if (renderer != null) {
@@ -1569,8 +1888,50 @@ class ESVTGPUIntegrationTest {
         return Math.min(8, (int) Math.ceil(0.05 * compared));
     }
 
-    /** Pixels the shader may light that the reader does not hit, or the reverse: none was seen on Mesa in any view. */
+    /**
+     * Pixels the shader may light that the reader does not hit, or the reverse. 0 for every test but the clipped-mesh
+     * parity one, where a pixel whose answer the reader itself cannot hold is excused ({@link #isKnifeEdge}).
+     */
     private static final int NO_DIFFERENCE = 0;
+
+    /**
+     * Knife-edge pixels (see {@link #isKnifeEdge}) the clipped-mesh parity test excuses in one view, and over all of its
+     * views. Measured on Mesa 26.2.4 llvmpipe: 1 pixel over 20 views (the unstamped mesh tree, second camera), 0 in the
+     * other 19; the limits are that count, 1 a view, and one more over the test.
+     */
+    private static final int KNIFE_EDGES_PER_VIEW = 1;
+
+    private static final int KNIFE_EDGES_ALLOWED = 2;
+
+    /**
+     * Whether the CPU reader's answer for {@code ray} flips when the ray's direction is nudged by up to 1.2e-7 in one
+     * component (two ulps of a value near 1, the float error that the shader's own unprojection of a pixel carries):
+     * a ray whose answer rests on the last bit has no right answer for the shader to match, and the shader's and the
+     * reader's arithmetic round it differently. The test excuses such a pixel only where the two disagree, and only a
+     * few of them ({@link #KNIFE_EDGES_PER_VIEW} a view, {@link #KNIFE_EDGES_ALLOWED} over the whole test); an excused pixel counts as neither agreed, missed nor extra.
+     */
+    private static boolean isKnifeEdge(ESVTTraversal cpu, ESVTRay ray, ESVTData data, boolean answer) {
+        for (int axis = 0; axis < 3; axis++) {
+            for (int k = -2; k <= 2; k++) {
+                if (k == 0) {
+                    continue;
+                }
+                var q = new ESVTRay(ray.originX, ray.originY, ray.originZ, ray.directionX, ray.directionY, ray.directionZ);
+                float d = k * 6e-8f;
+                if (axis == 0) {
+                    q.directionX += d;
+                } else if (axis == 1) {
+                    q.directionY += d;
+                } else {
+                    q.directionZ += d;
+                }
+                if (cpu.castRay(q, data.nodes(), data.contours(), data.farPointers(), 0).hit != answer) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
 
     /** The camera's right, up and forward vectors: {right, up, forward}. */
     private static Vector3f[] lookAtFrame(Vector3f eye, Vector3f target, float fovDegrees) {

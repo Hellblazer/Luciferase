@@ -123,4 +123,17 @@ public class ESVTDataTest {
         assertEquals(7, data.resolveChildPtr(node),
             "Near node must return raw childPtr even when farPointers is null");
     }
+
+    /**
+     * The builder has no default root type. The old default of 0 made the single-root form, which the file readers
+     * refuse, so data built without naming a root type could be drawn in memory but not read back from a file.
+     */
+    @Test
+    void theBuilderRefusesToBuildWithoutARootType() {
+        var e = assertThrows(IllegalStateException.class, () -> ESVTData.builder().nodes(new ESVTNodeUnified[0]).build());
+        assertTrue(e.getMessage().contains("rootType"), e.getMessage());
+        assertEquals(ESVTNodeUnified.CUBE_ROOT_TYPE,
+                     ESVTData.builder().rootType(ESVTNodeUnified.CUBE_ROOT_TYPE).build().rootType());
+        assertEquals(0, ESVTData.builder().rootType(0).build().rootType(), "a single-root tree is still built by name");
+    }
 }

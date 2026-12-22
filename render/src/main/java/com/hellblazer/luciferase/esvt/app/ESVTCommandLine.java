@@ -365,7 +365,11 @@ public class ESVTCommandLine {
         out.println("                         needs more leaves than the budget is lowered, with a notice on stderr");
         out.println("  -g, --grid <n>         Grid resolution (16-4096, default: 256): voxels along the longest side of an");
         out.println("                         .obj or .ply mesh; .vox and .binvox files keep their own");
-        out.println("  --contours             Build contour data (default)");
+        out.println("  --contours             Build contour data (default). From an .obj or .ply, each surface leaf");
+        out.println("                         gets a slab that holds the mesh triangles in it, and the readers draw");
+        out.println("                         the leaf only where that slab is. From a .vox or .binvox, only leaves");
+        out.println("                         wider than two voxels get a slab (none at the auto depth), and the");
+        out.println("                         readers gain little from it");
         out.println("  --no-contours          Skip contour data");
         out.println("  --compress             Use compression for output");
         out.println();
