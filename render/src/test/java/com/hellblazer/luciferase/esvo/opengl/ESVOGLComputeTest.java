@@ -24,12 +24,14 @@ public class ESVOGLComputeTest extends GLComputeHeadlessTest {
      * The class used to skip itself whenever CI was set, DISPLAY was unset or the JVM was headless, which is every runner
      * including the Mesa job, and the Mesa job selects {@code gl-software}, which the class did not carry. The tag and
      * the {@code RUN_GPU_TESTS} condition put it in that job; whether a GL 4.3 context can be made is the probe below
-     * (Luciferase-r8jrw).
+     * (Luciferase-r8jrw). Where the Mesa job expects a context (CI on Linux) a missing one fails the class.
      */
     @org.junit.jupiter.api.BeforeEach
     void checkGPUAvailable() {
         if (!gpuAvailable) {
-            org.junit.jupiter.api.Assumptions.assumeTrue(false,
+            // Fails on a Linux CI runner (RUN_GPU_TESTS=true there means the Mesa job, which installs xvfb and Mesa): the job's
+            // executed-count guard is satisfied by another class, so a skip here would pass unseen. Skips on macOS and off CI.
+            com.hellblazer.luciferase.gpu.GLInitFailurePolicy.skipOrFail(
                 "no OpenGL 4.3 context could be created (no display, or the driver has no compute shaders)");
         }
     }

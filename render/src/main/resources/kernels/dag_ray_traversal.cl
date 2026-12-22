@@ -190,9 +190,15 @@ DAGNode loadNodeCached(
  * Returns true if intersection exists, updates tMin and tMax
  */
 bool rayAABBIntersection(Ray ray, float3 boxMin, float3 boxMax, float* tMin, float* tMax) {
-    // A component of the direction that is 0 would divide by 0 (and 0 * inf is NaN on a box face): use a tiny one of the
-    // same sign. Adding EPSILON to every component, as this did, moved every t by EPSILON / |d| of itself.
-    float3 dir = select(ray.direction, (float3)(1e-9f), fabs(ray.direction) < (float3)(1e-9f));
+    // The direction clamp of the CPU reader ESVORay.prepareForTraversal, which the DAG is checked against: a component
+    // under 2^-23 becomes 2^-23 with its sign (a zero as +2^-23). A component of 0 would divide by 0, and 0 * infinity
+    // is NaN on a box face. It was 1e-9 for any component under 1e-9, whatever its sign, which dropped the sign of a tiny
+    // negative one (Luciferase-r8jrw).
+    const float EPS_DIR = 1.1920929e-7f;
+    float3 dir = ray.direction;
+    dir.x = fabs(dir.x) < EPS_DIR ? (dir.x < 0.0f ? -EPS_DIR : EPS_DIR) : dir.x;
+    dir.y = fabs(dir.y) < EPS_DIR ? (dir.y < 0.0f ? -EPS_DIR : EPS_DIR) : dir.y;
+    dir.z = fabs(dir.z) < EPS_DIR ? (dir.z < 0.0f ? -EPS_DIR : EPS_DIR) : dir.z;
     float3 inv_dir = 1.0f / dir;
 
     float3 t0 = (boxMin - ray.origin) * inv_dir;
