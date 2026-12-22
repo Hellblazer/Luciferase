@@ -57,17 +57,6 @@ import java.util.function.Supplier;
  */
 public final class DAGBuilder {
 
-    /**
-     * The 14-bit child pointer of a node is the entry of the child-pointer array where its children begin, so a node whose
-     * children begin below this entry points to them directly. A node whose children begin at or beyond it takes the far
-     * flag and an index into the far table (Luciferase-r8jrw).
-     */
-    static final int MAX_CHILD_POINTER_ENTRIES = 1 << 14;
-
-    /** The most entries the far table holds: the far index is 14 bits again. */
-    public static final int MAX_FAR_POINTERS = DAGOctreeData.MAX_FAR_POINTERS;
-
-
     private final ESVOOctreeData source;
     private HashAlgorithm hashAlgorithm = HashAlgorithm.SHA256;
     private CompressionStrategy strategy = CompressionStrategy.BALANCED;
@@ -215,12 +204,12 @@ public final class DAGBuilder {
 
         // Build metadata
         var buildTime = Duration.ofNanos(clock.nanoTime() - startTime);
-        var metadata = buildMetadata(dagResult.nodes(), dagResult.childPointers(), dagResult.farPointers(), buildTime);
+        var metadata = buildMetadata(dagResult.nodes(), dagResult.childPointers(), dagResult.pageBases(), buildTime);
 
         // Complete
         reportProgress(BuildPhase.COMPLETE, 100);
 
-        return new DAGOctreeDataImpl(dagResult.nodes(), dagResult.childPointers(), dagResult.farPointers(), metadata);
+        return new DAGOctreeDataImpl(dagResult.nodes(), dagResult.childPointers(), dagResult.pageBases(), metadata);
     }
 
     /**
@@ -312,7 +301,7 @@ public final class DAGBuilder {
     /**
      * Result of DAG compaction: nodes + child pointer indirection array.
      */
-    private record CompactedDAGResult(ESVONodeUnified[] nodes, int[] childPointers, int[] farPointers) {}
+    private record CompactedDAGResult(ESVONodeUnified[] nodes, int[] childPointers, int[] pageBases) {}
 
     private CompactedDAGResult buildCompactedDAG() {
         var indices = source.getNodeIndices();
@@ -344,7 +333,7 @@ public final class DAGBuilder {
 
         // Step 2: Count total child pointers needed
         var childPointerList = new ArrayList<Integer>();
-        var farPointerList = new ArrayList<Integer>();
+        var pageBases = new int[DAGOctreeData.pageCount(canonicalNodes.size())];
 
         // Step 3: Build compacted node array with child pointer indirection
         var compacted = new ESVONodeUnified[canonicalNodes.size()];
@@ -358,27 +347,32 @@ public final class DAGBuilder {
                 oldNode.getContourDescriptor()
             );
 
+            // A DAG uses no far flag and holds no pointer on a leaf
+            newNode.setFar(false);
+            newNode.setChildPtr(0);
+
+            // The first node of a page: its run begins where the table is now, and the page base says so
+            if ((newIdx & (DAGOctreeData.NODES_PER_PAGE - 1)) == 0) {
+                pageBases[newIdx >> DAGOctreeData.PAGE_SHIFT] = childPointerList.size();
+            }
+
             // Build child pointer indirection
             if (oldNode.getChildMask() != 0) {
-                // childPtr is the entry of the childPointers array where the children of the node begin, 14 bits. A node whose
-                // children begin at entry 16384 or later takes the far flag and an index into the far table, which holds
-                // the entry (Luciferase-r8jrw). The far index is 14 bits too, so the table has room for 16384 nodes.
-                int start = childPointerList.size();
-                if (start < MAX_CHILD_POINTER_ENTRIES) {
-                    newNode.setChildPtr(start);
-                    newNode.setFar(false);
-                } else {
-                    if (farPointerList.size() >= MAX_FAR_POINTERS) {
-                        throw new DAGBuildException.InvalidInputException(
-                            "the children of unique node " + newIdx + " (of " + canonicalNodes.size() + ") begin at entry " + start
-                            + " of the child-pointer array, beyond what the 14-bit child pointer addresses (entries 0 to "
-                            + (MAX_CHILD_POINTER_ENTRIES - 1) + "), and the far table already holds its " + MAX_FAR_POINTERS
-                            + " entries (a 14-bit index): a source tree with this little sharing does not fit the DAG format");
-                    }
-                    newNode.setChildPtr(farPointerList.size());
-                    newNode.setFar(true);
-                    farPointerList.add(start);
+                // The runs are laid out in the order of the node indices, so the run of a node begins at its page base plus
+                // the children of the nodes before it in the page: at most 8 * 2047 = 16376, which the 14-bit child pointer
+                // holds, whatever the size of the table (Luciferase-r8jrw).
+                int start = childPointerList.size() - pageBases[newIdx >> DAGOctreeData.PAGE_SHIFT];
+                if (start < 0 || start > DAGOctreeData.MAX_PAGE_OFFSET) {
+                    throw new DAGBuildException.ValidationFailedException(
+                        "the run of node " + newIdx + " begins " + start + " entries after the base of its page, and a child pointer holds at most "
+                        + DAGOctreeData.MAX_PAGE_OFFSET);
                 }
+                if (childPointerList.size() > Integer.MAX_VALUE - 16) {
+                    throw new DAGBuildException.InvalidInputException(
+                        "the child-pointer table of the DAG would pass the range of an int (" + childPointerList.size() + " entries at unique node "
+                        + newIdx + " of " + canonicalNodes.size() + ")");
+                }
+                newNode.setChildPtr(start);
 
                 // Add all children to the child pointer array
                 for (int octant = 0; octant < 8; octant++) {
@@ -410,9 +404,7 @@ public final class DAGBuilder {
         // Convert child pointer list to array
         var childPointers = childPointerList.stream().mapToInt(Integer::intValue).toArray();
 
-        var farPointers = farPointerList.stream().mapToInt(Integer::intValue).toArray();
-
-        return new CompactedDAGResult(compacted, childPointers, farPointers);
+        return new CompactedDAGResult(compacted, childPointers, pageBases);
     }
 
     /**
@@ -456,7 +448,7 @@ public final class DAGBuilder {
      * subtree hash already computed for the root node during Phase 1 – a real
      * content hash that changes whenever the source structure changes.
      */
-    private DAGMetadata buildMetadata(ESVONodeUnified[] compactedNodes, int[] childPointers, int[] farPointers, Duration buildTime) {
+    private DAGMetadata buildMetadata(ESVONodeUnified[] compactedNodes, int[] childPointers, int[] pageBases, Duration buildTime) {
         var uniqueCount = compactedNodes.length;
         var originalCount = source.getNodeCount();
 
@@ -528,7 +520,7 @@ public final class DAGBuilder {
         }
 
         // Estimate max depth
-        var maxDepth = estimateMaxDepth(compactedNodes, childPointers, farPointers);
+        var maxDepth = estimateMaxDepth(compactedNodes, childPointers, pageBases);
 
         return new DAGMetadata(
             uniqueCount,
@@ -561,7 +553,7 @@ public final class DAGBuilder {
      * traversal stack allocation, LOD decisions) require a true upper bound;
      * underestimation would silently truncate traversal stacks.
      */
-    private int estimateMaxDepth(ESVONodeUnified[] nodes, int[] childPointers, int[] farPointers) {
+    private int estimateMaxDepth(ESVONodeUnified[] nodes, int[] childPointers, int[] pageBases) {
         if (nodes.length == 0) return 0;
         if (nodes.length == 1) return 0;
 
@@ -599,7 +591,7 @@ public final class DAGBuilder {
             var childMask = node.getChildMask();
             for (int octant = 0; octant < 8; octant++) {
                 if (node.hasChild(octant)) {
-                    var childPtrArrayIdx = DAGOctreeData.childEntry(node, octant, farPointers);
+                    var childPtrArrayIdx = DAGOctreeData.childEntry(nodeIdx, node, octant, pageBases);
 
                     if (childPtrArrayIdx >= 0 && childPtrArrayIdx < childPointers.length) {
                         var childIdx = childPointers[childPtrArrayIdx];

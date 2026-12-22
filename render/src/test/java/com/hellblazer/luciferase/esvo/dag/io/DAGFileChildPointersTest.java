@@ -55,7 +55,7 @@ public class DAGFileChildPointersTest {
     }
 
     /** The voxels of the DAG: the (x, y, z) of every childless node below the root, found through resolveChildIndex. */
-    static Set<Point3i> decode(DAGOctreeData dag) {
+    public static Set<Point3i> decode(DAGOctreeData dag) {
         var voxels = new HashSet<Point3i>();
         var stack = new ArrayList<int[]>();   // node, level, x, y, z
         stack.add(new int[] { 0, 0, 0, 0, 0 });
@@ -108,15 +108,15 @@ public class DAGFileChildPointersTest {
     }
 
     @Test
-    void aLoadedDagWhoseWrittenOneNeededAFarPointerResolvesEveryChildAsItDid() throws IOException {
+    void aLoadedDagOfManyPagesResolvesEveryChildAsTheWrittenOneDid() throws IOException {
         var voxels = scattered(8000, 10, 3);
         var written = DAGBuilder.from(tree(voxels, 10)).build();
         var file = dir.resolve("scattered.dag");
         DAGSerializer.serialize(written, file);
         var loaded = DAGDeserializer.deserialize(file);
-        assertTrue(written.getFarPointers().length > 100, "far entries: " + written.getFarPointers().length);
+        assertTrue(written.getPageBases().length > 5, "pages: " + written.getPageBases().length);
         assertArrayEquals(written.getChildPointers(), loaded.getChildPointers(), "the child-pointer table");
-        assertArrayEquals(written.getFarPointers(), loaded.getFarPointers(), "the far table");
+        assertArrayEquals(written.getPageBases(), loaded.getPageBases(), "the page base table");
         sameChildren(written, loaded);
         assertEquals(new HashSet<>(voxels), decode(loaded), "the voxels of the loaded DAG");
     }
@@ -165,36 +165,123 @@ public class DAGFileChildPointersTest {
         assertTrue(e.getMessage().contains("cycle"), e.getMessage());
     }
 
-    @Test
-    void aFileWithAFarIndexTheFarTableLacksIsRefused() throws IOException {
-        var dag = DAGBuilder.from(tree(scattered(8000, 10, 3), 10)).build();
-        int far = -1;
-        for (int i = 0; i < dag.nodeCount() && far < 0; i++) {
-            far = dag.getNode(i).isFar() ? i : -1;
+    private static final int NODE_POOL = 32;
+
+    /** Offsets in a file of {@code dag}: the child-pointer table count, the page base table count, the metadata length. */
+    private record Layout(int childCount, int childEntries, int pageCount, int pageEntries, int json, int end) {
+        static Layout of(DAGOctreeData dag, byte[] bytes) {
+            int childCount = NODE_POOL + dag.nodeCount() * 8;
+            int pageCount = childCount + 4 + dag.getChildPointers().length * 4;
+            int json = pageCount + 4 + dag.getPageBases().length * 4;
+            return new Layout(childCount, childCount + 4, pageCount, pageCount + 4, json, bytes.length);
         }
-        assertTrue(far >= 0, "a far node");
-        var bytes = bytesOf(dag, dir.resolve("ok.dag"));
-        int at = 32 + far * 8;
-        int descriptor = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getInt(at);
-        putInt(bytes, at, (descriptor & ~(0x3FFF << 17)) | (16383 << 17));
-        var e = refused(bytes, dir.resolve("far.dag"));
-        assertTrue(e.getMessage().contains("far index 16383") && e.getMessage().contains("far table has " + dag.getFarPointers().length), e.getMessage());
+    }
+
+    private static DAGOctreeData manyPages() {
+        return DAGBuilder.from(tree(scattered(8000, 10, 3), 10)).build();
     }
 
     @Test
     void aTruncatedFileIsRefusedWhereverItEnds() throws IOException {
-        var dag = DAGBuilder.from(tree(ContourFixtures.block(8, 24, 8, 24, 8, 24), 5)).build();
+        var dag = manyPages();
         var bytes = bytesOf(dag, dir.resolve("ok.dag"));
-        for (int length : new int[] { 40, 32 + dag.nodeCount() * 8 + 2, 32 + dag.nodeCount() * 8 + 10, bytes.length - 3 }) {
+        var at = Layout.of(dag, bytes);
+        // inside the header, inside the node pool (not on a node boundary), at and inside each table, inside the metadata
+        for (int length : new int[] { 10, 40, NODE_POOL + 5, NODE_POOL + dag.nodeCount() * 8 - 3, at.childCount(), at.childCount() + 2,
+                                      at.childEntries() + 6, at.pageCount() + 3, at.pageEntries() + 5, at.json() + 2, bytes.length - 3 }) {
             refused(java.util.Arrays.copyOf(bytes, length), dir.resolve("cut-" + length + ".dag"));
         }
     }
 
     @Test
-    void theWriterRefusesADagWhoseFarIndexTheFarTableLacks() throws IOException {
-        var dag = DAGBuilder.from(tree(scattered(8000, 10, 3), 10)).build();
-        var broken = new DAGOctreeDataImpl(dag.nodes(), dag.getChildPointers(), new int[0], dag.getMetadata());
-        var e = assertThrows(IllegalArgumentException.class, () -> DAGSerializer.serialize(broken, dir.resolve("broken.dag")));
-        assertTrue(e.getMessage().contains("far flag") && e.getMessage().contains("far table has 0"), e.getMessage());
+    void aFileWithBytesAfterTheMetadataIsRefused() throws IOException {
+        var bytes = bytesOf(manyPages(), dir.resolve("ok.dag"));
+        var e = refused(java.util.Arrays.copyOf(bytes, bytes.length + 3), dir.resolve("trailing.dag"));
+        assertTrue(e.getMessage().contains("3 bytes follow the metadata"), e.getMessage());
+    }
+
+    @Test
+    void aFileWithATableCountThatIsNegativeHugeOrWrongIsRefusedWithAMessage() throws IOException {
+        var dag = manyPages();
+        var bytes = bytesOf(dag, dir.resolve("ok.dag"));
+        var at = Layout.of(dag, bytes);
+        for (int count : new int[] { -1, Integer.MIN_VALUE, Integer.MAX_VALUE, dag.getChildPointers().length + 1_000_000 }) {
+            var mutated = bytes.clone();
+            putInt(mutated, at.childCount(), count);
+            var e = refused(mutated, dir.resolve("child-count.dag"));
+            assertTrue(e.getMessage().contains("child-pointer table"), count + ": " + e.getMessage());
+
+            mutated = bytes.clone();
+            putInt(mutated, at.pageCount(), count);
+            e = refused(mutated, dir.resolve("page-count.dag"));
+            assertTrue(e.getMessage().contains("page base table"), count + ": " + e.getMessage());
+        }
+        // a page base table with a page too few: the count is within the file and is not what the nodes need
+        var mutated = bytes.clone();
+        putInt(mutated, at.pageCount(), dag.getPageBases().length - 1);
+        var e = refused(mutated, dir.resolve("short-pages.dag"));
+        assertTrue(e.getMessage().contains("page base table") || e.getMessage().contains("metadata") || e.getMessage().contains("follow"), e.getMessage());
+    }
+
+    @Test
+    void aFileWhoseNodeCountIsNegativeZeroOrBeyondTheFileIsRefused() throws IOException {
+        var dag = manyPages();
+        var bytes = bytesOf(dag, dir.resolve("ok.dag"));
+        for (int count : new int[] { -5, 0, dag.nodeCount() + 100_000, Integer.MAX_VALUE, 200_000_000 }) {
+            var mutated = bytes.clone();
+            putInt(mutated, 8, count);        // the node count follows the magic, the version, the hash, the strategy and the page shift
+            refused(mutated, dir.resolve("nodes-" + count + ".dag"));
+        }
+    }
+
+    @Test
+    void aFileWithAPageBaseOutsideTheChildPointerTableIsRefused() throws IOException {
+        var dag = manyPages();
+        var bytes = bytesOf(dag, dir.resolve("ok.dag"));
+        var at = Layout.of(dag, bytes);
+        for (int base : new int[] { -1, dag.getChildPointers().length + 1, Integer.MAX_VALUE }) {
+            var mutated = bytes.clone();
+            putInt(mutated, at.pageEntries() + 4, base);          // the base of page 1
+            var e = refused(mutated, dir.resolve("base.dag"));
+            assertTrue(e.getMessage().contains("page base 1"), base + ": " + e.getMessage());
+        }
+    }
+
+    @Test
+    void aFileWithAFarFlagIsRefused() throws IOException {
+        var dag = manyPages();
+        var bytes = bytesOf(dag, dir.resolve("ok.dag"));
+        int at = NODE_POOL + 8;           // node 1
+        int descriptor = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getInt(at);
+        putInt(bytes, at, descriptor | (1 << 16));
+        var e = refused(bytes, dir.resolve("far.dag"));
+        assertTrue(e.getMessage().contains("far flag"), e.getMessage());
+    }
+
+    @Test
+    void aFilePageShiftOtherThanTheReadersIsRefused() throws IOException {
+        var bytes = bytesOf(manyPages(), dir.resolve("ok.dag"));
+        assertEquals(DAGOctreeData.PAGE_SHIFT, bytes[7], "the writer records its page shift in the header");
+        bytes[7] = 10;
+        var e = refused(bytes, dir.resolve("shift.dag"));
+        assertTrue(e.getMessage().contains("page shift is 10"), e.getMessage());
+    }
+
+    @Test
+    void aFileLargerThanTheReaderReadsIsRefusedBeforeItIsReadWholeIntoMemory() throws IOException {
+        var file = dir.resolve("huge.dag");
+        try (var raf = new java.io.RandomAccessFile(file.toFile(), "rw")) {
+            raf.setLength(DAGDeserializer.MAX_FILE_BYTES + 1);      // sparse: no data is written
+        }
+        var e = assertThrows(DAGFormatException.class, () -> DAGDeserializer.deserialize(file));
+        assertTrue(e.getMessage().contains("File too large") && e.getMessage().contains(Long.toString(DAGDeserializer.MAX_FILE_BYTES)), e.getMessage());
+    }
+
+    @Test
+    void theWriterRefusesADagWhoseNodeHasTheFarFlagOrWhosePageBaseTableIsShort() throws IOException {
+        var dag = manyPages();
+        var short_ = new DAGOctreeDataImpl(dag.nodes(), dag.getChildPointers(), new int[1], dag.getMetadata());
+        var e = assertThrows(IllegalArgumentException.class, () -> DAGSerializer.serialize(short_, dir.resolve("broken.dag")));
+        assertTrue(e.getMessage().contains("page base table has 1 entries"), e.getMessage());
     }
 }

@@ -6,8 +6,9 @@
  * childPointers[childPtr + popcount(childMask & ((1 << s) - 1))], where childPtr is the 14-bit field of the node
  * (Luciferase-r8jrw: the kernel decoded the descriptor as the 8-bit mask and 24-bit pointer of an older format, took
  * childPtr + octant as the child, never read childPointers and read rays and results with a struct stride the host
- * does not write, so it hit nothing right). A node whose children begin at entry 16384 or later has the far flag and the
- * pointer is an index into farPointers, which holds that entry.
+ * does not write, so it hit nothing right). childPtr is an offset within the page of the node: the children of node n
+ * begin at entry pageBases[n >> DAG_PAGE_SHIFT] + childPtr, so the table can have any number of entries; there is no
+ * far flag in a DAG.
  *
  * Phase 3 GPU Acceleration Implementation
  * Target: 10x-25x speedup over CPU DAG traversal
@@ -38,6 +39,10 @@
 #define CACHE_SIZE 1024           // Cache entries (16KB shared memory)
 #define CACHE_INVALID 0xFFFFFFFF  // Invalid cache entry marker
 
+// A page of nodes: the children of the node n begin at the entry pageBases[n >> DAG_PAGE_SHIFT] + childPtr of childPointers
+#define DAG_PAGE_SHIFT 11
+#define DAG_PAGE_NODES (1u << DAG_PAGE_SHIFT)
+
 // ==================== Data Structures ====================
 
 /**
@@ -45,7 +50,7 @@
  * Total: 8 bytes per node
  */
 typedef struct {
-    uint childDescriptor;    // childMask (8 bits) + childPtr (24 bits)
+    uint childDescriptor;    // leaf mask bits 0-7, child mask bits 8-15, far flag bit 16 (never set), childPtr bits 17-30 (14 bits: an offset within the page of the node), valid bit 31
     uint attributes;         // Material/voxel data
 } DAGNode;
 
@@ -99,15 +104,15 @@ uint getChildMask(uint descriptor) {
 }
 
 /**
- * Extract child pointer from node descriptor (bits 17-30): the index of the first child in the child-pointer array
+ * Extract child pointer from node descriptor (bits 17-30): the offset from the base of the page of the node to the entry of the child-pointer array where its children begin
  */
 uint getChildPtr(uint descriptor) {
     return (descriptor >> 17) & 0x3FFF;
 }
 
 /**
- * Extract the far flag (bit 16): the child pointer is then an index into the far table, which holds the entry of the
- * child-pointer array where the children begin
+ * Extract the far flag (bit 16): a DAG does not set it (the page base table does what the far table of an ESVO tree
+ * does), and a node that has it flags the ray
  */
 bool isFar(uint descriptor) {
     return ((descriptor >> 16) & 1u) != 0u;
@@ -239,8 +244,8 @@ typedef struct {
  * childPointers: Array of node indices the children of a node are read from
  * nodeCount: Total number of nodes
  * childPointerCount: Entries in childPointers; an entry beyond it, or a child that is no node, flags the ray
- * farPointers: For a node with the far flag, the entry of childPointers where its children begin
- * farPointerCount: Entries in farPointers; a far index beyond it flags the ray
+ * pageBases: For each page of DAG_PAGE_NODES nodes, the entry of childPointers where the run of its first node begins
+ * pageBaseCount: Entries in pageBases; a node whose page is beyond it, or with the far flag, flags the ray
  */
 IntersectionResult traverseDAG(
     __global const DAGNode* nodePool,
@@ -248,8 +253,8 @@ IntersectionResult traverseDAG(
     __global const uint* childPointers,
     uint nodeCount,
     uint childPointerCount,
-    __global const uint* farPointers,
-    uint farPointerCount,
+    __global const uint* pageBases,
+    uint pageBaseCount,
     Ray ray
 ) {
     IntersectionResult result;
@@ -328,17 +333,15 @@ IntersectionResult traverseDAG(
                         result.overflow = 1;
                         break;
                     }
-                    // the entry of childPointers where the children begin: the pointer itself, or for a far node the entry
-                    // of the far table it indexes
-                    uint start = getChildPtr(node.childDescriptor);
-                    if (isFar(node.childDescriptor)) {
-                        if (start >= farPointerCount) {
-                            result.hit = 0;
-                            result.invalid = 1;
-                            break;
-                        }
-                        start = farPointers[start];
+                    // the entry of childPointers where the children begin: the base of the page of the node plus its pointer
+                    // (a DAG has no far flag)
+                    uint page = nodeIdx >> DAG_PAGE_SHIFT;
+                    if (isFar(node.childDescriptor) || page >= pageBaseCount) {
+                        result.hit = 0;
+                        result.invalid = 1;
+                        break;
                     }
+                    uint start = pageBases[page] + getChildPtr(node.childDescriptor);
                     stack[stackPtr].childPtr = start;
                     stack[stackPtr].childMask = childMask;
                     stack[stackPtr].pending = childMask;
@@ -446,8 +449,8 @@ __kernel void rayTraverseDAG(
 
     __global float4* results,
     const uint childPointerCount,
-    __global const uint* farPointers,
-    const uint farPointerCount
+    __global const uint* pageBases,
+    const uint pageBaseCount
 ) {
     // Stream A: Allocate shared memory cache for this workgroup
     __local CacheEntry nodeCache[CACHE_SIZE];
@@ -474,7 +477,7 @@ __kernel void rayTraverseDAG(
     Ray ray = loadRay(rays, gid);
 
     // Traverse DAG with shared memory cache
-    IntersectionResult result = traverseDAG(nodePool, nodeCache, childPointers, nodeCount, childPointerCount, farPointers, farPointerCount, ray);
+    IntersectionResult result = traverseDAG(nodePool, nodeCache, childPointers, nodeCount, childPointerCount, pageBases, pageBaseCount, ray);
 
     // Store result
     storeResult(results, gid, ray, result);
@@ -495,8 +498,8 @@ __kernel void rayTraverseDAGBatch(
 
     __global float4* results,
     const uint childPointerCount,
-    __global const uint* farPointers,
-    const uint farPointerCount
+    __global const uint* pageBases,
+    const uint pageBaseCount
 ) {
     // Stream A: Allocate shared memory cache for this workgroup
     __local CacheEntry nodeCache[CACHE_SIZE];
@@ -518,7 +521,7 @@ __kernel void rayTraverseDAGBatch(
 
     for (uint i = rayStart; i < rayEnd; i++) {
         Ray ray = loadRay(rays, i);
-        IntersectionResult result = traverseDAG(nodePool, nodeCache, childPointers, nodeCount, childPointerCount, farPointers, farPointerCount, ray);
+        IntersectionResult result = traverseDAG(nodePool, nodeCache, childPointers, nodeCount, childPointerCount, pageBases, pageBaseCount, ray);
         storeResult(results, i, ray, result);
     }
 }

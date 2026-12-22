@@ -43,7 +43,7 @@ The builder is single-threaded. It has no `ForkJoinPool` or executor use in `DAG
 
 An ESVO node stores a child pointer relative to its own position. Finding a child means adding an offset to the parent index, and far pointers handle offsets that do not fit.
 
-The DAG output stores a child pointer into the `childPointers` array, and that array holds absolute indices into the pool. Shared subtrees can therefore be referenced from many parents. The pointer of a node is 14 bits, so a node whose children begin at entry 16384 or later of `childPointers` takes the far flag, as an ESVO node does, and its pointer indexes the far table (`getFarPointers()`), which holds the entry. The far table holds absolute entries, not relative offsets as in the ESVO tree: the children of a DAG node are not near it, so no offset is small, and every node whose children begin beyond entry 16383 needs an entry of its own. That caps a DAG at 16384 nodes with a direct pointer plus 16384 with a far one (32768 unique internal nodes); the builder refuses a source tree that needs more.
+The DAG output stores a child pointer into the `childPointers` array, and that array holds absolute indices into the pool. Shared subtrees can therefore be referenced from many parents. The pointer of a node is 14 bits, so it cannot be the entry itself in a large DAG: it is an offset from the base of the page of the node (`DAGOctreeData.PAGE_SHIFT` = 11, 2048 nodes to a page), and the entry where its children begin is `getPageBases()[nodeIdx >> 11] + childPtr`. The builder lays the runs of `childPointers` out in node order, so the offsets of the nodes of a page are the children of the nodes before them in the page, at most 8 * 2047 = 16376, and the page base table has one entry per page. There is no far flag in a DAG and `getFarPointers()` is empty.
 
 Node size is unchanged: 8 bytes per node, the same `ESVONodeUnified` layout as the source. The compaction step is what differs.
 
@@ -57,6 +57,7 @@ The ratio depends on the scene. Repeated geometry (tiles, identical blocks, unif
 
 ## Limitations
 
+- Size ceiling. The format limits a DAG to what an `int` indexes (2^31 - 1 nodes and as many child-pointer entries, 1,048,576 pages), and the reader reads a file of at most 1 GiB whole into memory. Measured: 20,000 voxels scattered over a 1024-cube build (31,575 unique nodes, 51,572 entries), and so do 100,000 (97,314 nodes, 197,268 entries). Memory is the limit in practice: the builder holds the source tree, the digests and the new pool at once, and the child-pointer list is boxed.
 - Single-threaded build. Hashing and deduplication run on one thread.
 - Strategy is recorded, not used. `CONSERVATIVE`, `BALANCED`, and `AGGRESSIVE` produce the same output. The metadata field is the only place the value appears.
 - One hash algorithm. `SHA256` is the only `HashAlgorithm` value.

@@ -24,37 +24,38 @@ import java.nio.ByteOrder;
 
 /**
  * The DAG {@link DAGBuilder} builds and {@code DAGDeserializer} reads back: the nodes, the child-pointer table the
- * nodes index, the far table of the nodes whose children begin beyond what 14 bits address, and the metadata.
+ * nodes index, the page base table that turns the 14-bit child pointer of a node into an entry of it, and the metadata.
  *
  * <p>The arrays are held, not copied: a DAG is built once and read.
  */
 public final class DAGOctreeDataImpl implements DAGOctreeData {
     private final ESVONodeUnified[] nodes;
     private final int[] childPointers;
-    private final int[] farPointers;
+    private final int[] pageBases;
     private final DAGMetadata metadata;
 
-    public DAGOctreeDataImpl(ESVONodeUnified[] nodes, int[] childPointers, int[] farPointers, DAGMetadata metadata) {
+    public DAGOctreeDataImpl(ESVONodeUnified[] nodes, int[] childPointers, int[] pageBases, DAGMetadata metadata) {
         this.nodes = nodes;
         this.childPointers = childPointers;
-        this.farPointers = farPointers;
+        this.pageBases = pageBases;
         this.metadata = metadata;
     }
 
     /**
-     * The reason the tables and the nodes do not make a DAG, or null if they do: a far node whose far index is outside the
-     * far table, children that begin or end outside the child-pointer table, a far entry that is not an entry of it, a
-     * child that is no node, or a node that is its own ancestor. Only what the walk from node 0 reaches is checked for
-     * cycles.
+     * The reason the tables and the nodes do not make a DAG, or null if they do: a page base table that does not have a
+     * page per {@code NODES_PER_PAGE} nodes or holds an entry that is not an entry of the child-pointer table, a node with
+     * the far flag (a DAG has none), children that begin or end outside the child-pointer table, a child that is no node,
+     * or a node that is its own ancestor. Only what the walk from node 0 reaches is checked for cycles.
      */
-    public static String problem(ESVONodeUnified[] nodes, int[] childPointers, int[] farPointers) {
+    public static String problem(ESVONodeUnified[] nodes, int[] childPointers, int[] pageBases) {
         int count = nodes.length;
-        if (farPointers.length > MAX_FAR_POINTERS) {
-            return "the far table has " + farPointers.length + " entries and a far index is 14 bits (at most " + MAX_FAR_POINTERS + ")";
+        if (pageBases.length != DAGOctreeData.pageCount(count)) {
+            return "the page base table has " + pageBases.length + " entries and " + count + " nodes need "
+                   + DAGOctreeData.pageCount(count) + " (" + DAGOctreeData.NODES_PER_PAGE + " nodes to a page)";
         }
-        for (int i = 0; i < farPointers.length; i++) {
-            if (farPointers[i] < 0 || farPointers[i] > childPointers.length) {
-                return "far entry " + i + " is " + farPointers[i] + ", outside the child-pointer table of " + childPointers.length;
+        for (int i = 0; i < pageBases.length; i++) {
+            if (pageBases[i] < 0 || pageBases[i] > childPointers.length) {
+                return "page base " + i + " is " + pageBases[i] + ", outside the child-pointer table of " + childPointers.length;
             }
         }
         for (int i = 0; i < childPointers.length; i++) {
@@ -64,18 +65,15 @@ public final class DAGOctreeDataImpl implements DAGOctreeData {
         }
         for (int i = 0; i < count; i++) {
             var node = nodes[i];
+            if (node.isFar()) {
+                return "node " + i + " has the far flag, which a DAG does not use (its children begin at a page base plus the child pointer)";
+            }
             int mask = node.getChildMask();
             if (mask == 0) {
                 continue;
             }
-            int start = node.getChildPtr();
-            if (node.isFar()) {
-                if (start >= farPointers.length) {
-                    return "node " + i + " has the far flag and far index " + start + ", and the far table has " + farPointers.length;
-                }
-                start = farPointers[start];
-            }
-            if ((long) start + Integer.bitCount(mask) > childPointers.length) {
+            long start = (long) pageBases[i >> DAGOctreeData.PAGE_SHIFT] + node.getChildPtr();
+            if (start + Integer.bitCount(mask) > childPointers.length) {
                 return "node " + i + " has " + Integer.bitCount(mask) + " children from child-pointer entry " + start
                        + " and the table has " + childPointers.length;
             }
@@ -103,7 +101,7 @@ public final class DAGOctreeDataImpl implements DAGOctreeData {
                 continue;
             }
             slot[top] = s + 1;
-            int child = childPointers[DAGOctreeData.childEntry(node, s, farPointers)];
+            int child = childPointers[DAGOctreeData.childEntry(stack[top], node, s, pageBases)];
             if (state[child] == 1) {
                 return "node " + stack[top] + " slot " + s + " leads to node " + child + ", which is its own ancestor: the DAG has a cycle";
             }
@@ -127,8 +125,8 @@ public final class DAGOctreeDataImpl implements DAGOctreeData {
     }
 
     @Override
-    public int[] getFarPointers() {
-        return farPointers;
+    public int[] getPageBases() {
+        return pageBases;
     }
 
     @Override

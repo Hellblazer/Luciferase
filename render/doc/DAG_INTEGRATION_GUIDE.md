@@ -10,6 +10,8 @@ This guide covers building a DAG from an ESVO octree, choosing options, measurin
 
 `DAGBuilder` takes an `ESVOOctreeData` and returns a `DAGOctreeData`. Subtrees with identical content are hashed, one copy is kept, and every reference to a duplicate points at the kept copy. The result uses absolute addressing: a child is found through a pointer array, not a relative offset. Shaders and CPU traversal read it through `DAGOctreeData.resolveChildIndex`.
 
+Size. The child pointer of a node is 14 bits and is an offset from the base of the page of 2048 nodes the node is in (`getPageBases()`), so the child-pointer table can be as large as an `int` indexes; there is no far flag in a DAG. A DAG of 100,000 scattered voxels in a 1024-cube (97,314 unique nodes, 197,268 entries) builds, writes, reads back and renders. Pass the index of the node as `parentIdx` to `resolveChildIndex`: the page of the node is found from it. A `.dag` file of version 1 is refused by the reader and must be rebuilt; a file of more than 1 GiB is refused too.
+
 The compression ratio depends on how much identical structure the scene contains. This guide gives no typical ratio. Measure your own data with the metrics classes below.
 
 ## Quick start

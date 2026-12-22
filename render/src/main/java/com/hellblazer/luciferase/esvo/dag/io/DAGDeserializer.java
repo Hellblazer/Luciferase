@@ -20,14 +20,20 @@ import java.util.Map;
  * Deserializer for DAG octree data from .dag file format.
  *
  * <p>Validates file format and reconstructs DAG octree data structures. Reads version 2 of the .dag format (the
- * child-pointer table and the far table follow the node pool; see {@link DAGSerializer}). Version 1 files held no
+ * child-pointer table and the page base table follow the node pool; see {@link DAGSerializer}). Version 1 files held no
  * child-pointer table, so the children of their nodes are not recoverable and they are refused. The nodes and tables are
- * checked as a DAG before it is returned: a child that is no node, a far index the far table lacks, or a cycle is a
+ * checked as a DAG before it is returned: a child that is no node, a page base the child-pointer table lacks, a far flag, or a cycle is a
  * {@link DAGFormatException}.
  */
 public class DAGDeserializer {
     private static final int MAGIC_NUMBER = 0x44414721;
     private static final int HEADER_SIZE = 32;
+
+    /**
+     * The largest file read: the whole file is read into memory, so a file larger than this is refused with a message
+     * before it is (a DAG of 100,000 scattered voxels is a few megabytes).
+     */
+    static final long MAX_FILE_BYTES = 1L << 30;
 
     /**
      * Deserialize a DAG octree from a .dag file.
@@ -41,8 +47,8 @@ public class DAGDeserializer {
         ByteBuffer in;
         try (var channel = FileChannel.open(file, StandardOpenOption.READ)) {
             long size = channel.size();
-            if (size > Integer.MAX_VALUE) {
-                throw new DAGFormatException("File too large: " + size + " bytes");
+            if (size > MAX_FILE_BYTES) {
+                throw new DAGFormatException("File too large: " + size + " bytes; this reader reads at most " + MAX_FILE_BYTES + " bytes");
             }
             in = ByteBuffer.allocate((int) size).order(ByteOrder.LITTLE_ENDIAN);
             while (in.hasRemaining() && channel.read(in) > 0) {
@@ -75,7 +81,10 @@ public class DAGDeserializer {
 
         byte hashAlgoOrd = in.get();
         byte strategyOrd = in.get();
-        in.get(); // skip reserved
+        int pageShift = in.get();
+        if (pageShift != DAGOctreeData.PAGE_SHIFT) {
+            throw new DAGFormatException("The file's page shift is " + pageShift + " and this reader reads " + DAGOctreeData.PAGE_SHIFT);
+        }
 
         int nodeCount = in.getInt();
         int originalNodeCount = in.getInt();
@@ -110,7 +119,7 @@ public class DAGDeserializer {
         }
 
         var childPointers = readTable(in, "child-pointer", Integer.MAX_VALUE);
-        var farPointers = readTable(in, "far", DAGOctreeData.MAX_FAR_POINTERS);
+        var pageBases = readTable(in, "page base", DAGOctreeData.pageCount(nodeCount));
 
         // Read metadata JSON (length prefix)
         if (in.remaining() < 4) {
@@ -124,7 +133,12 @@ public class DAGDeserializer {
             throw new DAGFormatException("Incomplete JSON metadata");
         }
 
-        var problem = DAGOctreeDataImpl.problem(nodes, childPointers, farPointers);
+        in.position(in.position() + jsonLength);
+        if (in.hasRemaining()) {
+            throw new DAGFormatException(in.remaining() + " bytes follow the metadata: the file is longer than its tables and metadata");
+        }
+
+        var problem = DAGOctreeDataImpl.problem(nodes, childPointers, pageBases);
         if (problem != null) {
             throw new DAGFormatException("The file does not hold a DAG: " + problem);
         }
@@ -142,7 +156,7 @@ public class DAGDeserializer {
             sourceHash
         );
 
-        return new DAGOctreeDataImpl(nodes, childPointers, farPointers, metadata);
+        return new DAGOctreeDataImpl(nodes, childPointers, pageBases, metadata);
     }
 
     /** A table of ints with its count in front, the count checked against the bytes that remain and {@code cap}. */

@@ -98,6 +98,11 @@ class DAGCacheClockTest {
         }
 
         @Override
+        public int[] getPageBases() {
+            return new int[1];
+        }
+
+        @Override
         public int[] getFarPointers() {
             return new int[0];
         }

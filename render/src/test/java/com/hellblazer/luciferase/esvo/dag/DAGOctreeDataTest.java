@@ -58,6 +58,11 @@ class DAGOctreeDataTest {
         }
 
         @Override
+        public int[] getPageBases() {
+            return new int[1];
+        }
+
+        @Override
         public int[] getFarPointers() {
             return farPointers;
         }

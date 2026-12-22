@@ -16,18 +16,20 @@ import java.nio.file.StandardOpenOption;
  *
  * <p>File format, version 2 (Luciferase-r8jrw):
  * <ul>
- *   <li>32-byte header (magic, version, metadata)</li>
+ *   <li>32-byte header (magic, version, the page shift, metadata)</li>
  *   <li>Node pool (8 bytes per node)</li>
  *   <li>Child-pointer table: its entry count (4 bytes), then the entries (4 bytes each). The children of a node are
  *       read from it, so a DAG read without it takes the pointer of a node for the index of its first child. Version 1
  *       did not hold it.</li>
- *   <li>Far table: its entry count (4 bytes), then the entries (4 bytes each): for a node with the far flag, the entry of
- *       the child-pointer table where its children begin</li>
+ *   <li>Page base table: its entry count (4 bytes), then the entries (4 bytes each): for each page of
+ *       {@code 1 << pageShift} nodes (the page shift is the byte after the strategy in the header, 11), the entry of the
+ *       child-pointer table where the run of its first node begins; the 14-bit child pointer of a node is an offset from
+ *       it, so the table can be any size up to the range of an int</li>
  *   <li>JSON metadata section (length-prefixed)</li>
  * </ul>
  *
  * <p>All multi-byte integers use little-endian byte order for cross-platform compatibility. The writer refuses a DAG whose
- * tables and nodes do not make one (a child that is no node, a far index the far table lacks, a cycle).
+ * tables and nodes do not make one (a child that is no node, a page base the child-pointer table lacks, a far flag, a cycle).
  */
 public class DAGSerializer {
     private static final int MAGIC_NUMBER = 0x44414721; // "DAG!"
@@ -43,8 +45,8 @@ public class DAGSerializer {
      */
     public static void serialize(DAGOctreeData dag, Path file) throws IOException {
         var childPointers = dag.getChildPointers();
-        var farPointers = dag.getFarPointers();
-        var problem = DAGOctreeDataImpl.problem(dag.nodes(), childPointers, farPointers);
+        var pageBases = dag.getPageBases();
+        var problem = DAGOctreeDataImpl.problem(dag.nodes(), childPointers, pageBases);
         if (problem != null) {
             throw new IllegalArgumentException("the DAG cannot be written: " + problem);
         }
@@ -61,7 +63,7 @@ public class DAGSerializer {
             header.put(VERSION);
             header.put((byte) dag.getMetadata().hashAlgorithm().ordinal());
             header.put((byte) dag.getMetadata().strategy().ordinal());
-            header.put((byte) 0); // reserved
+            header.put((byte) DAGOctreeData.PAGE_SHIFT);
             header.putInt(dag.nodeCount());
             header.putInt(dag.getMetadata().originalNodeCount());
             header.putShort((short) dag.maxDepth());
@@ -81,9 +83,9 @@ public class DAGSerializer {
             nodes.flip();
             writeAll(channel, nodes);
 
-            // Write the child-pointer table and the far table, each with its count
+            // Write the child-pointer table and the page base table, each with its count
             writeTable(channel, childPointers);
-            writeTable(channel, farPointers);
+            writeTable(channel, pageBases);
 
             // Write metadata JSON
             var metadata = dag.getMetadata();

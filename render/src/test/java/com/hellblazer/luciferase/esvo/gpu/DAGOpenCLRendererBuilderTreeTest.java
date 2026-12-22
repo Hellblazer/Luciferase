@@ -120,28 +120,51 @@ class DAGOpenCLRendererBuilderTreeTest {
     }
 
     /**
-     * A DAG with more child-pointer entries than a 14-bit pointer addresses: the nodes whose children begin beyond entry
-     * 16383 have the far flag and the kernel reads their start from the far table. The kernel lights the pixels the reader
-     * of the source tree does, and none it does not (Luciferase-r8jrw). 1024 x 1024 rays because the 8000 voxels are a
-     * thousandth of the cube each.
+     * A DAG with far more child-pointer entries than a 14-bit pointer addresses (the pointer is an offset from the base of
+     * the page of the node, Luciferase-r8jrw): the kernel lights the pixels the reader of the source tree does, and none it
+     * does not, with the single-ray kernel and with the batch kernel. 1024 x 1024 rays because the voxels are a thousandth
+     * of the cube each.
      */
     @Test
     @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true", disabledReason = "needs an OpenCL device; set RUN_GPU_TESTS=true")
-    void theKernelHitsWhereTheReaderDoesOnADagWithFarPointers() throws Exception {
+    void theKernelHitsWhereTheReaderDoesOnADagWithManyPages() throws Exception {
         if (!DAGOpenCLRenderer.isOpenCLAvailable()) {
             org.junit.jupiter.api.Assumptions.assumeTrue(false, "no OpenCL device");
         }
-        var voxels = com.hellblazer.luciferase.esvo.dag.io.DAGFileChildPointersTest.scattered(8000, 10, 3);
+        for (int count : new int[] { 20_000, 100_000 }) {
+            for (boolean batch : new boolean[] { false, true }) {
+                scatterOnTheKernel(count, batch);
+            }
+        }
+    }
+
+    private static void scatterOnTheKernel(int count, boolean batch) throws Exception {
+        var voxels = com.hellblazer.luciferase.esvo.dag.io.DAGFileChildPointersTest.scattered(count, 10, count);
         var source = tree(voxels, 10);
         var dag = DAGBuilder.from(source).build();
-        assertTrue(dag.getChildPointers().length > (1 << 14) && dag.getFarPointers().length > 100,
-                   "entries " + dag.getChildPointers().length + ", far " + dag.getFarPointers().length);
+        assertTrue(dag.getChildPointers().length > (1 << 15) && dag.getPageBases().length > 10,
+                   "entries " + dag.getChildPointers().length + ", pages " + dag.getPageBases().length);
         var reader = ESVOTraversal.Tree.of(source);
         int size = 1024;
         try (var renderer = new DAGOpenCLRenderer(size, size)) {
             renderer.initialize();
             renderer.uploadData(dag);
+            if (batch) {
+                // the kernel choice is made from the coherence of the rays every few frames: pin the batch kernel for the frame
+                for (var entry : new Object[][] { { "useBatchKernel", true }, { "currentRaysPerItem", 8 }, { "coherenceSampleInterval", Integer.MAX_VALUE } }) {
+                    Field field = DAGOpenCLRenderer.class.getDeclaredField((String) entry[0]);
+                    field.setAccessible(true);
+                    if (field.getType() == boolean.class) {
+                        field.setBoolean(renderer, (Boolean) entry[1]);
+                    } else {
+                        field.setInt(renderer, (Integer) entry[1]);
+                    }
+                }
+            }
             renderer.renderFrame(new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(0.5f, 0.5f, 0.5f), 40.0f);
+            Field chosen = DAGOpenCLRenderer.class.getDeclaredField("useBatchKernel");
+            chosen.setAccessible(true);
+            assertEquals(batch, chosen.getBoolean(renderer), "the kernel the frame ran with is the one the test chose");
             var rays = raysOf(renderer);
             var results = renderer.getResultBufferForTesting();
             float span = 8.0f;
@@ -172,14 +195,15 @@ class DAGOpenCLRendererBuilderTreeTest {
                     distance = Math.max(distance, Math.abs(results.get(i * 4 + 3) - hit.t * span));
                 }
             }
-            System.out.printf("OPENCL_DAG_FAR %d nodes, %d entries, %d far; kernel lit %d, checked %d, reader hits %d, agreed %d, kernel-only %d, "
-                              + "worst point %.2e, worst distance %.2e, invalid %d, overflowed %d%n", dag.nodeCount(),
-                              dag.getChildPointers().length, dag.getFarPointers().length, lit, checked, readerHits, agreed, kernelOnly, point,
-                              distance, renderer.invalidRays(), renderer.overflowedRays());
+            System.out.printf("OPENCL_DAG_PAGES %d voxels, %s kernel: %d nodes, %d entries, %d pages; kernel lit %d, checked %d, reader hits %d, "
+                              + "agreed %d, kernel-only %d, worst point %.2e, worst distance %.2e, invalid %d, overflowed %d%n", count,
+                              batch ? "batch" : "single-ray", dag.nodeCount(), dag.getChildPointers().length, dag.getPageBases().length, lit,
+                              checked, readerHits, agreed, kernelOnly, point, distance, renderer.invalidRays(), renderer.overflowedRays());
             assertTrue(lit > 1000, "the kernel lights pixels: " + lit);
             assertEquals(readerHits, agreed, "every pixel the reader hits, the kernel lights");
             assertEquals(kernelOnly, kernelOnlyOnAVoxel, "a pixel the kernel lights and the reader misses is a graze: its hit point is on a voxel");
-            assertTrue(kernelOnly <= 20, "grazing rays only: " + kernelOnly + " of " + lit);
+            // 5 of 36,986 lit with 20,000 voxels and 21 of 170,653 with 100,000 (1 in 8,000)
+            assertTrue(kernelOnly <= Math.max(20, lit / 2000), "grazing rays only: " + kernelOnly + " of " + lit);
             assertTrue(point < 2e-3f && distance < 2e-2f, "hit point off by " + point + ", distance by " + distance);
             assertEquals(0, renderer.invalidRays());
             assertEquals(0, renderer.overflowedRays());

@@ -16,7 +16,6 @@ import java.util.Random;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -27,14 +26,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class DAGBuilderTreeTest {
 
-    private static ESVOOctreeData tree(List<Point3i> voxels, int depth) {
+    static ESVOOctreeData tree(List<Point3i> voxels, int depth) {
         try (var builder = new OctreeBuilder(depth)) {
             return builder.buildFromVoxels(voxels, depth);
         }
     }
 
     /** The voxels of the DAG: the (x, y, z) of every childless node below the root, found through the child-pointer array. */
-    private static Set<Point3i> decode(DAGOctreeData dag, int depth) {
+    static Set<Point3i> decode(DAGOctreeData dag, int depth) {
         var voxels = new HashSet<Point3i>();
         walk(dag, 0, 0, 0, 0, 0, depth, voxels);
         return voxels;
@@ -122,7 +121,7 @@ class DAGBuilderTreeTest {
     }
 
     /** As above; with {@code aim} every second ray is aimed at the centre of one of those voxels (of a tree of the given depth), for a tree too sparse for random rays to meet. */
-    private static void sameRays(ESVOOctreeData source, DAGOctreeData dag, int count, long seed, int minMisses, List<Point3i> aim, int depth) {
+    static void sameRays(ESVOOctreeData source, DAGOctreeData dag, int count, long seed, int minMisses, List<Point3i> aim, int depth) {
         var tree = ESVOTraversal.Tree.of(source);
         var random = new Random(seed);
         int hits = 0, misses = 0;
@@ -201,40 +200,48 @@ class DAGBuilderTreeTest {
     }
 
     /**
-     * The 14-bit child pointer of a node addresses 16384 entries of the child-pointer array. A tree that shares little has
-     * more entries than that, and the nodes whose children begin beyond entry 16383 have the far flag and an index into
-     * the far table, which holds the entry (Luciferase-r8jrw: the builder refused such a tree).
+     * The 14-bit child pointer of a node is an offset from the base of its page of 2048 nodes (Luciferase-r8jrw). The page
+     * bases are the running total of the children of the nodes before the page, no node has the far flag, and the offset of
+     * a node is the children of the nodes before it in its page: at most 8 * 2047 = 16376.
      */
     @Test
-    void aSourceTreeThatSharesLittleGetsFarPointersAndKeepsItsVoxelsAndRays() {
+    void thePageBasesAreTheRunningTotalOfTheChildrenAndNoNodeHasTheFarFlag() {
         var voxels = scattered(8000, 10, 3);
         var source = tree(voxels, 10);
         var dag = DAGBuilder.from(source).build();
         assertTrue(dag.getChildPointers().length > (1 << 14), "more entries than a 14-bit pointer addresses: " + dag.getChildPointers().length);
-        int far = 0;
-        for (var node : dag.nodes()) {
-            far += node.isFar() ? 1 : 0;
-        }
-        assertTrue(far > 100, "nodes with the far flag: " + far);
-        assertEquals(far, dag.getFarPointers().length, "one far entry for each node with the far flag, and the far index counts up from 0");
-        for (int i = 0, next = 0; i < dag.nodes().length; i++) {
-            if (dag.nodes()[i].isFar()) {
-                assertEquals(next++, dag.nodes()[i].getChildPtr(), "far index of node " + i);
+        assertEquals(DAGOctreeData.pageCount(dag.nodeCount()), dag.getPageBases().length, "a base for each page of 2048 nodes");
+        assertTrue(dag.getPageBases().length > 5, "pages: " + dag.getPageBases().length);
+        assertEquals(0, dag.getFarPointers().length, "a DAG has no far table");
+        int total = 0, maxOffset = 0;
+        for (int i = 0; i < dag.nodeCount(); i++) {
+            var node = dag.nodes()[i];
+            assertTrue(!node.isFar(), "node " + i + " has no far flag");
+            if ((i & (DAGOctreeData.NODES_PER_PAGE - 1)) == 0) {
+                assertEquals(total, dag.getPageBases()[i >> DAGOctreeData.PAGE_SHIFT], "the base of the page of node " + i);
+            }
+            if (node.getChildMask() != 0) {
+                assertEquals(total, dag.getPageBases()[i >> DAGOctreeData.PAGE_SHIFT] + node.getChildPtr(), "the entry where node " + i + " begins");
+                maxOffset = Math.max(maxOffset, node.getChildPtr());
+                total += Integer.bitCount(node.getChildMask());
             }
         }
-        for (var entry : dag.getFarPointers()) {
-            assertTrue(entry >= (1 << 14) && entry < dag.getChildPointers().length, "a far entry is an entry beyond what the pointer addresses: " + entry);
-        }
+        assertEquals(dag.getChildPointers().length, total, "the runs fill the child-pointer table");
+        assertTrue(maxOffset > 1000 && maxOffset <= DAGOctreeData.MAX_PAGE_OFFSET, "the largest offset in a page: " + maxOffset);
         assertEquals(new HashSet<>(voxels), decode(dag, 10), "the DAG decodes to the voxels the tree was built from");
         sameRays(source, dag, 4000, 11L, 100, voxels, 10);
     }
 
-    /** The far table has 16384 entries too, so a tree with more unique internal nodes than direct and far pointers address is refused with a message. */
+    /** The node count that fills the pages exactly and one more: a node on the first slot of a page has offset 0. */
     @Test
-    void aSourceTreeBeyondTheFarTableIsRefusedWithAMessageNotAnIllegalArgument() {
-        var source = tree(scattered(20000, 10, 5), 10);
-        var e = assertThrows(DAGBuildException.InvalidInputException.class, () -> DAGBuilder.from(source).build());
-        assertTrue(e.getMessage().contains("far table") && e.getMessage().contains("16383") && e.getMessage().contains("16384"), e.getMessage());
-        assertEquals(1 << 14, DAGBuilder.MAX_FAR_POINTERS);
+    void aPageHoldsTheOffsetsOfItsNodesWhateverTheirChildren() {
+        // a node with all 8 children, 2048 of them in a page, is the largest page: 8 * 2047 entries before the last node
+        assertEquals(8 * (DAGOctreeData.NODES_PER_PAGE - 1), DAGOctreeData.MAX_PAGE_OFFSET - 7, "the offset of the last node of a page of full nodes");
+        assertTrue(8 * (DAGOctreeData.NODES_PER_PAGE - 1) <= DAGOctreeData.MAX_PAGE_OFFSET);
+        assertEquals(0, DAGOctreeData.pageCount(0));
+        assertEquals(1, DAGOctreeData.pageCount(1));
+        assertEquals(1, DAGOctreeData.pageCount(DAGOctreeData.NODES_PER_PAGE));
+        assertEquals(2, DAGOctreeData.pageCount(DAGOctreeData.NODES_PER_PAGE + 1));
+        assertEquals(1 << 20, DAGOctreeData.pageCount(Integer.MAX_VALUE), "the pages of the most nodes an int indexes");
     }
 }
