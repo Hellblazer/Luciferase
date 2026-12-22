@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static com.hellblazer.luciferase.lucien.balancing.fault.RecoveryAssertions.assertRecovered;
 
 /**
  * Phase 4.3 Advanced Recovery Tests.
@@ -78,7 +79,7 @@ class P43AdvancedRecoveryTest {
         var secondResult = recovery.recover(partitionId, handler).get(3, TimeUnit.SECONDS);
 
         // Then: Second attempt should succeed through full phase machine
-        assertTrue(secondResult.success(), "Retry should succeed");
+        assertRecovered(secondResult, "Retry should succeed");
         assertEquals(RecoveryPhase.COMPLETE, recovery.getCurrentPhase());
         assertTrue(phaseHistory.contains(RecoveryPhase.COMPLETE));
 
@@ -153,7 +154,7 @@ class P43AdvancedRecoveryTest {
         var result = recovery.recover(partitionId, handler).get(5, TimeUnit.SECONDS);
 
         // Then: Should succeed
-        assertTrue(result.success());
+        assertRecovered(result, "result should succeed");
 
         // And: Phases should appear in strict order
         var expectedOrder = List.of(
@@ -204,7 +205,7 @@ class P43AdvancedRecoveryTest {
         var result = recovery.recover(partitionId, handler).get(5, TimeUnit.SECONDS);
 
         // Then: Should succeed
-        assertTrue(result.success());
+        assertRecovered(result, "result should succeed");
 
         // And: All listeners should receive same number of notifications
         assertEquals(listener1Phases.size(), listener2Phases.size(),
@@ -262,7 +263,7 @@ class P43AdvancedRecoveryTest {
         observerFuture.get(1, TimeUnit.SECONDS);
 
         // Then: Should succeed
-        assertTrue(result.success());
+        assertRecovered(result, "result should succeed");
 
         // And: Observer should have seen multiple intermediate phases
         assertTrue(observedPhases.size() >= 2,
@@ -299,7 +300,7 @@ class P43AdvancedRecoveryTest {
         var result = recovery.recover(partitionId, handler).get(5, TimeUnit.SECONDS);
 
         // Then: Should succeed with initial config
-        assertTrue(result.success());
+        assertRecovered(result, "result should succeed");
 
         // When: Create new recovery with different config
         var updatedConfig = FaultConfiguration.defaultConfig()
@@ -341,7 +342,7 @@ class P43AdvancedRecoveryTest {
         var result = recovery.recover(partitionId, handler).get(5, TimeUnit.SECONDS);
 
         // Then: Should succeed (validation skipped when ghost manager absent)
-        assertTrue(result.success(), "Recovery should succeed without ghost manager");
+        assertRecovered(result, "Recovery should succeed without ghost manager");
 
         // And: Should have attempted VALIDATING phase
         assertTrue(phaseHistory.contains(RecoveryPhase.VALIDATING),
@@ -370,7 +371,7 @@ class P43AdvancedRecoveryTest {
         var result1 = recovery.recover(partitionId, handler).get(5, TimeUnit.SECONDS);
 
         // Then: Should succeed
-        assertTrue(result1.success());
+        assertRecovered(result1, "result1 should succeed");
 
         // When: Create second partition recovery (simulation opted-in)
         var partition2 = UUID.randomUUID();
@@ -383,7 +384,7 @@ class P43AdvancedRecoveryTest {
         var result2 = recovery2.recover(partition2, handler).get(5, TimeUnit.SECONDS);
 
         // Then: Should also succeed
-        assertTrue(result2.success());
+        assertRecovered(result2, "result2 should succeed");
 
         // And: Both should have completed validation phase
         assertEquals(RecoveryPhase.COMPLETE, recovery.getCurrentPhase());
@@ -414,7 +415,7 @@ class P43AdvancedRecoveryTest {
         // Testing without ghost manager (validation passes by default)
 
         var result1 = recovery1.recover(part1, handler).get(5, TimeUnit.SECONDS);
-        assertTrue(result1.success(), "Recovery in 2-partition topology should succeed");
+        assertRecovered(result1, "Recovery in 2-partition topology should succeed");
 
         // Test case 2: Large topology (10 partitions)
         var topology2 = new InMemoryPartitionTopology();
@@ -430,7 +431,7 @@ class P43AdvancedRecoveryTest {
         // Testing without ghost manager (validation passes by default)
 
         var result2 = recovery2.recover(targetPartition, handler).get(5, TimeUnit.SECONDS);
-        assertTrue(result2.success(), "Recovery in 11-partition topology should succeed");
+        assertRecovered(result2, "Recovery in 11-partition topology should succeed");
 
         // Verify both topologies are correctly configured
         assertEquals(2, topology1.totalPartitions());
@@ -459,8 +460,7 @@ class P43AdvancedRecoveryTest {
         var result = recovery.recover(partitionId, handler).get(5, TimeUnit.SECONDS);
 
         // Then: Should succeed (validation passes when ghost manager absent)
-        assertTrue(result.success(),
-            "Recovery should complete without ghost manager");
+        assertRecovered(result, "Recovery should complete without ghost manager");
 
         // And: Should complete all phases
         assertTrue(phaseHistory.contains(RecoveryPhase.VALIDATING));
@@ -486,7 +486,7 @@ class P43AdvancedRecoveryTest {
         recovery.retryRecovery();
         testClock.setTime(2000L);
         var result2 = recovery.recover(partitionId, handler).get(3, TimeUnit.SECONDS);
-        assertTrue(result2.success(), "Second attempt should succeed");
+        assertRecovered(result2, "Second attempt should succeed");
 
         // Then: Should have incremented retry count
         assertEquals(1, recovery.getRetryCount());
@@ -539,7 +539,7 @@ class P43AdvancedRecoveryTest {
         var result = resultFuture.get(5, TimeUnit.SECONDS);
 
         // Then: Should succeed with async execution
-        assertTrue(result.success(), "Async recovery should succeed");
+        assertRecovered(result, "Async recovery should succeed");
         assertEquals(RecoveryPhase.COMPLETE, recovery.getCurrentPhase());
     }
 
@@ -604,7 +604,7 @@ class P43AdvancedRecoveryTest {
         var result = resultFuture.get(5, TimeUnit.SECONDS);
 
         // Then: Recovery should complete successfully
-        assertTrue(result.success(), "Recovery should handle topology changes");
+        assertRecovered(result, "Recovery should handle topology changes");
 
         // And: Topology should have new partition
         assertEquals(3, mutableTopology.totalPartitions());
@@ -660,7 +660,7 @@ class P43AdvancedRecoveryTest {
         var result = recovery.recover(partitionId, handler).get(5, TimeUnit.SECONDS);
 
         // Then: Should succeed
-        assertTrue(result.success());
+        assertRecovered(result, "result should succeed");
 
         // And: State snapshots should show consistent progression
         assertTrue(stateSnapshots.size() >= 5, "Should have at least 5 phase transitions");
@@ -710,7 +710,7 @@ class P43AdvancedRecoveryTest {
         var result = resultFuture.get(5, TimeUnit.SECONDS);
 
         // Then: Should complete successfully
-        assertTrue(result.success(), "Recovery should handle clock skew");
+        assertRecovered(result, "Recovery should handle clock skew");
 
         // And: Duration should reflect clock values
         assertTrue(result.durationMs() >= 0, "Duration should be non-negative");
@@ -766,8 +766,8 @@ class P43AdvancedRecoveryTest {
         modifierFuture.get(5, TimeUnit.SECONDS);
 
         // Then: Both recoveries should complete successfully
-        assertTrue(result1.success(), "Recovery 1 should succeed");
-        assertTrue(result2.success(), "Recovery 2 should succeed");
+        assertRecovered(result1, "Recovery 1 should succeed");
+        assertRecovered(result2, "Recovery 2 should succeed");
 
         // And: Handler should have processed modifications
         assertTrue(modificationCount.get() >= 0,

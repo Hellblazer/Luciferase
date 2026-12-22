@@ -9,6 +9,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static com.hellblazer.luciferase.lucien.balancing.fault.RecoveryAssertions.assertRecovered;
 
 /**
  * Phase 4.3 integration tests for recovery coordination.
@@ -64,8 +65,8 @@ class Phase43RecoveryIntegrationTest {
         var result4 = result4Future.get(5, TimeUnit.SECONDS);
 
         // Then: Both should succeed
-        assertTrue(result2.success(), "Partition 2 recovery should succeed");
-        assertTrue(result4.success(), "Partition 4 recovery should succeed");
+        assertRecovered(result2, "Partition 2 recovery should succeed");
+        assertRecovered(result4, "Partition 4 recovery should succeed");
 
         // And: Both should have completed all phases
         assertTrue(phases2.contains(RecoveryPhase.COMPLETE));
@@ -95,7 +96,7 @@ class Phase43RecoveryIntegrationTest {
         var future = recovery.recover(partitionId, handler);
 
         // Wait for recovery to start
-        Thread.sleep(100);
+        recovery.awaitStarted();
 
         // Interrupt recovery (simulating timeout)
         recovery.interrupt();
@@ -150,7 +151,7 @@ class Phase43RecoveryIntegrationTest {
         var endTime = System.currentTimeMillis();
 
         // Then: Recovery should succeed
-        assertTrue(result.success(), "Recovery should complete successfully");
+        assertRecovered(result, "Recovery should complete successfully");
         assertEquals(partition1, result.partitionId());
         assertEquals("default-recovery", result.strategy());
 
@@ -213,7 +214,7 @@ class Phase43RecoveryIntegrationTest {
         var result = recovery.recover(partitionId, handler).get(5, TimeUnit.SECONDS);
 
         // Then: Should succeed on retry
-        assertTrue(result.success(), "Retry should succeed");
+        assertRecovered(result, "Retry should succeed");
         assertEquals(RecoveryPhase.COMPLETE, recovery.getCurrentPhase());
         assertTrue(recovery.getRetryCount() > 0, "Retry count should be incremented");
     }
@@ -264,15 +265,23 @@ class Phase43RecoveryIntegrationTest {
         // When: Run recovery
         var result = recovery.recover(partitionId, handler).get(5, TimeUnit.SECONDS);
 
-        // Then: Should have reached validation phase
+        // Then: the recovery succeeded (checked first, so a failure names its cause) and went through validation
+        assertRecovered(result, "Validation should pass");
         assertTrue(validationReached.get() > 0, "Should have reached VALIDATING phase");
-        assertTrue(result.success(), "Validation should pass");
     }
 
     /**
-     * Recovery implementation that can be interrupted for timeout testing.
+     * Recovery implementation that can be interrupted for timeout testing. It runs on a thread of its own: an
+     * interrupt aimed at a common-pool worker, or a flag a catch block restores on one, reaches whatever task that
+     * worker runs next.
      */
     private static class InterruptibleRecovery extends DefaultPartitionRecovery {
+        private final java.util.concurrent.ExecutorService executor = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+            var t = new Thread(r, "interruptible-recovery");
+            t.setDaemon(true);
+            return t;
+        });
+        private final java.util.concurrent.CountDownLatch started = new java.util.concurrent.CountDownLatch(1);
         private volatile Thread executingThread;
 
         public InterruptibleRecovery(UUID partitionId, PartitionTopology topology) {
@@ -283,12 +292,12 @@ class Phase43RecoveryIntegrationTest {
         public CompletableFuture<RecoveryResult> recover(UUID partitionId, FaultHandler handler) {
             return CompletableFuture.supplyAsync(() -> {
                 executingThread = Thread.currentThread();
+                started.countDown();
                 try {
                     // Simulate long-running recovery
                     Thread.sleep(10000);
                     return super.recover(partitionId, handler).join();
                 } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
                     var result = RecoveryResult.failure(
                         partitionId,
                         0,
@@ -299,17 +308,19 @@ class Phase43RecoveryIntegrationTest {
                     );
                     // Transition to FAILED manually
                     super.retryRecovery();  // Reset to IDLE
-                    // Force FAILED state
-                    getCurrentPhase();  // This doesn't change state, but we handle it in test
                     return result;
                 }
-            });
+            }, executor);
+        }
+
+        /** Blocks until the recovery thread is running its task. */
+        public void awaitStarted() throws InterruptedException {
+            assertTrue(started.await(60, TimeUnit.SECONDS), "recovery should start");
         }
 
         public void interrupt() {
-            if (executingThread != null) {
-                executingThread.interrupt();
-            }
+            executingThread.interrupt();
+            executor.shutdown();
         }
     }
 

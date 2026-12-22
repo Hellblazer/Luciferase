@@ -9,6 +9,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 
 /**
@@ -68,6 +69,8 @@ public class DefaultPartitionRecovery implements PartitionRecovery {
     private final PartitionTopology topology;
     private final FaultConfiguration configuration;
     private final GhostLayerValidator validator;
+    /** Where recoveries run; null means the common pool. */
+    private final Executor executor;
 
     private volatile boolean simulatedRecoveryEnabled = false;
     private volatile RecoveryPhase currentPhase = RecoveryPhase.IDLE;
@@ -92,9 +95,33 @@ public class DefaultPartitionRecovery implements PartitionRecovery {
         PartitionTopology topology,
         FaultConfiguration configuration
     ) {
+        this(partitionId, topology, configuration, null);
+    }
+
+    /**
+     * Create recovery coordinator that runs its recoveries on the given executor.
+     * <p>
+     * Without an executor they run on the common pool. An executor of your own gives a recovery a thread of its own,
+     * so an interrupt aimed at it cannot reach unrelated work, and a test can control where it runs. Whichever
+     * executor runs it, the recovery drops a stale interrupt flag when it starts and clears the flag when it ends
+     * (see {@link RecoveryTask}); an interrupt while it runs ends it as failed with an "interrupted" message.
+     *
+     * @param partitionId partition to recover
+     * @param topology partition topology for rank mapping
+     * @param configuration fault tolerance configuration
+     * @param executor where {@link #recover(UUID, FaultHandler)} runs the recovery; null for the common pool
+     * @throws IllegalArgumentException if partitionId, topology or configuration is null
+     */
+    public DefaultPartitionRecovery(
+        UUID partitionId,
+        PartitionTopology topology,
+        FaultConfiguration configuration,
+        Executor executor
+    ) {
         this.partitionId = Objects.requireNonNull(partitionId, "partitionId cannot be null");
         this.topology = Objects.requireNonNull(topology, "topology cannot be null");
         this.configuration = Objects.requireNonNull(configuration, "configuration cannot be null");
+        this.executor = executor;
         this.validator = new GhostLayerValidator();
         this.stateTransitionTime = clock.currentTimeMillis();
     }
@@ -179,7 +206,7 @@ public class DefaultPartitionRecovery implements PartitionRecovery {
         // State machine: IDLE → DETECTING → REDISTRIBUTING → REBALANCING → VALIDATING → COMPLETE
         var startTime = clock.currentTimeMillis();
 
-        return CompletableFuture.supplyAsync(() -> {
+        return RecoveryTask.supplyAsync(executor, () -> {
             try {
                 // Phase 1: Detection
                 transitionPhase(RecoveryPhase.DETECTING);

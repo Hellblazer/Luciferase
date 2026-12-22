@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static com.hellblazer.luciferase.lucien.balancing.fault.RecoveryAssertions.assertRecovered;
 
 /**
  * Pins the honest default contract for the simulation recovery strategies (Luciferase-yogvu): without an explicit
@@ -62,6 +63,6 @@ class PartitionRecoveryNoOpDefaultTest {
         var handler = new SimpleFaultHandler(FaultConfiguration.defaultConfig());
 
         var result = recovery.recover(partitionId, handler).get();
-        assertTrue(result.success(), "with enableSimulatedRecovery() the simulated pipeline completes");
+        assertRecovered(result, "with enableSimulatedRecovery() the simulated pipeline completes");
     }
 }

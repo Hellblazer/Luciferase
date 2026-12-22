@@ -26,6 +26,7 @@ import org.mockito.Mockito;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static com.hellblazer.luciferase.lucien.balancing.fault.RecoveryAssertions.assertRecovered;
 
 /**
  * Tests for DefaultPartitionRecovery ghost layer integration (Phase A.1, Modification #3).
@@ -111,7 +112,7 @@ class DefaultPartitionRecoveryGhostIntegrationTest {
         var result = recovery.recover(partitionId, faultHandler).get();
 
         // Verify recovery completed successfully
-        assertTrue(result.success(), "Recovery should succeed with ghost layer");
+        assertRecovered(result, "Recovery should succeed with ghost layer");
 
         // Verify that getGhostLayer() was called during recovery
         // (This proves we're using the real ghost layer, not a mock)
@@ -135,7 +136,7 @@ class DefaultPartitionRecoveryGhostIntegrationTest {
         var result = recovery.recover(partitionId, faultHandler).get();
 
         // With simulation enabled, the scaffolding pipeline completes even without a ghost manager.
-        assertTrue(result.success(),
+        assertRecovered(result,
                   "Simulated recovery should complete without a ghost manager (scaffolding, not real state restoration)");
     }
 
