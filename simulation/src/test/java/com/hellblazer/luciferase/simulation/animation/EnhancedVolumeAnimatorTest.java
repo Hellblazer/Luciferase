@@ -1,5 +1,8 @@
 package com.hellblazer.luciferase.simulation.animation;
 
+import javax.vecmath.Point3f;
+import com.hellblazer.luciferase.simulation.events.EntityUpdateEvent;
+import com.hellblazer.luciferase.simulation.entity.StringEntityID;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.RealTimeController;
 import org.junit.jupiter.api.AfterEach;
@@ -15,6 +18,8 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Tests for EnhancedVolumeAnimator, focusing on thread-safety of frameCount (AtomicLong).
@@ -134,5 +139,52 @@ class EnhancedVolumeAnimatorTest {
             "Final frameCount must equal total ticks");
         assertEquals(0, readerErrors.size(),
             "Reader saw non-monotonic frameCount: " + readerErrors);
+    }
+
+    /** Ghost corrections advance on the bubble controller's ticks, so no other controller will do. */
+    @Test
+    void anotherControllerThanTheBubblesIsRefused() {
+        var other = new RealTimeController(UUID.randomUUID(), "other", 100);
+
+        var e = assertThrows(IllegalArgumentException.class, () -> new EnhancedVolumeAnimator(bubble, other));
+
+        assertTrue(e.getMessage().contains("the bubble's controller"), e.getMessage());
+    }
+
+    /**
+     * A corrected ghost is drawn where it was until the bubble's controller ticks, however often the animator does, and
+     * reaches its new position once it has.
+     */
+    @Test
+    void aCorrectionDrainsOnTheBubbleControllersTicks() throws InterruptedException {
+        var id = new StringEntityID("ghost");
+        var still = new Point3f(0, 0, 0);
+        var source = UUID.randomUUID();
+        var future = 1_000_000_000L;   // ahead of the controller's clock, so the ghost does not go stale
+        var manager = bubble.getGhostStateManager();
+        manager.updateGhost(source, new EntityUpdateEvent(id, new Point3f(0.2f, 0.2f, 0.2f), still, future, 1L));
+        manager.updateGhost(source, new EntityUpdateEvent(id, new Point3f(0.5f, 0.2f, 0.2f), still, future + 100, 2L));
+
+        for (int i = 0; i < 10; i++) {
+            animator.tick();
+        }
+        assertEquals(0.2f, drawn(id).x, 1e-4f, "the controller has not run");
+
+        var ticks = new CountDownLatch(5);
+        controller.addTickListener((simTime, lamportClock) -> ticks.countDown());
+        controller.start();
+        assertTrue(ticks.await(60, TimeUnit.SECONDS), "the controller ticks");
+        controller.stop();
+
+        assertEquals(0.5f, drawn(id).x, 1e-4f, "three ticks take a still ghost the whole way");
+    }
+
+    private Point3f drawn(StringEntityID id) {
+        return animator.getAnimatedEntities()
+                       .stream()
+                       .filter(entity -> entity.entityId().equals(id))
+                       .findFirst()
+                       .orElseThrow()
+                       .position();
     }
 }
