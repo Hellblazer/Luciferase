@@ -229,6 +229,19 @@ class PredatorPreyGridPageBoxesTest {
     }
 
     @Test
+    void theSpeedRowShowsTheSpeedAskedForAndWhatWasReachedWhenBehind() {
+        assertEquals("Speed=3x", rows(call("statusRows", json("{\"bubbles\":[],\"playback\":{\"speed\":3,\"behind\":false}}")))
+                                 .split(";")[1], "second, after the tick");
+        assertEquals("3x", call("playbackText", json("{\"speed\":3,\"reachedSpeed\":2.99,\"behind\":false}")).asString());
+        assertEquals("2.1x of 3x", call("playbackText", json("{\"speed\":3,\"reachedSpeed\":2.08,\"behind\":true}")).asString());
+        assertEquals("0.5x", call("playbackText", json("{\"speed\":0.5,\"behind\":false}")).asString());
+        assertEquals("3x", call("playbackText", json("{\"speed\":3,\"behind\":true}")).asString(), "behind with no reached speed yet");
+        for (var none : new String[] { "null", "undefined", "{}", "{\"speed\":\"3\"}" }) {
+            assertTrue(call("playbackText", json(none)).isNull(), none);
+        }
+    }
+
+    @Test
     void aFieldTheStatusLacksShowsAsADash() {
         assertEquals("Tick=\u2013;Ghosts held=0;Ghosts sent=0;Empty boxes=0;Splits refused (clearance)=\u2013;"
                      + "Moves refused (non-finite)=\u2013;Slack beyond clearance=\u2013;Adverts, non-candidate=\u2013;",

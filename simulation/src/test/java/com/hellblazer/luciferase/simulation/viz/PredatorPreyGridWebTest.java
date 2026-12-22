@@ -79,8 +79,8 @@ class PredatorPreyGridWebTest {
                                    .get(10, TimeUnit.SECONDS);
 
             try {
-                // Tick until a collapse has happened after at least three splits. The stream sends at most
-                // one frame per 33 ms, so a few frames go out while the topology changes and the wait below
+                // Tick until a collapse has happened after at least three splits. A frame is sent when it is
+                // published, so frames go out while the topology changes and the wait below
                 // ticks on until there are enough of them.
                 for (int i = 0; i < 400 && (sim.splitsSucceeded() < 3 || sim.collapsesSucceeded() < 1); i++) {
                     sim.tick();
@@ -98,7 +98,7 @@ class PredatorPreyGridWebTest {
                         break;
                     }
                     if (entityClient.messages.size() <= 10) {
-                        sim.tick(); // each tick publishes one frame; the stream sends at most one per 33 ms
+                        sim.tick(); // each tick publishes one frame, sent when published
                     }
                     Thread.sleep(20);
                 }
