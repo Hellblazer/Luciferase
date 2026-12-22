@@ -224,19 +224,11 @@ class DeadReckoningEstimatorTest {
         );
         estimator.onAuthoritativeUpdate(ghost2, ghost2.position());
 
-        // Now predict at t=1116 (16ms after authoritative update, one frame at 60fps)
-        var predicted1 = estimator.predict(ghost2, 1116L);
-        // Expected: 1.3 + 10*0.016 + (0.3/3) = 1.3 + 0.16 + 0.1 = 1.56
-        assertTrue(Math.abs(predicted1.x - 1.56f) < 0.15f,
-                  "Frame 1: should apply ~1/3 of correction");
-
-        // Frame 2 at t=1133 (17ms later, second frame)
-        var predicted2 = estimator.predict(ghost2, 1133L);
-        // Correction continues
-
-        // Frame 3 at t=1150 (17ms later, third frame)
-        var predicted3 = estimator.predict(ghost2, 1150L);
-        // After 3 frames, correction should be nearly complete
+        // The ghost was drawn on the old line (10 * t), 0.3 behind. A third of that is made up on each frame,
+        // and the third frame lands on the new line (1.3 + 10 * (t - 1.1)).
+        assertEquals(1.46f - 0.2f, estimator.predict(ghost2, 1116L).x, 1e-4f, "frame 1: 1/3 corrected");
+        assertEquals(1.63f - 0.1f, estimator.predict(ghost2, 1133L).x, 1e-4f, "frame 2: 2/3 corrected");
+        assertEquals(1.80f, estimator.predict(ghost2, 1150L).x, 1e-4f, "frame 3: on the new line");
     }
 
     @Test
@@ -261,21 +253,9 @@ class DeadReckoningEstimatorTest {
         // Predict one frame later at t=1116 (16ms, one frame at 60fps)
         var predicted = estimator.predict(ghost2, 1116L);
 
-        // Expected base prediction: 5.0 + 10*0.016 = 5.16
-        // Max correction per frame: 5% of velocity = 10 * 0.05 = 0.5 units
-        // With large error (4.0 units), correction this frame should be clamped to 0.5
-        // So predicted = 5.16 + 0.5 = 5.66 (approximately)
-
-        float velocityMagnitude = 10f;
-        float maxCorrectionPerFrame = velocityMagnitude * 0.05f;
-
-        // Check that the correction applied is at most max correction
-        float linearPrediction = 5.0f + 10f * 0.016f;  // 5.16
-        float correctionApplied = predicted.x - linearPrediction;
-
-        assertTrue(correctionApplied <= maxCorrectionPerFrame * 1.1f,  // 10% tolerance
-                  String.format("Correction applied %.2f should be <= max %.2f",
-                               correctionApplied, maxCorrectionPerFrame));
+        // The old line is at 1.16 here and the new one at 5.16. One frame moves at most 5% of the velocity
+        // (0.5 units) from the old towards the new, not the third of the 4 unit error that is due.
+        assertEquals(1.66f, predicted.x, 1e-4f);
     }
 
     @Test

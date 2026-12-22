@@ -132,10 +132,9 @@ public class DeadReckoningEstimator {
         // would otherwise both observe the same CorrectionState, both consume the
         // same frame, and the counter would advance by 2 with a double-applied
         // correction (Luciferase-0frcy.55). We compute the next state atomically
-        // and capture the frame's correction so it is applied to `predicted`
-        // exactly once per consumed frame.
+        // and capture what is still uncorrected after this frame.
         float velocityMagnitude = velocity.length();
-        var consumed = new Vector3f[1];
+        var uncorrected = new Vector3f[1];
         corrections.compute(ghost.id(), (id, correction) -> {
             if (correction == null || correction.framesRemaining() <= 0) {
                 return null;
@@ -153,11 +152,10 @@ public class DeadReckoningEstimator {
                 }
             }
 
-            consumed[0] = correctionThisFrame;
-
             // Update correction state for next frame
             var remainingError = new Vector3f(correction.totalError());
             remainingError.sub(correctionThisFrame);
+            uncorrected[0] = remainingError;
 
             int newFramesRemaining = correction.framesRemaining() - 1;
             if (newFramesRemaining > 0) {
@@ -167,8 +165,10 @@ public class DeadReckoningEstimator {
             return null;
         });
 
-        if (consumed[0] != null) {
-            predicted.add(consumed[0]);
+        // `predicted` already stands on the authoritative state, so smoothing holds it back by the
+        // error not yet corrected. Adding the frame's share instead would push it past that state.
+        if (uncorrected[0] != null) {
+            predicted.sub(uncorrected[0]);
         }
 
         return predicted;

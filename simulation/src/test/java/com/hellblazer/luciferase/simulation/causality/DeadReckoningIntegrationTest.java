@@ -172,11 +172,11 @@ class DeadReckoningIntegrationTest {
         var predicted2 = estimator.predict(updatedGhost, startTime + 132L);  // Second frame correction
 
         var frameDelta = predicted2.distance(predicted1);
+        var motion = velocity.length() * 0.016f;
         var maxCorrectionPerFrame = velocity.length() * DeadReckoningEstimator.MAX_CORRECTION_PER_FRAME;
 
-        assertTrue(frameDelta <= maxCorrectionPerFrame * 1.1f,  // Allow 10% tolerance for float arithmetic
-                  String.format("Frame delta %.3f should not exceed max correction %.3f",
-                               frameDelta, maxCorrectionPerFrame));
+        // 16 ms of motion plus one clamped step of correction, not a jump toward the 10 unit error
+        assertEquals(motion + maxCorrectionPerFrame, frameDelta, 1e-4f);
     }
 
     @Test
