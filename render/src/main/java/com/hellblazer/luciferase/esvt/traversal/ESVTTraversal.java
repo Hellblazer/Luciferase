@@ -544,7 +544,9 @@ public final class ESVTTraversal {
      * (the traversal goes on to the next one). A ray parallel to the slab (its direction has no component along the
      * normal, to 1e-10) is inside the slab or outside it for its whole length, by its origin. The hit is at the slab's
      * centre plane, held to the clipped interval. A leaf the contour does not name a slot for (the ray entered
-     * through no face, as when it starts inside the leaf) is not clipped.
+     * through no face, as when it starts inside the leaf) is not clipped. Only a node stamped with
+     * {@link ESVTNodeUnified#hasContourClip()} is clipped: the contours of an earlier builder (no stamp) only refine
+     * the hit, as the readers did before the clip, and never drop a leaf.
      *
      * <p>The contour is chosen by the face the ray enters through; the builder writes the same value in all four
      * slots.
@@ -567,6 +569,9 @@ public final class ESVTTraversal {
             return true;
         }
         int contour = contours[contourIdx];
+        if (contour == 0) {
+            return true; // 0 is no contour (the producer never writes it)
+        }
 
         // Anchor = componentwise minimum of the four vertices; size = the cube edge (every tetrahedron spans it)
         float ax = Math.min(Math.min(scratchVerts[0].x, scratchVerts[1].x), Math.min(scratchVerts[2].x, scratchVerts[3].x));
@@ -584,7 +589,8 @@ public final class ESVTTraversal {
         float denom = decoded.x * rayDir.x + decoded.y * rayDir.y + decoded.z * rayDir.z;
         float originDot = decoded.x * contourRayOrigin.x + decoded.y * contourRayOrigin.y
                           + decoded.z * contourRayOrigin.z;
-        if (!slabClip) {
+        // Only a stamped node has a slab that holds the surface; the contours of an earlier builder refine the hit
+        if (!slabClip || !childNode.hasContourClip()) {
             if (Math.abs(denom) > 1e-10f) {
                 float newT = (contourPos - originDot) / denom;
                 if (newT >= tEntry && newT <= tExit) {

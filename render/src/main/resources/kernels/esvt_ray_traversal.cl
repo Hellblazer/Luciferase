@@ -57,7 +57,7 @@ inline float getRayTmaxFromBuffer(__global const float* rays, int rayIdx) {
 // ESVT Node Structure - 8 bytes (matches ESVTNodeUnified.java)
 typedef struct {
     uint childDescriptor;   // [childptr(15)|far(1)|childmask(8)|leafmask(8)]
-    uint contourDescriptor; // [contour_ptr(20)|normals(4)|contour(4)|type(3)|pad(1)]
+    uint contourDescriptor; // [contour_ptr(20)|normals(4)|contour(4)|type(3)|clip stamp(1)]
 } ESVTNode;
 
 typedef struct {
@@ -267,7 +267,10 @@ float tetSize(float3 v0, float3 v1, float3 v2, float3 v3) {
     return xmax - tetAnchor(v0, v1, v2, v3).x;
 }
 
-// Clip a leaf hit to its contour slab (owner decision 2026-12-22; mirrors ESVTTraversal.refineWithContour). The slab
+// Clip a leaf hit to its contour slab (owner decision 2026-12-22; mirrors ESVTTraversal.refineWithContour). Only a
+// leaf stamped with the contour clip stamp (bit 0 of the contour descriptor) is clipped: the contours of an earlier
+// builder only refine the hit, as before the clip, and never drop a leaf. A contour index at or past contourCount
+// (a renderer that has not uploaded contours binds a 4-byte stub) is no contour. The slab
 // is pos +- thick / 2 along the normal; the ray's part inside the leaf, [tEntry, tExit], is cut to the part inside
 // the slab, and a leaf whose interval is empty is not hit (*missOut = 1). A ray parallel to the slab (no component
 // along the normal, to 1e-10) is inside it or outside it for its whole length, by its origin. The hit is at the
@@ -278,7 +281,7 @@ void refineHitWithContoursInplace(ESVTNode node, int entryFace,
                                    float tEntry, float tExit,
                                    float3 rayOrigin, float3 rayDir,
                                    float tetScale,
-                                   __global const int* contours,
+                                   __global const int* contours, uint contourCount,
                                    float* tOut, float3* normalOut, int* missOut) {
     *tOut = tEntry;
     *normalOut = (float3)(0.0f);
@@ -291,9 +294,15 @@ void refineHitWithContoursInplace(ESVTNode node, int entryFace,
 
     uint contourPtr = getContourPtr(node);
     uint contourOffset = popcount(contourMask & ((1u << entryFace) - 1u));
+    if (contourPtr + contourOffset >= contourCount) {
+        return;
+    }
 
     if (hasContour(node, entryFace)) {
         int contour = contours[contourPtr + contourOffset];
+        if (contour == 0) {
+            return; // 0 is no contour (the producer never writes it; a 4-byte stub holds it)
+        }
         float3 contourNormal = decodeContourNormal(contour);
         float2 posThick = decodeContourPosThick(contour);
         float pos = posThick.x * tetScale;
@@ -303,6 +312,20 @@ void refineHitWithContoursInplace(ESVTNode node, int entryFace,
         float originDot = dot(contourNormal, rayOrigin);
         // MANUAL absolute value (fabs() crashes on macOS OpenCL)
         float absDenom = (denom >= 0.0f) ? denom : -denom;
+        if ((node.contourDescriptor & 1u) == 0u) {
+            // Not stamped: refine the hit to the contour plane when it lies inside the leaf's part of the ray
+            if (absDenom > 1e-10f) {
+                float refinedT = (pos - originDot) / denom;
+                if (refinedT >= tEntry && refinedT <= tExit) {
+                    *tOut = refinedT;
+                    *normalOut = normalize(contourNormal);
+                    if (dot(*normalOut, rayDir) > 0) {
+                        *normalOut = -(*normalOut);
+                    }
+                }
+            }
+            return;
+        }
         if (absDenom > 1e-10f) {
             float t1 = (pos - halfThick - originDot) / denom;
             float t2 = (pos + halfThick - originDot) / denom;
@@ -635,7 +658,8 @@ __kernel void traverseESVT(
     __global const int* contours,     // Contour data (arg 3)
     __global float4* hitResults,      // xyz = hit point, w = distance (arg 4)
     __global float4* hitNormals,      // xyz = normal, w = 1 if hit (arg 5)
-    const uint maxDepth)              // (arg 6)
+    const uint maxDepth,              // (arg 6)
+    const uint contourCount)          // Number of ints in the contour buffer; a larger index is no contour (arg 7)
     // Note: sceneMin/sceneMax removed - root tetrahedron uses SIMPLEX_STANDARD
 {
     int gid = get_global_id(0);
@@ -876,7 +900,7 @@ __kernel void traverseESVT(
                         int contourMiss;
                         refineHitWithContoursInplace(
                             childNode, childHit_entryFace, childHit_tEntry, childHit_tExit,
-                            rayOrigin - tetAnchor(cv0, cv1, cv2, cv3), rayDir, childScale, contours,
+                            rayOrigin - tetAnchor(cv0, cv1, cv2, cv3), rayDir, childScale, contours, contourCount,
                             &contourT, &contourNormal, &contourMiss);
                         if (contourMiss != 0) {
                             continue; // the slab misses the ray inside this leaf
@@ -982,7 +1006,7 @@ __kernel void traverseESVT(
                         int contourMiss;
                         refineHitWithContoursInplace(
                             childNode, childHit_entryFace, childHit_tEntry, childHit_tExit,
-                            rayOrigin - tetAnchor(cv0, cv1, cv2, cv3), rayDir, childScale, contours,
+                            rayOrigin - tetAnchor(cv0, cv1, cv2, cv3), rayDir, childScale, contours, contourCount,
                             &contourT, &contourNormal, &contourMiss);
                         if (contourMiss != 0) {
                             continue; // the slab misses the ray inside this leaf

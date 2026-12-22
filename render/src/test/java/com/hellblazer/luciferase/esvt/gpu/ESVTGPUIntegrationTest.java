@@ -447,8 +447,9 @@ class ESVTGPUIntegrationTest {
      * {@link #testCubeRootShaderLitPixelsMatchTheCpuReader} it passes when the shader misses at most
      * {@link #NO_DIFFERENCE} of the CPU's hits and lights as many extra; and in each view the CPU reader with the clip
      * off hits at least 3 percent more rays than with it on, so a shader that did not clip would light the extra
-     * pixels and fail. The tree has far pointers and contours, so the test calls {@code uploadData}, which uploads both
-     * tables. Needs a GL 4.3 context (mesa-software-test, RUN_GPU_TESTS=true).
+     * pixels and fail. The same tree without its clip stamps must not be clipped by either reader, and with the second
+     * half of its contour table gone the leaves that point past the end are no contour. The tree has far pointers and
+     * contours, so the test calls {@code uploadData}, which uploads both tables. Needs a GL 4.3 context (mesa-software-test, RUN_GPU_TESTS=true).
      */
     @Test
     @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
@@ -497,6 +498,15 @@ class ESVTGPUIntegrationTest {
             trees.put("mesh", builder.buildFromVoxels(scene.voxels(), 6, scene.grid(), null, scene.triangles()));
             assertEquals(0, builder.leavesDrawnElsewhere());
             trees.put("voxels", new ESVTBuilder().buildFromVoxels(ContourFixtures.sphere(32, 32, 32, 14f), 5, 64));
+            // the mesh tree as an earlier builder wrote it (no clip stamps): neither reader clips it
+            var meshTree = trees.get("mesh");
+            trees.put("mesh unstamped", ContourFixtures.withoutClipStamp(meshTree));
+            // the mesh tree with the second half of its contour table gone: a contour index past the end is no contour
+            trees.put("mesh truncated", new ESVTData(meshTree.nodes(),
+                                                     java.util.Arrays.copyOf(meshTree.contours(), meshTree.contours().length / 2),
+                                                     meshTree.farPointers(), meshTree.rootType(), meshTree.maxDepth(),
+                                                     meshTree.leafCount(), meshTree.internalCount(),
+                                                     meshTree.gridResolution(), meshTree.leafVoxelCoords()));
             var failures = new ArrayList<String>();
             int maxMissed = 0, maxShaderOnly = 0;
             for (var tree : trees.entrySet()) {
@@ -510,7 +520,7 @@ class ESVTGPUIntegrationTest {
             memory.uploadToGPU();
             // the contour table and the far-pointer table reach the shader through uploadData, not through the memory
             renderer.uploadData(data);
-            boolean thin = tree.getKey().equals("mesh");
+            boolean thin = tree.getKey().equals("mesh");  // the trees whose clip the test shows at work
 
             var lookAt = new Vector3f(0.5f, 0.5f, 0.5f);
             float fov = 40.0f;
@@ -555,6 +565,10 @@ class ESVTGPUIntegrationTest {
                                   cpuHits == 0 ? 0.0 : 100.0 * shaderOnly / cpuHits);
                 shown.forEach(m -> System.out.println("   " + m));
                 // the last camera is inside the shell: every ray hits the far side, clipped or not
+                if (tree.getKey().equals("mesh unstamped") && noClipHits != cpuHits) {
+                    failures.add("mesh unstamped camera " + cam + ": the CPU reader hits " + cpuHits + " rays and " + noClipHits
+                                 + " with the clip off; an unstamped tree is not clipped");
+                }
                 if (thin && cam < cameras.length - 1 && noClipHits < 1.03 * cpuHits) {
                     failures.add(tree.getKey() + " camera " + cam + ": the clip removes only " + (noClipHits - cpuHits) + " of "
                                  + noClipHits + " hits, too few to show a shader clipping");
@@ -574,6 +588,113 @@ class ESVTGPUIntegrationTest {
             }
             System.out.printf("SHADER_PARITY clipped maxima over %d trees, 5 cameras each: CPU hits the shader misses %d, shader-only %d%n",
                               trees.size(), maxMissed, maxShaderOnly);
+            assertTrue(failures.isEmpty(), String.join("; ", failures));
+        } finally {
+            if (renderer != null) {
+                renderer.dispose();
+            }
+            if (memory != null) {
+                memory.dispose();
+            }
+            if (window != NULL) {
+                glfwDestroyWindow(window);
+            }
+            if (glfwInitialized) {
+                glfwTerminate();
+            }
+            glfwSetErrorCallback(null);
+            errorCallback.free();
+        }
+    }
+
+    /**
+     * Pins a known behaviour of the shader at 128 pixels (Luciferase-r8jrw). The shader stops descending at a node whose
+     * size is below the pixel footprint ({@code raySize = (1 + t) * 2 / width}); at 128 pixels that is any level-5
+     * interior node a ray enters past t = 1, and an interior node has no contour, so the shader lights the ray at the
+     * node's entry, unclipped, where the CPU reader goes on down and clips it (or misses). So at 128 pixels the shader
+     * lights pixels the CPU reader does not, and the shader misses no pixel the CPU reader hits. Measured on Mesa
+     * llvmpipe on 2026-12-22: 9 to 22 percent more pixels than the CPU hits, in each of four views. Part of those pixels
+     * are hits of the CPU reader with the clip off, the rest are interior nodes the clipless reader also descends past.
+     * If the footprint stop changes, this test says so; the 256-pixel test above is the one that pins the clip. Needs a
+     * GL 4.3 context (mesa-software-test, RUN_GPU_TESTS=true).
+     */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
+    void testShaderLightsMorePixelsThanTheClippedReaderAtTheFootprintStopAt128Pixels() throws Exception {
+        final int size = 128;
+        var errorCallback = GLFWErrorCallback.createPrint(System.err);
+        glfwSetErrorCallback(errorCallback);
+        boolean glfwInitialized = false;
+        long window = NULL;
+        ESVTGPUMemory memory = null;
+        ESVTComputeRenderer renderer = null;
+        try {
+            if (!glfwInit()) {
+                Assumptions.assumeTrue(false, "GLFW initialization failed");
+                return;
+            }
+            glfwInitialized = true;
+            glfwDefaultWindowHints();
+            glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+            glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+            if (Platform.get() == Platform.MACOSX) {
+                glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
+            }
+            window = glfwCreateWindow(size, size, "ESVT shader footprint stop", NULL, NULL);
+            if (window == NULL) {
+                Assumptions.assumeTrue(false, "no OpenGL 4.3 context (macOS stops at 4.1)");
+                return;
+            }
+            glfwMakeContextCurrent(window);
+            GL.createCapabilities();
+
+            renderer = new ESVTComputeRenderer(size, size);
+            renderer.initialize();
+            var scene = com.hellblazer.luciferase.esvt.builder.ContourScenes.sphereMesh(40);
+            var data = new ESVTBuilder().buildFromVoxels(scene.voxels(), 6, scene.grid(), null, scene.triangles());
+            memory = new ESVTGPUMemory(data);
+            memory.uploadToGPU();
+            renderer.uploadData(data);
+            var lookAt = new Vector3f(0.5f, 0.5f, 0.5f);
+            float fov = 40.0f;
+            var cameras = new Vector3f[] { new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(-0.8f, 0.45f, 0.9f),
+                                           new Vector3f(0.55f, -0.8f, 0.35f), new Vector3f(2.0f, 2.0f, 2.0f) };
+            var cpu = new ESVTTraversal();
+            var unclipped = new ESVTTraversal();
+            unclipped.setSlabClip(false);
+            var failures = new ArrayList<String>();
+            for (int cam = 0; cam < cameras.length; cam++) {
+                renderer.renderFrame(memory, cameras[cam], lookAt, fov);
+                var lit = readLitPixels(renderer.getOutputTexture(), size);
+                var rays = lookAtRays(cameras[cam], lookAt, fov, size);
+                int cpuHits = 0, missed = 0, shaderOnly = 0, shaderOnlyNotUnclipped = 0;
+                for (int i = 0; i < size * size; i++) {
+                    boolean cpuHit = cpu.castRay(rays[i], data.nodes(), data.contours(), data.farPointers(), 0).hit;
+                    cpuHits += cpuHit ? 1 : 0;
+                    if (cpuHit && !lit[i]) {
+                        missed++;
+                    }
+                    if (lit[i] && !cpuHit) {
+                        shaderOnly++;
+                        if (!unclipped.castRay(rays[i], data.nodes(), data.contours(), data.farPointers(), 0).hit) {
+                            shaderOnlyNotUnclipped++;
+                        }
+                    }
+                }
+                System.out.printf("SHADER_FOOTPRINT 128 px camera %d: CPU hits %d, shader misses %d, shader-only %d "
+                                  + "(%d of them not hits with the clip off)%n", cam, cpuHits, missed, shaderOnly,
+                                  shaderOnlyNotUnclipped);
+                if (missed > NO_DIFFERENCE) {
+                    failures.add("camera " + cam + ": the shader misses " + missed + " CPU hits");
+                }
+                if (shaderOnly < 0.05 * cpuHits) {
+                    failures.add("camera " + cam + ": the shader lights only " + shaderOnly + " pixels the CPU reader does not "
+                                 + "(" + cpuHits + " CPU hits); the footprint stop no longer reaches interior nodes here, so "
+                                 + "this pin and the 256-pixel choice of the clip test need a look");
+                }
+            }
             assertTrue(failures.isEmpty(), String.join("; ", failures));
         } finally {
             if (renderer != null) {

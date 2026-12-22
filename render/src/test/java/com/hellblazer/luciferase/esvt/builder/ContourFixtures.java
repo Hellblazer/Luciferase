@@ -346,8 +346,23 @@ public final class ContourFixtures {
             contours = new int[] { contour, contour, contour, contour };
             leaf.setContourMask(0xF);
             leaf.setContourPtr(0);
+            leaf.setContourClip(true);
         }
         return new ESVTData(new ESVTNodeUnified[] { root, leaf }, contours, 0, 2, 1, 1);
+    }
+
+    /**
+     * The tree as an earlier builder wrote it: the same nodes and contours, with no contour clip stamp on any node.
+     * The readers do not clip such a tree (Luciferase-r8jrw).
+     */
+    public static ESVTData withoutClipStamp(ESVTData data) {
+        var nodes = new ESVTNodeUnified[data.nodes().length];
+        for (int i = 0; i < nodes.length; i++) {
+            nodes[i] = new ESVTNodeUnified(data.nodes()[i].getChildDescriptor(), data.nodes()[i].getContourDescriptor());
+            nodes[i].setContourClip(false);
+        }
+        return new ESVTData(nodes, data.contours(), data.farPointers(), data.rootType(), data.maxDepth(),
+                            data.leafCount(), data.internalCount(), data.gridResolution(), data.leafVoxelCoords());
     }
 
     /** The leaf of {@link #leafWithContour}: four vertices as float[12] (v0.xyz ... v3.xyz). */

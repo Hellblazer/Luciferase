@@ -23,13 +23,15 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Source pins for the contour frame in the GPU readers (Luciferase-r8jrw). Headless: no GPU, no OpenCL.
+ * Text pins for the contour frame in the GPU readers (Luciferase-r8jrw): each test reads the source text of the shader
+ * and the kernel and looks for the lines that make them agree with the CPU reader. Nothing here runs either of them.
+ * Headless: no GPU, no OpenCL.
  *
  * <p>A contour plane is measured from the tetrahedron's anchor vertex in units of its size. The CPU reader's
  * behaviour is tested by running it ({@code ESVTContourTraversalTest}); the shader and the kernel can only be run
  * on a GPU, so these tests pin the text that makes them agree with it: every call into the contour intersection
- * subtracts the anchor, the anchor is the componentwise minimum, no contour can discard a hit, and a hit with no
- * entry face selects no slot. They fail if one reader is edited
+ * subtracts the anchor, the anchor is the componentwise minimum, only a stamped node is clipped, a contour index past the
+ * contour buffer is no contour, and a hit with no entry face selects no slot. They fail if one reader is edited
  * back to the world-origin frame. They do not show that the GPU computes the right numbers; the parity tests do
  * that where a GPU is available.
  */
@@ -149,5 +151,23 @@ class ESVTContourFramePinTest {
     void aHitWithNoEntryFaceSelectsNoContourSlot() {
         assertTrue(compSource.contains("contourMask == 0u || entryFace < 0"));
         assertTrue(clSource.contains("contourMask == 0u || entryFace < 0"));
+    }
+
+    @Test
+    void onlyAStampedLeafIsClippedAndAnIndexPastTheBufferIsNoContour() {
+        // the CPU reader's gate is ESVTNodeUnified.hasContourClip (ESVTContourStampTest runs it); the shader and the
+        // kernel read bit 0 of the contour descriptor and refine without clipping when it is clear
+        assertTrue(compSource.contains("(node.y & 1u) == 0u"), "the shader tests the clip stamp");
+        assertTrue(clSource.contains("(node.contourDescriptor & 1u) == 0u"), "the kernel tests the clip stamp");
+        // the bounds check comes before the first read of the contour table
+        int shaderRead = compSource.indexOf("int contour = contourData.contours[");
+        assertTrue(shaderRead > 0 && compSource.lastIndexOf("contourData.contours.length()", shaderRead) > 0
+                   && compSource.lastIndexOf("contourData.contours.length()", shaderRead) > compSource.lastIndexOf("{", shaderRead - 400),
+                   "the shader checks the index against the buffer length before it reads");
+        int kernelRead = clSource.indexOf("int contour = contours[");
+        assertTrue(kernelRead > 0 && clSource.lastIndexOf(">= contourCount", kernelRead) > 0,
+                   "the kernel checks the index against contourCount before it reads");
+        assertTrue(clSource.contains("const uint contourCount"), "the kernel takes the contour count as an argument");
+        assertEquals(2, count(clSource, "contours, contourCount,"), "both kernel call sites pass the count");
     }
 }

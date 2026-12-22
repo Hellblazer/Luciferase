@@ -433,6 +433,96 @@ class ESVTGPUCPUParityTest {
     }
 
     /**
+     * A tree without clip stamps, the contours of a builder before the slab held the surface, is not clipped by the
+     * kernel (Luciferase-r8jrw): it refines the hit as the readers did before the clip, which the CPU reader does for
+     * an unstamped tree and {@code setSlabClip(false)} does for any tree. The kernel must hit what the CPU hits, and
+     * the CPU's hits must equal its no-clip hits. A kernel that clipped every contour hits at least 3% fewer rays.
+     * Not run in CI (no GPU).
+     */
+    @Test
+    @DisplayName("GPU/CPU parity - an unstamped mesh tree is not clipped")
+    void testUnstampedMeshTreeParityByHits() throws Exception {
+        Assumptions.assumeTrue(openclAvailable, "OpenCL not available");
+
+        var scene = com.hellblazer.luciferase.esvt.builder.ContourScenes.sphereMesh(40);
+        var stamped = new ESVTBuilder().buildFromVoxels(scene.voxels(), 6, scene.grid(), null, scene.triangles());
+        var data = ContourFixtures.withoutClipStamp(stamped);
+        var lookAt = new Vector3f(0.5f, 0.5f, 0.5f);
+        Vector3f[] cameras = { new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(-0.8f, 0.45f, 0.9f),
+                               new Vector3f(0.55f, -0.8f, 0.35f), new Vector3f(0.3f, 0.7f, -0.9f) };
+        var failures = new ArrayList<String>();
+        for (int cam = 0; cam < cameras.length; cam++) {
+            var r = runParityTest(data, cameras[cam], lookAt, 40.0f);
+            int clippedHits = 0;
+            var clip = new ESVTTraversal();
+            for (var ray : generateRays(cameras[cam], lookAt, 40.0f, FRAME_SIZE, FRAME_SIZE)) {
+                if (clip.castRay(ray, stamped.nodes(), stamped.contours(), stamped.farPointers(), 0).hit) {
+                    clippedHits++;
+                }
+            }
+            double reproduced = r.cpuHits == 0 ? 0 : (double) r.agreedHits / r.cpuHits;
+            int extra = r.gpuHits - r.agreedHits;
+            System.out.printf("PARITY unstamped mesh tree camera %d: CPU hits %d (%d if stamped), kernel hits %d, agreed %d "
+                              + "(%.2f%% of CPU hits), kernel-only %d%n", cam, r.cpuHits, clippedHits, r.gpuHits,
+                              r.agreedHits, reproduced * 100, extra);
+            if (r.cpuHits < 300) {
+                failures.add("camera " + cam + ": only " + r.cpuHits + " CPU hits");
+            }
+            if (r.cpuHits < 1.03 * clippedHits) {
+                failures.add("camera " + cam + ": the unstamped tree hits " + r.cpuHits + " against " + clippedHits
+                             + " stamped, too few more to show the kernel not clipping");
+            }
+            if (reproduced < 0.98) {
+                failures.add("camera " + cam + ": kernel reproduces " + r.agreedHits + " of " + r.cpuHits + " CPU hits");
+            }
+            if (extra > Math.max(1, r.cpuHits / 50)) {
+                failures.add("camera " + cam + ": " + extra + " hits only the kernel reports");
+            }
+        }
+        assertTrue(failures.isEmpty(), String.join("; ", failures));
+    }
+
+    /**
+     * A contour index past the end of the contour buffer is no contour (Luciferase-r8jrw): the leaf is hit at its entry,
+     * as the CPU reader does, and the kernel reads nothing past the buffer. The tree keeps its stamped nodes and loses
+     * the second half of its contour table, so about half its leaves point past the end; a kernel that read past the
+     * buffer would clip those leaves with whatever lies there. Not run in CI (no GPU).
+     */
+    @Test
+    @DisplayName("GPU/CPU parity - a contour index past the buffer is no contour")
+    void testContourIndexPastTheBufferIsNoContour() throws Exception {
+        Assumptions.assumeTrue(openclAvailable, "OpenCL not available");
+
+        var scene = com.hellblazer.luciferase.esvt.builder.ContourScenes.sphereMesh(40);
+        var full = new ESVTBuilder().buildFromVoxels(scene.voxels(), 6, scene.grid(), null, scene.triangles());
+        var kept = java.util.Arrays.copyOf(full.contours(), full.contours().length / 2);
+        var data = new ESVTData(full.nodes(), kept, full.farPointers(), full.rootType(), full.maxDepth(),
+                                full.leafCount(), full.internalCount(), full.gridResolution(), full.leafVoxelCoords());
+        var lookAt = new Vector3f(0.5f, 0.5f, 0.5f);
+        Vector3f[] cameras = { new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(-0.8f, 0.45f, 0.9f),
+                               new Vector3f(0.55f, -0.8f, 0.35f), new Vector3f(0.3f, 0.7f, -0.9f) };
+        var failures = new ArrayList<String>();
+        for (int cam = 0; cam < cameras.length; cam++) {
+            var r = runParityTest(data, cameras[cam], lookAt, 40.0f);
+            double reproduced = r.cpuHits == 0 ? 0 : (double) r.agreedHits / r.cpuHits;
+            int extra = r.gpuHits - r.agreedHits;
+            System.out.printf("PARITY truncated contour table camera %d: CPU hits %d, kernel hits %d, agreed %d (%.2f%% of "
+                              + "CPU hits), kernel-only %d%n", cam, r.cpuHits, r.gpuHits, r.agreedHits, reproduced * 100,
+                              extra);
+            if (r.cpuHits < 300) {
+                failures.add("camera " + cam + ": only " + r.cpuHits + " CPU hits");
+            }
+            if (reproduced < 0.98) {
+                failures.add("camera " + cam + ": kernel reproduces " + r.agreedHits + " of " + r.cpuHits + " CPU hits");
+            }
+            if (extra > Math.max(1, r.cpuHits / 50)) {
+                failures.add("camera " + cam + ": " + extra + " hits only the kernel reports");
+            }
+        }
+        assertTrue(failures.isEmpty(), String.join("; ", failures));
+    }
+
+    /**
      * Every Morton child of a type-0 root as a one-leaf structure (Luciferase-r8jrw), plain and with an oblique
      * contour plane (normal (1,2,3)) through the leaf's centroid, from a camera on each side of the plane. The
      * leaf's geometry is exact, so the contour moves many rays, and the eight leaves have anchors that differ on

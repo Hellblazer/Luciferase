@@ -991,6 +991,7 @@ public class ESVTBuilder {
             }
             nodes[i].setContourPtr(block);
             nodes[i].setContourMask(0xF);
+            nodes[i].setContourClip(true);
             contoured++;
         }
         log.info("Contours: {} leaves hold voxels; {} of them are drawn as a different tetrahedron than the one their "
