@@ -1041,12 +1041,13 @@ class ESVTGPUIntegrationTest {
      * The beam path against the plain path and the reader, pixel by pixel and in hit distance (Luciferase-r8jrw). The shader
      * writes the distance of each hit in place of the colour (setDistanceOutputForTesting), so a ray that lands on a
      * farther surface than the one it should have hit is seen, which the count of lit pixels cannot show.
-     * <p>Two scenes whose surfaces are smooth over a few pixels (a sphere, and an L of two slabs with a rod in front of them,
-     * thick enough for the coarse rays to meet it) must agree to 0 pixels in lit, unlit and distance. A scene of one-voxel
-     * rods in front of a wall is the limit: a rod that falls between two coarse rays, with the wall behind it in both, is
-     * not seen by the coarse pass, and nothing computed from the coarse values can know it is there. There the beam path is
-     * held to never light a pixel the plain path leaves dark and never to hit nearer than the plain path, and each pixel it
-     * loses is printed with the coarse values around it and the reader's distance.
+     * <p>Three scenes (a sphere, an L of two slabs with a rod in front of them, and one-voxel rods in front of a wall), seen
+     * from 3, 3 and 2 cameras. At every pixel of every view the plain path must give the reader's distance (a hit within 2e-4,
+     * or a miss), and the beam path the plain path's: 0 pixels missed, lit where the plain path is dark, hit farther or hit
+     * nearer. A pixel the beam path changes is printed with the coarse values around it and the reader's distance. On Mesa
+     * llvmpipe all 8 views have 0 of each. A rod that falls between two coarse rays, with the wall behind it seen by both,
+     * is something nothing computed from the coarse values can know; no view here has one, so this test does not show that
+     * the path is safe for it.
      */
     @Test
     @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
@@ -1164,11 +1165,8 @@ class ESVTGPUIntegrationTest {
                     if (readerHits < 100) {
                         failures.add(scene + " " + eye + ": only " + readerHits + " reader hits");
                     }
-                    // Every pixel: the plain path equals the reader, and the beam path equals the plain path, in all eight views. On
-                    // Mesa with the builder of PR 411 the rods views have 0 pixels the beam path loses or puts on the wall behind a
-                    // rod; before it they had 6 lost and 5 farther in one view and 8 farther in the other (Luciferase-r8jrw). The
-                    // tree of the wall alone is not whole: a reader ray along +z through the centre of each voxel column of a
-                    // 24 x 24 block finds no hit in the outer 2 columns all round, so this equality does not rest on a whole wall.
+                    // Every pixel of the 8 views: the plain path equals the reader and the beam path equals the plain path, as
+                    // measured on Mesa llvmpipe (Luciferase-r8jrw).
                     if (plainWrong != 0) {
                         failures.add(scene + " " + eye + ": the plain path differs from the reader at " + plainWrong + " pixels");
                     }
