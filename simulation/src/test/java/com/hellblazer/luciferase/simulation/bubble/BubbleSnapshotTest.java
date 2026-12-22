@@ -8,6 +8,7 @@
  */
 package com.hellblazer.luciferase.simulation.bubble;
 
+import com.hellblazer.luciferase.simulation.behavior.Perception;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble.EntityRecord;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.simulation.ghost.EntityBox;
@@ -228,6 +229,34 @@ class BubbleSnapshotTest {
         int visited = snapshot.within(new Point3f(25f, 25f, 25f), 1000f, found);
         assertEquals(100, visited, "tests each record once, not 2000^3 cubes");
         assertEquals(100, found.size());
+    }
+
+    /**
+     * The rule is that a record's point is not changed after the snapshot is built (Luciferase-rfxk9). This is what
+     * happens to a caller that breaks it, so that a change in that behaviour is a visible decision: queries answer from
+     * the positions copied when the snapshot was built, the record handed out is the one that was changed, and
+     * {@code Perception.nearest}, which reads the record, ranks by the new position.
+     */
+    @Test
+    void aRecordMovedAfterTheSnapshotIsStillQueriedWhereItWas() {
+        var snapshot = BubbleSnapshot.of(List.of(record("a", 1f, 0f, 0f), record("b", 5f, 0f, 0f),
+                                                 record("c", 100f, 0f, 0f), record("d", 6f, 0f, 0f)), 10f);
+        // Ranks follow the ids, so 0 is a.
+        snapshot.atRank(0).position().set(9f, 0f, 0f);
+        snapshot.atRank(1).position().set(2f, 0f, 0f);
+        snapshot.atRank(2).position().set(3f, 0f, 0f);    // moved into range: not found
+        snapshot.atRank(3).position().set(500f, 0f, 0f);  // moved out of range: still found
+
+        var origin = new Point3f(0f, 0f, 0f);
+        var found = snapshot.within(origin, 10f);
+        assertEquals(List.of("a", "b", "d"), found.stream().map(EntityRecord::id).toList());
+        assertEquals(500f, found.get(2).position().x, "the record handed out is the one that was changed");
+
+        var perception = Perception.of(snapshot, "self", origin, 10f, 1L, 7L);
+        assertEquals(List.of("a", "b", "d"), perception.withinRadius(10f).stream().map(EntityRecord::id).toList(),
+                     "the perception takes the snapshot's answer without testing it again");
+        assertEquals(List.of("b"), perception.nearest(1, 10f).stream().map(EntityRecord::id).toList(),
+                     "nearest ranks by the position the record holds now");
     }
 
     @Test
