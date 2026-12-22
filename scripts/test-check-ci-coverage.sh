@@ -529,7 +529,7 @@ bash "$CHECK" --root "$D" --exclusions-json "$D/lists.json" "${SMALL[@]}" --writ
 if grep -q '"accepted: the fixture gate' "$D/.github/ci-gated-tests.json"; then echo "ok - regenerating an unchanged gate keeps its accepted decision"; pass=$((pass + 1)); else echo "not ok - regenerating an unchanged gate keeps its accepted decision"; bad=$((bad + 1)); fi
 edit "$S/bubble/GateTest.java" "packet loss" "heap growth"
 bash "$CHECK" --root "$D" --exclusions-json "$D/lists.json" "${SMALL[@]}" --write-ci-gates >/dev/null 2>&1
-if grep -q '"proposed: the fixture gate stays out of CI on purpose (owner, 2026-12-22)"' "$D/.github/ci-gated-tests.json"; then echo "ok - an accepted decision is a proposal again when its gate changes"; pass=$((pass + 1)); else echo "not ok - an accepted decision is a proposal again when its gate changes"; bad=$((bad + 1)); fi
+if grep -q '"proposed: the fixture gate stays out of CI on purpose"' "$D/.github/ci-gated-tests.json"; then echo "ok - an accepted decision is a proposal again when its gate changes"; pass=$((pass + 1)); else echo "not ok - an accepted decision is a proposal again when its gate changes"; bad=$((bad + 1)); fi
 new gdec3;     printf 'class GateTest {\n  @Test void t() {}\n}\n' > "$S/bubble/GateTest.java"; add_packages "$D"
 python3 -I - "$D/.github/ci-gated-tests.json" <<'PY'
 import json, sys

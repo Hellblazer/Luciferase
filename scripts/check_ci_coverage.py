@@ -900,7 +900,7 @@ def main(argv):
         reopened = [p for p, dec in decisions.items()
                     if isinstance(dec, str) and dec.startswith(ACCEPTED_PREFIX) and p in inv and gate(recorded[p]) != gate(inv[p])]
         for p in reopened:
-            decisions[p] = DECISION_PREFIX + decisions[p][len(ACCEPTED_PREFIX):]
+            decisions[p] = DECISION_PREFIX + re.sub(r"\s*\(owner, [^)]*\)\s*$", "", decisions[p][len(ACCEPTED_PREFIX):])
         inv_path.write_text(json.dumps(inventory_document(inv, decisions), indent=1, sort_keys=False) + "\n")
         todo = [p for p in inv if not decisions.get(p)]
         for problem in policy["problems"]:
@@ -942,7 +942,8 @@ def main(argv):
                        for k in (*INVENTORY_KINDS, "reasons") if rec.get(k) != want[path][k]]
             if changes:
                 fail(f"'{path}': the gate changed since .github/ci-gated-tests.json was written ({'; '.join(changes)}): "
-                     f"run `{regenerate}` and commit the file (it keeps the decision of each entry)")
+                     f"run `{regenerate}` and commit the file (it keeps the decision of each entry; an accepted "
+                     f"decision becomes a proposal again, for the owner to accept as the gate now is)")
             dec = rec.get("decision")
             prefix = next((x for x in (DECISION_PREFIX, ACCEPTED_PREFIX) if isinstance(dec, str) and dec.startswith(x)), None)
             if prefix is None or len(dec) <= len(prefix) + 8:
