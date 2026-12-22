@@ -33,7 +33,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
-import java.net.ServerSocket;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -92,22 +91,21 @@ class SocketTransportFirefliesAckTest {
         when(mockContext.getId()).thenReturn(Digest.NONE);  // Stable view ID
         membership = new FirefliesMembershipView(delosView);
 
-        // Create transports
-        var port1 = findAvailablePort();
-        var port2 = findAvailablePort();
-        var addr1 = ProcessAddress.localhost("p1", port1);
-        addr2 = ProcessAddress.localhost("p2", port2);
+        // Create transports, each on a port the operating system picks when the server binds
+        var addr1 = ProcessAddress.localhost("p1", 0);
+        var anyPort2 = ProcessAddress.localhost("p2", 0);
 
         transport2BubbleId = UUID.randomUUID();  // Store for use in tests
         transport1 = SocketTransport.create(bubbleId, addr1, membership, viewMonitor, controller);
-        transport2 = SocketTransport.create(transport2BubbleId, addr2, membership, viewMonitor, controller);
+        transport2 = SocketTransport.create(transport2BubbleId, anyPort2, membership, viewMonitor, controller);
 
         transports.add(transport1);
         transports.add(transport2);
 
         // Start servers
         transport1.listenOn(addr1);
-        transport2.listenOn(addr2);
+        transport2.listenOn(anyPort2);
+        addr2 = transport2.getBoundAddress();
 
         // Connect transports
         transport1.connectTo(addr2);
@@ -255,8 +253,7 @@ class SocketTransportFirefliesAckTest {
         assertFalse(neverStableMonitor.isViewStable(),
                     "Monitor must be unstable after a view change with an unreachable threshold");
 
-        var port = findAvailablePort();
-        var addr = ProcessAddress.localhost("p-timeout", port);
+        var addr = ProcessAddress.localhost("p-timeout", 0);
         var timeoutTransport = SocketTransport.create(UUID.randomUUID(), addr, membership,
                                                       neverStableMonitor, controller);
         transports.add(timeoutTransport);
@@ -326,14 +323,5 @@ class SocketTransportFirefliesAckTest {
 
         assertInstanceOf(SocketTransport.TransportException.class, exception.getCause(),
                          "Cause should be TransportException");
-    }
-
-        private int findAvailablePort() {
-        try (var socket = new ServerSocket(0)) {
-            socket.setReuseAddress(true);
-            return socket.getLocalPort();
-        } catch (IOException e) {
-            throw new RuntimeException("Failed to find available port", e);
-        }
     }
 }

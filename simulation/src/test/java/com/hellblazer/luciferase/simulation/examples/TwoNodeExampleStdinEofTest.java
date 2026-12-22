@@ -5,13 +5,13 @@
 
 package com.hellblazer.luciferase.simulation.examples;
 
+import com.hellblazer.luciferase.simulation.ChildPorts;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.io.IOException;
-import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -62,10 +62,9 @@ public class TwoNodeExampleStdinEofTest {
     @Test
     @Timeout(value = 180, unit = TimeUnit.SECONDS)
     void nodeExitsWhenStdinCloses() throws Exception {
-        var port1 = findAvailablePort();
-        var port2 = findAvailablePort();
-        var node1 = startNode("Node1", port1, port2);
-        var node2 = startNode("Node2", port2, port1);
+        var node1 = startNode("Node1");
+        var node2 = startNode("Node2");
+        ChildPorts.introduce(node1, logFiles.get(0), node2, logFiles.get(1), READY_TIMEOUT);
 
         // One deadline for both nodes, so the waits (60 s) plus the exit wait (60 s) stay inside the
         // 180 s @Timeout; two separate 60 s waits would use up all of it before the exit wait began.
@@ -84,7 +83,7 @@ public class TwoNodeExampleStdinEofTest {
         assertThat(node2.isAlive()).as("Node2 keeps running, its stdin is still open; log:%n%s", log(1)).isTrue();
     }
 
-    private Process startNode(String nodeName, int serverPort, int peerPort) throws IOException {
+    private Process startNode(String nodeName) throws IOException {
         var logFile = Files.createTempFile("two-node-eof-" + nodeName.toLowerCase() + "-", ".log");
         logFiles.add(logFile);
         var pb = new ProcessBuilder(
@@ -92,7 +91,7 @@ public class TwoNodeExampleStdinEofTest {
             "-Dtwonode.exitOnStdinEof=true",
             "-cp", System.getProperty("java.class.path"),
             "com.hellblazer.luciferase.simulation.examples.TwoNodeExample",
-            nodeName, String.valueOf(serverPort), String.valueOf(peerPort));
+            nodeName, "0", "0");
         pb.redirectErrorStream(true);
         pb.redirectOutput(logFile.toFile());
         var process = pb.start();
@@ -120,13 +119,6 @@ public class TwoNodeExampleStdinEofTest {
             return Files.readString(logFiles.get(index));
         } catch (IOException e) {
             return "(log unreadable: " + e.getMessage() + ")";
-        }
-    }
-
-    private int findAvailablePort() throws IOException {
-        try (var socket = new ServerSocket(0)) {
-            socket.setReuseAddress(true);
-            return socket.getLocalPort();
         }
     }
 }

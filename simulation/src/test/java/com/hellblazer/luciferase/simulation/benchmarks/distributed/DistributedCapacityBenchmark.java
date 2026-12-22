@@ -5,13 +5,14 @@
 
 package com.hellblazer.luciferase.simulation.benchmarks.distributed;
 
+import java.time.Duration;
+import com.hellblazer.luciferase.simulation.ChildPorts;
 import org.openjdk.jmh.annotations.*;
 import org.openjdk.jmh.infra.Blackhole;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -85,15 +86,13 @@ public class DistributedCapacityBenchmark {
      * <p>Creates two nodes with equal entity counts to test per-bubble capacity.
      */
     private void runCapacityBenchmark(int entitiesPerBubble, Blackhole blackhole) throws Exception {
-        var node1Port = findAvailablePort();
-        var node2Port = findAvailablePort();
-
         // Start both nodes with equal entity counts
-        var node1 = startCapacityNode("Node1", node1Port, node2Port, entitiesPerBubble);
+        var node1 = startCapacityNode("Node1", entitiesPerBubble);
         processes.add(node1);
 
-        var node2 = startCapacityNode("Node2", node2Port, node1Port, entitiesPerBubble);
+        var node2 = startCapacityNode("Node2", entitiesPerBubble);
         processes.add(node2);
+        ChildPorts.introduce(node1, logFiles.get(0), node2, logFiles.get(1), Duration.ofSeconds(30));
 
         // Wait for both nodes to be ready
         waitForNodesReady(30_000);
@@ -115,7 +114,7 @@ public class DistributedCapacityBenchmark {
     /**
      * Start a capacity benchmark node.
      */
-    private Process startCapacityNode(String nodeName, int serverPort, int peerPort, int entityCount)
+    private Process startCapacityNode(String nodeName, int entityCount)
         throws IOException {
         var javaHome = System.getProperty("java.home");
         var classPath = System.getProperty("java.class.path");
@@ -128,8 +127,8 @@ public class DistributedCapacityBenchmark {
             "-cp", classPath,
             "com.hellblazer.luciferase.simulation.benchmarks.distributed.SimpleCapacityNode",
             nodeName,
-            String.valueOf(serverPort),
-            String.valueOf(peerPort),
+            "0",
+            "0",
             String.valueOf(entityCount)
         );
 
@@ -234,18 +233,6 @@ public class DistributedCapacityBenchmark {
         }
 
         return -1;
-    }
-
-    /**
-     * Find available port for binding.
-     */
-    private int findAvailablePort() {
-        try (var socket = new ServerSocket(0)) {
-            socket.setReuseAddress(true);
-            return socket.getLocalPort();
-        } catch (IOException e) {
-            throw new RuntimeException("Failed to find available port", e);
-        }
     }
 
     /**
