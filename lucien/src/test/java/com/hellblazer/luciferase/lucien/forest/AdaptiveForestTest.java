@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.entity.*;
@@ -461,6 +462,22 @@ public class AdaptiveForestTest {
     /** A tree with no tree bounds cannot be cut into tetrahedra; it is cut into octants instead. */
     @Test
     void tetrahedralSubdivisionOfATreeWithoutBoundsFallsBackToOctants() throws Exception {
+        assertSubdividedIntoOctants(null);
+    }
+
+    /** Tetrahedra have no negative coordinates, so bounds that reach below zero are cut into octants. */
+    @Test
+    void tetrahedralSubdivisionOfBoundsBelowZeroFallsBackToOctants() throws Exception {
+        assertSubdividedIntoOctants(new EntityBounds(new Point3f(-10, 0, 0), new Point3f(54, 64, 64)));
+    }
+
+    /** No tetrahedral level has a cell wider than the root's, 2^21, so bounds wider than that have no level. */
+    @Test
+    void tetrahedralSubdivisionOfBoundsWiderThanTheDomainFallsBackToOctants() throws Exception {
+        assertSubdividedIntoOctants(new EntityBounds(new Point3f(0, 0, 0), new Point3f(3_000_000, 64, 64)));
+    }
+
+    private void assertSubdividedIntoOctants(EntityBounds bounds) throws Exception {
         var config = AdaptiveForest.AdaptationConfig.builder()
             .subdivisionStrategy(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.TETRAHEDRAL)
             .build();
@@ -468,6 +485,11 @@ public class AdaptiveForestTest {
                                                                          idGenerator);
         try {
             var parent = forest.addTree(new Octree<LongEntityID, String>(idGenerator));
+            if (bounds != null) {
+                var tree = forest.getTree(parent);
+                tree.expandGlobalBounds(bounds);
+                tree.setTreeBounds(new CubicBounds(bounds));
+            }
             var step = AdaptiveForest.class.getDeclaredMethod("considerSubdivision", String.class);
             step.setAccessible(true);
 
