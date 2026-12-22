@@ -35,6 +35,7 @@ import java.nio.file.Path;
 import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -165,7 +166,10 @@ class ESVTModesClockTest {
             System.setIn(previousIn);
         }
     }
-    /** The benchmark's CSV report: ten comma-separated fields a row, with a decimal point under any default locale. */
+    /**
+     * The benchmark's console lines and CSV report, ten comma-separated fields a row, have a decimal point under any
+     * default locale.
+     */
     @Test
     void benchmarkReportUsesADecimalPointUnderACommaLocale() throws Exception {
         var file = traversableEsvtFile();
@@ -179,7 +183,10 @@ class ESVTModesClockTest {
         var previous = java.util.Locale.getDefault();
         try {
             java.util.Locale.setDefault(java.util.Locale.GERMANY);
-            capture(out -> new ESVTBenchmarkMode(config, out, SteppingClock.nanos(STEP_NS)).execute(), 0);
+            var text = capture(out -> new ESVTBenchmarkMode(config, out, SteppingClock.nanos(STEP_NS)).execute(), 0);
+            assertTrue(text.contains("Load time: 7.00 ms"), text);
+            assertTrue(text.contains("Min time:       7.00 ms"), text);
+            assertFalse(text.matches("(?s).*\\d,\\d.*"), "a decimal comma on the console: " + text);
 
             var lines = java.nio.file.Files.readAllLines(report);
             assertTrue(lines.size() > 1, "no data rows: " + lines);
