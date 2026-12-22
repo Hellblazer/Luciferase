@@ -381,7 +381,7 @@ public class OctreeBalancer<ID extends EntityID> implements TreeBalancer<MortonK
     }
 
     public void setClock(Clock clock) {
-        this.clock = clock;
+        this.clock = java.util.Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     @Override

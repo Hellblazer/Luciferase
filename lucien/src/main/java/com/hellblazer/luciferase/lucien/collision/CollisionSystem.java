@@ -116,7 +116,7 @@ public class CollisionSystem<ID extends EntityID, Content> {
      * @param clock the clock to use for elapsed-time measurements; must not be null
      */
     public void setClock(Clock clock) {
-        this.clock = clock;
+        this.clock = java.util.Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     /**

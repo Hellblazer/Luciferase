@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -41,6 +42,7 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
     private static final Logger           log               = LoggerFactory.getLogger(StackBasedTreeBuilder.class);
     // Configuration
     private final        BuildConfig      config;
+    private final        Clock            clock;
     // Statistics
     private final        AtomicInteger    nodesCreated      = new AtomicInteger(0);
     private final        AtomicInteger    entitiesProcessed = new AtomicInteger(0);
@@ -49,7 +51,16 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
     private              int              maxDepthReached   = 0;
 
     public StackBasedTreeBuilder(BuildConfig config) {
+        this(config, Clock.system());
+    }
+
+    /**
+     * @param config builder configuration
+     * @param clock  time source for the phase and total build times
+     */
+    public StackBasedTreeBuilder(BuildConfig config, Clock clock) {
         this.config = config;
+        this.clock = java.util.Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     public static BuildConfig defaultConfig() {
@@ -76,7 +87,7 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
      */
     public BuildResult buildTree(StackBuilderHost<Key, ID, Content> index, List<Point3f> positions,
                                  List<Content> contents, byte startLevel) {
-        var startTime = System.currentTimeMillis();
+        var startTime = clock.currentTimeMillis();
         var phaseTimes = new HashMap<String, Long>();
 
         // Clear previous build state
@@ -86,9 +97,9 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
         maxDepthReached = 0;
 
         // Phase 1: Prepare entities
-        var phaseStart = System.currentTimeMillis();
+        var phaseStart = clock.currentTimeMillis();
         var mortonEntities = prepareEntities(index, positions, contents, startLevel);
-        phaseTimes.put("preparation", System.currentTimeMillis() - phaseStart);
+        phaseTimes.put("preparation", clock.currentTimeMillis() - phaseStart);
 
         // Debug output for large builds
         if (positions.size() > 1000) {
@@ -97,7 +108,7 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
         }
 
         // Phase 2: Build tree based on strategy
-        phaseStart = System.currentTimeMillis();
+        phaseStart = clock.currentTimeMillis();
         switch (config.getStrategy()) {
             case TOP_DOWN:
                 buildTopDown(index, mortonEntities, startLevel);
@@ -109,9 +120,9 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
                 buildHybrid(index, mortonEntities, startLevel);
                 break;
         }
-        phaseTimes.put("construction", System.currentTimeMillis() - phaseStart);
+        phaseTimes.put("construction", clock.currentTimeMillis() - phaseStart);
 
-        var totalTime = System.currentTimeMillis() - startTime;
+        var totalTime = clock.currentTimeMillis() - startTime;
 
         return new BuildResult<>(nodesCreated.get(), entitiesProcessed.get(), totalTime, maxDepthReached, phaseTimes,
                                  insertedIds);

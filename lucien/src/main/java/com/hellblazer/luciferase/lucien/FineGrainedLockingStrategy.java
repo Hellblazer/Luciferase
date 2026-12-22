@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 
 import java.util.concurrent.ConcurrentHashMap;
@@ -44,14 +45,26 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
     private final ConcurrentHashMap<Long, NodeLock>              nodeLocks = new ConcurrentHashMap<>();
     private final LockingConfig                                  config;
     private final AbstractSpatialIndex<?, ID, Content> spatialIndex;
+    private final Clock                                          clock;
     // Lock ordering for deadlock prevention
     private final ThreadLocal<java.util.Set<Long>>               heldLocks = ThreadLocal.withInitial(
     java.util.HashSet::new);
 
     public FineGrainedLockingStrategy(AbstractSpatialIndex<?, ID, Content> spatialIndex,
                                       LockingConfig config) {
+        this(spatialIndex, config, Clock.system());
+    }
+
+    /**
+     * @param spatialIndex the index whose nodes are locked
+     * @param config       locking configuration
+     * @param clock        time source for the last-access age of a node lock
+     */
+    public FineGrainedLockingStrategy(AbstractSpatialIndex<?, ID, Content> spatialIndex,
+                                      LockingConfig config, Clock clock) {
         this.spatialIndex = spatialIndex;
         this.config = config;
+        this.clock = java.util.Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     /**
@@ -133,7 +146,7 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
      * Clean up unused node locks to prevent memory leaks
      */
     public void cleanupUnusedLocks(long maxAgeMs) {
-        long cutoffTime = System.currentTimeMillis() - maxAgeMs;
+        long cutoffTime = clock.currentTimeMillis() - maxAgeMs;
 
         nodeLocks.entrySet().removeIf(entry -> {
             NodeLock lock = entry.getValue();
@@ -346,7 +359,7 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
     }
 
     private NodeLock getOrCreateNodeLock(long nodeIndex) {
-        return nodeLocks.computeIfAbsent(nodeIndex, k -> new NodeLock());
+        return nodeLocks.computeIfAbsent(nodeIndex, k -> new NodeLock(clock));
     }
 
     private void releaseLockTracking(long nodeIndex) {
@@ -430,8 +443,14 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
     private static class NodeLock {
         private final    StampedLock   stampedLock    = new StampedLock();
         private final    ReadWriteLock readWriteLock  = new ReentrantReadWriteLock();
-        private volatile long          lastAccessTime = System.currentTimeMillis();
+        private final    Clock         clock;
+        private volatile long          lastAccessTime;
         private volatile int           accessCount    = 0;
+
+        private NodeLock(Clock clock) {
+            this.clock = clock;
+            this.lastAccessTime = clock.currentTimeMillis();
+        }
 
         // Lock acquisition methods
 
@@ -512,7 +531,7 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
         }
 
         private void updateAccess() {
-            lastAccessTime = System.currentTimeMillis();
+            lastAccessTime = clock.currentTimeMillis();
             accessCount++;
         }
     }

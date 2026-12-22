@@ -52,7 +52,7 @@ public class SpatialIndexConverter {
      * @param c the clock to use; must not be null
      */
     public static void setClock(Clock c) {
-        clock = c;
+        clock = java.util.Objects.requireNonNull(c, "clock cannot be null");
     }
 
     /**

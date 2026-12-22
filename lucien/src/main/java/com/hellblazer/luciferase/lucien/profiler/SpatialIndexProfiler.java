@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.profiler;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
@@ -51,6 +52,7 @@ public class SpatialIndexProfiler<Key extends SpatialKey<Key>, ID extends Entity
     private static final Logger log = LoggerFactory.getLogger(SpatialIndexProfiler.class);
     
     private final SpatialIndex<Key, ID, Content> spatialIndex;
+    private final Clock clock;
     private final Map<OperationType, OperationStats> operationStats = new ConcurrentHashMap<>();
     private final Map<String, LongAdder> customCounters = new ConcurrentHashMap<>();
     private final ThreadMXBean threadBean = ManagementFactory.getThreadMXBean();
@@ -88,7 +90,16 @@ public class SpatialIndexProfiler<Key extends SpatialKey<Key>, ID extends Entity
     }
     
     public SpatialIndexProfiler(SpatialIndex<Key, ID, Content> spatialIndex) {
+        this(spatialIndex, Clock.system());
+    }
+
+    /**
+     * @param spatialIndex the index being profiled
+     * @param clock        time source for operation durations
+     */
+    public SpatialIndexProfiler(SpatialIndex<Key, ID, Content> spatialIndex, Clock clock) {
         this.spatialIndex = spatialIndex;
+        this.clock = java.util.Objects.requireNonNull(clock, "clock cannot be null");
         
         // Initialize operation stats
         for (var type : OperationType.values()) {
@@ -103,14 +114,14 @@ public class SpatialIndexProfiler<Key extends SpatialKey<Key>, ID extends Entity
         var stats = operationStats.get(type);
         var shouldSample = stats.count.get() % samplingRate == 0;
         
-        long startTime = System.nanoTime();
+        long startTime = clock.nanoTime();
         long startCpu = enableThreadProfiling && shouldSample ? threadBean.getCurrentThreadCpuTime() : 0;
         long startMemory = enableMemoryProfiling && shouldSample ? getCurrentMemoryUsed() : 0;
         
         try {
             T result = operation.get();
             
-            long duration = System.nanoTime() - startTime;
+            long duration = clock.nanoTime() - startTime;
             stats.recordOperation(duration);
             
             if (shouldSample) {
