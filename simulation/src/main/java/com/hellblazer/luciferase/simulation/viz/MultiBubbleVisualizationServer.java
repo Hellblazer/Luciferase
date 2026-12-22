@@ -54,6 +54,7 @@ public class MultiBubbleVisualizationServer {
 
     private final Javalin app;
     private final int port;
+    private final long streamIntervalMs;
     private final Set<WsContext> entityClients = ConcurrentHashMap.newKeySet();
     private final Set<WsContext> bubbleClients = ConcurrentHashMap.newKeySet();
     private final TopologyEventStream topologyEventStream = new TopologyEventStream();
@@ -104,7 +105,21 @@ public class MultiBubbleVisualizationServer {
      * Create server with specified port.
      */
     public MultiBubbleVisualizationServer(int port) {
+        this(port, STREAM_INTERVAL_MS);
+    }
+
+    /**
+     * Create server with specified port and stream timer interval. The timer resends the latest frame to every client;
+     * a frame is also sent when it is published, so a long interval delays nothing but that resend.
+     *
+     * @param streamIntervalMs milliseconds between the stream timer's runs, at least 1
+     */
+    public MultiBubbleVisualizationServer(int port, long streamIntervalMs) {
+        if (streamIntervalMs < 1) {
+            throw new IllegalArgumentException("stream interval must be at least 1 ms, was " + streamIntervalMs);
+        }
         this.port = port;
+        this.streamIntervalMs = streamIntervalMs;
         this.app = createApp();
     }
 
@@ -559,10 +574,10 @@ public class MultiBubbleVisualizationServer {
             streamTask = scheduler.scheduleAtFixedRate(
                 this::broadcastEntities,
                 0,
-                STREAM_INTERVAL_MS,
+                streamIntervalMs,
                 TimeUnit.MILLISECONDS
             );
-            log.debug("Multi-bubble entity streaming started ({}ms interval)", STREAM_INTERVAL_MS);
+            log.debug("Multi-bubble entity streaming started ({}ms interval)", streamIntervalMs);
         }
     }
 

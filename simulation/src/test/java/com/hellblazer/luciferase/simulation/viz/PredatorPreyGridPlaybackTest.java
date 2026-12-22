@@ -264,14 +264,15 @@ class PredatorPreyGridPlaybackTest {
     }
 
     /**
-     * A frame is sent when it is published, not at the stream timer's next 33 ms turn: 30 frames, each published once the
-     * one before has arrived, take 30 timer turns (about a second) if only the timer sends them.
+     * A frame is sent when it is published, not at the stream timer's next turn. The timer here runs once a minute, so
+     * after its first run at connect every frame that arrives was sent by the publish; with the timer alone the wait
+     * for the first of them would pass its 10 second deadline. No wall-clock bound: a bound of 500 ms for 30 frames
+     * failed on hellmini at 638 ms (weekly-performance run 51034510457, 2026-12-22).
      */
     @Test
-    @org.junit.jupiter.api.Tag("performance")
     void aPublishedFrameIsSentWithoutWaitingForTheStreamTimer() throws Exception {
         var frames = new ConcurrentLinkedQueue<String>();
-        var server = new MultiBubbleVisualizationServer(0);
+        var server = new MultiBubbleVisualizationServer(0, 60_000L);
         try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
             PredatorPreyGridDemo.wire(sim, server, 1);
             server.start();
@@ -280,21 +281,21 @@ class PredatorPreyGridPlaybackTest {
                                .get(10, TimeUnit.SECONDS);
             try {
                 awaitFrames(frames, 1);
-                sim.tick();
-                awaitTicks(frames, 1);
-                long t0 = System.nanoTime();
-                for (int i = 2; i <= 31; i++) {
+                for (int i = 1; i <= 30; i++) {
                     sim.tick();
                     awaitTicks(frames, i);
                 }
-                long millis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
-                assertTrue(millis < 500, "30 frames took " + millis + " ms; the stream timer alone needs about 990");
             } finally {
                 ws.abort();
             }
         } finally {
             server.stop();
         }
+    }
+
+    @Test
+    void aStreamIntervalBelowOneIsRefused() {
+        assertThrows(IllegalArgumentException.class, () -> new MultiBubbleVisualizationServer(0, 0L));
     }
 
     @Test
