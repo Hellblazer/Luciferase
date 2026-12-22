@@ -65,6 +65,7 @@ import java.util.concurrent.TimeUnit;
 @Fork(0)
 @State(Scope.Benchmark)
 @Tag("benchmark")
+@Tag("performance")
 public class SpatialNeighborIndexBaselineBenchmark {
 
     /** World-space bound matching {@code WorldBounds.DEFAULT = (0, 200)}. */

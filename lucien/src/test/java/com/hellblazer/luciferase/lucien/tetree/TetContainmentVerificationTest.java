@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Test;
 import javax.vecmath.Point3f;
 import javax.vecmath.Point3i;
 
+import static org.junit.jupiter.api.Assertions.*;
+
 /**
  * Verify containment using barycentric coordinates to validate S0-S5 implementation
  */
@@ -14,83 +16,75 @@ public class TetContainmentVerificationTest {
     void verifyS0S5UsingBarycentricCoordinates() {
         byte level = 5;
         int h = 1 << (MortonCurve.MAX_REFINEMENT_LEVEL - level);
-        
-        System.out.println("=== S0-S5 Containment Verification Using Barycentric Coordinates ===");
-        System.out.println("Cube size (h): " + h);
-        
-        // Test each tetrahedron type
+        var tets = new Tet[6];
+        var vertices = new Point3i[6][];
+
         for (byte type = 0; type <= 5; type++) {
-            System.out.printf("\n--- Type %d (S%d) ---\n", type, type);
-            
-            Tet tet = new Tet(0, 0, 0, level, type);
-            Point3i[] vertices = tet.coordinates();
-            
-            // Print vertices
-            System.out.println("Vertices:");
-            for (int i = 0; i < 4; i++) {
-                System.out.printf("  V%d: %s\n", i, vertices[i]);
-            }
-            
-            // Test containment at several points
-            testContainmentAtPoint(tet, vertices, h/2f, h/2f, h/2f, "Cube center");
-            testContainmentAtPoint(tet, vertices, h/4f, h/4f, h/4f, "Near origin");
-            testContainmentAtPoint(tet, vertices, 3*h/4f, 3*h/4f, 3*h/4f, "Near opposite");
-            
-            // Compute volume
-            float volume = computeTetrahedronVolume(vertices);
-            System.out.printf("Volume: %.2f (expected %.2f)\n", volume, (float)h*h*h/6);
+            tets[type] = new Tet(0, 0, 0, level, type);
+            vertices[type] = tets[type].coordinates();
+            assertEquals(new Point3i(0, 0, 0), vertices[type][0], "type " + type + " shares the origin");
+            assertEquals(new Point3i(h, h, h), vertices[type][3], "type " + type + " shares the opposite corner");
+            // Six tetrahedra of equal volume fill the cube, so six times each volume is the cube's.
+            assertEquals((long) h * h * h, sixVolumes(vertices[type]), "volume of type " + type);
         }
-        
-        // Test coverage
-        System.out.println("\n=== Coverage Test ===");
+
+        // Points on the main diagonal belong to all six.
+        for (float d : new float[] { h / 4f, h / 2f, 3 * h / 4f }) {
+            for (byte type = 0; type <= 5; type++) {
+                assertTrue(tets[type].contains(new Point3f(d, d, d)), "type " + type + " at " + d);
+                assertTrue(containsPointBarycentric(vertices[type], d, d, d), "type " + type + " at " + d);
+            }
+        }
+
+        // Every grid point of the cube: the barycentric test, Tet.contains and the coordinate ordering must agree.
         int gridSize = 10;
         int[] histogram = new int[7];
-        
         for (int i = 0; i <= gridSize; i++) {
             for (int j = 0; j <= gridSize; j++) {
                 for (int k = 0; k <= gridSize; k++) {
-                    float x = (float)i * h / gridSize;
-                    float y = (float)j * h / gridSize;
-                    float z = (float)k * h / gridSize;
-                    
+                    float x = (float) i * h / gridSize;
+                    float y = (float) j * h / gridSize;
+                    float z = (float) k * h / gridSize;
+
                     int count = 0;
                     for (byte type = 0; type <= 5; type++) {
-                        Tet tet = new Tet(0, 0, 0, level, type);
-                        Point3i[] vertices = tet.coordinates();
-                        if (containsPointBarycentric(vertices, x, y, z)) {
+                        boolean expected = inOrdering(type, x, y, z);
+                        var context = "type " + type + " at (" + i + ", " + j + ", " + k + ")";
+                        assertEquals(expected, containsPointBarycentric(vertices[type], x, y, z), context);
+                        assertEquals(expected, tets[type].contains(new Point3f(x, y, z)), context);
+                        if (expected) {
                             count++;
                         }
                     }
-                    
                     histogram[count]++;
                 }
             }
         }
-        
-        System.out.println("Containment histogram:");
-        int total = 0;
-        for (int i = 0; i <= 6; i++) {
-            if (histogram[i] > 0) {
-                System.out.printf("  %d tets: %d points (%.1f%%)\n", 
-                    i, histogram[i], 100.0 * histogram[i] / ((gridSize+1)*(gridSize+1)*(gridSize+1)));
-                total += histogram[i];
-            }
-        }
-        System.out.println("Total points: " + total);
+
+        // Of the 11^3 points, 11*10*9 have distinct coordinates (one tetrahedron), 3*11*10 have exactly two equal (two)
+        // and 11 have all three equal (six).
+        assertArrayEquals(new int[] { 0, 990, 330, 0, 0, 0, 11 }, histogram);
     }
-    
-    private void testContainmentAtPoint(Tet tet, Point3i[] vertices, float x, float y, float z, String desc) {
-        Point3f p = new Point3f(x, y, z);
-        
-        // Test with tet's contains method
-        boolean tetContains = tet.contains(p);
-        
-        // Test with barycentric coordinates
-        boolean baryContains = containsPointBarycentric(vertices, x, y, z);
-        
-        System.out.printf("  %s (%.1f, %.1f, %.1f): Tet=%s, Bary=%s %s\n", 
-            desc, x, y, z, tetContains, baryContains,
-            tetContains == baryContains ? "✓" : "MISMATCH!");
+
+    /** The coordinate ordering that defines each S0-S5 tetrahedron, closed on its faces. */
+    private static boolean inOrdering(int type, float x, float y, float z) {
+        return switch (type) {
+            case 0 -> x >= z && z >= y;
+            case 1 -> x >= y && y >= z;
+            case 2 -> y >= x && x >= z;
+            case 3 -> y >= z && z >= x;
+            case 4 -> z >= y && y >= x;
+            case 5 -> z >= x && x >= y;
+            default -> throw new IllegalArgumentException("type " + type);
+        };
+    }
+
+    /** |det(v1 - v0, v2 - v0, v3 - v0)|, six times the volume, in exact integer arithmetic. */
+    private static long sixVolumes(Point3i[] v) {
+        long ax = v[1].x - v[0].x, ay = v[1].y - v[0].y, az = v[1].z - v[0].z;
+        long bx = v[2].x - v[0].x, by = v[2].y - v[0].y, bz = v[2].z - v[0].z;
+        long cx = v[3].x - v[0].x, cy = v[3].y - v[0].y, cz = v[3].z - v[0].z;
+        return Math.abs(ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx));
     }
     
     /**
@@ -177,20 +171,5 @@ public class TetContainmentVerificationTest {
         return m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) -
                m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
                m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
-    }
-    
-    /**
-     * Compute tetrahedron volume
-     */
-    private float computeTetrahedronVolume(Point3i[] v) {
-        // Volume = |det(v1-v0, v2-v0, v3-v0)| / 6
-        float[][] mat = new float[3][3];
-        for (int i = 0; i < 3; i++) {
-            mat[0][i] = v[i+1].x - v[0].x;
-            mat[1][i] = v[i+1].y - v[0].y;
-            mat[2][i] = v[i+1].z - v[0].z;
-        }
-        
-        return Math.abs(determinant3x3(mat)) / 6.0f;
     }
 }

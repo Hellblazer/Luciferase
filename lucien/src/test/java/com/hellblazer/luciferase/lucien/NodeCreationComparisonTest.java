@@ -3,124 +3,96 @@ package com.hellblazer.luciferase.lucien;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.Octree;
+import com.hellblazer.luciferase.lucien.tetree.Tet;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
-import com.hellblazer.luciferase.lucien.TestOutputSuppressor;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
-import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 /**
- * Test to demonstrate the difference in node creation between Octree and Tetree
+ * Node creation for the same entities in an Octree and a Tetree. All the points lie inside one level 10 cube (cell size
+ * 2048, coordinates below 1000), so the Octree makes one node and the Tetree one node per Kuhn tetrahedron of that cube
+ * that holds a point.
  */
 public class NodeCreationComparisonTest {
-    
+
+    private static final int  ENTITY_COUNT = 1000;
+    private static final byte LEVEL        = 10;
+
     @Test
     public void compareNodeCreation() {
-        TestOutputSuppressor.println("=== Node Creation Comparison: Octree vs Tetree ===\n");
-        
-        // Test parameters
-        int entityCount = 1000;
-        byte insertLevel = 10;
-        Random random = new Random(42); // Fixed seed for reproducibility
-        
-        // Generate test entities
-        List<TestEntity> entities = new ArrayList<>();
-        for (int i = 0; i < entityCount; i++) {
-            entities.add(new TestEntity(
-                new LongEntityID(i),
-                new Point3f(
-                    random.nextFloat() * 1000,
-                    random.nextFloat() * 1000,
-                    random.nextFloat() * 1000
-                ),
-                "Entity" + i
-            ));
+        var random = new Random(42);
+        List<Point3f> positions = new ArrayList<>();
+        for (int i = 0; i < ENTITY_COUNT; i++) {
+            positions.add(new Point3f(random.nextFloat() * 1000, random.nextFloat() * 1000, random.nextFloat() * 1000));
         }
-        
-        // Test Octree
-        TestOutputSuppressor.println("OCTREE TEST:");
-        var octreeIdGen = new SequentialLongIDGenerator();
-        var octree = new Octree<LongEntityID, String>(octreeIdGen);
-        
-        // Insert entities
-        for (TestEntity entity : entities) {
-            octree.insert(entity.id, entity.position, insertLevel, entity.data);
+
+        var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        var tetree = new Tetree<LongEntityID, String>(new SequentialLongIDGenerator());
+        Map<LongEntityID, Point3f> inTetree = new HashMap<>();
+        for (int i = 0; i < ENTITY_COUNT; i++) {
+            octree.insert(positions.get(i), LEVEL, "Entity" + i);
+            inTetree.put(tetree.insert(positions.get(i), LEVEL, "Entity" + i), positions.get(i));
         }
-        
-        // Access protected field via reflection for Octree
-        int octreeNodes = getNodeCountViaReflection(octree);
-        TestOutputSuppressor.println("Entities inserted: " + entityCount);
-        TestOutputSuppressor.println("Nodes created: " + octreeNodes);
-        TestOutputSuppressor.println("Average entities per node: " + String.format("%.2f", (double)entityCount / octreeNodes));
-        
-        // Test Tetree
-        TestOutputSuppressor.println("\nTETREE TEST:");
-        var tetreeIdGen = new SequentialLongIDGenerator();
-        var tetree = new Tetree<LongEntityID, String>(tetreeIdGen);
-        
-        // Insert same entities
-        for (TestEntity entity : entities) {
-            tetree.insert(entity.id, entity.position, insertLevel, entity.data);
+
+        int cellSize = Constants.lengthAtLevel(LEVEL);
+        var cubes = new HashSet<String>();
+        var tetrahedra = new HashSet<String>();
+        for (var p : positions) {
+            var cube = (int) p.x / cellSize + "," + (int) p.y / cellSize + "," + (int) p.z / cellSize;
+            cubes.add(cube);
+            tetrahedra.add(cube + "," + kuhnType(new Point3f(p.x % cellSize, p.y % cellSize, p.z % cellSize)));
         }
-        
-        int tetreeNodes = tetree.getNodeCount();
-        TestOutputSuppressor.println("Entities inserted: " + entityCount);
-        TestOutputSuppressor.println("Nodes created: " + tetreeNodes);
-        TestOutputSuppressor.println("Average entities per node: " + String.format("%.2f", (double)entityCount / tetreeNodes));
-        
-        // Get node count by level for Tetree
-        var tetreeNodesByLevel = tetree.getNodeCountByLevel();
-        TestOutputSuppressor.println("Nodes by level:");
-        tetreeNodesByLevel.forEach((level, count) -> 
-            TestOutputSuppressor.println("  Level " + level + ": " + count + " nodes"));
-        
-        // Summary
-        TestOutputSuppressor.println("\nSUMMARY:");
-        TestOutputSuppressor.println("Octree created " + octreeNodes + " nodes");
-        TestOutputSuppressor.println("Tetree created " + tetreeNodes + " nodes");
-        TestOutputSuppressor.println("Ratio (Octree/Tetree): " + String.format("%.1fx", (double)octreeNodes / tetreeNodes));
-        
-        // Analysis
-        TestOutputSuppressor.println("\nANALYSIS:");
-        if (tetreeNodes < octreeNodes / 10) {
-            TestOutputSuppressor.println("⚠️  Tetree is creating significantly fewer nodes than Octree!");
-            TestOutputSuppressor.println("This suggests Tetree may not be subdividing nodes properly.");
-            
-            // Check if all entities ended up in just a few nodes
-            if (tetreeNodes <= 10) {
-                TestOutputSuppressor.println("⚠️  Tetree has very few nodes (" + tetreeNodes + "), which means:");
-                TestOutputSuppressor.println("   - Most/all entities are likely in the same node(s)");
-                TestOutputSuppressor.println("   - Subdivision is not being triggered");
-                TestOutputSuppressor.println("   - Performance will degrade with many entities in one node");
+        assertEquals(1, cubes.size(), "the points were chosen to share one cube");
+        assertEquals(6, tetrahedra.size(), "a thousand random points reach all six tetrahedra");
+
+        assertEquals(ENTITY_COUNT, octree.entityCount());
+        assertEquals(ENTITY_COUNT, tetree.entityCount());
+        assertEquals(cubes.size(), octree.getNodeCount());
+        assertEquals(tetrahedra.size(), tetree.getNodeCount());
+        assertEquals(Map.of(LEVEL, tetrahedra.size()), tetree.getNodeCountByLevel());
+
+        // Each point is held by the tetrahedron its coordinate ordering names.
+        var held = new HashSet<LongEntityID>();
+        for (var node : tetree.nodes().toList()) {
+            var holder = Tet.tetrahedron(node.sfcIndex());
+            for (var id : node.entityIds()) {
+                var p = inTetree.get(id);
+                var relative = new Point3f(p.x - holder.x(), p.y - holder.y(), p.z - holder.z());
+                assertEquals(kuhnType(relative), holder.type(), "type holding " + p);
+                assertTrue(holder.contains(p), holder + " contains " + p);
+                assertTrue(held.add(id), "held once: " + p);
             }
         }
+        assertEquals(inTetree.keySet(), held);
     }
-    
-    private static class TestEntity {
-        final LongEntityID id;
-        final Point3f position;
-        final String data;
-        
-        TestEntity(LongEntityID id, Point3f position, String data) {
-            this.id = id;
-            this.position = position;
-            this.data = data;
+
+    /**
+     * The S0-S5 type of the tetrahedron holding a point, from the ordering of its coordinates relative to the cube's
+     * anchor. Random floats have no ties, so exactly one ordering holds.
+     */
+    private static int kuhnType(Point3f p) {
+        if (p.x >= p.z && p.z >= p.y) {
+            return 0;
         }
-    }
-    
-    private int getNodeCountViaReflection(Object spatialIndex) {
-        try {
-            Field field = AbstractSpatialIndex.class.getDeclaredField("spatialIndex");
-            field.setAccessible(true);
-            Map<?, ?> map = (Map<?, ?>) field.get(spatialIndex);
-            return map.size();
-        } catch (Exception e) {
-            throw new RuntimeException("Failed to access spatialIndex field", e);
+        if (p.x >= p.y && p.y >= p.z) {
+            return 1;
         }
+        if (p.y >= p.x && p.x >= p.z) {
+            return 2;
+        }
+        if (p.y >= p.z && p.z >= p.x) {
+            return 3;
+        }
+        return p.z >= p.y && p.y >= p.x ? 4 : 5;
     }
 }
