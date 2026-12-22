@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static com.hellblazer.luciferase.lucien.balancing.fault.RecoveryAssertions.assertRecovered;
 
 /**
  * Phase 4.3 tests for DefaultPartitionRecovery.
@@ -63,7 +64,7 @@ class Phase43DefaultPartitionRecoveryTest {
         assertTrue(latch.await(5, TimeUnit.SECONDS), "Expected 5 phase transitions");
 
         var result = resultFuture.get(1, TimeUnit.SECONDS);
-        assertTrue(result.success(), "Expected recovery to succeed");
+        assertRecovered(result, "Expected recovery to succeed");
 
         // And: Should have received all phase updates
         assertTrue(phaseUpdates.contains(RecoveryPhase.DETECTING));
@@ -83,7 +84,7 @@ class Phase43DefaultPartitionRecoveryTest {
         var result = recovery.recover(partitionId, mockHandler).get(5, TimeUnit.SECONDS);
 
         // Then: Should complete successfully
-        assertTrue(result.success());
+        assertRecovered(result, "result should succeed");
         assertEquals(RecoveryPhase.COMPLETE, recovery.getCurrentPhase());
         assertEquals(partitionId, result.partitionId());
         assertEquals("default-recovery", result.strategy());
@@ -99,7 +100,7 @@ class Phase43DefaultPartitionRecoveryTest {
         var result = recovery.recover(partitionId, mockHandler).get(5, TimeUnit.SECONDS);
 
         // Then: Should have successful result
-        assertTrue(result.success());
+        assertRecovered(result, "result should succeed");
         assertNull(result.failureReason());
         assertTrue(result.durationMs() >= 0);
         assertTrue(result.attemptsNeeded() >= 1);
@@ -112,13 +113,13 @@ class Phase43DefaultPartitionRecoveryTest {
         var recovery = new DefaultPartitionRecovery(partitionId, topology);
         recovery.enableSimulatedRecovery();
         var firstResult = recovery.recover(partitionId, mockHandler).get(5, TimeUnit.SECONDS);
-        assertTrue(firstResult.success());
+        assertRecovered(firstResult, "firstResult should succeed");
 
         // When: Recover again
         var secondResult = recovery.recover(partitionId, mockHandler).get(1, TimeUnit.SECONDS);
 
         // Then: Should return success immediately (idempotent)
-        assertTrue(secondResult.success());
+        assertRecovered(secondResult, "secondResult should succeed");
         assertEquals(0, secondResult.durationMs(), "Expected immediate return");
     }
 

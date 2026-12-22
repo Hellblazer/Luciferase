@@ -292,9 +292,9 @@ class ESVTShaderSourcePinTest {
             count++;
             idx = compSource.indexOf(marker, idx + 1);
         }
-        assertEquals(4, count,
-                "raycast_esvt.comp must carry 'continue; // Keep scanning for closer hits' at all FOUR "
-                + "hit sites — LOD + leaf in BOTH the fresh and resume visit paths (found " + count + ") "
+        assertEquals(2, count,
+                "raycast_esvt.comp must carry 'continue; // Keep scanning for closer hits' at both "
+                + "hit sites — the fresh and the resume visit path; a drawn node is a leaf or a level-of-detail node (found " + count + ") "
                 + "— a bare return; at any site is the pre-fix first-hit-only bug");
     }
 

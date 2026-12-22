@@ -34,6 +34,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.*;
+import static com.hellblazer.luciferase.lucien.balancing.fault.RecoveryAssertions.assertRecovered;
 
 /**
  * P4.3.3: Comprehensive tests for DefaultPartitionRecovery coordinator.
@@ -89,8 +90,9 @@ class P43RecoveryCoordinatorTest {
         var result = recovery.recover(partitionId, mockHandler);
 
         // Then: Wait for all phase transitions
+        var recoveryResult = result.get(5, TimeUnit.SECONDS);
+        assertRecovered(recoveryResult, "recovery should succeed");
         assertTrue(latch.await(5, TimeUnit.SECONDS), "Expected 5 phase transitions");
-        assertTrue(result.get(1, TimeUnit.SECONDS).success());
 
         // And: Verify phase sequence
         assertThat(phaseSequence)
@@ -219,7 +221,7 @@ class P43RecoveryCoordinatorTest {
         var result = recovery.recover(partitionId, mockHandler).get(5, TimeUnit.SECONDS);
 
         // Then: Should complete successfully
-        assertTrue(result.success());
+        assertRecovered(result, "result should succeed");
         assertNull(result.failureReason());
         assertEquals(RecoveryPhase.COMPLETE, recovery.getCurrentPhase());
         assertEquals("default-recovery", result.strategy());
@@ -249,7 +251,7 @@ class P43RecoveryCoordinatorTest {
         var result = recovery.recover(partitionId, mockHandler).get(5, TimeUnit.SECONDS);
 
         // Then: Should complete successfully (validation skipped gracefully)
-        assertTrue(result.success());
+        assertRecovered(result, "result should succeed");
         assertTrue(phasesSeen.contains(RecoveryPhase.VALIDATING),
             "Should include validation phase even without ghost manager");
     }
@@ -297,7 +299,7 @@ class P43RecoveryCoordinatorTest {
 
         // And: Should be able to recover again
         var result = recovery.recover(partitionId, mockHandler).get(5, TimeUnit.SECONDS);
-        assertTrue(result.success());
+        assertRecovered(result, "result should succeed");
         assertEquals(1, result.attemptsNeeded()); // Counts retry
     }
 
@@ -347,7 +349,7 @@ class P43RecoveryCoordinatorTest {
         var result = recovery.recover(partitionId, mockHandler).get(5, TimeUnit.SECONDS);
 
         // Then: Duration should be calculated correctly
-        assertTrue(result.success());
+        assertRecovered(result, "result should succeed");
         assertTrue(result.durationMs() >= 0,
             "Duration should be non-negative");
     }
@@ -440,7 +442,7 @@ class P43RecoveryCoordinatorTest {
         var result = recovery.recover(partitionId, mockHandler).get(5, TimeUnit.SECONDS);
 
         // Then: Recovery should complete despite listener exception
-        assertTrue(result.success());
+        assertRecovered(result, "result should succeed");
         assertThat(goodListenerCalled.get())
             .as("Good listener should still receive notifications")
             .isGreaterThan(0);
@@ -461,13 +463,13 @@ class P43RecoveryCoordinatorTest {
 
         // When: First recovery completes
         var firstResult = recovery.recover(partitionId, mockHandler).get(5, TimeUnit.SECONDS);
-        assertTrue(firstResult.success());
+        assertRecovered(firstResult, "firstResult should succeed");
 
         // And: Second recovery is attempted
         var secondResult = recovery.recover(partitionId, mockHandler).get(1, TimeUnit.SECONDS);
 
         // Then: Second recovery should succeed immediately (idempotent)
-        assertTrue(secondResult.success());
+        assertRecovered(secondResult, "secondResult should succeed");
         assertEquals(0, secondResult.durationMs(),
             "Second recovery should return immediately");
     }
@@ -486,7 +488,7 @@ class P43RecoveryCoordinatorTest {
         // When: Execute multiple recovery cycles with retries
         for (int i = 0; i < 3; i++) {
             var result = recovery.recover(partitionId, mockHandler).get(5, TimeUnit.SECONDS);
-            assertTrue(result.success(), "Recovery cycle " + i + " should succeed");
+            assertRecovered(result, "Recovery cycle " + i + " should succeed");
             assertEquals(RecoveryPhase.COMPLETE, recovery.getCurrentPhase());
 
             // Retry for next cycle

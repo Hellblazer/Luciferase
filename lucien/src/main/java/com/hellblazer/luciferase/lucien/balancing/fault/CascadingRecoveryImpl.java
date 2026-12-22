@@ -151,7 +151,7 @@ public final class CascadingRecoveryImpl implements PartitionRecovery, AutoClose
 
         var startTime = clock.currentTimeMillis();
 
-        return CompletableFuture.supplyAsync(() -> {
+        return RecoveryTask.supplyAsync(executor, () -> {
             try {
                 return executeCascadingRecovery(partitionId, handler, startTime);
             } catch (Exception e) {
@@ -161,7 +161,7 @@ public final class CascadingRecoveryImpl implements PartitionRecovery, AutoClose
                 return RecoveryResult.failure(partitionId, duration, STRATEGY_NAME, 1,
                     "Recovery failed with exception: " + e.getMessage(), e);
             }
-        }, executor);
+        });
     }
 
     private RecoveryResult executeCascadingRecovery(UUID partitionId, FaultHandler handler, long startTime) {

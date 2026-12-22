@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static com.hellblazer.luciferase.lucien.balancing.fault.RecoveryAssertions.assertRecovered;
 
 /**
  * Phase 4.3.4: Comprehensive integration tests for full recovery workflows.
@@ -35,6 +36,7 @@ class Phase43IntegrationTest {
 
     private IntegrationTestFixture fixture;
     private TestClock testClock;
+    private InterruptibleRecovery interruptible;
 
     @BeforeEach
     void setUp() {
@@ -45,6 +47,9 @@ class Phase43IntegrationTest {
 
     @AfterEach
     void tearDown() {
+        if (interruptible != null) {
+            interruptible.close();
+        }
         if (fixture != null && !fixture.isCleanedUp()) {
             fixture.tearDown();
         }
@@ -82,7 +87,7 @@ class Phase43IntegrationTest {
         var result = recovery.recover(failedPartition, handler).get(5, TimeUnit.SECONDS);
 
         // Then: Recovery should succeed
-        assertTrue(result.success(), "Recovery should complete successfully");
+        assertRecovered(result, "Recovery should complete successfully");
         assertEquals(failedPartition, result.partitionId());
         assertEquals(RecoveryPhase.COMPLETE, recovery.getCurrentPhase());
 
@@ -210,8 +215,11 @@ class Phase43IntegrationTest {
         var result2 = result2Future.get(10, TimeUnit.SECONDS);
 
         // At least one should succeed
-        assertTrue(result1.success() || result2.success(),
-            "At least one concurrent recovery should succeed");
+        if (!(result1.success() || result2.success())) {
+            fail("At least one concurrent recovery should succeed; first: [" + result1.statusMessage() + ", cause "
+                 + result1.failureReason() + "], second: [" + result2.statusMessage() + ", cause "
+                 + result2.failureReason() + "]", result1.failureReason());
+        }
 
         // And: Both should have attempted recovery
         assertFalse(recovery1Phases.isEmpty(), "Recovery 1 should have phase transitions");
@@ -251,6 +259,7 @@ class Phase43IntegrationTest {
 
         // Use a recovery coordinator that blocks during recovery
         var recovery = new InterruptibleRecovery(failedPartition, topology);
+        interruptible = recovery;
 
         var phases = new CopyOnWriteArrayList<RecoveryPhase>();
         recovery.subscribe(phases::add);
@@ -259,7 +268,7 @@ class Phase43IntegrationTest {
         var resultFuture = recovery.recover(failedPartition, handler);
 
         // Wait for recovery thread to start and begin blocking
-        Thread.sleep(200);
+        recovery.awaitStarted();
 
         // Interrupt (simulate timeout)
         recovery.interrupt();
@@ -309,7 +318,7 @@ class Phase43IntegrationTest {
         var endTime = System.currentTimeMillis();
 
         // Then: Result should be valid and complete
-        assertTrue(result.success(), "Recovery should succeed");
+        assertRecovered(result, "Recovery should succeed");
         assertEquals(failedPartition, result.partitionId(), "Partition ID should match");
         assertEquals("default-recovery", result.strategy(), "Strategy should be default");
 
@@ -361,7 +370,7 @@ class Phase43IntegrationTest {
         var result = recovery.recover(failedPartition, handler).get(5, TimeUnit.SECONDS);
 
         // Then: Recovery should succeed
-        assertTrue(result.success(), "Recovery should complete successfully");
+        assertRecovered(result, "Recovery should complete successfully");
 
         // And: Should have all expected phases
         var expectedPhases = List.of(
@@ -472,9 +481,17 @@ class Phase43IntegrationTest {
     /**
      * Helper class for timeout testing.
      * Extends DefaultPartitionRecovery to allow interruption.
-     * Blocks during recovery to simulate long-running operation.
+     * Blocks during recovery to simulate long-running operation. It runs on a thread of its own: an interrupt
+     * aimed at a common-pool worker, or a flag a catch block restores on one, reaches whatever task that worker
+     * runs next.
      */
     private static class InterruptibleRecovery extends DefaultPartitionRecovery {
+        private final java.util.concurrent.ExecutorService executor = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+            var t = new Thread(r, "interruptible-recovery");
+            t.setDaemon(true);
+            return t;
+        });
+        private final java.util.concurrent.CountDownLatch started = new java.util.concurrent.CountDownLatch(1);
         private volatile Thread executingThread;
 
         public InterruptibleRecovery(UUID partitionId, PartitionTopology topology) {
@@ -486,6 +503,7 @@ class Phase43IntegrationTest {
                 UUID partitionId, FaultHandler handler) {
             return java.util.concurrent.CompletableFuture.supplyAsync(() -> {
                 executingThread = Thread.currentThread();
+                started.countDown();
                 try {
                     // Simulate long-running recovery by sleeping
                     Thread.sleep(10000); // 10 seconds - long enough to be interrupted
@@ -493,8 +511,6 @@ class Phase43IntegrationTest {
                     // If we get here, recovery wasn't interrupted - call super
                     return super.recover(partitionId, handler).join();
                 } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-
                     // Return failure result due to interruption
                     return RecoveryResult.failure(
                         partitionId,
@@ -505,13 +521,26 @@ class Phase43IntegrationTest {
                         e
                     );
                 }
-            });
+            }, executor);
         }
 
-        public void interrupt() {
-            if (executingThread != null) {
+        /** Blocks until the recovery thread is running its task. */
+        public void awaitStarted() throws InterruptedException {
+            assertTrue(started.await(60, TimeUnit.SECONDS), "recovery should start");
+        }
+
+        /** Interrupts the recovery thread once it is running; the executor ends with it. */
+        public void interrupt() throws InterruptedException {
+            try {
+                awaitStarted();
                 executingThread.interrupt();
+            } finally {
+                executor.shutdown();
             }
+        }
+
+        public void close() {
+            executor.shutdownNow();
         }
     }
 

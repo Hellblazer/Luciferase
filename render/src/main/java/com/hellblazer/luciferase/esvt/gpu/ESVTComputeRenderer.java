@@ -76,6 +76,8 @@ public final class ESVTComputeRenderer {
     private static final int FLAG_COARSE_PASS = 1;
     private static final int FLAG_USE_COARSE_DATA = 2;
     private static final int FLAG_DISTANCE_OUTPUT = 4;
+    private static final int FLAG_LOD_STOP = 8;
+    private static final int FLAG_RAY_OUTPUT = 16;
 
     // Resource manager for GPU resources
     private final UnifiedResourceManager resourceManager = UnifiedResourceManager.getInstance();
@@ -106,9 +108,11 @@ public final class ESVTComputeRenderer {
     // Beam optimization state
     private int coarseSize = DEFAULT_COARSE_SIZE;
     private boolean distanceOutput;
+    private int rayOutputComponent = -1;
     private int coarseWidth;
     private int coarseHeight;
     private boolean beamOptimizationEnabled = false;
+    private boolean lodStopEnabled = false;
 
     private int frameWidth;
     private int frameHeight;
@@ -304,7 +308,7 @@ public final class ESVTComputeRenderer {
         updateCameraUniforms(viewMatrix, projMatrix, objectToWorld, tetreeToObject);
 
         // Set render flags (no beam optimization)
-        updateRenderFlags(distanceOutput ? FLAG_DISTANCE_OUTPUT : 0);
+        updateRenderFlags((distanceOutput ? FLAG_DISTANCE_OUTPUT : 0) | rayOutputBits());
 
         // Bind output texture
         glBindImageTexture(OUTPUT_IMAGE_BINDING, outputTexture.getOpenGLId(), 0, false, 0,
@@ -484,6 +488,24 @@ public final class ESVTComputeRenderer {
     }
 
     /**
+     * The output texture of the plain frames after this call holds, for each pixel, one component of the ray the shader
+     * builds for it, in tetree space, as the four bytes of a float (little endian): 0 to 2 the origin (on the near plane),
+     * 3 to 5 the unit direction. A negative component turns it off. The tests compare the shader's rays with rays built in
+     * double precision.
+     * <p><b>For testing only.</b>
+     */
+    public void setRayOutputForTesting(int component) {
+        if (component > 5) {
+            throw new IllegalArgumentException("a ray has six components: " + component);
+        }
+        this.rayOutputComponent = component;
+    }
+
+    private int rayOutputBits() {
+        return rayOutputComponent < 0 ? 0 : FLAG_RAY_OUTPUT | (rayOutputComponent << 8);
+    }
+
+    /**
      * The OpenGL id of the coarse pass's texture (R32F, {@link #getCoarseWidthForTesting()} by
      * {@link #getCoarseHeightForTesting()}): the first-hit distance of the ray through the middle of each block of
      * {@link #getCoarseSize()} pixels, 1e30 for a miss.
@@ -501,6 +523,35 @@ public final class ESVTComputeRenderer {
     /** <b>For testing only.</b> */
     public int getCoarseHeightForTesting() {
         return coarseHeight;
+    }
+
+    /**
+     * Level of detail: with the stop on, a node smaller than the footprint of the pixel where the ray meets it is drawn
+     * as a leaf, with no contour and no clip, instead of being descended into (Luciferase-r8jrw). The footprint at a
+     * distance from the camera is that distance times the angle between the ray of the pixel and the rays of its right and
+     * lower neighbours (the larger), measured in the projection in use, so the field of view, the resolution and the camera
+     * distance all enter; a perspective projection is assumed (an orthographic one gets no stop).
+     * <p>Off by default, and the default costs time: with it off the shader descends to every leaf, as the CPU reader and
+     * the OpenCL kernel do (neither has a stop), which on Mesa llvmpipe (software, the development laptop, the sphere mesh
+     * tree, median of 15 frames) took 1.3 ms for a 32 pixel frame against 0.4 ms for the always-on stop it replaces,
+     * 3.7 against 1.3 ms at 64 pixels, and 51.6 against 64.5 ms at 256 pixels. No hardware GPU was measured. Turning it on
+     * gives a stop with the correct footprint, and saves visits only where nodes are smaller than a pixel.
+     * <p>What the stop costs in the picture: a drawn node is drawn at the entry of the ray into it, so a hit is never
+     * farther than the full traversal's, and is nearer where the ray passes beside the node's surface and the full
+     * traversal finds a surface behind it (the depth of that difference is not bounded by the footprint). The ray passes
+     * within the node's diagonal of the surface inside it, at most 1.73 footprints (the footprint is at least the node's
+     * edge), so a pixel the stop lights that the full traversal misses has a true hit within 3 pixels. A stopped region
+     * carries the face normal of the tetrahedron, not the contour normal.
+     *
+     * @param enabled true to draw nodes smaller than a pixel as leaves
+     */
+    public void setLodStopEnabled(boolean enabled) {
+        this.lodStopEnabled = enabled;
+    }
+
+    /** True when the level-of-detail stop is on; off by default. */
+    public boolean isLodStopEnabled() {
+        return lodStopEnabled;
     }
 
     /**
@@ -773,7 +824,7 @@ public final class ESVTComputeRenderer {
     private void updateRenderFlags(int flags) {
         try (MemoryStack stack = stackPush()) {
             var buffer = stack.mallocInt(4);
-            buffer.put(flags);
+            buffer.put(flags | (lodStopEnabled ? FLAG_LOD_STOP : 0));
             buffer.put(coarseSize);
             buffer.put(frameWidth);
             buffer.put(frameHeight);

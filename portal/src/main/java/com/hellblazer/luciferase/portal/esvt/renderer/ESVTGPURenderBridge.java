@@ -87,6 +87,9 @@ public class ESVTGPURenderBridge implements AutoCloseable {
     private volatile Matrix4f objectToWorld = new Matrix4f();
     private volatile Matrix4f tetreeToObject = new Matrix4f();
 
+    // Level-of-detail stop of the shader (Luciferase-r8jrw), off by default: the picture is then the CPU reader's
+    private volatile boolean lodStopEnabled;
+
     /**
      * Create a GPU render bridge with specified dimensions.
      *
@@ -182,6 +185,7 @@ public class ESVTGPURenderBridge implements AutoCloseable {
         // Create compute renderer
         gpuRenderer = new ESVTComputeRenderer(width, height);
         gpuRenderer.initialize();
+        applyRenderSettings(gpuRenderer);
     }
 
     /**
@@ -288,6 +292,25 @@ public class ESVTGPURenderBridge implements AutoCloseable {
     }
 
     /**
+     * Turn the shader's level-of-detail stop on or off (see {@link ESVTComputeRenderer#setLodStopEnabled}): a node smaller
+     * than a pixel's footprint is drawn as a leaf. Off by default, so the picture is the CPU reader's; takes effect from
+     * the next frame. May be called from any thread.
+     */
+    public void setLodStopEnabled(boolean enabled) {
+        this.lodStopEnabled = enabled;
+    }
+
+    /** True when the level-of-detail stop is on; off by default. */
+    public boolean isLodStopEnabled() {
+        return lodStopEnabled;
+    }
+
+    /** Pass the bridge's settings to the renderer; on the GL thread, before a frame. */
+    void applyRenderSettings(ESVTComputeRenderer renderer) {
+        renderer.setLodStopEnabled(lodStopEnabled);
+    }
+
+    /**
      * Render a frame synchronously and return the image.
      * Must be called from the GL thread.
      */
@@ -299,6 +322,7 @@ public class ESVTGPURenderBridge implements AutoCloseable {
         var t2o = new Matrix4f(tetreeToObject);
 
         // Render using compute shader
+        applyRenderSettings(gpuRenderer);
         gpuRenderer.renderFrame(gpuMemory, view, proj, o2w, t2o);
 
         // Read pixels from output texture

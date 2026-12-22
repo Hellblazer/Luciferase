@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.*;
+import static com.hellblazer.luciferase.lucien.balancing.fault.RecoveryAssertions.assertRecovered;
 
 /**
  * P5.1: Integration Testing & FaultInjector - End-to-End System Validation.
@@ -115,7 +116,7 @@ class P51IntegrationTest {
         var duration = endTime - startTime;
 
         // Then: Validate E2E workflow
-        assertTrue(result.success(), "Recovery should succeed");
+        assertRecovered(result, "Recovery should succeed");
 
         var expectedPhases = List.of(
             RecoveryPhase.DETECTING,
@@ -203,8 +204,8 @@ class P51IntegrationTest {
         var result3 = future3.get(10, TimeUnit.SECONDS);
 
         // Then: Validate both recoveries
-        assertTrue(result1.success(), "Partition 1 recovery should succeed");
-        assertTrue(result3.success(), "Partition 3 recovery should succeed");
+        assertRecovered(result1, "Partition 1 recovery should succeed");
+        assertRecovered(result3, "Partition 3 recovery should succeed");
 
         var expectedPhases = List.of(
             RecoveryPhase.DETECTING,
@@ -323,7 +324,7 @@ class P51IntegrationTest {
         var result = recovery.recover(partition0, faultHandler).get(15, TimeUnit.SECONDS);
 
         // Then: Recovery should succeed despite packet loss
-        assertTrue(result.success(), "Recovery should succeed despite 10% packet loss");
+        assertRecovered(result, "Recovery should succeed despite 10% packet loss");
 
         // Validate fault was injected
         var networkFaults = injector.getFaultsByType(FaultType.PACKET_LOSS);
@@ -376,7 +377,7 @@ class P51IntegrationTest {
         var result = recovery.recover(partition0, faultHandler).get(15, TimeUnit.SECONDS);
 
         // Then: Recovery should succeed despite latency
-        assertTrue(result.success(), "Recovery should succeed despite high latency");
+        assertRecovered(result, "Recovery should succeed despite high latency");
 
         var latencyFaults = injector.getFaultsByType(FaultType.NETWORK_LATENCY);
         assertThat(latencyFaults).hasSize(1);
@@ -427,7 +428,7 @@ class P51IntegrationTest {
         var result = recovery.recover(partition0, faultHandler).get(15, TimeUnit.SECONDS);
 
         // Then: Recovery should succeed despite memory pressure
-        assertTrue(result.success(), "Recovery should succeed despite memory pressure");
+        assertRecovered(result, "Recovery should succeed despite memory pressure");
 
         var memoryFaults = injector.getFaultsByType(FaultType.MEMORY_PRESSURE);
         assertThat(memoryFaults).hasSize(1);
@@ -478,7 +479,7 @@ class P51IntegrationTest {
         var result = recovery.recover(partition0, faultHandler).get(15, TimeUnit.SECONDS);
 
         // Then: Recovery should succeed despite thread limit
-        assertTrue(result.success(), "Recovery should succeed despite thread starvation");
+        assertRecovered(result, "Recovery should succeed despite thread starvation");
 
         var threadFaults = injector.getFaultsByType(FaultType.THREAD_STARVATION);
         assertThat(threadFaults).hasSize(1);
@@ -533,7 +534,7 @@ class P51IntegrationTest {
         var result = recovery.recover(partition0, faultHandler).get(15, TimeUnit.SECONDS);
 
         // Then: Recovery should succeed despite clock skew
-        assertTrue(result.success(), "Recovery should succeed despite clock skew");
+        assertRecovered(result, "Recovery should succeed despite clock skew");
 
         var clockFaults = injector.getFaultsByType(FaultType.CLOCK_SKEW);
         assertThat(clockFaults).hasSize(1);
@@ -585,7 +586,7 @@ class P51IntegrationTest {
             var result = recovery.recover(partition0, faultHandler).get(15, TimeUnit.SECONDS);
 
             // Then: Recovery should succeed despite drift
-            assertTrue(result.success(), "Recovery should succeed despite clock drift");
+            assertRecovered(result, "Recovery should succeed despite clock drift");
 
             var driftFaults = injector.getFaultsByType(FaultType.CLOCK_DRIFT);
             assertThat(driftFaults).hasSize(1);
@@ -656,8 +657,8 @@ class P51IntegrationTest {
         var result2 = future2.get(20, TimeUnit.SECONDS);
 
         // Then: System should survive adversarial conditions
-        assertTrue(result0.success(), "Partition 0 recovery should succeed");
-        assertTrue(result2.success(), "Partition 2 recovery should succeed");
+        assertRecovered(result0, "Partition 0 recovery should succeed");
+        assertRecovered(result2, "Partition 2 recovery should succeed");
 
         // Verify multiple fault types injected
         var allFaults = injector.getInjectedFaults();
