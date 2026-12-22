@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
+import java.util.stream.Collectors;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -52,10 +53,26 @@ class TetreeBubbleGridTest {
         assertThat(grid.getBubbleCount()).isEqualTo(9);
         assertThat(grid.getAllBubbles()).hasSize(9);
         assertThat(bubblesPerLevel()).containsExactly(entry(0, 1), entry(1, 8));
+    }
 
-        // Two levels hold nine cells, however many are asked for
-        grid.createBubbles(100, (byte) 1, 16L);
-        assertThat(bubblesPerLevel()).containsExactly(entry(0, 1), entry(1, 8));
+    @Test
+    void testCreateBubbles_RefusesMoreThanTheLevelsHold() {
+        grid.createBubbles(4, (byte) 1, 16L);
+        var before = grid.getAllBubbles().stream().map(EnhancedBubble::id).collect(Collectors.toSet());
+
+        // count, maxLevel, cells held
+        for (var ask : new int[][] { { 2, 0, 1 }, { 10, 1, 9 }, { 200, 1, 9 }, { 74, 2, 73 } }) {
+            assertThatThrownBy(() -> grid.createBubbles(ask[0], (byte) ask[1], 16L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Cannot create " + ask[0] + " bubbles: levels 0 to " + ask[1] + " hold " + ask[2]);
+        }
+        assertThat(grid.getAllBubbles().stream().map(EnhancedBubble::id)).containsExactlyInAnyOrderElementsOf(before);
+
+        // A level filled to the last cell is not refused
+        grid.createBubbles(1, (byte) 0, 16L);
+        assertThat(bubblesPerLevel()).containsExactly(entry(0, 1));
+        grid.createBubbles(73, (byte) 2, 16L);
+        assertThat(bubblesPerLevel()).containsExactly(entry(0, 1), entry(1, 8), entry(2, 64));
     }
 
     @Test

@@ -124,12 +124,14 @@ public class TetreeBubbleGrid {
      *   <li>Example: 9 bubbles with maxLevel=1 → 1 at L0, 8 at L1</li>
      *   <li>Each bubble gets a unique TetreeKey at its assigned level</li>
      * </ul>
-     * The levels hold {@code 1 + 8 + ... + 8^maxLevel} cells. A larger {@code count} creates one bubble per cell.
+     * The levels hold {@code 1 + 8 + ... + 8^maxLevel} cells, one bubble each: 1, 9 and 73 for levels 0, 1 and 2. A
+     * larger {@code count} is refused, and the grid is left as it was.
      *
      * @param count      Number of bubbles to create
      * @param maxLevel   Maximum tree level for distribution
      * @param targetFrameMs Target frame time budget for each bubble
-     * @throws IllegalArgumentException if count <= 0 or maxLevel invalid
+     * @throws IllegalArgumentException if count <= 0, maxLevel or targetFrameMs is invalid, or count is more than
+     *                                  levels 0 to maxLevel hold
      * @implNote Replacing the bubbles also clears the spatial index, so no entry of a replaced bubble is left in it
      *           (Luciferase-y1llg).
      */
@@ -142,6 +144,11 @@ public class TetreeBubbleGrid {
         }
         if (targetFrameMs <= 0) {
             throw new IllegalArgumentException("Target frame time must be positive, got: " + targetFrameMs);
+        }
+        var cells = cellsThroughLevel(maxLevel);
+        if (count > cells) {
+            throw new IllegalArgumentException(
+                "Cannot create " + count + " bubbles: levels 0 to " + maxLevel + " hold " + cells);
         }
 
         // Clear existing bubbles. Legacy mixed-level distribution is NOT a single-level partition.
@@ -201,24 +208,26 @@ public class TetreeBubbleGrid {
         }
     }
 
+    /** The cells in levels 0 to {@code maxLevel}; above level 10 that is more than any int count. */
+    private static long cellsThroughLevel(byte maxLevel) {
+        return maxLevel > 10 ? Long.MAX_VALUE : ((1L << (3 * maxLevel + 3)) - 1) / 7;
+    }
+
     /**
      * How many bubbles the mixed-level distribution puts at each level: one at the root, the rest dealt one at a time
-     * over the deeper levels, passing over a full one.
+     * over the deeper levels, passing over a full one. {@code count} is no more than {@link #cellsThroughLevel}.
      */
     private static int[] bubblesPerLevel(int count, byte maxLevel) {
         var perLevel = new int[Math.min(maxLevel + 1, count)];
         perLevel[0] = 1;
         int remaining = count - 1;
-        var placed = true;
-        while (remaining > 0 && placed) {
-            placed = false;
+        while (remaining > 0) {
             for (int level = 1; level < perLevel.length && remaining > 0; level++) {
                 // 8^level cells; from level 11 up that is more than an int counts
                 var cells = level <= 10 ? 1 << (3 * level) : Integer.MAX_VALUE;
                 if (perLevel[level] < cells) {
                     perLevel[level]++;
                     remaining--;
-                    placed = true;
                 }
             }
         }
