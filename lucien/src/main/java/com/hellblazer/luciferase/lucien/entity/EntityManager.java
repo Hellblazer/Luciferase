@@ -333,18 +333,35 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      * Update an entity's position
      */
     public void updateEntityPosition(ID entityId, Point3f newPosition) {
+        updateEntityPosition(entityId, newPosition, true);
+    }
+
+    /**
+     * Update an entity's position; {@code recordDynamics} says whether the update is also a sample for the entity's
+     * dynamics. It is not when the dynamics have the sample already: the move was deferred, and
+     * {@link #recordDynamicsSample} took it at the time of the update.
+     */
+    public void updateEntityPosition(ID entityId, Point3f newPosition, boolean recordDynamics) {
         var entity = entities.get(entityId);
         if (entity == null) {
             throw new IllegalArgumentException("Entity not found: " + entityId);
         }
         entity.setPosition(newPosition);
-        
-        // Also update dynamics if they exist and auto-dynamics is enabled.
-        // Always use wall-clock ms — see comment in createOrUpdateEntity.
+
+        if (recordDynamics) {
+            recordDynamicsSample(entityId, newPosition);
+        }
+    }
+
+    /**
+     * Give the entity's dynamics a position sample at the clock's current time, if auto-dynamics is enabled and the
+     * entity has dynamics. Always wall-clock ms — see comment in createOrUpdateEntity.
+     */
+    public void recordDynamicsSample(ID entityId, Point3f position) {
         if (autoDynamicsEnabled) {
             var dynamics = entityDynamics.get(entityId);
             if (dynamics != null) {
-                dynamics.updatePosition(newPosition, clock.currentTimeMillis());
+                dynamics.updatePosition(position, clock.currentTimeMillis());
             }
         }
     }

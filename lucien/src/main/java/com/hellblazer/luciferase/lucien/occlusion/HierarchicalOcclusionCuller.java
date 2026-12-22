@@ -263,6 +263,15 @@ public class HierarchicalOcclusionCuller<Key extends SpatialKey<Key>, ID extends
         entitiesNeedingUpdate.add(entityId);
     }
     
+    /** The entity is gone (removed, replaced or the index cleared): it no longer needs an update. */
+    void forgetEntity(ID entityId) {
+        entitiesNeedingUpdate.remove(entityId);
+    }
+
+    void forgetAllEntities() {
+        entitiesNeedingUpdate.clear();
+    }
+
     /**
      * Get entities that need position updates
      * 

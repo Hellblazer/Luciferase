@@ -61,7 +61,7 @@ frame it checks that
 
 The scenes: slabs and walls with a camera on an arc in front; slabs with a camera that orbits the scene with roll and a
 moving target; occluders and entities all round a camera inside the scene (boxes across the eye plane and the near
-plane); wide slabs a hair beyond a near plane at 0.005 of the scene size; and moving entities with deferred moves. One in
+plane); wide slabs across a near plane at 0.001 of the scene size; and moving entities with deferred moves. One in
 eight small entities has no explicit bounds. On Octree, Tetree and Prism: no visible entity is dropped in any scene, seed
 or frame. In these scenes a transposed matrix pair (the column-major layout) drops none and culls none (5,815 visible
 and 5,417 hidden entity-frames per index type): every occluder of the test scenes then projects off the screen or behind
@@ -82,21 +82,43 @@ Share of the hidden entity-frames DSOC culls, against the dense oracle (seed 0):
 | ----- | -----: | -----: | ----: |
 | slabs, arc camera | 69.9% (2628 of 3757) | 72.0% | 66.2% |
 | walls, arc camera | 94.3% (10279 of 10899) | 95.0% | 89.1% |
-| slabs, orbiting rolling camera | 45.1% (564 of 1250) | 47.0% | 5.2% (65 of 1247) |
-| camera inside | 39.3% (157 of 399) | 39.0% | 1.3% (4 of 301) |
-| near-plane slabs, camera inside | 23.7% (18 of 76) | 23.7% | 16.9% (11 of 65) |
-| moving entities, deferred moves | 67.0% | 65.6% | 61.7% |
+| slabs, orbiting rolling camera | 45.1% (564 of 1250) | 47.0% | 5.2% (65 of 1250) |
+| camera inside | 39.3% (157 of 400) | 39.0% (156 of 400) | 18.0% (72 of 400) |
+| near-plane slabs (near plane 0.001), camera inside | 25.6% (20 of 78) | 25.6% | 17.9% (14 of 78) |
+| moving entities, deferred moves | 67.2% | 65.8% | 61.6% |
 
-Without the node test the Octree figures are 65.7% (slabs), 93.7% (walls), 63.5% (moving); the Tetree 67.5%, 94.3%,
-63.4%; the Prism figures do not change. Choosing the face turned to the eye rather than the nearer face by depth changes
+These figures are for the standard cull after the node-test fix below (an entity the standard cull used to miss is a
+visible entity, so it is not in the hidden count; entities it used to leave out of the result are now in it, so the
+Prism camera-inside figure went from 1.3% to 18.0%, the near-plane ones changed with the near plane). The Prism figure
+for the orbiting scene (5.2%) is the same as before the fix, so the standard cull's misses were not what held it down
+there; the reason was not investigated.
+
+Without the node test (`withEnableNodeOcclusion(false)`) the Octree figures are 65.7% (slabs), 93.7% (walls), 44.6%
+(orbit), 39.3% (camera inside), 25.6% (near plane) and 63.6% (moving); the Tetree 67.5%, 94.3%, 45.2%, 39.0%, 25.6%
+and 63.4%; the Prism figures do not change. Choosing the face turned to the eye rather than the nearer face by depth changes
 nothing in the arc, walls and orbit scenes and adds 4 entity-frames (14 to 18 of 76) in the near-plane scene.
 
-**The standard cull itself misses visible entities.** `Prism`, `Octree` and `Tetree` `doesFrustumIntersectNode` reject a
-cell that holds a visible entity when the camera is rolled or inside the scene. Over the 10 seeds the standard cull
-misses, against the oracle: Octree and Tetree 19 in the camera-inside scene (and 67 and 55 in the near-plane scene); Prism
-325 (orbiting), 384 (camera inside) and 1120 (near-plane); none in the arc and moving scenes. DSOC cannot return what the
-standard cull does not, so these are not DSOC drops; they explain the low Prism figures above. They are a defect of the
-standard path, found here and not fixed here.
+**The standard cull used to miss visible entities, and does not now.** Before this change the standard cull missed, over
+the 10 seeds and against the oracle: Octree and Tetree 19 in the camera-inside scene (and 67 and 55 in the near-plane
+scene); Prism 325 (orbiting), 384 (camera inside) and 1120 (near-plane); none in the arc and moving scenes. The cause is
+one for all three index types, not a fault of any one `doesFrustumIntersectNode`: an entity is filed under the cell of its
+position and its box is not limited to that cell (a box of the test scenes reaches 80 units out of a 128-unit
+cell; on Prism the cell is about 0.001 and the boxes 0.015 and more). The cull rejected the cell, and every entity filed
+in it, when the cell was outside the frustum, whatever the boxes were doing. Every missed entity was filed in a single
+cell whose test returned false while its own box intersected the frustum (all of them, in every scene; the camera being
+rolled or inside the scene only made it likely). `Prism.getFrustumTraversalOrder` also filtered nodes by the cell test,
+so a Prism cell was rejected twice. Now `FrustumCullProvider.frustumAdmitsNode` is the node test of both the standard
+cull and the occlusion cull: the cell test first, and for a cell the test rejects, the union of the filed entities'
+boxes against the frustum (entities without a box are points in the cell, which the cell test covers). Each entity still
+gets its exact test afterwards. `DsocOcclusionCorrectnessTest` asserts that the standard cull misses no entity the oracle
+sees, in all six scenes on all three index types, over 10 seeds and every frame (0 misses; the same assertion failed in 7
+of the 18 cases before). Cost: an entity that was in a rejected cell is now read and tested, so a narrow frustum costs
+more. Measured on an Apple M4 Max with a frustum of 3 degrees over 10,000 and 50,000 entities, after also making the
+box test allocation-free (`Frustum3D.intersectsAABB` and `intersects(EntityBounds)` built eight `Point3f` per plane):
+Octree 0.80 to 0.9-1.0 ms and 12.0 to 10.4-10.9 ms; Tetree 2.5 to 2.4 ms and 21.1 to 22.5-23.2 ms; Prism 0.95 to 1.8-2.4 ms
+and 11.5 to 11.9-12.7 ms (the Prism cell is tiny, so the test of the box is the entity's own test, and the cull now
+returns 848 entities of 10,000 where it returned 687). With a 12 degree and a 40 degree frustum it is 6% to 27% faster
+than before. The 10,000-entity rows vary by about 25% between runs.
 
 ## Node-level occlusion
 
@@ -125,7 +147,9 @@ re-inserted entity: it was tested at the old destination) or the index is cleare
 deferred moves` moves 120 entities a frame over 40 frames with deferral on; no visible entity is dropped and each entity
 that holds a TBV after a cull is one the oracle does not see. While a move is deferred, and only then, other index queries
 (k-NN, range, ray, collision, `getEntityPosition`) see the old position. The earlier mixing of frame numbers and wall-clock milliseconds in the entity's dynamics, in code that never
-ran, is gone.
+ran, is gone. A deferred move gives the entity's dynamics its position at the time of the deferred call
+(`EntityManager.recordDynamicsSample`), and applying the move later gives them nothing, so the velocity is the speed
+between the deferred samples and not the average over the whole deferral.
 
 ## Does it save time?
 
@@ -191,8 +215,16 @@ the way the class's earlier documentation claimed.
 - The frustum used for the cull and the matrices given to `updateCamera` must describe the same camera. DSOC does not
   check that they agree. `HierarchicalZBuffer.updateCamera` takes near and far distances it does not use; the
   projection matrix carries them.
-- `Frustum3D.createPerspective` throws "Points are collinear" for a near plane of about 0.001 of the scene size at unit
-  scale (its collinearity check is 1e-6); a near plane of 0.005 works.
+- `Frustum3D.createPerspective` builds its four side planes from the camera axes and the tangent of the half field of
+  view (each through the camera), so it does not depend on the near distance. It used to build them from three points on
+  the near plane's edges and threw "Points are collinear" for a near plane of about 0.001 of the scene size at unit scale.
+  `Frustum3DPerspectiveConstructionTest` covers near planes from 1e-4 to 1 of the scene size at scales 1, 10 and 1000.
+- Culls with different cameras at once: use `frustumCullVisible(frustum, cameraPosition, viewMatrix, projectionMatrix)`.
+  The camera set by `updateCamera` is one per index, so a thread that sets it and then culls can be overtaken by another
+  that sets its own. Occlusion culls take turns on the Z-buffer (one lock, taken for the whole frame); standard culls
+  run in parallel. `DsocConcurrentCullTest`: two threads, two cameras, 150 culls each, each result equal to the
+  single-threaded one and holding every entity the oracle sees (without the lock all six cases fail, with up to 33
+  visible entities missing).
 
 ## Related
 

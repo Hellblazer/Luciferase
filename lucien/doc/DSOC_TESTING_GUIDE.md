@@ -25,7 +25,9 @@ Classes in `occlusion` (names as in the source tree, 2026-12-16):
 | `DSOCAutoDisableTest` | the auto-disable path |
 | `DSOCConfigurationTest` | `DSOCConfiguration` defaults and `with...` methods |
 | `DSOCEdgeCaseTest` | edge cases |
-| `DSOCMemoryStressTest` | memory behavior under load |
+| `DSOCMemoryStressTest` | DSOC under entity churn, many frames and entities, configuration changes and eight threads: counts and bookkeeping (default build), heap bounds (`performance`) |
+| `DsocEntityStateLifecycleTest` | what DSOC keeps per entity is dropped with the entity |
+| `DsocConcurrentCullTest` | two threads culling two cameras at once |
 | `DSOCPerformanceRegressionTest` | regression checks |
 | `DSOCZBufferAdaptationTest` | Z-buffer sizing |
 | `DSOCPerformanceTest` | performance, disabled by default |
@@ -49,7 +51,7 @@ The performance and benchmark classes are `@Disabled`. Run them as described in
 - Z-buffer sizing, through `DSOCZBufferAdaptationTest` and `HierarchicalZBuffer`.
 - Configuration defaults and validation, through `DSOCConfigurationTest`.
 - Auto-disable when DSOC costs more than it saves, through `DSOCAutoDisableTest`.
-- Memory growth under many entities, through `DSOCMemoryStressTest`.
+- Memory growth under many entities, through `DSOCMemoryStressTest` (the heap bounds are `@Tag("performance")`; the rest checks counts and runs in the default build).
 - Culling results for occluded and visible entities, through the integration tests.
 
 ## Practice

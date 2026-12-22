@@ -498,11 +498,12 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
             return Stream.empty();
         }
         
-        // Return all non-empty nodes that intersect the frustum
+        // Return all non-empty nodes. The cull applies the node test with the filed entities' boxes in view: a prism
+        // cell is far smaller than the boxes filed in it, so a cell test here would reject entities that are in view.
         return spatialIndex.keySet().stream()
             .filter(key -> {
                 var node = spatialIndex.get(key);
-                return node != null && !node.getEntityIds().isEmpty() && doesFrustumIntersectNode(key, frustum);
+                return node != null && !node.getEntityIds().isEmpty();
             });
     }
     

@@ -618,6 +618,24 @@ implements SpatialIndex<Key, ID, Content>,
     }
 
     /**
+     * {@link #frustumCullVisible(Frustum3D, Point3f)} for the camera given here: {@code viewMatrix} and
+     * {@code projectionMatrix} (row-major, as {@link #updateCamera}) describe the camera {@code frustum} was made from.
+     * The camera of the index is not read or changed, so threads that cull different cameras at once do not
+     * overtake one another's {@link #updateCamera}. Occlusion culls take turns on the index's Z-buffer; standard
+     * culls run in parallel. Without DSOC the matrices are not used.
+     */
+    public List<FrustumIntersection<ID, Content>> frustumCullVisible(Frustum3D frustum, Point3f cameraPosition,
+                                                                     float[] viewMatrix, float[] projectionMatrix) {
+        if (frustum == null) {
+            throw new NullPointerException("Frustum cannot be null");
+        }
+        if (dsoc != null) {
+            return dsoc.frustumCullVisible(frustum, cameraPosition, viewMatrix, projectionMatrix);
+        }
+        return culler.frustumCullVisibleStandard(frustum, cameraPosition);
+    }
+
+    /**
      * Simple ID-only frustum visibility query. <strong>Intentionally bypasses DSOC</strong>: the pre-extraction
      * single-arg form was always non-DSOC, and DSOC culling requires a camera position and {@code Content} retrieval
      * that the ID-only contract deliberately excludes. For DSOC-aware culling use
@@ -3303,7 +3321,7 @@ implements SpatialIndex<Key, ID, Content>,
             }
             // RDR-008 P1: the DSOC cluster is encapsulated in DsocController.
             var created = new DsocController<>(core, new FrustumGeometryImpl(), culler, config, bufferWidth, bufferHeight);
-            created.setMoveApplier((id, position, level) -> entityLifecycle.updateEntity(id, position, level));
+            created.setMoveApplier((id, position, level) -> entityLifecycle.applyDeferredUpdate(id, position, level));
             // Forward any pre-installed clock so frame-timing is deterministic (Luciferase-7wzml.144).
             created.setClock(this.clock);
             this.dsoc = created;

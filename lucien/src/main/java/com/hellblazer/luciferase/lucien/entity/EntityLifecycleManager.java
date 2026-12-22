@@ -554,6 +554,20 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * k-NN cache for both the old and new positions.
      */
     public void updateEntity(ID entityId, Point3f newPosition, byte level) {
+        updateEntity(entityId, newPosition, level, true);
+    }
+
+    /**
+     * Apply a move that {@code DsocController.tryDeferUpdate} deferred. The entity's dynamics took the position at the
+     * time of the update (see {@code tryDeferUpdate}), so this applies the move to the index and does not give the
+     * dynamics a second sample at the time of the application, which would make the move one step over the whole
+     * deferral. Not deferrable again.
+     */
+    public void applyDeferredUpdate(ID entityId, Point3f newPosition, byte level) {
+        updateEntity(entityId, newPosition, level, false);
+    }
+
+    private void updateEntity(ID entityId, Point3f newPosition, byte level, boolean fresh) {
         core.lock().writeLock().lock();
         try {
             callback.validateSpatialConstraints(newPosition);
@@ -561,7 +575,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             // RDR-008 P1: DSOC may defer this move behind a still-valid temporal bounding volume. Read the
             // controller via the host at each call so a concurrent enableDSOC publication is observed.
             var dsoc = host.dsocController();
-            if (dsoc != null && dsoc.tryDeferUpdate(entityId, newPosition, level)) {
+            if (fresh && dsoc != null && dsoc.tryDeferUpdate(entityId, newPosition, level)) {
                 return; // Skip normal update
             }
 
@@ -576,7 +590,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             delta.sub(newPosition, oldPosition);
 
             // Update entity position
-            core.entityManager().updateEntityPosition(entityId, newPosition);
+            core.entityManager().updateEntityPosition(entityId, newPosition, fresh);
 
             // Invalidate cache
             core.entityCache().remove(entityId);

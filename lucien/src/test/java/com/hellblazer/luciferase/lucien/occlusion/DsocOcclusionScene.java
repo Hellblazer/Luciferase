@@ -87,7 +87,7 @@ final class DsocOcclusionScene {
 
     /** SLABS: many thin slabs about the size of a node. WALLS: a few slabs wider than several nodes. AROUND: boxes of
      *  every orientation around a camera in the middle of the scene, some beside the eye. NEAR: AROUND with a near
-     *  plane at 0.005 and wide thin slabs a hair beyond it. */
+     *  plane at 0.001 and wide thin slabs across it. */
     enum Profile { SLABS, WALLS, AROUND, NEAR }
 
     /** How the camera moves. */
@@ -148,11 +148,12 @@ final class DsocOcclusionScene {
 
     private LongEntityID newOccluder(int i) {
         if (profile == Profile.NEAR && i < 6) {
-            // A wide thin slab 0.004 to 0.034 from the eye along one axis: some straddle the 0.005 near plane (Frustum3D
-            // refuses a near plane much nearer at unit scale: its collinearity check is 1e-6), and wide enough that its screen corners are far off the viewport.
+            // A wide thin slab 0.0009 to 0.034 from the eye along one axis: every other one is 0.0009 to 0.0018 from
+            // it, across the 0.001 near plane (half thickness 0.0008), and wide enough that its screen corners are far
+            // off the viewport.
             int axis = random.nextInt(3);
             float sign = random.nextBoolean() ? 1f : -1f;
-            float d = 0.004f + random.nextFloat() * 0.03f;
+            float d = i % 2 == 0 ? 0.0009f + random.nextFloat() * 0.0009f : 0.004f + random.nextFloat() * 0.03f;
             float[] c = { EYE_X + (random.nextFloat() - 0.5f) * 0.01f, EYE_Y + (random.nextFloat() - 0.5f) * 0.004f,
                           EYE_Z + (random.nextFloat() - 0.5f) * 0.01f };
             c[axis] = new float[] { EYE_X, EYE_Y, EYE_Z }[axis] + sign * d;
@@ -277,7 +278,7 @@ final class DsocOcclusionScene {
                                      eye.y + 0.3f * s * (float) Math.sin(pitch),
                                      eye.z + 0.3f * s * (float) (Math.cos(pitch) * Math.cos(yaw)));
                 roll = 0.4f * (float) Math.sin(phase * 0.6f);
-                nearUnit = profile == Profile.NEAR ? 0.005f : 0.02f;
+                nearUnit = profile == Profile.NEAR ? 0.001f : 0.02f;
             }
         }
         near = nearUnit * s;

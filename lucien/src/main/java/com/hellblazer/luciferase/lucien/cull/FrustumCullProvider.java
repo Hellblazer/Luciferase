@@ -44,6 +44,14 @@ public interface FrustumCullProvider<Key extends SpatialKey<Key>, ID extends Ent
     List<FrustumIntersection<ID, Content>> frustumCullVisibleStandard(Frustum3D frustum, Point3f cameraPosition);
 
     /**
+     * Whether the frustum can reach an entity filed in the node at {@code nodeIndex}: the index's cell test, or, when the
+     * cell is outside the frustum, a test of the union of the filed entities' boxes. An entity is filed under the cell
+     * of its position, and its box may reach out of that cell (a box larger than the cell reaches over many); the cell
+     * test alone rejects the node and every entity in it that is in view.
+     */
+    boolean frustumAdmitsNode(Key nodeIndex, java.util.Collection<ID> entityIds, Frustum3D frustum);
+
+    /**
      * The standard cull's verdict on one entity: the record {@link #frustumCullVisibleStandard} would return for it
      * (box test with the bounds-centre distance, the closest point on the box and INSIDE or INTERSECTING when the
      * entity has bounds; point test with INSIDE when it has none), or {@code null} when the frustum does not reach it.

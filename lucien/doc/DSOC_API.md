@@ -91,7 +91,7 @@ Call `updateCamera` before the culling call in each frame. `nextFrame` and `getC
 
 ```java
 Frustum3D frustum = Frustum3D.createPerspective(
-    cameraPosition, lookAt, up, fovy, aspectRatio, nearDistance, farDistance);
+    cameraPosition, lookAt, up, fovy, aspectRatio, nearDistance, farDistance);  // near plane of any size above 0
 
 List<FrustumIntersection<LongEntityID, String>> visible =
     index.frustumCullVisible(frustum, cameraPosition);
@@ -135,9 +135,10 @@ cannot take the write lock, so a move that ends during a call made under the rea
 is not. The DSOC cull's result records (distance, closest point, visibility type, bounds) are the standard cull's
 records for the same entity.
 
-Limits of deferral. A deferred move does not touch the entity's dynamics, and only the newest destination is kept:
-when the move is applied the dynamics see one step from the stored position to it, so the velocity they estimate is
-the average over the whole deferral. A pending move is applied under the write lock with its check and its update
+Limits of deferral. Only the newest destination is kept, but every deferred call gives the entity's dynamics (when
+auto-dynamics is on and the entity has them) its position at the time of the call, and applying the move later gives
+them nothing: the velocity they estimate is the speed between the deferred samples, not an average over the deferral.
+A pending move is applied under the write lock with its check and its update
 inside one critical section, so a newer `updateEntity` is never overtaken by an older destination. The box tested at a
 pending destination is the entity's current box (bounds or collision shape changed while pending) translated by the
 move. `enableDSOC` takes the index's write lock for the swap (it applies the previous controller's pending moves,
@@ -204,8 +205,18 @@ while (rendering) {
 ## Threading
 
 `DsocController` and the index use the index's locks. Calls from a render thread and from an update thread can
-interleave. This document does not state a locking guarantee beyond what the code says; read `DsocController` before
-relying on one.
+interleave.
+
+An occlusion cull writes one Z-buffer, its camera matrices and its occluder count, which are not per cull, so
+occlusion culls take turns: one lock, held from the camera to the end of the frame. Standard culls do not use the
+buffer and run in parallel with each other and with an occlusion cull. The camera set by `updateCamera` is one per
+index. Threads that cull different cameras at once call
+`index.frustumCullVisible(frustum, cameraPosition, viewMatrix, projectionMatrix)`, which takes the camera as an argument
+and leaves the index's camera alone. `DsocConcurrentCullTest` checks that each of two such threads gets the result it
+would get alone.
+
+DSOC holds a visibility state, a TBV and an update flag per entity; all three are dropped when the entity is removed,
+inserted again or the index is cleared.
 
 ## Related
 
