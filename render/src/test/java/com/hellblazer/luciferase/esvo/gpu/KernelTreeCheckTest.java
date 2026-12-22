@@ -136,11 +136,16 @@ class KernelTreeCheckTest {
 
     // ---- the DAG: a node may have many parents, the child-pointer table holds node indices ----
 
-    /** The DAG of {@code source} with its child-pointer table (getFarPointers) replaced by {@code pointers}. */
+    /** The DAG of {@code source} with its child-pointer table (getChildPointers) replaced by {@code pointers}. */
     private static DAGOctreeData withPointers(DAGOctreeData dag, int[] pointers) {
+        return with(dag, "getChildPointers", pointers);
+    }
+
+    /** The DAG with the table {@code getter} returns replaced. */
+    private static DAGOctreeData with(DAGOctreeData dag, String getter, int[] pointers) {
         return (DAGOctreeData) Proxy.newProxyInstance(KernelTreeCheckTest.class.getClassLoader(), new Class<?>[] {DAGOctreeData.class},
                                                       (proxy, method, args) -> {
-                                                          if (method.getName().equals("getFarPointers")) {
+                                                          if (method.getName().equals(getter)) {
                                                               return pointers;
                                                           }
                                                           try {
@@ -155,7 +160,7 @@ class KernelTreeCheckTest {
     void aDagThatSharesNodesIsAcceptedAndOneWithABadTableIsNot() {
         var dag = DAGBuilder.from(TreeRays.block(4, 60, 6)).build();
         assertNull(KernelTreeCheck.problem(dag), "a built DAG, whose nodes have many parents");
-        var table = dag.getFarPointers();
+        var table = dag.getChildPointers();
         assertTrue(table.length > 2);
 
         var outside = table.clone();
@@ -170,6 +175,31 @@ class KernelTreeCheckTest {
 
         var shortTable = java.util.Arrays.copyOf(table, table.length - 1);
         assertTrue(KernelTreeCheck.problem(withPointers(dag, shortTable)).contains("child-pointer entry"));
+    }
+
+    /** Nodes with the far flag: the far table holds the entry of the child-pointer table where their children begin. */
+    @Test
+    void aDagWithFarPointersIsAcceptedAndOneWithAWrongFarTableIsNot() {
+        var voxels = com.hellblazer.luciferase.esvo.dag.io.DAGFileChildPointersTest.scattered(8000, 10, 3);
+        ESVOOctreeData source;
+        try (var builder = new com.hellblazer.luciferase.esvo.core.OctreeBuilder(10)) {
+            source = builder.buildFromVoxels(voxels, 10);
+        }
+        var dag = DAGBuilder.from(source).build();
+        var far = dag.getFarPointers();
+        assertTrue(far.length > 100, "far entries " + far.length);
+        assertNull(KernelTreeCheck.problem(dag), "a built DAG with far nodes");
+
+        var shortTable = java.util.Arrays.copyOf(far, far.length - 1);
+        var problem = KernelTreeCheck.problem(with(dag, "getFarPointers", shortTable));
+        assertNotNull(problem);
+        assertTrue(problem.contains("far index " + (far.length - 1)) && problem.contains("far table has " + shortTable.length), problem);
+
+        var beyond = far.clone();
+        beyond[0] = dag.getChildPointers().length;       // children that begin after the last entry of the child-pointer table
+        problem = KernelTreeCheck.problem(with(dag, "getFarPointers", beyond));
+        assertNotNull(problem);
+        assertTrue(problem.contains("child-pointer entry"), problem);
     }
 
     @Test

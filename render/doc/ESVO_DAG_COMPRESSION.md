@@ -43,7 +43,7 @@ The builder is single-threaded. It has no `ForkJoinPool` or executor use in `DAG
 
 An ESVO node stores a child pointer relative to its own position. Finding a child means adding an offset to the parent index, and far pointers handle offsets that do not fit.
 
-The DAG output stores a child pointer into the `childPointers` array, and that array holds absolute indices into the pool. Shared subtrees can therefore be referenced from many parents, and no far-pointer handling is needed for the DAG path.
+The DAG output stores a child pointer into the `childPointers` array, and that array holds absolute indices into the pool. Shared subtrees can therefore be referenced from many parents. The pointer of a node is 14 bits, so a node whose children begin at entry 16384 or later of `childPointers` takes the far flag, as an ESVO node does, and its pointer indexes the far table (`getFarPointers()`), which holds the entry. The far table holds absolute entries, not relative offsets as in the ESVO tree: the children of a DAG node are not near it, so no offset is small, and every node whose children begin beyond entry 16383 needs an entry of its own. That caps a DAG at 16384 nodes with a direct pointer plus 16384 with a far one (32768 unique internal nodes); the builder refuses a source tree that needs more.
 
 Node size is unchanged: 8 bytes per node, the same `ESVONodeUnified` layout as the source. The compaction step is what differs.
 

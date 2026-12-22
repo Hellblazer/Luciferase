@@ -93,6 +93,11 @@ class DAGCacheClockTest {
         }
 
         @Override
+        public int[] getChildPointers() {
+            return new int[0];
+        }
+
+        @Override
         public int[] getFarPointers() {
             return new int[0];
         }

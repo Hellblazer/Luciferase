@@ -111,13 +111,17 @@ Declares:
 ```java
 DAGMetadata getMetadata();
 float getCompressionRatio();
+int[] getChildPointers();   // the node indices the children of a node are read from
+int[] getFarPointers();     // for a node with the far flag, the entry of getChildPointers() where its children begin
 ```
 
-and defaults `getAddressingMode()` to `PointerAddressingMode.ABSOLUTE`. The rest of the surface comes from `SparseVoxelData`: `nodes()`, `nodeCount()`, `leafCount()`, `internalCount()`, `maxDepth()`, `getFarPointers()`, `getContours()`, `nodesToByteBuffer()`, `getCoordinateSpace()`, and the default `resolveChildIndex(int parentIdx, N node, int octant)`.
+and defaults `getAddressingMode()` to `PointerAddressingMode.ABSOLUTE`. The rest of the surface comes from `SparseVoxelData`: `nodes()`, `nodeCount()`, `leafCount()`, `internalCount()`, `maxDepth()`, `getContours()`, `nodesToByteBuffer()` and `getCoordinateSpace()`.
 
-`resolveChildIndex` returns the index of a child in the compacted node array. It throws `IndexOutOfBoundsException` for an octant outside 0 through 7 or a child pointer outside the pool. The `parentIdx` argument is not used by the DAG implementation.
+The children of a node begin at entry `start` of the child-pointer table: `start` is the 14-bit child pointer of the node, or, when the node has the far flag, `getFarPointers()[childPtr]`. The child in slot `s` is `getChildPointers()[start + popcount(childMask & ((1 << s) - 1))]`. `resolveChildIndex(int parentIdx, ESVONodeUnified node, int octant)` does this and returns the index of a child in the compacted node array. It throws `IndexOutOfBoundsException` for an octant outside 0 through 7, a far index the far table lacks, or an entry outside the child-pointer table. The `parentIdx` argument is not used.
 
-The implementation returned by `build()` is a private nested class in `DAGBuilder`. Callers use the interface.
+`DAGOctreeData.MAX_FAR_POINTERS` is 16384: the far index is 14 bits. A DAG has at most 16384 nodes whose children begin below entry 16384 and 16384 whose children begin at or beyond it, so a source tree with more unique internal nodes than 32768 is refused with `DAGBuildException.InvalidInputException`. Measured: 8000 voxels scattered over a 1024-cube (a tree that shares little) give 16722 unique nodes and 5466 far entries; the builder builds it for 16000 voxels (26919 nodes, 16077 far entries) and refuses it for 20000. Before the far table the same scatter was refused from about 8000.
+
+The implementation returned by `build()` and by `DAGDeserializer` is the public class `DAGOctreeDataImpl`. Callers use the interface.
 
 ## DAGMetadata
 
@@ -186,11 +190,13 @@ public static DAGOctreeData deserialize(Path file) throws IOException
 
 File layout, little-endian:
 
-- 32-byte header: magic `0x44414721` ("DAG!"), version 1, hash algorithm ordinal, strategy ordinal, node count, original node count, max depth, shared subtree count, build time in milliseconds, source hash.
+- 32-byte header: magic `0x44414721` ("DAG!"), version 2, hash algorithm ordinal, strategy ordinal, node count, original node count, max depth, shared subtree count, build time in milliseconds, source hash.
 - Node pool, 8 bytes per node.
+- Child-pointer table: entry count, then the entries, 4 bytes each.
+- Far table: entry count, then the entries, 4 bytes each.
 - JSON metadata section, length-prefixed.
 
-`DAGFormatException` (a `RuntimeException`) is thrown for a malformed file.
+Version 1 held no child-pointer table, so a version 1 file read back with each node's pointer taken as the index of its first child, which is wrong for every DAG the builder makes. The reader refuses version 1 files and the writer writes version 2. The writer refuses a DAG whose tables and nodes do not make a DAG (`IllegalArgumentException`), and the reader checks the same before it returns one. `DAGFormatException` (a `RuntimeException`) is thrown for a malformed file, a child that is no node, a far index the far table lacks, or a cycle.
 
 ## Metrics
 

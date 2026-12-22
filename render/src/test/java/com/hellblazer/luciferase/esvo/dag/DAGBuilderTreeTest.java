@@ -118,6 +118,11 @@ class DAGBuilderTreeTest {
     }
 
     private static void sameRays(ESVOOctreeData source, DAGOctreeData dag, int count, long seed, int minMisses) {
+        sameRays(source, dag, count, seed, minMisses, null, 0);
+    }
+
+    /** As above; with {@code aim} every second ray is aimed at the centre of one of those voxels (of a tree of the given depth), for a tree too sparse for random rays to meet. */
+    private static void sameRays(ESVOOctreeData source, DAGOctreeData dag, int count, long seed, int minMisses, List<Point3i> aim, int depth) {
         var tree = ESVOTraversal.Tree.of(source);
         var random = new Random(seed);
         int hits = 0, misses = 0;
@@ -134,6 +139,11 @@ class DAGBuilderTreeTest {
                 o[2] = 0.5 + 2.0 * Math.cos(phi);
             }
             double[] target = { 0.05 + 0.9 * random.nextDouble(), 0.05 + 0.9 * random.nextDouble(), 0.05 + 0.9 * random.nextDouble() };
+            if (aim != null && i % 2 == 0) {
+                var voxel = aim.get(random.nextInt(aim.size()));
+                double cell = 1.0 / (1 << depth);
+                target = new double[] { (voxel.x + 0.5) * cell, (voxel.y + 0.5) * cell, (voxel.z + 0.5) * cell };
+            }
             double[] d = { target[0] - o[0], target[1] - o[1], target[2] - o[2] };
             double length = Math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
             double span = 6.0 / length;
@@ -179,17 +189,52 @@ class DAGBuilderTreeTest {
         check(ContourFixtures.sphere(16, 16, 16, 14), 5, false, 200);
     }
 
-    /** The 14-bit child pointer addresses 16384 entries of the child-pointer array: a tree that shares little does not fit. */
-    @Test
-    void aSourceTreeThatSharesLittleIsRefusedWithAMessageNotAnIllegalArgument() {
-        int depth = 10, size = 1 << depth;
-        var random = new Random(3);
+    /** The voxels of a tree that shares little: {@code count} distinct ones scattered over a cube of side 2^depth. */
+    private static List<Point3i> scattered(int count, int depth, long seed) {
+        int size = 1 << depth;
+        var random = new Random(seed);
         var voxels = new LinkedHashSet<Point3i>();
-        while (voxels.size() < 8000) {
+        while (voxels.size() < count) {
             voxels.add(new Point3i(random.nextInt(size), random.nextInt(size), random.nextInt(size)));
         }
-        var source = tree(new ArrayList<>(voxels), depth);
+        return new ArrayList<>(voxels);
+    }
+
+    /**
+     * The 14-bit child pointer of a node addresses 16384 entries of the child-pointer array. A tree that shares little has
+     * more entries than that, and the nodes whose children begin beyond entry 16383 have the far flag and an index into
+     * the far table, which holds the entry (Luciferase-r8jrw: the builder refused such a tree).
+     */
+    @Test
+    void aSourceTreeThatSharesLittleGetsFarPointersAndKeepsItsVoxelsAndRays() {
+        var voxels = scattered(8000, 10, 3);
+        var source = tree(voxels, 10);
+        var dag = DAGBuilder.from(source).build();
+        assertTrue(dag.getChildPointers().length > (1 << 14), "more entries than a 14-bit pointer addresses: " + dag.getChildPointers().length);
+        int far = 0;
+        for (var node : dag.nodes()) {
+            far += node.isFar() ? 1 : 0;
+        }
+        assertTrue(far > 100, "nodes with the far flag: " + far);
+        assertEquals(far, dag.getFarPointers().length, "one far entry for each node with the far flag, and the far index counts up from 0");
+        for (int i = 0, next = 0; i < dag.nodes().length; i++) {
+            if (dag.nodes()[i].isFar()) {
+                assertEquals(next++, dag.nodes()[i].getChildPtr(), "far index of node " + i);
+            }
+        }
+        for (var entry : dag.getFarPointers()) {
+            assertTrue(entry >= (1 << 14) && entry < dag.getChildPointers().length, "a far entry is an entry beyond what the pointer addresses: " + entry);
+        }
+        assertEquals(new HashSet<>(voxels), decode(dag, 10), "the DAG decodes to the voxels the tree was built from");
+        sameRays(source, dag, 4000, 11L, 100, voxels, 10);
+    }
+
+    /** The far table has 16384 entries too, so a tree with more unique internal nodes than direct and far pointers address is refused with a message. */
+    @Test
+    void aSourceTreeBeyondTheFarTableIsRefusedWithAMessageNotAnIllegalArgument() {
+        var source = tree(scattered(20000, 10, 5), 10);
         var e = assertThrows(DAGBuildException.InvalidInputException.class, () -> DAGBuilder.from(source).build());
-        assertTrue(e.getMessage().contains("14-bit") && e.getMessage().contains("16383"), e.getMessage());
+        assertTrue(e.getMessage().contains("far table") && e.getMessage().contains("16383") && e.getMessage().contains("16384"), e.getMessage());
+        assertEquals(1 << 14, DAGBuilder.MAX_FAR_POINTERS);
     }
 }

@@ -64,10 +64,12 @@ public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, D
     // Raw cl_mem handles for ByteBuffer upload
     private long clNodeBuffer;
     private long clChildPointersBuffer; // The node indices the children of a node are read from (absolute addressing)
+    private long clFarPointersBuffer;   // For a node with the far flag, the entry of the child-pointer buffer where its children begin
     private int nodeCount; // Number of nodes in DAG (for kernel arg2)
     private int overflowedRays;
     private int invalidRays;
     private int uploadedChildPointerCount;
+    private int uploadedFarPointerCount;
 
     // Scene bounds derived from coordinate space (ESVO uses [0,1] normalized coordinates)
     private static final CoordinateSpace COORD_SPACE = CoordinateSpace.UNIT_CUBE;
@@ -448,6 +450,7 @@ public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, D
         // Initialize empty buffers
         clNodeBuffer = 0;
         clChildPointersBuffer = 0;
+        clFarPointersBuffer = 0;
     }
 
     @Override
@@ -480,6 +483,11 @@ public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, D
             untrackRawHandle(clChildPointersBuffer);
             clChildPointersBuffer = 0;
         }
+        if (clFarPointersBuffer != 0) {
+            clReleaseMemObject(clFarPointersBuffer);
+            untrackRawHandle(clFarPointersBuffer);
+            clFarPointersBuffer = 0;
+        }
 
         // Store node count for kernel arguments (Phase 4.2.2a)
         this.nodeCount = data.nodeCount();
@@ -499,22 +507,33 @@ public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, D
         // The child-pointer array: the child of a node in a slot is childPointers[childPtr + rank of the slot], so the
         // kernel reads it (it used to be a 1-uint dummy and the kernel took childPtr + octant as the child index,
         // Luciferase-r8jrw). A tree of one node has no entries; OpenCL refuses a buffer of no bytes, so a stub stands in.
-        var childPointers = data.getFarPointers();
-        int entries = childPointers == null ? 0 : childPointers.length;
-        uploadedChildPointerCount = entries;
-        var pointerData = memAlloc(Math.max(1, entries) * Integer.BYTES);
-        pointerData.order(ByteOrder.nativeOrder());
+        var childPointers = data.getChildPointers();
+        uploadedChildPointerCount = childPointers == null ? 0 : childPointers.length;
+        clChildPointersBuffer = uploadTable(childPointers);
+
+        // The far table: a node with the far flag holds an index into it, and it holds the entry of the child-pointer
+        // array where the children of the node begin (a DAG whose children all begin below entry 16384 has none).
+        var farPointers = data.getFarPointers();
+        uploadedFarPointerCount = farPointers == null ? 0 : farPointers.length;
+        clFarPointersBuffer = uploadTable(farPointers);
+    }
+
+    /** A buffer of the ints of {@code table}; OpenCL refuses a buffer of no bytes, so an empty table gets one zero uint. */
+    private long uploadTable(int[] table) {
+        int entries = table == null ? 0 : table.length;
+        var data = memAlloc(Math.max(1, entries) * Integer.BYTES);
+        data.order(ByteOrder.nativeOrder());
         try {
             for (int i = 0; i < entries; i++) {
-                pointerData.putInt(childPointers[i]);
+                data.putInt(table[i]);
             }
-            while (pointerData.hasRemaining()) {
-                pointerData.put((byte) 0);
+            while (data.hasRemaining()) {
+                data.put((byte) 0);
             }
-            pointerData.flip();
-            clChildPointersBuffer = createRawBuffer(pointerData, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR);
+            data.flip();
+            return createRawBuffer(data, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR);
         } finally {
-            memFree(pointerData);
+            memFree(data);
         }
     }
 
@@ -558,7 +577,7 @@ public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, D
         }
 
         // Phase 4.2.2a: Fix kernel argument alignment - override to set correct order
-        // Kernel expects: nodePool, childPointers, nodeCount, rays, rayCount, results[, raysPerItem for batch]
+        // Kernel expects: nodePool, childPointers, nodeCount, rays, rayCount, results[, raysPerItem for batch], childPointerCount, farPointers, farPointerCount
 
         // Phase 4.2.2c: Initialize and update coherence analysis
         if (coherenceAnalyzer == null && batchKernel != null) {
@@ -590,6 +609,8 @@ public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, D
             activeKernel.setIntArg(5, raysPerItem);            // arg5: raysPerItem
             activeKernel.setBufferArg(6, resultBuffer, ComputeKernel.BufferAccess.WRITE); // arg6: results
             activeKernel.setIntArg(7, uploadedChildPointerCount);   // arg7: entries of the child-pointer table
+            activeKernel.setRawBufferArg(8, clFarPointersBuffer);   // arg8: farPointers
+            activeKernel.setIntArg(9, uploadedFarPointerCount);     // arg9: entries of the far table
 
             // Adjust global work size for batch kernel
             int workItems = (rayCount + raysPerItem - 1) / raysPerItem;
@@ -599,6 +620,8 @@ public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, D
             // Single-ray kernel
             activeKernel.setBufferArg(5, resultBuffer, ComputeKernel.BufferAccess.WRITE); // arg5: results
             activeKernel.setIntArg(6, uploadedChildPointerCount);   // arg6: entries of the child-pointer table
+            activeKernel.setRawBufferArg(7, clFarPointersBuffer);   // arg7: farPointers
+            activeKernel.setIntArg(8, uploadedFarPointerCount);     // arg8: entries of the far table
 
             long adjustedGlobal = ((rayCount + LOCAL_WORK_SIZE - 1) / LOCAL_WORK_SIZE) * LOCAL_WORK_SIZE;
             activeKernel.execute((int) adjustedGlobal, 1, 1, LOCAL_WORK_SIZE, 1, 1);
@@ -772,11 +795,16 @@ public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, D
             clNodeBuffer = 0;
         }
 
-        // Phase 4.2.2a: Release dummy childPointers buffer
+        // Phase 4.2.2a: Release the child-pointer and far-pointer buffers
         if (clChildPointersBuffer != 0) {
             clReleaseMemObject(clChildPointersBuffer);
             untrackRawHandle(clChildPointersBuffer);
             clChildPointersBuffer = 0;
+        }
+        if (clFarPointersBuffer != 0) {
+            clReleaseMemObject(clFarPointersBuffer);
+            untrackRawHandle(clFarPointersBuffer);
+            clFarPointersBuffer = 0;
         }
 
         // Phase 4.2.2b: Dispose batch kernel
