@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-**Last Updated**: 2026-12-20
+**Last Updated**: 2026-12-22
 **Status**: Current
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
@@ -87,12 +87,12 @@ Luciferase is a 3D spatial data structure and visualization library with these c
 | **grpc** | Protocol buffer definitions (`src/main/proto/lucien`: balance, committee, ghost, migration, von); no handwritten Java sources |
 | **lucien** | Core spatial indexing (Octree, Tetree, SFCArrayIndex, Prism, Pyramid) - 289 Java files, 28 directories |
 | **lucien-distributed** | gRPC balancing and ghost-exchange clients and servers, plus the TLS transport (16 Java files, recounted 2026-12-20) |
-| **render** | ESVO and ESVT rendering with LWJGL and OpenCL paths - 214 Java files |
+| **render** | ESVO and ESVT rendering with LWJGL and OpenCL paths - 233 Java files (recounted 2026-12-22) |
 | **sentry** | Delaunay tetrahedralization for kinetic point tracking |
 | **portal** | JavaFX 3D visualization and mesh handling - 117 Java files |
-| **simulation** | Distributed simulation with deterministic testing support (Clock interface) - 340 Java files |
+| **simulation** | Distributed simulation with deterministic testing support (Clock interface) - 341 Java files (recounted 2026-12-22) |
 
-Counts are main-source `.java` files, recounted 2026-12-20. On 2026-12-18, 84 classes were deleted (76 with no reference, 8 used only by their own tests) across lucien, render, portal, simulation and sentry. The module list is the eight entries of the root `pom.xml` `<modules>` section. The `geometry` module was merged into `common` on 2026-12-17, and `dyada-java` moved to its own repository, https://github.com/Hellblazer/dyada-java.
+Counts are main-source `.java` files, recounted 2026-12-20 (render and simulation on 2026-12-22). On 2026-12-18, 84 classes were deleted (76 with no reference, 8 used only by their own tests) across lucien, render, portal, simulation and sentry. The module list is the eight entries of the root `pom.xml` `<modules>` section. The `geometry` module was merged into `common` on 2026-12-17, and `dyada-java` moved to its own repository, https://github.com/Hellblazer/dyada-java.
 
 > **Note**: `von` is a package inside the simulation module (not a separate module). `gpu-test-framework` and `resource` are external dependencies from `com.hellblazer.gpu-support`. `e2e-test` does not exist in this repository.
 
@@ -115,7 +115,7 @@ Counts below are files per package tree, recounted 2026-12-20. The number after 
 - **Forest** (`forest`, 20 + ghost/12 = 32 classes): Multi-tree coordination, ghost layer, distributed support. The gRPC ghost client (`forest/ghost/grpc`) lives in the **lucien-distributed** module, not lucien.
 - **Neighbor** (`neighbor`, 3 classes): Topological neighbor detection
 - **Cache** (`cache`, 5 classes): KNN result cache with version-tracked invalidation
-- **Occlusion** (`occlusion`, 13 classes): Dynamic Scene Occlusion Culling (DSOC) with adaptive Z-buffer
+- **Occlusion** (`occlusion`, 13 classes): Dynamic Scene Occlusion Culling (DSOC) with adaptive Z-buffer, node-level occlusion tests and deferred moves of hidden entities
 - **Cull** (`cull`, 3 classes): Frustum and visibility culling
 - **Debug** (`debug`, 4 classes): Debugging utilities for all spatial index types
 - **Internal** (`internal`, 4 classes): Entity caching and object pool utilities (`ObjectPools`)
@@ -270,6 +270,10 @@ Historical reference:
 - **Default**: Disabled by default (`DSOCConfiguration.enabled = false`; use `DSOCConfiguration.defaultConfig().withEnabled(true)` to enable)
 - **Auto-disable**: `DsocController` disables DSOC when it costs more than 20% overhead (`PERFORMANCE_THRESHOLD_MULTIPLIER = 1.2`)
 - **Adaptive Sizing**: Z-buffer ranges from 128x128 (`AdaptiveZBufferConfig.MINIMAL`) to 2048x2048 (`AdaptiveZBufferConfig.MAXIMUM`)
+- **Activation**: with DSOC enabled, the Z-buffer activates when the index holds at least 50 entities and the standard cull returns at least 3 entities with explicit bounds larger than `minOccluderVolume`. Camera matrices are row-major (`m[row*4+col]`) and must be set with `updateCamera` first; without them the standard cull runs.
+- **Measured** (2026-12-22, `lucien/doc/DSOC_CURRENT_STATUS.md`): DSOC drops no visible entity against an independent oracle. It culls 62% to 72% of hidden entities in arc-camera slab scenes and 89% to 95% in wall scenes. It is never 1.2x faster than the standard cull and costs more than 1.2x in 47 of 81 scenes. Timing is from a laptop.
+- **Node tests**: a node is tested on the union of its entities' current bounds; nodes are never rendered as occluders.
+- **Deferred moves**: a move of an entity hidden behind a valid TBV may be deferred, and other queries see the old position while it is. The move is applied when the deferral ends and dropped on remove, re-insert or clear. `enableDSOC` throws for a caller holding the index read lock.
 - Removed on 2026-12-16 as unverified: the "3+ occluder lazy allocation" rule (no such threshold found in the occlusion package) and the "2.0x speedup" figure (no source found).
 
 ## Fireflies Virtual Synchrony
