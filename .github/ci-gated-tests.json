@@ -162,7 +162,12 @@
    "requires_javafx": 0,
    "assumes": 0,
    "conditions": 0,
-   "reasons": [],
+   "reasons": [
+    "needs an OpenCL device; set RUN_GPU_TESTS=true",
+    "needs an OpenCL device; set RUN_GPU_TESTS=true",
+    "needs an OpenCL device; set RUN_GPU_TESTS=true",
+    "needs an OpenCL device; set RUN_GPU_TESTS=true"
+   ],
    "decision": "proposed: needs a GPU for the endpoint (@EnabledIfEnvironmentVariable RUN_GPU_TESTS); opt-in."
   },
   "render/src/test/java/com/hellblazer/luciferase/esvo/gpu/DAGOpenCLRendererBuilderTreeTest.java": {

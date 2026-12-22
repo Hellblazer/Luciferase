@@ -167,6 +167,61 @@ class BubbleSnapshotRankTest {
         assertEquals(3f, snapshot.atRank(3).position().x);
     }
 
+    /**
+     * Luciferase-rfxk9: a query's hits are put into rank order by sweeping a set of 64-bit words, so the sizes around a
+     * word's end are where a rank could be lost: every one is returned, in id order, whether the cubes or the records
+     * are walked.
+     */
+    @Test
+    void everyRankIsReturnedInOrderAtTheSizesAroundAWordBoundary() {
+        for (int n : new int[] { 1, 63, 64, 65, 127, 128, 129, 192, 700 }) {
+            var records = population(n, n, 100f);
+            var centre = new Point3f(50f, 50f, 50f);
+            // A side of 100 gives at most 8 cubes, so the cubes are walked; a side of 1 gives more cubes than records.
+            for (float side : new float[] { 100f, 1f }) {
+                var snapshot = BubbleSnapshot.of(records, side);
+                var expected = reference(snapshot.records(), centre, 200f);
+                assertEquals(n, expected.size(), "the radius covers every record");
+                var found = new ArrayList<EntityRecord>();
+                int tested = snapshot.within(centre, 200f, found);
+                assertEquals(n, tested, "every record is tested once, n " + n + " side " + side);
+                assertEquals(expected, found, "n " + n + " side " + side);
+                var ranks = snapshot.withinRanks(centre, 200f);
+                assertEquals(n, ranks.length);
+                for (int i = 0; i < n; i++) {
+                    assertEquals(i, ranks[i], "n " + n + " side " + side);
+                }
+            }
+        }
+    }
+
+    /**
+     * Luciferase-rfxk9: the count of records a query tests, and the records it returns, over seeded queries that walk
+     * the cubes and queries that walk every record. The expected figures were computed on the code that gathered ranks
+     * in cube order and sorted them.
+     */
+    @Test
+    void theRecordsTestedAndReturnedAreUnchanged() {
+        var snapshot = BubbleSnapshot.of(population(23L, 900, 200f), 12f);
+        var rng = new Random(8L);
+        long tested = 0;
+        long digest = 0xCBF29CE484222325L;
+        for (int q = 0; q < 2000; q++) {
+            var c = new Point3f(rng.nextFloat() * 260f - 30f, rng.nextFloat() * 260f - 30f, rng.nextFloat() * 260f - 30f);
+            float radius = q % 5 == 0 ? 500f : rng.nextFloat() * 40f;
+            var found = new ArrayList<EntityRecord>();
+            int visited = snapshot.within(c, radius, found);
+            tested += visited;
+            digest = (digest ^ visited) * 0x100000001B3L;
+            for (int rank : snapshot.withinRanks(c, radius)) {
+                digest = (digest ^ rank) * 0x100000001B3L;
+            }
+            digest = (digest ^ found.size()) * 0x100000001B3L;
+        }
+        assertEquals(377756L, tested, "records tested over all queries");
+        assertEquals(-4776903155731596882L, digest, "tested counts and ranks, query by query");
+    }
+
     @Test
     void recordsKeepsTheOrderGivenAndAnEmptySnapshotAnswersNothing() {
         var records = population(2L, 50, 20f);

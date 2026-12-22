@@ -16,6 +16,7 @@ package com.hellblazer.sentry;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Vector3f;
@@ -26,6 +27,7 @@ import java.util.Random;
 /**
  * Performance comparison between pooled and direct allocation strategies
  */
+@Tag("performance")
 public class AllocationPerformanceTest {
     
     private static final int WARMUP_ITERATIONS = 5;
