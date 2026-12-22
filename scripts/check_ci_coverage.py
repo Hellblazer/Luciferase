@@ -629,10 +629,13 @@ INVENTORY_ABOUT = ("Test source files with a test that does not execute in CI: a
                    "`scripts/check-ci-coverage.sh --write-ci-gates` and verified by scripts/check_ci_coverage.py, so a "
                    "new gate, or a changed gate reason, has to be recorded here in the same change: regenerate with "
                    "that command and commit the file. `decision` is written by hand and kept across regenerations: "
-                   "every file here stays only with `proposed: <why this test may stay out of CI>`; a test that can run "
+                   "every file here stays only with `proposed: <why this test may stay out of CI>`, which becomes "
+                   "`accepted: <the same reason> (owner, <date>)` once the owner has agreed to it; a test that can run "
                    "in CI is fixed and leaves this list, and a measurement carries @Tag(\"performance\") instead. "
                    "Policy: simulation/doc/DISABLED_TESTS_POLICY.md.")
 DECISION_PREFIX = "proposed: "
+# What a proposal becomes once the owner has agreed to it: the same reason, with who agreed and when.
+ACCEPTED_PREFIX = "accepted: "
 
 
 def inventory_document(inv, decisions=None):
@@ -931,7 +934,8 @@ def main(argv):
                 fail(f"'{path}': the gate changed since .github/ci-gated-tests.json was written ({'; '.join(changes)}): "
                      f"run `{regenerate}` and commit the file (it keeps the decision of each entry)")
             dec = rec.get("decision")
-            if not (isinstance(dec, str) and dec.startswith(DECISION_PREFIX) and len(dec) > len(DECISION_PREFIX) + 8):
+            prefix = next((x for x in (DECISION_PREFIX, ACCEPTED_PREFIX) if isinstance(dec, str) and dec.startswith(x)), None)
+            if prefix is None or len(dec) <= len(prefix) + 8:
                 fail(f"'{path}' has no decision in .github/ci-gated-tests.json: add \"decision\": "
                      f"\"{DECISION_PREFIX}<why this test may stay out of CI>\" to its entry (or make the test run "
                      "in CI)")
