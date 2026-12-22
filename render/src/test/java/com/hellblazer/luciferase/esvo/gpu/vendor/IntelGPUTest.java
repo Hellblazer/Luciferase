@@ -336,7 +336,9 @@ class IntelGPUTest {
      * Create renderer configured for specific vendor
      */
     private DAGOpenCLRenderer createRendererForVendor(GPUVendor vendor) {
-        return new DAGOpenCLRenderer(512, 512);
+        var renderer = new DAGOpenCLRenderer(512, 512);
+        renderer.initialize();      // uploadData throws "Renderer not initialized" otherwise
+        return renderer;
     }
 
     /**
