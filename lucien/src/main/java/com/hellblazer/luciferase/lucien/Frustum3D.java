@@ -220,10 +220,6 @@ public class Frustum3D {
             throw new IllegalArgumentException("Aspect ratio must be positive");
         }
 
-        // Calculate frustum geometry
-        float halfHeight = nearDistance * (float) Math.tan(fovy / 2.0f);
-        float halfWidth = halfHeight * aspectRatio;
-
         // Calculate camera coordinate system
         Vector3f forward = new Vector3f(lookAt.x - cameraPosition.x, lookAt.y - cameraPosition.y,
                                         lookAt.z - cameraPosition.z);
@@ -258,46 +254,32 @@ public class Frustum3D {
         Plane3D nearPlane = Plane3D.fromPointAndNormal(nearCenter, nearNormal);
         Plane3D farPlane = Plane3D.fromPointAndNormal(farCenter, farNormal);
 
-        // Side planes - create points on frustum edges and derive planes
-        float farHalfHeight = farDistance * (float) Math.tan(fovy / 2.0f);
-        float farHalfWidth = farHalfHeight * aspectRatio;
+        // Side planes. Each passes through the camera; its outward normal comes from the camera axes and the tangent
+        // of the half field of view, so it does not depend on the near distance (three points on the near plane's edges
+        // are nearly one line when the near distance is a tiny fraction of the scene, and the plane from them is lost).
+        // A point p inside has right.d >= -tanW * forward.d for d = p - camera, and so on: the outward normals are
+        // -(right + tanW forward), right - tanW forward, up - tanH forward and -(up + tanH forward).
+        float tanH = (float) Math.tan(fovy / 2.0f);
+        float tanW = tanH * aspectRatio;
 
-        // Left plane (normal points inward to frustum)
-        Point3f leftNear = new Point3f(nearCenter.x - right.x * halfWidth, nearCenter.y - right.y * halfWidth,
-                                       nearCenter.z - right.z * halfWidth);
-        Point3f leftFar = new Point3f(farCenter.x - right.x * farHalfWidth, farCenter.y - right.y * farHalfWidth,
-                                      farCenter.z - right.z * farHalfWidth);
-        Point3f leftTop = new Point3f(leftNear.x + actualUp.x * halfHeight, leftNear.y + actualUp.y * halfHeight,
-                                      leftNear.z + actualUp.z * halfHeight);
-
-        // Reverse winding order to get correct normal direction
-        Plane3D leftPlane = Plane3D.fromThreePoints(cameraPosition, leftTop, leftNear);
-
-        // Right plane
-        Point3f rightNear = new Point3f(nearCenter.x + right.x * halfWidth, nearCenter.y + right.y * halfWidth,
-                                        nearCenter.z + right.z * halfWidth);
-        Point3f rightTop = new Point3f(rightNear.x + actualUp.x * halfHeight, rightNear.y + actualUp.y * halfHeight,
-                                       rightNear.z + actualUp.z * halfHeight);
-
-        Plane3D rightPlane = Plane3D.fromThreePoints(cameraPosition, rightNear, rightTop);
-
-        // Top plane
-        Point3f topNear = new Point3f(nearCenter.x + actualUp.x * halfHeight, nearCenter.y + actualUp.y * halfHeight,
-                                      nearCenter.z + actualUp.z * halfHeight);
-        Point3f topRight = new Point3f(topNear.x + right.x * halfWidth, topNear.y + right.y * halfWidth,
-                                       topNear.z + right.z * halfWidth);
-
-        Plane3D topPlane = Plane3D.fromThreePoints(cameraPosition, topRight, topNear);
-
-        // Bottom plane
-        Point3f bottomNear = new Point3f(nearCenter.x - actualUp.x * halfHeight, nearCenter.y - actualUp.y * halfHeight,
-                                         nearCenter.z - actualUp.z * halfHeight);
-        Point3f bottomRight = new Point3f(bottomNear.x + right.x * halfWidth, bottomNear.y + right.y * halfWidth,
-                                          bottomNear.z + right.z * halfWidth);
-
-        Plane3D bottomPlane = Plane3D.fromThreePoints(cameraPosition, bottomNear, bottomRight);
+        Plane3D leftPlane = sidePlane(cameraPosition, right, forward, -1f, -tanW);
+        Plane3D rightPlane = sidePlane(cameraPosition, right, forward, 1f, -tanW);
+        Plane3D topPlane = sidePlane(cameraPosition, actualUp, forward, 1f, -tanH);
+        Plane3D bottomPlane = sidePlane(cameraPosition, actualUp, forward, -1f, -tanH);
 
         return new Frustum3D(nearPlane, farPlane, leftPlane, rightPlane, topPlane, bottomPlane);
+    }
+
+    /**
+     * The side plane through {@code camera} whose outward normal is {@code axisSign * axis + forwardCoefficient *
+     * forward}, normalized. A point inside the frustum is on its negative side.
+     */
+    private static Plane3D sidePlane(Point3f camera, Vector3f axis, Vector3f forward, float axisSign,
+                                     float forwardCoefficient) {
+        var normal = new Vector3f(axisSign * axis.x + forwardCoefficient * forward.x,
+                                  axisSign * axis.y + forwardCoefficient * forward.y,
+                                  axisSign * axis.z + forwardCoefficient * forward.z);
+        return Plane3D.fromPointAndNormal(camera, normal);
     }
 
     /**
@@ -406,28 +388,24 @@ public class Frustum3D {
 
     /** Separating-plane box test. No coordinate validation: a box may extend below zero. */
     private boolean intersectsBox(float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {
-        // Test if the AABB is completely outside any frustum plane
-        // If it is, then there's no intersection
-        Plane3D[] planes = getPlanes();
-        for (Plane3D plane : planes) {
-            // Check if all vertices of the AABB are on the positive side of the plane
-            boolean allOutside = true;
-            for (int i = 0; i < 8; i++) {
-                float x = (i & 1) == 0 ? minX : maxX;
-                float y = (i & 2) == 0 ? minY : maxY;
-                float z = (i & 4) == 0 ? minZ : maxZ;
-                Point3f vertex = new Point3f(x, y, z);
-                // Use < instead of <= to consider touching as outside
-                if (plane.distanceToPoint(vertex) < 0) {
-                    allOutside = false;
-                    break;
-                }
-            }
-            if (allOutside) {
-                return false; // AABB is completely outside this plane
-            }
-        }
-        return true; // AABB intersects the frustum
+        // The box is outside if it is completely outside any frustum plane; touching counts as outside. Per plane the
+        // corner that is furthest inside decides: all eight corners are outside exactly when that one is.
+        return !boxOutside(nearPlane, minX, minY, minZ, maxX, maxY, maxZ)
+               && !boxOutside(farPlane, minX, minY, minZ, maxX, maxY, maxZ)
+               && !boxOutside(leftPlane, minX, minY, minZ, maxX, maxY, maxZ)
+               && !boxOutside(rightPlane, minX, minY, minZ, maxX, maxY, maxZ)
+               && !boxOutside(topPlane, minX, minY, minZ, maxX, maxY, maxZ)
+               && !boxOutside(bottomPlane, minX, minY, minZ, maxX, maxY, maxZ);
+    }
+
+    private static boolean boxOutside(Plane3D plane, float minX, float minY, float minZ, float maxX, float maxY,
+                                      float maxZ) {
+        // Inside is the negative side: the corner with the smallest distance takes the low end of each axis the normal
+        // points up and the high end of each it points down.
+        float x = plane.a() > 0 ? minX : maxX;
+        float y = plane.b() > 0 ? minY : maxY;
+        float z = plane.c() > 0 ? minZ : maxZ;
+        return plane.a() * x + plane.b() * y + plane.c() * z + plane.d() >= 0;
     }
 
     /**
@@ -479,6 +457,14 @@ public class Frustum3D {
     public boolean intersects(EntityBounds bounds) {
         return intersectsBox(bounds.getMinX(), bounds.getMinY(), bounds.getMinZ(),
                              bounds.getMaxX(), bounds.getMaxY(), bounds.getMaxZ());
+    }
+
+    /**
+     * {@link #intersects(EntityBounds)} for a box given by its extremes, so a caller that unions boxes need not
+     * allocate one. Same coordinate rule: the box may extend below zero.
+     */
+    public boolean intersectsBounds(float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {
+        return intersectsBox(minX, minY, minZ, maxX, maxY, maxZ);
     }
 
     /**

@@ -91,7 +91,7 @@ Call `updateCamera` before the culling call in each frame. `nextFrame` and `getC
 
 ```java
 Frustum3D frustum = Frustum3D.createPerspective(
-    cameraPosition, lookAt, up, fovy, aspectRatio, nearDistance, farDistance);
+    cameraPosition, lookAt, up, fovy, aspectRatio, nearDistance, farDistance);  // tested: near 1e-4 to 1 of the scene size, at scales 1, 10 and 1000
 
 List<FrustumIntersection<LongEntityID, String>> visible =
     index.frustumCullVisible(frustum, cameraPosition);
@@ -135,9 +135,10 @@ cannot take the write lock, so a move that ends during a call made under the rea
 is not. The DSOC cull's result records (distance, closest point, visibility type, bounds) are the standard cull's
 records for the same entity.
 
-Limits of deferral. A deferred move does not touch the entity's dynamics, and only the newest destination is kept:
-when the move is applied the dynamics see one step from the stored position to it, so the velocity they estimate is
-the average over the whole deferral. A pending move is applied under the write lock with its check and its update
+Limits of deferral. Only the newest destination is kept, but every deferred call gives the entity's dynamics (when
+auto-dynamics is on and the entity has them) its position at the time of the call, and applying the move later gives
+them nothing: the velocity they estimate is the speed between the deferred samples, not an average over the deferral.
+A pending move is applied under the write lock with its check and its update
 inside one critical section, so a newer `updateEntity` is never overtaken by an older destination. The box tested at a
 pending destination is the entity's current box (bounds or collision shape changed while pending) translated by the
 move. `enableDSOC` takes the index's write lock for the swap (it applies the previous controller's pending moves,
@@ -204,8 +205,28 @@ while (rendering) {
 ## Threading
 
 `DsocController` and the index use the index's locks. Calls from a render thread and from an update thread can
-interleave. This document does not state a locking guarantee beyond what the code says; read `DsocController` before
-relying on one.
+interleave.
+
+An occlusion cull writes a Z-buffer, the camera matrices it projects through and an occluder count. Each cull works in
+a frame of its own: a buffer from a small pool (at most four frames at once), cleared and set to the cull's camera. The
+culler also keeps its own Z-buffer, which only its older methods use (`beginFrame`, `endFrame`, `isNodeOccluded`,
+`isEntityOccluded`, `renderOccluder`, `isTBVVisible`; for one thread at a time, and a begin-to-end span of them does not
+touch an open frame). So at most five buffers are held: 7 MB at 512 x 512 (1.4 MB each), 27 MB at 1024 x 1024, 109 MB at
+2048 x 2048. `HierarchicalOcclusionCuller.getMemoryUsage()` reports the sum of the buffers held, idle or in use. A frame's
+buffer has the size of the culler's own buffer when it is taken; buffers made at another size (after `resizeBuffers` or
+`adaptResolution`) are dropped when next taken. Occlusion culls run side by side, and a fifth waits for a frame to close.
+Standard culls use no frame. A cull takes the index's
+read lock first and then its frame, so a thread that holds the read lock or the write lock may cull, and a writer
+queued behind readers cannot block a cull (`DsocCullLockOrderTest`). The wait for a frame is not counted as the occlusion
+path's time by the auto-disable check.
+
+The camera set by `updateCamera` is one per index. Threads that cull different cameras at once call
+`index.frustumCullVisible(frustum, cameraPosition, viewMatrix, projectionMatrix)`, which takes the camera as an argument
+and leaves the index's camera alone; with DSOC off the matrices are not read. `DsocConcurrentCullTest` checks that each of
+two such threads gets the result it would get alone, and that the occlusion path (not the standard cull) answered.
+
+DSOC holds a visibility state, a TBV and an update flag per entity; all three are dropped when the entity is removed,
+inserted again or the index is cleared.
 
 ## Related
 

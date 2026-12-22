@@ -25,7 +25,14 @@ Classes in `occlusion` (names as in the source tree, 2026-12-16):
 | `DSOCAutoDisableTest` | the auto-disable path |
 | `DSOCConfigurationTest` | `DSOCConfiguration` defaults and `with...` methods |
 | `DSOCEdgeCaseTest` | edge cases |
-| `DSOCMemoryStressTest` | memory behavior under load |
+| `DSOCMemoryStressTest` | DSOC under entity churn, many frames and entities, configuration changes and eight threads: counts and bookkeeping (default build), heap bounds (`performance`) |
+| `DsocEntityStateLifecycleTest` | what DSOC keeps per entity is dropped with the entity |
+| `DsocConcurrentCullTest` | two threads culling two cameras at once |
+| `DsocCullLockOrderTest` | an occlusion cull under the index's read or write lock, with a writer and another cull queued: no cycle |
+| `DsocFramePoolTest` | the Z-buffer frames: how many cull at once, a frame returned when a cull fails to set up, the wait for a frame not charged to the auto-disable valve (one time source), memory reported as the sum of the buffers, frames following the buffer's size, the older culler methods not disturbing a frame, camera arguments with DSOC off |
+| `EntityManagerBoundsFlagTest` | every way to give an entity bounds goes through the manager, which sets the flag the standard cull reads |
+| `DsocTraversalOrderTest` | the occlusion walk goes nearest node first on every index type |
+| `StandardCullNarrowFrustumTimingTest` | what the standard cull costs on narrow frustums (`performance`) |
 | `DSOCPerformanceRegressionTest` | regression checks |
 | `DSOCZBufferAdaptationTest` | Z-buffer sizing |
 | `DSOCPerformanceTest` | performance, disabled by default |
@@ -49,7 +56,7 @@ The performance and benchmark classes are `@Disabled`. Run them as described in
 - Z-buffer sizing, through `DSOCZBufferAdaptationTest` and `HierarchicalZBuffer`.
 - Configuration defaults and validation, through `DSOCConfigurationTest`.
 - Auto-disable when DSOC costs more than it saves, through `DSOCAutoDisableTest`.
-- Memory growth under many entities, through `DSOCMemoryStressTest`.
+- Memory growth under many entities, through `DSOCMemoryStressTest` (the heap bounds are `@Tag("performance")`; the rest checks counts and runs in the default build).
 - Culling results for occluded and visible entities, through the integration tests.
 
 ## Practice

@@ -68,7 +68,11 @@ class PerformanceTagGuardTest {
         "PrismStressTest",
         "Split by Luciferase-wc18u: the wall-clock and heap-delta bounds are separate @Tag(\"performance\") "
         + "methods, and the other methods are correctness checks that stay in the default run, so the class "
-        + "cannot carry the tag.");
+        + "cannot carry the tag.",
+        "DSOCMemoryStressTest",
+        "Split by Luciferase-8znoq.71: the heap bounds (growth after a collection, buffer scaling, the run to the heap "
+        + "limit) are separate @Tag(\"performance\") methods; the other methods check counts and bookkeeping and "
+        + "carry a 60-second hang guard, so the class cannot carry the tag.");
 
     /** Fewer performance-named classes with test methods than this means the scan is not seeing the test classes. */
     private static final int MIN_CLASSES_WITH_TESTS = 30;
