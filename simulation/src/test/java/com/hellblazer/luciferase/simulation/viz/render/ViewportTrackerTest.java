@@ -525,9 +525,10 @@ class ViewportTrackerTest {
         var diff = tracker.diffViewport("client1");
 
         // Rotating camera should change visible set (either removed or added or both)
-        assertTrue(diff.removed().isEmpty() && diff.added().isEmpty() ||
-                   !diff.removed().isEmpty() || !diff.added().isEmpty(),
-            "Diff should reflect viewport change");
+        // e2's region lies 700 units along +z; the second viewport looks across, at right angles to it
+        var farRegion = regionManager.regionForPosition(512f, 512f, 800f);
+        assertTrue(diff.removed().contains(farRegion), "turning away removes the far region: " + diff.removed());
+        assertEquals(java.util.Set.of(), diff.added(), "nothing comes into view");
     }
 
     @Test
