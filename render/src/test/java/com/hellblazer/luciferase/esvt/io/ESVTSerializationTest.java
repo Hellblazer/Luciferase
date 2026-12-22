@@ -76,7 +76,7 @@ public class ESVTSerializationTest {
             nodes,
             contours,
             farPointers,
-            3, // rootType (S3)
+            6, // rootType (the cube root; the readers refuse a single-root file)
             12, // maxDepth
             60, // leafCount
             40, // internalCount
@@ -96,7 +96,7 @@ public class ESVTSerializationTest {
             nodes.clone(),
             contours.clone(),
             farPointers.clone(),
-            3,
+            6,
             12,
             60,
             40,
@@ -107,7 +107,7 @@ public class ESVTSerializationTest {
         // Create metadata
         testMetadata = new ESVTMetadata();
         testMetadata.setTetreeDepth(12);
-        testMetadata.setRootType(3);
+        testMetadata.setRootType(6);
         testMetadata.setNodeCount(100);
         testMetadata.setLeafCount(60);
         testMetadata.setInternalCount(40);
@@ -121,7 +121,7 @@ public class ESVTSerializationTest {
     }
 
     private ESVTNodeUnified createTestNode(int index) {
-        var node = new ESVTNodeUnified((byte) (index % 6));
+        var node = new ESVTNodeUnified(index == 0 ? ESVTNodeUnified.CUBE_ROOT_TYPE : (byte) (index % 6));
         node.setChildMask(0xAA); // Alternating children
         node.setLeafMask(0x55); // Alternating leaves
         node.setChildPtr(index * 8);
@@ -475,7 +475,7 @@ public class ESVTSerializationTest {
             new ESVTNodeUnified[] { createTestNode(0) },
             new int[0],
             new int[0],
-            0, 1, 1, 0, 0, new int[0]
+            6, 1, 1, 0, 0, new int[0]
         );
 
         var file = tempDir.resolve("test_single.esvt");

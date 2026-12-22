@@ -96,7 +96,7 @@ class ESVTGPUIntegrationTest {
     void testESVTDataByteBufferSerialization() throws IOException {
         // Create nodes
         var nodes = new ESVTNodeUnified[2];
-        nodes[0] = new ESVTNodeUnified((byte) 0);
+        nodes[0] = new ESVTNodeUnified(ESVTNodeUnified.CUBE_ROOT_TYPE);
         nodes[0].setValid(true);
         nodes[0].setChildMask(0b00000001);
         nodes[0].setLeafMask(0b00000001);
@@ -105,7 +105,7 @@ class ESVTGPUIntegrationTest {
         nodes[1] = new ESVTNodeUnified((byte) 0);
         nodes[1].setValid(true);
 
-        var esvtData = new ESVTData(nodes, 0, 1, 1, 1);
+        var esvtData = new ESVTData(nodes, ESVTNodeUnified.CUBE_ROOT_TYPE, 1, 1, 1);
 
         // Verify node-only GPU buffer is still intact
         ByteBuffer buffer = esvtData.toByteBuffer();
