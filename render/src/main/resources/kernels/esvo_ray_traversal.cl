@@ -94,6 +94,9 @@ uint getChildIndex(float3 pos, float3 center) {
 #define RAY_HIT        1.0f
 // The traversal stack was too small for the tree: the ray is reported as a miss and flagged. The host counts these.
 #define RAY_OVERFLOW   2.0f
+// The ray met a child index the tree does not have (not a node of octree[], or an entry farPointers[] lacks): the ray is
+// reported as a miss and flagged, and nothing is read from beyond the buffers. The host counts these.
+#define RAY_INVALID    3.0f
 
 // One frame per level of the tree on the path from the root: the node, where its cell is, and the children of it
 // that the ray has not been through yet. The stack is as deep as the tree is, not as wide as it branches.
@@ -127,7 +130,9 @@ __kernel void traverseOctree(
     const uint maxDepth,
     const float3 sceneMin,
     const float3 sceneMax,
-    __global float4* normals)     // xyz = normal of the nearest face of the voxel, w = RAY_MISS / RAY_HIT / RAY_OVERFLOW
+    __global float4* normals,     // xyz = normal of the nearest face of the voxel, w = RAY_MISS / RAY_HIT / RAY_OVERFLOW / RAY_INVALID
+    const uint nodeCount,         // nodes in octree[]
+    const uint farCount)          // entries in farPointers[]
 {
     int gid = get_global_id(0);
     Ray ray = loadRayFromBuffer(rays, gid);
@@ -149,6 +154,7 @@ __kernel void traverseOctree(
     Frame stack[MAX_TRAVERSAL_DEPTH];
     int stackPtr = 0;
     bool overflowed = false;
+    bool invalid = false;     // an index the tree does not have: nothing is read from beyond octree[] or farPointers[]
 
     float closestHit = ray.tMax;
     bool found = false;
@@ -166,6 +172,10 @@ __kernel void traverseOctree(
     while (true) {
         if (entering) {
             entering = false;
+            if (nodeIdx >= nodeCount) {
+                invalid = true;
+                break;
+            }
             OctreeNode node = octree[nodeIdx];
             uint childMask = (node.childDescriptor >> 8) & 0xFF;
 
@@ -199,6 +209,10 @@ __kernel void traverseOctree(
                 uint rawChildPtr = (node.childDescriptor >> 17) & 0x3FFF;
                 uint base;
                 if (node.childDescriptor & FAR_FLAG_BIT) {
+                    if (rawChildPtr >= farCount) {
+                        invalid = true;
+                        break;
+                    }
                     base = nodeIdx + (uint) farPointers[rawChildPtr];
                 } else {
                     base = nodeIdx + rawChildPtr;
@@ -255,6 +269,10 @@ __kernel void traverseOctree(
 
     if (overflowed) {
         normals[gid] = (float4)(0.0f, 0.0f, 0.0f, RAY_OVERFLOW);
+        return;
+    }
+    if (invalid) {
+        normals[gid] = (float4)(0.0f, 0.0f, 0.0f, RAY_INVALID);
         return;
     }
     if (found) {

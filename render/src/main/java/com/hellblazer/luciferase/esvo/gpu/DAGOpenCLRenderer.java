@@ -66,6 +66,8 @@ public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, D
     private long clChildPointersBuffer; // The node indices the children of a node are read from (absolute addressing)
     private int nodeCount; // Number of nodes in DAG (for kernel arg2)
     private int overflowedRays;
+    private int invalidRays;
+    private int uploadedChildPointerCount;
 
     // Scene bounds derived from coordinate space (ESVO uses [0,1] normalized coordinates)
     private static final CoordinateSpace COORD_SPACE = CoordinateSpace.UNIT_CUBE;
@@ -449,6 +451,14 @@ public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, D
     }
 
     @Override
+    protected void validateData(DAGOctreeData data) {
+        var problem = KernelTreeCheck.problem(data);
+        if (problem != null) {
+            throw new IllegalArgumentException("The OpenCL kernel cannot walk this DAG: " + problem);
+        }
+    }
+
+    @Override
     protected void uploadDataBuffers(DAGOctreeData data) {
         // Validate absolute addressing. Defensive: currently unreachable via the type contract —
         // DAGOctreeData.getAddressingMode() defaults to ABSOLUTE and no implementation overrides it
@@ -491,6 +501,7 @@ public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, D
         // Luciferase-r8jrw). A tree of one node has no entries; OpenCL refuses a buffer of no bytes, so a stub stands in.
         var childPointers = data.getFarPointers();
         int entries = childPointers == null ? 0 : childPointers.length;
+        uploadedChildPointerCount = entries;
         var pointerData = memAlloc(Math.max(1, entries) * Integer.BYTES);
         pointerData.order(ByteOrder.nativeOrder());
         try {
@@ -578,6 +589,7 @@ public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, D
             // Batch kernel: raysPerItem then results
             activeKernel.setIntArg(5, raysPerItem);            // arg5: raysPerItem
             activeKernel.setBufferArg(6, resultBuffer, ComputeKernel.BufferAccess.WRITE); // arg6: results
+            activeKernel.setIntArg(7, uploadedChildPointerCount);   // arg7: entries of the child-pointer table
 
             // Adjust global work size for batch kernel
             int workItems = (rayCount + raysPerItem - 1) / raysPerItem;
@@ -586,6 +598,7 @@ public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, D
         } else {
             // Single-ray kernel
             activeKernel.setBufferArg(5, resultBuffer, ComputeKernel.BufferAccess.WRITE); // arg5: results
+            activeKernel.setIntArg(6, uploadedChildPointerCount);   // arg6: entries of the child-pointer table
 
             long adjustedGlobal = ((rayCount + LOCAL_WORK_SIZE - 1) / LOCAL_WORK_SIZE) * LOCAL_WORK_SIZE;
             activeKernel.execute((int) adjustedGlobal, 1, 1, LOCAL_WORK_SIZE, 1, 1);
@@ -682,18 +695,30 @@ public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, D
 
     @Override
     protected void readTypeSpecificResults() {
-        // The result of a ray is the hit point and the distance: -1 for a miss, -2 for a ray that ran out of stack
-        int overflowed = 0;
+        // The result of a ray is the hit point and the distance: -1 for a miss, -2 for a ray that ran out of stack, -3 for a ray that met an index the DAG does not have
+        int overflowed = 0, invalid = 0;
         for (int i = 0; i < rayCount; i++) {
-            if (cpuResultBuffer.get(i * RESULT_SIZE_FLOATS + 3) == -2.0f) {
+            float distance = cpuResultBuffer.get(i * RESULT_SIZE_FLOATS + 3);
+            if (distance == -2.0f) {
                 overflowed++;
+            } else if (distance == -3.0f) {
+                invalid++;
             }
         }
         overflowedRays = overflowed;
+        invalidRays = invalid;
+        if (invalid > 0) {
+            log.error("{} of {} rays met a child index the DAG does not have; those rays show no hit", invalid, rayCount);
+        }
         if (overflowed > 0) {
             log.error("{} of {} rays ran out of traversal stack: the DAG is deeper than MAX_TRAVERSAL_DEPTH; those rays show no hit",
                       overflowed, rayCount);
         }
+    }
+
+    /** How many rays of the last frame met a child that is no node or a child-pointer entry the table lacks: 0 for a DAG this renderer accepted. */
+    public int invalidRays() {
+        return invalidRays;
     }
 
     /** How many rays of the last frame the kernel gave up on because its stack was too small for the tree. */
@@ -702,7 +727,7 @@ public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, D
     }
 
     /**
-     * The hit results of the last frame, 4 floats per ray: hit point and distance (-1 for a miss, -2 for a stack overflow).
+     * The hit results of the last frame, 4 floats per ray: hit point and distance (-1 for a miss, -2 for a stack overflow, -3 for an index the DAG does not have).
      * <p><b>For testing only.</b>
      */
     public java.nio.FloatBuffer getResultBufferForTesting() {

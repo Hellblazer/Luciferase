@@ -79,6 +79,7 @@ typedef struct {
     uint nodeIndex;          // Index of hit node
     uint iterations;         // Traversal iterations (for profiling)
     int overflow;            // Stream A: 1 = stack overflow occurred (depth limit reached)
+    int invalid;             // 1 = the ray met a child that is no node, or a child-pointer entry the table lacks
 } IntersectionResult;
 
 // ==================== Utility Functions ====================
@@ -228,12 +229,14 @@ typedef struct {
  * nodeCache: Shared memory cache for frequently accessed nodes (can be NULL)
  * childPointers: Array of node indices the children of a node are read from
  * nodeCount: Total number of nodes
+ * childPointerCount: Entries in childPointers; an entry beyond it, or a child that is no node, flags the ray
  */
 IntersectionResult traverseDAG(
     __global const DAGNode* nodePool,
     __local CacheEntry* nodeCache,
     __global const uint* childPointers,
     uint nodeCount,
+    uint childPointerCount,
     Ray ray
 ) {
     IntersectionResult result;
@@ -242,6 +245,7 @@ IntersectionResult traverseDAG(
     result.iterations = 0;
     result.nodeIndex = 0;
     result.overflow = 0;  // Stream A: No overflow initially
+    result.invalid = 0;
     result.normal = (float3)(0.0f, 1.0f, 0.0f);
     result.voxelValue = 0;
 
@@ -273,10 +277,10 @@ IntersectionResult traverseDAG(
             entering = false;
             result.iterations++;
             if (nodeIdx >= nodeCount) {
-                // a child that is no node: nothing here
-                if (stackPtr == 0) {
-                    break;
-                }
+                // a child that is no node: the ray is flagged, not read from beyond the buffer
+                result.hit = 0;
+                result.invalid = 1;
+                break;
             } else {
                 // Load node - Stream A: Use cached access if cache available
                 DAGNode node = (nodeCache != NULL)
@@ -351,7 +355,14 @@ IntersectionResult traverseDAG(
         }
         stack[top].pending &= ~(1u << best);
 
-        nodeIdx = childPointers[stack[top].childPtr + popcount(stack[top].childMask & ((1u << best) - 1u))];
+        uint entry = stack[top].childPtr + popcount(stack[top].childMask & ((1u << best) - 1u));
+        if (entry >= childPointerCount) {
+            // an entry the child-pointer table does not have
+            result.hit = 0;
+            result.invalid = 1;
+            break;
+        }
+        nodeIdx = childPointers[entry];
         scale = stack[top].scale + 1;
         cellMin = stack[top].pos + (float3)((best & 1) ? side : 0.0f, (best & 2) ? side : 0.0f, (best & 4) ? side : 0.0f);
         cellEntry = bestEntry;
@@ -379,10 +390,12 @@ Ray loadRay(__global const float* rays, uint index) {
 }
 
 // The host reads 4 floats per ray: the hit point and the distance. A miss has distance -1; a ray that ran out of
-// stack has distance -2 (the host counts those).
+// stack has distance -2, and a ray that met an index the tree does not have -3 (the host counts those).
 void storeResult(__global float4* results, uint index, Ray ray, IntersectionResult result) {
     if (result.overflow != 0) {
         results[index] = (float4)(0.0f, 0.0f, 0.0f, -2.0f);
+    } else if (result.invalid != 0) {
+        results[index] = (float4)(0.0f, 0.0f, 0.0f, -3.0f);
     } else if (result.hit != 0) {
         float3 p = ray.origin + ray.direction * result.t;
         results[index] = (float4)(p.x, p.y, p.z, result.t);
@@ -407,7 +420,8 @@ __kernel void rayTraverseDAG(
     __global const float* rays,
     const uint rayCount,
 
-    __global float4* results
+    __global float4* results,
+    const uint childPointerCount
 ) {
     // Stream A: Allocate shared memory cache for this workgroup
     __local CacheEntry nodeCache[CACHE_SIZE];
@@ -434,7 +448,7 @@ __kernel void rayTraverseDAG(
     Ray ray = loadRay(rays, gid);
 
     // Traverse DAG with shared memory cache
-    IntersectionResult result = traverseDAG(nodePool, nodeCache, childPointers, nodeCount, ray);
+    IntersectionResult result = traverseDAG(nodePool, nodeCache, childPointers, nodeCount, childPointerCount, ray);
 
     // Store result
     storeResult(results, gid, ray, result);
@@ -453,7 +467,8 @@ __kernel void rayTraverseDAGBatch(
     const uint rayCount,
     const uint raysPerItem,
 
-    __global float4* results
+    __global float4* results,
+    const uint childPointerCount
 ) {
     // Stream A: Allocate shared memory cache for this workgroup
     __local CacheEntry nodeCache[CACHE_SIZE];
@@ -475,7 +490,7 @@ __kernel void rayTraverseDAGBatch(
 
     for (uint i = rayStart; i < rayEnd; i++) {
         Ray ray = loadRay(rays, i);
-        IntersectionResult result = traverseDAG(nodePool, nodeCache, childPointers, nodeCount, ray);
+        IntersectionResult result = traverseDAG(nodePool, nodeCache, childPointers, nodeCount, childPointerCount, ray);
         storeResult(results, i, ray, result);
     }
 }

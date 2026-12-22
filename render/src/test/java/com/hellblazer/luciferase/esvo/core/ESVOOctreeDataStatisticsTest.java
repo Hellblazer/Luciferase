@@ -63,4 +63,36 @@ class ESVOOctreeDataStatisticsTest {
         none.updateStatistics();
         assertEquals(0, none.maxDepth());
     }
+
+    /**
+     * A tree the walk cannot follow all of: the depth is that of the part it can follow, and the data says so (a warning
+     * naming the slots that lead nowhere), not a quiet 0 or a guess.
+     */
+    @Test
+    void aTreeTheWalkCannotFollowReportsWhatItFollowedAndWhatItDidNot() {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(ESVOOctreeData.class);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            var broken = new ESVOOctreeData(1 << 10);
+            broken.setNode(0, new ESVONodeUnified((byte) 0, (byte) 3, false, 1, (byte) 0, 0));    // children at 1 and 2: there is no 2
+            broken.setNode(1, new ESVONodeUnified((byte) 0, (byte) 1, false, 5, (byte) 0, 0));    // and 1 leads to 6, which is no node either
+            broken.updateStatistics();
+            assertEquals(1, broken.maxDepth(), "the depth of what the walk reaches: the root and node 1");
+            var warning = appender.list.stream().map(e -> e.getFormattedMessage()).filter(m -> m.contains("lead to no node")).findFirst();
+            assertTrue(warning.isPresent(), "the data says what it could not follow");
+            assertTrue(warning.get().contains("2 child slots"), warning.get());
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    @Test
+    void aTreeWithNodesAndNoRootThrowsInsteadOfReportingDepthZero() {
+        var data = new ESVOOctreeData(1 << 10);
+        data.setNode(3, new ESVONodeUnified((byte) 0xFF, (byte) 0, false, 0, (byte) 0, 0));
+        var thrown = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, data::updateStatistics);
+        assertTrue(thrown.getMessage().contains("no node 0"), thrown.getMessage());
+    }
 }

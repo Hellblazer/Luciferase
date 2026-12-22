@@ -101,7 +101,7 @@ class DAGOpenCLRendererBuilderTreeTest {
                     if (readerHits < 100) {
                         failures.add(where + ": only " + readerHits + " reader hits");
                     }
-                    if (readerHits - agreed > Math.max(8, (int) Math.ceil(0.001 * readerHits)) || kernelOnly > Math.max(8, (int) Math.ceil(0.001 * readerHits))) {
+                    if (readerHits != agreed || kernelOnly != 0) {
                         failures.add(where + ": kernel lights " + agreed + " of " + readerHits + " reader hits and " + kernelOnly + " more");
                     }
                     if (point > 2e-3f || distance > 2e-2f) {
@@ -117,5 +117,89 @@ class DAGOpenCLRendererBuilderTreeTest {
                           views, worstPixels, worstPoint, worstDistance, overflowed);
         assertTrue(failures.isEmpty(), String.join("; ", failures));
         assertEquals(0, overflowed);
+    }
+
+    /** A chain of {@code length} nodes below the root, one child in slot 0 each, the last a voxel. */
+    private static ESVOOctreeData chain(int length) {
+        var data = new ESVOOctreeData(1 << 16);
+        for (int i = 0; i < length; i++) {
+            data.setNode(i, new com.hellblazer.luciferase.esvo.core.ESVONodeUnified((byte) 0, (byte) 1, false, 1, (byte) 0, 0));
+        }
+        data.setNode(length, new com.hellblazer.luciferase.esvo.core.ESVONodeUnified((byte) 0xFF, (byte) 0, false, 0, (byte) 0, 0));
+        data.updateStatistics();
+        return data;
+    }
+
+    /** The DAG with its child-pointer table (getFarPointers) replaced. */
+    private static com.hellblazer.luciferase.esvo.dag.DAGOctreeData withPointers(com.hellblazer.luciferase.esvo.dag.DAGOctreeData dag, int[] pointers) {
+        return (com.hellblazer.luciferase.esvo.dag.DAGOctreeData) java.lang.reflect.Proxy.newProxyInstance(
+        DAGOpenCLRendererBuilderTreeTest.class.getClassLoader(), new Class<?>[] {com.hellblazer.luciferase.esvo.dag.DAGOctreeData.class},
+        (proxy, method, args) -> {
+            if (method.getName().equals("getFarPointers")) {
+                return pointers;
+            }
+            try {
+                return method.invoke(dag, args);
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                throw e.getCause();
+            }
+        });
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true", disabledReason = "needs an OpenCL device; set RUN_GPU_TESTS=true")
+    void aDagTheKernelCannotWalkIsRefusedAtUpload() throws Exception {
+        if (!DAGOpenCLRenderer.isOpenCLAvailable()) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(false, "no OpenCL device");
+        }
+        var good = DAGBuilder.from(tree(ContourFixtures.block(8, 24, 8, 24, 8, 24), 5)).build();
+        try (var renderer = new DAGOpenCLRenderer(SIZE, SIZE)) {
+            renderer.initialize();
+            renderer.uploadData(good);
+            var deep = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                                                                     () -> renderer.uploadData(DAGBuilder.from(chain(24)).build()));
+            assertTrue(deep.getMessage().contains("24 levels"), deep.getMessage());
+            var table = good.getFarPointers().clone();
+            table[1] = good.nodeCount() + 3;
+            var edge = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                                                                     () -> renderer.uploadData(withPointers(good, table)));
+            assertTrue(edge.getMessage().contains("leads to node"), edge.getMessage());
+        }
+    }
+
+    /**
+     * The kernel reads nothing outside the child-pointer table or the node pool: a child that is no node and an entry the
+     * table lacks flag the ray (distance -3) and show no hit. The host refuses such a DAG, so the test reaches the upload
+     * below the check.
+     */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true", disabledReason = "needs an OpenCL device; set RUN_GPU_TESTS=true")
+    void theKernelFlagsAnIndexTheDagDoesNotHave() throws Exception {
+        if (!DAGOpenCLRenderer.isOpenCLAvailable()) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(false, "no OpenCL device");
+        }
+        var good = DAGBuilder.from(tree(ContourFixtures.block(8, 24, 8, 24, 8, 24), 5)).build();
+        var outside = good.getFarPointers().clone();
+        java.util.Arrays.fill(outside, good.nodeCount() + 9);                       // every child is a node the DAG does not have
+        var upload = DAGOpenCLRenderer.class.getDeclaredMethod("uploadDataBuffers", com.hellblazer.luciferase.esvo.dag.DAGOctreeData.class);
+        upload.setAccessible(true);
+        for (var dag : java.util.List.of(withPointers(good, outside), withPointers(good, new int[0]))) {
+            try (var renderer = new DAGOpenCLRenderer(32, 32)) {
+                renderer.initialize();
+                upload.invoke(renderer, dag);
+                renderer.renderFrame(new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(0.5f, 0.5f, 0.5f), 40.0f);
+                var results = renderer.getResultBufferForTesting();
+                int lit = 0;
+                for (int i = 0; i < 32 * 32; i++) {
+                    float d = results.get(i * 4 + 3);
+                    lit += d >= 0 ? 1 : 0;
+                }
+                System.out.printf("OPENCL_DAG_PARITY invalid index: invalid rays %d, overflowed %d, lit %d%n", renderer.invalidRays(),
+                                  renderer.overflowedRays(), lit);
+                assertTrue(renderer.invalidRays() > 100, "the rays that go into the cube are flagged: " + renderer.invalidRays());
+                assertEquals(0, renderer.overflowedRays());
+                assertEquals(0, lit, "no ray of this DAG reaches a voxel, so none shows a hit");
+            }
+        }
     }
 }

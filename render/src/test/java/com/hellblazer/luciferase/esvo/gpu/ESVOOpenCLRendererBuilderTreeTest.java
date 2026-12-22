@@ -135,7 +135,7 @@ class ESVOOpenCLRendererBuilderTreeTest {
     }
 
     /**
-     * Two of the three components of the cell-relative hit point are as large as each other (within 0.002 voxel): the
+     * Two of the three components of the cell-relative hit point are as large as each other (within 1e-4 voxel): the
      * normal is the face the point is nearest to, and a float rounding picks either of the two.
      */
     private static boolean tied(ESVOResult reader, int depth) {
@@ -144,7 +144,7 @@ class ESVOOpenCLRendererBuilderTreeTest {
               cz = (float) (Math.floor(reader.z / cell) + 0.5) * cell;
         float[] a = { Math.abs(reader.x - cx), Math.abs(reader.y - cy), Math.abs(reader.z - cz) };
         java.util.Arrays.sort(a);
-        return a[2] - a[1] < 0.002f * cell;
+        return a[2] - a[1] < 1e-4f * cell;
     }
 
     /** What the kernel did on one view, against the reader. */
@@ -208,7 +208,6 @@ class ESVOOpenCLRendererBuilderTreeTest {
                 for (var eye : cameras) {
                     renderer.renderFrame(eye, new Vector3f(0.5f, 0.5f, 0.5f), 40.0f);
                     var view = compare(renderer, tree, scene.depth(), size);
-                    int allowed = Math.max(8, (int) Math.ceil(0.001 * view.readerHits()));
                     System.out.printf("OPENCL_BUILDER_PARITY %s depth %d nodes %d far pointers %d eye %s: reader hits %d, kernel agreed %d, "
                                       + "kernel-only %d, worst point %.2e, worst distance %.2e, normal mismatches %d (ties %d), overflowed %d%n",
                                       scene.name(), scene.depth(), data.getNodeCount(), data.getFarPointers().length, eye,
@@ -224,7 +223,8 @@ class ESVOOpenCLRendererBuilderTreeTest {
                     if (view.readerHits() < 100) {
                         failures.add(where + ": only " + view.readerHits() + " reader hits");
                     }
-                    if (view.readerHits() - view.agreed() > allowed || view.kernelOnly() > allowed) {
+                    // none missed and none extra: 0 is what the kernel measures on every view of every scene
+                    if (view.readerHits() != view.agreed() || view.kernelOnly() != 0) {
                         failures.add(where + ": kernel lights " + view.agreed() + " of " + view.readerHits() + " reader hits and "
                                      + view.kernelOnly() + " more");
                     }
@@ -339,6 +339,90 @@ class ESVOOpenCLRendererBuilderTreeTest {
             assertEquals(view.readerHits(), view.agreed(), "the kernel lights the pixels the reader hits");
             assertEquals(0, view.kernelOnly());
             assertEquals(0, view.normalMismatches());
+        }
+    }
+
+    /** A chain of {@code length} nodes below the root, one child in slot 0 each, the last a voxel. */
+    private static ESVOOctreeData chain(int length) {
+        var data = new ESVOOctreeData(1 << 16);
+        for (int i = 0; i < length; i++) {
+            data.setNode(i, new ESVONodeUnified((byte) 0, (byte) 1, false, 1, (byte) 0, 0));
+        }
+        data.setNode(length, new ESVONodeUnified((byte) 0xFF, (byte) 0, false, 0, (byte) 0, 0));
+        data.updateStatistics();
+        return data;
+    }
+
+    /** A tree the kernel cannot walk is refused when it is uploaded, with the reason, and the last upload is left as it was. */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true", disabledReason = "needs an OpenCL device; set RUN_GPU_TESTS=true")
+    void aTreeTheKernelCannotWalkIsRefusedAtUpload() throws Exception {
+        if (!ESVOOpenCLRenderer.isOpenCLAvailable()) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(false, "no OpenCL device");
+        }
+        var good = build(8, 24, 5);
+        try (var renderer = new ESVOOpenCLRenderer(32, 32)) {
+            renderer.initialize();
+            renderer.uploadData(good);
+            var deep = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> renderer.uploadData(chain(30)));
+            assertTrue(deep.getMessage().contains("30 levels"), deep.getMessage());
+
+            var bad = new ESVOOctreeData(64);
+            bad.setNode(0, new ESVONodeUnified((byte) 0, (byte) 3, false, 1, (byte) 0, 0));      // children at 1 and 2
+            bad.setNode(1, new ESVONodeUnified((byte) 0xFF, (byte) 0, false, 0, (byte) 0, 0));   // there is no node 2
+            var edge = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> renderer.uploadData(bad));
+            assertTrue(edge.getMessage().contains("lead to no node"), edge.getMessage());
+
+            renderer.renderFrame(new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(0.5f, 0.5f, 0.5f), 40.0f);
+            var view = compare(renderer, ESVOTraversal.Tree.of(good), 5, 32);
+            assertTrue(view.readerHits() > 100 && view.agreed() == view.readerHits(), "the tree uploaded before the refusals is still the one drawn");
+        }
+    }
+
+    /**
+     * The kernel reads nothing outside {@code octree[]} and {@code farPointers[]}: a child that is no node and a far entry
+     * the table lacks flag the ray (status 3) and show no hit. The host refuses such a tree, so the test reaches the
+     * upload below the check, with the counts the check would have refused.
+     */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true", disabledReason = "needs an OpenCL device; set RUN_GPU_TESTS=true")
+    void theKernelFlagsAnIndexTheTreeDoesNotHave() throws Exception {
+        if (!ESVOOpenCLRenderer.isOpenCLAvailable()) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(false, "no OpenCL device");
+        }
+        var noChild = new ESVOOctreeData(64);
+        noChild.setNode(0, new ESVONodeUnified((byte) 0, (byte) 3, false, 1, (byte) 0, 0));      // children at 1 and 2, there is no node 2
+        noChild.setNode(1, new ESVONodeUnified((byte) 0xFF, (byte) 0, false, 0, (byte) 0, 0));
+        var noEntry = new ESVOOctreeData(64);
+        noEntry.setNode(0, new ESVONodeUnified((byte) 0, (byte) 1, true, 5, (byte) 0, 0));       // far entry 5 of a table of none
+        noEntry.setNode(1, new ESVONodeUnified((byte) 0xFF, (byte) 0, false, 0, (byte) 0, 0));
+        var upload = ESVOOpenCLRenderer.class.getDeclaredMethod("uploadDataBuffers", ESVOOctreeData.class);
+        upload.setAccessible(true);
+        var nodeCount = AbstractOpenCLRenderer.class.getDeclaredField("nodeCount");
+        var maxDepth = AbstractOpenCLRenderer.class.getDeclaredField("maxDepth");
+        nodeCount.setAccessible(true);
+        maxDepth.setAccessible(true);
+        for (var data : List.of(noChild, noEntry)) {
+            try (var renderer = new ESVOOpenCLRenderer(32, 32)) {
+                renderer.initialize();
+                nodeCount.setInt(renderer, data.getNodeCount());
+                maxDepth.setInt(renderer, 5);
+                upload.invoke(renderer, data);
+                renderer.renderFrame(new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(0.5f, 0.5f, 0.5f), 40.0f);
+                int litFlagged = 0, lit = 0;
+                var image = renderer.getOutputImage();
+                var normals = renderer.getNormalBufferForTesting();
+                for (int i = 0; i < 32 * 32; i++) {
+                    boolean background = (image.get(i * 4) & 0xFF) == 20 && (image.get(i * 4 + 1) & 0xFF) == 20 && (image.get(i * 4 + 2) & 0xFF) == 30;
+                    lit += background ? 0 : 1;
+                    litFlagged += !background && normals.get(i * 4 + 3) == 3.0f ? 1 : 0;
+                }
+                System.out.printf("OPENCL_BUILDER_PARITY invalid index: invalid rays %d, overflowed %d, lit %d, lit and flagged %d%n",
+                                  renderer.invalidRays(), renderer.overflowedRays(), lit, litFlagged);
+                assertTrue(renderer.invalidRays() > 100, "the rays that go into the cube are flagged: " + renderer.invalidRays());
+                assertEquals(0, renderer.overflowedRays());
+                assertEquals(0, litFlagged, "a flagged ray shows no hit");
+            }
         }
     }
 }

@@ -68,10 +68,13 @@ public final class ESVOOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUni
     // Normal of the voxel face a ray hit and the status of the ray (see RAY_* in esvo_ray_traversal.cl)
     private static final int NORMAL_SIZE_FLOATS = 4;
     private static final float RAY_OVERFLOW = 2.0f;
+    private static final float RAY_INVALID = 3.0f;
     private OpenCLBuffer normalBuffer;
     private FloatBuffer cpuNormalBuffer;
     private final float[] normalData = new float[NORMAL_SIZE_FLOATS];
     private int overflowedRays;
+    private int invalidRays;
+    private int uploadedFarCount;
 
     // Scene bounds derived from coordinate space (ESVO now uses [0,1] normalized coordinates)
     private static final CoordinateSpace COORD_SPACE = CoordinateSpace.UNIT_CUBE;
@@ -130,7 +133,7 @@ public final class ESVOOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUni
 
     /**
      * The normals of the last frame, 4 floats per ray: the normal of the face of the voxel the ray hit and the status
-     * of the ray (0 miss, 1 hit, 2 the traversal stack was too small).
+     * of the ray (0 miss, 1 hit, 2 the traversal stack was too small, 3 the ray met an index the tree does not have).
      * <p><b>For testing only.</b>
      */
     public FloatBuffer getNormalBufferForTesting() {
@@ -145,6 +148,22 @@ public final class ESVOOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUni
      */
     public int overflowedRays() {
         return overflowedRays;
+    }
+
+    /**
+     * How many rays of the last frame met an index the tree does not have (a child that is no node, a far-pointer entry
+     * the table lacks): the kernel flags them and they show no hit. 0 for a tree this renderer accepted.
+     */
+    public int invalidRays() {
+        return invalidRays;
+    }
+
+    @Override
+    protected void validateData(ESVOOctreeData data) {
+        var problem = KernelTreeCheck.problem(data);
+        if (problem != null) {
+            throw new IllegalArgumentException("The OpenCL kernel cannot walk this tree: " + problem);
+        }
     }
 
     @Override
@@ -174,6 +193,7 @@ public final class ESVOOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUni
 
         // Upload far-pointer table (kernel always receives the buffer; may be empty)
         var farPointers = data.getFarPointers();
+        uploadedFarCount = farPointers == null ? 0 : farPointers.length;
         if (farPointers != null && farPointers.length > 0) {
             log.debug("Uploading {} far pointer(s) to GPU", farPointers.length);
             var fpData = memAlloc(farPointers.length * Integer.BYTES);
@@ -251,6 +271,11 @@ public final class ESVOOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUni
 
         // arg 7: normal and status of each ray (write)
         kernel.setBufferArg(7, normalBuffer, ComputeKernel.BufferAccess.WRITE);
+
+        // args 8, 9: the sizes of the node buffer and the far-pointer table, so the kernel reads nothing outside them
+        // (a tree of no node is uploaded as one node of zeros)
+        kernel.setIntArg(8, Math.max(1, nodeCount));
+        kernel.setIntArg(9, uploadedFarCount);
     }
 
     @Override
@@ -258,13 +283,20 @@ public final class ESVOOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUni
         cpuNormalBuffer.clear();
         normalBuffer.download(cpuNormalBuffer);
         cpuNormalBuffer.rewind();
-        int overflowed = 0;
+        int overflowed = 0, invalid = 0;
         for (int i = 0; i < rayCount; i++) {
-            if (cpuNormalBuffer.get(i * NORMAL_SIZE_FLOATS + 3) == RAY_OVERFLOW) {
+            float status = cpuNormalBuffer.get(i * NORMAL_SIZE_FLOATS + 3);
+            if (status == RAY_OVERFLOW) {
                 overflowed++;
+            } else if (status == RAY_INVALID) {
+                invalid++;
             }
         }
         overflowedRays = overflowed;
+        invalidRays = invalid;
+        if (invalid > 0) {
+            log.error("{} of {} rays met a child index that is no node of the tree; those rays show no hit", invalid, rayCount);
+        }
         if (overflowed > 0) {
             log.error("{} of {} rays ran out of traversal stack: the tree is deeper than MAX_TRAVERSAL_DEPTH; those rays show no hit",
                       overflowed, rayCount);
