@@ -1,5 +1,7 @@
 package com.hellblazer.luciferase.simulation.viz.render.protocol;
 
+import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
+import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
 import com.hellblazer.luciferase.esvo.core.OctreeBuilder;
 import com.hellblazer.luciferase.esvt.builder.ESVTBuilder;
 import com.hellblazer.luciferase.geometry.Point3i;
@@ -22,6 +24,7 @@ import java.util.function.IntFunction;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -41,9 +44,13 @@ class ViewerReadersTreeTest {
 
     static boolean nodeIsAvailable() {
         try {
-            var process = new ProcessBuilder("node", "--version").redirectErrorStream(true).start();
-            process.getInputStream().readAllBytes();
-            return process.waitFor(30, TimeUnit.SECONDS) && process.exitValue() == 0;
+            var process = new ProcessBuilder("node", "--version").redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+            if (!process.waitFor(30, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return false;
+            }
+            return process.exitValue() == 0;
         } catch (IOException | InterruptedException e) {
             return false;
         }
@@ -94,20 +101,53 @@ class ViewerReadersTreeTest {
         try (var builder = new OctreeBuilder(depth)) {
             var data = builder.buildFromVoxels(voxels, depth);
             assertEquals(expectFar, data.getFarPointers().length > 0, name + ": far pointers in the tree");
-            writeFrame(dir, name, RegionBuilder.BuildType.ESVO, SerializationUtils.serializeESVO(data));
-            var indices = data.getNodeIndices();
-            var json = new StringBuilder("{\"format\":\"esvo\",\"depth\":").append(depth)
-                .append(",\"farPointers\":").append(ints(data.getFarPointers()))
-                .append(",\"nodes\":").append(array(indices.length, i -> {
-                    var node = data.getNode(indices[i]);
-                    return "[" + node.getChildDescriptor() + "," + node.getContourDescriptor() + "]";
-                }))
-                .append(",\"voxels\":").append(array(voxels.size(), i -> {
-                    var v = voxels.get(i);
-                    return "[" + v.x + "," + v.y + "," + v.z + "]";
-                })).append('}');
-            Files.writeString(dir.resolve(name + ".json"), json);
+            writeEsvoCase(dir, name, data, voxels, depth);
         }
+    }
+
+    /**
+     * A tree whose root points, without the far flag, to a child 16383 nodes on: the largest offset the 14-bit pointer
+     * holds (Luciferase-r8jrw). The builder never lays out a tree like that (it places a child just after its parent, or
+     * uses a far pointer), so the nodes in between are empty and invalid. One voxel, (0,0,0) of a tree of depth 2, below it.
+     */
+    private static void esvoEdgeCase(Path dir, String name) throws IOException {
+        int far = 16383;
+        var data = new ESVOOctreeData(1 << 20);
+        for (int i = 0; i <= far; i++) {
+            data.setNode(i, new ESVONodeUnified());
+        }
+        var root = new ESVONodeUnified();
+        root.setValid(true);
+        root.setChildMask(0b1);
+        root.setLeafMask(0);
+        root.setChildPtr(far);
+        data.setNode(0, root);
+        var child = new ESVONodeUnified();
+        child.setValid(true);
+        child.setChildMask(0b1);
+        child.setLeafMask(0b1);
+        child.setChildPtr(0);
+        data.setNode(far, child);
+        data.setMaxDepth(2);
+        assertEquals(far, root.getChildPtr(), "the pointer holds 16383");
+        assertFalse(root.isFar(), "and is not a far pointer");
+        writeEsvoCase(dir, name, data, List.of(new Point3i(0, 0, 0)), 2);
+    }
+
+    private static void writeEsvoCase(Path dir, String name, ESVOOctreeData data, List<Point3i> voxels, int depth) throws IOException {
+        writeFrame(dir, name, RegionBuilder.BuildType.ESVO, SerializationUtils.serializeESVO(data));
+        var indices = data.getNodeIndices();
+        var json = new StringBuilder("{\"format\":\"esvo\",\"depth\":").append(depth)
+            .append(",\"farPointers\":").append(ints(data.getFarPointers()))
+            .append(",\"nodes\":").append(array(indices.length, i -> {
+                var node = data.getNode(indices[i]);
+                return "[" + node.getChildDescriptor() + "," + node.getContourDescriptor() + "]";
+            }))
+            .append(",\"voxels\":").append(array(voxels.size(), i -> {
+                var v = voxels.get(i);
+                return "[" + v.x + "," + v.y + "," + v.z + "]";
+            })).append('}');
+        Files.writeString(dir.resolve(name + ".json"), json);
     }
 
     private static void esvtCase(Path dir, String name, List<Point3i> voxels, int depth, int grid) throws IOException {
@@ -130,18 +170,26 @@ class ViewerReadersTreeTest {
             esvoCase(dir, "esvo-block-d5", block(8, 24), 5, false);
             esvoCase(dir, "esvo-block-d6-far", block(4, 60), 6, true);
             esvoCase(dir, "esvo-scatter-d8", scatter(20000, 256, 5L), 8, true);
+            esvoEdgeCase(dir, "esvo-offset-16383");
             esvtCase(dir, "esvt-block-d5", block(8, 24), 5, 32);
             esvtCase(dir, "esvt-scatter-d6", scatter(1500, 64, 7L), 6, 64);
 
+            // Both streams go to files, so a node that fills a pipe or hangs cannot block this test: it waits with a timeout
+            var outFile = dir.resolve("node.out").toFile();
+            var errFile = dir.resolve("node.err").toFile();
             var process = new ProcessBuilder("node", SCRIPT.toAbsolutePath().toString(), WEB.toAbsolutePath().toString(), dir.toString())
-                .start();
-            var out = new String(process.getInputStream().readAllBytes());
-            var err = new String(process.getErrorStream().readAllBytes());
-            assertTrue(process.waitFor(120, TimeUnit.SECONDS), "the script did not finish");
+                .redirectOutput(outFile).redirectError(errFile).start();
+            boolean finished = process.waitFor(120, TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly().waitFor(10, TimeUnit.SECONDS);
+            }
+            var out = Files.readString(outFile.toPath());
+            var err = Files.readString(errFile.toPath());
+            assertTrue(finished, "the script did not finish in 120 seconds: " + err);
             assertEquals(0, process.exitValue(), "node: " + err);
             var lines = out.lines().filter(l -> l.startsWith("{")).collect(Collectors.toList());
             lines.forEach(l -> System.out.println("VIEWER_READERS " + l));
-            assertEquals(5, lines.size(), "one result per case: " + out);
+            assertEquals(6, lines.size(), "one result per case: " + out);
             var bad = lines.stream().filter(l -> !l.contains("\"problems\":[]")).collect(Collectors.toList());
             assertTrue(bad.isEmpty(), String.join("\n", bad));
         } finally {
