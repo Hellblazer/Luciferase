@@ -97,7 +97,7 @@ invalidate. A cached volume was rejected because bounds can change without a nod
 (`CollisionEngine.setEntityCollisionShape`). The union covers every entity of the node, so a node whose union is
 occluded holds only occluded entities. A node is never rendered as an occluder: neither its cell nor the union is solid
 (an experiment that used cell bounds dropped 126 to 201 visible entities on the first frame, and the same experiment on
-the strengthened oracle drops visible entities in 14 scene parameterizations). `renderNodesAsOccluders` no longer does
+the strengthened oracle drops visible entities in 14 test cases). `renderNodesAsOccluders` no longer does
 anything.
 
 ## Temporal bounding volumes and deferred moves
