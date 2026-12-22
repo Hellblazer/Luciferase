@@ -13,8 +13,8 @@ import java.nio.file.StandardOpenOption;
 /**
  * Deserializer for ESVO octree data.
  *
- * <p>Reads VERSION_3 (sparse pairs + farPointers) natively, and provides
- * backward-compatible reads for VERSION_1 and VERSION_2 dense-array files.
+ * <p>Reads VERSION_4 (sparse pairs + farPointers, the node layout recorded in the header). Files of versions 1 to 3
+ * are refused with a message that they predate the unified node layout and must be rebuilt from their source.
  *
  * <p>Security guards applied before any allocation:
  * <ul>
@@ -58,7 +58,7 @@ public class ESVODeserializer {
             octree.updateStatistics();
 
             ESVOMetadata metadata = null;
-            if (header.version >= ESVOFileFormat.VERSION_2 && header.metadataOffset > 0) {
+            if (header.metadataOffset > 0) {
                 metadata = readMetadata(channel, header);
             }
             return new Result(octree, metadata);
@@ -73,53 +73,51 @@ public class ESVODeserializer {
         long fileSize = channel.size();
         ESVOFileFormat.Header header = new ESVOFileFormat.Header();
 
-        // Read V1 base (16 bytes)
-        ByteBuffer buf = ByteBuffer.allocate(ESVOFileFormat.HEADER_SIZE_V1);
-        buf.order(ByteOrder.LITTLE_ENDIAN);
-        fillBuffer(channel, buf);
-
-        header.magic = buf.getInt();
+        // magic and version first: a file of an old version has a shorter header and is refused before it is read further
+        ByteBuffer first = ByteBuffer.allocate(8);
+        first.order(ByteOrder.LITTLE_ENDIAN);
+        fillBuffer(channel, first);
+        header.magic = first.getInt();
         if (header.magic != ESVOFileFormat.MAGIC_NUMBER) {
             throw new IOException("Invalid ESVO file: bad magic number 0x" + Integer.toHexString(header.magic));
         }
-        header.version = buf.getInt();
-        header.nodeCount = buf.getInt();
-        header.reserved = buf.getInt();
-
-        if (header.version >= ESVOFileFormat.VERSION_2) {
-            ByteBuffer ext = ByteBuffer.allocate(16);
-            ext.order(ByteOrder.LITTLE_ENDIAN);
-            fillBuffer(channel, ext);
-            header.metadataOffset = ext.getLong();
-            header.metadataSize = ext.getLong();
+        header.version = first.getInt();
+        if (header.version <= ESVOFileFormat.LAST_UNRECORDED_LAYOUT_VERSION) {
+            throw new IOException(ESVOFileFormat.predatesUnifiedLayout(header.version));
         }
-        if (header.version >= ESVOFileFormat.VERSION_3) {
-            ByteBuffer ext = ByteBuffer.allocate(8);
-            ext.order(ByteOrder.LITTLE_ENDIAN);
-            fillBuffer(channel, ext);
-            header.farPtrCount = ext.getInt();
-            header.reserved2 = ext.getInt();
+        if (header.version != ESVOFileFormat.VERSION_4) {
+            throw new IOException("ESVO file version " + header.version + " is newer than this reader, which reads version "
+                                  + ESVOFileFormat.VERSION_4);
         }
 
-        // Validate nodeCount before any allocation
-        validateCount("nodeCount", header.nodeCount, 12, fileSize,
-                ESVOFileFormat.MAX_SAFE_NODE_COUNT);
+        ByteBuffer rest = ByteBuffer.allocate(ESVOFileFormat.HEADER_SIZE - 8);
+        rest.order(ByteOrder.LITTLE_ENDIAN);
+        fillBuffer(channel, rest);
+        header.nodeCount = rest.getInt();
+        header.nodeLayout = rest.getInt();
+        header.metadataOffset = rest.getLong();
+        header.metadataSize = rest.getLong();
+        header.farPtrCount = rest.getInt();
+        header.reserved2 = rest.getInt();
 
-        if (header.version >= ESVOFileFormat.VERSION_3) {
-            validateCount("farPtrCount", header.farPtrCount, 4, fileSize,
-                    ESVOFileFormat.MAX_SAFE_FAR_PTR_COUNT);
-            // Combined data-section bound: node + far-pointer sections together must
-            // fit within the file. Each per-field check above compares against the
-            // whole file size, which would individually pass for a header that
-            // over-claims one section at the expense of another; this catches that.
-            long dataBytes = (long) header.nodeCount * 12 + (long) header.farPtrCount * 4;
-            if (dataBytes > fileSize) {
-                throw new IOException(
-                        "Corrupt ESVO file: node+farPointer sections imply " + dataBytes
-                        + " bytes but file is only " + fileSize + " bytes");
-            }
+        if (header.nodeLayout != ESVOFileFormat.NODE_LAYOUT_UNIFIED) {
+            throw new IOException("ESVO file records node layout " + header.nodeLayout + "; this reader reads layout "
+                                  + ESVOFileFormat.NODE_LAYOUT_UNIFIED + " (unified)");
         }
 
+        // Validate counts before any allocation
+        validateCount("nodeCount", header.nodeCount, 12, fileSize, ESVOFileFormat.MAX_SAFE_NODE_COUNT);
+        validateCount("farPtrCount", header.farPtrCount, 4, fileSize, ESVOFileFormat.MAX_SAFE_FAR_PTR_COUNT);
+        // Combined data-section bound: node + far-pointer sections together must
+        // fit within the file. Each per-field check above compares against the
+        // whole file size, which would individually pass for a header that
+        // over-claims one section at the expense of another; this catches that.
+        long dataBytes = (long) header.nodeCount * 12 + (long) header.farPtrCount * 4;
+        if (dataBytes > fileSize) {
+            throw new IOException(
+                    "Corrupt ESVO file: node+farPointer sections imply " + dataBytes
+                    + " bytes but file is only " + fileSize + " bytes");
+        }
         return header;
     }
 
@@ -145,17 +143,12 @@ public class ESVODeserializer {
         }
     }
 
-    private void readNodes(FileChannel channel, ESVOOctreeData octree,
-                           ESVOFileFormat.Header header) throws IOException {
-        if (header.version >= ESVOFileFormat.VERSION_3) {
-            readNodesV3(channel, octree, header);
-        } else {
-            readNodesLegacy(channel, octree, header.nodeCount);
-        }
+    private void readNodes(FileChannel channel, ESVOOctreeData octree, ESVOFileFormat.Header header) throws IOException {
+        readNodesSparse(channel, octree, header);
     }
 
-    /** VERSION_3: read sparse (index, childDescriptor, contourDescriptor) triples. */
-    private void readNodesV3(FileChannel channel, ESVOOctreeData octree,
+    /** Read the sparse (index, childDescriptor, contourDescriptor) triples and the far pointers. */
+    private void readNodesSparse(FileChannel channel, ESVOOctreeData octree,
                              ESVOFileFormat.Header header) throws IOException {
         int nodeCount = header.nodeCount;
         if (nodeCount > 0) {
@@ -181,35 +174,6 @@ public class ESVODeserializer {
                 fps[i] = fpBuf.getInt();
             }
             octree.setFarPointers(fps);
-        }
-    }
-
-    /**
-     * VERSION_1/VERSION_2 backward-compat: dense array of
-     * (childDescriptor, contourDescriptor, padding) triples.
-     * Absent nodes (all-zero) are skipped so they are not materialised
-     * as present in the sparse map.
-     */
-    private void readNodesLegacy(FileChannel channel, ESVOOctreeData octree,
-                                  int nodeCount) throws IOException {
-        if (nodeCount == 0) {
-            return;
-        }
-        ByteBuffer buf = ByteBuffer.allocate(nodeCount * 12);
-        buf.order(ByteOrder.LITTLE_ENDIAN);
-        fillBuffer(channel, buf);
-        for (int i = 0; i < nodeCount; i++) {
-            int childDesc = buf.getInt();
-            int contourDesc = buf.getInt();
-            buf.getInt(); // padding
-            // Nodes with childDescriptor==0 AND contourDescriptor==0 are treated as
-            // absent gaps in the legacy dense layout (not materialised in the sparse
-            // map). A meaningful legacy node must have at least one non-zero descriptor;
-            // a default-constructed valid-flag=0 node is indistinguishable from a gap in
-            // V1/V2 — this ambiguity is exactly why VERSION_3 stores explicit indices.
-            if (childDesc != 0 || contourDesc != 0) {
-                octree.setNode(i, new ESVONodeUnified(childDesc, contourDesc));
-            }
         }
     }
 

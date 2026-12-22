@@ -17,7 +17,7 @@ import java.nio.file.StandardOpenOption;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Round-trip and security tests for ESVOSerializer / ESVODeserializer (VERSION_3).
+ * Round-trip and security tests for ESVOSerializer / ESVODeserializer (VERSION_4).
  *
  * Covers Luciferase-7wzml.24 (farPointers round-trip),
  *        Luciferase-7wzml.25 (sparse format — size O(actual node count)),
@@ -159,7 +159,7 @@ class ESVOSerializerRoundTripTest {
     @Test
     void malformedHeader_nodeCountNearMaxInt_throwsIOExceptionNotOOM() throws IOException {
         Path file = tmp.resolve("corrupt_large.esvo");
-        writeCorruptHeader(file, Integer.MAX_VALUE, ESVOFileFormat.VERSION_3);
+        writeCorruptHeader(file, Integer.MAX_VALUE, ESVOFileFormat.VERSION_4);
 
         ESVODeserializer deser = new ESVODeserializer();
         IOException ex = assertThrows(IOException.class, () -> deser.deserialize(file),
@@ -174,7 +174,7 @@ class ESVOSerializerRoundTripTest {
     @Test
     void malformedHeader_nodeCountNegative_throwsIOException() throws IOException {
         Path file = tmp.resolve("corrupt_neg.esvo");
-        writeCorruptHeader(file, -1, ESVOFileFormat.VERSION_3);
+        writeCorruptHeader(file, -1, ESVOFileFormat.VERSION_4);
 
         ESVODeserializer deser = new ESVODeserializer();
         assertThrows(IOException.class, () -> deser.deserialize(file),
@@ -185,7 +185,7 @@ class ESVOSerializerRoundTripTest {
     void malformedHeader_nodeCountExceedsSafeCap_throwsIOException() throws IOException {
         Path file = tmp.resolve("corrupt_cap.esvo");
         // Just over the safety cap — file is otherwise tiny
-        writeCorruptHeader(file, ESVOFileFormat.MAX_SAFE_NODE_COUNT + 1, ESVOFileFormat.VERSION_3);
+        writeCorruptHeader(file, ESVOFileFormat.MAX_SAFE_NODE_COUNT + 1, ESVOFileFormat.VERSION_4);
 
         ESVODeserializer deser = new ESVODeserializer();
         assertThrows(IOException.class, () -> deser.deserialize(file),
@@ -209,7 +209,7 @@ class ESVOSerializerRoundTripTest {
         }
 
         // Truncate after header but before all nodes are written
-        long truncateAt = ESVOFileFormat.HEADER_SIZE_V3 + 6; // mid-way through first node triple
+        long truncateAt = ESVOFileFormat.HEADER_SIZE + 6; // mid-way through first node triple
         Path truncated = tmp.resolve("truncated.esvo");
         Files.write(truncated, Files.readAllBytes(full));
         try (FileChannel fc = FileChannel.open(truncated, StandardOpenOption.WRITE)) {
@@ -229,13 +229,13 @@ class ESVOSerializerRoundTripTest {
         // The validateCount check passes (header claims 1 node = 12 bytes, file is just big enough
         // to look plausible at header-read time), but the fillBuffer loop hits EOF.
         Path file = tmp.resolve("mid_truncated.esvo");
-        int headerSize = ESVOFileFormat.HEADER_SIZE_V3;
+        int headerSize = ESVOFileFormat.HEADER_SIZE;
         // Fabricate a header that claims 1 node but we only write partial data
         ByteBuffer hdr = ByteBuffer.allocate(headerSize).order(ByteOrder.LITTLE_ENDIAN);
         hdr.putInt(ESVOFileFormat.MAGIC_NUMBER);
-        hdr.putInt(ESVOFileFormat.VERSION_3);
+        hdr.putInt(ESVOFileFormat.VERSION_4);
         hdr.putInt(1);   // nodeCount = 1 — 12 bytes of node data expected
-        hdr.putInt(0);   // reserved
+        hdr.putInt(ESVOFileFormat.NODE_LAYOUT_UNIFIED);   // nodeLayout
         hdr.putLong(0L); // metadataOffset
         hdr.putLong(0L); // metadataSize
         hdr.putInt(0);   // farPtrCount
@@ -332,7 +332,7 @@ class ESVOSerializerRoundTripTest {
         }
 
         // Re-read header manually to verify metadataOffset
-        java.nio.ByteBuffer hdr = java.nio.ByteBuffer.allocate(ESVOFileFormat.HEADER_SIZE_V3);
+        java.nio.ByteBuffer hdr = java.nio.ByteBuffer.allocate(ESVOFileFormat.HEADER_SIZE);
         hdr.order(java.nio.ByteOrder.LITTLE_ENDIAN);
         try (java.nio.channels.FileChannel fc = java.nio.channels.FileChannel.open(
                 file, java.nio.file.StandardOpenOption.READ)) {
@@ -346,7 +346,7 @@ class ESVOSerializerRoundTripTest {
         hdr.getLong(); // metadataSize
         int farPtrCount = hdr.getInt();
 
-        long expectedOffset = ESVOFileFormat.HEADER_SIZE_V3
+        long expectedOffset = ESVOFileFormat.HEADER_SIZE
                 + (long) nodeCount * 12
                 + (long) farPtrCount * 4;
 
@@ -354,17 +354,71 @@ class ESVOSerializerRoundTripTest {
                 "metadataOffset in rewritten header must equal header + node + farPtr bytes");
     }
 
-    @Test
-    void serializeWithMetadata_v1Serializer_throwsIllegalStateException() {
-        ESVOOctreeData octree = new ESVOOctreeData(16);
-        ESVOMetadata meta = new ESVOMetadata();
-        Path file = tmp.resolve("v1meta.esvo");
+    // -------------------------------------------------------------------------
+    // The version and the node layout in the header (Luciferase-r8jrw)
+    // -------------------------------------------------------------------------
 
-        try (ESVOSerializer ser = new ESVOSerializer(ESVOFileFormat.VERSION_1)) {
-            assertThrows(IllegalStateException.class,
-                    () -> ser.serializeWithMetadata(octree, meta, file),
-                    "VERSION_1 serializer must reject serializeWithMetadata");
+    @Test
+    void aFileIsWrittenAsVersion4WithTheUnifiedNodeLayoutInItsHeader() throws IOException {
+        var octree = new ESVOOctreeData(16);
+        octree.setNode(0, new ESVONodeUnified());
+        Path file = tmp.resolve("v4.esvo");
+        try (ESVOSerializer ser = new ESVOSerializer()) {
+            ser.serialize(octree, file);
         }
+        var header = ByteBuffer.wrap(Files.readAllBytes(file)).order(ByteOrder.LITTLE_ENDIAN);
+        assertEquals(ESVOFileFormat.MAGIC_NUMBER, header.getInt(0));
+        assertEquals(4, header.getInt(4), "version");
+        assertEquals(1, header.getInt(8), "nodeCount");
+        assertEquals(ESVOFileFormat.NODE_LAYOUT_UNIFIED, header.getInt(12), "nodeLayout");
+        assertEquals(4, ESVOFileFormat.detectVersion(file));
+
+        var withMetadata = tmp.resolve("v4meta.esvo");
+        try (ESVOSerializer ser = new ESVOSerializer()) {
+            ser.serializeWithMetadata(octree, new ESVOMetadata(), withMetadata);
+        }
+        var rewritten = ByteBuffer.wrap(Files.readAllBytes(withMetadata)).order(ByteOrder.LITTLE_ENDIAN);
+        assertEquals(4, rewritten.getInt(4), "version after the header rewrite");
+        assertEquals(ESVOFileFormat.NODE_LAYOUT_UNIFIED, rewritten.getInt(12), "nodeLayout after the header rewrite");
+    }
+
+    /**
+     * Files of versions 1 to 3 recorded no node layout, and the child numbering the builder gave them came from hash-map
+     * order: they are refused, whatever follows the header (a header of the size of its version, one node).
+     */
+    @Test
+    void filesOfVersions1To3AreRefusedAsPredatingTheUnifiedLayout() throws IOException {
+        int[] headerSizes = {16, 32, 40};
+        for (int version = 1; version <= 3; version++) {
+            Path file = tmp.resolve("old" + version + ".esvo");
+            var buf = ByteBuffer.allocate(headerSizes[version - 1] + 12).order(ByteOrder.LITTLE_ENDIAN);
+            buf.putInt(ESVOFileFormat.MAGIC_NUMBER).putInt(version).putInt(1).putInt(0);
+            buf.position(headerSizes[version - 1]);
+            buf.putInt(0).putInt(0).putInt(0);       // a node
+            Files.write(file, buf.array());
+
+            final int v = version;
+            var deser = new ESVODeserializer();
+            var e = assertThrows(IOException.class, () -> deser.deserialize(file), "version " + v);
+            assertTrue(e.getMessage().contains("version " + v) && e.getMessage().contains("predates the unified node layout")
+                       && e.getMessage().contains("rebuild it from its source"), e.getMessage());
+            assertThrows(IOException.class, () -> deser.deserializeWithMetadata(file), "version " + v + " with metadata");
+        }
+    }
+
+    @Test
+    void aNewerVersionAndAnotherNodeLayoutAreRefusedByName() throws IOException {
+        Path newer = tmp.resolve("v5.esvo");
+        writeCorruptHeader(newer, 0, 5);
+        var e = assertThrows(IOException.class, () -> new ESVODeserializer().deserialize(newer));
+        assertTrue(e.getMessage().contains("version 5") && e.getMessage().contains("newer"), e.getMessage());
+
+        Path layout = tmp.resolve("layout2.esvo");
+        var buf = ByteBuffer.allocate(ESVOFileFormat.HEADER_SIZE).order(ByteOrder.LITTLE_ENDIAN);
+        buf.putInt(ESVOFileFormat.MAGIC_NUMBER).putInt(ESVOFileFormat.VERSION_4).putInt(0).putInt(2);
+        Files.write(layout, buf.array());
+        var e2 = assertThrows(IOException.class, () -> new ESVODeserializer().deserialize(layout));
+        assertTrue(e2.getMessage().contains("node layout 2"), e2.getMessage());
     }
 
     // -------------------------------------------------------------------------
@@ -376,13 +430,13 @@ class ESVOSerializerRoundTripTest {
      * hits the validation check before any large allocation.
      */
     private static void writeCorruptHeader(Path file, int nodeCount, int version) throws IOException {
-        // Header size depends on version; always write a V3 header for our corrupt tests
-        int headerSize = ESVOFileFormat.HEADER_SIZE_V3;
+        // the header of the current version
+        int headerSize = ESVOFileFormat.HEADER_SIZE;
         ByteBuffer buf = ByteBuffer.allocate(headerSize).order(ByteOrder.LITTLE_ENDIAN);
         buf.putInt(ESVOFileFormat.MAGIC_NUMBER); // magic
         buf.putInt(version);                      // version
         buf.putInt(nodeCount);                    // nodeCount — intentionally corrupt
-        buf.putInt(0);                            // reserved
+        buf.putInt(ESVOFileFormat.NODE_LAYOUT_UNIFIED); // nodeLayout
         buf.putLong(0L);                          // metadataOffset
         buf.putLong(0L);                          // metadataSize
         buf.putInt(0);                            // farPtrCount
