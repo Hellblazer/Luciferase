@@ -162,7 +162,8 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * Add a new tree to the forest.
      *
      * @param spatialIndex the spatial index to add
-     * @param metadata optional metadata for the tree
+     * @param metadata optional metadata for the tree; if it was built with neither a timestamp nor a clock and this
+     *                 forest has been given a clock, the tree stores a copy stamped by the forest's clock
      * @return the ID assigned to the new tree
      */
     public String addTree(AbstractSpatialIndex<Key, ID, Content> spatialIndex, TreeMetadata metadata) {
@@ -171,7 +172,8 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         
         // Store metadata in the tree node
         if (metadata != null) {
-            treeNode.setMetadata("metadata", metadata);
+            var stamped = clockInjected && metadata.stampedByDefault() ? metadata.stampedBy(forestClock) : metadata;
+            treeNode.setMetadata("metadata", stamped);
         }
         
         // Single atomic publication via treeMap; no dual-structure inconsistency window.

@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.migration;
 
+import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
@@ -47,12 +48,14 @@ public class SpatialIndexConverter {
     private static volatile Clock clock = Clock.system();
 
     /**
-     * Inject a clock for deterministic conversion-duration reporting.
+     * Inject a clock for deterministic conversion-duration reporting. An index converted from another takes that
+     * index's clock; one that {@link #batchConvert} builds from a list has no source and takes this one.
      *
-     * @param c the clock to use; must not be null
+     * @param c the clock to use
+     * @throws IllegalArgumentException if the clock has no {@code nanoTime()}; nothing changes
      */
     public static void setClock(Clock c) {
-        clock = java.util.Objects.requireNonNull(c, "clock cannot be null");
+        clock = TimingClocks.requireTiming(c);
     }
 
     /**
@@ -75,6 +78,7 @@ public class SpatialIndexConverter {
         var targetMaxDepth = source.getMaxDepth();
         var targetMaxEntities = source.getMaxEntitiesPerNode();
         var tetree = new Tetree<ID, Content>(idGenerator, targetMaxEntities, targetMaxDepth);
+        tetree.setClock(source.getClock());
 
         // Enable bulk loading for better performance
         tetree.enableBulkLoading();
@@ -131,6 +135,7 @@ public class SpatialIndexConverter {
         var targetMaxDepth = source.getMaxDepth();
         var targetMaxEntities = source.getMaxEntitiesPerNode();
         var octree = new Octree<ID, Content>(idGenerator, targetMaxEntities, targetMaxDepth);
+        octree.setClock(source.getClock());
 
         // Enable bulk loading for better performance
         octree.enableBulkLoading();
@@ -217,6 +222,7 @@ public class SpatialIndexConverter {
 
         if (targetType == SpatialIndexType.OCTREE) {
             var octree = new Octree<ID, Content>(idGenerator, maxEntitiesPerNode, maxDepth);
+            octree.setClock(clock);
             octree.enableBulkLoading();
 
             for (var entity : entities) {
@@ -227,6 +233,7 @@ public class SpatialIndexConverter {
             return octree;
         } else if (targetType == SpatialIndexType.TETREE) {
             var tetree = new Tetree<ID, Content>(idGenerator, maxEntitiesPerNode, maxDepth);
+            tetree.setClock(clock);
             tetree.enableBulkLoading();
 
             for (var entity : entities) {
@@ -378,6 +385,7 @@ public class SpatialIndexConverter {
             ProgressCallback callback) {
 
         var tetree = new Tetree<ID, Content>(idGenerator, source.getMaxEntitiesPerNode(), source.getMaxDepth());
+        tetree.setClock(source.getClock());
         tetree.enableBulkLoading();
 
         var entities = source.getEntitiesWithPositions();
@@ -437,6 +445,7 @@ public class SpatialIndexConverter {
             ProgressCallback callback) {
 
         var octree = new Octree<ID, Content>(idGenerator, source.getMaxEntitiesPerNode(), source.getMaxDepth());
+        octree.setClock(source.getClock());
         octree.enableBulkLoading();
 
         var entities = source.getEntitiesWithPositions();

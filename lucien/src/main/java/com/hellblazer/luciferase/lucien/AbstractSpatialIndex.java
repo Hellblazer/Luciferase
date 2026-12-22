@@ -1304,6 +1304,13 @@ implements SpatialIndex<Key, ID, Content>,
     }
 
     /**
+     * @return the clock this index times itself on now: the one {@link #setClock} last accepted, or the system clock
+     */
+    public Clock getClock() {
+        return clock;
+    }
+
+    /**
      * The clock of the parts this index builds: it reads whatever clock {@link #setClock} last set.
      */
     protected Clock indexClock() {

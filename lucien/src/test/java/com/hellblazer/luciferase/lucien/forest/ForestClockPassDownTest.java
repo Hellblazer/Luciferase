@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
 /**
  * The tree metadata and load metrics that forests build read the forest's clock (Luciferase-mt7hi).
@@ -145,5 +146,42 @@ class ForestClockPassDownTest {
         clock.advance(2_000);
 
         assertEquals(5.0, balancer.getMetrics(0).getQueryRate(), 0.0);
+    }
+
+    private static Instant stampOf(Forest<MortonKey, LongEntityID, String> forest, TreeMetadata metadata) {
+        var id = forest.addTree(octree(), metadata);
+        return ((TreeMetadata) forest.getTree(id).getMetadata("metadata")).getCreationTimestamp();
+    }
+
+    private static TreeMetadata.Builder metadata() {
+        return TreeMetadata.builder().name("tree").treeType(TreeMetadata.TreeType.OCTREE);
+    }
+
+    @Test
+    void aClockedForestStampsMetadataBuiltWithoutATimestampOrAClock() {
+        var forest = new Forest<MortonKey, LongEntityID, String>();
+        forest.setClock(new TestClock(NOW));
+
+        assertEquals(Instant.ofEpochMilli(NOW), stampOf(forest, metadata().build()));
+    }
+
+    @Test
+    void aClockedForestKeepsATimestampOrAClockTheMetadataWasGiven() {
+        var forest = new Forest<MortonKey, LongEntityID, String>();
+        forest.setClock(new TestClock(NOW));
+
+        assertEquals(Instant.ofEpochMilli(5), stampOf(forest, metadata().creationTimestamp(Instant.ofEpochMilli(5))
+                                                                        .build()));
+        assertEquals(Instant.ofEpochMilli(7), stampOf(forest, metadata().clock(new TestClock(7)).build()));
+    }
+
+    @Test
+    void aForestWithoutAClockStoresTheMetadataItWasGiven() {
+        var forest = new Forest<MortonKey, LongEntityID, String>();
+        var built = metadata().build();
+
+        var id = forest.addTree(octree(), built);
+
+        assertSame(built, forest.getTree(id).getMetadata("metadata"));
     }
 }
