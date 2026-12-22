@@ -123,7 +123,7 @@ class FailureInjectionTest {
         transport1.injectDelay(200);
         start = System.currentTimeMillis();
         transport1.sendToNeighbor(uuid2, factory.createAck(UUID.randomUUID(), uuid1));
-        received.poll(2, TimeUnit.SECONDS);
+        assertNotNull(received.poll(10, TimeUnit.SECONDS), "a delayed message still arrives");
         elapsed = System.currentTimeMillis() - start;
         assertTrue(elapsed >= 200, "Delay should be active");
 
@@ -131,7 +131,7 @@ class FailureInjectionTest {
         transport1.injectDelay(0);
         start = System.currentTimeMillis();
         transport1.sendToNeighbor(uuid2, factory.createAck(UUID.randomUUID(), uuid1));
-        received.poll(1, TimeUnit.SECONDS);
+        assertNotNull(received.poll(10, TimeUnit.SECONDS), "a message sent with the delay off arrives");
         elapsed = System.currentTimeMillis() - start;
         assertTrue(elapsed < 100, "Delay should be disabled");
     }

@@ -794,7 +794,9 @@ class RegionCacheTest {
             // Thread B: Concurrent removal during eviction
             Thread removalThread = new Thread(() -> {
                 try {
-                    evictionStarted.await(1, java.util.concurrent.TimeUnit.SECONDS);
+                    if (!evictionStarted.await(60, java.util.concurrent.TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("eviction did not start");
+                    }
                     // Remove regions concurrently while Thread A is evicting
                     for (int i = 0; i < 4; i++) {
                         smallCache.invalidate(new RegionCache.CacheKey(new RegionId(i, 0), 0));

@@ -21,11 +21,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.io.IOException;
-import java.net.ServerSocket;
 import java.net.Socket;
-import java.util.concurrent.atomic.AtomicInteger;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -80,59 +78,35 @@ class VonDeserializationHardeningTest {
         }
     }
 
-    /**
-     * {@link SocketServer} must set {@code SO_TIMEOUT} on every accepted client socket.
-     * Connects a raw TCP socket to a running SocketServer and verifies that a read with no data
-     * sent causes a {@link java.net.SocketTimeoutException} within the configured window.
-     * <p>
-     * The test uses a short injected timeout to avoid pinning CI for 30 seconds.
-     */
+    /** {@link SocketServer} sets {@code SO_TIMEOUT} to its read timeout on every socket it accepts. */
     @Test
     void socketServerSetsSoTimeoutOnAcceptedSocket() throws Exception {
-        // Use a subclass that exposes the timeout the next accepted socket will see.
-        var observedTimeouts = new AtomicInteger(-1);
-
-        // Start a real SocketServer with loopback binding on ephemeral port.
         var server = new SocketServer(ProcessAddress.localhost("so-timeout-test", 0), msg -> {});
         server.start();
-        int port = server.getPort();
-        try {
-            // Connect a plain socket — the accept side will call setSoTimeout(READ_TIMEOUT_MS).
-            try (var clientSide = new Socket("127.0.0.1", port)) {
-                // Give the server thread time to accept and call setSoTimeout
-                Thread.sleep(50);
-                // The server side of this socket now has READ_TIMEOUT_MS set. We can't inspect it
-                // directly (we only hold the client end), so we verify indirectly: write nothing
-                // and read from the *server's* perspective by waiting for the server to drop us.
-                // The simplest observable: the server closes its end after timeout, causing our
-                // read to get EOF or a reset. But 30s is too long for a unit test.
-                //
-                // Alternatively, open a ServerSocket ourselves and observe the socket option.
-                // Below we use a one-shot accept on our own server and check getSoTimeout():
-            }
+        try (var client = new Socket("127.0.0.1", server.getPort())) {
+            var accepted = awaitAccepted(server);
+            assertEquals(SocketServer.READ_TIMEOUT_MS, accepted.getSoTimeout(),
+                         "the server's own setting on the socket it accepted from port " + client.getLocalPort());
+            assertTrue(SocketServer.READ_TIMEOUT_MS > 0, "a zero timeout would never expire");
         } finally {
             server.shutdown();
         }
+    }
 
-        // Independent verification: bind a raw ServerSocket, accept one connection, and
-        // call setSoTimeout(SocketServer.READ_TIMEOUT_MS) to confirm the constant is sane.
-        try (var ss = new ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
-            var connectThread = Thread.ofVirtual().start(() -> {
-                try (var ignored = new Socket("127.0.0.1", ss.getLocalPort())) {
-                    Thread.sleep(100);
-                } catch (Exception e) { /* ignore */ }
-            });
-            try (var accepted = ss.accept()) {
-                accepted.setSoTimeout(SocketServer.READ_TIMEOUT_MS);
-                observedTimeouts.set(accepted.getSoTimeout());
+    /** The server's end of the one connection made to it; the server configures a socket before listing it. */
+    private static Socket awaitAccepted(SocketServer server) throws Exception {
+        var field = SocketServer.class.getDeclaredField("clientSockets");
+        field.setAccessible(true);
+        var sockets = (java.util.Set<?>) field.get(server);
+        var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            synchronized (sockets) {
+                if (!sockets.isEmpty()) {
+                    return (Socket) sockets.iterator().next();
+                }
             }
-            connectThread.join(60_000);
-            assertFalse(connectThread.isAlive(), "thread did not finish");
+            Thread.onSpinWait();
         }
-
-        assertEquals(SocketServer.READ_TIMEOUT_MS, observedTimeouts.get(),
-            "setSoTimeout must be called with READ_TIMEOUT_MS on accepted sockets");
-        assertTrue(SocketServer.READ_TIMEOUT_MS > 0,
-            "READ_TIMEOUT_MS must be positive (non-blocking socket reads)");
+        return fail("the server did not accept the connection");
     }
 }
