@@ -152,7 +152,7 @@ class ESVTCommandLineTest {
         assertNull(config.outputFile);
         assertFalse(config.verbose);
         assertFalse(config.quiet);
-        assertEquals(12, config.maxDepth);
+        assertEquals(ESVTCommandLine.AUTO_DEPTH, config.maxDepth);
         assertEquals(256, config.gridResolution);
         assertEquals(100000, config.numRays);
         assertEquals(1000, config.benchmarkIterations);

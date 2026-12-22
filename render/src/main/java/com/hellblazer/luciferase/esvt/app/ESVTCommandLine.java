@@ -88,6 +88,9 @@ public class ESVTCommandLine {
     /** How the messages name the grid size option; {@link #parse} accepts both spellings. */
     public static final String GRID_OPTION = "-g/--grid";
 
+    /** {@link Config#maxDepth} when {@code -d} was not given: {@code esvt build} picks the depth. */
+    public static final int AUTO_DEPTH = 0;
+
     /** How the messages name the depth option; {@link #parse} accepts both spellings. */
     public static final String DEPTH_OPTION = "-d/--depth";
 
@@ -105,7 +108,8 @@ public class ESVTCommandLine {
         public String reportFile;
 
         // Build options
-        public int maxDepth = 12;
+        /** Depth of the leaves; {@link #AUTO_DEPTH} (the default) lets {@code esvt build} choose it from the grid. */
+        public int maxDepth = AUTO_DEPTH;
         public int gridResolution = 256;
         public boolean buildContours = true;
         public boolean useCompression = false;
@@ -175,7 +179,7 @@ public class ESVTCommandLine {
                 errors.add(layoutError);
             }
 
-            if (maxDepth < 1 || maxDepth > 21) {
+            if (maxDepth != AUTO_DEPTH && (maxDepth < 1 || maxDepth > 21)) {
                 errors.add("Max depth must be between 1 and 21");
             }
 
@@ -350,9 +354,10 @@ public class ESVTCommandLine {
         out.println("  --help                 Show this help message");
         out.println();
         out.println("Build Options:");
-        out.println("  -d, --depth <n>        Depth of the leaves (1-21, default: 12). A depth that needs more leaves than the");
-        out.println("                         builder's budget (3,000,000) is lowered, with a notice on stderr, so the default");
-        out.println("                         is always lowered at the grids a model is voxelized at (grid 40 builds at 7)");
+        out.println("  -d, --depth <n>        Depth of the leaves (1-21, default: auto). Auto is the shallowest depth at which a");
+        out.println("                         leaf is no wider than one voxel of the grid, and no deeper than the leaf budget");
+        out.println("                         (3,000,000) allows; the output says which limit decided. An explicit depth that");
+        out.println("                         needs more leaves than the budget is lowered, with a notice on stderr");
         out.println("  -g, --grid <n>         Grid resolution (16-4096, default: 256): voxels along the longest side of an");
         out.println("                         .obj or .ply mesh; .vox and .binvox files keep their own");
         out.println("  --contours             Build contour data (default)");

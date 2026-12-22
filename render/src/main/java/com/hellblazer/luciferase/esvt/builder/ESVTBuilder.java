@@ -130,6 +130,24 @@ public class ESVTBuilder {
         return maxLeaves;
     }
 
+    /**
+     * The shallowest depth at which a leaf is no wider than one voxel of a grid of {@code gridResolution} voxels
+     * along its side. {@link #voxelFrame} maps the grid cube to 0.8 of the unit cube, so a voxel is
+     * {@code 0.8 / grid} wide, and a leaf at depth {@code d} lies in a cell {@code 2^-d} wide:
+     * {@code d = ceil(log2(grid / 0.8))}, at least 1 and at most {@link #MAX_DEPTH}.
+     */
+    public static int depthForVoxelPitch(int gridResolution) {
+        if (gridResolution < 1) {
+            throw new IllegalArgumentException("gridResolution must be at least 1, got: " + gridResolution);
+        }
+        int d = 1;
+        // 2^-d <= 0.8 / grid  <=>  grid * 5 <= 4 * 2^d, in integers
+        while (d < MAX_DEPTH && 5L * gridResolution > 4L * (1L << d)) {
+            d++;
+        }
+        return d;
+    }
+
     /** The deepest tree the Tetree's 21 levels allow. */
     public static final int MAX_DEPTH = 21;
 
