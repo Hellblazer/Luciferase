@@ -22,6 +22,8 @@ import com.hellblazer.luciferase.esvo.dag.DAGOctreeData;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
+import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -50,7 +52,9 @@ class CoherenceProfilerTest {
     @Test
     @DisplayName("Create coherence profiler")
     void testCreateProfiler() {
-        assertNotNull(profiler);
+        // A new profiler has recorded nothing to report
+        profiler.logCoherenceMetrics("new");
+        assertNull(profiler.getStats("new"));
     }
 
     @Test
@@ -61,7 +65,6 @@ class CoherenceProfilerTest {
 
         var metrics = profiler.analyzeDetailed(rays, testDAG);
 
-        assertNotNull(metrics);
         assertTrue(metrics.coherenceScore() > 0.5, "Coherent rays should have high score");
         assertTrue(metrics.uniqueNodesVisited() > 0);
         assertTrue(metrics.totalNodeVisits() >= metrics.uniqueNodesVisited());
@@ -70,15 +73,22 @@ class CoherenceProfilerTest {
     @Test
     @DisplayName("Analyze incoherent ray batch")
     void testAnalyzeIncoherentBatch() {
-        // Create incoherent rays (random directions)
-        var rays = createIncoherentRays(100);
+        var dag = eightDistinctLeaves();
+        var oneRay = createRay(0.25f, 0.25f, -1.0f, 0.0f, 0.0f, 1.0f);
+        var identical = new ESVORay[100];
+        java.util.Arrays.fill(identical, oneRay);
 
-        var metrics = profiler.analyzeDetailed(rays, testDAG);
+        var coherent = profiler.analyzeDetailed(identical, dag);
+        var spread = profiler.analyzeDetailed(createColumnRays(100), dag);
 
-        assertNotNull(metrics);
-        // Incoherent rays should have lower coherence than coherent rays
-        assertTrue(metrics.coherenceScore() >= 0.0);
-        assertTrue(metrics.coherenceScore() <= 1.0);
+        // Each ray visits the root and the first leaf on its way: 200 visits for 100 rays
+        assertEquals(200, coherent.totalNodeVisits());
+        assertEquals(2, coherent.uniqueNodesVisited());
+        assertEquals(198.0 / 200, coherent.coherenceScore(), 1e-12);
+        // The four columns enter four different leaves
+        assertEquals(200, spread.totalNodeVisits());
+        assertEquals(5, spread.uniqueNodesVisited());
+        assertEquals(195.0 / 200, spread.coherenceScore(), 1e-12);
     }
 
     @Test
@@ -88,7 +98,6 @@ class CoherenceProfilerTest {
 
         var metrics = profiler.analyzeDetailed(rays, testDAG);
 
-        assertNotNull(metrics);
         assertEquals(0.0, metrics.coherenceScore(), 0.001);
         assertEquals(0, metrics.uniqueNodesVisited());
         assertEquals(0, metrics.totalNodeVisits());
@@ -101,7 +110,6 @@ class CoherenceProfilerTest {
 
         var metrics = profiler.analyzeDetailed(rays, testDAG);
 
-        assertNotNull(metrics);
         assertEquals(1.0, metrics.coherenceScore(), 0.001);
     }
 
@@ -121,13 +129,17 @@ class CoherenceProfilerTest {
     void testDepthDistribution() {
         var rays = createCoherentRays(50);
 
-        var metrics = profiler.analyzeDetailed(rays, testDAG);
+        var metrics = profiler.analyzeDetailed(createColumnRays(48), eightDistinctLeaves());
 
-        assertNotNull(metrics.depthDistribution());
-        assertTrue(metrics.depthDistribution().length > 0);
-
-        // At least root level should have visits
-        assertTrue(metrics.depthDistribution()[0] > 0);
+        // Visits per ray at each depth: the root, then the one leaf where the ray stops
+        var distribution = metrics.depthDistribution();
+        assertEquals(1.0, distribution[0], 0.0);
+        assertEquals(1.0, distribution[1], 0.0);
+        assertEquals(0.0, distribution[2], 0.0);
+        // A ray going -z enters the upper leaf first, so it shares only the root with the ray going +z
+        var up = createRay(0.25f, 0.25f, -1.0f, 0.0f, 0.0f, 1.0f);
+        var down = createRay(0.25f, 0.25f, 2.0f, 0.0f, 0.0f, -1.0f);
+        assertEquals(3, profiler.analyzeDetailed(new ESVORay[] { up, down }, eightDistinctLeaves()).uniqueNodesVisited());
     }
 
     @Test
@@ -153,11 +165,9 @@ class CoherenceProfilerTest {
         assertTrue(metrics.meetsThreshold(0.5),
                    "Coherent rays should meet 0.5 threshold");
 
-        var incoherentRays = createIncoherentRays(100);
-        var incoherentMetrics = profiler.analyzeDetailed(incoherentRays, testDAG);
-
-        // May or may not meet threshold depending on randomness
-        assertNotNull(incoherentMetrics);
+        var past = new ESVORay[] { createRay(2.0f, 2.0f, -1.0f, 0.0f, 0.0f, 1.0f),
+                                   createRay(3.0f, 3.0f, -1.0f, 0.0f, 0.0f, 1.0f) };
+        assertFalse(profiler.analyzeDetailed(past, testDAG).meetsThreshold(0.5), "rays that miss share nothing");
     }
 
     @Test
@@ -174,17 +184,17 @@ class CoherenceProfilerTest {
     @Test
     @DisplayName("Coherence score normalized to [0, 1]")
     void testCoherenceScoreNormalized() {
-        var coherentRays = createCoherentRays(100);
-        var coherentMetrics = profiler.analyzeDetailed(coherentRays, testDAG);
-
-        assertTrue(coherentMetrics.coherenceScore() >= 0.0);
-        assertTrue(coherentMetrics.coherenceScore() <= 1.0);
-
-        var incoherentRays = createIncoherentRays(100);
-        var incoherentMetrics = profiler.analyzeDetailed(incoherentRays, testDAG);
-
-        assertTrue(incoherentMetrics.coherenceScore() >= 0.0);
-        assertTrue(incoherentMetrics.coherenceScore() <= 1.0);
+        // Rays that all miss the cube visit nothing: the score is 0, not 0/0
+        var past = new ESVORay[] { createRay(2.0f, 2.0f, -1.0f, 0.0f, 0.0f, 1.0f),
+                                   createRay(3.0f, 3.0f, -1.0f, 0.0f, 0.0f, 1.0f) };
+        var missed = profiler.analyzeDetailed(past, testDAG);
+        assertEquals(0, missed.totalNodeVisits());
+        assertEquals(0.0, missed.coherenceScore(), 0.0);
+        assertEquals(0.0, profiler.analyzeCoherence(past, testDAG), 0.0);
+        // Rays that share only the root: one visit of the four is a repeat
+        var rootOnly = createRay(0.25f, 0.25f, -1.0f, 0.0f, 0.0f, 1.0f);
+        var other = createRay(0.75f, 0.75f, -1.0f, 0.0f, 0.0f, 1.0f);
+        assertEquals(1.0 / 4, profiler.analyzeCoherence(new ESVORay[] { rootOnly, other }, eightDistinctLeaves()), 1e-12);
     }
 
     @Test
@@ -212,6 +222,32 @@ class CoherenceProfilerTest {
     }
 
     // Helper methods
+
+    /** A root with eight leaf children, each with its own contour mask so the DAG keeps all eight. */
+    private static DAGOctreeData eightDistinctLeaves() {
+        var svo = new ESVOOctreeData(16);
+        var root = new ESVONodeUnified();
+        root.setValid(true);
+        root.setChildMask(0xFF);
+        root.setChildPtr(1);
+        svo.setNode(0, root);
+        for (int i = 0; i < 8; i++) {
+            var leaf = new ESVONodeUnified();
+            leaf.setValid(true);
+            leaf.setContourMask(1 << i);
+            svo.setNode(1 + i, leaf);
+        }
+        return DAGBuilder.from(svo).build();
+    }
+
+    /** Rays along +z through the column of octants with x bit {@code i & 1} and y bit {@code i >> 1 & 1}. */
+    private ESVORay[] createColumnRays(int count) {
+        var rays = new ESVORay[count];
+        for (var i = 0; i < count; i++) {
+            rays[i] = createRay(0.25f + 0.5f * (i & 1), 0.25f + 0.5f * ((i >> 1) & 1), -1.0f, 0.0f, 0.0f, 1.0f);
+        }
+        return rays;
+    }
 
     private ESVORay[] createCoherentRays(int count) {
         var rays = new ESVORay[count];

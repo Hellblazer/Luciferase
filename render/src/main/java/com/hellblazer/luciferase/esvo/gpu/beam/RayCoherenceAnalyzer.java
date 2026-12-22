@@ -37,8 +37,8 @@ import java.util.*;
 public class RayCoherenceAnalyzer {
     private static final Logger log = LoggerFactory.getLogger(RayCoherenceAnalyzer.class);
 
-    // Maximum traversal depth for analysis
-    private static final int MAX_DEPTH = 32;
+    // Nodes recorded per ray at most; a ray that backtracks this often is analysed on what it visited first
+    private static final int MAX_VISITS_PER_RAY = 32;
 
     // Recent coherence measurements for logging
     private final List<Double> recentCoherenceValues = new ArrayList<>();
@@ -71,27 +71,21 @@ public class RayCoherenceAnalyzer {
             return 1.0;
         }
 
-        // Trace all rays and collect visited nodes with depth weighting
+        // Trace all rays and count the visits to each node
         var nodeVisitCounts = new HashMap<Integer, Integer>();
         var totalDepth = 0;
 
         for (var ray : rays) {
-            var visitedNodes = traceRay(ray, dag);
-            totalDepth += visitedNodes.size();
-
-            // Count visits with depth weighting (upper nodes weighted more)
-            for (int i = 0; i < visitedNodes.size(); i++) {
-                var nodeIdx = visitedNodes.get(i);
-                var depth = i;
-
-                // Weight upper nodes more heavily (exponential decay with depth)
-                // Upper levels (0-3): weight 1.0
-                // Middle levels (4-7): weight 0.5
-                // Lower levels (8+): weight 0.25
-                var weight = depth < 4 ? 1.0 : (depth < 8 ? 0.5 : 0.25);
-
-                nodeVisitCounts.merge(nodeIdx, 1, Integer::sum);
+            var visits = traceRay(ray, dag);
+            totalDepth += visits.size();
+            for (var visit : visits) {
+                nodeVisitCounts.merge(visit.nodeIndex(), 1, Integer::sum);
             }
+        }
+
+        // No ray meets the tree: nothing is shared
+        if (totalDepth == 0) {
+            return 0.0;
         }
 
         // Calculate average depth
@@ -121,27 +115,29 @@ public class RayCoherenceAnalyzer {
     }
 
     /**
-     * Trace a single ray through the DAG and return visited node indices.
+     * The nodes a ray visits on its way to the first voxel it hits: depth first, children nearest the origin first,
+     * stopping at the first node without children, at most {@code MAX_VISITS_PER_RAY}. The tree lies in the [0,1] cube;
+     * in a child slot, bit 0 is the upper half in x, bit 1 in y and bit 2 in z. A ray that misses the cube visits
+     * nothing.
      *
-     * Uses simplified traversal for coherence analysis (full accuracy not required).
+     * @param ray the ray; its near-zero direction components are replaced, as for traversal
+     * @param dag the tree
+     * @return the visits, in the order made; the first is the root
      */
-    private List<Integer> traceRay(ESVORay ray, DAGOctreeData dag) {
-        var visitedNodes = new ArrayList<Integer>();
-
-        // Prepare ray for traversal
+    protected List<Visit> traceRay(ESVORay ray, DAGOctreeData dag) {
+        var visits = new ArrayList<Visit>();
         ray.prepareForTraversal();
+        // Octant i ^ nearest, for i = 0..7, takes the children front to back
+        var nearest = (ray.directionX < 0 ? 1 : 0) | (ray.directionY < 0 ? 2 : 0) | (ray.directionZ < 0 ? 4 : 0);
 
-        // Start from root
-        var stack = new ArrayDeque<Integer>();
-        stack.push(0);
+        var stack = new ArrayDeque<Cell>();
+        if (meets(ray, 0.0f, 0.0f, 0.0f, 1.0f)) {
+            stack.push(new Cell(0, 0, 0.0f, 0.0f, 0.0f, 1.0f));
+        }
 
-        var depth = 0;
-
-        while (!stack.isEmpty() && depth < MAX_DEPTH) {
-            var nodeIdx = stack.pop();
-            depth++;
-
-            // Bounds check
+        while (!stack.isEmpty() && visits.size() < MAX_VISITS_PER_RAY) {
+            var cell = stack.pop();
+            var nodeIdx = cell.nodeIndex();
             if (nodeIdx < 0 || nodeIdx >= dag.nodeCount()) {
                 continue;
             }
@@ -150,31 +146,50 @@ public class RayCoherenceAnalyzer {
             if (node == null || !node.isValid()) {
                 continue;
             }
+            visits.add(new Visit(nodeIdx, cell.level()));
 
-            // Record visit
-            visitedNodes.add(nodeIdx);
-
-            // If leaf, stop
             var childMask = node.getChildMask();
             if (childMask == 0) {
                 break;
             }
 
-            // Otherwise, find children that ray intersects
-            var childPtr = node.getChildPtr();
-
-            // Simplified: add all children to stack (detailed ray-AABB test not needed for coherence)
-            for (int octant = 0; octant < 8; octant++) {
-                if ((childMask & (1 << octant)) != 0) {
-                    var childIdx = dag.resolveChildIndex(nodeIdx, node, octant);
-                    if (childIdx >= 0 && childIdx < dag.nodeCount()) {
-                        stack.push(childIdx);
-                    }
+            // Pushed far to near, so the nearest child is popped first
+            var half = cell.size() / 2.0f;
+            for (int i = 7; i >= 0; i--) {
+                var octant = i ^ nearest;
+                if ((childMask & (1 << octant)) == 0) {
+                    continue;
+                }
+                var x = cell.x() + ((octant & 1) != 0 ? half : 0.0f);
+                var y = cell.y() + ((octant & 2) != 0 ? half : 0.0f);
+                var z = cell.z() + ((octant & 4) != 0 ? half : 0.0f);
+                if (meets(ray, x, y, z, half)) {
+                    stack.push(new Cell(dag.resolveChildIndex(nodeIdx, node, octant), cell.level() + 1, x, y, z, half));
                 }
             }
         }
 
-        return visitedNodes;
+        return visits;
+    }
+
+    /** Whether the ray, from its origin on, meets the closed cube with this minimum corner and edge. */
+    private static boolean meets(ESVORay ray, float x, float y, float z, float size) {
+        var tx1 = (x - ray.originX) / ray.directionX;
+        var tx2 = (x + size - ray.originX) / ray.directionX;
+        var ty1 = (y - ray.originY) / ray.directionY;
+        var ty2 = (y + size - ray.originY) / ray.directionY;
+        var tz1 = (z - ray.originZ) / ray.directionZ;
+        var tz2 = (z + size - ray.originZ) / ray.directionZ;
+        var near = Math.max(Math.max(Math.min(tx1, tx2), Math.min(ty1, ty2)), Math.min(tz1, tz2));
+        var far = Math.min(Math.min(Math.max(tx1, tx2), Math.max(ty1, ty2)), Math.max(tz1, tz2));
+        return far >= Math.max(near, 0.0f);
+    }
+
+    private record Cell(int nodeIndex, int level, float x, float y, float z, float size) {
+    }
+
+    /** A node a ray passes through, and its depth below the root. */
+    protected record Visit(int nodeIndex, int level) {
     }
 
     /**
