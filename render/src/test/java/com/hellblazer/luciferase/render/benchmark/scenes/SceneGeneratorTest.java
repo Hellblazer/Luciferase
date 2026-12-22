@@ -123,6 +123,28 @@ class SceneGeneratorTest {
         }
     }
 
+    /** The camera moves: every frame has other origins and another direction than the one before, and the rays of a frame stay parallel. */
+    @Test
+    void testCameraMovementSceneFramesDiffer() {
+        var scene = new CameraMovementScene(FRAME_WIDTH, FRAME_HEIGHT);
+        var frames = scene.generateFrames();
+
+        for (int i = 1; i < frames.size(); i++) {
+            var before = frames.get(i - 1)[0];
+            var after = frames.get(i)[0];
+            assertNotEquals(before.origin(), after.origin(), "frame " + i + " starts its rays elsewhere than frame " + (i - 1));
+            assertNotEquals(before.direction(), after.direction(), "frame " + i + " points its rays elsewhere than frame " + (i - 1));
+            var last = frames.get(i)[frames.get(i).length - 1];
+            assertEquals(after.direction(), last.direction(), "the rays of a frame are parallel");
+        }
+        // frame 0 is the plain bundle along +z, as generateRays() gives
+        assertEquals(scene.generateRays()[0], frames.get(0)[0]);
+        assertEquals(0.0f, frames.get(0)[0].direction().x, 1e-6f);
+        assertEquals(1.0f, frames.get(0)[0].direction().z, 1e-6f);
+        // 9 frames of 2 degrees: the last points sin(18 degrees) along x
+        assertEquals((float) Math.sin(Math.toRadians(9 * CameraMovementScene.PAN_DEGREES_PER_FRAME)), frames.get(9)[0].direction().x, 1e-5f);
+    }
+
     // LargeFrameScene Tests
 
     @Test

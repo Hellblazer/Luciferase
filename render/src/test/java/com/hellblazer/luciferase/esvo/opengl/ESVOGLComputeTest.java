@@ -14,30 +14,26 @@ import static org.lwjgl.opengl.GL43.*;
  * OpenGL compute shader tests for ESVO ray traversal.
  * Validates GPU compute shader implementation.
  */
+@org.junit.jupiter.api.Tag("gl-software")
+@org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true",
+        disabledReason = "GL 4.3 compute context required: run under the mesa-software-test CI job "
+                + "(LIBGL_ALWAYS_SOFTWARE=1, MESA_GL_VERSION_OVERRIDE=4.5, Xvfb) or RUN_GPU_TESTS=true on GL-4.3 hardware")
 public class ESVOGLComputeTest extends GLComputeHeadlessTest {
-    
-    @org.junit.jupiter.api.BeforeAll
-    static void checkEnvironment() {
-        // Skip all tests in this class if we're in CI or headless environment
-        String ci = System.getenv("CI");
-        String display = System.getenv("DISPLAY");
-        String session = System.getenv("XDG_SESSION_TYPE");
-        boolean isHeadless = java.awt.GraphicsEnvironment.isHeadless();
-        
-        if ("true".equals(ci) || display == null || isHeadless) {
-            org.junit.jupiter.api.Assumptions.assumeTrue(false, 
-                "Skipping OpenGL compute tests - headless environment or CI detected");
-        }
-    }
-    
+
+    /**
+     * The class used to skip itself whenever CI was set, DISPLAY was unset or the JVM was headless, which is every runner
+     * including the Mesa job, and the Mesa job selects {@code gl-software}, which the class did not carry. The tag and
+     * the {@code RUN_GPU_TESTS} condition put it in that job; whether a GL 4.3 context can be made is the probe below
+     * (Luciferase-r8jrw).
+     */
     @org.junit.jupiter.api.BeforeEach
     void checkGPUAvailable() {
         if (!gpuAvailable) {
-            org.junit.jupiter.api.Assumptions.assumeTrue(false, 
-                "Skipping OpenGL test - no GPU available in CI environment");
+            org.junit.jupiter.api.Assumptions.assumeTrue(false,
+                "no OpenGL 4.3 context could be created (no display, or the driver has no compute shaders)");
         }
     }
-    
+
     private static final String COMPUTE_SHADER_SOURCE = """
         #version 430 core
         

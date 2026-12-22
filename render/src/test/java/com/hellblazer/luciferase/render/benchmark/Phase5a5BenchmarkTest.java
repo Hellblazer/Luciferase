@@ -19,7 +19,6 @@ package com.hellblazer.luciferase.render.benchmark;
 
 import com.hellblazer.luciferase.render.benchmark.scenes.CameraMovementScene;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
@@ -160,26 +159,29 @@ class Phase5a5BenchmarkTest {
 
     // Camera Movement Tests
 
+    /** The frames after warm-up are measured: each builds real BeamTrees, and the run takes time. (Cache hits are not measured here: the runner compares trees, it holds no cache.) */
     @Test
-    @Disabled("CameraMovementScene generates identical static frames — cache-hit/invalidation assertions require real camera movement; see CameraMovementScene.generateFrames() TODO")
-    void testCameraMovementCacheHits() {
+    void testCameraMovementMeasuresTheFramesAfterWarmup() {
         var result = runner.benchmarkCameraMovement();
 
         assertNotNull(result);
-        // Camera movement test measures frame-to-frame efficiency
-        // Later frames should be faster due to coherence caching
+        assertEquals("CameraMovementScene", result.sceneName());
+        assertTrue(result.globalNodes() > 0 && result.tiledNodes() > 0, "the frames build real BeamTrees");
         assertTrue(result.executionTimeMs() > 0, "Execution time should be positive");
     }
 
+    /** The result is valid over frames that all differ from each other. */
     @Test
-    @Disabled("CameraMovementScene generates identical static frames — cache-hit/invalidation assertions require real camera movement; see CameraMovementScene.generateFrames() TODO")
-    void testCameraMovementInvalidation() {
-        // This tests that coherence cache is properly invalidated on camera movement
+    void testCameraMovementResultIsValidOverMovingFrames() {
+        var frames = new CameraMovementScene(FRAME_WIDTH, FRAME_HEIGHT).generateFrames();
+        for (int i = 1; i < frames.size(); i++) {
+            assertNotEquals(frames.get(i - 1)[0], frames.get(i)[0], "frame " + i + " differs from frame " + (i - 1));
+        }
         var result = runner.benchmarkCameraMovement();
 
         assertNotNull(result);
-        // Result should be valid even with multiple frames
         assertFalse(Double.isNaN(result.reductionRatio()), "Reduction ratio should be valid");
+        assertTrue(result.reductionRatio() >= 0.0 && result.reductionRatio() <= 1.0, "Reduction ratio " + result.reductionRatio());
     }
 
     @Test
@@ -220,7 +222,7 @@ class Phase5a5BenchmarkTest {
         assertNotEquals(0.6, cameraResult.avgCoherence(), 1e-9,
                         "Camera movement avgCoherence must not be the hardcoded 0.6 constant");
         // Use CameraMovementScene's own expected range so this test stays correct when the
-        // static-scene TODO is resolved and coherence values change. CameraMovementScene
+        // scene changes and coherence values change. CameraMovementScene
         // declares getExpectedCoherenceRange() = [0.8, 1.0], consistent with parallel rays.
         var scene = new CameraMovementScene(FRAME_WIDTH, FRAME_HEIGHT);
         double[] range = scene.getExpectedCoherenceRange();
