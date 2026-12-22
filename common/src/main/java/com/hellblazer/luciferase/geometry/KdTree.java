@@ -24,6 +24,10 @@ import javax.vecmath.Point3f;
 import javax.vecmath.Tuple3f;
 
 /**
+ * A static k-d tree over points in three dimensions, answering nearest-neighbor queries by Euclidean distance. The tree
+ * is built once from a list of nodes, which construction reorders, and splits on the median of each axis in turn. A
+ * search keeps its result and counters in the tree, so one tree must not be searched by two threads at once.
+ *
  * @author hal.hildebrand
  */
 public class KdTree {
@@ -32,7 +36,13 @@ public class KdTree {
         private Node    left_  = null;
         private Node    right_ = null;
 
+        /**
+         * @throws IllegalArgumentException if a coordinate of {@code p} is NaN or infinite
+         */
         public Node(Tuple3f p) {
+            if (!Float.isFinite(p.x) || !Float.isFinite(p.y) || !Float.isFinite(p.z)) {
+                throw new IllegalArgumentException("Coordinates must be finite: " + p);
+            }
             coords_ = new Point3f(p);
         }
 
@@ -41,8 +51,11 @@ public class KdTree {
             return coords_.toString();
         }
 
-        double distance(Node node) {
-            return coords_.distance(node.coords_);
+        double distanceSquared(Node node) {
+            double dx = (double) coords_.x - node.coords_.x;
+            double dy = (double) coords_.y - node.coords_.y;
+            double dz = (double) coords_.z - node.coords_.z;
+            return dx * dx + dy * dy + dz * dz;
         }
 
         double get(int index) {
@@ -64,17 +77,20 @@ public class KdTree {
     // See https://en.wikipedia.org/wiki/Quickselect
     //
     public static class QuickSelect {
-        private static final Random random = new Random();
+        private static final long PIVOT_SEED = 0x6b64L;
 
         public static <T> T select(List<T> list, int n, Comparator<? super T> cmp) {
             return select(list, 0, list.size() - 1, n, cmp);
         }
 
         public static <T> T select(List<T> list, int left, int right, int n, Comparator<? super T> cmp) {
+            // Seeded on each call: the same list and comparator give the same arrangement, so equidistant nodes
+            // resolve the same way on every build.
+            var random = new Random(PIVOT_SEED);
             for (;;) {
                 if (left == right)
                     return list.get(left);
-                int pivot = pivotIndex(left, right);
+                int pivot = pivotIndex(random, left, right);
                 pivot = partition(list, left, right, pivot, cmp);
                 if (n == pivot)
                     return list.get(n);
@@ -99,7 +115,7 @@ public class KdTree {
             return store;
         }
 
-        private static int pivotIndex(int left, int right) {
+        private static int pivotIndex(Random random, int left, int right) {
             return left + random.nextInt(right - left + 1);
         }
 
@@ -123,8 +139,9 @@ public class KdTree {
         }
     }
 
-    private Node   best_         = null;
-    private double bestDistance_ = 0;
+    private Node   best_                = null;
+    /** Squared, so that it compares directly with the squared distance to a splitting plane. */
+    private double bestDistanceSquared_ = 0;
 
     private int dimensions_;
 
@@ -137,8 +154,12 @@ public class KdTree {
         root_ = makeTree(nodes, 0, nodes.size(), 0);
     }
 
+    /**
+     * The Euclidean (not squared) distance from the target of the last {@link #findNearest} to the node it returned.
+     * Before any search it is 0.
+     */
     public double distance() {
-        return Math.sqrt(bestDistance_);
+        return Math.sqrt(bestDistanceSquared_);
     }
 
     public Node findNearest(Node target) {
@@ -146,7 +167,7 @@ public class KdTree {
             throw new IllegalStateException("Tree is empty!");
         best_ = null;
         visited_ = 0;
-        bestDistance_ = 0;
+        bestDistanceSquared_ = 0;
         nearest(root_, target, 0);
         return best_;
     }
@@ -170,17 +191,17 @@ public class KdTree {
         if (root == null)
             return;
         ++visited_;
-        double d = root.distance(target);
-        if (best_ == null || d < bestDistance_) {
-            bestDistance_ = d;
+        double d = root.distanceSquared(target);
+        if (best_ == null || d < bestDistanceSquared_) {
+            bestDistanceSquared_ = d;
             best_ = root;
         }
-        if (bestDistance_ == 0)
+        if (bestDistanceSquared_ == 0)
             return;
         double dx = root.get(index) - target.get(index);
         index = (index + 1) % dimensions_;
         nearest(dx > 0 ? root.left_ : root.right_, target, index);
-        if (dx * dx >= bestDistance_)
+        if (dx * dx >= bestDistanceSquared_)
             return;
         nearest(dx > 0 ? root.right_ : root.left_, target, index);
     }
