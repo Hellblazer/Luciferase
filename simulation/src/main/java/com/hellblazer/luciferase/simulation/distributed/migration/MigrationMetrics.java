@@ -252,6 +252,7 @@ public class MigrationMetrics {
     private final AtomicLong    aborts               = new AtomicLong(0);
     private final AtomicLong    rollbackFailures     = new AtomicLong(0);
     private final AtomicLong    alreadyMigrating     = new AtomicLong(0);
+    private final AtomicLong    outcomeUnknown       = new AtomicLong(0);
     private final AtomicInteger concurrentMigrations = new AtomicInteger(0);
     private final AtomicInteger recoveryEscalated    = new AtomicInteger(0);
     private final AtomicInteger recoveryInFlight     = new AtomicInteger(0);
@@ -337,7 +338,19 @@ public class MigrationMetrics {
         alreadyMigrating.incrementAndGet();
     }
 
+    /**
+     * Record a running migration the coordinator gave up on: its callers were told the outcome is unknown. It is not
+     * a failure; the migration is counted again, as a success or a failure, when it ends.
+     */
+    public void recordOutcomeUnknown() {
+        outcomeUnknown.incrementAndGet();
+    }
+
     // Getters
+
+    public long getOutcomeUnknownMigrations() {
+        return outcomeUnknown.get();
+    }
 
     public long getSuccessfulMigrations() {
         return successfulMigrations.get();
@@ -419,9 +432,9 @@ public class MigrationMetrics {
     @Override
     public String toString() {
         return String.format(
-            "MigrationMetrics{success=%d, failed=%d, duplicates=%d, aborts=%d, rollbackFailures=%d, alreadyMigrating=%d, concurrent=%d, avgLatency=%.2fms, p50=%dms, p95=%dms, p99=%dms}",
+            "MigrationMetrics{success=%d, failed=%d, duplicates=%d, aborts=%d, rollbackFailures=%d, alreadyMigrating=%d, outcomeUnknown=%d, concurrent=%d, avgLatency=%.2fms, p50=%dms, p95=%dms, p99=%dms}",
             successfulMigrations.get(), failedMigrations.get(), duplicatesRejected.get(), aborts.get(),
-            rollbackFailures.get(), alreadyMigrating.get(), concurrentMigrations.get(), totalLatency.mean(),
+            rollbackFailures.get(), alreadyMigrating.get(), outcomeUnknown.get(), concurrentMigrations.get(), totalLatency.mean(),
             totalLatency.getP50Latency(), totalLatency.getP95Latency(), totalLatency.getP99Latency());
     }
 }

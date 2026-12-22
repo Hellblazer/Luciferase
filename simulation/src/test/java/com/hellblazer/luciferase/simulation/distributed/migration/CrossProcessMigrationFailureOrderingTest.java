@@ -350,7 +350,7 @@ class CrossProcessMigrationFailureOrderingTest {
         }, "entity-holder");
         holder.start();
         try {
-            assertTrue(held.await(10, TimeUnit.SECONDS), "the entity lock is held");
+            assertTrue(held.await(60, TimeUnit.SECONDS), "the entity lock is held");
 
             var result = await(migration.migrate(ENTITY, source, dest));
 

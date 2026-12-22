@@ -36,7 +36,8 @@ import java.util.UUID;
  * });
  * </pre>
  *
- * @param success      True if migration completed successfully
+ * @param success      True if migration completed successfully; false for a failure and for an unknown outcome
+ *                     ({@link #outcomeUnknown()})
  * @param entityId     Entity that was migrated
  * @param destProcessId Destination process UUID (null if failed before reaching dest)
  * @param latencyMs    Total migration latency in milliseconds
@@ -44,6 +45,29 @@ import java.util.UUID;
  * @author hal.hildebrand
  */
 public record MigrationResult(boolean success, String entityId, UUID destProcessId, Long latencyMs, String reason) {
+
+    /**
+     * The coordinator was stopped while the migration was running: the move may still complete. See
+     * {@link #outcomeUnknown()}.
+     */
+    public static final String OUTCOME_UNKNOWN_STOPPED = "OUTCOME_UNKNOWN_STOPPED";
+
+    /**
+     * The migration was still running five minutes after it was accepted and the orphan pass gave up on it: the move
+     * may still complete. See {@link #outcomeUnknown()}.
+     */
+    public static final String OUTCOME_UNKNOWN_ORPHANED = "OUTCOME_UNKNOWN_ORPHANED";
+
+    /**
+     * Whether this result says nothing about where the entity is. It is not a failure, although {@link #success} is
+     * false: the migration was running when the coordinator gave up on it, and it may still move the entity. Repeat
+     * the request id to learn the outcome.
+     *
+     * @return true for {@link #OUTCOME_UNKNOWN_STOPPED} and {@link #OUTCOME_UNKNOWN_ORPHANED}
+     */
+    public boolean outcomeUnknown() {
+        return OUTCOME_UNKNOWN_STOPPED.equals(reason) || OUTCOME_UNKNOWN_ORPHANED.equals(reason);
+    }
 
     /**
      * Create a successful migration result.
