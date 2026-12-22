@@ -272,7 +272,7 @@ public final class OctreeGPUMemory implements AutoCloseable {
             if (disposed) {
                 throw new IllegalStateException("GPU memory has been disposed");
             }
-            return nodeBuffer.asReadOnlyBuffer();
+            return nodeBuffer.asReadOnlyBuffer().order(nodeBuffer.order());  // a view starts big-endian whatever the buffer is
         } finally {
             lock.readLock().unlock();
         }

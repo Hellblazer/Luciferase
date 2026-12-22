@@ -52,6 +52,17 @@ class DAGOctreeDataTest {
         }
 
         @Override
+        public int[] getChildPointers() {
+            // the pointer of a node names a node: entry n holds node n
+            return java.util.stream.IntStream.range(0, 64).toArray();
+        }
+
+        @Override
+        public int[] getPageBases() {
+            return new int[1];
+        }
+
+        @Override
         public int[] getFarPointers() {
             return farPointers;
         }

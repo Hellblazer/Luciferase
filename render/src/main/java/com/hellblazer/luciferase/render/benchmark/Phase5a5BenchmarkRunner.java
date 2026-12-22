@@ -122,10 +122,8 @@ public class Phase5a5BenchmarkRunner {
         double avgReduction = avgGlobalNodes > 0 ? 1.0 - ((double) avgTiledNodes / avgGlobalNodes) : 0.0;
         double avgCoherence = measuredFrames > 0 ? totalCoherence / measuredFrames : 0.0;
 
-        // Scenario name surfaces the static-scene reality (CameraMovementScene.generateFrames()
-        // emits identical frames — TODO in CameraMovementScene.getDescription()).
         var result = new BenchmarkResult(
-            "CameraMovementScene-static",
+            "CameraMovementScene",
             avgGlobalNodes,
             avgTiledNodes,
             avgReduction,

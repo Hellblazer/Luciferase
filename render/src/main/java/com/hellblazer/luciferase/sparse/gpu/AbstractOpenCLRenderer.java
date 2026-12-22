@@ -573,7 +573,7 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
      * @return ByteBuffer containing RGBA pixel data
      */
     public ByteBuffer getOutputImage() {
-        return outputImage.asReadOnlyBuffer();
+        return outputImage.asReadOnlyBuffer().order(outputImage.order());  // a view starts big-endian whatever the buffer is
     }
 
     /**

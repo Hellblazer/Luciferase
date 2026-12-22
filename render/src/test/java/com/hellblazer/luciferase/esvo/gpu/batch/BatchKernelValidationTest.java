@@ -17,7 +17,6 @@
 package com.hellblazer.luciferase.esvo.gpu.batch;
 
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
@@ -63,7 +62,6 @@ class BatchKernelValidationTest {
     }
 
     @Test
-    @Disabled("ByteBuffer epsilon tolerance comparison needs refinement - skipping for now")
     void testValidateWithinEpsilon() {
         // Setup: results within floating-point epsilon
         // Test with very small noise (1e-6f) which is well below absolute epsilon
@@ -268,9 +266,11 @@ class BatchKernelValidationTest {
     private ByteBuffer createResultBufferWithNoise(int rayCount, float hitDistance, float distance, float noiseScale) {
         ByteBuffer buffer = ByteBuffer.allocateDirect(rayCount * 16);
         buffer.order(ByteOrder.nativeOrder());
+        // a fixed seed: the same noise every run (it was Math.random(), and the test was disabled over "epsilon refinement")
+        var random = new java.util.Random(20261222L);
 
         for (int i = 0; i < rayCount; i++) {
-            float noise = (float) (Math.random() - 0.5) * noiseScale;
+            float noise = (random.nextFloat() - 0.5f) * noiseScale;
             buffer.putFloat(hitDistance + noise);
             buffer.putFloat(hitDistance + noise);
             buffer.putFloat(hitDistance + noise);

@@ -71,6 +71,18 @@ class ESVTGPUMemoryTest {
     @Test
     @DisabledOnOs(value = OS.MAC, disabledReason = "gpu-macos surefire profile adds -XstartOnFirstThread; "
                                                    + "memAlignedAlloc must run on OS main thread — surefire forks are not")
+    void theNodeBufferViewKeepsTheByteOrderOfTheBuffer() {
+        try (var mem = new ESVTGPUMemory(8, 0)) {
+            var view = mem.getNodeBuffer();
+            assertEquals(java.nio.ByteOrder.nativeOrder(), view.order(),
+                         "a read-only view starts big-endian whatever the buffer is; the GPU memory is written in native order");
+            assertTrue(view.isReadOnly());
+        }
+    }
+
+    @Test
+    @DisabledOnOs(value = OS.MAC, disabledReason = "gpu-macos surefire profile adds -XstartOnFirstThread; "
+                                                   + "memAlignedAlloc must run on OS main thread — surefire forks are not")
     void tryWithResourcesClosesAndMarksDisposed() {
         ESVTGPUMemory mem;
         try (var m = new ESVTGPUMemory(8, 0)) {
