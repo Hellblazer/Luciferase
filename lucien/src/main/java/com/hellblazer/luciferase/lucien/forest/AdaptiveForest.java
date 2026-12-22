@@ -733,9 +733,14 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         if (!parentTree.tryMarkSubdivided()) {
             return; // Another thread is already subdividing this tree
         }
+        splitIntoOctants(parentTree, region);
+    }
 
+    /**
+     * The octant split itself, for a caller that already holds the tree's subdivision mark.
+     */
+    private void splitIntoOctants(TreeNode<Key, ID, Content> parentTree, DensityRegion region) {
         var bounds = region.bounds;
-        var center = bounds.getCenter();
 
         // Create 8 child trees
         var childTrees = new ArrayList<TreeNode<Key, ID, Content>>(8);
@@ -902,7 +907,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                 // Fallback for trees without TreeBounds (legacy or error state)
                 log.warn("TreeBounds null for tree {}, falling back to OCTANT",
                          parentTree.getTreeId());
-                subdivideOctant(parentTree, region);
+                splitIntoOctants(parentTree, region);
             }
         }
     }
@@ -926,7 +931,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         if (aabb.getMinX() < 0 || aabb.getMinY() < 0 || aabb.getMinZ() < 0) {
             log.warn("Negative coordinates in bounds for tree {}, falling back to OCTANT",
                      parentTree.getTreeId());
-            subdivideOctant(parentTree, region);
+            splitIntoOctants(parentTree, region);
             return;
         }
 
@@ -941,7 +946,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         byte parentTetLevel = computeTetLevelFromCubeSize(maxDim);
         if (parentTetLevel < 0 || parentTetLevel >= 21) {
             log.warn("Invalid tetree level for edge length {}, falling back to OCTANT", maxDim);
-            subdivideOctant(parentTree, region);
+            splitIntoOctants(parentTree, region);
             return;
         }
 

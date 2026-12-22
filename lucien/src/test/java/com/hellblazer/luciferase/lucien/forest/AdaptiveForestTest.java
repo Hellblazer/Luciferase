@@ -457,4 +457,25 @@ public class AdaptiveForestTest {
         assertEquals(99_000L, addedEvents.get(1).timestamp(),
             "Second TreeAdded must use advanced clock time 99000");
     }
+
+    /** A tree with no tree bounds cannot be cut into tetrahedra; it is cut into octants instead. */
+    @Test
+    void tetrahedralSubdivisionOfATreeWithoutBoundsFallsBackToOctants() throws Exception {
+        var config = AdaptiveForest.AdaptationConfig.builder()
+            .subdivisionStrategy(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.TETRAHEDRAL)
+            .build();
+        var forest = new AdaptiveForest<MortonKey, LongEntityID, String>(ForestConfig.defaultConfig(), config,
+                                                                         idGenerator);
+        try {
+            var parent = forest.addTree(new Octree<LongEntityID, String>(idGenerator));
+            var step = AdaptiveForest.class.getDeclaredMethod("considerSubdivision", String.class);
+            step.setAccessible(true);
+
+            step.invoke(forest, parent);
+
+            assertEquals(9, forest.getTreeCount(), "the parent and its eight octants");
+        } finally {
+            forest.shutdown();
+        }
+    }
 }
