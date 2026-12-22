@@ -23,6 +23,7 @@ import com.hellblazer.luciferase.lucien.SpatialKey;
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.NavigableSet;
 import java.util.Objects;
 
@@ -488,15 +489,15 @@ public abstract class TetreeKey<K extends TetreeKey<K>> implements SpatialKey<Te
     }
 
     /**
-     * Estimate the SFC range covering a spherical region at a specific storage level. Because {@code TetreeKey}
-     * ordering is level-first (Luciferase-tkvb), a {@code subMap} bounded by keys at {@code storageLevel} only
-     * returns keys at that level — so callers covering a multi-level index must call this once per occupied level
-     * (see {@link #sfcRangesForKNN}), mirroring {@code MortonKey.estimateSFCRange}. Luciferase-6gnb.
+     * The keys between those of the tetrahedra at two opposite corners of the box around a spherical region, at a
+     * specific storage level. It is an estimate and <b>not a cover</b>: the TM-index interleaves cube id and type per
+     * level, so tetrahedra inside the box can have keys outside this range. A search that must not miss anything uses
+     * {@link #sfcRangesForKNN}.
      *
      * @param center       the center point of the search sphere
      * @param radius       the search radius (positive)
      * @param storageLevel the level at which the returned bounds are constructed
-     * @return SFCRange covering the spherical region at {@code storageLevel} (conservative estimate)
+     * @return an estimate of the keys near the region at {@code storageLevel}
      */
     public static SFCRange estimateSFCRange(Point3f center, float radius, byte storageLevel) {
         if (radius <= 0) {
@@ -590,25 +591,68 @@ public abstract class TetreeKey<K extends TetreeKey<K>> implements SpatialKey<Te
     /**
      * {@inheritDoc}
      *
-     * <p>{@code TetreeKey} returns one range per distinct storage level present in {@code indexKeys} (Luciferase-6gnb).
-     * Because {@link #compareTo} is level-first (level, then 128-bit TM-index unsigned), a {@code subMap} bounded at
-     * level L only returns keys at level L — entities can be stored at different levels, so a single range covering
-     * one estimated level would silently skip the rest. The level set is collected from {@code indexKeys} and each
-     * range is built at that level via {@link #estimateSFCRange(Point3f, float, byte)}, mirroring
-     * {@code MortonKey.sfcRangesForKNN}. RDR-008 P3 follow-up (bead Luciferase-vpl).
+     * <p>For each level that has a key in {@code indexKeys}, the ranges hold every key of that level whose cube cell
+     * comes within {@code radius} (per axis) of {@code center}, so they hold every node with an entity within
+     * {@code radius}. The TM-index interleaves cube id and type per level, so a range between the keys of two corners
+     * of the box does not cover the box. The descendants of one tetrahedron are contiguous, though: the box is covered
+     * by the six tetrahedra of each of the (at most eight) cubes of a level coarse enough to span it, and each gives
+     * one range.
      */
     @Override
     public Iterable<SpatialKey.SFCRange<TetreeKey<? extends TetreeKey<?>>>> sfcRangesForKNN(
         Point3f center, float radius, NavigableSet<TetreeKey<? extends TetreeKey<?>>> indexKeys) {
+        if (radius <= 0) {
+            throw new IllegalArgumentException("Search radius must be positive, got: " + radius);
+        }
         var levels = new LinkedHashSet<Byte>();
         for (var key : indexKeys) {
             levels.add(key.getLevel());
         }
-        var ranges = new ArrayList<SpatialKey.SFCRange<TetreeKey<? extends TetreeKey<?>>>>(levels.size());
+        var ranges = new ArrayList<SpatialKey.SFCRange<TetreeKey<? extends TetreeKey<?>>>>();
         for (var level : levels) {
-            var range = estimateSFCRange(center, radius, level);
-            ranges.add(new SpatialKey.SFCRange<TetreeKey<? extends TetreeKey<?>>>(range.lower(), range.upper()));
+            addCoveringRanges(center, radius, level, ranges);
         }
         return ranges;
+    }
+
+    private static void addCoveringRanges(Point3f center, float radius, byte level,
+                                          List<SpatialKey.SFCRange<TetreeKey<? extends TetreeKey<?>>>> ranges) {
+        // One unit wider than the sphere, so that a cell holding a point only on its closed face is included
+        var min = new double[] { Math.max(0, (double) center.x - radius - 1),
+                                 Math.max(0, (double) center.y - radius - 1),
+                                 Math.max(0, (double) center.z - radius - 1) };
+        var max = new double[] { Math.min(Constants.MAX_COORD, (double) center.x + radius + 1),
+                                 Math.min(Constants.MAX_COORD, (double) center.y + radius + 1),
+                                 Math.min(Constants.MAX_COORD, (double) center.z + radius + 1) };
+        var extent = Math.max(max[0] - min[0], Math.max(max[1] - min[1], max[2] - min[2]));
+
+        // The finest level, no finer than the storage level, whose cells are at least as wide as the box
+        var depth = level;
+        while (depth > 0 && Constants.lengthAtLevel(depth) < extent) {
+            depth--;
+        }
+        if (depth == 0) {
+            ranges.add(descendantRange(getRoot(), level));
+            return;
+        }
+
+        var length = Constants.lengthAtLevel(depth);
+        for (int x = (int) (min[0] / length) * length; x <= max[0]; x += length) {
+            for (int y = (int) (min[1] / length) * length; y <= max[1]; y += length) {
+                for (int z = (int) (min[2] / length) * length; z <= max[2]; z += length) {
+                    for (byte type = 0; type < 6; type++) {
+                        ranges.add(descendantRange(new Tet(x, y, z, depth, type).tmIndex(), level));
+                    }
+                }
+            }
+        }
+    }
+
+    /** The keys of {@code level} below {@code ancestor}: its first descendant up to, not including, past its last. */
+    private static SpatialKey.SFCRange<TetreeKey<? extends TetreeKey<?>>> descendantRange(
+        TetreeKey<? extends TetreeKey<?>> ancestor, byte level) {
+        TetreeKey<? extends TetreeKey<?>> first = ancestor.firstDescendantAtLevel(level);
+        TetreeKey<? extends TetreeKey<?>> last = ancestor.lastDescendantAtLevel(level);
+        return new SpatialKey.SFCRange<TetreeKey<? extends TetreeKey<?>>>(first, getNextKey(last));
     }
 }

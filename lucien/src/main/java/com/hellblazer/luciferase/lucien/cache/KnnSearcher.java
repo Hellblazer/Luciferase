@@ -20,8 +20,6 @@ import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.FineGrainedLockingStrategy;
 import com.hellblazer.luciferase.lucien.SpatialIndexCore;
 import com.hellblazer.luciferase.lucien.SpatialKey;
-import com.hellblazer.luciferase.lucien.SpatialNodeImpl;
-import com.hellblazer.luciferase.lucien.VolumeBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityDistance;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.lucien.internal.ObjectPools;
@@ -31,49 +29,56 @@ import org.slf4j.LoggerFactory;
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * The k-nearest-neighbors feature object for a spatial index (RDR-008 P3).
  *
- * <p>Owns the k-NN cluster: the public {@code kNearestNeighbors} query, the SFC-range-pruning fast path with its
- * MortonKey/TetreeKey-specific variants, the expanding-radius fallback (with the Prism-specific full-domain safety
- * sweep), the legacy breadth-first fallback for unknown key types, and the four cache/path-selection performance
- * counters. The shared storage and concurrency primitives (the sorted node map, the {@link KNNCache}, the spatial-
+ * <p>Owns the k-NN cluster: the public {@code kNearestNeighbors} query, the SFC-range scan, the full scan for key
+ * types without SFC ranges, and the cache/path-selection performance counters. The shared storage and concurrency primitives (the sorted node map, the {@link KNNCache}, the spatial-
  * version counter for cache invalidation) arrive through {@link SpatialIndexCore}; the subclass-overridden geometry
  * hooks and the façade's input-validation, cached-position, and depth-constant helpers arrive through
  * {@link KnnGeometry}; the read-lock wrapper is supplied as a {@link Supplier} because the façade's
  * {@link FineGrainedLockingStrategy} is mutable via {@code configureFineGrainedLocking}.
  *
- * <h2>Concurrency invariant (RDR-008 §Open Questions, resolved)</h2>
+ * <h2>The answer</h2>
  *
- * <p>The version-check pattern is load-bearing and intentionally retained verbatim from the pre-extraction façade:
- * {@link #kNearestNeighbors} reads {@link SpatialIndexCore#spatialVersion()} <em>before</em> entering the read-lock
- * region, uses that version to consult the cache (early-return on hit), and writes the cache result under the same
- * version inside the read-lock region. {@link KNNCache#get} returns {@code null} on version mismatch; combined with
- * the happens-before from the entity-lifecycle write-lock release to this read-lock acquire (Java Memory Model
- * monitor semantics), a concurrent {@code updateEntity} between the version-read and the cache-write cannot return
- * stale or torn results — at worst the next reader sees a cache miss for that key (the cache entry's version no
- * longer matches the current version) and recomputes.
-
+ * <p>The entities no farther than {@code maxDistance} from the query point, nearest first, equal distances in
+ * ascending entity id order ({@link EntityID#compareTo}), cut to {@code k}. Distances are between the query point and
+ * the entity's position.
+ *
+ * <h2>When a cached answer is returned</h2>
+ *
+ * <p>Only for the same query point (its exact {@code float} values), {@code k} and {@code maxDistance}, and only while
+ * the index is unchanged: the version is {@link SpatialIndexCore#spatialVersion()} plus the entity manager's
+ * modification count, so every insert, move, removal, batch operation, rebuild and clear makes older entries stale.
+ * A query made by the thread that holds the write lock runs in the middle of a mutation, and neither reads nor writes
+ * the cache.
+ *
+ * <p>The caller holds the index's global read lock across {@link #kNearestNeighbors} (the façade and
+ * {@code GhostCoordinator} both do), so no other thread changes the index between the version read, the search and the
+ * cache write.
+ *
  * <p>The mutable fine-grained locking strategy ({@code configureFineGrainedLocking} replaces it at runtime) is
  * read through {@link SpatialIndexCore#lockingStrategy()} at each call; RDR-008 P6 discharged the prior P3
  * substantive-critic Significant#1 by relocating the field into the core, so this class no longer carries a
  * {@code Supplier<FineGrainedLockingStrategy>} ctor argument.
  *
- * <h2>SFC-range pruning via the SpatialKey interface</h2>
+ * <h2>SFC ranges via the SpatialKey interface</h2>
  *
- * <p>{@link #performKNNSFCRangePruning} delegates to {@link SpatialKey#sfcRangesForKNN} on the index's first key,
- * which returns the iterable of SFC ranges this implementation should scan ({@code MortonKey} returns one range
- * per distinct storage level; {@code TetreeKey} likewise returns one range per distinct storage level
- * (Luciferase-6gnb); key types without an estimator return
- * the default empty iterable, which signals a fall back to the legacy breadth-first
- * {@link #performKNNSFCBasedSearch}). RDR-008 P3 follow-up (bead Luciferase-vpl) replaced the prior
- * {@code instanceof MortonKey / TetreeKey} dispatch that coupled this class to the concrete key packages.
+ * <p>{@link #searchNodes} asks {@link SpatialKey#sfcRangesForKNN} on the index's first key for the SFC ranges to scan.
+ * Those ranges must hold every node that holds an entity within {@code maxDistance} of the query point
+ * ({@code MortonKey} and {@code TetreeKey} return such ranges for each storage level). Key types without ranges
+ * ({@code PrismKey}, {@code PyramidKey}) return the default empty iterable, and every node is scanned. An entity
+ * whose position is in none of the cells that hold it
+ * ({@link com.hellblazer.luciferase.lucien.entity.EntityManager#entitiesAwayFromNodes}) is measured directly.
+ * RDR-008 P3 follow-up (bead Luciferase-vpl) replaced the prior {@code instanceof MortonKey / TetreeKey} dispatch
+ * that coupled this class to the concrete key packages.
  *
  * @param <Key>     the spatial key type
  * @param <ID>      the entity identifier type
@@ -83,7 +88,11 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class KnnSearcher<Key extends SpatialKey<Key>, ID extends EntityID, Content>
 implements KnnProvider<Key, ID> {
 
-    /** Performance metrics for the k-NN cluster, exposed via {@link #getKNNPerformanceMetrics}. */
+    /**
+     * Performance metrics for the k-NN cluster, exposed via {@link #getKNNPerformanceMetrics}.
+     * {@code sfcPruningUsed} counts the computed searches that scanned SFC ranges, and {@code sfcPruningRate} is their
+     * share of the computed searches. {@code expandingSearchUsed} is always zero: there is no expanding-radius search.
+     */
     public record KNNPerformanceMetrics(long cacheHits, long cacheMisses, long expandingSearchUsed, long sfcPruningUsed,
                                         double cacheHitRate, double sfcPruningRate) {}
 
@@ -92,11 +101,18 @@ implements KnnProvider<Key, ID> {
     private final SpatialIndexCore<Key, ID, Content> core;
     private final KnnGeometry<Key, ID>               geometry;
 
+    // The order of the answer: by distance, then by entity id. Single instances, because the object pool reuses a
+    // queue only for the same comparator.
+    private static final Comparator<EntityDistance<?>> NEAREST_FIRST  = (a, b) -> {
+        var byDistance = Float.compare(a.distance(), b.distance());
+        return byDistance != 0 ? byDistance : a.entityId().compareTo(b.entityId());
+    };
+    private static final Comparator<EntityDistance<?>> FARTHEST_FIRST = NEAREST_FIRST.reversed();
+
     // Performance counters (P3-main: moved from AbstractSpatialIndex; subclass-private — no external mutators).
-    private final AtomicLong knnCacheHits           = new AtomicLong(0);
-    private final AtomicLong knnCacheMisses         = new AtomicLong(0);
-    private final AtomicLong knnExpandingSearchUsed = new AtomicLong(0);
-    private final AtomicLong knnSFCPruningUsed      = new AtomicLong(0);
+    private final AtomicLong knnCacheHits      = new AtomicLong(0);
+    private final AtomicLong knnCacheMisses    = new AtomicLong(0);
+    private final AtomicLong knnSFCPruningUsed = new AtomicLong(0);
 
     /**
      * Construct the k-NN searcher. References are stored only — the constructor does not invoke any method on
@@ -114,16 +130,14 @@ implements KnnProvider<Key, ID> {
     public KNNPerformanceMetrics getKNNPerformanceMetrics() {
         var hits = knnCacheHits.get();
         var misses = knnCacheMisses.get();
-        var expanding = knnExpandingSearchUsed.get();
         var sfc = knnSFCPruningUsed.get();
 
         var totalQueries = hits + misses;
         var cacheHitRate = totalQueries > 0 ? (double) hits / totalQueries : 0.0;
 
-        var totalSearches = expanding + sfc;
-        var sfcPruningRate = totalSearches > 0 ? (double) sfc / totalSearches : 0.0;
+        var sfcPruningRate = misses > 0 ? (double) sfc / misses : 0.0;
 
-        return new KNNPerformanceMetrics(hits, misses, expanding, sfc, cacheHitRate, sfcPruningRate);
+        return new KNNPerformanceMetrics(hits, misses, 0, sfc, cacheHitRate, sfcPruningRate);
     }
 
     /**
@@ -132,7 +146,7 @@ implements KnnProvider<Key, ID> {
      * @param queryPoint  the point to search from
      * @param k           the number of neighbors to find
      * @param maxDistance maximum search distance
-     * @return list of entity IDs sorted by distance (closest first)
+     * @return list of entity IDs sorted by distance (closest first), equal distances by entity id
      */
     @Override
     public List<ID> kNearestNeighbors(Point3f queryPoint, int k, float maxDistance) {
@@ -147,19 +161,19 @@ implements KnnProvider<Key, ID> {
         log.debug("k-NN search: queryPoint={}, k={}, maxDistance={}, spatialIndex.size()={}",
                   queryPoint, k, maxDistance, spatialIndex.size());
 
-        // k-NN cache: Check cache with composite key (position + k + maxDistance)
-        // Use level 15 for cache granularity (cell size = 64) to distinguish nearby queries
-        // Level 0 is too coarse (cell size = 2,097,152) and causes false cache hits
+        // The key carries the exact query point. The level-15 cell is part of it only for
+        // KNNCache.invalidatePosition.
         var spatialKey = geometry.calculateSpatialIndex(queryPoint, (byte) 15);
-        var queryKey = new KNNQueryKey<>(spatialKey, k, maxDistance);
-        var currentVersion = core.spatialVersion().get();
-        var cached = knnCache.get(queryKey, currentVersion);
-        if (cached != null) {
-            // Cache hit: return cached entity IDs (performance targets: 0.05-0.1ms hit vs 0.3-0.5ms miss,
-            // see KNNCacheBenchmarkTest; not measured results)
-            knnCacheHits.incrementAndGet();
-            log.debug("k-NN cache hit: returning {} entities", cached.entityIds().size());
-            return cached.entityIds();
+        var queryKey = new KNNQueryKey<>(spatialKey, queryPoint, k, maxDistance);
+        var cacheable = !(core.lock() instanceof ReentrantReadWriteLock rw && rw.isWriteLockedByCurrentThread());
+        var currentVersion = core.spatialVersion().get() + core.entityManager().modificationCount();
+        if (cacheable) {
+            var cached = knnCache.get(queryKey, currentVersion);
+            if (cached != null) {
+                knnCacheHits.incrementAndGet();
+                log.debug("k-NN cache hit: returning {} entities", cached.entityIds().size());
+                return new ArrayList<>(cached.entityIds());
+            }
         }
 
         knnCacheMisses.incrementAndGet();
@@ -170,18 +184,10 @@ implements KnnProvider<Key, ID> {
         // a concurrent configureFineGrainedLocking is observed.
         return core.lockingStrategy().executeRead(0L, () -> {
             // Priority queue to keep track of k nearest entities (max heap)
-            var candidates = ObjectPools.borrowPriorityQueue(EntityDistance.<ID>maxHeapComparator());
+            var candidates = ObjectPools.borrowPriorityQueue(KnnSearcher.<ID>farthestFirst());
             var addedToCandidates = ObjectPools.<ID>borrowHashSet();
             try {
-                // Use optimized SFC range pruning first (Paper 4 claims a 4-6× speedup; not measured in this repo)
-                knnSFCPruningUsed.incrementAndGet();
-                performKNNSFCRangePruning(queryPoint, k, maxDistance, candidates, addedToCandidates);
-
-                // If SFC pruning didn't find enough entities, fall back to expanding radius search
-                if (candidates.size() < k) {
-                    knnExpandingSearchUsed.incrementAndGet();
-                    performKNNExpandingRadiusSearch(queryPoint, k, maxDistance, candidates, addedToCandidates);
-                }
+                search(queryPoint, k, maxDistance, candidates, addedToCandidates);
 
                 // Convert to sorted list (closest first) and extract distances.
                 // Plain allocation (not pooled): this list is local to the lambda on the calling
@@ -191,7 +197,7 @@ implements KnnProvider<Key, ID> {
                 // Luciferase-7wzml.129.)
                 var sorted = new ArrayList<EntityDistance<ID>>(candidates.size());
                 sorted.addAll(candidates);
-                sorted.sort(EntityDistance.minHeapComparator());
+                sorted.sort(KnnSearcher.<ID>nearestFirst());
 
                 var entityIds = new ArrayList<ID>(sorted.size());
                 var distances = new ArrayList<Float>(sorted.size());
@@ -201,7 +207,9 @@ implements KnnProvider<Key, ID> {
                 }
 
                 // Store in cache for future queries
-                knnCache.put(queryKey, entityIds, distances, currentVersion);
+                if (cacheable) {
+                    knnCache.put(queryKey, entityIds, distances, currentVersion);
+                }
 
                 return entityIds;
             } finally {
@@ -211,27 +219,43 @@ implements KnnProvider<Key, ID> {
         });
     }
 
-    // ---- SFC range pruning (Paper 4 claims 4-6× speedup; not measured here) ----------------------------------------------------------------
+    @SuppressWarnings({ "unchecked", "rawtypes" })
+    private static <ID extends EntityID> Comparator<EntityDistance<ID>> nearestFirst() {
+        return (Comparator) NEAREST_FIRST;
+    }
+
+    @SuppressWarnings({ "unchecked", "rawtypes" })
+    private static <ID extends EntityID> Comparator<EntityDistance<ID>> farthestFirst() {
+        return (Comparator) FARTHEST_FIRST;
+    }
+
+    // ---- The search -----------------------------------------------------------------------------------------------
 
     /**
-     * Optimized SFC range-based k-NN search using range pruning. RDR-008 P3 follow-up (bead Luciferase-vpl)
-     * removed the per-key-type {@code instanceof MortonKey / TetreeKey} dispatch by hoisting the per-key SFC range
-     * estimator to {@link SpatialKey#sfcRangesForKNN}. Each {@code SpatialKey} implementation returns the
-     * appropriate iterable of SFC ranges (Morton and Tetree each return one range per distinct storage level —
-     * Luciferase-6gnb; PrismKey or any other implementation without an estimator returns the default empty iterable,
-     * signaling a fallback to the legacy breadth-first search). Any exception raised during range estimation also
-     * falls back.
+     * Put the k nearest entities within {@code maxDistance} into {@code candidates}: those found in the nodes, and
+     * those no node around the query point leads to, because their position is in none of the cells that hold them.
+     */
+    private void search(Point3f queryPoint, int k, float maxDistance, PriorityQueue<EntityDistance<ID>> candidates,
+                        Set<ID> addedToCandidates) {
+        searchNodes(queryPoint, k, maxDistance, candidates, addedToCandidates);
+        collectCandidates(core.entityManager().entitiesAwayFromNodes(), queryPoint, k, maxDistance, candidates,
+                          addedToCandidates);
+    }
+
+    /**
+     * Search the nodes: those of the key type's SFC ranges when it has them, and every node otherwise. RDR-008 P3
+     * follow-up (bead Luciferase-vpl) removed the per-key-type {@code instanceof MortonKey / TetreeKey} dispatch by
+     * hoisting the per-key SFC ranges to {@link SpatialKey#sfcRangesForKNN}.
      */
     @SuppressWarnings("unchecked")
-    private void performKNNSFCRangePruning(Point3f queryPoint, int k, float maxDistance,
-                                           PriorityQueue<EntityDistance<ID>> candidates, Set<ID> addedToCandidates) {
+    private void searchNodes(Point3f queryPoint, int k, float maxDistance,
+                             PriorityQueue<EntityDistance<ID>> candidates, Set<ID> addedToCandidates) {
         var spatialIndex = core.spatialIndex();
         if (spatialIndex.isEmpty()) {
             return;
         }
 
-        // When maxDistance is very large, SFC range pruning won't work properly because entities are stored at
-        // finer levels; fall back to a full scan that doesn't rely on bounding the search via subMap.
+        // A radius that spans the coordinate domain leaves nothing to prune
         if (maxDistance >= Constants.MAX_COORD) {
             performFullScanKNN(queryPoint, k, maxDistance, candidates, addedToCandidates);
             return;
@@ -243,12 +267,11 @@ implements KnnProvider<Key, ID> {
             var sfcRanges = rootKey.sfcRangesForKNN(queryPoint, maxDistance, spatialIndex.navigableKeySet());
             var iterator = sfcRanges.iterator();
             if (!iterator.hasNext()) {
-                // Default empty iterable — no SFC pruning supported for this key type; fall back to legacy
-                // breadth-first search (matches the pre-extraction PrismKey path).
-                performKNNSFCBasedSearch(queryPoint, k, maxDistance, candidates, addedToCandidates);
+                performFullScanKNN(queryPoint, k, maxDistance, candidates, addedToCandidates);
                 return;
             }
 
+            knnSFCPruningUsed.incrementAndGet();
             do {
                 var sfcRange = iterator.next();
                 var rangeMap = spatialIndex.subMap((Key) sfcRange.lower(), (Key) sfcRange.upper());
@@ -258,18 +281,17 @@ implements KnnProvider<Key, ID> {
                     if (node == null) {
                         continue;
                     }
-                    collectCandidatesFromNode(node, queryPoint, k, maxDistance, candidates, addedToCandidates);
+                    collectCandidates(node.getEntityIds(), queryPoint, k, maxDistance, candidates, addedToCandidates);
                 }
             } while (iterator.hasNext());
-        } catch (Exception e) {
-            log.warn("SFC range pruning failed, falling back to breadth-first search: {}", e.getMessage());
-            performKNNSFCBasedSearch(queryPoint, k, maxDistance, candidates, addedToCandidates);
+        } catch (RuntimeException e) {
+            log.warn("SFC range scan failed, scanning every node: {}", e.getMessage());
+            performFullScanKNN(queryPoint, k, maxDistance, candidates, addedToCandidates);
         }
     }
 
     /**
-     * Full scan k-NN search for unlimited distance queries. Used when {@code maxDistance} is so large that SFC range
-     * pruning won't work correctly.
+     * Scan every node: for a {@code maxDistance} that spans the domain, and for key types without SFC ranges.
      */
     private void performFullScanKNN(Point3f queryPoint, int k, float maxDistance,
                                     PriorityQueue<EntityDistance<ID>> candidates, Set<ID> addedToCandidates) {
@@ -280,257 +302,16 @@ implements KnnProvider<Key, ID> {
                 continue;
             }
 
-            collectCandidatesFromNode(node, queryPoint, k, maxDistance, candidates, addedToCandidates);
+            collectCandidates(node.getEntityIds(), queryPoint, k, maxDistance, candidates, addedToCandidates);
         }
-    }
-
-    // ---- Expanding radius fallback --------------------------------------------------------------------------------
-
-    /**
-     * Expanding-radius k-NN fallback. Returns {@code true} if enough candidates were found.
-     */
-    private boolean performKNNExpandingRadiusSearch(Point3f queryPoint, int k, float maxDistance,
-                                                    PriorityQueue<EntityDistance<ID>> candidates,
-                                                    Set<ID> addedToCandidates) {
-        // Start with a reasonable initial radius - at least the cell size at a mid-level
-        var maxDepth = geometry.maxDepth();
-        var minInitialRadius = geometry.getCellSizeAtLevel((byte) Math.min(maxDepth, 15));
-        var searchRadius = Math.min(maxDistance, Math.max(minInitialRadius, geometry.getCellSizeAtLevel(maxDepth)));
-        var searchExpansions = 0;
-        final var maxExpansions = 10; // Allow more expansions to reach distant entities
-
-        log.debug("k-NN expanding search: initialRadius={}, maxDistance={}", searchRadius, maxDistance);
-
-        while (candidates.size() < k && searchRadius <= maxDistance && searchExpansions < maxExpansions) {
-            var foundNewEntities = searchKNNInRadius(queryPoint, searchRadius, maxDistance, k, candidates,
-                                                     addedToCandidates);
-
-            log.debug("k-NN expansion {}: radius={}, found={}, candidates={}",
-                      searchExpansions, searchRadius, foundNewEntities, candidates.size());
-
-            if (candidates.size() < k && searchRadius < maxDistance) {
-                searchRadius *= 2.0f;
-                searchExpansions++;
-            } else {
-                break;
-            }
-
-            // If we didn't find any new entities in this expansion, stop
-            if (!foundNewEntities && searchExpansions > 1) {
-                break;
-            }
-        }
-
-        // Final safety sweep: the incremental expansion above can terminate before covering the
-        // index — its "no new entities" heuristic and fixed expansion cap assume entities are
-        // densely clustered near the query, and its initial radius is a fine-level cell size. Over a
-        // SPARSE index the true neighbors can sit beyond the last ring (this is what left Prism
-        // k-NN under-returning — the doublings from a sub-unit cell size never spanned the [0,1)
-        // world within the cap). If still short of k, do one pass whose radius spans the whole
-        // coordinate domain. The radius is bounded by the root-cell edge (getCellSizeAtLevel(0) =
-        // the domain extent), NOT by maxDistance: an unbounded maxDistance (e.g. Float.MAX_VALUE for
-        // "all within range") would otherwise build an overflowing search box that makes the
-        // integer-SFC findNodesIntersectingBounds (LITMAX/BIGMIN) non-terminating. (Luciferase-h65)
-        if (candidates.size() < k && geometry.knnRequiresFullDomainSweep()) {
-            // Full-domain safety sweep — gated to indices that need it (see
-            // knnRequiresFullDomainSweep). The incremental expansion above can terminate before
-            // covering the index when the coordinate space defeats its heuristics (Prism's
-            // normalized fractional coordinates: the doublings from a sub-unit initial radius never
-            // span the [0,1) world within the expansion cap, and the "no new entities" early-exit
-            // fires on the empty rings before the real neighbors). One pass over a domain-spanning
-            // box closes the gap. This is NOT run for the integer-SFC indices (Octree/Tetree/SFC):
-            // their SFC range-pruning path already covers the whole maxDistance sphere, so a
-            // domain-spanning findNodesIntersectingBounds there would be a costly LITMAX/BIGMIN no-op
-            // (and non-terminating for a large box). See knnRequiresFullDomainSweep. (Luciferase-h65)
-            //
-            // The box spans only the root-cell edge (getCellSizeAtLevel(0)): for any query inside the
-            // domain, query +/- edge already encloses the whole domain, so every node is a candidate.
-            // Acceptance uses the full maxDistance (decoupled from the box radius), so far-corner
-            // neighbors up to the domain diagonal are not wrongly rejected.
-            var edge = geometry.getCellSizeAtLevel((byte) 0);
-            var sweepBounds = new VolumeBounds(queryPoint.x - edge, queryPoint.y - edge, queryPoint.z - edge,
-                                               queryPoint.x + edge, queryPoint.y + edge, queryPoint.z + edge);
-            var spatialIndex = core.spatialIndex();
-            for (var nodeKey : geometry.findNodesIntersectingBounds(sweepBounds)) {
-                var node = spatialIndex.get(nodeKey);
-                if (node == null || node.isEmpty()) {
-                    continue;
-                }
-                for (var entityId : node.getEntityIds()) {
-                    if (addedToCandidates.contains(entityId)) {
-                        continue;
-                    }
-                    var entityPos = geometry.getCachedEntityPosition(entityId);
-                    if (entityPos == null) {
-                        continue;
-                    }
-                    var distance = queryPoint.distance(entityPos);
-                    if (distance <= maxDistance) {
-                        candidates.add(new EntityDistance<>(entityId, distance));
-                        addedToCandidates.add(entityId);
-                        if (candidates.size() > k) {
-                            var removed = candidates.poll();
-                            addedToCandidates.remove(removed.entityId());
-                        }
-                    }
-                }
-            }
-        }
-
-        log.debug("k-NN expanding search complete: found {} candidates", candidates.size());
-        return candidates.size() >= k;
-    }
-
-    /** Search for entities within a specific radius. Returns {@code true} if new entities were added. */
-    private boolean searchKNNInRadius(Point3f queryPoint, float searchRadius, float maxDistance, int k,
-                                      PriorityQueue<EntityDistance<ID>> candidates, Set<ID> addedToCandidates) {
-        var visitedThisExpansion = ObjectPools.<ID>borrowHashSet();
-        try {
-            var searchBounds = new VolumeBounds(queryPoint.x - searchRadius, queryPoint.y - searchRadius,
-                                                queryPoint.z - searchRadius, queryPoint.x + searchRadius,
-                                                queryPoint.y + searchRadius, queryPoint.z + searchRadius);
-
-            var candidateNodes = geometry.findNodesIntersectingBounds(searchBounds);
-            log.debug("k-NN searchInRadius: radius={}, bounds={}, candidateNodes={}",
-                      searchRadius, searchBounds, candidateNodes.size());
-            var foundNewEntities = false;
-
-            var spatialIndex = core.spatialIndex();
-            for (Key nodeKey : candidateNodes) {
-                var node = spatialIndex.get(nodeKey);
-                if (node == null || node.isEmpty()) {
-                    continue;
-                }
-
-                // Check all entities in this node
-                for (ID entityId : node.getEntityIds()) {
-                    if (visitedThisExpansion.add(entityId)) {
-                        var entityPos = geometry.getCachedEntityPosition(entityId);
-                        if (entityPos != null) {
-                            var distance = queryPoint.distance(entityPos);
-
-                            // Only consider entities within current search radius
-                            if (distance <= searchRadius && distance <= maxDistance && !addedToCandidates.contains(
-                            entityId)) {
-                                candidates.add(new EntityDistance<>(entityId, distance));
-                                addedToCandidates.add(entityId);
-                                foundNewEntities = true;
-
-                                // Keep only k elements
-                                if (candidates.size() > k) {
-                                    candidates.poll();
-                                    // Don't remove from addedToCandidates to prevent re-adding
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            return foundNewEntities;
-        } finally {
-            ObjectPools.returnHashSet(visitedThisExpansion);
-        }
-    }
-
-    // ---- Legacy breadth-first fallback (unknown key types + SFC-pruning exception fallback) -----------------------
-
-    /** Breadth-first search from the nearest node. */
-    private void performKNNSFCBasedSearch(Point3f queryPoint, int k, float maxDistance,
-                                          PriorityQueue<EntityDistance<ID>> candidates, Set<ID> addedToCandidates) {
-        var spatialIndex = core.spatialIndex();
-        if (spatialIndex.isEmpty()) {
-            return;
-        }
-
-        var nearestNodeIndex = findNearestNodeToPoint(queryPoint);
-        if (nearestNodeIndex == null) {
-            return;
-        }
-
-        // Breadth-first search from nearest node
-        var toVisit = new LinkedList<Key>();
-        var visitedNodes = ObjectPools.<Key>borrowHashSet();
-        try {
-            toVisit.add(nearestNodeIndex);
-
-            while (!toVisit.isEmpty() && candidates.size() < k) {
-                var current = toVisit.poll();
-                if (!visitedNodes.add(current)) {
-                    continue;
-                }
-
-                var node = spatialIndex.get(current);
-                if (node == null) {
-                    continue;
-                }
-
-                // Process entities in current node
-                for (var entityId : node.getEntityIds()) {
-                    if (!addedToCandidates.contains(entityId)) {
-                        var entityPos = geometry.getCachedEntityPosition(entityId);
-                        if (entityPos != null) {
-                            var distance = queryPoint.distance(entityPos);
-                            if (distance <= maxDistance) {
-                                candidates.add(new EntityDistance<>(entityId, distance));
-                                addedToCandidates.add(entityId);
-                                if (candidates.size() > k) {
-                                    var removed = candidates.poll();
-                                    addedToCandidates.remove(removed.entityId());
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Add neighboring nodes if we need more candidates
-                if (candidates.size() < k || geometry.shouldContinueKNNSearch(current, queryPoint, candidates)) {
-                    geometry.addNeighboringNodes(current, toVisit, visitedNodes);
-                }
-            }
-        } finally {
-            ObjectPools.returnHashSet(visitedNodes);
-        }
-    }
-
-    /** Find the nearest node to a query point using the subclass-supplied distance estimator. */
-    private Key findNearestNodeToPoint(Point3f queryPoint) {
-        var bestDistance = Float.MAX_VALUE;
-        Key nearestNodeIndex = null;
-        var cellSize = geometry.getCellSizeAtLevel(geometry.maxDepth());
-        var spatialIndex = core.spatialIndex();
-
-        for (var nodeIndex : spatialIndex.keySet()) {
-            var node = spatialIndex.get(nodeIndex);
-            if (node == null || node.isEmpty()) {
-                continue;
-            }
-
-            var nodeDistance = geometry.estimateNodeDistance(nodeIndex, queryPoint);
-            if (nodeDistance < bestDistance) {
-                bestDistance = nodeDistance;
-                nearestNodeIndex = nodeIndex;
-            }
-
-            // Early termination
-            if (nodeDistance < cellSize) {
-                break;
-            }
-        }
-
-        return nearestNodeIndex;
     }
 
     // ---- Shared candidate accumulation ----------------------------------------------------------------------------
 
-    /**
-     * Accumulate eligible entities from a single node into the candidate max-heap, keeping the heap size <= k.
-     * Factored out of the three SFC-range / full-scan paths (Morton, Tetree, full-scan) which were byte-for-byte
-     * identical inner loops.
-     */
-    private void collectCandidatesFromNode(SpatialNodeImpl<ID> node, Point3f queryPoint, int k, float maxDistance,
-                                           PriorityQueue<EntityDistance<ID>> candidates, Set<ID> addedToCandidates) {
-        for (var entityId : node.getEntityIds()) {
+    /** Accumulate the eligible entities into the candidate max-heap, keeping the heap size <= k. */
+    private void collectCandidates(Iterable<ID> entityIds, Point3f queryPoint, int k, float maxDistance,
+                                   PriorityQueue<EntityDistance<ID>> candidates, Set<ID> addedToCandidates) {
+        for (var entityId : entityIds) {
             if (addedToCandidates.contains(entityId)) {
                 continue;
             }

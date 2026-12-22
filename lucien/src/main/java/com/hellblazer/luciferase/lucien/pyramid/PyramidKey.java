@@ -24,8 +24,7 @@ import java.util.Objects;
  *
  * <p>{@code PyramidKey} is a sibling of {@code TetreeKey}, not a subclass: it implements
  * {@link SpatialKey} directly and inherits the default {@link SpatialKey#sfcRangesForKNN} (empty
- * &mdash; k-NN falls back to breadth-first search until a {@code locate} primitive lands in a later
- * phase).
+ * &mdash; k-NN scans every node).
  *
  * <h3>Bit layout &mdash; canonical (coarse-dominant) ordering</h3>
  * The index is built MortonKey-style: each deeper refinement step is appended at the least

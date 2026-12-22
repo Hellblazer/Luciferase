@@ -5,6 +5,7 @@ import com.hellblazer.luciferase.lucien.Ray3D;
 import javax.vecmath.Point3f;
 import javax.vecmath.Point3i;
 import javax.vecmath.Vector3f;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
  * Specialized geometric predicates and operations for tetrahedral spatial structures. Provides precise geometric
@@ -19,19 +20,16 @@ public class TetrahedralGeometry {
 
     private static final float EPSILON = 1e-6f;
 
-    // Cache for frequently accessed tetrahedron vertices
-    private static final int         CACHE_SIZE     = 1024;
-    private static final long[]      cachedIndices  = new long[CACHE_SIZE];
-    private static final Point3f[][] cachedVertices = new Point3f[CACHE_SIZE][4];
-    private static final Object[]    cacheLocks     = new Object[CACHE_SIZE];
+    // Cache for frequently accessed tetrahedron vertices. A slot is written and read as one immutable entry that
+    // carries its whole key: keys that share low bits, at another level for one, must not share vertices.
+    private static final int                                  CACHE_SIZE  = 1024;
+    private static final AtomicReferenceArray<CachedVertices> VERTEX_CACHE = new AtomicReferenceArray<>(CACHE_SIZE);
 
-    static {
-        // Initialize cache locks and arrays
-        for (int i = 0; i < CACHE_SIZE; i++) {
-            cacheLocks[i] = new Object();
-            cachedIndices[i] = -1;
-            cachedVertices[i] = new Point3f[] { new Point3f(), new Point3f(), new Point3f(), new Point3f() };
-        }
+    private record CachedVertices(TetreeKey<? extends TetreeKey<?>> key, Point3f[] vertices) {
+    }
+
+    private static int cacheSlot(TetreeKey<? extends TetreeKey<?>> tetKey) {
+        return Math.floorMod(tetKey.hashCode(), CACHE_SIZE);
     }
 
     /**
@@ -67,15 +65,8 @@ public class TetrahedralGeometry {
 
     private static void cacheVertices(TetreeKey<? extends TetreeKey<?>> tetKey, Point3f v0, Point3f v1, Point3f v2,
                                       Point3f v3) {
-        // Use the low bits for cache indexing
-        int cacheIndex = (int) (tetKey.getLowBits() % CACHE_SIZE);
-        synchronized (cacheLocks[cacheIndex]) {
-            cachedIndices[cacheIndex] = tetKey.getLowBits();
-            cachedVertices[cacheIndex][0].set(v0);
-            cachedVertices[cacheIndex][1].set(v1);
-            cachedVertices[cacheIndex][2].set(v2);
-            cachedVertices[cacheIndex][3].set(v3);
-        }
+        var vertices = new Point3f[] { new Point3f(v0), new Point3f(v1), new Point3f(v2), new Point3f(v3) };
+        VERTEX_CACHE.set(cacheSlot(tetKey), new CachedVertices(tetKey, vertices));
     }
 
     /**
@@ -246,14 +237,8 @@ public class TetrahedralGeometry {
     }
 
     private static Point3f[] getCachedVertices(TetreeKey<? extends TetreeKey<?>> tetKey) {
-        // Use the low bits for cache indexing
-        int cacheIndex = (int) (tetKey.getLowBits() % CACHE_SIZE);
-        synchronized (cacheLocks[cacheIndex]) {
-            if (cachedIndices[cacheIndex] == tetKey.getLowBits()) {
-                return cachedVertices[cacheIndex];
-            }
-        }
-        return null;
+        var entry = VERTEX_CACHE.get(cacheSlot(tetKey));
+        return entry != null && entry.key().equals(tetKey) ? entry.vertices() : null;
     }
 
     private static Point3i[] getFaceVertices(Point3i[] tetrahedronVertices, int faceIndex) {

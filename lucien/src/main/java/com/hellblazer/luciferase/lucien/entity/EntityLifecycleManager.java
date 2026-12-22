@@ -40,7 +40,7 @@ import java.util.concurrent.CompletableFuture;
  * <p>Owns the broadest cluster — insertions (single and bulk, with and without spanning, sequential and parallel),
  * removals (single and parallel), updates (single and parallel; carries the P1 DSOC seam), the entity-introspection
  * accessors (contains/count/get/position/bounds/span-count/clear/lookup), and the spanning policy dispatch. Of all
- * six clusters this one touches every nucleus field (spatialIndex, lock, spatialVersion, knnCache, entityManager,
+ * six clusters this one touches the most nucleus fields (spatialIndex, lock, spatialVersion, entityManager,
  * entityCache) and a great deal of facade-internal infrastructure (bulk config/processor/builder, parallel
  * operations, node pool, deferred-subdivision manager, the DSOC controller, the auto-balance + ghost-update
  * hooks) — so it is the only feature object that takes both an {@link EntityLifecycleGeometry} callback (the
@@ -52,11 +52,11 @@ import java.util.concurrent.CompletableFuture;
  * <h2>Invariants preserved verbatim from the pre-extraction facade</h2>
  *
  * <ul>
- *     <li><b>spatialVersion bump under the write-lock.</b> Every mutation ({@link #insert}, {@link #removeEntity},
- *     {@link #updateEntity}) increments {@link SpatialIndexCore#spatialVersion()} <em>inside</em> the write-lock
- *     try/finally. The k-NN cache (P3) reads the same counter under the read-lock for invalidation; the
- *     write-lock-release happens-before the subsequent read-lock-acquire per the Java Memory Model monitor
- *     semantics, guaranteeing visibility without any extra synchronization.</li>
+ *     <li><b>spatialVersion bump under the write-lock.</b> {@link #insert}, {@link #removeEntity} and
+ *     {@link #updateEntity} increment {@link SpatialIndexCore#spatialVersion()} <em>inside</em> the write-lock
+ *     try/finally. The k-NN cache (P3) reads it under the read-lock, together with the entity manager's modification
+ *     count, which also covers the batch operations, rebuild and clear; the write-lock-release happens-before the
+ *     subsequent read-lock-acquire per the Java Memory Model monitor semantics.</li>
  *     <li><b>P1 DSOC seam in {@link #updateEntity}.</b> The two callbacks
  *     ({@code dsoc.tryDeferUpdate(entityId, newPosition, level)} early-return and {@code dsoc.markVisibleOnUpdate(entityId)}
  *     post-update) survive verbatim — the DSOC controller is read from {@link EntityLifecycleHost#dsocController()}
@@ -173,14 +173,17 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         }
     }
 
-    /** Cached + read-locked position lookup; populates the entity cache on a miss. */
+    /**
+     * Cached + read-locked position lookup; populates the entity cache on a miss. The point returned is the caller's
+     * own copy: k-NN reads the cached one.
+     */
     public Point3f getEntityPosition(ID entityId) {
         core.lock().readLock().lock();
         try {
             // Check cache first
             var cachedPosition = core.entityCache().getPosition(entityId);
             if (cachedPosition != null) {
-                return cachedPosition;
+                return new Point3f(cachedPosition);
             }
 
             // Cache miss - get from entity manager
@@ -190,7 +193,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 var bounds = core.entityManager().getEntityBounds(entityId);
                 core.entityCache().put(entityId, position, bounds);
             }
-            return position;
+            return position == null ? null : new Point3f(position);
         } finally {
             core.lock().readLock().unlock();
         }
@@ -264,7 +267,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     /**
      * Explicit-id insert with optional bounds — dispatches to spanning when both bounds and the spanning policy
      * are present, otherwise single-node insertion. Increments {@link SpatialIndexCore#spatialVersion()} under
-     * the write lock and invalidates the cell-granular k-NN cache.
+     * the write lock, which makes every cached k-NN answer stale.
      */
     public void insert(ID entityId, Point3f position, byte level, Content content, EntityBounds bounds) {
         core.lock().writeLock().lock();
@@ -281,6 +284,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 // Use advanced spanning logic
                 if (shouldSpanEntity(bounds, level)) {
                     insertWithAdvancedSpanning(entityId, bounds, level);
+                    recordIfAwayFromNodes(entityId, position);
                 } else {
                     // Standard single-node insertion even with bounds
                     insertAtPosition(entityId, position, level);
@@ -290,11 +294,8 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 insertAtPosition(entityId, position, level);
             }
 
-            // k-NN cache invalidation: increment version and invalidate affected cells
-            // Use level 15 for cache granularity (cell size = 64) to distinguish nearby queries
+            // Every cached k-NN answer is now stale
             core.spatialVersion().incrementAndGet();
-            var spatialKey = callback.calculateSpatialIndex(position, (byte) 15);
-            core.knnCache().invalidatePosition(spatialKey);
         } finally {
             core.lock().writeLock().unlock();
         }
@@ -450,6 +451,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 var nodeSize = callback.getCellSizeAtLevel(level);
                 if (host.spanningPolicy().shouldSpan(entitySize, nodeSize)) {
                     callback.insertWithSpanning(entityId, entityBounds, level);
+                    recordIfAwayFromNodes(entityId, center);
                 } else {
                     insertAtPosition(entityId, center, level);
                 }
@@ -480,8 +482,8 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
 
     /**
      * Remove an entity by ID. Cleans the entity from every spatial node it occupies, releases empty nodes back
-     * to the pool, runs the auto-balance check, bumps {@link SpatialIndexCore#spatialVersion()}, and invalidates
-     * the cell-granular k-NN cache.
+     * to the pool, runs the auto-balance check and bumps {@link SpatialIndexCore#spatialVersion()}, which makes every
+     * cached k-NN answer stale.
      */
     public boolean removeEntity(ID entityId) {
         core.lock().writeLock().lock();
@@ -514,14 +516,8 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             // Check for auto-balancing after removal
             host.checkAutoBalance();
 
-            // k-NN cache invalidation: increment version and invalidate affected cells
-            // Use level 15 for cache granularity (cell size = 64) to distinguish nearby queries
+            // Every cached k-NN answer is now stale
             core.spatialVersion().incrementAndGet();
-            var entityPosition = removed.getPosition();
-            if (entityPosition != null) {
-                var level15Key = callback.calculateSpatialIndex(entityPosition, (byte) 15);
-                core.knnCache().invalidatePosition(level15Key);
-            }
 
             return true;
         } finally {
@@ -550,8 +546,8 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * dropped when the entity is removed, inserted again or the index is cleared. The one case where it stays pending
      * is a call made from a thread that holds the index's read lock, which cannot take the write lock: it is applied
      * by the next call that is not.
-     * Increments {@link SpatialIndexCore#spatialVersion()} under the write lock and invalidates the cell-granular
-     * k-NN cache for both the old and new positions.
+     * Increments {@link SpatialIndexCore#spatialVersion()} under the write lock, which makes every cached k-NN answer
+     * stale.
      */
     public void updateEntity(ID entityId, Point3f newPosition, byte level) {
         updateEntity(entityId, newPosition, level, true);
@@ -631,17 +627,8 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             // Re-insert at new position
             insertAtPosition(entityId, newPosition, level);
 
-            // k-NN cache invalidation: increment version and invalidate affected cells
-            // Use level 15 for cache granularity (cell size = 64) to distinguish nearby queries
+            // Every cached k-NN answer is now stale
             core.spatialVersion().incrementAndGet();
-            // Invalidate old position at level 15
-            if (oldPosition != null) {
-                var oldLevel15Key = callback.calculateSpatialIndex(oldPosition, (byte) 15);
-                core.knnCache().invalidatePosition(oldLevel15Key);
-            }
-            // Invalidate new location at level 15
-            var newSpatialKey = callback.calculateSpatialIndex(newPosition, (byte) 15);
-            core.knnCache().invalidatePosition(newSpatialKey);
 
             // Update visibility state if DSOC is enabled (RDR-008 P1).
             if (dsoc != null) {
@@ -669,6 +656,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             }
             core.spatialIndex().clear();
             core.entityManager().clear();
+            core.entityCache().clear();
             var subdivisionManager = host.subdivisionManager();
             if (subdivisionManager != null) {
                 subdivisionManager.clear();
@@ -679,6 +667,16 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     }
 
     // ===== Internal helpers (verbatim port from the pre-extraction facade) =====
+
+    /** After a spanning insert: record an entity whose position is in none of the cells it was stored in. */
+    private void recordIfAwayFromNodes(ID entityId, Point3f position) {
+        for (var key : core.entityManager().getEntityLocations(entityId)) {
+            if (key.equals(callback.calculateSpatialIndex(position, key.getLevel()))) {
+                return;
+            }
+        }
+        core.entityManager().markAwayFromNodes(entityId);
+    }
 
     /**
      * Spanning predicate — verbatim port of the pre-extraction facade's protected {@code shouldSpanEntity}. Reads

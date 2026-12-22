@@ -126,6 +126,20 @@ public class TetrahedralGeometryEdgeCaseTest {
     }
 
     @Test
+    void theVertexCacheDoesNotAnswerForAnotherTetrahedron() {
+        // Both tetrahedra sit at the origin with type 0, so their keys have the same low bits.
+        var coarse = new Tet(0, 0, 0, (byte) 5, (byte) 0).tmIndex();
+        var fine = new Tet(0, 0, 0, (byte) 8, (byte) 0).tmIndex();
+        assertEquals(coarse.getLowBits(), fine.getLowBits(), "the two keys must share low bits for this test");
+        // Passes through the coarse tetrahedron (side 65536) and far outside the fine one (side 8192).
+        var ray = new Ray3D(new Point3f(40_000, 10_000, 100_000), new Vector3f(0, 0, -1));
+        assertTrue(TetrahedralGeometry.batchRayIntersectsTetrahedron(new Ray3D[] { ray }, coarse)[0].intersects);
+
+        assertFalse(TetrahedralGeometry.rayIntersectsTetrahedronCached(ray, fine).intersects);
+        assertTrue(TetrahedralGeometry.rayIntersectsTetrahedronCached(ray, coarse).intersects);
+    }
+
+    @Test
     void testGrazingRay() {
         // Create tetrahedron
         var cellSize4 = Constants.lengthAtLevel((byte) 10);

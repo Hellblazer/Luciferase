@@ -29,13 +29,11 @@ import java.util.Set;
 /**
  * Façade operations the k-NN feature object consumes during search.
  *
- * <p>P3 (RDR-008) refines the seam architecture into per-cluster sub-interfaces; {@code KnnSearcher} depends only on
- * what it actually uses — the subclass-overridden geometry hooks ({@link #calculateSpatialIndex},
- * {@link #estimateNodeDistance}, {@link #shouldContinueKNNSearch}, {@link #getCellSizeAtLevel},
- * {@link #findNodesIntersectingBounds}, {@link #knnRequiresFullDomainSweep}, {@link #addNeighboringNodes}), the
- * façade's input-validation helper {@link #validateSpatialConstraints}, the cached entity-position lookup
- * {@link #getCachedEntityPosition}, and the façade's depth constant {@link #maxDepth}. The façade implements this
- * through a private inner class so the underlying methods keep their original ({@code protected}/abstract) visibility.
+ * <p>P3 (RDR-008) refines the seam architecture into per-cluster sub-interfaces. {@code KnnSearcher} calls
+ * {@link #calculateSpatialIndex}, {@link #validateSpatialConstraints} and the cached entity-position lookup
+ * {@link #getCachedEntityPosition}; the other operations declared or inherited here are not called by it. The façade
+ * implements this through a private inner class so the underlying methods keep their original
+ * ({@code protected}/abstract) visibility.
  *
  * <p>Note: {@link #getCachedEntityPosition} is duplicated on {@link com.hellblazer.luciferase.lucien.occlusion.FrustumGeometry}
  * by intent — each per-cluster sub-interface keeps its own narrow surface so the façade's private inner classes can
@@ -60,7 +58,7 @@ extends com.hellblazer.luciferase.lucien.SpatialIndexGeometry<ID>,
 
     /**
      * Whether k-NN search should continue traversing through the given node given the current candidate frontier.
-     * Used by the expanding-radius search to prune nodes outside the worst-current-candidate radius.
+     * {@code KnnSearcher} does not call it.
      */
     boolean shouldContinueKNNSearch(Key nodeIndex, Point3f queryPoint, PriorityQueue<EntityDistance<ID>> candidates);
 
@@ -72,10 +70,7 @@ extends com.hellblazer.luciferase.lucien.SpatialIndexGeometry<ID>,
     float getCellSizeAtLevel(byte level);
 
     /**
-     * Whether {@code kNearestNeighbors} must perform a final full-domain sweep when the expanding-radius fallback
-     * leaves it short of {@code k}. Default {@code false} for integer-SFC indices (Octree/Tetree/SFCArrayIndex) whose
-     * SFC range-pruning path already covers the whole {@code maxDistance} sphere; Prism returns {@code true} because
-     * its normalized [0,1) coordinate space defeats the incremental expansion (Luciferase-h65).
+     * {@code KnnSearcher} does not call it: its search covers every node within {@code maxDistance}.
      */
     boolean knnRequiresFullDomainSweep();
 

@@ -16,8 +16,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * Thread-safe LRU cache for k-nearest neighbor search results.
  * 
  * Implements the caching strategy from "Space-Filling Trees for Motion Planning":
- * - Cache k-NN results using composite query key (position + k + maxDistance)
- * - Version tracking for invalidation
+ * - Cache k-NN results using composite query key (query point + k + maxDistance)
+ * - Version tracking for invalidation; storing under a new version drops the entries of the old one
  * - LRU eviction for memory management
  * - Performance targets, not measured results: 20-30× speedup for cache hits
  *   (0.05-0.1ms vs 0.3-0.5ms). {@code KNNCacheBenchmarkTest} states them but
@@ -65,6 +65,8 @@ public class KNNCache<Key extends SpatialKey<Key>, ID extends EntityID> {
     private final Map<KNNQueryKey<Key>, CachedResult<ID>> cache;
     private final ReentrantLock lock = new ReentrantLock();
     private final int maxEntries;
+    // The version of the entries held; guarded by lock
+    private long      storedVersion;
 
     // Statistics — incremented under the cache lock. Counters are read under
     // the cache lock via getStats() for a consistent (hits, misses, invalidations, size)
@@ -150,6 +152,12 @@ public class KNNCache<Key extends SpatialKey<Key>, ID extends EntityID> {
         lock.lock();
         try {
             var result = new CachedResult<>(entityIds, distances, version);
+            if (version != storedVersion) {
+                // Entries of another version can never be returned for this one
+                invalidations.addAndGet(cache.size());
+                cache.clear();
+                storedVersion = version;
+            }
             cache.put(queryKey, result);
         } finally {
             lock.unlock();

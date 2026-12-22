@@ -44,8 +44,8 @@ class TetreeKnnSfcRangeTest {
 
     /**
      * Direct, deterministic guard: with index keys present at several distinct levels, the ranges returned must
-     * cover EVERY occupied level — one lower-bound per level. The old single-range implementation returned exactly
-     * one range (at the radius-estimated level), so this assertion fails against it.
+     * cover EVERY occupied level, and no other level. The old single-range implementation returned exactly one range
+     * (at the radius-estimated level), so this assertion fails against it.
      */
     @Test
     void sfcRangesCoverEveryOccupiedLevel() {
@@ -71,10 +71,8 @@ class TetreeKnnSfcRangeTest {
 
         // Collect the levels of the lower bounds actually produced.
         var coveredLevels = new HashSet<Byte>();
-        int rangeCount = 0;
         for (var range : ranges) {
             coveredLevels.add(range.lower().getLevel());
-            rangeCount++;
         }
 
         var expected = new HashSet<Byte>();
@@ -83,8 +81,6 @@ class TetreeKnnSfcRangeTest {
         }
         assertEquals(expected, coveredLevels,
                      "sfcRangesForKNN must emit a range for every occupied storage level (Luciferase-6gnb)");
-        assertEquals(occupiedLevels.length, rangeCount,
-                     "exactly one range per occupied level expected, got " + rangeCount);
     }
 
     /**
@@ -103,10 +99,8 @@ class TetreeKnnSfcRangeTest {
      * than one level (proving the per-level ranges reach the whole index), and every returned entity must be a
      * genuine in-range result (precision). Deterministic via a seeded RNG.
      *
-     * <p>Note on scope: this does NOT assert pruned-k-NN == full-scan-k-NN. Even with per-level coverage the
-     * Tetree SFC range is a conservative min/max-corner estimate that is not SFC-contiguous <em>within</em> a
-     * level, so exact recall is a separate (pre-existing) limitation outside Luciferase-6gnb's scope. What 6gnb
-     * fixes — and what this test pins — is that no occupied level is silently excluded from the scan.
+     * <p>Pruned k-NN equals a brute-force scan: {@code KnnCacheCorrectnessTest} checks that over random inputs. What
+     * this test pins is that no occupied level is silently excluded from the scan.
      */
     @Test
     void prunedKnnScansMultipleLevelsAndStaysPrecise() {

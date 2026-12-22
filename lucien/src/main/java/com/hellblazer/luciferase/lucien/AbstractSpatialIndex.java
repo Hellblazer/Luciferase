@@ -303,6 +303,7 @@ implements SpatialIndex<Key, ID, Content>,
                 spatialIndex.clear();
                 // spatialIndex.clear() is handled above
                 entityManager.clear();
+                entityCache.clear();
             }
 
             // Build tree (RDR-008 P6 follow-up Luciferase-ts8: builder takes StackBuilderHost, not the concrete
@@ -971,8 +972,8 @@ implements SpatialIndex<Key, ID, Content>,
 
     /**
      * Find k nearest neighbors to a query point using spatial locality optimization.
-     * <p>RDR-008 P3: delegates to {@link KnnSearcher}; the cluster (cache, version pinning, SFC range pruning,
-     * expanding-radius fallback, full-domain sweep, legacy BFS fallback) lives there.
+     * <p>RDR-008 P3: delegates to {@link KnnSearcher}; the cluster (cache, version check, SFC range scan, full scan)
+     * lives there.
      * <p>Luciferase-us4zr: held under the global read lock. {@link KnnSearcher} traverses the index via the
      * fine-grained per-node locking strategy, which is independent of this {@code lock}; all write paths (single
      * insert/remove and batch) take {@code lock.writeLock()}, so without this outer read guard a concurrent kNN
@@ -2172,21 +2173,8 @@ implements SpatialIndex<Key, ID, Content>,
     protected abstract float getCellSizeAtLevel(byte level);
 
     /**
-     * Whether {@code kNearestNeighbors} must perform a final full-domain sweep when the
-     * expanding-radius fallback leaves it short of {@code k}.
-     *
-     * <p>Default {@code false}: the integer-coordinate indices (Octree, Tetree, SFCArrayIndex) reach
-     * completeness through their dedicated SFC range-pruning path ({@code performKNNSFCRangePruning}
-     * and its Morton/Tetree variants), which derives the Morton/TM interval of an AABB covering the
-     * whole {@code maxDistance} sphere and so already sees every in-range neighbor — the
-     * expanding-radius search is only a fallback there, not the guarantee. A domain-spanning sweep
-     * for them would be redundant, and worse: a large/unbounded search box drives their
-     * {@code findNodesIntersectingBounds} (LITMAX/BIGMIN interval walk) non-terminating. Indices whose
-     * coordinate space defeats the incremental expansion AND lack a fractional SFC-range path (e.g.
-     * Prism's normalized [0,1) coordinates route to the generic BFS + expanding-radius fallback, and
-     * a sub-unit initial radius cannot span the world within the cap) override this to {@code true};
-     * their {@code findNodesIntersectingBounds} is an O(n) scan, so the sweep is cheap and bounded.
-     * (Luciferase-h65)</p>
+     * Not consulted by {@code kNearestNeighbors}: its search covers every node within {@code maxDistance}, from SFC
+     * ranges or by scanning every node, so there is no partial search for a sweep to complete.
      */
     protected boolean knnRequiresFullDomainSweep() {
         return false;

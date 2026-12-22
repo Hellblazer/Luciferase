@@ -441,11 +441,10 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
     protected Set<PrismKey> findNodesIntersectingBounds(com.hellblazer.luciferase.lucien.VolumeBounds bounds) {
         // Map-scan over both prism families (the index holds S0 and S1 keys), collecting every node
         // whose world AABB intersects the query bounds. Mirrors the entitiesInRegion / rayIntersectAll
-        // scan philosophy and is consistent with Prism's O(n) k-NN BFS.
+        // scan philosophy and is consistent with Prism's O(n) k-NN scan.
         //
         // Luciferase-h65: previously a stub returning empty, which silently no-op'd its callers for
-        // Prism — most importantly the k-NN expanding-radius fallback (searchKNNInRadius), as well as
-        // bounded/region search (findCollisionsInRegion, bounded-spanning insert). Scanning both
+        // Prism: bounded/region search (findCollisionsInRegion, bounded-spanning insert). Scanning both
         // halves makes those find entities in either family.
         var result = new HashSet<PrismKey>();
         for (var key : spatialIndex.keySet()) {
@@ -463,17 +462,14 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
     @Override
     protected float getCellSizeAtLevel(byte level) {
         // Normalized [0,1) world: the cell size is fractional (worldSize / 2^level). Returning the
-        // true value (not an int truncation to 0) is required for the ASI k-NN search radius,
-        // level selection, and spanning comparisons to work in Prism's coordinate space (Luciferase-h65).
+        // true value (not an int truncation to 0) is required for level selection and spanning comparisons to
+        // work in Prism's coordinate space (Luciferase-h65).
         return (float) (worldSize / Math.pow(2, level));
     }
 
     @Override
     protected boolean knnRequiresFullDomainSweep() {
-        // Prism's normalized [0,1) fractional coordinates defeat the ASI expanding-radius heuristic
-        // (sub-unit initial radius cannot span the world within the expansion cap), so a sparse k-NN
-        // needs the final full-domain sweep. Affordable here: findNodesIntersectingBounds is an O(n)
-        // map-scan, not an SFC interval walk. (Luciferase-h65)
+        // Not consulted by k-NN, which scans every Prism node (PrismKey has no SFC ranges).
         return true;
     }
 
