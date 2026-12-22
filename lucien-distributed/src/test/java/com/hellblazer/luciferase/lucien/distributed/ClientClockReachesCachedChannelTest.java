@@ -116,11 +116,12 @@ class ClientClockReachesCachedChannelTest {
 
     /**
      * Call, so that the channel is built; replace the clock; have the server refused; then move only the new clock past
-     * the hold. A channel still on the first clock would hold every call off for good.
+     * the hold. A channel still on the first clock would hold every call off for good. The clock is replaced once more
+     * during a second refusal's hold, by one that reads far behind: the hold must end on that one too.
      */
     private void holdEndsOnTheReplacementClock(Consumer<Clock> setClock, Supplier<Object> call) {
         var first = new TestClock(1_000);
-        var second = new TestClock(1_000);
+        var second = new TestClock(10_000_000);
         setClock.accept(first);
         assertNotNull(call.get(), "precondition: the channel is built and the server served");
 
@@ -133,6 +134,17 @@ class ClientClockReachesCachedChannelTest {
         second.advance(TimeUnit.MINUTES.toMillis(1));
 
         assertNotNull(call.get(), "the hold has passed on the clock the client has now");
+
+        serverIsMember.set(false);
+        assertNull(call.get(), "refused again");
+        serverIsMember.set(true);
+        var third = new TestClock(1_000);
+        setClock.accept(third);
+        assertNull(call.get(), "replacing the clock ends no hold");
+
+        third.advance(TimeUnit.MINUTES.toMillis(1));
+
+        assertNotNull(call.get(), "a hold taken on the old clock runs out on the new one");
     }
 
     @Test

@@ -64,4 +64,9 @@ public final class DelegatingClock implements Clock {
     public long nanoTime() {
         return owner.get().nanoTime();
     }
+
+    @Override
+    public Clock underlying() {
+        return owner.get().underlying();
+    }
 }
