@@ -24,12 +24,15 @@ import com.hellblazer.luciferase.lucien.balancing.DefaultBalancingStrategy;
 import com.hellblazer.luciferase.lucien.balancing.DefaultParallelBalancer;
 import com.hellblazer.luciferase.lucien.balancing.LocalBalancePhase;
 import com.hellblazer.luciferase.lucien.collision.CollisionSystem;
+import com.hellblazer.luciferase.lucien.entity.EntityLifecycleManager;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.internal.DelegatingClock;
 import com.hellblazer.luciferase.lucien.occlusion.DSOCConfiguration;
+import com.hellblazer.luciferase.lucien.occlusion.DsocController;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.octree.Octree;
+import com.hellblazer.luciferase.lucien.octree.OctreeBalancer;
 import com.hellblazer.luciferase.lucien.profiler.SpatialIndexProfiler;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -169,6 +172,44 @@ class TimingClockRefusalTest {
         var phase = new LocalBalancePhase<MortonKey, LongEntityID, String>(configuration, new BalanceMetrics(), clock);
         refused(() -> phase.setClock(fixed));
         assertSame(clock, fieldOf(phase, "clock"));
+    }
+
+    /** With DSOC off a controller builds nothing that would refuse the clock for it. */
+    @Test
+    void aDsocControllerRefusesAFixedClockItself() {
+        refused(() -> new DsocController<MortonKey, LongEntityID, String>(null, null, null,
+                                                                         DSOCConfiguration.defaultConfig(), 256, 256,
+                                                                         Clock.fixed(5)));
+    }
+
+    /** The controller's parts refuse such a clock too, but only after the controller would have stored it. */
+    @Test
+    void aDsocControllerKeepsItsClockWhenItRefusesOne() throws Exception {
+        var clock = new TestClock(1_000);
+        var index = octree(10);
+        index.setClock(clock);
+        index.enableDSOC(dsocEnabled(), 256, 256);
+        var controller = (DsocController<?, ?, ?>) fieldOf(index, "dsoc");
+
+        refused(() -> controller.setClock(Clock.fixed(5)));
+
+        assertSame(clock, fieldOf(controller, "clock"));
+    }
+
+    @Test
+    void theEntityLifecycleManagerRefusesAFixedClock() {
+        refused(() -> new EntityLifecycleManager<MortonKey, LongEntityID, String>(null, null, null, Clock.fixed(5)));
+    }
+
+    @Test
+    void anOctreeBalancerRefusesAFixedClockAndKeepsTheOldOne() throws Exception {
+        var clock = new TestClock(1_000);
+        var balancer = new OctreeBalancer<LongEntityID>(octree(10), null, (byte) 10, 10);
+        balancer.setClock(clock);
+
+        refused(() -> balancer.setClock(Clock.fixed(5)));
+
+        assertSame(clock, fieldOf(balancer, "clock"));
     }
 
     /** A controller built from the old clock must not be published after the setter has found none to update. */

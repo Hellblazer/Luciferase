@@ -108,7 +108,7 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
      */
     public DefaultParallelBalancer(BalanceConfiguration configuration, InFlightOperationTracker operationTracker,
                                    Clock clock) {
-        this.clock = TimingClocks.requireTiming(clock);
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null"); // the local phase probes it below
         this.configuration = Objects.requireNonNull(configuration, "Configuration cannot be null");
         this.metrics = new BalanceMetrics();
         this.operationTracker = operationTracker != null ? operationTracker : new InFlightOperationTracker();

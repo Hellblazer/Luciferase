@@ -17,6 +17,7 @@
 package com.hellblazer.luciferase.lucien.forest.ghost.grpc;
 
 import com.hellblazer.luciferase.common.grpc.GrpcCredentialFactory;
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.forest.ghost.ContentSerializer;
@@ -32,6 +33,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * A clock given to a {@link GhostCommunicationManager} reaches the service that answers its peers
@@ -77,5 +79,20 @@ class GhostManagerClockInjectionTest {
         assertNotNull(batch);
         assertEquals(5_000L, batch.getTimestamp().getSeconds());
         assertEquals(250_000_000, batch.getTimestamp().getNanos());
+    }
+
+    /** The client refuses a clock that cannot time its channels; the service must not have taken it by then. */
+    @Test
+    void aRefusedClockReachesNeitherTheServiceNorTheClient() throws IOException {
+        serving = manager(0);
+        asking = manager(1);
+        serving.setClock(new TestClock(5_000_250));
+        serving.addGhostLayer(1L, new GhostLayer<>(GhostType.FACES));
+
+        assertThrows(IllegalArgumentException.class, () -> serving.setClock(Clock.fixed(9_000_000)));
+
+        var batch = asking.requestGhosts(0, 1L, GhostType.FACES, null);
+        assertNotNull(batch);
+        assertEquals(5_000L, batch.getTimestamp().getSeconds());
     }
 }

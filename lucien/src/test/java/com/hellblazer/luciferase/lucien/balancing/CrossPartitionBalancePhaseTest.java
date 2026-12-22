@@ -78,6 +78,20 @@ public class CrossPartitionBalancePhaseTest {
         phase = new CrossPartitionBalancePhase<>(exchange, registry, config);
     }
 
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void aClockThatCannotTimeARoundIsRefusedAndTheOldOneStays() throws Exception {
+        var clock = new com.hellblazer.luciferase.common.time.TestClock(1_000);
+        phase.setClock(clock);
+
+        assertThrows(IllegalArgumentException.class,
+                     () -> phase.setClock(com.hellblazer.luciferase.common.time.Clock.fixed(5)));
+
+        var held = CrossPartitionBalancePhase.class.getDeclaredField("clock");
+        held.setAccessible(true);
+        assertSame(clock, held.get(phase));
+    }
+
     // TEST 1: 2 Partitions - O(log 2) = 1 round
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)

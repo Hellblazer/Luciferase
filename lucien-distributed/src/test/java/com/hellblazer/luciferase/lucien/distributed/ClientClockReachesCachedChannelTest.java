@@ -148,6 +148,14 @@ class ClientClockReachesCachedChannelTest {
     }
 
     @Test
+    void aChannelIsNotBuiltWithAClockThatCannotTimeIt() throws Exception {
+        var credentials = credentials();
+
+        assertThrows(IllegalArgumentException.class,
+                     () -> TlsTransport.channelBuilder("localhost:1", credentials, Clock.fixed(5)));
+    }
+
+    @Test
     void theGhostClientsCachedChannelTakesAClockSetLater() throws Exception {
         var port = serve(new GhostExchangeGrpc.GhostExchangeImplBase() {
             @Override
