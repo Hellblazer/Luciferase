@@ -626,9 +626,9 @@ class ESVOModesTreeTest {
             v 0.2 0.8 0.5
             v 0.5 0.2 0.5
             vt 0 0
-            f 1/1/1 2/1/2 3/1/3
-            f 1/1/1 3/1/3 4/1/4
-            f 1/1/1 2/1/2 5/1/5
+            f 1/1 2/1 3/1
+            f 1/1 3/1 4/1
+            f 1/1 2/1 5/1
             """);
         var out = dir.resolve("degenerate_ao.txt");
         var config = new ESVOCommandLine.Config();
@@ -759,7 +759,7 @@ class ESVOModesTreeTest {
             v 0.75 0.25 0.5
             v 0.25 0.75 0.5
             vt 0 0
-            f 1/1/1 2/1/2 3/1/3
+            f 1/1 2/1 3/1
             """);
         var out = dir.resolve("triangle_ao.txt");
         var config = new ESVOCommandLine.Config();
@@ -785,5 +785,77 @@ class ESVOModesTreeTest {
         assertEquals("0.250000", first[2]);
         assertEquals("0.500000", first[3]);
         Float.parseFloat(first[4]);
+    }
+    /** Two triangles of a floor, the face lines as given, and what follows them. */
+    private static float[] bakeFloor(Path dir, String name, String normalsAndFaces) throws Exception {
+        var obj = dir.resolve(name + ".obj");
+        java.nio.file.Files.writeString(obj, """
+            v 0.2 0.2 0.5
+            v 0.8 0.2 0.5
+            v 0.8 0.8 0.5
+            v 0.2 0.8 0.5
+            """ + normalsAndFaces);
+        var config = new ESVOCommandLine.Config();
+        config.inputFile = obj.toString();
+        config.outputFile = dir.resolve(name + "_ao.txt").toString();
+        config.aoSamples = 16;
+        config.aoRadius = 0.3f;
+        config.numLevels = 4;
+        config.maxThreads = 2;
+        var bake = ESVOAmbientMode.computeAmbient(config);
+        assertEquals(0, bake.skippedVertices(), name);
+        return bake.values();
+    }
+
+    /** One normal shared by every corner is the file most exporters write (Luciferase-nojc7: it crashed the bake). */
+    @Test
+    void oneNormalSharedByEveryVertexBakes(@TempDir Path dir) throws Exception {
+        var each = bakeFloor(dir, "each", """
+            vn 0 0 1
+            vn 0 0 1
+            vn 0 0 1
+            vn 0 0 1
+            f 1//1 2//2 3//3
+            f 1//1 3//3 4//4
+            """);
+        var shared = bakeFloor(dir, "shared", """
+            vn 0 0 1
+            f 1//1 2//1 3//1
+            f 1//1 3//1 4//1
+            """);
+        assertEquals(4, shared.length);
+        org.junit.jupiter.api.Assertions.assertArrayEquals(each, shared);
+    }
+
+    /** Faces without normals or texture coordinates bake with normals from the geometry, which point the same way. */
+    @Test
+    void bareFacesBakeWithNormalsFromTheGeometry(@TempDir Path dir) throws Exception {
+        var stated = bakeFloor(dir, "stated", """
+            vn 0 0 1
+            f 1//1 2//1 3//1
+            f 1//1 3//1 4//1
+            """);
+        var bare = bakeFloor(dir, "bare", """
+            f 1 2 3
+            f 1 3 4
+            """);
+        org.junit.jupiter.api.Assertions.assertArrayEquals(stated, bare);
+    }
+
+    /** The normal of a vertex is the mean direction of the different normals its corners name. */
+    @Test
+    void aVertexWithSeveralNormalsGetsTheirMeanDirection() {
+        // normals: +z, +x twice as long, -z, +z again (the same value as the first)
+        var normals = new float[] { 0, 0, 1, 2, 0, 0, 0, 0, -1, 0, 0, 1 };
+        // corners as point, normal, texture coordinate; vertex 3 is used by none
+        var faces = new int[] { 0, 0, 0, 1, 1, 0, 2, 0, 0,
+                                0, 1, 0, 1, 1, 0, 2, 2, 0,
+                                0, 3, 0, 1, 1, 0, 2, 0, 0 };
+        var result = ESVOAmbientMode.vertexNormals(4, faces, normals);
+        var half = (float) Math.sqrt(0.5);
+        assertEquals(new Vector3f(half, 0, half), result.get(0), "+z and +x weigh the same whatever their lengths");
+        assertEquals(new Vector3f(2, 0, 0), result.get(1), "one normal is kept as written");
+        assertEquals(new Vector3f(0, 0, 0), result.get(2), "+z and -z cancel");
+        assertEquals(new Vector3f(0, 0, 0), result.get(3), "no face, no normal");
     }
 }

@@ -23,6 +23,7 @@ import org.slf4j.LoggerFactory;
 import java.io.BufferedReader;
 import java.io.FileReader;
 import java.util.ArrayList;
+import java.util.Arrays;
 
 /**
  *
@@ -43,96 +44,149 @@ public class MeshLoader {
         log.error("Loader->{}() {}", mthd, msg);
     }
 
+    /** One corner of a face: indices from 0, or -1 where the file names none. */
+    private record Corner(int point, int texCoord, int normal) {
+    }
+
+    /** A face and the line of the file it is on. */
+    private record Face(int line, Corner[] corners) {
+    }
+
     /**
-     * loadObj()
-     *
-     * Loads an OBJ file from disk and convert it to a mesh.
+     * Load an OBJ file as a triangle mesh.
+     * <p>
+     * A face corner may be written {@code v}, {@code v/vt}, {@code v//vn} or {@code v/vt/vn}, with indices counted from 1
+     * or, when negative, back from the last element read before the face. A face of more than three corners is split into
+     * a fan of triangles. The mesh is {@link VertexFormat#POINT_NORMAL_TEXCOORD} when every corner names a normal (or
+     * the file has normals and no face), and {@link VertexFormat#POINT_TEXCOORD} otherwise, with any normals in the file
+     * left out. A corner without texture coordinates gets (0, 0).
      *
      * @param path The file path to load the OBJ from.
      * @return The mesh of the selected file.
-     **/
+     * @throws IllegalArgumentException naming the file and line of a malformed vertex or face, or of a face that refers
+     *                                  to an element the file does not have
+     */
     public static MeshView loadObj(String path) {
-        TriangleMesh mesh = new TriangleMesh(VertexFormat.POINT_NORMAL_TEXCOORD);
+        var points = new ArrayList<float[]>();
+        var texCoords = new ArrayList<float[]>();
+        var normals = new ArrayList<float[]>();
+        var faces = new ArrayList<Face>();
         ArrayList<String> lines = readTextFile(path);
         for (int x = 0; x < lines.size(); x++) {
             String line = lines.get(x);
-            if (line != null) {
-                line = line.trim();
-                if (line.length() < 2) {
-                    warning("loadObj", "Not enough data to parse line " + x);
-                    continue;
+            if (line == null || line.isBlank() || line.strip().startsWith("#")) {
+                continue;
+            }
+            var tokens = line.strip().split("\\s+");
+            var where = path + " line " + (x + 1) + ": ";
+            switch (tokens[0]) {
+                case "v" -> points.add(numbers(tokens, 3, where));
+                case "vt" -> texCoords.add(numbers(tokens, 1, where));   // v is 0 when the file gives u alone
+                case "vn" -> normals.add(numbers(tokens, 3, where));
+                case "f" -> faces.add(new Face(x + 1, corners(tokens, points.size(), texCoords.size(), normals.size(),
+                                                              where)));
+                default -> warning("loadObj", "Cannot handle `" + tokens[0] + "` on line " + (x + 1));
+            }
+        }
+
+        boolean withNormals = faces.isEmpty() ? !normals.isEmpty()
+                                              : faces.stream()
+                                                     .flatMap(face -> Arrays.stream(face.corners()))
+                                                     .allMatch(corner -> corner.normal() >= 0);
+        var mesh = new TriangleMesh(withNormals ? VertexFormat.POINT_NORMAL_TEXCOORD : VertexFormat.POINT_TEXCOORD);
+        points.forEach(point -> mesh.getPoints().addAll(point[0], point[1], point[2]));
+        texCoords.forEach(uv -> mesh.getTexCoords().addAll(uv[0], uv[1]));
+        if (withNormals) {
+            normals.forEach(normal -> mesh.getNormals().addAll(normal[0], normal[1], normal[2]));
+        }
+
+        int defaultTexCoord = -1;
+        for (var face : faces) {
+            var where = path + " line " + face.line() + ": ";
+            for (var corner : face.corners()) {
+                requireWithin(corner.point(), points.size(), "vertex", where);
+                requireWithin(corner.texCoord(), texCoords.size(), "texture coordinate", where);
+                requireWithin(corner.normal(), normals.size(), "normal", where);
+                if (corner.texCoord() < 0 && defaultTexCoord < 0) {
+                    defaultTexCoord = texCoords.size();
+                    mesh.getTexCoords().addAll(0f, 0f);
                 }
-                switch (line.charAt(0)) {
-                    /* Comment */
-                    case '#':
-                        /* Ignore comments */
-                        break;
-                    /* Polygonal face element */
-                    case 'f':
-                        String[] faces = line.replace("f", "").trim().split(" ");
-                        for (int y = 0; y < faces.length; y++) {
-                            String[] temp = faces[y].split("/");
-                            /* NOTE: Java loads this in the wrong order. */
-                            mesh.getFaces().addAll(Integer.parseInt(temp[0]) - 1);
-                            mesh.getFaces().addAll(Integer.parseInt(temp[2]) - 1);
-                            mesh.getFaces().addAll(Integer.parseInt(temp[1]) - 1);
-                        }
-                        break;
-                    /* Group */
-                    case 'g':
-                        warning("loadObj", "Cannot handle group on line " + x);
-                        break;
-                    /* Line element */
-                    case 'l':
-                        warning("loadObj", "Cannot handle line on line " + x);
-                        break;
-                    /* Object */
-                    case 'o':
-                        warning("loadObj", "Cannot handle object on line " + x);
-                        break;
-                    /* Smoothing */
-                    case 's':
-                        warning("loadObj", "Cannot handle smoothing on line " + x);
-                        break;
-                    case 'v':
-                        switch (line.charAt(1)) {
-                            /* List of geometric vertices, with (x,y,z[,w]) coordinates */
-                            case ' ':
-                                String[] verts = line.replace("v", "").trim().split(" ");
-                                for (int y = 0; y < verts.length; y++) {
-                                    mesh.getPoints().addAll(Float.parseFloat(verts[y]));
-                                }
-                                break;
-                            /* List of texture coordinates, in (u, v [,w]) coordinates */
-                            case 't':
-                                String[] texts = line.replace("vt", "").trim().split(" ");
-                                for (int y = 0; y < texts.length; y++) {
-                                    mesh.getTexCoords().addAll(Float.parseFloat(texts[y]));
-                                }
-                                break;
-                            /* List of vertex normals in (x,y,z) form */
-                            case 'n':
-                                String[] norms = line.replace("vn", "").trim().split(" ");
-                                for (int y = 0; y < norms.length; y++) {
-                                    mesh.getNormals().addAll(Float.parseFloat(norms[y]));
-                                }
-                                break;
-                            /* Parameter space vertices in ( u [,v] [,w] ) form */
-                            case 'p':
-                                warning("loadObj", "Cannot handle vertices on line " + x);
-                                break;
-                            default:
-                                warning("loadObj", "Bad vertex `" + line.charAt(1) + "`:" + x);
-                                break;
-                        }
-                        break;
-                    default:
-                        warning("loadObj", "Bad command `" + line.charAt(0) + "`:" + x);
-                        break;
+            }
+            var corners = face.corners();
+            for (int k = 1; k + 1 < corners.length; k++) {
+                for (var corner : new Corner[] { corners[0], corners[k], corners[k + 1] }) {
+                    mesh.getFaces().addAll(corner.point());
+                    if (withNormals) {
+                        mesh.getFaces().addAll(corner.normal());
+                    }
+                    mesh.getFaces().addAll(corner.texCoord() < 0 ? defaultTexCoord : corner.texCoord());
                 }
             }
         }
         return new MeshView(mesh);
+    }
+
+    /** The numbers after the keyword: the first three, 0 for any the line leaves out beyond {@code required}. */
+    private static float[] numbers(String[] tokens, int required, String where) {
+        if (tokens.length - 1 < required) {
+            throw new IllegalArgumentException(where + "`" + tokens[0] + "` needs " + required + " numbers");
+        }
+        var values = new float[3];
+        for (int i = 0; i < Math.min(3, tokens.length - 1); i++) {
+            try {
+                values[i] = Float.parseFloat(tokens[i + 1]);
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException(where + "bad number `" + tokens[i + 1] + "`", e);
+            }
+        }
+        return values;
+    }
+
+    private static Corner[] corners(String[] tokens, int points, int texCoords, int normals, String where) {
+        if (tokens.length < 4) {
+            throw new IllegalArgumentException(where + "a face needs at least three corners");
+        }
+        var corners = new Corner[tokens.length - 1];
+        for (int i = 0; i < corners.length; i++) {
+            var parts = tokens[i + 1].split("/", -1);
+            if (parts.length > 3) {
+                throw new IllegalArgumentException(where + "bad face corner `" + tokens[i + 1] + "`");
+            }
+            int point = index(parts[0], points, where);
+            // the middle index may be left out only between two slashes: v//vn
+            int texCoord = parts.length == 1 || (parts.length == 3 && parts[1].isEmpty()) ? -1
+                                                                                          : index(parts[1], texCoords,
+                                                                                                  where);
+            int normal = parts.length == 3 ? index(parts[2], normals, where) : -1;
+            corners[i] = new Corner(point, texCoord, normal);
+        }
+        return corners;
+    }
+
+    /**
+     * An index of the file, from 0. A positive one is checked once the whole file is read; a negative one counts back
+     * from the {@code count} elements read so far.
+     */
+    private static int index(String text, int count, String where) {
+        int index;
+        try {
+            index = Integer.parseInt(text);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(where + "bad index `" + text + "`", e);
+        }
+        if (index > 0) {
+            return index - 1;
+        }
+        if (index < 0 && count + index >= 0) {
+            return count + index;
+        }
+        throw new IllegalArgumentException(where + "index " + index + " with " + count + " elements read");
+    }
+
+    private static void requireWithin(int index, int count, String what, String where) {
+        if (index >= count) {
+            throw new IllegalArgumentException(where + what + " " + (index + 1) + " of " + count);
+        }
     }
 
     /**

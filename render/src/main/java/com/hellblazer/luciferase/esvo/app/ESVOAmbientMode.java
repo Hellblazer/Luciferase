@@ -74,6 +74,54 @@ public class ESVOAmbientMode {
         return new AmbientOcclusionProcessor(config).computeAmbientOcclusion();
     }
 
+    /**
+     * The normal of each vertex from the normals an OBJ or STL file states at its face corners, any number of which may
+     * name the same one. A vertex whose corners name one normal gets it as written; one whose corners name several gets
+     * the mean of their directions. A vertex no face uses, or whose normals cancel, has zero length: the bake skips it.
+     * A file of points and normals with no face states one normal for each point, in order.
+     *
+     * @param faces   for each corner its point index, normal index and texture coordinate index
+     * @param normals three numbers for each normal
+     */
+    static List<Vector3f> vertexNormals(int vertexCount, int[] faces, float[] normals) {
+        var named = new ArrayList<java.util.Set<Vector3f>>(vertexCount);
+        for (int i = 0; i < vertexCount; i++) {
+            named.add(new java.util.LinkedHashSet<>());
+        }
+        for (int i = 0; i < faces.length; i += 3) {
+            named.get(faces[i]).add(normalAt(normals, faces[i + 1]));
+        }
+        if (faces.length == 0 && normals.length == 3 * vertexCount) {
+            for (int i = 0; i < vertexCount; i++) {
+                named.get(i).add(normalAt(normals, i));
+            }
+        }
+        var result = new ArrayList<Vector3f>(vertexCount);
+        for (var own : named) {
+            if (own.size() == 1) {
+                result.add(own.iterator().next());
+                continue;
+            }
+            var sum = new Vector3f();
+            for (var normal : own) {
+                var direction = new Vector3f(normal);
+                if (direction.length() > 0) {
+                    direction.normalize();
+                }
+                sum.add(direction);
+            }
+            if (sum.length() > 0) {
+                sum.normalize();
+            }
+            result.add(sum);
+        }
+        return result;
+    }
+
+    private static Vector3f normalAt(float[] normals, int index) {
+        return new Vector3f(normals[3 * index], normals[3 * index + 1], normals[3 * index + 2]);
+    }
+
     /** True for a normal of zero length (no direction, finite): the one a bake skips. A NaN or infinite normal is a fault in the data and is refused. */
     static boolean hasZeroLength(Vector3f normal) {
         float length2 = normal.x * normal.x + normal.y * normal.y + normal.z * normal.z;
@@ -398,34 +446,29 @@ public class ESVOAmbientMode {
                 meshData.vertices.add(new Vector3f(points.get(i), points.get(i+1), points.get(i+2)));
             }
             
+            // Triangles: three corners each, a corner being its point index, its normal index if the mesh has normals,
+            // and its texture coordinate index
+            var faces = triangleMesh.getFaces().toArray((int[]) null);
+            int corner = triangleMesh.getFaceElementSize() / 3;
+            for (int i = 0; i < faces.length; i += 3 * corner) {
+                meshData.triangles.add(new Triangle(faces[i], faces[i + corner], faces[i + 2 * corner]));
+            }
+
             // Extract normals (or compute if missing)
             var normals = triangleMesh.getNormals();
             if (normals.size() == 0) {
                 computeVertexNormals(meshData, triangleMesh);
             } else {
-                for (int i = 0; i < normals.size(); i += 3) {
-                    var normal = new Vector3f(normals.get(i), normals.get(i+1), normals.get(i+2));
-                    if (flipNormals) {
-                        normal.negate();
-                    }
-                    meshData.normals.add(normal);
+                var stated = normals.toArray((float[]) null);
+                meshData.normals.addAll(vertexNormals(meshData.vertices.size(), faces, stated));
+                if (flipNormals) {
+                    meshData.normals.forEach(Vector3f::negate);
                 }
             }
-            
-            // Extract triangles
-            var faces = triangleMesh.getFaces();
-            for (int i = 0; i < faces.size(); i += 9) { // 3 vertices * 3 indices each
-                var triangle = new Triangle(
-                    faces.get(i),     // vertex index
-                    faces.get(i+3),   // vertex index  
-                    faces.get(i+6)    // vertex index
-                );
-                meshData.triangles.add(triangle);
-            }
-            
+
             return meshData;
         }
-        
+
         private void computeVertexNormals(MeshData meshData, TriangleMesh triangleMesh) {
             // Initialize normals to zero
             for (int i = 0; i < meshData.vertices.size(); i++) {
@@ -433,11 +476,10 @@ public class ESVOAmbientMode {
             }
             
             // Accumulate face normals
-            var faces = triangleMesh.getFaces();
-            for (int i = 0; i < faces.size(); i += 9) {
-                int v0 = faces.get(i);
-                int v1 = faces.get(i+3);
-                int v2 = faces.get(i+6);
+            for (var triangle : meshData.triangles) {
+                int v0 = triangle.v0;
+                int v1 = triangle.v1;
+                int v2 = triangle.v2;
                 
                 var p0 = meshData.vertices.get(v0);
                 var p1 = meshData.vertices.get(v1);
