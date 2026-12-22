@@ -133,27 +133,28 @@ class MultiBubbleSimulationMigrationTest {
         assertConservedAndUnique(initialReal);
     }
 
+    /**
+     * The timer-driven path migrates too. This fixture (seed 42, 20 entities, 4 bubbles) commits its first migration
+     * at tick 34 and has 4 by tick 50 when stepped by hand, and the timer runs the same ticks, so waiting for 100
+     * leaves a margin. The deadline is a hang guard, not a speed bound.
+     */
     @Test
     void testMigrationWithMultipleTicks() {
+        int initialReal = simulation.getRealEntities().size();
         simulation.start();
 
-        // Wait for the timer's first tick. A fixed 50 ms sleep failed on a stalled CI runner
-        // (main run 50721715019, 2026-12-21), so poll with a long deadline.
-        var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
-        while (simulation.getTickCount() == 0 && System.nanoTime() < deadline) {
+        var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
+        while (simulation.getTickCount() < 100 && System.nanoTime() < deadline) {
             java.util.concurrent.locks.LockSupport.parkNanos(1_000_000L);
         }
 
-        var tickCount = simulation.getTickCount();
+        simulation.stop();  // waits for the tick in flight
         var metrics = simulation.getMigrationMetrics();
 
-        simulation.stop();
-
-        assertTrue(tickCount > 0, "Simulation should have ticked within 10 seconds of start");
-
-        // Metrics should be consistent
-        assertTrue(metrics.getTotalMigrations() >= 0);
-        assertTrue(metrics.getFailureCount() >= 0);
+        assertTrue(simulation.getTickCount() >= 100, "the timer must reach 100 ticks, got " + simulation.getTickCount());
+        assertTrue(metrics.getTotalMigrations() > 0, "entities crossing bubble faces must migrate under the timer too");
+        assertEquals(0, metrics.getFailureCount(), "no migration fails");
+        assertConservedAndUnique(initialReal);
     }
 
     @Test
