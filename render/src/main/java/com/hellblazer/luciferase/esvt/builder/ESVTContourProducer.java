@@ -24,32 +24,36 @@ import java.util.Arrays;
 import java.util.List;
 
 /**
- * Computes the contour of one ESVT surface leaf from the voxels that meet it (Luciferase-r8jrw).
+ * Computes the contour of one ESVT surface leaf (Luciferase-r8jrw). A reader clips the ray to the contour's slab, so
+ * the slab must hold every point of the source surface that lies in the leaf. The builder asks for a leaf's contour
+ * as it finds the leaf and keeps only the value.
  *
- * <p><b>Surface voxels and normals.</b> A voxel is a surface voxel when its normal is known. The caller may
- * supply a normal per voxel (it wins over the gradient, and marks the voxel as a surface voxel). Otherwise a voxel
- * with at least one empty 6-neighbour takes the occupancy gradient: the negated sum of the unit offsets to the
- * occupied voxels in its 5x5x5 neighbourhood, each weighted by one over its squared distance. That vector points
- * from the solid into the empty side. A voxel with all six neighbours occupied, or with a zero gradient, has no
- * normal.
+ * <p><b>Triangle path</b> (the producer has the source triangles, {@code esvt build} of an {@code .obj} or
+ * {@code .ply}). The triangles whose bounding box meets the leaf are clipped to the leaf's four planes. The leaf
+ * normal is the area-weighted sum of the clipped pieces' normals, signed by the voxel normals when there are
+ * any, quantised through {@link ESVTContour#encodeNormal}; the slab is the extent of the clipped pieces along the
+ * decoded normal, centred on the plane the readers refine to, padded by {@link #slabPad} and rounded outward in
+ * {@link ESVTContour#encodeBounds}. A leaf that holds a voxel but that no triangle crosses gets
+ * {@link #EMPTY_SLAB}, which no ray meets. The slab is skipped when it trims less than {@code contourError} of
+ * the leaf's extent along the normal (this applies to a thin mesh slab as to a voxel slab), and when it is outside
+ * the encodable range.
  *
- * <p><b>Leaf normal.</b> The leaf takes the normalised sum of its surface voxels' unit normals, quantised through
- * {@link ESVTContour#encodeNormal}; all later geometry uses the decoded (quantised) direction, so what the
- * builder computes is what the readers see.
- *
- * <p><b>Surface plane.</b> Each surface voxel is a cube of side {@code s} (the voxel spacing). Along the leaf
- * normal {@code n} a lattice layer is about {@code s * max|n_i|} thick, so the plane is placed half a layer beyond
- * the mean surface-voxel centre: {@code d = mean(p . n) + e}, {@code e = s * max|n_i| / 2}. For an axis-aligned
- * face this is the face of the cube. {@code d} is clamped to the leaf tetrahedron's extent along {@code n}. The
- * slab is {@code [d - e, d + e]}, centred on the plane because the readers refine to the slab centre.
- *
- * <p><b>Trim.</b> The slab, clipped to the tetrahedron, covers some fraction of the tetrahedron's extent along
- * {@code n}; the contour is skipped when {@code 1 - fraction} is below {@code contourError}, and when the slab
- * does not fit the encodable range of the contour value.
+ * <p><b>Voxel path</b> (no triangles: {@code .vox}, {@code .binvox}, the older overloads). A voxel is a surface
+ * voxel when its normal is known: the caller's normal, or, with at least one empty 6-neighbour, the occupancy
+ * gradient (the negated sum of the unit offsets to the occupied voxels in its 5x5x5 neighbourhood, weighted by one
+ * over the squared distance). The leaf normal is the normalised sum of its surface voxels' normals, quantised. The
+ * plane is half a lattice layer beyond the mean surface-voxel centre, {@code d = mean(p . n) + e},
+ * {@code e = s * max|n_i| / 2}, clamped to the leaf's extent. The slab then widens, from that plane, to the
+ * farthest projection of the boundary voxels' boxes grown by {@link #SURFACE_REACH} on every side, over every
+ * voxel whose grown box meets the leaf: the voxels whose box meets it and those just outside it, which only the
+ * grown box reaches in. It is padded and skipped as above, and a voxel input at a depth where the slab is wider
+ * than the leaf gets no contour (the auto depth is such a depth).
  *
  * <p><b>Frame.</b> The plane is expressed in the frame of {@link ESVTContour}: relative to the tetrahedron's
- * anchor vertex, in units of the tetrahedron's size. The slab is clamped and trimmed against the tetrahedron the
- * readers draw for the leaf, which the builder passes in.
+ * anchor vertex, in units of the tetrahedron's size. All geometry uses the decoded (quantised) direction, and is
+ * clamped and trimmed against the tetrahedron the readers draw for the leaf, which the builder passes in.
+ *
+ * <p>The triangle path works in reused buffers, so one producer serves one build on one thread.
  *
  * @author hal.hildebrand
  */

@@ -160,7 +160,7 @@ class ESVTLineMeasureTest {
 
     /**
      * The clip against the contour slab sends a ray on to the leaves behind one it misses, so the contoured sphere
-     * touches more lines per ray than the same tree without contours (4.095 against 4.033 in the builder's layout, on
+     * touches more lines per ray than the same tree without contours (4.092 against 4.033 in the builder's layout, on
      * the same 9216 rays).
      */
     @Test
@@ -171,7 +171,7 @@ class ESVTLineMeasureTest {
         System.out.printf("CLIP LINES: sphere builder layout %.3f lines/ray plain, %.3f contoured; hits %d and %d%n",
                           plain.nodeLinesPerRay(), contoured.nodeLinesPerRay(), plain.hits(), contoured.hits());
         assertEquals(4.033, plain.nodeLinesPerRay(), 0.0006);
-        assertEquals(4.095, contoured.nodeLinesPerRay(), 0.0006);
+        assertEquals(4.092, contoured.nodeLinesPerRay(), 0.0006);
         assertTrue(contoured.hits() < plain.hits(), "the clip drops some hits");
     }
 

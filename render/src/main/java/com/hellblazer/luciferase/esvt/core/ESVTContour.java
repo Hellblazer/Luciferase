@@ -38,8 +38,8 @@ import javax.vecmath.Vector3f;
  * {@code |n|} times the tet size. The position field covers {@code +/-}{@link #BOUND_RANGE}; a plane outside it
  * cannot be encoded. All three readers (CPU {@code ESVTTraversal}, {@code raycast_esvt.comp},
  * {@code esvt_ray_traversal.cl}) subtract the anchor from the ray origin and scale by the tet size before testing
- * the plane. Below the root the shader's anchor comes from a scaled standard simplex, not from the tetrahedron the
- * CPU reader rebuilds, so the frame is the same in form and not in value there.
+ * the plane. A reader clips the ray to the slab only for a leaf stamped by the builder (bit 0 of the node's
+ * contour descriptor, {@code ESVTNodeUnified.hasContourClip()}); an unstamped leaf's contour only refines the hit.
  *
  * <p>Based on Laine & Karras 2010 ESVO contour encoding, adapted for tetrahedra.
  *
