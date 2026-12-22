@@ -59,9 +59,10 @@ Exit 1 when
      contains assumeTrue, assumeFalse, assumingThat, abort or a bare `return;`, or when the
      `//` is inside a string. A skip reached through two calls, or in another file, is not
      seen. Compared per file: the counts of every kind (annotations, env_reads, disabled,
-     enabled_if_env, requires_javafx, assumes, conditions) and the reason texts; the entry also needs a decision that starts "proposed: " and says why (the file records the author's proposal; keeping a test out of CI is the owner's call, and merging does not accept it).
+     enabled_if_env, requires_javafx, assumes, conditions) and the reason texts; the entry also needs a decision that starts "proposed: " or, once the owner has agreed to it, "accepted: ", and says why (the file records the author's proposal; keeping a test out of CI is the owner's call, and merging does not accept it).
      A @DisabledIfEnvironmentVariable(named = "CI") without a disabledReason fails.
-     --write-ci-gates regenerates the file and keeps each decision (Luciferase-8znoq.61,
+     --write-ci-gates regenerates the file and keeps each decision, except that an accepted decision goes back to
+     proposed when the gate it accepted has changed (Luciferase-8znoq.61,
      Luciferase-8znoq.85). Assumptions on a file, a property or a Java feature are not
      scanned: the heuristic is the PROBE pattern in this file.
  14. a MAVEN_ARGS setting or an excludedGroups argument sits outside a `run:` command line of
@@ -630,7 +631,8 @@ INVENTORY_ABOUT = ("Test source files with a test that does not execute in CI: a
                    "new gate, or a changed gate reason, has to be recorded here in the same change: regenerate with "
                    "that command and commit the file. `decision` is written by hand and kept across regenerations: "
                    "every file here stays only with `proposed: <why this test may stay out of CI>`, which becomes "
-                   "`accepted: <the same reason> (owner, <date>)` once the owner has agreed to it; a test that can run "
+                   "`accepted: <the same reason> (owner, <date>)` once the owner has agreed to it (the check reads only the prefix; regenerating turns an accepted decision "
+                   "back into a proposal when its gate has changed); a test that can run "
                    "in CI is fixed and leaves this list, and a measurement carries @Tag(\"performance\") instead. "
                    "Policy: simulation/doc/DISABLED_TESTS_POLICY.md.")
 DECISION_PREFIX = "proposed: "
@@ -893,6 +895,12 @@ def main(argv):
         recorded = {}
     if a.write_ci_gates:
         decisions = {p: v.get("decision", "") for p, v in recorded.items() if isinstance(v, dict)}
+        # The owner accepted a gate as it was: when its counts or reasons change, the decision is a proposal again.
+        gate = lambda v: {k: v.get(k) for k in (*INVENTORY_KINDS, "reasons")}   # noqa: E731
+        reopened = [p for p, dec in decisions.items()
+                    if isinstance(dec, str) and dec.startswith(ACCEPTED_PREFIX) and p in inv and gate(recorded[p]) != gate(inv[p])]
+        for p in reopened:
+            decisions[p] = DECISION_PREFIX + decisions[p][len(ACCEPTED_PREFIX):]
         inv_path.write_text(json.dumps(inventory_document(inv, decisions), indent=1, sort_keys=False) + "\n")
         todo = [p for p in inv if not decisions.get(p)]
         for problem in policy["problems"]:
@@ -903,6 +911,8 @@ def main(argv):
               f"{sum(v['requires_javafx'] for v in inv.values())} @RequiresJavaFX, "
               f"{sum(v['assumes'] for v in inv.values())} hardware assumptions, "
               f"{sum(v['conditions'] for v in inv.values())} platform or version conditions, {policy['count']} marked CI policy reads")
+        for p in reopened:
+            print(f"  accepted decision is a proposal again, its gate changed: {p}")
         for p in todo:
             print(f"  no decision yet: {p} (add \"decision\": \"{DECISION_PREFIX}<why it may stay out of CI>\" to its "
                   "entry, or make the test run in CI and regenerate)")

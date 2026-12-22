@@ -510,6 +510,26 @@ new gdec2;     printf '%s\n' "$GATE_A" > "$S/bubble/GateTest.java"; add_packages
 edit "$S/bubble/GateTest.java" "packet loss" "heap growth"
 bash "$CHECK" --root "$D" --exclusions-json "$D/lists.json" "${SMALL[@]}" --write-ci-gates >/dev/null 2>&1
 if grep -q 'the fixture gate stays out of CI on purpose' "$D/.github/ci-gated-tests.json" && grep -q 'heap growth' "$D/.github/ci-gated-tests.json"; then echo "ok - regenerating keeps the decision and takes the new reason"; pass=$((pass + 1)); else echo "not ok - decision lost on regenerate"; cat "$D/.github/ci-gated-tests.json"; bad=$((bad + 1)); fi
+# An owner-accepted decision passes like a proposal, must also say why, and is a proposal again once its gate changes.
+set_decision() { python3 -I - "$1/.github/ci-gated-tests.json" "$2" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+for v in d["files"].values():
+    v["decision"] = sys.argv[2]
+json.dump(d, open(sys.argv[1], "w"), indent=1)
+PY
+}
+new gdec4;     printf '%s\n' "$GATE_A" > "$S/bubble/GateTest.java"; add_packages "$D"; write_gates "$D"
+set_decision "$D" "accepted: the fixture gate stays out of CI on purpose (owner, 2026-12-22)"
+expect "an owner-accepted decision passes" 0 "$D"
+set_decision "$D" "accepted: x"
+expect "an accepted decision that says nothing fails" 1 "$D" "GateTest.java' has no decision in .github/ci-gated-tests.json"
+set_decision "$D" "accepted: the fixture gate stays out of CI on purpose (owner, 2026-12-22)"
+bash "$CHECK" --root "$D" --exclusions-json "$D/lists.json" "${SMALL[@]}" --write-ci-gates >/dev/null 2>&1
+if grep -q '"accepted: the fixture gate' "$D/.github/ci-gated-tests.json"; then echo "ok - regenerating an unchanged gate keeps its accepted decision"; pass=$((pass + 1)); else echo "not ok - regenerating an unchanged gate keeps its accepted decision"; bad=$((bad + 1)); fi
+edit "$S/bubble/GateTest.java" "packet loss" "heap growth"
+bash "$CHECK" --root "$D" --exclusions-json "$D/lists.json" "${SMALL[@]}" --write-ci-gates >/dev/null 2>&1
+if grep -q '"proposed: the fixture gate stays out of CI on purpose (owner, 2026-12-22)"' "$D/.github/ci-gated-tests.json"; then echo "ok - an accepted decision is a proposal again when its gate changes"; pass=$((pass + 1)); else echo "not ok - an accepted decision is a proposal again when its gate changes"; bad=$((bad + 1)); fi
 new gdec3;     printf 'class GateTest {\n  @Test void t() {}\n}\n' > "$S/bubble/GateTest.java"; add_packages "$D"
 python3 -I - "$D/.github/ci-gated-tests.json" <<'PY'
 import json, sys

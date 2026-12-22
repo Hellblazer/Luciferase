@@ -61,4 +61,4 @@ See: `lucien/doc/AABT_12DOP_EXACT_CONTAINMENT.md`
 
 ## Note on the figures (2026-12-22)
 
-The figures above are estimates recorded when the RDR closed. No test, benchmark or run in the repository is named as their source, and they were not re-measured: the code they describe was replaced by the 12-DOP work. Two pairs disagree with each other. The cost of the SAT test against an AABB is given as "10-100x" in one place and "16x" in another, and the SAT operation count as "~100" and as 84. The text is left as written.
+The figures above are estimates recorded when the RDR closed. The text mentions "the P3.2 benchmark" but names no file, class or run as their source, and they were not re-measured: the code they describe was replaced by the 12-DOP work. Two pairs are loose against each other: the cost of the SAT test against an AABB is given as "10-100x" and as "16x", and the SAT operation count as "~100" and as 84. The metrics table also gives the traversal as "10-100x slower", which is the per-test cost ratio; with 50-80% fewer candidates the traversal as a whole cannot be slower by that same ratio. The text is left as written.
