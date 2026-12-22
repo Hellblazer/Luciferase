@@ -1123,12 +1123,6 @@ class PhaseA2FaultTolerantDistributedForestTest {
         };
     }
 
-    @Disabled("Failover coordinator not yet implemented")
-    @Test
-    void testFailoverToBackupCoordinator() {
-        fail("Test 8 disabled per audit recommendation");
-    }
-
     /**
      * Test 9: Verify stats and metrics collection.
      *

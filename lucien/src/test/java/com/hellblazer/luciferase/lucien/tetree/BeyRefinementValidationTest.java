@@ -66,7 +66,6 @@ public class BeyRefinementValidationTest {
     }
 
     @Test
-    @org.junit.jupiter.api.Disabled("t8code has known parent-child consistency issues")
     void testParentChildRoundTrip() {
         System.out.println("=== Testing Parent-Child Round Trip ===\n");
 
@@ -90,5 +89,39 @@ public class BeyRefinementValidationTest {
             }
             System.out.println();
         }
+    }
+
+    /**
+     * Child-to-parent round trip for parents away from the origin and at deeper levels: seeded random descents from
+     * the root, and at every step all eight children of the current tet must report that tet as their parent
+     * (anchor, level and type) and must be distinct.
+     */
+    @Test
+    void testParentChildRoundTripAlongSeededDescents() {
+        var random = new java.util.Random(20261222L);
+        var typesSeen = new java.util.HashSet<Byte>();
+        int maxLevelSeen = 0;
+        int nonOrigin = 0;
+        for (int descent = 0; descent < 40; descent++) {
+            var tet = new Tet(0, 0, 0, (byte) 0, (byte) 0);
+            while (tet.l() < 20) {
+                var seen = new java.util.HashSet<Tet>();
+                for (int i = 0; i < 8; i++) {
+                    var child = tet.child(i);
+                    assertEquals(tet.l() + 1, child.l(), "child level");
+                    assertTrue(seen.add(child), "children of " + tet + " must be distinct: " + child);
+                    assertEquals(tet, child.parent(), "child " + i + " of " + tet + " must report it as parent");
+                }
+                tet = tet.child(random.nextInt(8));
+                typesSeen.add(tet.type());
+                if (tet.x() != 0 || tet.y() != 0 || tet.z() != 0) {
+                    nonOrigin++;
+                }
+                maxLevelSeen = Math.max(maxLevelSeen, tet.l());
+            }
+        }
+        assertEquals(20, maxLevelSeen, "descents reach level 20");
+        assertEquals(6, typesSeen.size(), "all six types are visited: " + typesSeen);
+        assertTrue(nonOrigin > 0, "some parents are away from the origin");
     }
 }
