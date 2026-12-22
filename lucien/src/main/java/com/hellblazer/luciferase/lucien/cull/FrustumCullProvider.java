@@ -48,8 +48,14 @@ public interface FrustumCullProvider<Key extends SpatialKey<Key>, ID extends Ent
      * cell is outside the frustum, a test of the union of the filed entities' boxes. An entity is filed under the cell
      * of its position, and its box may reach out of that cell (a box larger than the cell reaches over many); the cell
      * test alone rejects the node and every entity in it that is in view.
+     * <p>
+     * The default is the conservative answer for an implementation that does not know the boxes: admit every node, so
+     * each entity gets its own exact test. {@link Culler} overrides it. This interface is internal to the index
+     * (the cull seam between {@code Culler} and {@code DsocController}) and is not meant to be implemented outside it.
      */
-    boolean frustumAdmitsNode(Key nodeIndex, java.util.Collection<ID> entityIds, Frustum3D frustum);
+    default boolean frustumAdmitsNode(Key nodeIndex, java.util.Collection<ID> entityIds, Frustum3D frustum) {
+        return true;
+    }
 
     /**
      * The standard cull's verdict on one entity: the record {@link #frustumCullVisibleStandard} would return for it

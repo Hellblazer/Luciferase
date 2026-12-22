@@ -187,14 +187,15 @@ class DsocOcclusionCorrectnessTest {
                 assertTrue(standard.containsAll(dsoc), where + ": DSOC returned "
                                                        + dsoc.stream().filter(i -> !standard.contains(i)).limit(5).toList()
                                                        + " that the standard cull of the same scene did not");
-                // The standard cull returns every entity the oracle sees: an entity whose box reaches into the view
-                // volume is returned whatever cell the index filed it in (the cell test alone rejects an entity whose
-                // box is larger than its cell).
-                var standardMissed = new HashSet<>(truth.visible());
+                // The standard cull does no occlusion, so it returns every entity with a sample point in the view
+                // volume, hidden behind an occluder or not: an entity whose box reaches into the view volume is
+                // returned whatever cell the index filed it in (the cell test alone rejects an entity whose box is
+                // larger than its cell).
+                var standardMissed = new HashSet<>(truth.inFrustum());
                 standardMissed.removeAll(standard);
                 standardMisses += standardMissed.size();
                 assertTrue(standardMissed.isEmpty(), where + ": the standard cull missed " + standardMissed.size()
-                                                     + " entities the oracle sees, first "
+                                                     + " entities with a point in the view volume, first "
                                                      + standardMissed.stream().limit(5).toList());
                 var dropped = new HashSet<>(truth.visible());
                 dropped.retainAll(standard);

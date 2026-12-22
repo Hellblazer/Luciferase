@@ -31,6 +31,7 @@ import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -62,6 +63,15 @@ public class HierarchicalOcclusionCuller<Key extends SpatialKey<Key>, ID extends
     /** Occluders (visible entities above the minimum volume) a scene must show before the Z-buffer is allocated. */
     static final int MIN_OCCLUDERS_FOR_ACTIVATION = 3;
     private volatile boolean zBufferActivated = false;
+
+    /**
+     * Culls that may hold a frame (a Z-buffer of their own) at once. A frame is a whole buffer with its camera
+     * matrices and scratch, so the number of frames bounds the memory the culler holds: this many buffers, whatever
+     * the number of threads. A cull that finds all of them taken waits for one.
+     */
+    static final int DEFAULT_MAX_FRAMES = 4;
+    private volatile Semaphore frameSlots;
+    private final ArrayDeque<HierarchicalZBuffer> idleBuffers = new ArrayDeque<>();
     
     /**
      * Creates a hierarchical occlusion culler with lazy Z-buffer initialization
@@ -71,6 +81,15 @@ public class HierarchicalOcclusionCuller<Key extends SpatialKey<Key>, ID extends
      * @param config DSOC configuration
      */
     public HierarchicalOcclusionCuller(int bufferWidth, int bufferHeight, DSOCConfiguration config) {
+        this(bufferWidth, bufferHeight, config, DEFAULT_MAX_FRAMES);
+    }
+
+    /** As above, with the number of culls that may hold a frame at once (tests). */
+    HierarchicalOcclusionCuller(int bufferWidth, int bufferHeight, DSOCConfiguration config, int maxFrames) {
+        if (maxFrames < 1) {
+            throw new IllegalArgumentException("maxFrames must be at least 1: " + maxFrames);
+        }
+        this.frameSlots = new Semaphore(maxFrames);
         this.requestedBufferWidth = bufferWidth;
         this.requestedBufferHeight = bufferHeight;
         this.config = config;
@@ -89,6 +108,9 @@ public class HierarchicalOcclusionCuller<Key extends SpatialKey<Key>, ID extends
         this.statistics.setClock(clock);
         if (this.zBuffer != null) {
             this.zBuffer.setClock(clock);
+        }
+        synchronized (idleBuffers) {
+            idleBuffers.forEach(b -> b.setClock(clock));
         }
     }
 
@@ -181,6 +203,120 @@ public class HierarchicalOcclusionCuller<Key extends SpatialKey<Key>, ID extends
         }
     }
     
+    /** Sets the number of frames that may be open at once; only while none is open (tests). */
+    void setMaxFrames(int maxFrames) {
+        if (maxFrames < 1) {
+            throw new IllegalArgumentException("maxFrames must be at least 1: " + maxFrames);
+        }
+        frameSlots = new Semaphore(maxFrames);
+    }
+
+    /**
+     * Opens a frame for one cull: a Z-buffer of its own (from the idle ones, or a new one when none is idle and fewer
+     * than the maximum are out; otherwise the call waits for a frame to be closed), set to this camera and cleared.
+     * Culls that hold different frames do not touch each other's buffer, matrices, scratch or occluder count, so
+     * they run side by side. Close the frame when the cull ends. Call it only when the Z-buffer is active.
+     * <p>
+     * The wait for a free frame is outside any lock a frame holder needs: a cull takes the index's read lock before
+     * it opens its frame, so every holder of a frame already holds the read lock and finishes without waiting for
+     * anything a waiter holds.
+     */
+    Frame openFrame(float[] viewMatrix, float[] projectionMatrix, Frustum3D frustum) {
+        final Semaphore slots = frameSlots;
+        long waited = 0L; // a frame that was free costs no wait, and no clock read
+        if (!slots.tryAcquire()) {
+            long waitStart = clock.nanoTime();
+            slots.acquireUninterruptibly();
+            waited = clock.nanoTime() - waitStart;
+        }
+        HierarchicalZBuffer buffer = null;
+        try {
+            synchronized (idleBuffers) {
+                buffer = idleBuffers.poll();
+            }
+            if (buffer == null) {
+                buffer = new HierarchicalZBuffer(zBuffer.getCurrentConfig());
+                buffer.setClock(clock);
+            }
+            buffer.updateCamera(viewMatrix, projectionMatrix, frustum.getNearPlane(), frustum.getFarPlane());
+            buffer.clear();
+            return new Frame(buffer, slots, waited, clock.nanoTime());
+        } catch (RuntimeException | Error e) {
+            if (buffer != null) {
+                synchronized (idleBuffers) {
+                    idleBuffers.push(buffer);
+                }
+            }
+            slots.release();
+            throw e;
+        }
+    }
+
+    /** One cull's Z-buffer state: the buffer, its camera and the occluders rendered into it. Used by one thread. */
+    final class Frame implements AutoCloseable {
+        private final HierarchicalZBuffer buffer;
+        private final Semaphore            slots;
+        private final long                waitedNanos;
+        private final long                startNanos;
+        private boolean                   closed;
+
+        private Frame(HierarchicalZBuffer buffer, Semaphore slots, long waitedNanos, long startNanos) {
+            this.buffer = buffer;
+            this.slots = slots;
+            this.waitedNanos = waitedNanos;
+            this.startNanos = startNanos;
+        }
+
+        /** Nanoseconds, on the culler's clock, the cull waited for a frame to be free. */
+        long waitedNanos() {
+            return waitedNanos;
+        }
+
+        boolean isNodeOccluded(EntityBounds nodeBounds) {
+            if (!config.isEnableNodeOcclusion()) {
+                return false;
+            }
+            statistics.nodesTested.incrementAndGet();
+            boolean occluded = buffer.isOccluded(nodeBounds);
+            if (occluded) {
+                statistics.nodesOccluded.incrementAndGet();
+            }
+            return occluded;
+        }
+
+        boolean isEntityOccluded(EntityBounds entityBounds) {
+            if (!config.isEnableEntityOcclusion()) {
+                return false;
+            }
+            statistics.entitiesTested.incrementAndGet();
+            boolean occluded = buffer.isOccluded(entityBounds);
+            if (occluded) {
+                statistics.entitiesOccluded.incrementAndGet();
+            }
+            return occluded;
+        }
+
+        void renderOccluder(EntityBounds bounds) {
+            if (bounds.volume() > config.getMinOccluderVolume()) {
+                buffer.renderOccluder(bounds);
+                statistics.occludersRendered.incrementAndGet();
+            }
+        }
+
+        @Override
+        public void close() {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            statistics.endFrame(clock.nanoTime() - startNanos);
+            synchronized (idleBuffers) {
+                idleBuffers.push(buffer);
+            }
+            slots.release();
+        }
+    }
+
     /**
      * End the current frame
      */
@@ -305,6 +441,9 @@ public class HierarchicalOcclusionCuller<Key extends SpatialKey<Key>, ID extends
         
         this.zBuffer = new HierarchicalZBuffer(optimalConfig);
         this.zBuffer.setClock(this.clock);
+        synchronized (idleBuffers) {
+            idleBuffers.push(this.zBuffer); // the first frame uses the buffer the culler was activated with
+        }
         this.zBufferActivated = true;
         
         statistics.zBufferActivations.incrementAndGet();
@@ -387,7 +526,10 @@ public class HierarchicalOcclusionCuller<Key extends SpatialKey<Key>, ID extends
         }
 
         void endFrame() {
-            long frameTime = clock.nanoTime() - frameStartTime;
+            endFrame(clock.nanoTime() - frameStartTime);
+        }
+
+        void endFrame(long frameTime) {
             totalFrameTime.addAndGet(frameTime);
             frameCount.incrementAndGet();
         }

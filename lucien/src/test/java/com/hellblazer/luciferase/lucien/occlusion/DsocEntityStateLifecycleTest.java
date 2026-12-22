@@ -50,9 +50,17 @@ class DsocEntityStateLifecycleTest {
     }
 
     @SuppressWarnings("rawtypes")
-    private static int stateCount(DsocController controller) throws Exception {
+    static int stateCount(DsocController controller) throws Exception {
         var vm = visibilityManager(controller);
         Field f = vm.getClass().getDeclaredField("entityStates");
+        f.setAccessible(true);
+        return ((Map) f.get(vm)).size();
+    }
+
+    @SuppressWarnings("rawtypes")
+    static int tbvCount(DsocController controller) throws Exception {
+        var vm = visibilityManager(controller);
+        Field f = vm.getClass().getDeclaredField("activeTBVs");
         f.setAccessible(true);
         return ((Map) f.get(vm)).size();
     }
@@ -149,5 +157,49 @@ class DsocEntityStateLifecycleTest {
         Set<LongEntityID> needing = index.getEntitiesNeedingUpdate();
         assertFalse(needing.contains(gone), kind + ": the removed entity is not asked to update");
         assertTrue(needing.contains(kept), kind + ": the other entity still is");
+    }
+
+    /**
+     * States made by a cull, not by an update: a cull records every entity it tests as visible, hidden or out of view.
+     * Removing the entities leaves none of them behind.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("com.hellblazer.luciferase.lucien.occlusion.DsocOcclusionCorrectnessTest#kinds")
+    void statesMadeByACullAreDroppedWithTheEntities(DsocOcclusionScene.Kind kind) throws Exception {
+        var scene = new DsocOcclusionScene(kind, 300, 10, 20_261_222L, DsocOcclusionScene.Profile.SLABS,
+                                           DsocOcclusionScene.Rig.ARC);
+        scene.index.enableDSOC(scene.config(), 512, 512);
+        scene.index.forceZBufferActivation();
+        scene.applyCameraToIndex();
+        var controller = controllerOf(scene.index);
+        assertEquals(0, stateCount(controller), kind + ": no state before a cull");
+        scene.index.frustumCullVisible(scene.frustum, scene.eye);
+        int made = stateCount(controller);
+        assertTrue(made > 100, kind + ": the cull made a state for the entities it tested: " + made);
+        var all = new ArrayList<LongEntityID>(scene.smallIds);
+        all.addAll(scene.occluderIds);
+        for (var id : all) {
+            scene.index.removeEntity(id);
+        }
+        assertEquals(0, stateCount(controller), kind + ": removed entities keep no state");
+        assertEquals(0, tbvCount(controller), kind + ": and no TBV");
+    }
+
+    /** A hidden entity's TBV is dropped with it: on removal, on insertion over it, and when the index is cleared. */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("com.hellblazer.luciferase.lucien.occlusion.DsocOcclusionCorrectnessTest#kinds")
+    void aTbvIsDroppedWithItsEntity(DsocOcclusionScene.Kind kind) throws Exception {
+        for (int how = 0; how < 3; how++) {
+            var t = new DsocDeferredMoveTest.Setup(kind, false);
+            t.hideWithTbv();
+            assertEquals(1, tbvCount(t.controller), kind + ": the hidden entity holds a TBV");
+            switch (how) {
+                case 0 -> t.index.removeEntity(t.e);
+                case 1 -> t.index.insert(t.e, t.at(t.visibleSpot), kind.level(), "again");
+                default -> t.index.clear();
+            }
+            assertEquals(0, tbvCount(t.controller), kind + ": the TBV is gone (" + new String[] { "removed", "inserted over",
+                                                                                                 "cleared" }[how] + ")");
+        }
     }
 }

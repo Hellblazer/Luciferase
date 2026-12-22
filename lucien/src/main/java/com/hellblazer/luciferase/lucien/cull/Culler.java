@@ -171,7 +171,10 @@ implements FrustumCullProvider<Key, ID, Content> {
         // The cell is outside the frustum. An entity with a box may still reach in: it is filed under the cell of its
         // position, and its box is not limited to that cell. Test the union of the boxes (one conservative test; each
         // entity gets its exact test afterwards). An entity without a box is a point in the cell, which the cell test
-        // has rejected.
+        // has rejected, so an index that has never held a box has nothing to look at.
+        if (!core.entityManager().mayHaveBoundedEntities()) {
+            return false;
+        }
         float loX = Float.MAX_VALUE, loY = Float.MAX_VALUE, loZ = Float.MAX_VALUE;
         float hiX = -Float.MAX_VALUE, hiY = -Float.MAX_VALUE, hiZ = -Float.MAX_VALUE;
         boolean any = false;
@@ -190,7 +193,7 @@ implements FrustumCullProvider<Key, ID, Content> {
             hiY = Math.max(hiY, bounds.getMaxY());
             hiZ = Math.max(hiZ, bounds.getMaxZ());
         }
-        return any && frustum.intersects(new EntityBounds(new Point3f(loX, loY, loZ), new Point3f(hiX, hiY, hiZ)));
+        return any && frustum.intersectsBounds(loX, loY, loZ, hiX, hiY, hiZ);
     }
 
     @Override

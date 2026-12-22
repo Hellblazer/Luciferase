@@ -10,7 +10,7 @@ the code does and what the tests measure.
 ## What DSOC does
 
 With `enableDSOC` and a configuration, `frustumCullVisible(frustum, camera)` runs the standard frustum cull until the
-Z-buffer is active, and then the occlusion path. The occlusion path walks the frustum's nodes front to back, tests each
+Z-buffer is active, and then the occlusion path. The occlusion path walks the frustum's nodes nearest first (by the distance from the camera to the node's centre, or its centroid; every index type sorts its walk, `DsocTraversalOrderTest`), tests each
 entity's box against a hierarchical Z-buffer, drops the entities that are provably behind what is already in the buffer,
 and renders each surviving entity above the occluder volume into the buffer as an occluder. Everything below was
 checked against `DsocOcclusionCorrectnessTest` and `DsocOcclusionTimingTest`.
@@ -80,45 +80,101 @@ Share of the hidden entity-frames DSOC culls, against the dense oracle (seed 0):
 
 | Scene | Octree | Tetree | Prism |
 | ----- | -----: | -----: | ----: |
-| slabs, arc camera | 69.9% (2628 of 3757) | 72.0% | 66.2% |
-| walls, arc camera | 94.3% (10279 of 10899) | 95.0% | 89.1% |
-| slabs, orbiting rolling camera | 45.1% (564 of 1250) | 47.0% | 5.2% (65 of 1250) |
-| camera inside | 39.3% (157 of 400) | 39.0% (156 of 400) | 18.0% (72 of 400) |
-| near-plane slabs (near plane 0.001), camera inside | 25.6% (20 of 78) | 25.6% | 17.9% (14 of 78) |
-| moving entities, deferred moves | 67.2% | 65.8% | 61.6% |
+| slabs, arc camera | 69.9% (2628 of 3757) | 72.0% | 68.5% |
+| walls, arc camera | 94.3% (10279 of 10899) | 95.0% | 94.4% |
+| slabs, orbiting rolling camera | 45.1% (564 of 1250) | 47.0% | 46.2% (577 of 1250) |
+| camera inside | 39.3% (157 of 400) | 39.0% (156 of 400) | 39.3% (157 of 400) |
+| near-plane slabs (near plane 0.001, every other slab across it), camera inside | 25.6% (20 of 78) | 25.6% | 25.6% (20 of 78) |
+| moving entities, deferred moves | 67.2% | 65.8% | 63.9% |
 
-These figures are for the standard cull after the node-test fix below (an entity the standard cull used to miss is a
-visible entity, so it is not in the hidden count; entities it used to leave out of the result are now in it, so the
-Prism camera-inside figure went from 1.3% to 18.0%, the near-plane ones changed with the near plane). The Prism figure
-for the orbiting scene (5.2%) is the same as before the fix, so the standard cull's misses were not what held it down
-there; the reason was not investigated.
+Two things moved these figures since the figures at PR 412, and they are separate. The standard cull used to miss visible
+entities (below), which changed what is in the result and so the count of hidden entity-frames. And `Prism`'s walk was in
+key order, not nearest first: the Z-buffer is built as the walk goes (an entity is culled only by occluders walked before
+it), so a walk in key order tests an entity before the occluder in front of it. With the Prism walk sorted nearest first
+the Prism rows match Octree and Tetree: orbiting 5.2% to 46.2%, camera inside 18.0% to 39.3%, near-plane 17.9% to 25.6%,
+slabs 66.2% to 68.5%, walls 89.1% to 94.4%, moving 61.6% to 63.9% (the sort is the only change between those two Prism
+columns; `DsocTraversalOrderTest` fails on the unsorted Prism walk and passes on the other two). The near-plane scene is
+not the scene of PR 412: its near plane is 0.001 and every other slab straddles it (it was 0.005 with no slab across it,
+because `Frustum3D.createPerspective` threw for 0.001). Figures from that scene (23.7% on Octree and Tetree, 16.9% on Prism,
+and the standard-cull misses in it below) are from the earlier scene and are not comparable with the row above.
 
 Without the node test (`withEnableNodeOcclusion(false)`) the Octree figures are 65.7% (slabs), 93.7% (walls), 44.6%
 (orbit), 39.3% (camera inside), 25.6% (near plane) and 63.6% (moving); the Tetree 67.5%, 94.3%, 45.2%, 39.0%, 25.6%
-and 63.4%; the Prism figures do not change. Choosing the face turned to the eye rather than the nearer face by depth changes
-nothing in the arc, walls and orbit scenes and adds 4 entity-frames (14 to 18 of 76) in the near-plane scene.
+and 63.4%; the Prism figures do not change. Choosing the face turned to the eye rather than the nearer face by depth
+changed nothing in the arc, walls and orbit scenes and added 4 entity-frames (14 to 18 of 76) in the earlier near-plane
+scene (near plane 0.005; not re-measured on the current one).
 
 **The standard cull used to miss visible entities, and does not now.** Before this change the standard cull missed, over
-the 10 seeds and against the oracle: Octree and Tetree 19 in the camera-inside scene (and 67 and 55 in the near-plane
-scene); Prism 325 (orbiting), 384 (camera inside) and 1120 (near-plane); none in the arc and moving scenes. The cause is
-one for all three index types, not a fault of any one `doesFrustumIntersectNode`: an entity is filed under the cell of its
-position and its box is not limited to that cell (a box of the test scenes reaches 80 units out of a 128-unit
-cell; on Prism the cell is about 0.001 and the boxes 0.015 and more). The cull rejected the cell, and every entity filed
-in it, when the cell was outside the frustum, whatever the boxes were doing. Every missed entity was filed in a single
-cell whose test returned false while its own box intersected the frustum (all of them, in every scene; the camera being
-rolled or inside the scene only made it likely). `Prism.getFrustumTraversalOrder` also filtered nodes by the cell test,
-so a Prism cell was rejected twice. Now `FrustumCullProvider.frustumAdmitsNode` is the node test of both the standard
-cull and the occlusion cull: the cell test first, and for a cell the test rejects, the union of the filed entities'
-boxes against the frustum (entities without a box are points in the cell, which the cell test covers). Each entity still
-gets its exact test afterwards. `DsocOcclusionCorrectnessTest` asserts that the standard cull misses no entity the oracle
-sees, in all six scenes on all three index types, over 10 seeds and every frame (0 misses; the same assertion failed in 7
-of the 18 cases before). Cost: an entity that was in a rejected cell is now read and tested, so a narrow frustum costs
-more. Measured on an Apple M4 Max with a frustum of 3 degrees over 10,000 and 50,000 entities, after also making the
-box test allocation-free (`Frustum3D.intersectsAABB` and `intersects(EntityBounds)` built eight `Point3f` per plane):
-Octree 0.80 to 0.9-1.0 ms and 12.0 to 10.4-10.9 ms; Tetree 2.5 to 2.4 ms and 21.1 to 22.5-23.2 ms; Prism 0.95 to 1.8-2.4 ms
-and 11.5 to 11.9-12.7 ms (the Prism cell is tiny, so the test of the box is the entity's own test, and the cull now
-returns 848 entities of 10,000 where it returned 687). With a 12 degree and a 40 degree frustum it is 6% to 27% faster
-than before. The 10,000-entity rows vary by about 25% between runs.
+the 10 seeds and against the oracle: Octree and Tetree 19 in the camera-inside scene (and 67 and 55 in the earlier
+near-plane scene, near plane 0.005); Prism 325 (orbiting), 384 (camera inside) and 1120 (earlier near-plane scene); none
+in the arc and moving scenes. The cause is one for all three index types, not a fault of any one
+`doesFrustumIntersectNode`: an entity is filed under the cell of its position and its box is not limited to that cell
+(in the Octree and Tetree scenes a cell is 128 units wide and a box 6 to 20 units, centred anywhere in the cell, so a box
+centred within 10 units of a cell face reaches out of it; on Prism a cell is about 0.001 wide and a box 0.006 to 0.02). The cull rejected the cell, and every entity filed in it, when the cell was outside
+the frustum, whatever the boxes were doing. Every missed entity was filed in a single cell whose test returned false
+while its own box intersected the frustum (all of them, in every scene; the camera being rolled or inside the scene only
+made it likely). `Prism.getFrustumTraversalOrder` also filtered nodes by the cell test, so a Prism cell was rejected
+twice. Now `FrustumCullProvider.frustumAdmitsNode` is the node test of the standard cull, the occlusion cull and the Prism
+walk: the cell test first, and for a cell the test rejects, the union of the filed entities' boxes against the frustum
+(entities without a box are points in the cell, which the cell test covers; an index that has never held a box skips the
+union). Each entity still gets its exact test afterwards. `DsocOcclusionCorrectnessTest` asserts that the standard cull
+returns every entity that has a sample point in the view volume (hidden or not: it does no occlusion), in all six scenes on
+all three index types, over 10 seeds and every frame (0 misses; the same assertion on the oracle's visible set failed in 7
+of the 18 cases before).
+
+Cost, measured by `StandardCullNarrowFrustumTimingTest` (a `performance` test; Apple M4 Max, Java 25; ms per call, median
+of 7 windows of 20 calls, min to max in brackets; "before" is the cell test alone, run on the same tree with the union test
+switched off and Prism's cell prefilter back; the run-to-run spread of the 10,000-entity rows is about 25%, so a
+difference inside it is not a difference):
+
+| Index | Entities | Frustum | Population | Before ms | Now ms | Returned before to now |
+| ----- | -------: | ------: | ---------- | --------: | -----: | ---------------------- |
+| Octree | 10,000 | 3 deg | boxed | 0.98 [0.89..1.76] | 1.22 [1.13..2.17] | 1718 to 1738 |
+| Octree | 10,000 | 3 deg | points | 0.90 [0.81..1.07] | 0.85 [0.75..1.05] | 1455 to 1455 |
+| Octree | 10,000 | 12 deg | boxed | 1.73 [1.56..2.21] | 1.94 [1.81..2.44] | 9690 to 9698 |
+| Octree | 10,000 | 12 deg | points | 1.40 [1.28..1.56] | 1.38 [1.32..1.65] | 9592 to 9592 |
+| Octree | 10,000 | 40 deg | boxed | 1.75 [1.61..2.21] | 2.05 [1.73..2.27] | 10004 to 10004 |
+| Octree | 10,000 | 40 deg | points | 1.42 [1.32..1.64] | 1.52 [1.32..1.88] | 10000 to 10000 |
+| Octree | 50,000 | 3 deg | boxed | 8.23 [8.04..8.70] | 10.63 [10.02..13.22] | 8297 to 8677 |
+| Octree | 50,000 | 3 deg | points | 8.13 [7.83..8.60] | 8.00 [7.89..8.52] | 7009 to 7009 |
+| Octree | 50,000 | 12 deg | boxed | 15.84 [14.89..18.00] | 17.45 [16.24..19.45] | 48385 to 48480 |
+| Octree | 50,000 | 12 deg | points | 14.90 [13.79..15.97] | 14.49 [14.29..16.16] | 47923 to 47923 |
+| Octree | 50,000 | 40 deg | boxed | 15.86 [15.62..17.85] | 16.87 [15.76..17.78] | 50004 to 50004 |
+| Octree | 50,000 | 40 deg | points | 14.76 [14.30..15.89] | 14.99 [14.35..15.53] | 50000 to 50000 |
+| Tetree | 10,000 | 3 deg | boxed | 2.68 [2.27..3.22] | 2.89 [2.46..3.26] | 1730 to 1738 |
+| Tetree | 10,000 | 3 deg | points | 2.29 [2.21..2.45] | 2.31 [2.27..2.47] | 1455 to 1455 |
+| Tetree | 10,000 | 12 deg | boxed | 3.13 [2.99..3.50] | 3.27 [3.12..3.46] | 9694 to 9698 |
+| Tetree | 10,000 | 12 deg | points | 2.99 [2.73..4.02] | 2.86 [2.78..3.19] | 9592 to 9592 |
+| Tetree | 10,000 | 40 deg | boxed | 3.28 [3.15..3.43] | 3.32 [3.12..3.43] | 10004 to 10004 |
+| Tetree | 10,000 | 40 deg | points | 2.87 [2.78..2.94] | 2.96 [2.86..3.09] | 10000 to 10000 |
+| Tetree | 50,000 | 3 deg | boxed | 21.28 [21.06..23.92] | 26.98 [25.15..27.30] | 8559 to 8677 |
+| Tetree | 50,000 | 3 deg | points | 21.08 [20.59..22.35] | 21.02 [20.53..21.24] | 7009 to 7009 |
+| Tetree | 50,000 | 12 deg | boxed | 34.73 [33.02..36.52] | 32.34 [31.32..34.69] | 48444 to 48480 |
+| Tetree | 50,000 | 12 deg | points | 28.52 [28.10..29.75] | 29.71 [29.20..31.52] | 47923 to 47923 |
+| Tetree | 50,000 | 40 deg | boxed | 32.22 [31.76..33.77] | 35.38 [33.51..38.24] | 50004 to 50004 |
+| Tetree | 50,000 | 40 deg | points | 28.79 [27.77..29.02] | 31.34 [30.20..33.25] | 50000 to 50000 |
+| Prism | 10,000 | 3 deg | boxed | 1.04 [0.99..1.45] | 1.06 [1.04..1.44] | 1437 to 1738 |
+| Prism | 10,000 | 3 deg | points | 1.00 [0.95..1.30] | 0.40 [0.39..0.41] | 1455 to 1455 |
+| Prism | 10,000 | 12 deg | boxed | 2.63 [2.55..2.80] | 2.47 [2.29..3.19] | 9590 to 9698 |
+| Prism | 10,000 | 12 deg | points | 2.37 [2.31..2.69] | 1.96 [1.85..2.02] | 9592 to 9592 |
+| Prism | 10,000 | 40 deg | boxed | 2.91 [2.79..2.97] | 2.43 [2.36..2.64] | 10004 to 10004 |
+| Prism | 10,000 | 40 deg | points | 2.47 [2.40..2.62] | 2.02 [1.98..2.14] | 10000 to 10000 |
+| Prism | 50,000 | 3 deg | boxed | 6.65 [6.52..7.14] | 5.76 [5.53..7.43] | 7183 to 8677 |
+| Prism | 50,000 | 3 deg | points | 6.51 [6.40..7.16] | 3.27 [3.02..4.59] | 7009 to 7009 |
+| Prism | 50,000 | 12 deg | boxed | 18.82 [18.44..19.99] | 22.26 [21.19..23.68] | 47965 to 48480 |
+| Prism | 50,000 | 12 deg | points | 16.95 [16.49..17.50] | 20.84 [20.05..22.73] | 47923 to 47923 |
+| Prism | 50,000 | 40 deg | boxed | 19.78 [18.17..21.89] | 21.51 [19.87..24.64] | 50004 to 50004 |
+| Prism | 50,000 | 40 deg | points | 17.40 [16.79..20.78] | 18.66 [18.04..19.59] | 50000 to 50000 |
+
+Where the entities have boxes, the union test reads the bounds of every entity in a rejected node, so the 3 degree
+frustum at 50,000 entities costs 29% more on Octree (8.23 to 10.63 ms) and 27% more on Tetree (21.28 to 26.98 ms); at 10,000
+entities and at the wider frustums the difference is inside the spread, apart from Octree at 50,000 entities and 40 degrees
+(+6%) and Tetree at 40 degrees (+10%), which are at its edge. An index of points only costs what it did: the union test is
+skipped (Octree 50,000 entities, 3 degrees: 8.13 to 8.00 ms). Prism's walk sorts, on a primitive key, the nodes the
+frustum can reach and no others: 10,000 boxed entities at 3 degrees 1.04 to 1.06 ms, 50,000 at 3 degrees 6.65 to 5.76 ms
+(points only 6.51 to 3.27 ms), and with a wide frustum, where it sorts most nodes, 50,000 entities cost 18% more at 12
+degrees and 9% more at 40 degrees (18.82 to 22.26 ms and 19.78 to 21.51 ms). The returned counts are higher by the
+entities the cell test missed.
 
 ## Node-level occlusion
 
@@ -154,10 +210,13 @@ between the deferred samples and not the average over the whole deferral.
 ## Does it save time?
 
 No. 81 scenes (3 index types, 1,000, 10,000 and 50,000 entities, 4, 16 and 48 occluders, slabs with a fixed camera, slabs
-with a moving camera, walls) measured on an Apple M4 Max, Java 25, in alternating windows (`DsocOcclusionTimingTest`):
-the raw occlusion path is faster than the standard cull in 9 of them, by 1.01 to 1.10 at the median, and in 5 of those 9 the smallest paired ratio is below 1.0; in none is it 1.2 times
-faster. The raw ratio ranges over 0.09 to 0.69 at 1,000 entities, 0.57 to 0.93 at 10,000 and 0.75 to 1.10 at 50,000; the
-shipped ratio over 0.54 to 1.04. It costs more than 1.2 times the standard cull (the class's own overhead target, ratio below 0.833) in 47 rows.
+with a moving camera, walls) measured on an Apple M4 Max, Java 25, in alternating windows (`DsocOcclusionTimingTest`),
+re-run on 2026-12-22 on the tree of this change (the 6b533cdd run it replaces had 47 rows over 1.2 times; the runs are
+not comparable row by row, since the Prism walk, the standard cull and the node test have changed, and are laptop figures):
+the raw occlusion path is faster than the standard cull in 8 of them, by 1.03 to 1.13 at the median, and in 5 of those 8
+the smallest paired ratio is below 1.0; in none is it 1.2 times faster. The raw ratio ranges over 0.09 to 0.67 at 1,000
+entities, 0.54 to 0.95 at 10,000 and 0.74 to 1.13 at 50,000; the shipped ratio over 0.51 to 1.08. The raw path costs more
+than 1.2 times the standard cull (the class's own overhead target, ratio below 0.833) in 51 of the 81 rows.
 Ratio is standard over the side, from paired trials, median [minimum..maximum]; above 1.0 the side is faster. "Shipped" is
 `frustumCullVisible` with `enableDSOC` alone (activation, skip rule, auto-disable); "raw" is the occlusion path called
 directly. The Z-buffer here is 512 x 512. Break-even is the time per entity taken out of the result:
@@ -165,26 +224,27 @@ directly. The Z-buffer here is 512 x 512. Break-even is the time per entity take
 
 | Scene | Index | Entities | Occ. | Standard ms | Raw ms | Raw ratio | Shipped ratio | Entities out | Break-even |
 | ----- | ----- | -------: | ---: | ----------: | -----: | --------: | ------------: | ------------ | ---------: |
-| slabs | Octree | 1,000 | 16 | 0.163 | 0.396 | 0.41 [0.38..0.43] | 1.00 [0.89..1.13] (auto-disabled) | 1016 to 611 | +0.58 us |
-| slabs | Octree | 10,000 | 16 | 1.791 | 2.246 | 0.83 [0.60..0.91] | 0.76 [0.63..0.98] | 10016 to 5916 | +0.11 us |
-| slabs | Octree | 50,000 | 4 | 18.147 | 22.116 | 0.90 [0.82..0.99] | 0.81 [0.70..0.93] | 50004 to 41966 | +0.49 us |
-| slabs | Octree | 50,000 | 48 | 18.264 | 16.736 | 1.09 [1.03..1.21] | 0.99 [0.90..1.08] | 50048 to 12595 | -0.04 us |
-| slabs | Tetree | 50,000 | 48 | 34.681 | 32.214 | 1.07 [1.02..1.12] | 1.02 [0.91..1.06] | 50048 to 12476 | -0.07 us |
-| slabs | Prism | 10,000 | 16 | 2.871 | 3.758 | 0.78 [0.66..0.88] | 0.72 [0.67..0.84] | 10016 to 6502 | +0.25 us |
-| slabs | Prism | 50,000 | 48 | 20.086 | 22.805 | 0.92 [0.82..0.97] | 0.85 [0.75..1.02] | 50048 to 14126 | +0.08 us |
-| slabs, moving camera | Octree | 50,000 | 48 | 23.251 | 21.627 | 1.06 [0.88..1.31] | 1.02 [0.90..1.13] | 50048 to 12581 | -0.04 us |
-| slabs, moving camera | Tetree | 50,000 | 48 | 45.059 | 41.869 | 1.07 [1.03..1.26] | 1.04 [0.91..1.16] | 50048 to 12499 | -0.08 us |
-| walls | Octree | 1,000 | 16 | 0.151 | 0.919 | 0.17 [0.14..0.18] | 1.00 [0.86..1.11] | 1016 to 243 | +0.99 us |
-| walls | Octree | 10,000 | 48 | 1.830 | 3.230 | 0.57 [0.51..0.70] | 0.55 [0.48..0.61] | 10048 to 1259 | +0.16 us |
-| walls | Octree | 50,000 | 48 | 26.212 | 24.549 | 1.01 [0.90..1.12] | 0.91 [0.82..1.22] | 50048 to 6265 | -0.04 us |
-| walls | Tetree | 50,000 | 48 | 34.661 | 32.556 | 1.10 [1.00..1.17] | 1.01 [0.89..1.10] | 50048 to 6211 | -0.05 us |
-| walls | Prism | 10,000 | 48 | 2.870 | 5.029 | 0.57 [0.48..0.64] | 0.54 [0.47..0.59] | 10048 to 1377 | +0.25 us |
+| slabs | Octree | 1,000 | 16 | 0.153 | 0.381 | 0.40 [0.39..0.42] | 1.02 [0.99..1.06] (auto-disabled) | 1016 to 611 | +0.56 us |
+| slabs | Octree | 10,000 | 16 | 1.941 | 2.561 | 0.73 [0.65..0.77] | 0.70 [0.59..0.74] | 10016 to 5916 | +0.15 us |
+| slabs | Octree | 50,000 | 4 | 18.185 | 22.470 | 0.87 [0.76..0.94] | 0.83 [0.69..0.84] | 50004 to 41966 | +0.53 us |
+| slabs | Octree | 50,000 | 48 | 17.555 | 18.017 | 0.99 [0.93..1.14] | 0.99 [0.79..1.23] | 50048 to 12595 | +0.01 us |
+| slabs | Tetree | 50,000 | 48 | 34.763 | 32.511 | 1.09 [0.97..1.26] | 1.01 [0.94..1.13] | 50048 to 12476 | -0.06 us |
+| slabs | Prism | 10,000 | 16 | 2.650 | 3.645 | 0.73 [0.62..0.79] | 0.69 [0.61..0.73] | 10016 to 6244 | +0.26 us |
+| slabs | Prism | 50,000 | 48 | 21.881 | 26.092 | 0.81 [0.76..0.99] | 0.86 [0.63..0.95] | 50048 to 12830 | +0.11 us |
+| slabs, moving camera | Octree | 50,000 | 48 | 19.784 | 19.145 | 1.03 [0.93..1.21] | 1.08 [0.85..1.24] | 50048 to 12581 | -0.02 us |
+| slabs, moving camera | Tetree | 50,000 | 48 | 34.648 | 32.153 | 1.08 [1.04..1.14] | 1.04 [0.85..1.14] | 50048 to 12499 | -0.07 us |
+| walls | Octree | 1,000 | 16 | 0.158 | 0.901 | 0.17 [0.17..0.18] | 1.00 [0.95..1.05] | 1016 to 243 | +0.96 us |
+| walls | Octree | 10,000 | 48 | 1.906 | 3.304 | 0.57 [0.51..0.65] | 0.55 [0.48..0.64] | 10048 to 1259 | +0.16 us |
+| walls | Octree | 50,000 | 48 | 18.869 | 16.877 | 1.08 [0.99..1.15] | 1.01 [0.88..1.16] | 50048 to 6265 | -0.05 us |
+| walls | Tetree | 50,000 | 48 | 36.700 | 33.689 | 1.10 [1.04..1.12] | 1.01 [0.95..1.10] | 50048 to 6211 | -0.07 us |
+| walls | Prism | 10,000 | 48 | 2.624 | 4.835 | 0.54 [0.48..0.58] | 0.51 [0.47..0.55] | 10048 to 1303 | +0.25 us |
 
 The other 67 rows are in the output of the test. Below 10,000 entities the safety valve switches DSOC off within a few
-hundred frames and the shipped path is the standard cull (ratio 1.00). The shipped path costs more than the raw path when the valve has not switched DSOC off, because on one frame in 16 it runs
-the standard cull as well to feed the valve. Break-even is under 1 microsecond per entity removed in 73 of the 81 rows
-(2.09 microseconds in the worst, walls with 48 occluders on 1,000 entities), and negative (a net saving, 0.03 to 0.08
-microseconds per entity) in the 9 rows at 50,000 entities where the raw path is faster.
+hundred frames and the shipped path is the standard cull (ratio 1.00; 15 of the 81 rows were auto-disabled at the end of
+their run). The shipped path costs more than the raw path when the valve has not switched DSOC off, because on one frame in 16 it runs
+the standard cull as well to feed the valve. Break-even is under 1 microsecond per entity removed in 71 of the 81 rows
+(2.09 microseconds in the worst, slabs with a moving camera and 4 occluders on 50,000 Prism entities), and negative (a net
+saving, 0.01 to 0.12 microseconds per entity) in the 8 rows where the raw path is faster.
 
 The activation scan (the standard cull's result scanned for occluders while the Z-buffer is inactive) on a scene with
 no occluder: shipped over standard 0.96 to 1.03 at the median on all three index types at 1,000, 10,000 and 50,000
@@ -193,15 +253,15 @@ entities, trial ranges 0.76 to 1.21: no cost distinguishable from noise.
 Where the time goes (Octree, 10,000 entities, 16 occluders, from a sampling profile of the occlusion path before the
 bookkeeping fast path): 38% in `VisibilityStateManager.updateVisibility` (a `ConcurrentHashMap.compute` per entity per
 frame), 6.5% in the Z-buffer test, the rest in the traversal the standard cull also does. Timed on their own, for 10,000
-boxes: the frustum test 0.08 to 0.1 ms, the Z-buffer clear 0.007 ms, rendering 16 occluders 0.04 to 0.17 ms, the occlusion
+boxes: the frustum test 0.08 to 0.1 ms, the Z-buffer clear (0.04 to 0.1 ms at 128 to 1024 on a side, measured on 2026-12-22; the buffer size of the earlier 0.007 ms figure was not recorded), rendering 16 occluders 0.04 to 0.17 ms, the occlusion
 test 0.43 to 0.58 ms, against a standard cull of 1.8 to 3.6 ms.
 
 What these scenes show: the Z-buffer is not the cost. The occlusion path still reads the bounds and position of every
 entity in every node the frustum reaches (to build the node's test volume and to test the entities of nodes that are
 not occluded), so culling a node saves the frustum test, the result record and the occlusion test, not the lookups.
 The union of the bounds of a node's entities is also large, so few nodes are wholly hidden outside the walls scenes. DSOC
-returns fewer entities at the same speed; it does not return them faster, except at 50,000 entities with 48 occluders
-(75% to 88% of the result removed) and the walls scenes at 50,000 entities, by up to 10%. These scenes do not show a configuration where it saves time in
+returns fewer entities at the same speed; it does not return them faster, except on Octree and Tetree at 50,000
+entities (8 rows, 1.03 to 1.13 at the median, 5 of them with a smallest paired ratio below 1.0), and never on Prism. These scenes do not show a configuration where it saves time in
 the way the class's earlier documentation claimed.
 
 ## Settings that matter
@@ -221,9 +281,20 @@ the way the class's earlier documentation claimed.
   `Frustum3DPerspectiveConstructionTest` covers near planes from 1e-4 to 1 of the scene size at scales 1, 10 and 1000.
 - Culls with different cameras at once: use `frustumCullVisible(frustum, cameraPosition, viewMatrix, projectionMatrix)`.
   The camera set by `updateCamera` is one per index, so a thread that sets it and then culls can be overtaken by another
-  that sets its own. Occlusion culls take turns on the Z-buffer (one lock, taken for the whole frame); standard culls
-  run in parallel. `DsocConcurrentCullTest`: two threads, two cameras, 150 culls each, each result equal to the
-  single-threaded one and holding every entity the oracle sees (without the lock all six cases fail, with up to 33
+  that sets its own. Each occlusion cull works in a Z-buffer frame of its own from a pool of at most four (the buffer,
+  its camera, its scratch and its occluder count); culls run side by side and a fifth waits. A cull takes the index's read
+  lock before its frame (so a thread that holds either lock may cull). Standard culls use no frame. First version of this
+  change serialised occlusion culls on one lock, taken before the read lock; it could deadlock with a queued writer and a
+  thread that held the read lock (`DsocCullLockOrderTest`, 6 of 6 hung on it). Cost of a frame, measured on the Apple M4
+  Max (median of 9 runs): allocating and initialising a buffer 0.045 ms at 128 x 128, 0.09 ms at 512 x 512, 0.32 ms at
+  1024 x 1024 and 1.35 ms at 2048 x 2048; clearing one 0.04, 0.10, 0.10 and 0.38 ms; memory 84 KB, 1.4 MB, 5.5 MB and 22
+  MB. Against a cull of 2.5 to 33 ms (10,000 and 50,000 entities, 16 occluders) a reused frame costs its clear, 0.1 ms at 512 x
+  512 (4% of the shortest cull), and a new one about 0.2 ms (8%). Throughput of the occlusion path alone (`frustumCullVisibleWithDSOC`, 40 culls per thread, ms per cull, one frame,
+  that is serialised, against four): Octree 10,000 entities, 4 threads 2.26 against 0.73; Octree 50,000, 2 threads 19.2
+  against 11.7 and 4 threads 18.9 against 7.0; Tetree 50,000, 4 threads 33.2 against 10.2; Prism 50,000, 4 threads 27.2
+  against 9.4. (An ad hoc run, not in the tree.)
+  `DsocConcurrentCullTest`: two threads, two cameras, 150 culls each, each result equal to the single-threaded one and
+  holding every entity the oracle sees. With one shared buffer instead of a frame each, all six cases fail (up to 33
   visible entities missing).
 
 ## Related

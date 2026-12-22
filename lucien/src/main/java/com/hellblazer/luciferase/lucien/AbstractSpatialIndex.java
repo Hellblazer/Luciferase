@@ -582,7 +582,8 @@ implements SpatialIndex<Key, ID, Content>,
 
     /**
      * Find all entities completely inside the frustum. Composes on top of {@link #frustumCullVisible} so the result
-     * inherits the DSOC routing (when enabled) — calling {@link Culler} directly would silently bypass DSOC.
+     * inherits the DSOC routing (when enabled) — calling {@link Culler} directly would silently bypass DSOC. Threading and
+     * camera: as {@link #frustumCullVisible(Frustum3D, Point3f)}.
      */
     public List<FrustumIntersection<ID, Content>> frustumCullInside(Frustum3D frustum, Point3f cameraPosition) {
         return frustumCullVisible(frustum, cameraPosition).stream()
@@ -592,7 +593,8 @@ implements SpatialIndex<Key, ID, Content>,
 
     /**
      * Find all entities intersecting the frustum boundary. Composes on top of {@link #frustumCullVisible} so the
-     * result inherits the DSOC routing (when enabled).
+     * result inherits the DSOC routing (when enabled). Threading and camera: as
+     * {@link #frustumCullVisible(Frustum3D, Point3f)}.
      */
     public List<FrustumIntersection<ID, Content>> frustumCullIntersecting(Frustum3D frustum, Point3f cameraPosition) {
         return frustumCullVisible(frustum, cameraPosition).stream()
@@ -606,6 +608,13 @@ implements SpatialIndex<Key, ID, Content>,
      * directly via {@link Culler}. The composed entries below ({@link #frustumCullInside},
      * {@link #frustumCullIntersecting}, {@link #frustumCullWithinDistance}) flow through this method, never through
      * the {@code Culler} delegators, so they all inherit the DSOC routing decision.
+     * <p>
+     * Threading: any number of threads may cull at once, each under the index's read lock. An occlusion cull works
+     * in a Z-buffer frame of its own (at most {@code HierarchicalOcclusionCuller.DEFAULT_MAX_FRAMES} frames at once,
+     * more culls wait for one), so culls do not disturb each other's buffer. The camera, though, is one per index when
+     * set by {@link #updateCamera}: threads that cull different cameras at once use
+     * {@link #frustumCullVisible(Frustum3D, Point3f, float[], float[])}. A thread that holds the index's read or write
+     * lock may cull.
      */
     public List<FrustumIntersection<ID, Content>> frustumCullVisible(Frustum3D frustum, Point3f cameraPosition) {
         if (frustum == null) {
@@ -621,8 +630,8 @@ implements SpatialIndex<Key, ID, Content>,
      * {@link #frustumCullVisible(Frustum3D, Point3f)} for the camera given here: {@code viewMatrix} and
      * {@code projectionMatrix} (row-major, as {@link #updateCamera}) describe the camera {@code frustum} was made from.
      * The camera of the index is not read or changed, so threads that cull different cameras at once do not
-     * overtake one another's {@link #updateCamera}. Occlusion culls take turns on the index's Z-buffer; standard
-     * culls run in parallel. Without DSOC the matrices are not used.
+     * overtake one another's {@link #updateCamera}. Without DSOC (not enabled, or switched off) the matrices are not
+     * read. Threading: see {@link #frustumCullVisible(Frustum3D, Point3f)}.
      */
     public List<FrustumIntersection<ID, Content>> frustumCullVisible(Frustum3D frustum, Point3f cameraPosition,
                                                                      float[] viewMatrix, float[] projectionMatrix) {

@@ -40,9 +40,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Two threads culling one index at once, each with its own camera (Luciferase-8znoq.71).
  * <p>
- * An occlusion cull writes one Z-buffer, its camera matrices and its occluder count, none of them per cull. The
- * contract is that DSOC culls take turns on the buffer and each carries its camera
- * ({@code frustumCullVisible(frustum, eye, view, projection)}), so each thread gets the result it would get alone.
+ * An occlusion cull writes a Z-buffer, its camera matrices and its occluder count. Each cull works in a frame of its
+ * own (a buffer from a small pool) and carries its camera ({@code frustumCullVisible(frustum, eye, view, projection)}),
+ * so culls run side by side and each thread gets the result it would get alone.
  * The oracle is the same scene's {@code truth()} for each camera: no entity it sees is missing from either result.
  *
  * @author hal.hildebrand
@@ -109,6 +109,9 @@ class DsocConcurrentCullTest {
                                            DsocOcclusionScene.Rig.ORBIT);
         scene.index.enableDSOC(scene.config(), 512, 512);
         scene.index.forceZBufferActivation();
+        // The overhead valve reads the clock; with a clock that does not move it cannot switch DSOC off mid-run, so
+        // every call below takes the occlusion path (checked at the end).
+        controllerOf(scene.index).setNanoTimeSource(() -> 0L);
         var cams = new Cam[] { camera(scene, 0f), camera(scene, 12f) };
         var standard = new Set[2];
         for (int k = 0; k < 2; k++) {
@@ -130,6 +133,17 @@ class DsocConcurrentCullTest {
             return got;
         });
         assertEquals(null, failure.get());
+        // It was the occlusion path that answered: every call opened a Z-buffer frame and tested nodes in it, and none
+        // was answered by the standard cull (which takes no frame and would hold every entity trivially).
+        var stats = scene.index.getDSOCStatistics();
+        assertEquals(2L * ITERATIONS, ((Number) stats.get("frameCount")).longValue(),
+                     kind + ": every call took the occlusion path");
+        assertEquals(2L * ITERATIONS, ((Number) stats.get("dsocFrameCount")).longValue(), kind + ": and was counted so");
+        assertEquals(0L, ((Number) stats.get("standardFrameCount")).longValue(), kind + ": none took the standard path");
+        assertTrue(((Number) stats.get("nodesTested")).longValue() > 0, kind + ": nodes were tested against the buffer");
+        // (a node holding one entity is culled as a node, so count nodes and entities together)
+        assertTrue(((Number) stats.get("nodesOccluded")).longValue() + ((Number) stats.get("entitiesOccluded")).longValue()
+                   > 0, kind + ": and the buffer culled something");
     }
 
     @SuppressWarnings("rawtypes")

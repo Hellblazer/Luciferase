@@ -92,6 +92,17 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     }
 
     /**
+     * Set once any entity has been given bounds or a collision shape, and never cleared: false means every entity
+     * this manager has held is a point, so a caller that looks for boxes need not look at the entities.
+     */
+    private volatile boolean anyBounds;
+
+    /** Whether any entity may have bounds: false only when none ever was given bounds or a collision shape. */
+    public boolean mayHaveBoundedEntities() {
+        return anyBounds;
+    }
+
+    /**
      * Clear all entities
      */
     public void clear() {
@@ -129,6 +140,9 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      */
     public Entity<Key, Content> createOrUpdateEntity(ID entityId, Content content, Point3f position,
                                                      EntityBounds bounds) {
+        if (bounds != null) {
+            anyBounds = true;
+        }
         var listener = entityResetListener;
         if (listener != null) {
             listener.accept(entityId);
@@ -313,6 +327,9 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      * Set entity bounds
      */
     public void setEntityBounds(ID entityId, EntityBounds bounds) {
+        if (bounds != null) {
+            anyBounds = true;
+        }
         var entity = entities.get(entityId);
         if (entity != null) {
             entity.setBounds(bounds);
@@ -323,6 +340,9 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      * Set collision shape for an entity
      */
     public void setEntityCollisionShape(ID entityId, CollisionShape shape) {
+        if (shape != null) {
+            anyBounds = true; // a collision shape gives the entity the bounds of its AABB
+        }
         var entity = entities.get(entityId);
         if (entity != null) {
             entity.setCollisionShape(shape);

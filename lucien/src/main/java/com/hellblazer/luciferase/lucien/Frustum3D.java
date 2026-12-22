@@ -460,6 +460,14 @@ public class Frustum3D {
     }
 
     /**
+     * {@link #intersects(EntityBounds)} for a box given by its extremes, so a caller that unions boxes need not
+     * allocate one. Same coordinate rule: the box may extend below zero.
+     */
+    public boolean intersectsBounds(float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {
+        return intersectsBox(minX, minY, minZ, maxX, maxY, maxZ);
+    }
+
+    /**
      * Test if the entity bounds are completely inside the frustum. Same coordinate rule as
      * {@link #intersects(EntityBounds)}: the bounds may extend below zero.
      *

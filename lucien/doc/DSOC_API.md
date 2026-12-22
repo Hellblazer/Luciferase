@@ -91,7 +91,7 @@ Call `updateCamera` before the culling call in each frame. `nextFrame` and `getC
 
 ```java
 Frustum3D frustum = Frustum3D.createPerspective(
-    cameraPosition, lookAt, up, fovy, aspectRatio, nearDistance, farDistance);  // near plane of any size above 0
+    cameraPosition, lookAt, up, fovy, aspectRatio, nearDistance, farDistance);  // tested: near 1e-4 to 1 of the scene size, at scales 1, 10 and 1000
 
 List<FrustumIntersection<LongEntityID, String>> visible =
     index.frustumCullVisible(frustum, cameraPosition);
@@ -207,13 +207,18 @@ while (rendering) {
 `DsocController` and the index use the index's locks. Calls from a render thread and from an update thread can
 interleave.
 
-An occlusion cull writes one Z-buffer, its camera matrices and its occluder count, which are not per cull, so
-occlusion culls take turns: one lock, held from the camera to the end of the frame. Standard culls do not use the
-buffer and run in parallel with each other and with an occlusion cull. The camera set by `updateCamera` is one per
-index. Threads that cull different cameras at once call
+An occlusion cull writes a Z-buffer, the camera matrices it projects through and an occluder count. Each cull works in
+a frame of its own: a buffer from a small pool (at most four frames at once, so at most four buffers of memory: 1.4 MB
+each at 512 x 512, 5.5 MB at 1024 x 1024, 22 MB at 2048 x 2048), cleared and set to the cull's camera. Occlusion culls
+therefore run side by side, and a fifth waits for a frame to close. Standard culls use no frame. A cull takes the index's
+read lock first and then its frame, so a thread that holds the read lock or the write lock may cull, and a writer
+queued behind readers cannot block a cull (`DsocCullLockOrderTest`). The wait for a frame is not counted as the occlusion
+path's time by the auto-disable check.
+
+The camera set by `updateCamera` is one per index. Threads that cull different cameras at once call
 `index.frustumCullVisible(frustum, cameraPosition, viewMatrix, projectionMatrix)`, which takes the camera as an argument
-and leaves the index's camera alone. `DsocConcurrentCullTest` checks that each of two such threads gets the result it
-would get alone.
+and leaves the index's camera alone; with DSOC off the matrices are not read. `DsocConcurrentCullTest` checks that each of
+two such threads gets the result it would get alone, and that the occlusion path (not the standard cull) answered.
 
 DSOC holds a visibility state, a TBV and an update flag per entity; all three are dropped when the entity is removed,
 inserted again or the index is cleared.

@@ -48,6 +48,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.stream.Stream;
 
+import static com.hellblazer.luciferase.lucien.occlusion.DsocOcclusionCorrectnessTest.controllerOf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -89,12 +90,13 @@ public class DSOCMemoryStressTest {
 
     // ---- correctness ---------------------------------------------------------------------------------------------
 
-    /** Entities that come and go leave nothing in the index: no entity, no node, no DSOC state. */
+    /** Entities that come and go leave nothing in the index or in DSOC: no entity, no node, no visibility state. */
     @ParameterizedTest(name = "{0}")
     @MethodSource("spatialIndexProvider")
     @DisplayName("DSOC entity lifecycle leaves the index empty")
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void entityLifecycleLeavesTheIndexEmpty(String indexType, AbstractSpatialIndex<?, LongEntityID, String> index) {
+    void entityLifecycleLeavesTheIndexEmpty(String indexType, AbstractSpatialIndex<?, LongEntityID, String> index)
+    throws Exception {
         index.enableDSOC(config, 512, 512);
         for (int cycle = 0; cycle < 12; cycle++) {
             List<LongEntityID> ids = new ArrayList<>();
@@ -113,6 +115,8 @@ public class DSOCMemoryStressTest {
             }
             index.nextFrame();
             assertEquals(0, index.entityCount(), indexType + ": cycle " + cycle + ": all removed");
+            assertEquals(0, DsocEntityStateLifecycleTest.stateCount(controllerOf(index)),
+                         indexType + ": cycle " + cycle + ": DSOC holds no state for them");
             assertEquals(0, index.nodeStream().count(), indexType + ": cycle " + cycle + ": no node is left");
         }
         assertEquals(0L, ((Number) index.getDSOCStatistics().get("totalEntities")).longValue());
@@ -209,6 +213,7 @@ public class DSOCMemoryStressTest {
      */
     @Test
     @DisplayName("DSOC Z-buffer size accounting scales with the buffer")
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void zBufferSizeScalesWithTheBuffer() throws Exception {
         int[] sizes = { 128, 256, 512, 1024, 2048 };
         long previous = 0;
