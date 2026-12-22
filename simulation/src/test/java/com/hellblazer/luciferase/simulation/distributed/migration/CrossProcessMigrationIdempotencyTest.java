@@ -233,6 +233,7 @@ class CrossProcessMigrationIdempotencyTest {
             clock.advance(1L);
             var again = await(m.migrate(id, ENTITY, b, a));
             assertNotSame(first, again, "one millisecond past the TTL the id is a new request");
+            assertTrue(again.success(), "the new request succeeds: " + again.reason());
             assertTrue(a.holds(ENTITY) && !b.holds(ENTITY), "and it ran");
         } finally {
             m.stop();
@@ -440,16 +441,18 @@ class CrossProcessMigrationIdempotencyTest {
         }
     }
 
-    /** A caller that cancels its own future is still recorded: the request is forgotten and its id is free. */
     @Test
-    void aRequestTheCallerCancelsIsForgotten() {
+    void aLockWaitRejectionIsRecordedBeforeTheCallersFutureCompletes() throws Exception {
         var store = new RecordingStore();
-        var m = recordingMigration(store);
-        m.setEntityStarterForTesting(entity -> { });
-        try {
-            var future = m.migrate(UUID.randomUUID(), ENTITY, a, b);
-            assertEquals(1, store.requestCount());
-            future.cancel(false);
+        store.setClock(clock);
+        var m = new CrossProcessMigration(store, new MigrationMetrics(),
+                                          new MigrationConfig(100L, 300L, 1_000_000L, 1));
+        m.setClock(clock);
+        try (var hold = m.tryHold(ENTITY)) {  // held by this thread: the migration's thread cannot take it
+            assertNotNull(hold);
+            var result = await(m.migrate(UUID.randomUUID(), ENTITY, a, b));
+            assertEquals("ALREADY_MIGRATING", result.reason());
+            assertEquals(Boolean.FALSE, store.doneAtFirstRecord.get(), "recorded while the future was still open");
             assertEquals(0, store.requestCount());
         } finally {
             m.stop();

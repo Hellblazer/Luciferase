@@ -76,8 +76,9 @@ public class IdempotencyStore {
     }
 
     /**
-     * A migration request: its future, and when its success was recorded ({@code -1} until then). The record is made
-     * before the future is completed, so a done future of a successful request has its time.
+     * A migration request: its future, and the time its success is kept from ({@code -1} until there is one). That is
+     * when the success was recorded, which the coordinator does before it completes the future. A success that was
+     * completed and never recorded gets the time a claim or cleanup first sees it.
      */
     private static final class RequestEntry {
         final CompletableFuture<MigrationResult> future = new CompletableFuture<>();
@@ -98,6 +99,14 @@ public class IdempotencyStore {
 
         boolean succeeded() {
             return future.isDone() && !future.isCompletedExceptionally() && future.join().success();
+        }
+
+        /** The time the success is kept from, set now if it was never recorded so that it cannot live forever. */
+        long successKeptFrom(long now) {
+            if (completedAt < 0) {
+                completedAt = now;
+            }
+            return completedAt;
         }
     }
 
@@ -256,7 +265,16 @@ public class IdempotencyStore {
      * @return the future, and whether the caller must run the migration
      */
     public RequestClaim claimRequest(UUID requestId, String entityId, UUID sourceId, UUID destId) {
-        var now = clock.currentTimeMillis();
+        return claimRequest(requestId, entityId, sourceId, destId, now());
+    }
+
+    /** The store's clock: {@link CrossProcessMigration} takes a request's acceptance time from it. */
+    long now() {
+        return clock.currentTimeMillis();
+    }
+
+    /** {@link #claimRequest(UUID, String, UUID, UUID)} at a time the caller has read from {@link #now}. */
+    RequestClaim claimRequest(UUID requestId, String entityId, UUID sourceId, UUID destId, long now) {
         var claim = new RequestClaim[1];
         requests.compute(requestId, (id, existing) -> {
             if (existing != null && reusable(existing, now)) {
@@ -279,11 +297,7 @@ public class IdempotencyStore {
         if (!entry.future.isDone()) {
             return true;
         }
-        if (!entry.succeeded()) {
-            return false;
-        }
-        var completedAt = entry.completedAt;
-        return completedAt < 0 || (now - completedAt) <= ttlMs;
+        return entry.succeeded() && (now - entry.successKeptFrom(now)) <= ttlMs;
     }
 
     /**
@@ -294,6 +308,10 @@ public class IdempotencyStore {
      * <p>
      * Call it before completing {@code future}, so that whoever sees the future complete finds the request
      * recorded. The time to live of a success starts at its first record; recording it again changes nothing.
+     * <p>
+     * Precondition: the attempt that owns the claim has ended. The call does not look at whether {@code future} is
+     * done, and a failure frees the id at once, so a call for an attempt that is still running would let a duplicate
+     * start a second one.
      *
      * @param requestId the id passed to {@link #claimRequest}
      * @param future    the future {@link #claimRequest} returned to the owner
@@ -399,7 +417,7 @@ public class IdempotencyStore {
             if (!value.future.isDone()) {
                 return false;
             }
-            return !value.succeeded() || (value.completedAt >= 0 && (currentTime - value.completedAt) > ttlMs);
+            return !value.succeeded() || (currentTime - value.successKeptFrom(currentTime)) > ttlMs;
         });
 
         if (removed > 0) {

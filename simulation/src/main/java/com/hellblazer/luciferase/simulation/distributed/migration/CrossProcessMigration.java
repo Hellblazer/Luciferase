@@ -38,6 +38,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
@@ -119,9 +120,21 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
     private final        Map<UUID, PendingWal> pendingWal                                                           = new ConcurrentHashMap<>();
     // Phase 4.2.2: Prime-Mover controller for event-driven execution
     private final        RealTimeController    controller;
-    // Luciferase-77tn: Track active entities with strong references for lifecycle management
-    // Use entityId as key for cleanup on future completion
-    private final        Map<String, CrossProcessMigrationEntity> activeEntities = new ConcurrentHashMap<>();
+    // Migrations accepted and not ended, by request id (Luciferase-77tn, Luciferase-x42ck). Two migrations of one
+    // entity are two entries. An entry is removed before its callers see the end
+    private final        Map<UUID, Attempt>    attempts              = new ConcurrentHashMap<>();
+    // Set by stop(): no migration is accepted after it
+    private volatile     boolean               stopped;
+
+    // Failure reasons for a migration the coordinator ended (Luciferase-x42ck)
+    private static final String STOPPED_REASON  = "COORDINATOR_STOPPED";
+    private static final String ORPHANED_REASON = "ORPHANED_CLEANUP";
+
+    // An attempt's gate: whether its migration may still run
+    private static final int GATE_WAITING   = 0;  // accepted, its 2PC has not started
+    private static final int GATE_RUNNING   = 1;  // holds the entity lock and runs
+    private static final int GATE_ABANDONED = 2;  // ended by stop() or the orphan pass before it ran: it never runs
+
     // Periodic cleanup task for orphaned entities (>5min timeout)
     private final        ScheduledExecutorService cleanupScheduler;
     // Luciferase-0frcy.30: optional Write-Ahead Log for crash recovery of in-flight 2PC
@@ -201,9 +214,16 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
     }
 
     /**
-     * Stop the controller and cleanup scheduler.
+     * Stop accepting migrations, end the ones that have not finished, and stop the controller and cleanup scheduler.
+     * <p>
+     * A migration that has not started never runs: its future fails {@code COORDINATOR_STOPPED} and its request id is
+     * free. One that is running cannot be interrupted: this method waits for it up to
+     * {@link MigrationConfig#totalTimeoutMs()} and it reports its own result. If it is still running then, its
+     * callers get {@code COORDINATOR_STOPPED}, the id stays claimed, and its real outcome is recorded when it ends.
      */
     public void stop() {
+        stopped = true;
+        endAttempts();
         if (controller != null) {
             controller.stop();
         }
@@ -228,6 +248,94 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
     @Override
     public void close() {
         stop();
+    }
+
+    /** A migration that was accepted and has not ended. */
+    private static final class Attempt {
+        final UUID                               requestId;
+        final String                             entityId;
+        final long                               acceptedAt;  // -1 for an entry a test injected
+        final AtomicInteger                      gate;
+        final CompletableFuture<MigrationResult> outcome;     // how the migration really ended: the entity completes it
+        final CompletableFuture<MigrationResult> record;      // the store's future for the request; no caller holds it
+        // What the callers' futures copy: the recorded outcome, or an earlier give-up by stop() or the orphan pass
+        final CompletableFuture<MigrationResult> answer = new CompletableFuture<>();
+        volatile CrossProcessMigrationEntity     entity;
+
+        Attempt(UUID requestId, String entityId, long acceptedAt, AtomicInteger gate,
+                CompletableFuture<MigrationResult> outcome, CompletableFuture<MigrationResult> record) {
+            this.requestId = requestId;
+            this.entityId = entityId;
+            this.acceptedAt = acceptedAt;
+            this.gate = gate;
+            this.outcome = outcome;
+            this.record = record;
+        }
+    }
+
+    private void endAttempts() {
+        for (var attempt : attempts.values()) {
+            if (!attempt.outcome.isDone() && attempt.gate.compareAndSet(GATE_WAITING, GATE_ABANDONED)) {
+                giveUp(attempt, STOPPED_REASON);  // not started: it never runs
+            }
+        }
+        // What is left is running, or has ended and is being recorded
+        var unfinished = java.util.List.copyOf(attempts.values());
+        try {
+            CompletableFuture.allOf(unfinished.stream().map(a -> a.answer).toArray(CompletableFuture[]::new))
+                             .get(config.totalTimeoutMs(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException e) {
+            log.debug("A running migration ended with an error during stop", e);  // its callers have it
+        } catch (TimeoutException e) {
+            log.error("Migrations still running {}ms after stop()", config.totalTimeoutMs());
+        }
+        unfinished.stream().filter(a -> !a.answer.isDone()).forEach(a -> giveUp(a, STOPPED_REASON));
+    }
+
+    /**
+     * Fail an attempt's callers with {@code reason}. One that has not started is ended for good: it never runs, its
+     * failure is recorded and its id is free. One that is running cannot be stopped: its callers are told, and the id
+     * stays claimed until it ends and its real outcome is recorded, so a duplicate cannot start a second move.
+     */
+    private void giveUp(Attempt attempt, String reason) {
+        // Counted before any future completes, so a waiter reads a count that includes its own failure
+        try {
+            metrics.recordFailure(reason);
+        } catch (RuntimeException e) {
+            log.error("Could not count the {} failure of entity {}", reason, attempt.entityId, e);
+        }
+        var failure = MigrationResult.failure(attempt.entityId, reason);
+        if (attempt.gate.compareAndSet(GATE_WAITING, GATE_ABANDONED) || attempt.gate.get() == GATE_ABANDONED) {
+            attempt.outcome.complete(failure);
+            attempts.remove(attempt.requestId, attempt);  // an injected entry has no completion callback of ours
+        } else {
+            attempt.answer.complete(failure);
+        }
+    }
+
+    /**
+     * An attempt ended: record its real outcome, stop tracking it, and only then let its callers see it. So whoever
+     * sees a future complete finds the request recorded and the attempt gone.
+     */
+    private void conclude(Attempt attempt, MigrationResult result, Throwable exception) {
+        try {
+            dedup.completeRequest(attempt.requestId, attempt.record, result);
+        } catch (Throwable e) {
+            // Caught here or lost: nothing observes a throw from a completion callback. The callers still get the
+            // result; the store stamps an unrecorded success when it next sees it, so it expires
+            log.error("Could not record the outcome of migration request {} for entity {} (result={}, error={})",
+                      attempt.requestId, attempt.entityId, result, exception, e);
+        }
+        attempts.remove(attempt.requestId, attempt);
+        if (exception != null) {
+            attempt.record.completeExceptionally(exception);
+            attempt.answer.completeExceptionally(exception);
+        } else {
+            attempt.record.complete(result);
+            attempt.answer.complete(result);
+        }
     }
 
     /**
@@ -284,12 +392,23 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
      * Migrate an entity from source to destination bubble (event-driven), as the request named by
      * {@code migrationId} (Luciferase-x42ck).
      * <p>
-     * The id is the caller's, stable across its retries. A repeat of an id returns the first request's
-     * future: the same result when it is still running, and for the {@linkplain IdempotencyStore time to
+     * The id is the caller's, stable across its retries. A repeat of an id gets the first request's
+     * outcome: the same result when it is still running, and for the {@linkplain IdempotencyStore time to
      * live} (five minutes by default) after it succeeded the stored success, without running again. So a
      * retry after a lost reply moves nothing twice, and a delayed duplicate of A to B that arrives after
      * B to A has brought the entity back does not move it again. A request that failed is forgotten, and
      * its id may be used again. A to B, B to A, A to B are three requests with three ids.
+     * <p>
+     * Every call returns a future of its own. Cancelling or completing it ({@code cancel}, {@code complete},
+     * {@code completeExceptionally}, {@code orTimeout}) ends that caller's wait and nothing else: the migration
+     * runs on, the id stays claimed until it ends, and its real outcome is recorded, so a duplicate cannot start
+     * a second move.
+     * <p>
+     * A migration not finished five minutes after it was accepted fails {@code ORPHANED_CLEANUP}, and one not
+     * finished at {@link #stop()} fails {@code COORDINATOR_STOPPED}. If it had not started it never runs, and its
+     * id is free. If it was running, its id stays claimed until it ends: a repeat in that time gets the same
+     * failure, and after it the recorded outcome applies. After {@code stop()} every request fails
+     * {@code COORDINATOR_STOPPED} and nothing is recorded.
      * <p>
      * Phase 4.2.2: Uses Prime-Mover @Entity for non-blocking execution.
      * Thread-safe. Uses per-entity locking to prevent concurrent migrations
@@ -323,38 +442,33 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
                 String.format("source and dest must be different (self-migration not allowed): %s", source));
         }
 
-        // Luciferase-x42ck: a repeat of a request id gets the first request's future
-        var claim = dedup.claimRequest(migrationId, entityId, source.getBubbleId(), dest.getBubbleId());
-        if (!claim.owner()) {
-            log.debug("Migration request {} for entity {} repeated; returning the first request's result",
-                      migrationId, entityId);
-            return claim.future();
+        if (stopped) {
+            return CompletableFuture.completedFuture(MigrationResult.failure(entityId, STOPPED_REASON));
         }
 
-        // The caller, and every repeat of the id, holds the claimed future. The entity, the orphan pass and a failed
-        // start complete `outcome` instead, and the claimed future is completed only after the outcome is recorded
-        // (a success stored for the TTL, a failure forgotten), so whoever sees it complete finds the request recorded
-        var future = claim.future();
-        var outcome = new CompletableFuture<MigrationResult>();
-        outcome.whenComplete((result, exception) -> {
-            try {
-                // A caller that completed or cancelled its future itself has been recorded by the callback below
-                if (!future.isDone()) {
-                    dedup.completeRequest(migrationId, future, result);
+        // Luciferase-x42ck: a repeat of a request id gets the first request's outcome. The claim and the entry it
+        // names are made together, so a repeat of a running request always finds the entry
+        var acceptedAt = dedup.now();  // one read of the clock for the claim and the acceptance
+        Attempt attempt;
+        synchronized (attempts) {
+            var claim = dedup.claimRequest(migrationId, entityId, source.getBubbleId(), dest.getBubbleId(), acceptedAt);
+            if (!claim.owner()) {
+                log.debug("Migration request {} for entity {} repeated; returning the first request's result",
+                          migrationId, entityId);
+                var running = attempts.get(migrationId);
+                if (running != null && running.record == claim.future()) {
+                    // Still running: the first request's answer, which is already a failure if it was given up
+                    return running.answer.copy();
                 }
-            } finally {
-                if (exception != null) {
-                    future.completeExceptionally(exception);
-                } else {
-                    future.complete(result);
-                }
+                return claim.future().copy();
             }
-        });
-        // For a caller that completes or cancels its future itself; after the path above it changes nothing
-        future.whenComplete((result, exception) -> dedup.completeRequest(migrationId, future, result));
+            attempt = new Attempt(migrationId, entityId, acceptedAt, new AtomicInteger(GATE_WAITING),
+                                  new CompletableFuture<>(), claim.future());
+            attempts.put(migrationId, attempt);
+        }
+        attempt.outcome.whenComplete((result, exception) -> conclude(attempt, result, exception));
 
-        // From here to the start nothing may throw and leave the request id claimed: a failed request is forgotten
-        // when its future completes, so any RuntimeException completes the future exceptionally
+        // From here to the start nothing may throw and leave the request id claimed
         try {
             // C1: Get or create migration lock for this entity (BUG-004 FIX: uses WeakReference)
             var lock = getLockForEntity(entityId);
@@ -364,7 +478,7 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
                 entityId,
                 source,
                 dest,
-                outcome,
+                attempt.outcome,
                 lock,
                 clock::currentTimeMillis,
                 metrics::incrementConcurrent,
@@ -386,36 +500,30 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
                 pending -> pendingWal.put(pending.transactionId(), pending),
                 this::walClearFor
             );
+            entity.gate = attempt.gate;
+            attempt.entity = entity;
 
-            // Luciferase-77tn: Track entity with strong reference for lifecycle management
-            activeEntities.put(entityId, entity);
+            if (stopped) {
+                giveUp(attempt, STOPPED_REASON);  // stop() ran while this request was being accepted
+            } else {
+                // Set controller context and start entity
+                Kairos.setController(controller);
+                entityStarter.accept(entity);
+            }
 
-            // Luciferase-77tn: Chain cleanup on future completion (success or failure)
-            // This guarantees cleanup when migration finishes, preventing memory leak
-            future.whenComplete((result, exception) -> {
-                activeEntities.remove(entityId);
-                if (log.isDebugEnabled()) {
-                    var resultStr = result != null ? (result.success() ? "SUCCESS" : "FAILURE:" + result.reason()) : "null";
-                    var exStr = exception != null ? exception.getClass().getSimpleName() : "none";
-                    log.debug("Entity {} removed from active tracking (result={}, exception={})",
-                             entityId, resultStr, exStr);
-                }
-            });
-
-            // Set controller context and start entity
-            Kairos.setController(controller);
-            entityStarter.accept(entity);
-
-        } catch (RuntimeException e) {
-            // Nothing has started (or the start threw): free the claim and the active slot, and report through the
-            // future. The entity is not running, so nothing else completes the future or releases the lock.
+        } catch (RuntimeException | Error e) {
+            // Nothing has started (or the start threw): free the claim and the tracking entry, and report through
+            // the future. A start that was half made must not run, and nothing else completes the future.
             log.error("Migration of entity {} could not start: {}", entityId, e.getMessage(), e);
-            activeEntities.remove(entityId);
-            outcome.completeExceptionally(e);
+            attempt.gate.compareAndSet(GATE_WAITING, GATE_ABANDONED);
+            attempt.outcome.completeExceptionally(e);
+            if (e instanceof Error error) {
+                throw error;
+            }
         }
 
-        // Return future (will be completed by entity when migration finishes)
-        return future;
+        // Completed once the migration has ended and its outcome is recorded
+        return attempt.answer.copy();
     }
 
     /**
@@ -599,18 +707,22 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
      */
     @Override
     public AutoCloseable tryHold(String entityId) {
-        if (activeEntities.containsKey(entityId)) {
+        if (isTracked(entityId)) {
             return null;
         }
         var lock = getLockForEntity(entityId);
         if (!lock.tryLock()) {
             return null;
         }
-        if (activeEntities.containsKey(entityId)) {
+        if (isTracked(entityId)) {
             lock.unlock();
             return null;
         }
         return lock::unlock;
+    }
+
+    private boolean isTracked(String entityId) {
+        return attempts.values().stream().anyMatch(a -> a.entityId.equals(entityId));
     }
 
     /**
@@ -660,7 +772,7 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
     /**
      * Luciferase-77tn: Get active entity count (for monitoring).
      * <p>
-     * Returns the number of CrossProcessMigrationEntity instances currently tracked.
+     * Returns the number of migrations accepted and not yet ended.
      * This includes entities in all states: ACQUIRING_LOCK, PREPARE, COMMIT, ABORT.
      * <p>
      * Use this for:
@@ -671,7 +783,7 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
      * @return Number of active migration entities
      */
     public int getActiveEntityCount() {
-        return activeEntities.size();
+        return attempts.size();
     }
 
     /**
@@ -682,7 +794,8 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
      * - PrimeMover controller shutdown without cleanup
      * - Unhandled exceptions in state machine
      * <p>
-     * Runs every 60 seconds. Removes entities older than 5 minutes.
+     * Runs every 60 seconds. Ends migrations accepted more than 5 minutes ago ({@link #giveUp}): one still queued
+     * or waiting for the entity lock never runs; one that is running stays tracked until it ends.
      * <p>
      * Normal operations should NOT trigger this cleanup - it indicates
      * a bug if entities are being cleaned up here.
@@ -692,24 +805,15 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
             var now = clock.currentTimeMillis();
             var timeout = 5 * 60 * 1000; // 5 minutes
 
-            var iterator = activeEntities.entrySet().iterator();
-            while (iterator.hasNext()) {
-                var entry = iterator.next();
-                var entityId = entry.getKey();
-                var entity = entry.getValue();
-
-                // Check entity age (use phaseStartTime from entity)
-                var entityAge = now - entity.phaseStartTime;
-                if (entityAge > timeout) {
+            for (var attempt : attempts.values()) {
+                // Aged from acceptance: a queued migration has no phase yet. An entry injected by a test carries no
+                // acceptance time and is aged from its phase
+                var since = attempt.acceptedAt >= 0 ? attempt.acceptedAt : attempt.entity.phaseStartTime;
+                var age = now - since;
+                if (age > timeout && !attempt.outcome.isDone() && !attempt.answer.isDone()) {
                     log.warn("Cleaning up orphaned entity {} (age={}ms > timeout={}ms) - indicates bug",
-                             entityId, entityAge, timeout);
-                    // Luciferase-7wzml.41: complete the resultFuture BEFORE removing the entity
-                    // so any caller blocked on migrate(...).get() unblocks immediately.
-                    // CompletableFuture.complete() is a no-op if already done, so double-complete
-                    // (e.g. state-machine raced to finish) is safe.
-                    entity.resultFuture.complete(MigrationResult.failure(entityId, "ORPHANED_CLEANUP"));
-                    iterator.remove();
-                    metrics.recordFailure("ORPHANED_CLEANUP");
+                             attempt.entityId, age, timeout);
+                    giveUp(attempt, ORPHANED_REASON);
                 }
             }
         } catch (Exception e) {
@@ -817,7 +921,12 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
      * manipulate active-entity state (e.g. force-age an entity to simulate an orphan).
      */
     CrossProcessMigrationEntity getActiveEntityForTesting(String entityId) {
-        return activeEntities.get(entityId);
+        return attempts.values()
+                       .stream()
+                       .filter(a -> a.entityId.equals(entityId) && a.entity != null)
+                       .map(a -> a.entity)
+                       .findFirst()
+                       .orElse(null);
     }
 
     /**
@@ -826,7 +935,10 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
      * 5 minutes of real time.
      */
     void injectActiveEntityForTesting(String entityId, CrossProcessMigrationEntity entity) {
-        activeEntities.put(entityId, entity);
+        var attempt = new Attempt(UUID.randomUUID(), entityId, -1L, entity.gate, entity.resultFuture,
+                                  new CompletableFuture<>());
+        attempt.entity = entity;
+        attempts.put(attempt.requestId, attempt);
     }
 
     /**
@@ -917,6 +1029,9 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         // across threads without acquiring a lock (written by state-machine thread, read by
         // cleanup scheduler thread).
         volatile      long                                phaseStartTime;
+        // Shared with the coordinator's entry for this migration, which closes it to stop the migration running.
+        // Set before the start; fields are used directly because a call on an entity is an event
+        AtomicInteger                                     gate = new AtomicInteger(GATE_WAITING);
         // Luciferase-0frcy.31/.32: transaction start time, captured ONCE when the lock is
         // acquired and never overwritten. Used for the total-2PC timeout guard in abort() and
         // for the end-to-end totalLatency metric in commit(), both of which previously measured
@@ -1032,7 +1147,14 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
          * ACQUIRING_LOCK state: Non-blocking lock acquisition with retries.
          */
         private void acquireLock() {
+            if (gate.get() == GATE_ABANDONED) {
+                return;  // stop() or the orphan pass ended this request before it ran; its caller has been told
+            }
             if (migrationLock.tryLock()) {
+                if (!gate.compareAndSet(GATE_WAITING, GATE_RUNNING)) {
+                    migrationLock.unlock();
+                    return;
+                }
                 // The lock is held from here: nothing may leave without releasing it and completing the future,
                 // not even an Error (Luciferase-jv5rh)
                 try {
