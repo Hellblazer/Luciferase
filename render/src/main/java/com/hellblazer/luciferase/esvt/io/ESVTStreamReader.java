@@ -87,6 +87,13 @@ public class ESVTStreamReader implements AutoCloseable, Iterable<ESVTNodeUnified
             header.voxelCoordsCount = headerBuffer.getInt();
         }
 
+        try {
+            ESVTFileFormat.requireCubeRoot(inputFile.toString(), header.rootType, header.nodeCount);
+        } catch (IOException e) {
+            channel.close();
+            throw e;
+        }
+
         this.currentNode = 0;
 
         log.debug("ESVTStreamReader opened {}: {} nodes", inputFile, header.nodeCount);

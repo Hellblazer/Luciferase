@@ -87,11 +87,11 @@ public class ESVTDeserializerTest {
     void testValidRoundTripStillWorks() throws IOException {
         var nodes = new ESVTNodeUnified[10];
         for (int i = 0; i < nodes.length; i++) {
-            nodes[i] = new ESVTNodeUnified((byte) (i % 6));
+            nodes[i] = new ESVTNodeUnified(i == 0 ? ESVTNodeUnified.CUBE_ROOT_TYPE : (byte) (i % 6));
             nodes[i].setChildMask(i);
             nodes[i].setChildPtr(i * 8);
         }
-        var data = new ESVTData(nodes, new int[0], new int[0], 3, 5, 7, 3, 0, new int[0]);
+        var data = new ESVTData(nodes, new int[0], new int[0], 6, 5, 7, 3, 0, new int[0]);
         var file = tempDir.resolve("roundtrip.esvt");
 
         try (var ser = new ESVTSerializer()) {

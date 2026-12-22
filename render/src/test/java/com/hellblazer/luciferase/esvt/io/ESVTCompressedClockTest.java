@@ -45,12 +45,12 @@ class ESVTCompressedClockTest {
 
     private static ESVTData sample() {
         var nodes = new ESVTNodeUnified[2];
-        nodes[0] = new ESVTNodeUnified((byte) 0);
+        nodes[0] = new ESVTNodeUnified(ESVTNodeUnified.CUBE_ROOT_TYPE);
         nodes[0].setChildMask((byte) 0x01);
         nodes[0].setChildPtr(1);
         nodes[1] = new ESVTNodeUnified((byte) 1);
         nodes[1].setLeafMask((byte) 0xFF);
-        return new ESVTData(nodes, new int[0], new int[0], (byte) 0, 1, 1, 1, 8, null);
+        return new ESVTData(nodes, new int[0], new int[0], ESVTNodeUnified.CUBE_ROOT_TYPE, 1, 1, 1, 8, null);
     }
 
     private static ListAppender<ILoggingEvent> attach(Class<?> type) {

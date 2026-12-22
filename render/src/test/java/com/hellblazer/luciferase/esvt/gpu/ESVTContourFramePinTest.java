@@ -23,13 +23,15 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Source pins for the contour frame in the GPU readers (Luciferase-r8jrw). Headless: no GPU, no OpenCL.
+ * Text pins for the contour frame in the GPU readers (Luciferase-r8jrw): each test reads the source text of the shader
+ * and the kernel and looks for the lines that make them agree with the CPU reader. Nothing here runs either of them.
+ * Headless: no GPU, no OpenCL.
  *
  * <p>A contour plane is measured from the tetrahedron's anchor vertex in units of its size. The CPU reader's
  * behaviour is tested by running it ({@code ESVTContourTraversalTest}); the shader and the kernel can only be run
  * on a GPU, so these tests pin the text that makes them agree with it: every call into the contour intersection
- * subtracts the anchor, the anchor is the componentwise minimum, no contour can discard a hit, and a hit with no
- * entry face selects no slot. They fail if one reader is edited
+ * subtracts the anchor, the anchor is the componentwise minimum, only a stamped node is clipped, a contour index past the
+ * contour buffer is no contour, and a hit with no entry face selects no slot. They fail if one reader is edited
  * back to the world-origin frame. They do not show that the GPU computes the right numbers; the parity tests do
  * that where a GPU is available.
  */
@@ -75,7 +77,7 @@ class ESVTContourFramePinTest {
         var sites = callSites(compSource, "refineHitWithContours");
         assertEquals(4, sites.size(), "raycast_esvt.comp has four leaf-hit sites (fresh and resume, two scans)");
         for (var site : sites) {
-            assertTrue(site.contains("ray.origin - tetAnchor(cv0, cv1, cv2, cv3), ray.direction, childScale"),
+            assertTrue(site.contains("rayOrigin - tetAnchor(cv0, cv1, cv2, cv3), ray.direction, childScale"),
                        "contour origin must be relative to the tetrahedron anchor, with the child's size: " + site);
         }
     }
@@ -103,32 +105,35 @@ class ESVTContourFramePinTest {
     }
 
     @Test
-    void aContourNeverRemovesAHit() {
-        // The CPU reader keeps the entry hit for a ray parallel to the plane (ESVTContourTraversalTest runs that);
-        // the shader and the kernel cannot be run here, so pin that they have no way left to discard a leaf hit:
-        // no slab test, no validity flag, and no "continue" after the refinement call
+    void aContourClipsTheLeafHitToItsSlabAndTheShaderAndKernelSkipAMissedLeaf() {
+        // The CPU reader clips the ray to the slab and skips a leaf whose clipped interval is empty
+        // (ESVTContourClipTest runs that); the shader and the kernel cannot be run here without a device, so pin
+        // that each has the slab test and that every call of the refinement is followed by the skip, before bestT is
+        // updated
         for (var source : new String[] { compSource, clSource }) {
-            assertFalse(source.contains("intersectContour"), "the slab test is gone");
-            assertFalse(source.contains("contourHit"), "the slab test is gone");
-            assertFalse(source.contains("contourValid") || source.contains("contourRef.valid"),
-                        "no validity flag from the refinement");
+            assertTrue(source.contains("halfThick"), "the slab's half thickness is used");
+            assertFalse(source.contains("intersectContour") || source.contains("contourHit"), "no second slab test");
             assertFalse(source.contains("1e30, -1e30)") || source.contains("1e30f, -1e30f)"),
                         "no parallel-outside sentinel");
         }
-        for (var site : callSites(compSource, "refineHitWithContours")) {
-            assertFalse(site.contains("valid"), site);
-        }
-        // between each refinement call and the update of bestT there is no early exit
+        int shaderCalls = 0;
         for (int i = compSource.indexOf("= refineHitWithContours("); i >= 0;
              i = compSource.indexOf("= refineHitWithContours(", i + 1)) {
             var between = compSource.substring(i, compSource.indexOf("contourRef.t < bestT", i));
-            assertFalse(between.contains("continue;"), "refinement must not skip the leaf: " + between);
+            assertTrue(between.contains("if (contourRef.miss) {") && between.contains("continue;"),
+                       "a leaf the slab misses must be skipped: " + between);
+            shaderCalls++;
         }
+        assertEquals(4, shaderCalls, "the shader refines at four call sites");
+        int kernelCalls = 0;
         for (int i = clSource.indexOf("refineHitWithContoursInplace(\n"); i >= 0;
              i = clSource.indexOf("refineHitWithContoursInplace(\n", i + 1)) {
             var between = clSource.substring(i, clSource.indexOf("contourT < bestT", i));
-            assertFalse(between.contains("continue;"), "refinement must not skip the leaf: " + between);
+            assertTrue(between.contains("if (contourMiss != 0) {") && between.contains("continue;"),
+                       "a leaf the slab misses must be skipped: " + between);
+            kernelCalls++;
         }
+        assertEquals(2, kernelCalls, "the kernel refines at two call sites");
     }
 
     @Test
@@ -146,5 +151,23 @@ class ESVTContourFramePinTest {
     void aHitWithNoEntryFaceSelectsNoContourSlot() {
         assertTrue(compSource.contains("contourMask == 0u || entryFace < 0"));
         assertTrue(clSource.contains("contourMask == 0u || entryFace < 0"));
+    }
+
+    @Test
+    void onlyAStampedLeafIsClippedAndAnIndexPastTheBufferIsNoContour() {
+        // the CPU reader's gate is ESVTNodeUnified.hasContourClip (ESVTContourStampTest runs it); the shader and the
+        // kernel read bit 0 of the contour descriptor and refine without clipping when it is clear
+        assertTrue(compSource.contains("(node.y & 1u) == 0u"), "the shader tests the clip stamp");
+        assertTrue(clSource.contains("(node.contourDescriptor & 1u) == 0u"), "the kernel tests the clip stamp");
+        // the bounds check comes before the first read of the contour table
+        int shaderRead = compSource.indexOf("int contour = contourData.contours[");
+        assertTrue(shaderRead > 0 && compSource.lastIndexOf("contourData.contours.length()", shaderRead) > 0
+                   && compSource.lastIndexOf("contourData.contours.length()", shaderRead) > compSource.lastIndexOf("{", shaderRead - 400),
+                   "the shader checks the index against the buffer length before it reads");
+        int kernelRead = clSource.indexOf("int contour = contours[");
+        assertTrue(kernelRead > 0 && clSource.lastIndexOf(">= contourCount", kernelRead) > 0,
+                   "the kernel checks the index against contourCount before it reads");
+        assertTrue(clSource.contains("const uint contourCount"), "the kernel takes the contour count as an argument");
+        assertEquals(2, count(clSource, "contours, contourCount,"), "both kernel call sites pass the count");
     }
 }

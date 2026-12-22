@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.esvt.io;
 
+import com.hellblazer.luciferase.esvt.core.ESVTNodeUnified;
 import com.hellblazer.luciferase.sparse.io.SparseVoxelIOUtils;
 
 import java.io.IOException;
@@ -70,6 +71,41 @@ public class ESVTFileFormat {
 
     private ESVTFileFormat() {
         // Utility class
+    }
+
+    /**
+     * Refuse a file whose tree is not a cube-root tree (Luciferase-r8jrw). Before commit 7a7ff157 (2026-12-20) the
+     * builder wrote one root tetrahedron of type 0 at node 0 and the readers drew only that tetrahedron's descendants,
+     * one sixth of the unit cube; since then node 0 is a cube root of type {@link ESVTNodeUnified#CUBE_ROOT_TYPE}
+     * whose six children are the six root tetrahedra. The file format did not change, so what tells the two apart is
+     * the root type in the header: 0 to 5 is the old layout, 6 the cube root. A file with no nodes has no layout to
+     * misread and is let through.
+     *
+     * @param source   what to name in the message (a path)
+     * @param rootType the root type in the header
+     * @param nodeCount the node count in the header
+     * @throws IOException for a root type of 0 to 5 (the old layout) or outside 0 to 6 (not a root type)
+     */
+    public static void requireCubeRoot(String source, int rootType, int nodeCount) throws IOException {
+        if (rootType < 0 || rootType > ESVTNodeUnified.CUBE_ROOT_TYPE) {
+            throw new IOException("Invalid ESVT file " + source + ": root type " + rootType + " is not 0 to "
+                                  + ESVTNodeUnified.CUBE_ROOT_TYPE);
+        }
+        if (rootType != ESVTNodeUnified.CUBE_ROOT_TYPE && nodeCount > 0) {
+            throw new IOException("ESVT file " + source + " holds a single-root tree (root type " + rootType
+                                  + "), the layout `esvt build` wrote before 2026-12-20 (commit 7a7ff157), which the "
+                                  + "readers no longer take: they draw the cube root (root type "
+                                  + ESVTNodeUnified.CUBE_ROOT_TYPE + ") and would draw one sixth of the cube. "
+                                  + "Rebuild the file with `esvt build`.");
+        }
+    }
+
+    /** Refuse a file whose node 0 does not have the type its header names (a corrupt file). */
+    public static void requireNodeZeroMatches(String source, int rootType, ESVTNodeUnified[] nodes) throws IOException {
+        if (nodes.length > 0 && nodes[0].getTetType() != rootType) {
+            throw new IOException("Invalid ESVT file " + source + ": the header names root type " + rootType
+                                  + " and node 0 has type " + nodes[0].getTetType());
+        }
     }
 
     /**

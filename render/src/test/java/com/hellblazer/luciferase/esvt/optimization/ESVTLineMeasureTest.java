@@ -43,8 +43,14 @@ class ESVTLineMeasureTest {
 
     @BeforeAll
     static void buildScenes() {
-        SCENES.put("sphere", new ESVTBuilder().buildFromVoxels(ContourFixtures.sphere(32, 32, 32, 14f), 5, 64));
-        SCENES.put("block", new ESVTBuilder().buildFromVoxels(ContourFixtures.block(16, 48, 16, 48, 12, 30), 5, 64));
+        // Built without contours: the readers clip the ray to the contour slab (2026-12-22), which adds visits to the
+        // leaves behind a clipped one, so the lines per ray of a contoured tree are another figure (sphere, builder
+        // layout: 4.095 against 4.033; ESVTLineMeasureTest.theClipAddsVisitsToTheLeavesBehindAClippedOne). The table
+        // below is the traversal of the tree itself, which a layout changes and a contour does not
+        SCENES.put("sphere", new ESVTBuilder(ESVTBuilder.NO_CONTOURS).buildFromVoxels(
+            ContourFixtures.sphere(32, 32, 32, 14f), 5, 64));
+        SCENES.put("block", new ESVTBuilder(ESVTBuilder.NO_CONTOURS).buildFromVoxels(
+            ContourFixtures.block(16, 48, 16, 48, 12, 30), 5, 64));
         // a solid sphere of radius 20 voxels (33,000 voxels): a tree of this size needs far pointers
         SCENES.put("large", new ESVTBuilder(ESVTBuilder.NO_CONTOURS).buildFromVoxels(
             ContourFixtures.sphere(32, 32, 32, 20f), 6, 64));
@@ -150,6 +156,23 @@ class ESVTLineMeasureTest {
             assertEquals(row[2][0], ESVTLineMeasure.measure(breadth).nodeLinesPerRay(), 0.0006,
                          scene.getKey() + " breadth first");
         }
+    }
+
+    /**
+     * The clip against the contour slab sends a ray on to the leaves behind one it misses, so the contoured sphere
+     * touches more lines per ray than the same tree without contours (4.092 against 4.033 in the builder's layout, on
+     * the same 9216 rays).
+     */
+    @Test
+    void theClipAddsVisitsToTheLeavesBehindAClippedOne() {
+        var voxels = ContourFixtures.sphere(32, 32, 32, 14f);
+        var plain = ESVTLineMeasure.measure(new ESVTBuilder(ESVTBuilder.NO_CONTOURS).buildFromVoxels(voxels, 5, 64));
+        var contoured = ESVTLineMeasure.measure(new ESVTBuilder().buildFromVoxels(voxels, 5, 64));
+        System.out.printf("CLIP LINES: sphere builder layout %.3f lines/ray plain, %.3f contoured; hits %d and %d%n",
+                          plain.nodeLinesPerRay(), contoured.nodeLinesPerRay(), plain.hits(), contoured.hits());
+        assertEquals(4.033, plain.nodeLinesPerRay(), 0.0006);
+        assertEquals(4.092, contoured.nodeLinesPerRay(), 0.0006);
+        assertTrue(contoured.hits() < plain.hits(), "the clip drops some hits");
     }
 
     /** The figures agree with a count made by a separate trace over the same rays. */

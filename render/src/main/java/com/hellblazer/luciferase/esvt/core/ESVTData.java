@@ -37,8 +37,8 @@ import java.nio.ByteOrder;
  *
  * <p>{@code rootType} is the type of node 0. {@link ESVTNodeUnified#CUBE_ROOT_TYPE} (6) marks a tree over the whole
  * cube: node 0 is a cube root whose child slot k is the root tetrahedron of type k. A value of 0-5 is the older
- * single-root form, which the readers still draw from one root tetrahedron (one sixth of the cube). Both load from
- * the same file format.
+ * single-root form: the traversal still draws it in memory from one root tetrahedron (one sixth of the cube), but the
+ * file readers refuse a file that holds it (rebuild with {@code esvt build}).
  *
  * <p><b>Leaf numbering.</b> {@code leafVoxelCoords} holds three ints for each leaf, indexed by the leaf's ordinal: the
  * leaves are the nodes with no children (child mask 0), counted in node-array order, from 0. The ordinal is not the
@@ -315,12 +315,15 @@ public record ESVTData(
      * <p>Provides a fluent API for constructing ESVTData instances,
      * avoiding the 9-parameter constructor which is error-prone.
      *
+     * <p>The root type has no default: {@link #build()} throws when it was not named, because a default of 0 made
+     * data that the file readers refuse.
+     *
      * <p>Example usage:
      * <pre>{@code
      * ESVTData data = ESVTData.builder()
      *     .nodes(nodeArray)
      *     .contours(contourArray)
-     *     .rootType(0)
+     *     .rootType(ESVTNodeUnified.CUBE_ROOT_TYPE)
      *     .maxDepth(12)
      *     .leafCount(1000)
      *     .internalCount(500)
@@ -328,10 +331,12 @@ public record ESVTData(
      * }</pre>
      */
     public static final class Builder {
+        private static final int NO_ROOT_TYPE = Integer.MIN_VALUE;
+
         private ESVTNodeUnified[] nodes = new ESVTNodeUnified[0];
         private int[] contours = new int[0];
         private int[] farPointers = new int[0];
-        private int rootType = 0;
+        private int rootType = NO_ROOT_TYPE;
         private int maxDepth = 0;
         private int leafCount = 0;
         private int internalCount = 0;
@@ -389,8 +394,13 @@ public record ESVTData(
          * Build the ESVTData instance.
          *
          * @return new ESVTData with the configured values
+         * @throws IllegalStateException when no root type was set
          */
         public ESVTData build() {
+            if (rootType == NO_ROOT_TYPE) {
+                throw new IllegalStateException("rootType was not set: name ESVTNodeUnified.CUBE_ROOT_TYPE for a tree "
+                                                + "over the whole cube, or 0-5 for the single-root form");
+            }
             return new ESVTData(nodes, contours, farPointers, rootType, maxDepth,
                                leafCount, internalCount, gridResolution, leafVoxelCoords);
         }

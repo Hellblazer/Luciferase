@@ -384,4 +384,42 @@ public class ESVTNodeUnifiedTest {
         assertEquals(110, node.getChildIndex(0, 100, null));
         assertEquals(10, node.getChildIndex(0, 0, new int[0]));
     }
+
+    /**
+     * Bit 0 of the contour descriptor stamps a node whose contours come from a builder that makes the slab hold the
+     * surface; the readers clip the ray to the slab only for a stamped node (Luciferase-r8jrw). The bit is the one the
+     * layout left reserved, so it moves no other field.
+     */
+    @Test
+    void theContourClipStampIsTheReservedBitAndMovesNothingElse() {
+        var node = new ESVTNodeUnified((byte) 5);
+        assertFalse(node.hasContourClip());
+        node.setContourMask(0xA);
+        node.setNormalMask(0x5);
+        node.setContourPtr(0xABCDE);
+        int before = node.getContourDescriptor();
+        node.setContourClip(true);
+        assertTrue(node.hasContourClip());
+        assertEquals(before | 1, node.getContourDescriptor(), "the stamp is bit 0");
+        assertEquals(5, node.getTetType());
+        assertEquals(0xA, node.getContourMask());
+        assertEquals(0x5, node.getNormalMask());
+        assertEquals(0xABCDE, node.getContourPtr());
+        node.setTetType((byte) 2);
+        node.setContourMask(0x3);
+        node.setContourPtr(7);
+        assertTrue(node.hasContourClip(), "setting the other fields leaves the stamp");
+        node.setContourClip(false);
+        assertFalse(node.hasContourClip());
+        assertEquals(2, node.getTetType());
+        // the stamp goes through the 8-byte image
+        node.setContourClip(true);
+        var buffer = ByteBuffer.allocate(ESVTNodeUnified.SIZE_BYTES).order(ByteOrder.LITTLE_ENDIAN);
+        node.writeTo(buffer);
+        buffer.flip();
+        var read = new ESVTNodeUnified();
+        read.readFrom(buffer);
+        assertTrue(read.hasContourClip());
+        assertEquals(node.getContourDescriptor(), read.getContourDescriptor());
+    }
 }

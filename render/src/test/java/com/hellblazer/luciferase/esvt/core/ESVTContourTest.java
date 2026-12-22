@@ -223,6 +223,40 @@ public class ESVTContourTest {
         assertTrue(worst <= 0.51f, "worst per-component error " + worst + " exceeds half a quantisation step");
     }
 
+    /**
+     * The decoded slab holds the bounds it was encoded from (Luciferase-r8jrw): the position is rounded to the
+     * nearest step and the thickness up, never down. The thickness was {@code (int) (x + 0.99999f)}, which rounds
+     * down when x is within 1e-5 above an integer, so about one bound in 100,000 came out short.
+     */
+    @Test
+    void theDecodedSlabHoldsTheBoundsItWasEncodedFrom() {
+        var random = new java.util.Random(20261222L);
+        int short_ = 0, tried = 0;
+        double worst = 0;
+        for (int i = 0; i < 2_000_000; i++) {
+            var n = new Vector3f(random.nextFloat() * 2 - 1, random.nextFloat() * 2 - 1, random.nextFloat() * 2 - 1);
+            if (n.lengthSquared() < 1e-4f) {
+                continue;
+            }
+            int normal = ESVTContour.encodeNormal(n);
+            float centre = (random.nextFloat() * 2 - 1) * 20f;
+            float half = 0.01f + random.nextFloat() * 20f;
+            float lo = centre - half, hi = centre + half;
+            int value = ESVTContour.encodeBounds(normal, lo, hi);
+            float[] pt = ESVTContour.decodePosThick(value);
+            double decodedLo = (double) pt[0] - pt[1] / 2.0, decodedHi = (double) pt[0] + pt[1] / 2.0;
+            tried++;
+            double excess = Math.max(decodedLo - lo, hi - decodedHi);
+            if (excess > 0) {
+                short_++;
+                worst = Math.max(worst, excess);
+            }
+        }
+        assertTrue(tried > 1_900_000);
+        assertEquals(0, short_, short_ + " of " + tried + " encodings decode to a slab short of their bounds, by up to "
+                                + worst);
+    }
+
     private void testNormalRoundTrip(Vector3f original, float tolerance) {
         original.normalize();
         int encoded = ESVTContour.encodeNormal(original);

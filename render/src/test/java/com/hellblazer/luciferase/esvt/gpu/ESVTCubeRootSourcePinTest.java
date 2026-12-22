@@ -200,12 +200,68 @@ class ESVTCubeRootSourcePinTest {
         assertEquals(cpu, Float.parseFloat(kernel.group(1)), 0f, "the kernel value");
         assertEquals(cpu, Float.parseFloat(shader.group(1)), 0f, "the shader value");
 
+        // The slack grows with the depth: the larger of BOUNDARY_TOLERANCE and the float error of a position over the
+        // triangle's edge. A ray along an edge that several leaves share enters none of them at depth 9 with the
+        // constant alone (the clip then drops the hit); the float error constant is pinned the same way.
+        var errField = com.hellblazer.luciferase.esvt.traversal.MollerTrumboreIntersection.class
+                                                                                         .getDeclaredField("BOUNDARY_FLOAT_ERROR");
+        errField.setAccessible(true);
+        float cpuError = errField.getFloat(null);
+        var kernelError = Pattern.compile("#define BOUNDARY_FLOAT_ERROR ([0-9.eE+-]+)f").matcher(clSource);
+        assertTrue(kernelError.find(), "the kernel defines BOUNDARY_FLOAT_ERROR");
+        var shaderError = Pattern.compile("const float BOUNDARY_FLOAT_ERROR = ([0-9.eE+-]+);").matcher(compSource);
+        assertTrue(shaderError.find(), "the shader declares BOUNDARY_FLOAT_ERROR");
+        assertEquals(4e-7f, cpuError, 0f, "the CPU value");
+        assertEquals(cpuError, Float.parseFloat(kernelError.group(1)), 0f, "the kernel value");
+        assertEquals(cpuError, Float.parseFloat(shaderError.group(1)), 0f, "the shader value");
+
         var cl = squash(clSource);
-        assertTrue(cl.contains("u < -BOUNDARY_TOLERANCE || u > 1.0f + BOUNDARY_TOLERANCE"));
-        assertTrue(cl.contains("v < -BOUNDARY_TOLERANCE || u + v > 1.0f + BOUNDARY_TOLERANCE"));
+        assertTrue(cl.contains("float tol = max(BOUNDARY_TOLERANCE, BOUNDARY_FLOAT_ERROR / min(length(edge1), length(edge2)));"));
+        assertTrue(cl.contains("u < -tol || u > 1.0f + tol"));
+        assertTrue(cl.contains("v < -tol || u + v > 1.0f + tol"));
         var comp = squash(compSource);
-        assertTrue(comp.contains("u < -BOUNDARY_TOLERANCE || u > 1.0 + BOUNDARY_TOLERANCE"));
-        assertTrue(comp.contains("v < -BOUNDARY_TOLERANCE || u + v > 1.0 + BOUNDARY_TOLERANCE"));
+        assertTrue(comp.contains("float tol = max(BOUNDARY_TOLERANCE, BOUNDARY_FLOAT_ERROR / min(length(edge1), length(edge2)));"));
+        assertTrue(comp.contains("u < -tol || u > 1.0 + tol"));
+        assertTrue(comp.contains("v < -tol || u + v > 1.0 + tol"));
+    }
+
+    @Test
+    void theReoriginIsTheSameInTheCpuReaderTheKernelAndTheShader() throws Exception {
+        // A ray whose entry into the unit cube is over REORIGIN_DISTANCE away starts REORIGIN_MARGIN before it, computed
+        // with one rounding (fma) along the direction as given, and the distance reported adds the shift back. A camera
+        // 100 away otherwise loses the leaves and the slabs of a depth-9 tree to float error.
+        for (var name : new String[] { "REORIGIN_DISTANCE", "REORIGIN_MARGIN" }) {
+            var field = com.hellblazer.luciferase.esvt.traversal.ESVTTraversal.class.getDeclaredField(name);
+            field.setAccessible(true);
+            float cpu = field.getFloat(null);
+            var kernel = Pattern.compile("#define " + name + " ([0-9.eE+-]+)f").matcher(clSource);
+            assertTrue(kernel.find(), "the kernel defines " + name);
+            var shader = Pattern.compile("const float " + name + " = ([0-9.eE+-]+);").matcher(compSource);
+            assertTrue(shader.find(), "the shader declares " + name);
+            assertEquals(cpu, Float.parseFloat(kernel.group(1)), 0f, name + " in the kernel");
+            assertEquals(cpu, Float.parseFloat(shader.group(1)), 0f, name + " in the shader");
+        }
+        var distance = com.hellblazer.luciferase.esvt.traversal.ESVTTraversal.class.getDeclaredField("REORIGIN_DISTANCE");
+        distance.setAccessible(true);
+        assertEquals(2f, distance.getFloat(null), 0f);
+        var margin = com.hellblazer.luciferase.esvt.traversal.ESVTTraversal.class.getDeclaredField("REORIGIN_MARGIN");
+        margin.setAccessible(true);
+        assertEquals(0.25f, margin.getFloat(null), 0f);
+
+        var cl = squash(clSource);
+        assertTrue(cl.contains("float3 givenDir = rayDir;"), "the kernel keeps the direction as given");
+        assertTrue(cl.contains("if (rootHit_tEntry * givenLength > REORIGIN_DISTANCE)"));
+        assertTrue(cl.contains("tShift = rootHit_tEntry - REORIGIN_MARGIN / givenLength;"));
+        assertTrue(cl.contains("rayOrigin = fma((float3)(tShift), givenDir, rayOrigin);"));
+        assertTrue(cl.contains("bestT + tShift"), "the kernel adds the shift back to the distance");
+        var comp = squash(compSource);
+        assertTrue(comp.contains("vec3 givenDir = ray.direction;"), "the shader keeps the direction as given");
+        assertTrue(comp.contains("if (rootHit.tEntry * givenLength > REORIGIN_DISTANCE)"));
+        assertTrue(comp.contains("tShift = rootHit.tEntry - REORIGIN_MARGIN / givenLength;"));
+        assertTrue(comp.contains("rayOrigin = fma(vec3(tShift), givenDir, rayOrigin);"));
+        assertTrue(comp.contains("rayTmin = ray.tmin - tShift;"));
+        assertTrue(comp.contains("(childHit.tEntry + tShift) * ray.dir_sz + ray.orig_sz"),
+                   "the footprint test uses the distance from the camera");
     }
 
     @Test

@@ -37,8 +37,15 @@ public final class ModelLoader {
      * @param fromMesh    true when the voxels came from voxelizing a mesh
      * @param kind        the format name
      * @param meshStats   for a mesh, "N vertices, M triangles"; empty otherwise
+     * @param triangles   for a mesh, its triangles in voxel-grid coordinates ({@link TriangleVoxelizer#gridTriangles},
+     *                    nine floats each); null for a voxel file
      */
-    public record Loaded(VoxelModel model, int grid, boolean fromMesh, String kind, String meshStats) {
+    public record Loaded(VoxelModel model, int grid, boolean fromMesh, String kind, String meshStats,
+                         float[] triangles) {
+
+        public Loaded(VoxelModel model, int grid, boolean fromMesh, String kind, String meshStats) {
+            this(model, grid, fromMesh, kind, meshStats, null);
+        }
     }
 
     private ModelLoader() {
@@ -90,7 +97,8 @@ public final class ModelLoader {
     throws IOException {
         var model = TriangleVoxelizer.voxelize(mesh, resolution, file, gridOption);
         return new Loaded(model, resolution, true, kind,
-                          mesh.vertexCount() + " vertices, " + mesh.triangleCount() + " triangles");
+                          mesh.vertexCount() + " vertices, " + mesh.triangleCount() + " triangles",
+                          TriangleVoxelizer.gridTriangles(mesh, resolution));
     }
 
     private static String extension(Path file) {

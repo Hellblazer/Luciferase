@@ -54,7 +54,7 @@ class ESVTContourTraversalTest {
                                                         leaf.unitNormal(), leaf.offset(), TOLERANCE, true,
                                                         1000 + morton, 600);
         assertTrue(stats.refined() >= 40, "the test must exercise refinement, got " + stats.refined());
-        assertTrue(stats.kept() >= 3, "the test must exercise crossings outside the leaf, got " + stats.kept());
+        assertTrue(stats.removed() >= 3, "the test must exercise crossings outside the leaf, got " + stats.removed());
     }
 
     @Test
@@ -81,21 +81,22 @@ class ESVTContourTraversalTest {
     }
 
     /**
-     * A ray exactly perpendicular to the plane's normal, outside the slab, used to lose its hit: the readers
-     * treated it as outside the contour. It keeps the entry hit now. The normal here has no z component, so a
-     * direction (ny, -nx, 0) is perpendicular to it in exact float arithmetic.
+     * A ray exactly perpendicular to the plane's normal has no crossing with the slab: it is inside the slab for its
+     * whole length or outside it. Before the clip (2026-12-22) the readers kept the entry hit in both cases; now a
+     * ray outside the slab misses the leaf and a ray inside it keeps the entry hit. The normal here has no z
+     * component, so a direction (ny, -nx, 0) is perpendicular to it in exact float arithmetic.
      */
     @ParameterizedTest(name = "leaf at Morton index {0}")
     @ValueSource(ints = { 1, 3, 5, 7 })
-    void aRayParallelToThePlaneKeepsItsHit(int morton) {
+    void aRayParallelToThePlaneIsInsideTheSlabOrMissesTheLeaf(int morton) {
         var leaf = ContourFixtures.planeThroughCentroid(morton, new Vector3f(1, 2, 0));
         var decoded = ESVTContour.decodeNormal(leaf.contour());
         assertEquals(0f, decoded.z, "the fixture needs a normal with no z component");
         var traversal = new ESVTTraversal();
         var random = new Random(500 + morton);
-        float halfSlab = 0.05f * leaf.size();
-        int checked = 0;
-        for (int i = 0; i < 300; i++) {
+        float halfSlab = ESVTContour.decodePosThick(leaf.contour())[1] / decoded.length() * leaf.size() / 2;
+        int outside = 0, inside = 0;
+        for (int i = 0; i < 1500; i++) {
             float a = random.nextFloat(), b = random.nextFloat(), c = random.nextFloat(), d = random.nextFloat();
             float sum = a + b + c + d;
             var v = leaf.verts();
@@ -103,8 +104,11 @@ class ESVTContourTraversalTest {
             for (int k = 0; k < 3; k++) {
                 p[k] = (a * v[k] + b * v[3 + k] + c * v[6 + k] + d * v[9 + k]) / sum;
             }
-            // Outside the slab on the plane's near side or far side, by more than the slab's half width
-            if (Math.abs(leaf.distanceToPlane(p)) < halfSlab + 0.02f) {
+            float distance = Math.abs(leaf.distanceToPlane(p));
+            boolean isOutside = distance > halfSlab + 0.01f;
+            // the position is quantised to 0.75 normal units (0.005 world here) and the slab is re-centred on it
+            boolean isInside = distance < halfSlab - 0.01f;
+            if (!isOutside && !isInside) {
                 continue;
             }
             // Not normalised: the dot with the decoded normal is exactly zero, as the readers' 1e-10 test needs
@@ -114,26 +118,33 @@ class ESVTContourTraversalTest {
             var plainHit = traversal.castRay(ray.copy(), leaf.plain().nodes(), null, null, 0);
             var hit = traversal.castRay(ray.copy(), leaf.contoured().nodes(), leaf.contoured().contours(), null, 0);
             assertTrue(plainHit.hit, "the ray crosses the plain leaf");
-            assertTrue(hit.hit, "a contour must not remove the hit of a ray parallel to its plane");
-            assertEquals(plainHit.t, hit.t, 1e-5f, "a parallel ray keeps the entry hit");
-            checked++;
+            if (isOutside) {
+                assertFalse(hit.hit, "a ray parallel to the plane and outside the slab misses the leaf");
+                outside++;
+            } else {
+                assertTrue(hit.hit, "a ray parallel to the plane and inside the slab hits the leaf");
+                assertEquals(plainHit.t, hit.t, 1e-5f, "inside the slab for its whole length: the entry hit");
+                inside++;
+            }
         }
-        assertTrue(checked >= 30, "got " + checked);
+        assertTrue(outside >= 100, "rays outside the slab: " + outside);
+        assertTrue(inside >= 10, "rays inside the slab: " + inside);
     }
 
     /**
-     * Over structures built from voxels, a contour never makes a ray miss that the plain structure hits. The
-     * plain and contoured trees have the same nodes; only the contours differ. A contour cannot remove a hit by
-     * construction (the reader refines to the plane or keeps the entry hit), so this is a check on the wiring.
+     * Over structures built from voxels, the clip never adds a hit and never moves one nearer: the plain and
+     * contoured trees have the same nodes, a contoured hit is a hit of the plain tree at the same or a later
+     * distance (a leaf the slab misses is skipped and the ray goes on to the next), and the contours do change hits
+     * and do remove some, or this checks nothing.
      */
     @Test
-    void contoursNeverTurnABuilderHitIntoAMiss() {
+    void theClipNeverAddsAHitOrMovesOneNearer() {
         var fx = new ContourFixtures(64);
         var scenes = new java.util.ArrayList<java.util.List<com.hellblazer.luciferase.geometry.Point3i>>();
         scenes.add(ContourFixtures.block(16, 48, 16, 48, 12, 30));
         scenes.add(ContourFixtures.sphere(32, 32, 32, 14f));
         var traversal = new ESVTTraversal();
-        int hits = 0, moved = 0;
+        int hits = 0, moved = 0, removed = 0;
         for (var voxels : scenes) {
             var data = new ESVTBuilder().buildFromVoxels(voxels, 5, 64);
             assertTrue(data.hasContours());
@@ -148,10 +159,15 @@ class ESVTContourTraversalTest {
                                               data.nodes(), null, data.farPointers(), 0);
                 var contoured = traversal.castRay(new ESVTRay(origin[0], origin[1], origin[2], dir.x, dir.y, dir.z),
                                                   data.nodes(), data.contours(), data.farPointers(), 0);
+                if (contoured.hit) {
+                    assertTrue(plain.hit, "a contour added a hit at ray " + i);
+                    assertTrue(contoured.t >= plain.t - 1e-5f, "a contour moved a hit nearer at ray " + i);
+                }
                 if (plain.hit) {
                     hits++;
-                    assertTrue(contoured.hit, "contour lost a hit at ray " + i);
-                    if (Math.abs(contoured.t - plain.t) > 1e-5f) {
+                    if (!contoured.hit) {
+                        removed++;
+                    } else if (Math.abs(contoured.t - plain.t) > 1e-5f) {
                         moved++;
                     }
                 }
@@ -159,5 +175,6 @@ class ESVTContourTraversalTest {
         }
         assertTrue(hits > 100, "scene must be hit by many rays, got " + hits);
         assertTrue(moved > 0, "contours must change at least one hit, or this test checks nothing");
+        assertTrue(removed > 0, "the clip must remove at least one hit, or this test checks nothing");
     }
 }

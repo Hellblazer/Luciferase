@@ -166,4 +166,37 @@ class MollerTrumboreIntersectionTest {
         assertFalse(MollerTrumboreIntersection.containsPoint(new Point3f(0.4f, 0.3f, 0.3f + OUTSIDE), V0, V1, V2, V3));
         assertTrue(MollerTrumboreIntersection.containsPoint(new Point3f(0.2f, 0.2f, 0.2f), V0, V1, V2, V3));
     }
+
+    /**
+     * The slack of a bound is the float error of the ray's position over the length of the edge the coordinate runs
+     * along: u along edge 1, v along edge 2, u + v along both, so the shorter edge sets it. A triangle with a long
+     * edge 1 and a short edge 2 (here 0.5 and 1/512) must take a ray 2e-7 outside edge 1 (the line v = 0) or outside
+     * the hypotenuse's far end, which is under the 3e-7 the position is known to; the slack from edge 1 alone is
+     * 1e-5 of 1/512, 2e-8.
+     */
+    @Test
+    void theSlackOfVAndOfUPlusVFollowsTheShorterEdge() {
+        var t = MollerTrumboreIntersection.create();
+        var result = new MollerTrumboreIntersection.TriangleResult();
+        var v0 = new Point3f(0, 0, 0);
+        var v1 = new Point3f(0.5f, 0, 0);
+        var v2 = new Point3f(0, 1f / 512, 0);
+        var down = new Vector3f(0, 0, -1);
+        // 2e-7 below the line v = 0
+        assertTrue(t.intersectTriangle(new Point3f(0.25f, -2e-7f, 1), down, v0, v1, v2, result),
+                   "v = -2e-7 / (1/512) = -1e-4 is within the float error of the position");
+        // 2e-7 past the vertex v2, where u + v = 1 + 1e-4 on the short edge's side
+        assertTrue(t.intersectTriangle(new Point3f(0, 1f / 512 + 2e-7f, 1), down, v0, v1, v2, result),
+                   "u + v = 1 + 1e-4 is within the float error of the position");
+        // well outside: 1e-5 of the cube, over the float error
+        assertFalse(t.intersectTriangle(new Point3f(0.25f, -1e-5f, 1), down, v0, v1, v2, result));
+        assertFalse(t.intersectTriangle(new Point3f(0, 1f / 512 + 1e-5f, 1), down, v0, v1, v2, result));
+    }
+
+    /** The slack is not below the constant for an edge of 0.04 or more: BOUNDARY_FLOAT_ERROR / 0.04 = 1e-5. */
+    @Test
+    void theScaledSlackStartsAtAnEdgeOf004() {
+        assertEquals(MollerTrumboreIntersection.BOUNDARY_TOLERANCE,
+                     MollerTrumboreIntersection.BOUNDARY_FLOAT_ERROR / 0.04f, 1e-9f);
+    }
 }

@@ -188,6 +188,11 @@ class TetrahedralMigrationTest {
         assertEquals(2.0f, TetrahedralMigration.getHysteresisDistance(), 0.001f);
     }
 
+    /**
+     * Three entities sit at fixed positions in three bubbles of the level-1 grid. The positions are outside those
+     * bubbles' bounds, so a pass moves two of them (15 runs gave 2 each time): migrations are > 0, none fails, and no
+     * entity is lost or created.
+     */
     @Test
     void testMigrationWithMultipleBubbles() {
         // Add entities to multiple bubbles
@@ -199,12 +204,13 @@ class TetrahedralMigrationTest {
             if (count >= 3) break;
         }
 
-        // Check migrations
         migration.checkMigrations(0);
 
-        // Some migrations may occur (depends on bubble bounds)
         var metrics = migration.getMetrics();
-        assertTrue(metrics.getTotalMigrations() >= 0);
+        assertTrue(metrics.getTotalMigrations() > 0, "entities outside their bubble's bounds must migrate");
+        assertEquals(0, metrics.getFailureCount(), "no migration fails");
+        int held = bubbleGrid.getAllBubbles().stream().mapToInt(b -> b.getAllEntityRecords().size()).sum();
+        assertEquals(3, held, "no entity is lost or created");
     }
 
     @Test

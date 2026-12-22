@@ -236,7 +236,7 @@ class MultiBubbleLoadTest {
         log.info("Test 3: Burst Migration Load");
 
         var config = GridConfiguration.DEFAULT_3X3;
-        var behavior = new FlockingBehavior();
+        var behavior = new FlockingBehavior(new java.util.Random(3));
         simulation = new GridMultiBubbleSimulation(config, 300, WorldBounds.DEFAULT, behavior);
 
         int initialCount = simulation.getRealEntities().size();
@@ -254,7 +254,7 @@ class MultiBubbleLoadTest {
         assertEquals(0, migMetrics.getFailureCount(), "Zero migration failures");
 
         long totalMigrations = migMetrics.getTotalMigrations();
-        assertTrue(totalMigrations >= 0, "Migration count should be non-negative");
+        assertTrue(totalMigrations > 0, "A burst of flocking entities across a 3x3 grid must migrate, got " + totalMigrations);
 
         log.info("Test 3 passed: {} migrations, 0 failures, {} entities retained",
                  totalMigrations, finalCount);
@@ -426,8 +426,9 @@ class MultiBubbleLoadTest {
 
         // In a 3x3 grid with 450 entities over 1000 ticks, we should see migrations
         // in multiple directions (at least 4 out of 8 directions)
-        assertTrue(directionsUsed >= 4 || migMetrics.getTotalMigrations() == 0,
-                   "Should have migrations in at least 4 directions (or no migrations at all), got " + directionsUsed);
+        assertTrue(migMetrics.getTotalMigrations() > 0, "Entities must migrate, got no migration at all");
+        assertTrue(directionsUsed >= 4,
+                   "Should have migrations in at least 4 directions, got " + directionsUsed);
 
         log.info("Test 7 passed: {} directions used, {} total migrations",
                  directionsUsed, migMetrics.getTotalMigrations());
@@ -545,6 +546,8 @@ class MultiBubbleLoadTest {
 
         // Diagonal migrations should be impossible
         assertEquals(0, diagonals, "Diagonal migrations impossible in 4x1 grid");
+        // and the east/west ones must happen: four cells in a row, 200 entities, 500 ticks
+        assertTrue(eastWest > 0, "Entities in a 4x1 grid must migrate east or west, got " + eastWest);
 
         log.info("Test 10 passed: 4x1 grid, {} east/west migrations, 0 diagonal",
                  eastWest);
@@ -557,7 +560,7 @@ class MultiBubbleLoadTest {
         log.info("Test 11: High Velocity Stress Test");
 
         var config = GridConfiguration.DEFAULT_3X3;
-        var behavior = new FlockingBehavior();  // High velocity behavior
+        var behavior = new FlockingBehavior(new java.util.Random(11));  // High velocity behavior
         simulation = new GridMultiBubbleSimulation(config, 400, WorldBounds.DEFAULT, behavior);
 
         int initialCount = simulation.getRealEntities().size();
@@ -572,6 +575,7 @@ class MultiBubbleLoadTest {
 
         var migMetrics = simulation.getMigrationMetrics();
         assertEquals(0, migMetrics.getFailureCount(), "No migration failures");
+        assertTrue(migMetrics.getTotalMigrations() > 0, "A high velocity stress test must migrate entities, got none");
 
         log.info("Test 11 passed: {} entities, {} migrations, 0 failures",
                  finalCount, migMetrics.getTotalMigrations());
@@ -691,7 +695,8 @@ class MultiBubbleLoadTest {
         // With 300 entities over 1000 ticks and 30-tick cooldown,
         // max possible migrations per entity = 1000/30 = ~33
         // Total theoretical max = 300 * 33 = 9900
-        // But most entities won't migrate at all, so expect much lower
+        // But most entities won't migrate at all, so expect much lower; some must, or the cooldown is not exercised
+        assertTrue(totalMigrations > 0, "Entities must migrate for the cooldown to matter");
         assertTrue(totalMigrations < 2000, "Migration count should be reasonable with cooldown, got " + totalMigrations);
 
         log.info("Test 15 passed: {} total migrations (reasonable with cooldown)", totalMigrations);

@@ -97,7 +97,7 @@ public class ESVTCompressedDeserializer implements AutoCloseable {
             try (var gzis = new GZIPInputStream(fis);
                  var gdis = new DataInputStream(gzis)) {
 
-                var result = readCompressedData(gdis);
+                var result = readCompressedData(gdis, inputFile);
 
                 long elapsed = (clock.nanoTime() - startTime) / 1_000_000;
                 log.info("Decompressed ESVT from {}: {} nodes, {}KB compressed, {}ms",
@@ -109,7 +109,7 @@ public class ESVTCompressedDeserializer implements AutoCloseable {
         }
     }
 
-    private DeserializeResult readCompressedData(DataInputStream dis) throws IOException {
+    private DeserializeResult readCompressedData(DataInputStream dis, Path inputFile) throws IOException {
         // Read header info
         int version = dis.readInt();
         int nodeCount = dis.readInt();
@@ -122,6 +122,7 @@ public class ESVTCompressedDeserializer implements AutoCloseable {
         int gridResolution = dis.readInt();
         int voxelCoordsCount = dis.readInt();
         boolean hasMetadata = dis.readBoolean();
+        ESVTFileFormat.requireCubeRoot(inputFile.toString(), rootType, nodeCount);
 
         // Read nodes
         var nodes = new ESVTNodeUnified[nodeCount];
@@ -136,6 +137,8 @@ public class ESVTCompressedDeserializer implements AutoCloseable {
             nodeBuffer.flip();
             nodes[i] = ESVTNodeUnified.fromByteBuffer(nodeBuffer);
         }
+
+        ESVTFileFormat.requireNodeZeroMatches(inputFile.toString(), rootType, nodes);
 
         // Read contours
         var contours = new int[contourCount];
