@@ -34,7 +34,6 @@ import java.util.concurrent.TimeUnit;
 public class ESVOAmbientMode {
     
     private static final int DEFAULT_AO_SAMPLES = 64;
-    // More than one voxel diagonal of the AO tree (0.2165 at level 3): a shorter radius sees no voxel (see aoValue)
     private static final float DEFAULT_AO_RADIUS = 0.5f;
     private static final int DEFAULT_THREADS = Runtime.getRuntime().availableProcessors();
     
@@ -94,47 +93,56 @@ public class ESVOAmbientMode {
      * hemisphere of {@code normal} that meet a voxel of {@code tree} within {@code radius} of the vertex (1 is fully lit,
      * 0 fully occluded).
      *
-     * <p>The tree holds the voxel the vertex itself is in, so a ray that started at the vertex would hit that voxel at
-     * t = 0 and every value would be 0 (the mode computed 0 everywhere before Luciferase-r8jrw). Each ray starts one
-     * voxel diagonal from the vertex along its direction, which is outside the vertex's voxel (no two points of a voxel
-     * are further apart), and ends at {@code radius}: it covers the distances from one diagonal to {@code radius}. A
-     * radius of no more than one diagonal leaves no ray, so the value is 1.
+     * <p>The tree holds the voxel the vertex itself is in, so a ray that starts at the vertex hits that voxel at t = 0 (the
+     * mode computed 0 everywhere before Luciferase-r8jrw, when every such hit counted). The rule below ignores that voxel,
+     * and each ray covers the distances from 0 to {@code radius}.
      *
      * <p>The surface the vertex is on is voxels too, and a ray that leaves at a low angle starts inside the layer of
-     * them around the vertex, or meets a neighbour in it, whatever lies above. A hit that is less than one voxel
-     * diagonal above the plane through the vertex, perpendicular to {@code normal}, belongs to that layer (a voxel
-     * reaches no further than a diagonal from a point of it): it is not counted, and the ray goes on past it. So a
-     * vertex on a flat surface with nothing above it reads 1, and a wall counts from one diagonal above the plane up.
-     * What the value measures is the voxels of the tree further than a diagonal from the vertex along its normal.
+     * them around the vertex, or meets a neighbour in it, whatever lies above. What a hit is judged by is the voxel that was
+     * hit, not its distance from the vertex: a hit is ignored, and the ray goes on from where it leaves that voxel, when the
+     * plane through the vertex, perpendicular to {@code normal}, passes through the voxel (the distance from the voxel's
+     * centre to the plane is at most the voxel's half-extent along {@code normal}, {@code voxel / 2 * (|nx| + |ny| + |nz|)},
+     * plus 1% of a voxel for the rounding of a flat surface that lies on a voxel boundary). The vertex's own voxel always
+     * qualifies, since the vertex is in it, and so does every voxel of a flat or tilted surface that the vertex is on, however
+     * far along the surface it lies: a ray that skims the surface cannot shadow it. A voxel the plane does not pass through
+     * is counted, however near the vertex it is: the lowest voxel of a wall that rises from the surface, and a step one
+     * voxel high, lie wholly on one side of the plane, so a hit on them is an occluder. The limit of the rule is the other
+     * way round: a voxel that the plane passes through is not counted even when it is a wall (the base of a wall that stands
+     * in the same layer as the floor), so a ray that meets a wall only in that layer reads as open.
      *
      * @param level the level of the voxels of {@code tree}, which sets the size of a voxel
      */
     static float aoValue(ESVOTraversal.Tree tree, Vector3f vertex, Vector3f normal, int samples, float radius, int level) {
-        float voxel = 1.0f / (1 << level);
-        float diagonal = (float) (Math.sqrt(3.0) / (1 << level));
-        float length = radius - diagonal;
-        if (length <= 0.0f) {
-            return 1.0f;
-        }
+        int resolution = 1 << level;
+        float voxel = 1.0f / resolution;
+        float length = radius;
+        float reach = 0.5f * voxel * (Math.abs(normal.x) + Math.abs(normal.y) + Math.abs(normal.z)) + 0.01f * voxel;
         int hits = 0;
         for (int i = 0; i < samples; i++) {
             var dir = hemisphereRay(normal, i, samples);
-            float ox = vertex.x + dir.x * diagonal, oy = vertex.y + dir.y * diagonal, oz = vertex.z + dir.z * diagonal;
+            float ox = vertex.x, oy = vertex.y, oz = vertex.z;
             float remaining = length;
-            // a ray rises at least 0.35 of its length (the first of 4 samples, cos of phi), so it is out of the layer
-            // after a few voxels; the bound is a guard, not a limit that is reached
+            // each ignored voxel is left behind, so the walk ends: the bound is a guard, not a limit that is reached
             for (int step = 0; step < 256 && remaining > 0.0f; step++) {
                 var result = ESVOTraversal.castRay(new ESVORay(ox, oy, oz, dir.x * remaining, dir.y * remaining, dir.z * remaining), tree);
                 if (!result.hit) {
                     break;
                 }
-                float height = (result.x - vertex.x) * normal.x + (result.y - vertex.y) * normal.y + (result.z - vertex.z) * normal.z;
-                if (height >= diagonal) {
+                // the voxel that was hit: the hit point is on its face, so look a little way along the ray
+                float inside = 1.0e-3f * voxel;
+                int ix = voxelIndex(result.x + dir.x * inside, resolution);
+                int iy = voxelIndex(result.y + dir.y * inside, resolution);
+                int iz = voxelIndex(result.z + dir.z * inside, resolution);
+                float height = ((ix + 0.5f) * voxel - vertex.x) * normal.x + ((iy + 0.5f) * voxel - vertex.y) * normal.y
+                               + ((iz + 0.5f) * voxel - vertex.z) * normal.z;
+                if (Math.abs(height) > reach) {
                     hits++;
                     break;
                 }
-                // a voxel of the layer of the vertex: go on from half a voxel past where the ray met it
-                float advance = result.t * remaining + 0.5f * voxel;
+                // a voxel of the surface of the vertex: go on from where the ray leaves it
+                float exit = Math.min(exitDistance(result.x, dir.x, ix, voxel),
+                                      Math.min(exitDistance(result.y, dir.y, iy, voxel), exitDistance(result.z, dir.z, iz, voxel)));
+                float advance = result.t * remaining + exit + inside;
                 ox += dir.x * advance;
                 oy += dir.y * advance;
                 oz += dir.z * advance;
@@ -142,6 +150,21 @@ public class ESVOAmbientMode {
             }
         }
         return 1.0f - ((float) hits / samples);
+    }
+
+    private static int voxelIndex(float coordinate, int resolution) {
+        return Math.max(0, Math.min(resolution - 1, (int) Math.floor(coordinate * resolution)));
+    }
+
+    /** The distance along a unit direction with component {@code d}, from {@code p}, to the far face of voxel {@code index}. */
+    private static float exitDistance(float p, float d, int index, float voxel) {
+        if (d > 1.0e-9f) {
+            return Math.max(0.0f, ((index + 1) * voxel - p) / d);
+        }
+        if (d < -1.0e-9f) {
+            return Math.max(0.0f, (index * voxel - p) / d);
+        }
+        return Float.POSITIVE_INFINITY;
     }
 
     /** The direction of sample {@code sampleIndex} of {@code samples}: cosine-weighted around {@code normal}. */
@@ -240,11 +263,6 @@ public class ESVOAmbientMode {
             System.out.println("Phase 2: Building acceleration structure...");
             buildOctree();
             
-            float diagonal = (float) (Math.sqrt(3.0) / (1 << aoLevel(config.numLevels)));
-            if (aoRadius <= diagonal) {
-                System.out.printf("Warning: the AO radius %.4f is not more than one voxel diagonal (%.4f) of the AO tree, so no ray "
-                                  + "can meet a voxel and every value is 1%n", aoRadius, diagonal);
-            }
             System.out.println("Phase 3: Computing ambient occlusion...");
             var aoValues = computeAOValues();
             
