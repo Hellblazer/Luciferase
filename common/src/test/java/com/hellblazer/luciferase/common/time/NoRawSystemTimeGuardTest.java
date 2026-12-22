@@ -54,13 +54,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code Clock.tick*} (common's {@code Clock.system()} takes no argument and is not matched);</li>
  * <li>{@code getRuntimeMXBean().getUptime()} and {@code getStartTime()}, {@code RuntimeMXBean::getUptime} and
  * {@code ::getStartTime}, and {@code startInstant}. A runtime bean held in a variable is not matched, nor is
- * reflection.</li>
+ * reflection;</li>
+ * <li>a read or method reference written straight on {@code Clock.system()}, which skips the injected clock as
+ * surely as {@code System} does, and any {@code InstantSource.system}. {@code Clock.system()} as a value, the
+ * default of an injectable clock, is not matched, and a system clock first held in a variable is not seen;</li>
+ * <li>{@code now(...)} of a clock whose name says it is the system's ({@code systemClock}), and {@code now()} of
+ * the {@code java.time.chrono} date types;</li>
+ * <li>thread CPU and user time ({@code getCurrentThreadCpuTime} and its relations), and a Guava or Commons
+ * stopwatch started on the system ticker.</li>
  * </ul>
  * Comments, string literals, text blocks and char literals are skipped.
  *
  * <p>{@link #ALLOWED} maps a file to the exact number of reads it may keep. A count above the allowance fails, and so
- * does a count below it (the entry is then stale and must shrink), so an allowance can only go down. Only
- * {@code Clock.java}, which is the system clock, appears in it; every other file is held at zero.
+ * does a count below it (the entry is then stale and must shrink), so an allowance can only go down. Each entry
+ * says why it is there; every other file is held at zero.
  *
  * <p>The test also fails when a module in the root pom is missing its sources or yields fewer files than
  * {@link #MIN_FILES}, so a scan that sees nothing cannot pass.
@@ -74,6 +81,14 @@ class NoRawSystemTimeGuardTest {
     static {
         // The system clock itself: it is where the platform's time is read for everyone else.
         ALLOWED.put("common/com/hellblazer/luciferase/common/time/Clock.java", 3);
+        // The public constructor without a timestamp; the manager itself passes its clock's reading to the other one.
+        ALLOWED.put("lucien/com/hellblazer/luciferase/lucien/DeferredSubdivisionManager.java", 1);
+        // The public constructor without a timestamp or clock; its javadoc points at the two that take one.
+        ALLOWED.put("lucien/com/hellblazer/luciferase/lucien/forest/ghost/GhostEntityHalo.java", 1);
+        // The builder's default time source; withClock and withTimeSource replace it.
+        ALLOWED.put("lucien/com/hellblazer/luciferase/lucien/balancing/fault/ForestMonitor.java", 1);
+        // Thread CPU time, a profiling measurement that no Clock supplies.
+        ALLOWED.put("lucien/com/hellblazer/luciferase/lucien/profiler/SpatialIndexProfiler.java", 2);
     }
 
     /** Fewest main sources a module must yield; below it the scan is not seeing the module. grpc has none. */
@@ -82,7 +97,8 @@ class NoRawSystemTimeGuardTest {
                                                                  "simulation", 280, "sentry", 15, "render", 190);
 
     private static final String TIME_TYPES =
-    "(?:Instant|LocalDateTime|LocalDate|LocalTime|ZonedDateTime|OffsetDateTime|OffsetTime|Year|YearMonth|MonthDay)";
+    "(?:Instant|LocalDateTime|LocalDate|LocalTime|ZonedDateTime|OffsetDateTime|OffsetTime|Year|YearMonth|MonthDay"
+    + "|MinguoDate|JapaneseDate|ThaiBuddhistDate|HijrahDate)";
 
     private static final List<Pattern> RAW_TIME = List.of(
     // System.currentTimeMillis / nanoTime, as a call or a method reference
@@ -94,7 +110,7 @@ class NoRawSystemTimeGuardTest {
     // Type::now
     Pattern.compile("\\b" + TIME_TYPES + "\\s*::\\s*now\\b"),
     // import static java.time.<Type>.now or .*, and java.time.Clock.* (a named Clock import is caught below)
-    Pattern.compile("\\bimport\\s+static\\s+java\\s*\\.\\s*time\\s*\\.\\s*(?:" + TIME_TYPES
+    Pattern.compile("\\bimport\\s+static\\s+java\\s*\\.\\s*time\\s*\\.\\s*(?:chrono\\s*\\.\\s*)?(?:" + TIME_TYPES
                     + "\\s*\\.\\s*(?:\\*|now)|Clock\\s*\\.\\s*\\*)"),
     Pattern.compile("\\bnew\\s+(?:java\\s*\\.\\s*util\\s*\\.\\s*)?Date\\s*\\(\\s*\\)"),
     // Clock.systemUTC / systemDefaultZone, called or referenced (common's Clock has neither)
@@ -109,7 +125,17 @@ class NoRawSystemTimeGuardTest {
     // JVM start time and uptime, read from the runtime bean or the process handle
     Pattern.compile("\\bgetRuntimeMXBean\\s*\\(\\s*\\)\\s*\\.\\s*get(?:Uptime|StartTime)\\b"),
     Pattern.compile("\\bRuntimeMXBean\\s*::\\s*get(?:Uptime|StartTime)\\b"),
-    Pattern.compile("\\bstartInstant\\b"));
+    Pattern.compile("\\bstartInstant\\b"),
+    // a read straight off the system clock, and the JDK's system instant source
+    Pattern.compile("\\bClock\\s*\\.\\s*system\\s*\\(\\s*\\)\\s*(?:\\.|::)\\s*\\w+"),
+    Pattern.compile("\\bInstantSource\\s*(?:\\.|::)\\s*system\\b"),
+    // now(systemClock): the exemption above is for an injected clock
+    Pattern.compile("\\b" + TIME_TYPES + "\\s*\\.\\s*now\\s*\\(\\s*(?:this\\s*\\.\\s*)?"
+                    + "\\w*[sS]ystem_?[cC]lock\\w*\\s*\\)"),
+    // CPU time of a thread
+    Pattern.compile("\\bget(?:CurrentThread|Thread)(?:Cpu|User)Time\\b"),
+    // a stopwatch on the system ticker
+    Pattern.compile("\\b[Ss]top[Ww]atch\\s*(?:\\.\\s*create(?:Started|Unstarted)\\s*\\(\\s*\\)|::\\s*create\\w+)"));
 
     @Test
     void everyModuleReadsTimeOnlyThroughAClockWithinItsAllowance() throws IOException, URISyntaxException {
@@ -216,6 +242,39 @@ class NoRawSystemTimeGuardTest {
         // Clock.system(), now(clock), now(this.clock), now(injectedClock) and getRuntimeMXBean().getName()
         assertEquals(5 + 5 + 3 + 2 + 3 + 1 + 4 + 1 + 1 + 10, rawReads(code));
         assertEquals(0, rawReads("long x = clock.nanoTime(); // System.nanoTime()"));
+    }
+
+    @Test
+    void scannerCountsEachReadThatSkipsAnInjectedClock() {
+        for (var line : List.of("long a = Clock.system().currentTimeMillis();",
+                                "long b = Clock.system().nanoTime();",
+                                "long c = com.hellblazer.luciferase.common.time.Clock.system().nanoTime();",
+                                "LongSupplier d = Clock.system()::currentTimeMillis;",
+                                "LongSupplier e = Clock . system ( ) :: nanoTime;",
+                                "Object f = InstantSource.system().instant();",
+                                "Object g = Instant.now(systemClock);",
+                                "Object h = LocalDate.now(this.SYSTEM_CLOCK);",
+                                "long i = bean.getCurrentThreadCpuTime();",
+                                "long j = bean.getCurrentThreadUserTime();",
+                                "long k = bean.getThreadCpuTime(id);",
+                                "Object l = Stopwatch.createStarted();",
+                                "Object m = Stopwatch.createUnstarted();",
+                                "Supplier<Stopwatch> n = Stopwatch::createStarted;",
+                                "Object o = StopWatch.createStarted();",
+                                "Object p = MinguoDate.now();",
+                                "Object q = JapaneseDate.now();",
+                                "Object r = ThaiBuddhistDate.now();",
+                                "Object s = HijrahDate::now;",
+                                "import static java.time.chrono.MinguoDate.now;")) {
+            assertEquals(1, rawReads(line), line);
+        }
+        for (var line : List.of("private Clock clock = Clock.system();",
+                                "var service = new Service(Clock.system());",
+                                "Object a = Instant.now(clock);",
+                                "Object b = Stopwatch.createStarted(ticker);",
+                                "boolean c = bean.isCurrentThreadCpuTimeSupported();")) {
+            assertEquals(0, rawReads(line), line);
+        }
     }
 
     /** Counts raw time reads in Java source, skipping comments, string literals, text blocks and char literals. */
