@@ -390,13 +390,14 @@ public class MigrationLogPersistence {
      * Load incomplete transactions from WAL for crash recovery.
      * <p>
      * Scans WAL and returns only transactions in PREPARE state that don't have
-     * a corresponding COMMIT or ABORT record. These are the transactions that
-     * need recovery (rollback to source or validation at destination).
+     * a corresponding COMMIT, ABORT or ORPHANED record. These are the transactions that
+     * {@link MigrationRecovery} has still to settle.
      * <p>
-     * Recovery strategy:
-     * - PREPARE-only: Rollback to source (entity was removed but not committed)
-     * - PREPARE + COMMIT: Assume successful (entity in destination, ignore duplicate)
-     * - PREPARE + ABORT: Cleanup only (rollback already started)
+     * Recovery strategy: a PREPARE-only transaction does not say where the entity is, so it is not rolled back
+     * on the WAL's word alone. {@link MigrationRecovery} asks the local bubbles' stores which of them holds the
+     * entity and writes the COMMIT, ABORT or ORPHANED record that settles it, rebuilding the entity at the source
+     * from the PREPARE snapshot only when no store holds it. A transaction with a COMMIT, ABORT or ORPHANED
+     * record is not returned here.
      * <p>
      * Torn-tail vs mid-corruption discipline (mirrors WalLogReader, Luciferase-7wzml.198):
      * A malformed <em>final</em> physical line is tolerated as an expected crash-flush artifact

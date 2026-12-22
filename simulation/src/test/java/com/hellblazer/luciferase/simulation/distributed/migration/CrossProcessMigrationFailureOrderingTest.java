@@ -24,8 +24,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
+import javax.vecmath.Point3d;
+import java.io.IOException;
 import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -178,10 +184,229 @@ class CrossProcessMigrationFailureOrderingTest {
         assertTrue(result.success(), "the destination holds the entity: " + result.reason());
         assertEquals(0, metrics.getConcurrentMigrations(), "the gauge is back to zero");
         assertEquals(0, migration.getActiveEntityCount());
+        assertFalse(migration.isEntityLocked(ENTITY), "the entity lock is free");
 
-        // the entity lock is free: the entity migrates back
+        // the entity migrates back
         var back = await(migration.migrate(ENTITY, dest, source));
         assertTrue(back.success(), "the lock was released: " + back.reason());
+        assertEquals(0, metrics.getConcurrentMigrations());
+    }
+
+    // ---- the result is built from state captured before the destination can fail ----
+
+    /** A destination whose id lookup throws once armed; the entity store is the delegate's. */
+    private static final class ThrowingIdBubble implements BubbleReference, EntityStoreOperations {
+        final ClockedBubble delegate;
+        volatile boolean    armed;
+
+        ThrowingIdBubble(ClockedBubble delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override public boolean isLocal() { return true; }
+        @Override public LocalBubbleReference asLocal() { return null; }
+        @Override public RemoteBubbleProxy asRemote() { throw new IllegalStateException("Not remote"); }
+        @Override public Point3d getPosition() { return delegate.getPosition(); }
+        @Override public Set<UUID> getNeighbors() { return new HashSet<>(); }
+        @Override public boolean isReachable() { return true; }
+        @Override public EntitySnapshot getEntitySnapshot(String entityId) { return delegate.getEntitySnapshot(entityId); }
+        @Override public Holding holding(String entityId) { return delegate.holding(entityId); }
+        @Override public boolean addEntity(EntitySnapshot snapshot) { return delegate.addEntity(snapshot); }
+        @Override public boolean removeEntity(String entityId) { return delegate.removeEntity(entityId); }
+
+        @Override
+        public UUID getBubbleId() {
+            if (armed) {
+                throw new IllegalStateException("injected bubble id failure");
+            }
+            return delegate.getBubbleId();
+        }
+    }
+
+    /** The destination's id cannot be read after the add: the migration still completes and frees everything. */
+    @Test
+    void destinationIdThatThrowsAfterTheAddStillCompletesAndReleasesTheLock() throws Exception {
+        var metrics = new MigrationMetrics();
+        start(metrics, new IdempotencyStore());
+        var flaky = new ThrowingIdBubble(dest);
+        dest.onAdd = () -> flaky.armed = true;
+
+        var result = await(migration.migrate(ENTITY, source, flaky));
+
+        assertTrue(result.success(), "the destination holds the entity: " + result.reason());
+        assertTrue(dest.holds(ENTITY) && !source.holds(ENTITY), "exactly one holder, the destination");
+        assertFalse(migration.isEntityLocked(ENTITY), "the entity lock is free");
+        assertEquals(0, metrics.getConcurrentMigrations(), "the gauge is back to zero");
+    }
+
+    // ---- an Error after a good restore ----
+
+    /** The ABORT bookkeeping throws an Error after the entity is back at the source: no orphan. */
+    @Test
+    void errorAfterAGoodRestoreIsNotAnOrphan() throws Exception {
+        var metrics = new MigrationMetrics() {
+            @Override
+            public void recordAbort(String reason) {
+                throw new AssertionError("injected Error from the abort counter");
+            }
+        };
+        start(metrics, new IdempotencyStore());
+        dest.rejectAdds = true;
+
+        var result = await(migration.migrate(ENTITY, source, dest));
+
+        assertFalse(result.success());
+        assertTrue(source.holds(ENTITY), "restored");
+        assertTrue(migration.getOrphanedEntities().isEmpty(), "a good restore must not be reported as lost");
+        assertEquals(0, metrics.getRollbackFailures());
+        assertTrue(wal.loadOrphaned().isEmpty());
+        assertTrue(wal.loadIncomplete().isEmpty(), "the entity is home: ABORT was written");
+        assertFalse(migration.isEntityLocked(ENTITY), "the entity lock is free");
+        assertEquals(0, metrics.getConcurrentMigrations());
+    }
+
+    // ---- an Error between the destination's ack and the completion ----
+
+    /** The WAL COMMIT write throws an Error after the ack: success, one holder, lock free, COMMIT queued. */
+    @Test
+    void errorFromTheWalCommitAfterTheAckEndsAsSuccessWithAPendingCommit() throws Exception {
+        var metrics = new MigrationMetrics();
+        var failing = new MigrationLogPersistence(UUID.randomUUID(), tempDir) {
+            @Override
+            public void recordCommit(UUID transactionId) throws IOException {
+                throw new AssertionError("injected Error from the WAL commit");
+            }
+        };
+        wal = failing;
+        migration = new CrossProcessMigration(new IdempotencyStore(), metrics, MigrationConfig.defaults(), wal);
+        migration.setClock(clock);
+
+        var result = await(migration.migrate(ENTITY, source, dest));
+
+        assertTrue(result.success(), "the destination holds the entity: " + result.reason());
+        assertTrue(dest.holds(ENTITY) && !source.holds(ENTITY), "exactly one holder, the destination");
+        assertEquals(0, source.addCalls.get(), "nothing was restored");
+        assertFalse(migration.isEntityLocked(ENTITY), "the entity lock is free");
+        assertEquals(0, metrics.getConcurrentMigrations());
+        assertEquals(1, metrics.getSuccessfulMigrations(), "the success is recorded");
+        var pending = migration.getPendingWalRecords();
+        assertEquals(1, pending.size());
+        assertEquals(TransactionState.MigrationPhase.COMMIT, pending.getFirst().phase());
+        assertEquals(ENTITY, pending.getFirst().entityId());
+    }
+
+    /** The success metrics throw an Error once after the ack: the success is still recorded, no COMMIT is queued. */
+    @Test
+    void errorFromTheSuccessMetricsAfterTheAckStillRecordsTheSuccess() throws Exception {
+        var failuresLeft = new AtomicInteger(1);
+        var metrics = new MigrationMetrics() {
+            @Override
+            public void recordSuccess(long latencyMs) {
+                if (failuresLeft.getAndDecrement() > 0) {
+                    throw new AssertionError("injected Error from the success metrics");
+                }
+                super.recordSuccess(latencyMs);
+            }
+        };
+        start(metrics, new IdempotencyStore());
+
+        var result = await(migration.migrate(ENTITY, source, dest));
+
+        assertTrue(result.success(), "the destination holds the entity: " + result.reason());
+        assertTrue(dest.holds(ENTITY) && !source.holds(ENTITY), "exactly one holder, the destination");
+        assertFalse(migration.isEntityLocked(ENTITY), "the entity lock is free");
+        assertEquals(0, metrics.getConcurrentMigrations());
+        assertEquals(1, metrics.getSuccessfulMigrations(), "the success is recorded once");
+        assertTrue(migration.getPendingWalRecords().isEmpty(), "the COMMIT was written before the Error");
+        assertTrue(wal.loadIncomplete().isEmpty());
+    }
+
+    // ---- an Error while waiting for the entity lock ----
+
+    /** The lock is held elsewhere and the already-migrating counter throws an Error: the future still completes. */
+    @Test
+    void errorWhileWaitingForTheEntityLockCompletesTheFuture() throws Exception {
+        var metrics = new MigrationMetrics() {
+            @Override
+            public void recordAlreadyMigrating() {
+                throw new AssertionError("injected Error from the already-migrating counter");
+            }
+        };
+        wal = new MigrationLogPersistence(UUID.randomUUID(), tempDir);
+        migration = new CrossProcessMigration(new IdempotencyStore(), metrics, new MigrationConfig(100L, 300L, 1_000_000L, 1), wal);
+        migration.setClock(clock);
+
+        var held = new CountDownLatch(1);
+        var releaseHold = new CountDownLatch(1);
+        var holder = new Thread(() -> {
+            try (var hold = migration.tryHold(ENTITY)) {
+                if (hold != null) {
+                    held.countDown();
+                    releaseHold.await(60, TimeUnit.SECONDS);
+                }
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }, "entity-holder");
+        holder.start();
+        try {
+            assertTrue(held.await(10, TimeUnit.SECONDS), "the entity lock is held");
+
+            var result = await(migration.migrate(ENTITY, source, dest));
+
+            assertFalse(result.success());
+            assertEquals("INTERNAL_ERROR", result.reason(), "the throw is reported, not lost");
+            assertTrue(source.holds(ENTITY), "nothing moved");
+        } finally {
+            releaseHold.countDown();
+            holder.join(10_000);
+        }
+        assertFalse(migration.isEntityLocked(ENTITY), "the holder released the lock and the migration never held it");
+        assertEquals(0, migration.getActiveEntityCount());
+    }
+
+    // ---- abort()'s catch: a throw with and without a good restore ----
+
+    /** The rollback's re-add throws: the entity is not known to be home, so the transaction is orphaned. */
+    @Test
+    void abortThatThrowsBeforeTheRestoreIsAnOrphan() throws Exception {
+        var metrics = new MigrationMetrics();
+        start(metrics, new IdempotencyStore());
+        dest.rejectAdds = true;
+        source.throwAfterAdd = true;  // the source's re-add throws
+
+        var result = await(migration.migrate(ENTITY, source, dest));
+
+        assertFalse(result.success());
+        assertEquals("ROLLBACK_FAILED", result.reason());
+        assertEquals(Set.of(ENTITY), migration.getOrphanedEntities());
+        assertEquals(1, metrics.getRollbackFailures());
+        assertEquals(1, wal.loadOrphaned().size(), "the transaction is recorded for an operator");
+        assertFalse(migration.isEntityLocked(ENTITY), "the entity lock is free");
+        assertEquals(0, metrics.getConcurrentMigrations());
+    }
+
+    /** The abort counter throws after the entity is back at the source: bookkeeping, not an orphan. */
+    @Test
+    void abortThatThrowsAfterAGoodRestoreIsNotAnOrphan() throws Exception {
+        var metrics = new MigrationMetrics() {
+            @Override
+            public void recordAbort(String reason) {
+                throw new IllegalStateException("injected metrics failure");
+            }
+        };
+        start(metrics, new IdempotencyStore());
+        dest.rejectAdds = true;
+
+        var result = await(migration.migrate(ENTITY, source, dest));
+
+        assertFalse(result.success());
+        assertEquals("COMMIT_FAILED", result.reason());
+        assertTrue(source.holds(ENTITY), "restored");
+        assertTrue(migration.getOrphanedEntities().isEmpty(), "a good restore must not be reported as lost");
+        assertEquals(0, metrics.getRollbackFailures());
+        assertTrue(wal.loadOrphaned().isEmpty());
+        assertFalse(migration.isEntityLocked(ENTITY), "the entity lock is free");
         assertEquals(0, metrics.getConcurrentMigrations());
     }
 }
