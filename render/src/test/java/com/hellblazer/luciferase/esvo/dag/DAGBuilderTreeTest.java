@@ -189,6 +189,36 @@ class DAGBuilderTreeTest {
     }
 
     /** The voxels of a tree that shares little: {@code count} distinct ones scattered over a cube of side 2^depth. */
+    /** A pattern of 3 voxels repeated in every 8-cube of a cube of 2^depth, so that the DAG shares most of the tree. */
+    static List<Point3i> repeated(int depth) {
+        var voxels = new ArrayList<Point3i>();
+        int cells = (1 << depth) / 8;
+        for (int cx = 0; cx < cells; cx++) {
+            for (int cy = 0; cy < cells; cy++) {
+                for (int cz = 0; cz < cells; cz++) {
+                    voxels.add(new Point3i(cx * 8 + 1, cy * 8 + 2, cz * 8 + 3));
+                    voxels.add(new Point3i(cx * 8 + 6, cy * 8 + 6, cz * 8 + 1));
+                    voxels.add(new Point3i(cx * 8 + 2, cy * 8 + 5, cz * 8 + 7));
+                }
+            }
+        }
+        return voxels;
+    }
+
+    /**
+     * A tree with real sharing: the 8-cube pattern repeated through a cube of 128 gives a DAG a fraction of the source's size,
+     * the voxels decoded through it are the input voxels, and 4,000 rays agree with the source tree.
+     */
+    @Test
+    void aTreeWithRealSharingDecodesToItsVoxelsAndIsReadAsTheSourceIs() {
+        var voxels = repeated(7);
+        var source = tree(voxels, 7);
+        var dag = DAGBuilder.from(source).build();
+        assertTrue(dag.nodeCount() * 10 < source.nodeCount(), "the sharing is real: " + dag.nodeCount() + " DAG nodes of " + source.nodeCount());
+        assertEquals(new HashSet<>(voxels), decode(dag, 7));
+        sameRays(source, dag, 4000, 11L, 1, voxels, 7);
+    }
+
     private static List<Point3i> scattered(int count, int depth, long seed) {
         int size = 1 << depth;
         var random = new Random(seed);

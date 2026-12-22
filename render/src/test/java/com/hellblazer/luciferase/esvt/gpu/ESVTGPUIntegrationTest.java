@@ -1376,7 +1376,7 @@ class ESVTGPUIntegrationTest {
                 }
             }
             assertEquals(0, missing, "view " + view + ": pixels whose ray meets the wall box and find no hit on the wall");
-            assertEquals(pinned[view], meets, 2, "view " + view + ": pixels whose ray meets the wall box");
+            assertEquals(pinned[view], meets, "view " + view + ": pixels whose ray meets the wall box");
         }
     }
 

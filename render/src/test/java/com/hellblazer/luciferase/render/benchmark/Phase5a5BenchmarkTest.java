@@ -159,15 +159,39 @@ class Phase5a5BenchmarkTest {
 
     // Camera Movement Tests
 
-    /** The frames after warm-up are measured: each builds real BeamTrees, and the run takes time. (Cache hits are not measured here: the runner compares trees, it holds no cache.) */
+    /**
+     * The run measures the frames from index {@code warmupIterations} on, one comparison each, and reports the average of their
+     * node counts. The expected counts are computed here frame by frame with a comparator of the test's own.
+     *
+     * <p>This test cannot tell a moving camera from a static one, and does not claim to: the BeamTree node counts depend on the
+     * structure of the ray grid, which a pan and a slide carry along, so every frame gives the same counts (measured: 1,365
+     * global and 1,280 tiled nodes, 256 coherent tiles, frames 2 to 9; the coherence differs between frames by under 1e-7).
+     * That the frames themselves differ is asserted by {@link #testCameraMovementResultIsValidOverMovingFrames}.
+     */
     @Test
-    void testCameraMovementMeasuresTheFramesAfterWarmup() {
+    void testCameraMovementReportsTheAverageOfTheFramesAfterWarmup() {
         var result = runner.benchmarkCameraMovement();
 
         assertNotNull(result);
         assertEquals("CameraMovementScene", result.sceneName());
-        assertTrue(result.globalNodes() > 0 && result.tiledNodes() > 0, "the frames build real BeamTrees");
         assertTrue(result.executionTimeMs() > 0, "Execution time should be positive");
+
+        var frames = new CameraMovementScene(FRAME_WIDTH, FRAME_HEIGHT).generateFrames();
+        var tiles = com.hellblazer.luciferase.render.tile.TileConfiguration.from(FRAME_WIDTH, FRAME_HEIGHT, config.tileSize());
+        var comparator = new NodeReductionComparator(new SimpleRayCoherenceAnalyzer());
+        long global = 0, tiled = 0;
+        int measured = 0;
+        for (int i = config.warmupIterations(); i < frames.size(); i++) {
+            var cmp = comparator.compare(frames.get(i), tiles, config.coherenceThreshold(), FRAME_WIDTH, FRAME_HEIGHT);
+            global += cmp.globalNodes();
+            tiled += cmp.tiledNodes();
+            measured++;
+        }
+        assertEquals(frames.size() - config.warmupIterations(), measured, "the frames after warm-up are the ones measured");
+        assertTrue(measured > 1, "more than one frame is measured: " + measured);
+        assertTrue(global > 0 && tiled > 0, "the frames build real BeamTrees");
+        assertEquals((int) (global / measured), result.globalNodes(), "the global node count is the average over the measured frames");
+        assertEquals((int) (tiled / measured), result.tiledNodes(), "the tiled node count is the average over the measured frames");
     }
 
     /** The result is valid over frames that all differ from each other. */
@@ -181,7 +205,11 @@ class Phase5a5BenchmarkTest {
 
         assertNotNull(result);
         assertFalse(Double.isNaN(result.reductionRatio()), "Reduction ratio should be valid");
-        assertTrue(result.reductionRatio() >= 0.0 && result.reductionRatio() <= 1.0, "Reduction ratio " + result.reductionRatio());
+        // The ratio is 1 - tiled / global. It is below 1 whenever tiled > 0, and it is not bounded below by 0: tiling can cost
+        // more nodes than one tree over the frame (BenchmarkResult accepts down to -0.01 and rejects less), so no lower bound
+        // beyond the record's is asserted; the ratio must be the node counts' ratio, the one thing it is.
+        assertTrue(result.tiledNodes() > 0 && result.reductionRatio() < 1.0, "Reduction ratio " + result.reductionRatio());
+        assertEquals(1.0 - (double) result.tiledNodes() / result.globalNodes(), result.reductionRatio(), 1e-9);
     }
 
     @Test

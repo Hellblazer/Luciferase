@@ -104,31 +104,66 @@ class DAGTraversalCorrectnessTest {
     }
 
     /**
-     * Test that SVO and DAG produce structurally equivalent trees.
-     *
-     * <p>While the actual indices may differ, the tree structure (which nodes
-     * exist, which are leaves) should be identical.
+     * The DAG unfolds to the source tree: walking both from the root through {@code resolveChildIndex}, every position holds a
+     * node with the same child mask and the same leaf mask, and the walks visit the same number of positions. The indices
+     * differ (the DAG shares subtrees, so its pool is shorter); what is compared is the tree each one stands for. Checked on
+     * the corners tree, which shares nothing between its 8 chains but their tails, and on a tree of a block repeated in every
+     * cell of a coarse grid, where the DAG must be much smaller than the source (so the sharing is real, not assumed).
      */
     @Test
-    @DisplayName("SVO and DAG produce structurally equivalent trees")
+    @DisplayName("SVO and DAG unfold to the same tree, node for node")
     void testStructuralEquivalence() {
-        var svo = createMultiLevelSVO(3);  // 3-level tree
-        var dag = DAGBuilder.from(svo).build();
+        var corners = createMultiLevelSVO(3);
+        var cornersDag = DAGBuilder.from(corners).build();
+        assertEquals(corners.maxDepth(), cornersDag.maxDepth(), "SVO and DAG should have same max depth");
+        assertUnfoldEqual(corners, cornersDag, "corners");
 
-        // Verify both have same root structure
-        var svoRoot = svo.getNode(0);
-        var dagRoot = dag.getNode(0);
+        var repeated = createRepeatedBlockSVO(6);
+        var repeatedDag = DAGBuilder.from(repeated).build();
+        assertTrue(repeatedDag.nodeCount() * 3 < repeated.nodeCount(),
+                   "the repeated block is shared: " + repeatedDag.nodeCount() + " DAG nodes of " + repeated.nodeCount());
+        assertUnfoldEqual(repeated, repeatedDag, "repeated block");
+    }
 
-        assertNotNull(svoRoot);
-        assertNotNull(dagRoot);
+    /** Walks the two trees in step; returns the positions visited. */
+    private static void assertUnfoldEqual(SparseVoxelData<ESVONodeUnified> source, SparseVoxelData<ESVONodeUnified> dag, String name) {
+        int[] visited = { 0 };
+        assertUnfoldEqual(source, 0, dag, 0, name, "root", visited);
+        assertTrue(visited[0] >= source.nodeCount(), name + ": the walk visits every node of the source, " + visited[0] + " of " + source.nodeCount());
+    }
 
-        // Root should have same child mask
-        assertEquals(svoRoot.getChildMask(), dagRoot.getChildMask(),
-            "SVO and DAG roots should have same child mask");
+    private static void assertUnfoldEqual(SparseVoxelData<ESVONodeUnified> source, int s, SparseVoxelData<ESVONodeUnified> dag, int d,
+                                          String name, String path, int[] visited) {
+        var a = source.getNode(s);
+        var b = dag.getNode(d);
+        visited[0]++;
+        assertEquals(a.getChildMask(), b.getChildMask(), name + " at " + path + ": child mask");
+        assertEquals(a.getLeafMask(), b.getLeafMask(), name + " at " + path + ": leaf mask");
+        for (int octant = 0; octant < 8; octant++) {
+            if (a.hasChild(octant)) {
+                assertUnfoldEqual(source, source.resolveChildIndex(s, a, octant), dag, dag.resolveChildIndex(d, b, octant),
+                                  name, path + "/" + octant, visited);
+            }
+        }
+    }
 
-        // Verify tree depth matches
-        assertEquals(svo.maxDepth(), dag.maxDepth(),
-            "SVO and DAG should have same max depth");
+    /** A 3-voxel pattern repeated in each cell of 8 x 8 x 8 voxels of a cube of {@code 2^depth}: much sharing. */
+    private ESVOOctreeData createRepeatedBlockSVO(int depth) {
+        var voxels = new java.util.ArrayList<Point3i>();
+        int cells = (1 << depth) / 8;
+        for (int cx = 0; cx < cells; cx++) {
+            for (int cy = 0; cy < cells; cy++) {
+                for (int cz = 0; cz < cells; cz++) {
+                    int x = cx * 8, y = cy * 8, z = cz * 8;
+                    voxels.add(new Point3i(x + 1, y + 2, z + 3));
+                    voxels.add(new Point3i(x + 6, y + 6, z + 1));
+                    voxels.add(new Point3i(x + 2, y + 5, z + 7));
+                }
+            }
+        }
+        try (var builder = new OctreeBuilder(depth)) {
+            return builder.buildFromVoxels(voxels, depth);
+        }
     }
 
     /**
