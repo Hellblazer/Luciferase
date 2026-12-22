@@ -285,7 +285,8 @@ public class GhostBoundarySync<ID extends EntityID, Content> {
     }
 
     /**
-     * Expire ghosts beyond TTL window.
+     * Expire ghosts at or beyond the TTL age: an entry of age {@link #GHOST_TTL_BUCKETS} is removed, one of age
+     * {@code GHOST_TTL_BUCKETS - 1} stays. Both ghost adapters use the same rule for the copies they hold.
      *
      * @param currentBucket Current bucket number
      */
@@ -296,7 +297,7 @@ public class GhostBoundarySync<ID extends EntityID, Content> {
             var ghosts = neighborEntry.getValue();
 
             var toRemove = ghosts.values().stream()
-                .filter(e -> e.bucket < expirationBucket)
+                .filter(e -> e.bucket <= expirationBucket)
                 .collect(Collectors.toList());
 
             for (var entry : toRemove) {

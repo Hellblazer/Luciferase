@@ -287,69 +287,13 @@ class TetrahedralMigrationTest {
     }
 
     /**
-     * Rollback-failure path: executeMigration returns false after srcBubble.removeEntity
-     * throws. checkMigrations must record exactly ONE failure — not two.
-     */
-    @Test
-    void rollbackFailurePath_recordsExactlyOneFailure() {
-        // Two-bubble grid: src and dst are different registered bubbles
-        var grid2 = new TetreeBubbleGrid((byte) 1);
-        grid2.createBubbles(2, (byte) 1, 16);
-        var bubbleIter = grid2.getAllBubbles().iterator();
-        var bubble1 = bubbleIter.next();
-        var bubble2 = bubbleIter.next();
-        var src2Key = grid2.getKeyForBubble(bubble1.id());
-        var dst2Key = grid2.getKeyForBubble(bubble2.id());
-        var spyGrid2 = Mockito.spy(grid2);
-        var mockSrc2 = Mockito.mock(EnhancedBubble.class);
-        var mockDst2 = Mockito.mock(EnhancedBubble.class);
-        // Stub UUIDs for consistent lock ordering
-        var srcId2 = UUID.randomUUID();
-        var dstId2 = UUID.randomUUID();
-        when(mockSrc2.id()).thenReturn(srcId2);
-        when(mockDst2.id()).thenReturn(dstId2);
-        // Stub getMutationLock() so the cross-bubble lock path doesn't NPE
-        var srcLock2 = new java.util.concurrent.locks.ReentrantLock();
-        var dstLock2 = new java.util.concurrent.locks.ReentrantLock();
-        when(mockSrc2.getMutationLock()).thenReturn(srcLock2);
-        when(mockDst2.getMutationLock()).thenReturn(dstLock2);
-        // Position far outside the Tetree domain (MAX_COORD≈2M) so the RDGCS overshoot
-        // greatly exceeds HYSTERESIS_DIST=2.0f and the hysteresis gate passes.
-        var farPos = new Point3f(5_000_000f, 5_000_000f, 5_000_000f);
-        var rec2 = new EnhancedBubble.EntityRecord("entity-rb2", farPos, null, 0L);
-        when(mockSrc2.getAllEntityRecords()).thenReturn(List.of(rec2));
-        doThrow(new RuntimeException("removeEntity forced")).when(mockSrc2).removeEntity("entity-rb2");
-        doThrow(new RuntimeException("rollback forced")).when(mockDst2).removeEntity("entity-rb2");
-        doReturn(mockSrc2).when(spyGrid2).getBubble(src2Key);
-        doReturn(mockDst2).when(spyGrid2).getBubble(dst2Key);
-        // Stub mockSrc2.bounds() so hysteresis computation works; an empty bubble has no bounds of its own, so use the
-        // bounds of its grid cell
-        when(mockSrc2.bounds()).thenReturn(BubbleBounds.fromTetreeKey(src2Key));
-        when(mockDst2.bounds()).thenReturn(BubbleBounds.fromTetreeKey(dst2Key));
-
-        var checker2 = Mockito.mock(TetrahedralContainmentChecker.class);
-        var rec2Record = new TetrahedralContainmentChecker.MigrationRecord(
-            "entity-rb2", src2Key, dst2Key, farPos, null);
-        // Only emit the migration record for bubble1 (src); bubble2 has nothing to migrate
-        when(checker2.checkMigrations(bubble1)).thenReturn(List.of(rec2Record));
-        when(checker2.checkMigrations(bubble2)).thenReturn(List.of());
-
-        var router2 = Mockito.mock(TetrahedralMigrationRouter.class);
-        var decision2 = new TetrahedralMigrationRouter.MigrationDecision(
-            "entity-rb2", src2Key, dst2Key, 1.0f, false);
-        when(router2.routeMigration(any())).thenReturn(decision2);
-
-        var mig2 = new TetrahedralMigration(spyGrid2, checker2, router2);
-        mig2.checkMigrations(0L);
-
-        assertEquals(1, mig2.getMetrics().getFailureCount(),
-                     "Rollback-failure path must record exactly 1 failure, not 2+");
-    }
-
-    /**
      * A migration whose take from the source throws is counted in the simulation's metrics (migration failures), and
      * so is a rollback that then fails (the entity is then in both bubbles). The migration logs each and returns
-     * false, so the tick carries on; the counters are what a caller can read.
+     * false, so the tick carries on; the counters are what a caller can read. The bubbles are real (spied), so the
+     * entity is put into the destination before the take fails and the rollback takes it out again: this is the
+     * rollback-failure path, with exactly one failure recorded. (It replaces {@code
+     * rollbackFailurePath_recordsExactlyOneFailure}, which stubbed {@code removeEntity} on mock bubbles the grid did
+     * not hold, so it ended on the "bubble left the grid" return and never reached the rollback.)
      */
     @Test
     void takeFailureAndRollbackFailureAreCountedInSimulationMetrics() {
@@ -389,7 +333,13 @@ class TetrahedralMigrationTest {
             assertEquals(1, counters.getMigrationFailures(), "the failed take is counted (rollbackFails=" + rollbackFails + ")");
             assertEquals(rollbackFails ? 1 : 0, counters.getMigrationRollbackFailures(),
                          "the failed rollback is counted (rollbackFails=" + rollbackFails + ")");
-            assertEquals(1, mig3.getMetrics().getFailureCount(), "and the migration metrics still count one failure");
+            assertEquals(1, mig3.getMetrics().getFailureCount(),
+                         "the migration metrics count one failure, not two (rollbackFails=" + rollbackFails + ")");
+            // The rollback path itself ran: a rollback that works leaves the entity in the source only, one that
+            // fails leaves it in both bubbles (the duplicate state the migration logs at error)
+            assertTrue(src.hasEntity("entity-take"), "the source still holds the entity");
+            assertEquals(rollbackFails, dst.hasEntity("entity-take"),
+                         "the destination holds the entity only when the rollback failed");
         }
     }
 

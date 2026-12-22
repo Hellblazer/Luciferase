@@ -9,8 +9,10 @@ package com.hellblazer.luciferase.simulation.distributed.grid;
 
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostEntityHalo;
+import com.hellblazer.luciferase.simulation.behavior.EntityBehavior;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.config.SimulationMetrics;
+import com.hellblazer.luciferase.simulation.config.WorldBounds;
 import com.hellblazer.luciferase.simulation.entity.StringEntityID;
 import com.hellblazer.luciferase.simulation.ghost.GhostBoundarySync;
 import com.hellblazer.luciferase.simulation.ghost.SimulationGhostEntity;
@@ -18,19 +20,16 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * The ghost layer of {@link GridGhostSyncAdapter}, at the adapter and the migration, driven by hand.
- * <p>
- * The simulation cannot reach these states by motion: {@code GridMultiBubbleSimulation} clamps an entity to its own
- * cell on every update, so no entity gets the hysteresis distance past the boundary that
- * {@link MultiDirectionalMigration} needs (400 ticks of an entity drift along +x gave no migration). The migration
- * is real code that tests and callers drive, so the layer has to hold for it.
+ * The ghost layer of {@link GridGhostSyncAdapter} after a migration. The migration cases run through the simulation
+ * (entities drift across cell boundaries and migrate by motion, see {@link GridSimulationMigrationTest}); the
+ * delivery and expiry cases drive the adapter by hand, since they need two ghosts of one entity in a chosen order.
  *
  * @author hal.hildebrand
  */
@@ -41,70 +40,97 @@ class GridGhostOwnEntityTest {
     private GridConfiguration config;
     private BubbleGrid<EnhancedBubble> grid;
     private GridGhostSyncAdapter adapter;
-    private MultiDirectionalMigration migration;
     private EnhancedBubble source;
     private EnhancedBubble target;
-    private float boundaryY;
 
     @BeforeEach
     void setUp() {
         config = GridConfiguration.DEFAULT_3X3;
         grid = GridBubbleFactory.createBubbles(config, (byte) 10, 16);
         adapter = new GridGhostSyncAdapter(config, grid);
-        migration = new MultiDirectionalMigration(config, grid, new ConcurrentHashMap<>());
-        var sourceCoord = new BubbleCoordinate(0, 1);
-        source = grid.getBubble(sourceCoord);
+        source = grid.getBubble(new BubbleCoordinate(0, 1));
         target = grid.getBubble(new BubbleCoordinate(1, 1));
-        boundaryY = config.cellMax(sourceCoord).y;
     }
 
-    private void syncBucket(long bucket) {
-        adapter.processBoundaryEntities(bucket);
-        adapter.onBucketComplete(bucket);
-    }
+    private static final int ENTITIES = 90;
+    private static final int TICKS = 200;
 
-    private boolean holdsGhostOf(EnhancedBubble bubble, String id) {
-        return adapter.getGhostsForBubble(bubble.id()).stream().anyMatch(g -> g.entityId().toString().equals(id));
+    private static EntityBehavior driftEast() {
+        return new EntityBehavior() {
+            @Override
+            public Vector3f computeVelocity(String entityId, Point3f position, Vector3f velocity,
+                                            EnhancedBubble bubble, float deltaTime) {
+                return new Vector3f(40f, 0f, 0f);
+            }
+
+            @Override
+            public float getAoiRadius() {
+                return 10f;
+            }
+
+            @Override
+            public float getMaxSpeed() {
+                return 40f;
+            }
+        };
     }
 
     /**
-     * An entity near a boundary has a ghost in the neighbour. It then crosses and migrates into that neighbour. Before
-     * the fix the neighbour went on holding the ghost, so for up to the TTL it listed the entity as real and as a ghost
-     * of itself at an older position; the sender kept its entry and the adapter had no purge.
+     * Entities drift east, come near a boundary (a ghost in the neighbour) and cross it (a migration). On every tick
+     * no bubble holds a ghost of an entity it owns. Before the fix the new home went on holding the ghost for up to
+     * the TTL, so it listed the entity as real and as a ghost of itself at an older position; the sender kept its entry
+     * and the adapter had no purge. Seen failing with the purge and the sender's drop both disabled.
      */
     @Test
     void testMigrationLeavesNoGhostOfTheEntityInItsNewBubble() {
-        source.addEntity("walker", new Point3f(150f, boundaryY - 1f, 50f), null);
-        syncBucket(1);
-        assertTrue(holdsGhostOf(target, "walker"), "the entity near the boundary has a ghost in the neighbour");
-
-        source.updateEntityPosition("walker", new Point3f(150f, boundaryY + MultiDirectionalMigration.HYSTERESIS_DISTANCE + 0.1f, 50f));
-        migration.checkMigrations(2);
-        assertTrue(target.hasEntity("walker"), "the entity migrated");
-        assertFalse(source.hasEntity("walker"));
-
-        syncBucket(2);
-
-        assertFalse(holdsGhostOf(target, "walker"), "the bubble that owns the entity holds no ghost of it");
-        assertTrue(holdsGhostOf(source, "walker"), "the old bubble holds a ghost of it (it is near the boundary)");
+        try (var sim = new GridMultiBubbleSimulation(config, ENTITIES, WorldBounds.DEFAULT, driftEast())) {
+            int ghostTicks = 0;
+            for (int t = 1; t <= TICKS; t++) {
+                sim.tick();
+                var snapshot = sim.getAllEntities();
+                var owner = new java.util.HashMap<String, BubbleCoordinate>();
+                snapshot.stream().filter(e -> !e.isGhost()).forEach(e -> owner.put(e.id(), e.bubbleCoord()));
+                for (var e : snapshot) {
+                    if (e.isGhost()) {
+                        ghostTicks++;
+                        assertNotEquals(owner.get(e.id()), e.bubbleCoord(),
+                                        "tick " + t + ": " + e.bubbleCoord() + " holds a ghost of its own entity " + e.id());
+                    }
+                }
+            }
+            assertTrue(sim.getMigrationMetrics().getTotalMigrations() > 0, "entities migrated by motion");
+            assertTrue(ghostTicks > 0, "ghosts existed");
+        }
     }
 
-    /** The old home stops tracking an entity it no longer holds, so it sends nothing more for it (no heartbeat). */
+    /**
+     * The old home stops tracking an entity it no longer holds, so it sends nothing more for it (no heartbeat): on
+     * every tick, each bubble's sender tracks only entities that bubble holds. Seen failing with the sender's drop
+     * disabled.
+     */
     @Test
     void testOldHomeTracksNothingForTheEntityAfterTheMigration() {
-        source.addEntity("walker", new Point3f(150f, boundaryY - 1f, 50f), null);
-        syncBucket(1);
-        var sync = adapter.ghostSync(source.id());
-        assertEquals(1, sync.getGhostsByNeighbor(target.id()).size(), "the old home tracks the entity before");
-
-        source.updateEntityPosition("walker", new Point3f(150f, boundaryY + MultiDirectionalMigration.HYSTERESIS_DISTANCE + 0.1f, 50f));
-        migration.checkMigrations(2);
-        syncBucket(2);
-
-        for (var neighbour : sync.getTrackedNeighbors()) {
-            assertEquals(List.of(), sync.getGhostsByNeighbor(neighbour).stream()
-                                         .filter(g -> g.entityId().toString().equals("walker")).toList(),
-                         "the old home still tracks the entity for " + neighbour);
+        try (var sim = new GridMultiBubbleSimulation(config, ENTITIES, WorldBounds.DEFAULT, driftEast())) {
+            int tracked = 0;
+            for (int t = 1; t <= TICKS; t++) {
+                sim.tick();
+                for (int row = 0; row < config.rows(); row++) {
+                    for (int col = 0; col < config.columns(); col++) {
+                        var bubble = sim.getBubble(new BubbleCoordinate(row, col));
+                        var sync = sim.ghostSyncAdapter().ghostSync(bubble.id());
+                        for (var neighbour : sync.getTrackedNeighbors()) {
+                            for (var entry : sync.getGhostsByNeighbor(neighbour)) {
+                                tracked++;
+                                assertTrue(bubble.hasEntity(entry.entityId().toString()),
+                                           "tick " + t + ": (" + row + "," + col + ") still tracks "
+                                           + entry.entityId() + ", an entity it no longer holds");
+                            }
+                        }
+                    }
+                }
+            }
+            assertTrue(sim.getMigrationMetrics().getTotalMigrations() > 0, "entities migrated by motion");
+            assertTrue(tracked > 0, "the senders tracked entities");
         }
     }
 

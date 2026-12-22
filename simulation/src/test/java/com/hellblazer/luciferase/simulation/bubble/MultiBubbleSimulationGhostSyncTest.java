@@ -739,6 +739,56 @@ class MultiBubbleSimulationGhostSyncTest {
         assertEquals(1, simulation.getMetrics().getFailedTicks(), "the Error is counted once, and the task ends");
     }
 
+    /**
+     * An Error that ends the scheduled task leaves the simulation stopped and failed, as the grid simulation does:
+     * {@code isRunning()} is false, {@code isFailed()} is true, and {@code start()} runs it again (a task that is
+     * dead must not leave the simulation reporting that it runs, or make the next start throw "already running").
+     */
+    @Test
+    void testAnErrorInAScheduledTickStopsTheSimulationAndItCanBeRestarted() {
+        var fail = new java.util.concurrent.atomic.AtomicBoolean(true);
+        simulation = new MultiBubbleSimulation(4, (byte) 1, 20, worldBounds, new EntityBehavior() {
+            @Override
+            public Vector3f computeVelocity(Perception perception, Vector3f velocity, float deltaTime) {
+                if (fail.get()) {
+                    throw new AssertionError("test error");
+                }
+                return velocity;
+            }
+
+            @Override
+            public float getAoiRadius() {
+                return 10f;
+            }
+
+            @Override
+            public float getMaxSpeed() {
+                return 10f;
+            }
+        });
+
+        simulation.start();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!simulation.isFailed() && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+        }
+        assertTrue(simulation.isFailed(), "the Error is reported as a failure");
+        assertFalse(simulation.isRunning(), "the task is dead, so the simulation does not report that it runs");
+        assertEquals(1, simulation.getMetrics().getFailedTicks());
+
+        fail.set(false);
+        simulation.start(); // threw "already running" before
+        assertTrue(simulation.isRunning());
+        assertFalse(simulation.isFailed(), "a start clears the failure");
+        long tick = simulation.getTickCount();
+        deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (simulation.getTickCount() <= tick && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+        }
+        simulation.stop();
+        assertTrue(simulation.getTickCount() > tick, "the restarted simulation ticks");
+    }
+
     /** A tick that throws is counted; the simulation carries on. */
     @Test
     void testAThrowingTickIsCounted() {

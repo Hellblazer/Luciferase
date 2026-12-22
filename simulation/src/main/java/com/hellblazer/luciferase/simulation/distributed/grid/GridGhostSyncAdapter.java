@@ -345,7 +345,11 @@ public class GridGhostSyncAdapter {
      * Store a batch of ghosts in a bubble's ghost store. Of two ghosts of one entity the one of the later bucket
      * stays, whichever arrives last: after a migration the old home's re-send (an older bucket) and the new home's
      * ghost (the current one) can both reach a third bubble, and the order they arrive in is the order of unrelated
-     * maps. On equal buckets the later arrival replaces the earlier.
+     * maps.
+     * <p>
+     * On equal buckets the later arrival replaces the earlier. That is either the same sender's heartbeat of an
+     * unchanged ghost, which carries the same content, or two senders that both hold the entity (the duplicate state);
+     * the second lasts until the duplicate is reconciled, one tick.
      *
      * @return false if the bubble has no ghost store (the batch is dropped and counted as a send failure)
      */
