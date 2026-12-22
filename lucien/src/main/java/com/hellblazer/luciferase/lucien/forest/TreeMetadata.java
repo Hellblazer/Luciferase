@@ -30,11 +30,14 @@ public class TreeMetadata {
     private final Instant creationTimestamp;
     private final TreeType treeType;
     private final Map<String, Object> properties;
-    /** Whether the timestamp is a default from the system clock: neither one nor a clock was given. */
-    private final boolean stampedByDefault;
+    /**
+     * Whether a clocked forest may replace the timestamp: it is a default from the system clock (neither a timestamp
+     * nor a clock was given) and no forest has stored this instance. Once one has, it is that tree's creation time.
+     */
+    private volatile boolean restampable;
     
     private TreeMetadata(Builder builder) {
-        this.stampedByDefault = !builder.timestampSet && !builder.clockSet;
+        this.restampable = !builder.timestampSet && !builder.clockSet;
         this.name = Objects.requireNonNull(builder.name, "Tree name cannot be null");
         this.creationTimestamp = Objects.requireNonNull(builder.creationTimestamp, "Creation timestamp cannot be null");
         this.treeType = Objects.requireNonNull(builder.treeType, "Tree type cannot be null");
@@ -53,8 +56,8 @@ public class TreeMetadata {
     /**
      * Returns the timestamp when this tree was created. A timestamp that was not set with
      * {@link Builder#creationTimestamp} is read when {@link Builder#build} runs, from the builder's {@link Clock}, and
-     * so has millisecond resolution. A forest that has been given a clock restamps, from its own, metadata that was
-     * built with neither a timestamp nor a clock.
+     * so has millisecond resolution. A forest that has been given a clock stores, for metadata that was built with
+     * neither a timestamp nor a clock and that no forest has stored, a copy stamped by its own.
      * 
      * @return the creation timestamp
      */
@@ -107,8 +110,13 @@ public class TreeMetadata {
         return null;
     }
     
-    boolean stampedByDefault() {
-        return stampedByDefault;
+    boolean restampable() {
+        return restampable;
+    }
+
+    /** A forest has stored this instance: its timestamp now stands. */
+    void recorded() {
+        restampable = false;
     }
 
     /** A copy stamped now by {@code clock}. */

@@ -32,6 +32,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
@@ -163,6 +164,30 @@ class ForestClockPassDownTest {
         forest.setClock(new TestClock(NOW));
 
         assertEquals(Instant.ofEpochMilli(NOW), stampOf(forest, metadata().build()));
+    }
+
+    /** A default stamp a forest has already stored is a real creation time, and moving the tree keeps it. */
+    @Test
+    void metadataCarriedFromAnUnclockedForestKeepsItsTime() {
+        var unclocked = new Forest<MortonKey, LongEntityID, String>();
+        var id = unclocked.addTree(octree(), metadata().build());
+        var carried = (TreeMetadata) unclocked.getTree(id).getMetadata("metadata");
+        var clocked = new Forest<MortonKey, LongEntityID, String>();
+        clocked.setClock(new TestClock(NOW));
+
+        assertEquals(carried.getCreationTimestamp(), stampOf(clocked, carried));
+        assertNotEquals(Instant.ofEpochMilli(NOW), stampOf(clocked, carried));
+    }
+
+    /** A clocked forest stores a stamped copy, so the instance it was given is still nobody's record. */
+    @Test
+    void oneBuiltInstanceGivenToAClockedForestTwiceIsStampedByItsClockTwice() {
+        var forest = new Forest<MortonKey, LongEntityID, String>();
+        forest.setClock(new TestClock(NOW));
+        var template = metadata().build();
+
+        assertEquals(Instant.ofEpochMilli(NOW), stampOf(forest, template));
+        assertEquals(Instant.ofEpochMilli(NOW), stampOf(forest, template));
     }
 
     @Test
