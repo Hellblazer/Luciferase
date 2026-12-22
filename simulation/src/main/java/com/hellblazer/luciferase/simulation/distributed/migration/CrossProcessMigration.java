@@ -597,6 +597,14 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
     }
 
     /**
+     * Whether the entity's migration lock is held by any thread. For tests: a probe from the migration's own thread
+     * cannot see a leaked lock through {@link #tryHold}, because the lock is reentrant.
+     */
+    boolean isEntityLocked(String entityId) {
+        return getLockForEntity(entityId).isLocked();
+    }
+
+    /**
      * Get active transaction count (for monitoring).
      *
      * @return Number of active transactions
@@ -913,6 +921,11 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         private       boolean                             failureRecorded;
         private       boolean                             concurrentCounted; // incrementConcurrent ran
         private       boolean                             addOutcomeUnknown; // the add threw and the destination could not say
+        private       boolean                             restoredToSource;  // the entity was re-added to the source
+        private       boolean                             homeResolved;      // the ABORT record was written or queued
+        private       boolean                             commitWritten;     // the WAL COMMIT record was written
+        private       boolean                             successRecorded;   // the success metric ran to the end
+        private       UUID                                destBubbleId;      // read before any phase can fail
 
         // Dependencies (via suppliers/callbacks)
         private final LongSupplier                        clockSupplier;
@@ -1033,6 +1046,12 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
                     log.error("Migration of entity {} failed while waiting for the entity lock: {}", entityId,
                               e.getMessage(), e);
                     resultFuture.complete(MigrationResult.failure(entityId, "INTERNAL_ERROR"));
+                } catch (Error e) {
+                    // An Error does not leave the future incomplete either (Luciferase-jv5rh)
+                    log.error("Migration of entity {} failed with an Error while waiting for the entity lock",
+                              entityId, e);
+                    resultFuture.complete(MigrationResult.failure(entityId, "INTERNAL_ERROR"));
+                    throw e;
                 }
             }
         }
@@ -1047,7 +1066,8 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
             txnStartTime = phaseStartTime;
 
             // Generate idempotency token
-            token = new IdempotencyToken(entityId, source.getBubbleId(), dest.getBubbleId(),
+            destBubbleId = dest.getBubbleId();
+            token = new IdempotencyToken(entityId, source.getBubbleId(), destBubbleId,
                                         clockSupplier.getAsLong(), UUID.randomUUID());
 
             // Check for duplicate migration
@@ -1078,19 +1098,24 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
                 return;
             }
             var forward = destAcked;
+            long latency = 0L;
             try {
                 if (forward) {
                     log.error("Error after the destination acknowledged entity {} (txn={}); completing as success",
                               entityId, txnId, error);
-                    if (prepareLogged) {
-                        // The COMMIT record may not have been written: queue it for a retry
+                    if (prepareLogged && !commitWritten) {
+                        // The COMMIT record was not written: queue it for a retry
                         recordUnresolvedWal.accept(
                         new PendingWal(txnId, entityId, TransactionState.MigrationPhase.COMMIT, ""));
                     }
+                    latency = recordSuccessOnce();
                 } else {
                     log.error("Error during migration of entity {} (txn={}); the lock is released and the outcome reported",
                               entityId, txnId, error);
-                    if (removeAttempted) {
+                    if (restoredToSource) {
+                        // The entity is back at the source: a throw after the restore is not a lost entity
+                        resolveHome();
+                    } else if (removeAttempted) {
                         // The removal may have happened, and the destination did not acknowledge: the entity may be
                         // in no bubble. Say so; MigrationRecovery asks the stores and settles it.
                         orphan("INTERNAL_ERROR: " + error);
@@ -1104,11 +1129,31 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
                           secondary.getMessage(), secondary);
             } finally {
                 if (forward) {
-                    succeedAndUnlock(0L);
+                    succeedAndUnlock(latency);
                 } else {
                     failAndUnlock("INTERNAL_ERROR");
                 }
             }
+        }
+
+        /**
+         * Count the success once, from the transaction start: the path of a migration that finished normally and the
+         * path after an Error both come here, and the second does nothing if the first ran to the end. Returns the
+         * latency (0 when the clock or the sink failed).
+         */
+        private long recordSuccessOnce() {
+            long latency = 0L;
+            try {
+                latency = clockSupplier.getAsLong() - txnStartTime;
+                if (!successRecorded) {
+                    recordSuccess.accept(latency);
+                    successRecorded = true;
+                }
+            } catch (RuntimeException e) {
+                log.error("Success metrics failed for entity {} (txn={}); completing as success: {}",
+                          entityId, txnId, e.getMessage(), e);
+            }
+            return latency;
         }
 
         /**
@@ -1308,6 +1353,7 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
             } else {
                 // Entity is home: resolve the PREPARE exactly as a successful abort() does, so recovery
                 // does not roll back an entity that is already at the source.
+                restoredToSource = true;
                 resolveHome();
             }
         }
@@ -1321,6 +1367,7 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
             if (!prepareLogged) {
                 return;
             }
+            homeResolved = true;
             writeWal(TransactionState.MigrationPhase.ABORT, "", () -> walRecordAbort.accept(txnId));
         }
 
@@ -1514,29 +1561,24 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
             // it by asking the stores (Luciferase-jv5rh).
             try {
                 walRecordCommit.accept(txnId);
+                commitWritten = true;
             } catch (RuntimeException first) {
                 try {
                     walRecordCommit.accept(txnId);
+                    commitWritten = true;
                 } catch (RuntimeException e) {
                     log.error("WAL COMMIT record failed twice for entity {} (txn={}); the destination holds the "
                               + "entity and the PREPARE stays open, completing as success: {}",
                               entityId, txnId, e.getMessage(), e);
                     recordUnresolvedWal.accept(new PendingWal(txnId, entityId,
                                                               TransactionState.MigrationPhase.COMMIT, ""));
+                    commitWritten = true;  // queued: the pending record writes it
                 }
             }
 
             // Luciferase-0frcy.32: measure end-to-end (PREPARE→COMMIT) latency from the transaction
             // start, not the COMMIT-phase start, otherwise the PREPARE half is silently excluded.
-            long totalLatency = 0L;
-            try {
-                totalLatency = clockSupplier.getAsLong() - txnStartTime;
-                recordSuccess.accept(totalLatency);
-            } catch (RuntimeException e) {
-                log.error("Success metrics failed for entity {} (txn={}); completing as success: {}",
-                          entityId, txnId, e.getMessage(), e);
-            }
-            succeedAndUnlock(totalLatency);
+            succeedAndUnlock(recordSuccessOnce());
         }
 
         /**
@@ -1595,6 +1637,7 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
                     log.debug("ABORT: Restored entity {} to source {} with epoch {} (txn={}, position={})",
                               entityId, source.getBubbleId(), snapshot.epoch(), txnId, snapshot.position());
                     // Luciferase-0frcy.30: ABORT means "the entity is back at the source".
+                    restoredToSource = true;
                     resolveHome();
                 }
 
@@ -1632,28 +1675,16 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
             // Luciferase-2yer2: the (entity, source, dest) key guards a migration while it is in flight.
             // Release it on success, before the lock, so a legitimate later migration of the same entity
             // between the same pair (A->B, B->A, A->B) is not rejected until the token expires.
-            // A failing release must not skip the unlock or the result (Luciferase-icedt).
+            // A failing release must not skip the unlock or the result (Luciferase-icedt). Luciferase-jv5rh:
+            // that holds for an Error too, so the unlock and the result run in a finally.
             try {
                 if (token != null) {
                     dedup.removeMigration(token);
                 }
             } catch (RuntimeException e) {
                 log.error("Idempotency key release failed for entity {}: {}", entityId, e.getMessage(), e);
-            }
-            // Luciferase-zwyf2: guarantee the result future is completed even if unlock() throws
-            // (e.g. IllegalMonitorStateException when a PrimeMover continuation resumes on a
-            // different thread than the one that locked). The previous single try/catch swallowed
-            // the unlock exception and skipped decrementConcurrent + resultFuture.complete, hanging
-            // any caller blocked on migrate(...).get() forever.
-            try {
-                migrationLock.unlock();
-            } catch (Exception e) {
-                log.error("Error unlocking migration for entity {}: {}", entityId, e.getMessage(), e);
             } finally {
-                if (concurrentCounted) {
-                    decrementConcurrent.run();
-                }
-                resultFuture.complete(MigrationResult.success(entityId, dest.getBubbleId(), latency));
+                releaseAndComplete(MigrationResult.success(entityId, destBubbleId, latency));
             }
         }
 
@@ -1666,26 +1697,44 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
                 return;
             }
             completed = true;
-            // Luciferase-zwyf2: guarantee future completion even if unlock() throws (see
-            // succeedAndUnlock). Unlock in its own try; cleanup + completion run in finally so a
-            // blocked caller never hangs.
+            // Remove migration key to allow retry after failure; a failing release must not skip the unlock or the
+            // result, an Error included (Luciferase-jv5rh)
+            try {
+                if (token != null) {
+                    dedup.removeMigration(token);
+                }
+            } catch (RuntimeException e) {
+                log.error("Idempotency key release failed for entity {}: {}", entityId, e.getMessage(), e);
+            } finally {
+                releaseAndComplete(MigrationResult.failure(entityId, reason));
+            }
+        }
+
+        /**
+         * Release the entity lock, decrement the concurrency gauge and complete the future, each step in a finally
+         * of the one before, so a throw from any of them (an unlock on the wrong thread, a failing metrics sink, an
+         * Error) skips none of the others. The gauge flag is cleared before the decrement runs.
+         * <p>
+         * Luciferase-zwyf2: guarantee future completion even if unlock() throws (e.g.
+         * IllegalMonitorStateException when a PrimeMover continuation resumes on a different thread than the one
+         * that locked), or a blocked caller of migrate(...).get() hangs forever.
+         */
+        private void releaseAndComplete(MigrationResult result) {
             try {
                 migrationLock.unlock();
             } catch (Exception e) {
                 log.error("Error unlocking migration for entity {}: {}", entityId, e.getMessage(), e);
             } finally {
-                if (concurrentCounted) {
-                    decrementConcurrent.run();
-                }
-                // Remove migration key to allow retry after failure
                 try {
-                    if (token != null) {
-                        dedup.removeMigration(token);
+                    if (concurrentCounted) {
+                        concurrentCounted = false;
+                        decrementConcurrent.run();
                     }
                 } catch (RuntimeException e) {
-                    log.error("Idempotency key release failed for entity {}: {}", entityId, e.getMessage(), e);
+                    log.error("Concurrency gauge decrement failed for entity {}: {}", entityId, e.getMessage(), e);
+                } finally {
+                    resultFuture.complete(result);
                 }
-                resultFuture.complete(MigrationResult.failure(entityId, reason));
             }
         }
 

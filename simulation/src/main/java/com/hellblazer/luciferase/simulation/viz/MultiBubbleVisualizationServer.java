@@ -110,7 +110,8 @@ public class MultiBubbleVisualizationServer {
 
     /**
      * Create server with specified port and stream timer interval. The timer resends the latest frame to every client;
-     * a frame is also sent when it is published, so a long interval delays nothing but that resend.
+     * a frame is also sent when it is published, so for a producer that publishes frames a long interval delays only
+     * that resend. With no published frame the timer is the only sender, and the interval is the frame period.
      *
      * @param streamIntervalMs milliseconds between the stream timer's runs, at least 1
      */
@@ -344,7 +345,7 @@ public class MultiBubbleVisualizationServer {
      * Serializes every entity of the current bubbles now, on the calling thread, and makes that the
      * frame the stream sends. Call it from the thread that moves the entities, between ticks: the frame
      * then holds each entity exactly once, at its position at the end of that tick. Without a published
-     * frame the stream reads the bubbles from its own thread every 33 ms, which can catch a tick or a
+     * frame the stream reads the bubbles from its own thread once per stream interval (33 ms by default), which can catch a tick or a
      * topology change half done. The frame carries no tick number.
      *
      * @see #publishEntityFrame(long)
@@ -385,7 +386,7 @@ public class MultiBubbleVisualizationServer {
         var json = frameToJson(snapshot.bubbles(), tick);
         publishedFrame = new EntityFrame(++frameSequence, json);
         // Send it now, on the stream thread, so clients get frames at the publisher's pace. Left to the stream timer
-        // alone, a frame waits up to STREAM_INTERVAL_MS, and frames published 50 ms apart arrive 33 and 66 ms apart.
+        // alone, a frame waits up to the stream interval (33 ms by default), and frames published 50 ms apart arrive 33 and 66 ms apart.
         if (streaming.get()) {
             try {
                 scheduler.execute(this::broadcastEntities);
