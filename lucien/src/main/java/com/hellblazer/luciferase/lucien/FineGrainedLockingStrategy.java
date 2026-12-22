@@ -98,7 +98,10 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
     }
 
     /**
-     * Acquire read lock and return lock result for manual management
+     * Acquire a read lock for manual management. Every successful result, an optimistic one included, is to be given
+     * to {@link #releaseLock(LockResult)}: validating does not release it, and until it is released
+     * {@link #cleanupUnusedLocks} keeps the node's lock, so that {@link #validateOptimisticLock} is never answered by
+     * a replacement lock.
      */
     public LockResult acquireReadLock(long nodeIndex) {
         NodeLock nodeLock = pin(nodeIndex); // until releaseLock
@@ -106,29 +109,27 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
         if (config.isUseOptimisticReads() && config.getMode() == LockingConfig.LockingMode.OPTIMISTIC) {
             long stamp = nodeLock.tryOptimisticRead();
             if (stamp != 0) {
-                trackLockAcquisition(nodeIndex);
-                return LockResult.success(stamp, true);
+                return held(nodeIndex, nodeLock, stamp, true, false);
             }
         }
 
         try {
             long stamp = nodeLock.tryReadLock(config.getLockTimeoutMs(), TimeUnit.MILLISECONDS);
             if (stamp == 0) {
-                unpin(nodeIndex);
+                unpin(nodeLock);
                 return LockResult.failure(new RuntimeException("Failed to acquire read lock"));
             }
 
-            trackLockAcquisition(nodeIndex);
-            return LockResult.success(stamp, false);
+            return held(nodeIndex, nodeLock, stamp, false, false);
 
         } catch (Exception e) {
-            unpin(nodeIndex);
+            unpin(nodeLock);
             return LockResult.failure(e);
         }
     }
 
     /**
-     * Acquire write lock and return lock result for manual management
+     * Acquire a write lock for manual management; give a successful result to {@link #releaseLock(LockResult)}
      */
     public LockResult acquireWriteLock(long nodeIndex) {
         NodeLock nodeLock = pin(nodeIndex); // until releaseLock
@@ -136,15 +137,14 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
         try {
             long stamp = nodeLock.tryWriteLock(config.getLockTimeoutMs(), TimeUnit.MILLISECONDS);
             if (stamp == 0) {
-                unpin(nodeIndex);
+                unpin(nodeLock);
                 return LockResult.failure(new RuntimeException("Failed to acquire write lock"));
             }
 
-            trackLockAcquisition(nodeIndex);
-            return LockResult.success(stamp, false);
+            return held(nodeIndex, nodeLock, stamp, false, true);
 
         } catch (Exception e) {
-            unpin(nodeIndex);
+            unpin(nodeLock);
             return LockResult.failure(e);
         }
     }
@@ -188,14 +188,16 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
     }
 
     /**
-     * Execute a read operation with appropriate locking
+     * Execute a read operation with appropriate locking. Acquiring the lock is retried; the operation is not, and what it
+     * throws propagates unchanged. An optimistic read that a writer overtook is run again under the read lock.
      */
     public <T> T executeRead(long nodeIndex, Supplier<T> operation) {
         return executeRead(nodeIndex, operation, config.getMaxRetries());
     }
 
     /**
-     * Execute a write operation with write locking
+     * Execute a write operation with write locking. Acquiring the lock is retried; the operation is not, and what it
+     * throws propagates unchanged.
      */
     public <T> T executeWrite(long nodeIndex, Supplier<T> operation) {
         return executeWrite(nodeIndex, operation, config.getMaxRetries());
@@ -220,26 +222,55 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
     }
 
     /**
-     * Release a manually acquired lock
+     * Release a manually acquired lock. A result is released once: releasing it again, or releasing a failed result,
+     * does nothing.
+     *
+     * @throws IllegalArgumentException if the result was not handed out by {@code acquireReadLock} or
+     *                                  {@code acquireWriteLock}
      */
-    public void releaseLock(long nodeIndex, long stamp, boolean isOptimistic, boolean isWrite) {
-        NodeLock nodeLock = nodeLocks.get(nodeIndex);
-        if (nodeLock == null) {
+    public void releaseLock(LockResult result) {
+        if (!result.success) {
             return;
         }
-
-        try {
-            if (isOptimistic) {
-                // Optimistic locks are automatically released, just validate
-                nodeLock.validate(stamp);
-            } else if (isWrite) {
-                nodeLock.unlockWrite(stamp);
+        var nodeLock = result.nodeLock;
+        if (nodeLock == null) {
+            throw new IllegalArgumentException("Not a lock this strategy handed out");
+        }
+        if (!nodeLock.held.remove(result)) {
+            return;
+        }
+        if (!result.isOptimistic) { // an optimistic read holds nothing but its pin
+            if (result.isWrite) {
+                nodeLock.unlockWrite(result.stamp);
             } else {
-                nodeLock.unlockRead(stamp);
+                nodeLock.unlockRead(result.stamp);
             }
-        } finally {
-            releaseLockTracking(nodeIndex);
-            unpin(nodeIndex);
+        }
+        releaseLockTracking(result.nodeIndex);
+        unpin(nodeLock);
+    }
+
+    /**
+     * Release a manually acquired lock, named by its stamp. Releases one outstanding acquisition that matches all four
+     * arguments. It cannot tell apart two holders that were given the same stamp, as optimistic readers are; use
+     * {@link #releaseLock(LockResult)} for that.
+     *
+     * @throws IllegalMonitorStateException if a read or write lock is named that nobody holds; nothing changes. A
+     *                                      release of an optimistic read that nobody holds does nothing.
+     */
+    public void releaseLock(long nodeIndex, long stamp, boolean isOptimistic, boolean isWrite) {
+        var nodeLock = nodeLocks.get(nodeIndex);
+        if (nodeLock != null) {
+            for (var result : nodeLock.held) {
+                if (result.stamp == stamp && result.isOptimistic == isOptimistic
+                && (isOptimistic || result.isWrite == isWrite)) {
+                    releaseLock(result);
+                    return;
+                }
+            }
+        }
+        if (!isOptimistic) {
+            throw new IllegalMonitorStateException("No such lock is held on node " + nodeIndex);
         }
     }
 
@@ -290,14 +321,14 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
         } finally {
             // Release locks in reverse order
             for (int i = acquiredLocks.size() - 1; i >= 0; i--) {
-                LockResult result = acquiredLocks.get(i);
-                Long index = sortedIndices.get(i);
-                releaseLock(index, result.getStamp(), result.isOptimistic(), true);
+                releaseLock(acquiredLocks.get(i));
             }
         }
     }
 
-    private <T> T executeRead(long nodeIndex, Supplier<T> operation, int retriesLeft) {
+    // In both, only the acquisition is retried: the operation runs under one hold, and what it throws comes out as is.
+
+    private <T> T executeRead(long nodeIndex, Supplier<T> operation, int retries) {
         NodeLock nodeLock = pin(nodeIndex);
         try {
 
@@ -313,67 +344,58 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
                 }
             }
 
-            // Use read lock
-            long stamp = 0;
+            long stamp = acquire(nodeIndex, "read", retries,
+                                 () -> nodeLock.tryReadLock(config.getLockTimeoutMs(), TimeUnit.MILLISECONDS));
             try {
-                stamp = nodeLock.tryReadLock(config.getLockTimeoutMs(), TimeUnit.MILLISECONDS);
-                if (stamp == 0) {
-                    throw new RuntimeException("Failed to acquire read lock for node " + nodeIndex);
-                }
-
                 trackLockAcquisition(nodeIndex);
                 return operation.get();
-
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new RuntimeException("Interrupted while acquiring read lock", e);
-            } catch (Exception e) {
-                if (retriesLeft > 0) {
-                    return executeRead(nodeIndex, operation, retriesLeft - 1);
-                }
-                throw new RuntimeException("Read operation failed after retries", e);
             } finally {
-                if (stamp != 0) {
-                    nodeLock.unlockRead(stamp);
-                    releaseLockTracking(nodeIndex);
-                }
+                nodeLock.unlockRead(stamp);
+                releaseLockTracking(nodeIndex);
             }
         } finally {
-            unpin(nodeIndex);
+            unpin(nodeLock);
         }
     }
 
-    private <T> T executeWrite(long nodeIndex, Supplier<T> operation, int retriesLeft) {
+    private <T> T executeWrite(long nodeIndex, Supplier<T> operation, int retries) {
         NodeLock nodeLock = pin(nodeIndex);
         try {
-            long stamp = 0;
-
+            long stamp = acquire(nodeIndex, "write", retries,
+                                 () -> nodeLock.tryWriteLock(config.getLockTimeoutMs(), TimeUnit.MILLISECONDS));
             try {
-                stamp = nodeLock.tryWriteLock(config.getLockTimeoutMs(), TimeUnit.MILLISECONDS);
-                if (stamp == 0) {
-                    throw new RuntimeException("Failed to acquire write lock for node " + nodeIndex);
-                }
-
                 trackLockAcquisition(nodeIndex);
                 return operation.get();
-
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new RuntimeException("Interrupted while acquiring write lock", e);
-            } catch (Exception e) {
-                if (retriesLeft > 0) {
-                    return executeWrite(nodeIndex, operation, retriesLeft - 1);
-                }
-                throw new RuntimeException("Write operation failed after retries", e);
             } finally {
-                if (stamp != 0) {
-                    nodeLock.unlockWrite(stamp);
-                    releaseLockTracking(nodeIndex);
-                }
+                nodeLock.unlockWrite(stamp);
+                releaseLockTracking(nodeIndex);
             }
         } finally {
-            unpin(nodeIndex);
+            unpin(nodeLock);
         }
+    }
+
+    /** A stamp from {@code attempt}, which is made once and then up to {@code retries} more times. */
+    private static long acquire(long nodeIndex, String mode, int retries, Acquisition attempt) {
+        try {
+            for (var i = 0; i <= retries; i++) {
+                var stamp = attempt.tryAcquire();
+                if (stamp != 0) {
+                    return stamp;
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("Interrupted while acquiring " + mode + " lock", e);
+        }
+        throw new RuntimeException("Failed to acquire " + mode + " lock for node " + nodeIndex);
+    }
+
+    private LockResult held(long nodeIndex, NodeLock nodeLock, long stamp, boolean isOptimistic, boolean isWrite) {
+        var result = new LockResult(nodeIndex, nodeLock, stamp, isOptimistic, isWrite);
+        nodeLock.held.add(result);
+        trackLockAcquisition(nodeIndex);
+        return result;
     }
 
     /**
@@ -392,11 +414,8 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
         }
     }
 
-    private void unpin(long nodeIndex) {
-        var lock = nodeLocks.get(nodeIndex);
-        if (lock != null) {
-            lock.pins.getAndUpdate(pins -> pins > 0 ? pins - 1 : pins);
-        }
+    private static void unpin(NodeLock lock) {
+        lock.pins.decrementAndGet();
     }
 
     private void releaseLockTracking(long nodeIndex) {
@@ -409,6 +428,12 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
         if (config.isEnableDeadlockDetection()) {
             heldLocks.get().add(nodeIndex);
         }
+    }
+
+    /** One bounded attempt at a stamp, zero if the lock could not be had. */
+    @FunctionalInterface
+    private interface Acquisition {
+        long tryAcquire() throws InterruptedException;
     }
 
     /**
@@ -478,6 +503,7 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
      * Node-specific lock wrapper
      */
     private static class NodeLock {
+        private final    java.util.Set<LockResult> held = ConcurrentHashMap.newKeySet(); // manual acquisitions
         private final    StampedLock   stampedLock    = new StampedLock();
         private final    ReadWriteLock readWriteLock  = new ReentrantReadWriteLock();
         private final    Clock         clock;
@@ -582,12 +608,29 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
         private final long      stamp;
         private final boolean   isOptimistic;
         private final Exception error;
+        // what was taken, for releaseLock; null unless the strategy handed the result out
+        private final NodeLock  nodeLock;
+        private final long      nodeIndex;
+        private final boolean   isWrite;
 
         private LockResult(boolean success, long stamp, boolean isOptimistic, Exception error) {
             this.success = success;
             this.stamp = stamp;
             this.isOptimistic = isOptimistic;
             this.error = error;
+            this.nodeLock = null;
+            this.nodeIndex = 0;
+            this.isWrite = false;
+        }
+
+        private LockResult(long nodeIndex, NodeLock nodeLock, long stamp, boolean isOptimistic, boolean isWrite) {
+            this.success = true;
+            this.stamp = stamp;
+            this.isOptimistic = isOptimistic;
+            this.error = null;
+            this.nodeLock = nodeLock;
+            this.nodeIndex = nodeIndex;
+            this.isWrite = isWrite;
         }
 
         public static LockResult failure(Exception error) {
