@@ -77,10 +77,6 @@ class NoRawSystemTimeGuardTest {
         ALLOWED.put("common/com/hellblazer/luciferase/common/time/Clock.java", 3);
         // lucien: remaining conversion tracked by Luciferase-mt7hi. Lower an entry as a file is converted; delete it at 0.
         ALLOWED.put("lucien/com/hellblazer/luciferase/lucien/FrameManager.java", 2);
-        ALLOWED.put("lucien/com/hellblazer/luciferase/lucien/forest/TreeMetadata.java", 1);
-        ALLOWED.put("lucien/com/hellblazer/luciferase/lucien/forest/TreeNode.java", 6);
-        ALLOWED.put("lucien/com/hellblazer/luciferase/lucien/forest/TreeLocation.java", 2);
-        ALLOWED.put("lucien/com/hellblazer/luciferase/lucien/forest/DynamicForestManager.java", 3);
         ALLOWED.put("lucien/com/hellblazer/luciferase/lucien/occlusion/DsocController.java", 1);
         ALLOWED.put("lucien/com/hellblazer/luciferase/lucien/balancing/DefaultParallelBalancer.java", 2);
         ALLOWED.put("lucien/com/hellblazer/luciferase/lucien/balancing/ButterflyViolationAggregator.java", 2);

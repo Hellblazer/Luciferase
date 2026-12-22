@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
@@ -78,6 +79,9 @@ public class TreeNode<Key extends SpatialKey<Key>, ID extends EntityID, Content>
     private final AtomicLong nodeCount;
     private volatile long lastUpdateTime;
 
+    /** Time source for {@link #lastUpdateTime} */
+    private final Clock clock;
+
     // ========== Hierarchy Fields (Phase 1 - Tetrahedral Forest Enhancement) ==========
 
     /** TreeBounds defining the spatial region covered by this tree (AABB or tetrahedral) */
@@ -107,6 +111,18 @@ public class TreeNode<Key extends SpatialKey<Key>, ID extends EntityID, Content>
      * @param spatialIndex the spatial index to wrap
      */
     public TreeNode(String treeId, AbstractSpatialIndex<Key, ID, Content> spatialIndex) {
+        this(treeId, spatialIndex, Clock.system());
+    }
+
+    /**
+     * Create a new TreeNode wrapping a spatial index.
+     *
+     * @param treeId       unique identifier for this tree
+     * @param spatialIndex the spatial index to wrap
+     * @param clock        time source for the last update time
+     */
+    public TreeNode(String treeId, AbstractSpatialIndex<Key, ID, Content> spatialIndex, Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "Clock cannot be null");
         this.treeId = Objects.requireNonNull(treeId, "Tree ID cannot be null");
         this.spatialIndex = Objects.requireNonNull(spatialIndex, "Spatial index cannot be null");
         this.neighbors = ConcurrentHashMap.newKeySet();
@@ -114,7 +130,7 @@ public class TreeNode<Key extends SpatialKey<Key>, ID extends EntityID, Content>
         this.entityCount = new AtomicInteger(0);
         this.maxDepth = new AtomicInteger(0);
         this.nodeCount = new AtomicLong(0);
-        this.lastUpdateTime = System.currentTimeMillis();
+        this.lastUpdateTime = clock.currentTimeMillis();
 
         // Initialize global bounds as null to indicate no entities yet
         this.globalBounds = null;
@@ -189,7 +205,7 @@ public class TreeNode<Key extends SpatialKey<Key>, ID extends EntityID, Content>
                 
                 globalBounds = new EntityBounds(newMin, newMax);
             }
-            lastUpdateTime = System.currentTimeMillis();
+            lastUpdateTime = clock.currentTimeMillis();
         }
     }
     
@@ -287,7 +303,7 @@ public class TreeNode<Key extends SpatialKey<Key>, ID extends EntityID, Content>
      */
     public void updateEntityCount(int count) {
         entityCount.set(count);
-        lastUpdateTime = System.currentTimeMillis();
+        lastUpdateTime = clock.currentTimeMillis();
     }
     
     /**
@@ -297,7 +313,7 @@ public class TreeNode<Key extends SpatialKey<Key>, ID extends EntityID, Content>
      */
     public void updateMaxDepth(int depth) {
         maxDepth.set(depth);
-        lastUpdateTime = System.currentTimeMillis();
+        lastUpdateTime = clock.currentTimeMillis();
     }
     
     /**
@@ -307,7 +323,7 @@ public class TreeNode<Key extends SpatialKey<Key>, ID extends EntityID, Content>
      */
     public void updateNodeCount(long count) {
         nodeCount.set(count);
-        lastUpdateTime = System.currentTimeMillis();
+        lastUpdateTime = clock.currentTimeMillis();
     }
     
     /**
@@ -378,7 +394,7 @@ public class TreeNode<Key extends SpatialKey<Key>, ID extends EntityID, Content>
             
             // Max depth would need to be tracked separately as it's not exposed
             
-            lastUpdateTime = System.currentTimeMillis();
+            lastUpdateTime = clock.currentTimeMillis();
             
             log.debug("Refreshed statistics for tree {}: entities={}, depth={}, nodes={}", 
                      treeId, currentEntityCount, maxDepth.get(), nodeCount.get());

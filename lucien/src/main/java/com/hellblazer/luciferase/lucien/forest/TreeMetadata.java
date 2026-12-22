@@ -1,5 +1,6 @@
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.HashMap;
@@ -150,7 +151,9 @@ public class TreeMetadata {
      */
     public static class Builder {
         private String name;
-        private Instant creationTimestamp = Instant.now();
+        private Instant creationTimestamp;
+        private boolean timestampSet;
+        private Clock clock = Clock.system();
         private TreeType treeType;
         private final Map<String, Object> properties = new HashMap<>();
         
@@ -176,6 +179,18 @@ public class TreeMetadata {
          */
         public Builder creationTimestamp(Instant timestamp) {
             this.creationTimestamp = timestamp;
+            this.timestampSet = true;
+            return this;
+        }
+
+        /**
+         * Sets the time source for the creation timestamp of a tree that is not given one
+         *
+         * @param clock the clock read by {@link #build()}
+         * @return this builder
+         */
+        public Builder clock(Clock clock) {
+            this.clock = Objects.requireNonNull(clock, "Clock cannot be null");
             return this;
         }
         
@@ -221,6 +236,9 @@ public class TreeMetadata {
          * @throws NullPointerException if required fields are null
          */
         public TreeMetadata build() {
+            if (!timestampSet) {
+                creationTimestamp = Instant.ofEpochMilli(clock.currentTimeMillis());
+            }
             return new TreeMetadata(this);
         }
     }

@@ -215,7 +215,6 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     private final AtomicInteger subdivisionCount;
     private final AtomicInteger mergeCount;
     private volatile boolean adaptationEnabled = true;
-    private volatile Clock clock = Clock.system();
 
     // Phase 3: Event system
     private final String forestId;
@@ -332,7 +331,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         if (eventBounds == null && node != null && node.getGlobalBounds() != null) {
             eventBounds = new CubicBounds(node.getGlobalBounds());
         }
-        emitEvent(new ForestEvent.TreeAdded(clock.currentTimeMillis(), forestId, treeId, eventBounds,
+        emitEvent(new ForestEvent.TreeAdded(clock().currentTimeMillis(), forestId, treeId, eventBounds,
                                             RegionShape.of(spatialIndex), null));
         return treeId;
     }
@@ -375,7 +374,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                 }
             }
 
-            var region = new DensityRegion<ID>(treeId, bounds, clock);
+            var region = new DensityRegion<ID>(treeId, bounds, clock());
             densityRegions.put(treeId, region);
         }
 
@@ -390,7 +389,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             // clear the tree's server assignment on TreeRemoved — without this emission handleTreeRemoved
             // is dead code and a standalone removeTree leaks the assignment. mergeTrees deliberately uses
             // removeTreeInternal (no emit) so a merge announces source removal exactly once via TreesMerged.
-            emitEvent(new ForestEvent.TreeRemoved(clock.currentTimeMillis(), forestId, treeId));
+            emitEvent(new ForestEvent.TreeRemoved(clock().currentTimeMillis(), forestId, treeId));
         }
         return removed;
     }
@@ -677,7 +676,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             .collect(Collectors.toList());
 
         emitEvent(new ForestEvent.TreeSubdivided(
-            clock.currentTimeMillis(),
+            clock().currentTimeMillis(),
             forestId,
             parent.getTreeId(),
             childIds,
@@ -1041,11 +1040,12 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         var parentMetadata = parentTree.getMetadata("metadata");
         var childMetadata = TreeMetadata.builder()
             .name("SubTree")
+            .clock(clock())
             .treeType(bounds instanceof TetrahedralBounds ?
                      TreeMetadata.TreeType.TETREE : TreeMetadata.TreeType.OCTREE)
             .property("parentId", parentTree.getTreeId())
             .property("childIndex", childIndex)
-            .property("subdivisionTime", clock.currentTimeMillis())
+            .property("subdivisionTime", clock().currentTimeMillis())
             .build();
 
         // Add to forest
@@ -1064,7 +1064,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
 
         // Emit TreeAdded event
         emitEvent(new ForestEvent.TreeAdded(
-            clock.currentTimeMillis(),
+            clock().currentTimeMillis(),
             forestId,
             childId,
             bounds,
@@ -1365,11 +1365,12 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         // Use simple naming - the hash-based ID will ensure uniqueness
         var childMetadata = TreeMetadata.builder()
             .name("SubTree")
+            .clock(clock())
             .treeType(parentMetadata instanceof TreeMetadata ? 
                      ((TreeMetadata)parentMetadata).getTreeType() : TreeMetadata.TreeType.OCTREE)
             .property("parentId", parentTree.getTreeId())
             .property("childIndex", childIndex)
-            .property("subdivisionTime", clock.currentTimeMillis())
+            .property("subdivisionTime", clock().currentTimeMillis())
             .build();
         
         // Add to forest
@@ -1385,7 +1386,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
 
         // Emit TreeAdded event
         emitEvent(new ForestEvent.TreeAdded(
-            clock.currentTimeMillis(),
+            clock().currentTimeMillis(),
             forestId,
             childId,
             cubicBounds,
@@ -1534,10 +1535,11 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         // Use simple naming - the hash-based ID will ensure uniqueness
         var mergedMetadata = TreeMetadata.builder()
             .name("MergedTree")
+            .clock(clock())
             .treeType(tree1.getSpatialIndex() instanceof Octree ? 
                      TreeMetadata.TreeType.OCTREE : TreeMetadata.TreeType.TETREE)
             .property("mergedFrom", Arrays.asList(tree1.getTreeId(), tree2.getTreeId()))
-            .property("mergeTime", clock.currentTimeMillis())
+            .property("mergeTime", clock().currentTimeMillis())
             .build();
         
         var mergedId = addTreeInternal(mergedIndex, mergedMetadata);
@@ -1553,7 +1555,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         // (ForestToTumblerBridge) clear the source assignments and assign the merged tree on this event —
         // without it, handleTreesMerged is dead code and source server assignments leak. Emitted BEFORE
         // removeTree so the source trees are still reachable (getTree) for any listener that inspects them.
-        emitEvent(new ForestEvent.TreesMerged(clock.currentTimeMillis(), forestId,
+        emitEvent(new ForestEvent.TreesMerged(clock().currentTimeMillis(), forestId,
                                               Arrays.asList(tree1.getTreeId(), tree2.getTreeId()), mergedId));
 
         // Remove original trees WITHOUT emitting TreeRemoved — the TreesMerged event above is the single
@@ -1621,13 +1623,6 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         log.info("Adaptation {} for forest", enabled ? "enabled" : "disabled");
     }
 
-    /**
-     * Inject a clock for deterministic time control in tests.
-     */
-    public void setClock(Clock clock) {
-        this.clock = Objects.requireNonNull(clock);
-    }
-    
     /**
      * Shutdown the adaptive forest
      */
