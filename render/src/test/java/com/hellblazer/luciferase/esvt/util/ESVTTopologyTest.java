@@ -78,10 +78,56 @@ class ESVTTopologyTest {
     }
 
     @Test
-    void testFace0HasOctahedralChildren() {
-        var children = ESVTTopology.getChildrenAtFace(0);
-        assertArrayEquals(new int[]{4, 5, 6, 7}, children,
-            "Face 0 (opposite v0) should have octahedral children");
+    void testChildrenAtFaceMatchTheChildGeometry() {
+        for (int type = 0; type < 6; type++) {
+            var parent = new float[12];
+            ESVTChildGeometry.rootVertices(type, parent);
+            for (int face = 0; face < 4; face++) {
+                // a child lies on the face when three of its vertices are in the plane of the parent's other three
+                var expected = new ArrayList<Integer>();
+                var indices = new ArrayList<Byte>();
+                for (int bey = 0; bey < 8; bey++) {
+                    var child = new float[12];
+                    var index = TetreeConnectivity.BEY_NUMBER_TO_INDEX[type][bey];
+                    ESVTChildGeometry.childVertices(parent, index, type, child);
+                    var onFace = 0;
+                    for (int i = 0; i < 4; i++) {
+                        if (inFacePlane(parent, face, child, i)) {
+                            onFace++;
+                        }
+                    }
+                    if (onFace == 3) {
+                        expected.add(bey);
+                        indices.add(index);
+                    }
+                }
+                var where = "type " + type + ", face " + face;
+                assertArrayEquals(expected.stream().mapToInt(Integer::intValue).toArray(),
+                                  ESVTTopology.getChildrenAtFace(face), where);
+                // and they are the children lucien's table names for this type, which is in Morton order
+                assertEquals(java.util.Arrays.toString(TetreeConnectivity.getChildrenAtFace((byte) type, face)),
+                             indices.stream().sorted().toList().toString(), where);
+            }
+        }
+    }
+
+    /** Whether vertex {@code i} of the child is in the plane of the parent's face opposite vertex {@code face}. */
+    private static boolean inFacePlane(float[] parent, int face, float[] child, int i) {
+        var corner = new javax.vecmath.Point3f[3];
+        for (int v = 0, n = 0; v < 4; v++) {
+            if (v != face) {
+                corner[n++] = new javax.vecmath.Point3f(parent[3 * v], parent[3 * v + 1], parent[3 * v + 2]);
+            }
+        }
+        var a = new javax.vecmath.Vector3f();
+        a.sub(corner[1], corner[0]);
+        var b = new javax.vecmath.Vector3f();
+        b.sub(corner[2], corner[0]);
+        var normal = new javax.vecmath.Vector3f();
+        normal.cross(a, b);
+        var toVertex = new javax.vecmath.Vector3f(child[3 * i], child[3 * i + 1], child[3 * i + 2]);
+        toVertex.sub(corner[0]);
+        return Math.abs(normal.dot(toVertex)) < 1e-6f * normal.length();
     }
 
     @ParameterizedTest

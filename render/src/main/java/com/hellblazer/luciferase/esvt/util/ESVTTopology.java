@@ -63,23 +63,18 @@ public final class ESVTTopology {
     public static final int VERTICES_PER_TET = 4;
 
     /**
-     * Children touching each face: [faceIndex] -> array of 4 child indices.
-     *
-     * <p><b>Type-INVARIANT / illustrative only (Luciferase-d5o9).</b> This is the Bey type-0 children-at-face
-     * set and is NOT the authoritative table. The real children-at-face is PER-TYPE:
-     * {@code TetreeConnectivity.CHILDREN_AT_FACE[type][face]} (t8code {@code t8_dtet_face_child_id_by_type},
-     * corrected by Luciferase-koaw). The live ESVT traversal does not read this constant: both CPU and GPU
-     * paths use the all-8 Morton min-t scan (iterate Morton children 0..7 directly, track global bestT,
-     * return after stack exhaustion) — see {@link com.hellblazer.luciferase.esvt.traversal.ESVTTraversal}
-     * and {@code esvt_ray_traversal.cl} (Luciferase-jk5tk).
-     * {@code ESVTTopology} has no production caller (test-only utility); this constant is retained for
-     * illustration and its own tests. Do NOT use it as a children-at-face source of truth.
+     * The children lying on each face of their parent: [faceIndex] -&gt; four child indices in Bey order, as in
+     * {@link #SIBLING_FACE_SHARING}. Face i is opposite vertex i. Each face is covered by the three corner children at
+     * its vertices and one octahedral child, the same in Bey order for all six types. In Morton order the indices
+     * differ by type; {@code TetreeConnectivity.CHILDREN_AT_FACE[type][face]} is the table in that order.
+     * <p>
+     * The live ESVT traversal reads neither: CPU and GPU scan all eight children.
      */
     public static final int[][] CHILDREN_AT_FACE = {
-        {4, 5, 6, 7},  // Face 0: opposite v0, includes all octahedral children
-        {2, 3, 6, 7},  // Face 1: opposite v1
-        {1, 3, 5, 7},  // Face 2: opposite v2
-        {1, 2, 4, 5}   // Face 3: opposite v3
+        {1, 2, 3, 7},  // Face 0: opposite v0
+        {0, 2, 3, 6},  // Face 1: opposite v1
+        {0, 1, 3, 4},  // Face 2: opposite v2
+        {0, 1, 2, 5}   // Face 3: opposite v3
     };
 
     /**
@@ -173,10 +168,10 @@ public final class ESVTTopology {
     }
 
     /**
-     * Get children that touch a specific face.
+     * Get the children lying on a face of their parent.
      *
      * @param faceIndex face index (0-3)
-     * @return array of child indices touching this face
+     * @return their indices in Bey order, see {@link #CHILDREN_AT_FACE}
      */
     public static int[] getChildrenAtFace(int faceIndex) {
         if (faceIndex < 0 || faceIndex >= FACES_PER_TET) {
