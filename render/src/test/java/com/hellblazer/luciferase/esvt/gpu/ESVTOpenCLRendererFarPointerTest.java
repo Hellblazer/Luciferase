@@ -21,6 +21,7 @@ import com.hellblazer.luciferase.esvt.core.ESVTNodeUnified;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -301,10 +302,7 @@ class ESVTOpenCLRendererFarPointerTest {
     @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true",
             disabledReason = "GPU test requires a real OpenCL device — set RUN_GPU_TESTS=true")
     void farPointerTree_gpuRendersWithoutThrowing() {
-        if (!ESVTOpenCLRenderer.isOpenCLAvailable()) {
-            System.out.println("OpenCL not available on this machine — skipping GPU far-pointer render test");
-            return;
-        }
+        assumeTrue(ESVTOpenCLRenderer.isOpenCLAvailable(), "no OpenCL device");
 
         // Use a non-degenerate 6-node tree (far node at index 2, children at 5, farPointers[0]=3)
         // to avoid the root-only coincidence where relative == absolute.

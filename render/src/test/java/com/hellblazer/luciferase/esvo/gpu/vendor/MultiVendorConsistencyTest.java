@@ -32,6 +32,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.AfterEach;
 
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -120,10 +121,7 @@ class MultiVendorConsistencyTest {
     @DisplayName("Detected vendor kernel produces valid output")
     void testDetectedVendorKernelOutput() {
         var detector = GPUVendorDetector.getInstance();
-        if (!detector.getCapabilities().isValid()) {
-            System.out.println("No GPU detected - skipping test");
-            return;
-        }
+        assumeTrue(detector.getCapabilities().isValid(), "no GPU detected");
 
         var renderer = createRendererForVendor(detector.getVendor());
 
@@ -138,10 +136,7 @@ class MultiVendorConsistencyTest {
     @DisplayName("Vendor workarounds maintain kernel correctness")
     void testVendorWorkaroundsMaintainCorrectness() {
         var detector = GPUVendorDetector.getInstance();
-        if (!detector.getCapabilities().isValid()) {
-            System.out.println("No GPU detected - skipping test");
-            return;
-        }
+        assumeTrue(detector.getCapabilities().isValid(), "no GPU detected");
 
         var vendor = detector.getVendor();
         var config = VendorKernelConfig.forVendor(vendor);
@@ -169,10 +164,7 @@ class MultiVendorConsistencyTest {
     @DisplayName("Upload performance is within acceptable range")
     void testUploadPerformanceConsistency() {
         var detector = GPUVendorDetector.getInstance();
-        if (!detector.getCapabilities().isValid()) {
-            System.out.println("No GPU detected - skipping test");
-            return;
-        }
+        assumeTrue(detector.getCapabilities().isValid(), "no GPU detected");
 
         var renderer = createRendererForVendor(detector.getVendor());
 
@@ -196,10 +188,7 @@ class MultiVendorConsistencyTest {
     @DisplayName("Detected vendor has sufficient memory for rendering")
     void testVendorMemorySufficiency() {
         var detector = GPUVendorDetector.getInstance();
-        if (!detector.getCapabilities().isValid()) {
-            System.out.println("No GPU detected - skipping test");
-            return;
-        }
+        assumeTrue(detector.getCapabilities().isValid(), "no GPU detected");
 
         var globalMemory = detector.getCapabilities().globalMemorySize();
         var localMemory = detector.getCapabilities().localMemorySize();
@@ -222,10 +211,7 @@ class MultiVendorConsistencyTest {
     @DisplayName("Ray intersection produces consistent results")
     void testRayIntersectionConsistency() {
         var detector = GPUVendorDetector.getInstance();
-        if (!detector.getCapabilities().isValid()) {
-            System.out.println("No GPU detected - skipping test");
-            return;
-        }
+        assumeTrue(detector.getCapabilities().isValid(), "no GPU detected");
 
         var renderer = createRendererForVendor(detector.getVendor());
 
@@ -242,10 +228,7 @@ class MultiVendorConsistencyTest {
     @DisplayName("DAG traversal depth is consistent")
     void testTraversalDepthConsistency() {
         var detector = GPUVendorDetector.getInstance();
-        if (!detector.getCapabilities().isValid()) {
-            System.out.println("No GPU detected - skipping test");
-            return;
-        }
+        assumeTrue(detector.getCapabilities().isValid(), "no GPU detected");
 
         var renderer = createRendererForVendor(detector.getVendor());
 
@@ -262,10 +245,7 @@ class MultiVendorConsistencyTest {
     @DisplayName("Atomic operations produce consistent results across vendors")
     void testAtomicOperationConsistency() {
         var detector = GPUVendorDetector.getInstance();
-        if (!detector.getCapabilities().isValid()) {
-            System.out.println("No GPU detected - skipping test");
-            return;
-        }
+        assumeTrue(detector.getCapabilities().isValid(), "no GPU detected");
 
         var renderer = createRendererForVendor(detector.getVendor());
 
@@ -282,10 +262,7 @@ class MultiVendorConsistencyTest {
     @DisplayName("Floating-point precision is within acceptable tolerance")
     void testPrecisionConsistency() {
         var detector = GPUVendorDetector.getInstance();
-        if (!detector.getCapabilities().isValid()) {
-            System.out.println("No GPU detected - skipping test");
-            return;
-        }
+        assumeTrue(detector.getCapabilities().isValid(), "no GPU detected");
 
         var renderer = createRendererForVendor(detector.getVendor());
 

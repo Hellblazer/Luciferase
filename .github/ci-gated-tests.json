@@ -252,11 +252,13 @@
    "disabled": 0,
    "enabled_if_env": 2,
    "requires_javafx": 0,
-   "assumes": 0,
+   "assumes": 2,
    "conditions": 0,
    "reasons": [
     "GPU test requires a real OpenCL device \u2014 set RUN_GPU_TESTS=true",
-    "GPU test requires a real OpenCL device \u2014 set RUN_GPU_TESTS=true; bead oceo6"
+    "no OpenCL device",
+    "GPU test requires a real OpenCL device \u2014 set RUN_GPU_TESTS=true; bead oceo6",
+    "no OpenCL device"
    ],
    "decision": "proposed: needs a device (OpenCL or OpenGL) or a vendor that GitHub runners lack. 2 @EnabledIfEnvironmentVariable gate(s) on individual tests: RUN_GPU_TESTS (2); a gated test skips unless that variable is set to the named value. The tests of the class that read no device carry no gate and run in CI. The maven.yml test jobs set none of these variables; gpu-shader-validation.yml sets RUN_GPU_TESTS=true for its Mesa steps (the gl-software group and ESVTGPUIntegrationTest only), and the vendor jobs of gpu-vendor-tests.yml are commented out. History: the CI guard came in under Luciferase-41a and the macOS fork crash that device probing causes under Luciferase-vkl96 (both closed)."
   },
@@ -448,10 +450,13 @@
    "disabled": 0,
    "enabled_if_env": 1,
    "requires_javafx": 0,
-   "assumes": 0,
+   "assumes": 3,
    "conditions": 0,
    "reasons": [
-    "GL 4.3 compute context required: run under the mesa-software-test CI job (LIBGL_ALWAYS_SOFTWARE=1, MESA_GL_VERSION_OVERRIDE=4.5, Xvfb) or RUN_GPU_TESTS=true on GL-4.3 hardware"
+    "GL 4.3 compute context required: run under the mesa-software-test CI job (LIBGL_ALWAYS_SOFTWARE=1, MESA_GL_VERSION_OVERRIDE=4.5, Xvfb) or RUN_GPU_TESTS=true on GL-4.3 hardware",
+    "no GPU",
+    "no GPU",
+    "no GPU"
    ],
    "decision": "proposed: needs a GL 4.3 compute context. The class carries @Tag(\"gl-software\") and @EnabledIfEnvironmentVariable(RUN_GPU_TESTS), so the mesa-software-test job (Xvfb, llvmpipe, MESA_GL_VERSION_OVERRIDE=4.5) runs it: 3 tests pass there (Docker luci-mesa:1, 2026-12-22). The old gate (skip when CI is set, DISPLAY is unset or the JVM is headless) kept it out of that job and every other; it is gone. When no context can be made the class goes through GLInitFailurePolicy: it fails on a Linux CI runner (the Mesa job installs xvfb and Mesa, and its executed-count guard is met by other classes, so a skip would pass unseen) and skips on macOS and off CI. The other jobs skip it through RUN_GPU_TESTS."
   },
@@ -603,10 +608,11 @@
    "disabled": 0,
    "enabled_if_env": 1,
    "requires_javafx": 0,
-   "assumes": 0,
+   "assumes": 1,
    "conditions": 0,
    "reasons": [
-    "GPU test requires a real OpenCL device \u2014 set RUN_GPU_TESTS=true"
+    "GPU test requires a real OpenCL device \u2014 set RUN_GPU_TESTS=true",
+    "no OpenCL device"
    ],
    "decision": "proposed: needs a device (OpenCL or OpenGL) or a vendor that GitHub runners lack. 1 @EnabledIfEnvironmentVariable gate(s) on individual tests: RUN_GPU_TESTS (1); a gated test skips unless that variable is set to the named value. The tests of the class that read no device carry no gate and run in CI. The maven.yml test jobs set none of these variables; gpu-shader-validation.yml sets RUN_GPU_TESTS=true for its Mesa steps (the gl-software group and ESVTGPUIntegrationTest only), and the vendor jobs of gpu-vendor-tests.yml are commented out. History: the CI guard came in under Luciferase-41a and the macOS fork crash that device probing causes under Luciferase-vkl96 (both closed)."
   },

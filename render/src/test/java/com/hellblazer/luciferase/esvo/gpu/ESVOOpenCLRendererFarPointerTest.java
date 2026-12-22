@@ -25,6 +25,7 @@ import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -308,10 +309,7 @@ class ESVOOpenCLRendererFarPointerTest {
             disabledReason = "GPU test requires a real OpenCL device — set RUN_GPU_TESTS=true")
     void farPointerOctree_gpuRendersWithoutThrowing() {
         // This test requires OpenCL — guard gracefully even inside the env-var gate
-        if (!ESVOOpenCLRenderer.isOpenCLAvailable()) {
-            System.out.println("OpenCL not available on this machine — skipping GPU far-pointer render test");
-            return;
-        }
+        assumeTrue(ESVOOpenCLRenderer.isOpenCLAvailable(), "no OpenCL device");
 
         var data = buildFarPointerOctree();
 
@@ -379,10 +377,7 @@ class ESVOOpenCLRendererFarPointerTest {
     @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true",
             disabledReason = "GPU test requires a real OpenCL device — set RUN_GPU_TESTS=true; bead oceo6")
     void nearAndFarNodeAtNonZeroIndex_gpuParity() {
-        if (!ESVOOpenCLRenderer.isOpenCLAvailable()) {
-            System.out.println("OpenCL not available — skipping nearAndFarNodeAtNonZeroIndex_gpuParity");
-            return;
-        }
+        assumeTrue(ESVOOpenCLRenderer.isOpenCLAvailable(), "no OpenCL device");
 
         var data = new ESVOOctreeData(1024);
 

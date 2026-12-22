@@ -24,6 +24,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -294,10 +295,7 @@ class DAGOpenCLRendererVendorTest {
     @DisplayName("Tier 2: Detected GPU execution validates vendor workarounds")
     void testDetectedGPUExecutionWithWorkarounds() {
         var detector = GPUVendorDetector.getInstance();
-        if (!detector.getCapabilities().isValid()) {
-            // Skip if no GPU available
-            return;
-        }
+        assumeTrue(detector.getCapabilities().isValid(), "no GPU detected");
 
         var renderer = createRendererForVendor(detector.getVendor());
         var dag = createMinimalTestDAG();
