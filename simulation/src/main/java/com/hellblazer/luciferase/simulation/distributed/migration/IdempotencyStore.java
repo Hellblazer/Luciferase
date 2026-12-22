@@ -76,8 +76,8 @@ public class IdempotencyStore {
     }
 
     /**
-     * A migration request: its future, and when it completed ({@code -1} while it runs, or before the
-     * completion has been recorded).
+     * A migration request: its future, and when its success was recorded ({@code -1} until then). The record is made
+     * before the future is completed, so a done future of a successful request has its time.
      */
     private static final class RequestEntry {
         final CompletableFuture<MigrationResult> future = new CompletableFuture<>();
@@ -291,10 +291,13 @@ public class IdempotencyStore {
      * failure, or no result, is forgotten so that the id can be used again. Only the claim that {@code future}
      * belongs to is touched: a late completion of an old claim cannot drop the entry of a newer one stored
      * under the same id.
+     * <p>
+     * Call it before completing {@code future}, so that whoever sees the future complete finds the request
+     * recorded. The time to live of a success starts at its first record; recording it again changes nothing.
      *
      * @param requestId the id passed to {@link #claimRequest}
      * @param future    the future {@link #claimRequest} returned to the owner
-     * @param result    the result the request's future completed with, or null if it completed exceptionally
+     * @param result    the result the request's future completes with, or null if it completes exceptionally
      */
     public void completeRequest(UUID requestId, CompletableFuture<MigrationResult> future, MigrationResult result) {
         var now = clock.currentTimeMillis();
@@ -302,11 +305,13 @@ public class IdempotencyStore {
             if (entry.future != future) {
                 return entry;
             }
-            if (result != null && result.success() && entry.future.isDone()) {
-                entry.completedAt = now;
+            if (result != null && result.success()) {
+                if (entry.completedAt < 0) {
+                    entry.completedAt = now;
+                }
                 return entry;
             }
-            return entry.future.isDone() ? null : entry;
+            return null;
         });
     }
 

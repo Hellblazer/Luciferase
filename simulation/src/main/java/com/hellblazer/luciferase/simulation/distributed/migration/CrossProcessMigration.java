@@ -331,9 +331,26 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
             return claim.future();
         }
 
-        // The claimed future is completed by the entity; completing it stores a success for the TTL and
-        // forgets a failure
+        // The caller, and every repeat of the id, holds the claimed future. The entity, the orphan pass and a failed
+        // start complete `outcome` instead, and the claimed future is completed only after the outcome is recorded
+        // (a success stored for the TTL, a failure forgotten), so whoever sees it complete finds the request recorded
         var future = claim.future();
+        var outcome = new CompletableFuture<MigrationResult>();
+        outcome.whenComplete((result, exception) -> {
+            try {
+                // A caller that completed or cancelled its future itself has been recorded by the callback below
+                if (!future.isDone()) {
+                    dedup.completeRequest(migrationId, future, result);
+                }
+            } finally {
+                if (exception != null) {
+                    future.completeExceptionally(exception);
+                } else {
+                    future.complete(result);
+                }
+            }
+        });
+        // For a caller that completes or cancels its future itself; after the path above it changes nothing
         future.whenComplete((result, exception) -> dedup.completeRequest(migrationId, future, result));
 
         // From here to the start nothing may throw and leave the request id claimed: a failed request is forgotten
@@ -347,7 +364,7 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
                 entityId,
                 source,
                 dest,
-                future,
+                outcome,
                 lock,
                 clock::currentTimeMillis,
                 metrics::incrementConcurrent,
@@ -394,7 +411,7 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
             // future. The entity is not running, so nothing else completes the future or releases the lock.
             log.error("Migration of entity {} could not start: {}", entityId, e.getMessage(), e);
             activeEntities.remove(entityId);
-            future.completeExceptionally(e);
+            outcome.completeExceptionally(e);
         }
 
         // Return future (will be completed by entity when migration finishes)
