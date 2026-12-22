@@ -37,7 +37,9 @@ import java.nio.ByteBuffer;
  *   Bits 17-31: childptr (15 bits) - child pointer offset (max 32767)
  *
  * contourDescriptor (32 bits):
- *   Bits 0:     reserved (1 bit) - padding
+ *   Bit 0:      contour clip stamp (1 bit) - the node's contours were written by a builder that makes the slab
+ *               hold the surface, so a reader may clip the ray to it (see Contours below); 0 for a node from an
+ *               earlier builder, whose contours only refine the hit
  *   Bits 1-3:   tetType (3 bits) - tetrahedron type (0-5 for S0-S5), or {@link #CUBE_ROOT_TYPE} (6) for the
  *               cube root of a tree built over the whole unit cube (see below)
  *   Bits 4-7:   contourMask (4 bits) - which faces have contours (4 tet faces)
@@ -50,7 +52,8 @@ import java.nio.ByteBuffer;
  *   tetrahedron of type {@code k}, the standard simplex of that type (path-ordered, see
  *   {@code ESVTChildGeometry#cubeRootChildVertices}). Below those six roots the tree is the Bey subdivision of
  *   each, as before. A tree whose node 0 has a type of 0-5 is the older single-root form: it covers the one
- *   sixth of the cube inside that root and still loads and reads as before.
+ *   sixth of the cube inside that root; the traversal still draws it in memory, and the file readers refuse a file that
+ *   holds it (see {@link ESVTData}).
  *
  * Contours (contourMask, contourPtr, and the {@code contours} array of {@link ESVTData}):
  *   A contour is a slab {@code n . u in [pos - thickness/2, pos + thickness/2]} with {@code u} the point
@@ -60,12 +63,15 @@ import java.nio.ByteBuffer;
  *   plane is {@code n . (p - anchor) = pos * size}. The ESVT frame is not the ESVO one, where a contour is
  *   relative to the voxel centre. The three readers subtract the anchor the same way:
  *   {@code ESVTTraversal} (CPU), {@code raycast_esvt.comp} (GLSL) and {@code esvt_ray_traversal.cl} (OpenCL).
- *   Below the root the shader's anchor comes from a scaled standard simplex, not from the tetrahedron the CPU
- *   reader rebuilds, so the frame is the same in form and not in value there.
- *   The readers refine a hit to the slab's centre plane {@code n . u = pos} when the ray crosses it between the
- *   leaf's entry and exit, and keep the entry hit otherwise. They never discard a hit for a contour. The slab's
- *   thickness is not read by them; it only decides, in the producer, which leaves get a contour (a slab that
- *   trims less than {@code contourError} of the tetrahedron's extent is not written).
+ *   The readers clip the ray to the slab of a leaf stamped with the contour clip stamp (bit 0 of the descriptor,
+ *   owner decision 2026-12-22; a leaf without the stamp only has its hit refined, as before the clip): the part of the ray inside the leaf is cut to
+ *   the part inside the slab, a leaf where nothing is left is not hit and the scan goes on to the next, and the hit is
+ *   the slab's centre plane {@code n . u = pos} held to the clipped part. A ray parallel to the slab is inside it or
+ *   outside it for its whole length. A leaf with no slot for the entry face is not clipped. Where the builder has
+ *   the source triangles, the slab is the extent of the triangles that cross the leaf, so the clip trims the leaf to
+ *   the surface, and a leaf no triangle touches carries an empty slab (outside the leaf) that the clip always drops.
+ *   Without triangles the slab holds every voxel box of the leaf's boundary grown by half a voxel, about two voxels
+ *   thick, and a leaf not wider than that gets no contour.
  *   Only leaves carry contours, and a node's slot for a face is
  *   {@code contourPtr + bitCount(contourMask & ((1 << face) - 1))}, the face being the ray's entry face into the
  *   leaf. {@code ESVTBuilder.buildFromVoxels} writes the same slab in every face slot (mask 0xF) of each surface
@@ -111,6 +117,7 @@ public final class ESVTNodeUnified implements SparseVoxelNode {
     private static final int NORMAL_MASK_SHIFT = 8;
     private static final int CONTOUR_PTR_MASK = 0xFFFFF000;     // Bits 12-31: contour ptr (20 bits)
     private static final int CONTOUR_PTR_SHIFT = 12;
+    private static final int CONTOUR_CLIP_STAMP = 0x1;          // Bit 0: contour clip stamp
 
     // === Constructors ===
 
@@ -289,6 +296,20 @@ public final class ESVTNodeUnified implements SparseVoxelNode {
     }
 
     // === Contour Operations (4 faces for tetrahedra) ===
+
+    /**
+     * True when this node's contours hold the surface inside the node (Luciferase-r8jrw): the slab was built from the
+     * surface, so a reader clips the ray to it and drops a leaf whose slab the ray misses. A node without the stamp
+     * has contours from an earlier builder, whose slab need not hold the surface; a reader only refines the hit with
+     * them and never clips. The bit is the one the layout left reserved, so older files read as unstamped.
+     */
+    public boolean hasContourClip() {
+        return (contourDescriptor & CONTOUR_CLIP_STAMP) != 0;
+    }
+
+    public void setContourClip(boolean stamped) {
+        contourDescriptor = stamped ? contourDescriptor | CONTOUR_CLIP_STAMP : contourDescriptor & ~CONTOUR_CLIP_STAMP;
+    }
 
     /**
      * Get contour mask - which faces have contour data (4 bits for 4 tet faces)

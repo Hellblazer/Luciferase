@@ -222,7 +222,8 @@ class ESVTVoxelTreeGeometryTest {
 
     /** Results of one pass of rays at one sphere with one tree. */
     private record Pass(int rays, int analyticHits, int innerRequired, int outerAllowed, int hits, int missedInner,
-                        int hitOutside, double meanSurfaceDistance, double maxSurfaceDistance, int measured) {}
+                        int hitOutside, double meanSurfaceDistance, double maxSurfaceDistance, int measured,
+                        double[] distances) {}
 
     /**
      * Cast the camera's rays at the solid ball of {@code radius} (in voxel centres) around {@code centre} (unit
@@ -249,6 +250,8 @@ class ESVTVoxelTreeGeometryTest {
         float reach = outer + LEAF;
         int analytic = 0, innerCount = 0, outerCount = 0, hits = 0, missedInner = 0, hitOutside = 0, measured = 0;
         double sum = 0, max = 0;
+        var distances = new double[RAYS_ACROSS * RAYS_ACROSS];
+        java.util.Arrays.fill(distances, Double.NaN);
         for (int i = 0; i < RAYS_ACROSS; i++) {
             for (int j = 0; j < RAYS_ACROSS; j++) {
                 float s = ((i + 0.5f) / RAYS_ACROSS * 2 - 1) * reach, t = ((j + 0.5f) / RAYS_ACROSS * 2 - 1) * reach;
@@ -280,6 +283,7 @@ class ESVTVoxelTreeGeometryTest {
                     float hx = r.x - centre[0], hy = r.y - centre[1], hz = r.z - centre[2];
                     double dist = Math.abs(Math.sqrt(hx * hx + hy * hy + hz * hz) - radius);
                     sum += dist;
+                    distances[i * RAYS_ACROSS + j] = dist;
                     max = Math.max(max, dist);
                     measured++;
                 } else if (mustHit) {
@@ -288,7 +292,7 @@ class ESVTVoxelTreeGeometryTest {
             }
         }
         return new Pass(RAYS_ACROSS * RAYS_ACROSS, analytic, innerCount, outerCount, hits, missedInner, hitOutside,
-                        measured == 0 ? 0 : sum / measured, max, measured);
+                        measured == 0 ? 0 : sum / measured, max, measured, distances);
     }
 
     /**
@@ -348,31 +352,49 @@ class ESVTVoxelTreeGeometryTest {
         }
         float radius = 14f * spacing;
 
+        // The same rays in both passes: the means below are over the rays that hit with and without the contour
+        // (a mean over each pass's own hits would move when the clip drops the farthest hits, with no ray moving)
         double plainSum = 0, contouredSum = 0;
-        int plainN = 0, contouredN = 0, plainHits = 0, contouredHits = 0;
+        int sameRays = 0, plainHits = 0, contouredHits = 0, contouredMissedInner = 0, nearer = 0, farther = 0;
         for (var camera : CAMERAS) {
             var plain = cast(plainData, false, centre, radius, spacing, camera);
             var contoured = cast(contouredData, true, centre, radius, spacing, camera);
-            plainSum += plain.meanSurfaceDistance * plain.measured;
-            plainN += plain.measured;
-            contouredSum += contoured.meanSurfaceDistance * contoured.measured;
-            contouredN += contoured.measured;
+            for (int k = 0; k < plain.distances.length; k++) {
+                double a = plain.distances[k], b = contoured.distances[k];
+                if (!Double.isNaN(a) && !Double.isNaN(b)) {
+                    plainSum += a;
+                    contouredSum += b;
+                    sameRays++;
+                    if (b < a) {
+                        nearer++;
+                    } else if (b > a) {
+                        farther++;
+                    }
+                }
+            }
             plainHits += plain.hits;
             contouredHits += contoured.hits;
-            assertEquals(plain.hits, contoured.hits, "a contour never removes or adds a hit");
+            contouredMissedInner += contoured.missedInner;
+            // The readers clip the ray to the slab (2026-12-22): a contour adds no hit, and drops those whose leaf the
+            // slab misses
+            assertTrue(contoured.hits <= plain.hits, "a contour never adds a hit");
         }
-        double plainMean = plainSum / plainN, contouredMean = contouredSum / contouredN;
-        System.out.printf("CONTOURS: %d hits both; mean distance of the hit to the analytic sphere: plain %.5f, "
-                          + "contoured %.5f (%.1f%% closer); leaf %.4f%n", plainHits, plainMean, contouredMean,
-                          100.0 * (1 - contouredMean / plainMean), LEAF);
-        assertEquals(plainHits, contouredHits);
-        // 5.3 percent closer when this was written (17.4 before the leaves covered the voxel boxes). The contour did
-        // not get worse: the mean distance of a contoured hit went from 0.0071 to 0.0193 and that of a plain hit from
-        // 0.0086 to 0.0204, so the gap stayed about 0.001 while the baseline grew, as the leaves now reach past the
-        // voxel boxes. ESVTTraversal.refineWithContour moves a hit only when the contour plane crosses inside the span
-        // of the tetrahedron the ray is in, and never removes a hit, so the gain is bounded by that span. A contour
-        // that helped by a fraction of a percent would pass a bare "closer than"
-        assertTrue(contouredMean <= 0.96 * plainMean, "contoured " + contouredMean + " is not at least 4% closer than plain "
+        assertEquals(0, contouredMissedInner, "the clip drops no ray through the solid core");
+        double plainMean = plainSum / sameRays, contouredMean = contouredSum / sameRays;
+        System.out.printf("CONTOURS: %d rays hit with and without the contour (plain %d hits, contoured %d); mean distance "
+                          + "of the hit to the analytic sphere over those rays: plain %.5f, contoured %.5f (%.2f%% closer); "
+                          + "nearer on %d, farther on %d; leaf %.4f%n", sameRays, plainHits, contouredHits, plainMean,
+                          contouredMean, 100.0 * (1 - contouredMean / plainMean), nearer, farther, LEAF);
+        // 4,752 plain hits and 4,633 clipped ones over the five cameras when this was written (2026-12-22): a voxel
+        // input's slab is two voxels thick, and the clip drops 2.5 percent of the hits; more than 5 percent would be a
+        // slab that misses the surface
+        assertTrue(contouredHits >= 0.95 * plainHits, "the clip dropped " + (plainHits - contouredHits) + " of "
+                                                      + plainHits + " hits");
+        // Over the 4,633 rays that hit in both passes the mean distance to the sphere fell from 0.02019 to 0.01592,
+        // 21.1 percent closer (nearer on 1,958 rays, farther on 12); an earlier version of this test compared the
+        // mean of each pass's own hits and read 1.8 percent, because the clip drops the farthest hits. The bound is
+        // 15 percent, 6 points under the measurement, so that a contour that helps by a few percent fails
+        assertTrue(contouredMean <= 0.85 * plainMean, "contoured " + contouredMean + " is not at least 15% closer than plain "
                                                         + plainMean);
     }
 

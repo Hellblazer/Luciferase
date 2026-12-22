@@ -122,20 +122,18 @@ class ESVTCubeRootSerializationTest {
     }
 
     @Test
-    void aSingleRootFileStillLoadsAndReadsAsBefore() throws IOException {
-        // The older form: node 0 is the type-0 root tetrahedron, rootType 0 in the header
+    void aSingleRootFileIsRefusedNotReadAsBefore() throws IOException {
+        // The older form: node 0 is the type-0 root tetrahedron, rootType 0 in the header. Since the owner's decision of
+        // 2026-12-22 the readers refuse it (it drew one sixth of the cube); ESVTOldLayoutRefusalTest covers every reader
         var data = ContourFixtures.leafWithContour(5, 0);
         assertEquals(0, data.rootType());
         var file = tempDir.resolve("single.esvt");
         try (var ser = new ESVTSerializer()) {
             ser.serialize(data, file);
         }
-        ESVTData loaded;
         try (var des = new ESVTDeserializer()) {
-            loaded = des.deserialize(file);
+            var e = assertThrows(IOException.class, () -> des.deserialize(file));
+            assertTrue(e.getMessage().contains("esvt build"), e.getMessage());
         }
-        assertEquals(0, loaded.rootType());
-        assertEquals(0, loaded.root().getTetType());
-        assertSame(data, loaded);
     }
 }

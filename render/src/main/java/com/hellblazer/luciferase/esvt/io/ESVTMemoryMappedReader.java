@@ -77,6 +77,7 @@ public class ESVTMemoryMappedReader implements AutoCloseable {
             int rootType = buffer.getInt();
             int maxDepth = buffer.getInt();
             buffer.getInt(); // reserved
+            ESVTFileFormat.requireCubeRoot(inputFile.toString(), rootType, nodeCount);
 
             int leafCount = 0;
             int internalCount = 0;
@@ -97,6 +98,8 @@ public class ESVTMemoryMappedReader implements AutoCloseable {
             for (int i = 0; i < nodeCount; i++) {
                 nodes[i] = ESVTNodeUnified.fromByteBuffer(buffer);
             }
+
+            ESVTFileFormat.requireNodeZeroMatches(inputFile.toString(), rootType, nodes);
 
             // Read contours
             var contours = new int[contourCount];
@@ -161,6 +164,10 @@ public class ESVTMemoryMappedReader implements AutoCloseable {
             }
 
             int version = headerBuffer.getInt();
+            int headerNodeCount = headerBuffer.getInt();
+            headerBuffer.getInt(); // contour count
+            headerBuffer.getInt(); // far pointer count
+            ESVTFileFormat.requireCubeRoot(inputFile.toString(), headerBuffer.getInt(), headerNodeCount);
             int headerSize = version >= ESVTFileFormat.VERSION_2 ?
                 ESVTFileFormat.HEADER_SIZE_V2 : ESVTFileFormat.HEADER_SIZE_V1;
 
@@ -202,6 +209,10 @@ public class ESVTMemoryMappedReader implements AutoCloseable {
             }
 
             int version = headerBuffer.getInt();
+            int headerNodeCount = headerBuffer.getInt();
+            headerBuffer.getInt(); // contour count
+            headerBuffer.getInt(); // far pointer count
+            ESVTFileFormat.requireCubeRoot(inputFile.toString(), headerBuffer.getInt(), headerNodeCount);
             int headerSize = version >= ESVTFileFormat.VERSION_2 ?
                 ESVTFileFormat.HEADER_SIZE_V2 : ESVTFileFormat.HEADER_SIZE_V1;
 

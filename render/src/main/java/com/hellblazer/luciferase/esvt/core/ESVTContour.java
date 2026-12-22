@@ -38,8 +38,8 @@ import javax.vecmath.Vector3f;
  * {@code |n|} times the tet size. The position field covers {@code +/-}{@link #BOUND_RANGE}; a plane outside it
  * cannot be encoded. All three readers (CPU {@code ESVTTraversal}, {@code raycast_esvt.comp},
  * {@code esvt_ray_traversal.cl}) subtract the anchor from the ray origin and scale by the tet size before testing
- * the plane. Below the root the shader's anchor comes from a scaled standard simplex, not from the tetrahedron the
- * CPU reader rebuilds, so the frame is the same in form and not in value there.
+ * the plane. A reader clips the ray to the slab only for a leaf stamped by the builder (bit 0 of the node's
+ * contour descriptor, {@code ESVTNodeUnified.hasContourClip()}); an unstamped leaf's contour only refines the hit.
  *
  * <p>Based on Laine & Karras 2010 ESVO contour encoding, adapted for tetrahedra.
  *
@@ -145,10 +145,14 @@ public final class ESVTContour {
 
         // Decode position to compute thickness
         float pos = (float) (value << 7) * EXP2_NEG25 * (3.0f / 4.0f);
-        float thick = Math.max(pos - lo, hi - pos) * 2.0f;
+        // The decoded thickness is 0.75 * (thickBits + low), with low the fraction the lower 25 bits of the value add
+        // (decodePosThick reads the whole value). Round the thickness up, in double, so that the decoded slab holds
+        // [lo, hi]: the earlier "+ 0.99999f" rounded down when the fraction was within 1e-5 above an integer.
+        double thick = Math.max((double) pos - lo, (double) hi - pos) * 2.0;
 
         // Encode thickness: bits 25-31
-        int thickBits = clamp((int) (thick * (4.0f / 3.0f) - value * EXP2_NEG25 + 0.99999f), 0, 127);
+        double low = (double) value * EXP2_NEG25;
+        int thickBits = clamp((int) Math.min(127.0, Math.max(0.0, Math.ceil(thick * (4.0 / 3.0) - low))), 0, 127);
         value |= thickBits << 25;
 
         return value;
@@ -212,8 +216,9 @@ public final class ESVTContour {
      * Compute ray-contour intersection.
      *
      * <p>The contour defines a slab (infinite plane with thickness).
-     * This returns the t-parameter range where the ray is inside the slab. The ESVT readers do not call it:
-     * they refine a hit to the slab's centre plane and never discard one for a parallel ray.
+     * This returns the t-parameter range where the ray is inside the slab. The ESVT readers do not call it: each
+     * clips the leaf's part of the ray to the slab itself (ESVTTraversal.refineWithContour, and the same code in
+     * raycast_esvt.comp and esvt_ray_traversal.cl), a leaf where the clipped part is empty is not hit.
      *
      * @param contour   Encoded contour value
      * @param rayOrigin Ray origin relative to the tet's anchor vertex, in world units

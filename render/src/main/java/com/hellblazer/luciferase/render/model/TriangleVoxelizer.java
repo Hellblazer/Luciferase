@@ -118,6 +118,40 @@ public final class TriangleVoxelizer {
         return VoxelModel.normalized(voxels);
     }
 
+    /**
+     * The mesh's triangles in the frame {@link #voxelize} voxelises in: nine floats per triangle, vertex coordinates
+     * in voxels from the mesh's bounding-box minimum on every axis, the longest side spanning {@code grid}. Voxel
+     * {@code i} of the returned model spans {@code [i, i + 1]} in these coordinates, because the model's occupied
+     * box starts at 0 on every axis (a vertex of the bounding box's minimum lies in voxel 0).
+     */
+    public static float[] gridTriangles(SurfaceMesh mesh, int grid) {
+        if (mesh.triangleCount() == 0) {
+            return new float[0];
+        }
+        double minX = Double.MAX_VALUE, minY = Double.MAX_VALUE, minZ = Double.MAX_VALUE;
+        double maxX = -Double.MAX_VALUE, maxY = -Double.MAX_VALUE, maxZ = -Double.MAX_VALUE;
+        for (int v = 0; v < mesh.vertexCount(); v++) {
+            minX = Math.min(minX, mesh.x(v));
+            minY = Math.min(minY, mesh.y(v));
+            minZ = Math.min(minZ, mesh.z(v));
+            maxX = Math.max(maxX, mesh.x(v));
+            maxY = Math.max(maxY, mesh.y(v));
+            maxZ = Math.max(maxZ, mesh.z(v));
+        }
+        double side = Math.max(maxX - minX, Math.max(maxY - minY, maxZ - minZ));
+        double scale = side > 0 ? grid / side : 1.0;
+        var out = new float[9 * mesh.triangleCount()];
+        for (int t = 0; t < mesh.triangleCount(); t++) {
+            for (int c = 0; c < 3; c++) {
+                int v = mesh.index(t, c);
+                out[9 * t + 3 * c] = (float) ((mesh.x(v) - minX) * scale);
+                out[9 * t + 3 * c + 1] = (float) ((mesh.y(v) - minY) * scale);
+                out[9 * t + 3 * c + 2] = (float) ((mesh.z(v) - minZ) * scale);
+            }
+        }
+        return out;
+    }
+
     /** Set every voxel of the grid that the triangle {@code p} (nine coordinates, in grid space) touches. */
     static void triangle(double[] p, int grid, LongSet set) throws ModelFormatException {
         double e1x = p[3] - p[0], e1y = p[4] - p[1], e1z = p[5] - p[2];

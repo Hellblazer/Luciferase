@@ -261,6 +261,7 @@ class PerformanceBenchmark {
             }
         }
 
+        assertTrue(totalMigrations > 0, "A migration latency benchmark needs migrations");
         assertEquals(0, migMetrics.getFailureCount(), "Zero migration failures");
     }
 

@@ -29,8 +29,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * {@code updateBubbleEntities} used to clamp an entity's XY to its own cell on every update (a Phase 5B choice
  * written before {@link MultiDirectionalMigration} existed, which the migration commit never revisited). No entity
  * could get the {@link MultiDirectionalMigration#HYSTERESIS_DISTANCE} past the boundary that moves it, so the grid
- * simulation migrated nothing in 400 ticks of drift, and the load tests that assert on migrations carry an
- * {@code || totalMigrations == 0} escape. The clamp now widens the cell by
+ * simulation migrated nothing in 400 ticks of drift, and the load tests that assert on migrations carried an
+ * {@code || totalMigrations == 0} escape (now removed: they require migrations). The clamp now widens the cell by
  * {@link GridMultiBubbleSimulation#CELL_OVERSHOOT_LIMIT} and stops at the grid's outer edge.
  *
  * @author hal.hildebrand

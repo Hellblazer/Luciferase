@@ -140,7 +140,7 @@ class KernelDirectionClampPinTest {
         assertTrue(kernelClamp < kernelCall && kernelCall - kernelClamp < 2000, "esvt kernel: clamp " + kernelClamp + ", call " + kernelCall);
         indexOf(esvtComp, "1.0 / rayDir;");
         int shaderClamp = indexOf(esvtComp, "ray.direction.x = (floatBitsToInt(ray.direction.x) < 0)");
-        int shaderCall = indexOf(esvtComp, "intersectUnitCube(ray.origin, ray.direction)");
+        int shaderCall = indexOf(esvtComp, "intersectUnitCube(rayOrigin, ray.direction)");
         assertTrue(shaderClamp < shaderCall && shaderCall - shaderClamp < 2000, "esvt shader: clamp " + shaderClamp + ", call " + shaderCall);
     }
 

@@ -50,8 +50,10 @@ import java.nio.file.Path;
  * axes; no axis conversion is made between the y-up and z-up conventions of the formats.
  *
  * <p>Build phases: validate the input path, load the model, build with
- * {@link ESVTBuilder#buildFromVoxels(java.util.List, int, int)} at the depth chosen below (contours on unless
- * {@code --no-contours}), validate the result with {@link ESVTStructureValidator} and
+ * {@link ESVTBuilder#buildFromVoxels(java.util.List, int, int, java.util.List, float[])} at the depth chosen below
+ * (contours on unless {@code --no-contours}; a mesh input passes its triangles, so each contour slab is the extent of
+ * the triangles in the leaf, and a voxel input passes none, so the slab is the voxel boxes grown by half a voxel),
+ * validate the result with {@link ESVTStructureValidator} and
  * {@link ESVTLayout#isTree}, save, report. A failure at any phase, an empty model and an unsupported extension all
  * return 1 and write no file; the output is written to a temporary file beside it and moved into place, so a failed
  * write leaves nothing under the output name.
@@ -181,7 +183,7 @@ public class ESVTBuildMode {
                             + maxLeaves + " leaf tetrahedra at grid " + loaded.grid() + "; built at depth " + depth
                             + ". A lower " + ESVTCommandLine.GRID_OPTION + " lets a deeper tree fit.");
             }
-            var esvtData = builder.buildFromVoxels(voxels, depth, loaded.grid());
+            var esvtData = builder.buildFromVoxels(voxels, depth, loaded.grid(), null, loaded.triangles());
             var buildTimeMs = (clock.nanoTime() - startTime) / 1_000_000.0;
 
             if (esvtData == null || esvtData.nodeCount() == 0) {
