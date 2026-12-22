@@ -125,7 +125,9 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
      * @param worldBounds World boundary configuration
      */
     public GridMultiBubbleSimulation(GridConfiguration gridConfig, int entityCount, WorldBounds worldBounds) {
-        this(gridConfig, entityCount, worldBounds, new FlockingBehavior());
+        // Seeded like the placement and the velocities, so the default behaviour's wander draws repeat across runs
+        this(gridConfig, entityCount, worldBounds,
+             new FlockingBehavior(new Random(VELOCITY_SEED ^ gridConfig.hashCode())));
     }
 
     /**

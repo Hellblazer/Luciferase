@@ -314,9 +314,15 @@ public class MultiBubbleSimulation implements AutoCloseable {
             metrics.recordTick(elapsedNs, totalEntities);
 
         } catch (Exception e) {
-            // Log error but continue simulation
+            // Log error but continue simulation; the failed-tick count is what a caller can read afterwards
+            metrics.recordFailedTick();
             log.error("Error in tick {}: {}", executionEngine.getTickCount(), e.getMessage(), e);
         }
+    }
+
+    /** The ghost sync adapter, for tests in this package that check the ghost layer against the bubbles. */
+    TetreeGhostSyncAdapter ghostSyncAdapter() {
+        return gridOrchestrator.getGhostSyncAdapter();
     }
 
     /**

@@ -73,8 +73,9 @@ public class TetreeGhostSyncAdapter {
     /**
      * Area of Interest radius for boundary detection.
      * Entities within this radius of neighbor bounds trigger ghost creation.
+     * Package-private so the ghost-layer tests check against the radius the adapter uses.
      */
-    private static final float AOI_RADIUS = 10.0f;
+    static final float AOI_RADIUS = 10.0f;
 
     /** Cartesian to RDG: each RDG coordinate is a signed sum of the three, over sqrt(2). */
     private static final double RDG_SCALE = 1.0 / Math.sqrt(2.0);
@@ -189,10 +190,30 @@ public class TetreeGhostSyncAdapter {
             ghostSync.onBucketComplete(bucket);
         }
 
-        // Clean up expired ghosts from storage (TTL enforcement)
+        // A bubble holds no ghost of an entity it owns, then clean up expired ghosts (TTL enforcement)
+        dropGhostsOfOwnEntities();
         expireStaleGhosts(bucket);
 
         log.debug("Ghost sync bucket {} complete", bucket);
+    }
+
+    /**
+     * Remove from each bubble the ghosts of entities that bubble now owns.
+     * <p>
+     * A ghost is a copy of an entity owned by another bubble. When an entity migrates into a bubble that held a ghost
+     * of it (it was near the boundary it crossed, so the neighbour it crossed into was sent one), that ghost outlives
+     * the migration: the sender keeps its entry and re-sends it, and nothing removed it until its TTL ran out. For up
+     * to {@link GhostBoundarySync#GHOST_TTL_BUCKETS} buckets the bubble then listed the entity twice, as a real entity
+     * and as a ghost of itself at an older position, and counted both. Run after the sends of the bucket, so a
+     * re-sent ghost is dropped in the same bucket it arrives.
+     */
+    private void dropGhostsOfOwnEntities() {
+        for (var bubble : bubbleGrid.getAllBubbles()) {
+            var ghosts = ghostsByBubble.get(bubble.id());
+            if (ghosts != null && !ghosts.isEmpty()) {
+                ghosts.keySet().removeIf(bubble::hasEntity);
+            }
+        }
     }
 
     /**
@@ -492,7 +513,8 @@ public class TetreeGhostSyncAdapter {
      * @param radius   Proximity radius
      * @return true if position is near bounds
      */
-    private boolean isNearBounds(Point3f position, BubbleBounds bounds, float radius) {
+    // Package-private so the ghost-layer tests apply the test the adapter applies
+    boolean isNearBounds(Point3f position, BubbleBounds bounds, float radius) {
         // The ball of radius around the position, as a box in the bounds' own (RDG) coordinates: a displacement of
         // length d moves an RDG coordinate by at most d * sqrt(3/2), and the box holds rounded coordinates, so one more
         // unit covers the rounding. A conservative test: it never misses an entity within radius of the bounds.

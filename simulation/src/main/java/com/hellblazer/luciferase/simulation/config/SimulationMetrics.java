@@ -24,6 +24,7 @@ public class SimulationMetrics {
     private final LongAdder totalFrameTimeNs = new LongAdder();
     private final LongAdder totalEntitiesProcessed = new LongAdder();
     private final AtomicLong maxFrameTimeNs = new AtomicLong(0);
+    private final LongAdder failedTicks = new LongAdder();
 
     private volatile long lastFrameTimeNs = 0;
     private volatile int lastEntityCount = 0;
@@ -43,6 +44,22 @@ public class SimulationMetrics {
 
         // Track max frame time (thread-safe atomic update)
         maxFrameTimeNs.updateAndGet(current -> Math.max(current, frameTimeNs));
+    }
+
+    /**
+     * Record a tick that threw. The simulation logs the error and carries on with the next tick, so this count is
+     * the only trace of the failure a caller can read.
+     */
+    public void recordFailedTick() {
+        failedTicks.increment();
+    }
+
+    /**
+     * Get the number of ticks that threw (see {@link #recordFailedTick()}). Such a tick is not counted by
+     * {@link #getTotalTicks()}.
+     */
+    public long getFailedTicks() {
+        return failedTicks.sum();
     }
 
     /**
@@ -112,6 +129,7 @@ public class SimulationMetrics {
      */
     public void reset() {
         totalTicks.reset();
+        failedTicks.reset();
         totalFrameTimeNs.reset();
         totalEntitiesProcessed.reset();
         maxFrameTimeNs.set(0);
