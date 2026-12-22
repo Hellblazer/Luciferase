@@ -46,16 +46,13 @@ python3 -I -c "import json; d = json.load(open('.github/ci-gated-tests.json'))['
 
 or, for a rough text search that also finds imports and comments, with both spellings (a grep for `@Disabled` alone misses the fully qualified `@org.junit.jupiter.api.Disabled(`): `git grep -nE '@(org\.junit\.jupiter\.api\.)?Disabled\b' -- '*.java'`.
 
-On 2026-12-20 there were 22 sites in 15 files:
+On 2026-12-20 there were 22 sites in 15 files; the table below omits the three files enabled since (see the paragraph after it):
 
 | Module | File | Sites | Reason |
 | --- | --- | --- | --- |
 | lucien | `PhaseA2FaultTolerantDistributedForestTest.java` | 1 | Failover coordinator not yet implemented |
 | lucien | `DSOCBenchmarkRunner.java` | 1 | Manual benchmark - run explicitly when needed |
 | lucien | `DSOCPerformanceBenchmark.java` | 1 | JMH benchmark - run manually |
-| lucien | `BeyRefinementValidationTest.java` | 1 | t8code has known parent-child consistency issues |
-| lucien | `TetGeometricSubdivisionTest.java` | 2 | t8code geometric subdivision has known containment issues |
-| portal | `ConcurrentAccessTest.java` | 1 | Flaky concurrent test: Race condition where one of five concurrent sessions intermittently fails under load |
 | render | `BatchKernelValidationTest.java` | 1 | ByteBuffer epsilon tolerance comparison needs refinement - skipping for now |
 | render | `DAGTraversalCorrectnessTest.java` | 2 | Tree depth calculation has issues with complex tree structures in test infrastructure |
 | render | `GPUAddressingModeTest.java` | 4 | (nested class `OnDevice`; the three tests outside it run in CI) GPU tests require OpenGL context and OpenCL hardware not available in CI; GPU tests require OpenCL hardware not available in CI |
@@ -66,7 +63,7 @@ On 2026-12-20 there were 22 sites in 15 files:
 | simulation | `SpatialNeighborIndexBaselineBenchmark.java` | 1 | JMH benchmark — run manually via main() or -Djunit.jupiter.conditions.deactivate=* |
 | simulation | `TetreeKNearestColdCacheBenchmark.java` | 1 | JMH benchmark — run manually via main() or -Djunit.jupiter.conditions.deactivate=* |
 
-PR 388 enabled `BubbleMergerTest.testMergeDetectsDuplicates` (Luciferase-fy4fu; its reason, that `EntityAccountant` prevents registering one entity in two bubbles, had gone stale). PR 393 enabled `BubbleMoverTest.testMoveOfEmptyBubbleFailsAsNotYetImplemented` (now `testMoveOfEmptyBubbleFailsForWantOfBounds`), and deleted `ESVOCrossValidationTest` and `topology/MoveIntegrationTest` (owner decision 2026-12-20: relocation is not implemented and nothing plans it, so the six tests could not pass).
+`BeyRefinementValidationTest` and `TetGeometricSubdivisionTest` are enabled: their reasons were stale, since the Tet types were aligned with t8code dtet (`T8codeDtetOracleTest`), and `testSubdivisionCoordinatesMethod` now asserts that `subdivisionCoordinates()` equals `coordinates()` for all six types. `ConcurrentAccessTest.multipleSeparateSessions` is enabled with a seeded `Random` and with failures reported in the assertion message; its original failure did not reproduce in 2000 repetitions of five sessions, with and without CPU load. PR 388 enabled `BubbleMergerTest.testMergeDetectsDuplicates` (Luciferase-fy4fu; its reason, that `EntityAccountant` prevents registering one entity in two bubbles, had gone stale). PR 393 enabled `BubbleMoverTest.testMoveOfEmptyBubbleFailsAsNotYetImplemented` (now `testMoveOfEmptyBubbleFailsForWantOfBounds`), and deleted `ESVOCrossValidationTest` and `topology/MoveIntegrationTest` (owner decision 2026-12-20: relocation is not implemented and nothing plans it, so the six tests could not pass).
 
 ## Review
 

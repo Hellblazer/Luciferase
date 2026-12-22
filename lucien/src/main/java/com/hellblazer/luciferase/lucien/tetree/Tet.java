@@ -1546,8 +1546,8 @@ public class Tet implements Spatial.aabt, HybridElement {
             throw new IllegalStateException("Cannot subdivide at max refinement level");
         }
 
-        // Use BeySubdivision which internally uses subdivisionCoordinates()
-        // This provides subdivision-compatible vertices without changing the global coordinate system
+        // BeySubdivision works from coordinates(), which carries the t8code dtet vertices
+        // (v3 = opposite cube corner), the same four points subdivisionCoordinates() returns.
         var children = BeySubdivision.subdivide(this);
         // RDR-010 (Knapp Algorithm 4.2b): tetrahedral children inherit the parent's minTetLevel.
         // BeySubdivision uses the 5-arg constructor (NO_TET_ANCESTOR), so re-apply for hybrid tets.

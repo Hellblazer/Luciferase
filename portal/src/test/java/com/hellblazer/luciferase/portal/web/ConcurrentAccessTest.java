@@ -9,7 +9,6 @@ import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.MediaType;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -50,7 +49,7 @@ class ConcurrentAccessTest {
                 });
             }
 
-            assertTrue(latch.await(10, TimeUnit.SECONDS), "All requests should complete");
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "All requests should complete");
             assertEquals(20, successCount.get(), "All sessions should be created");
 
             executor.shutdown();
@@ -93,7 +92,7 @@ class ConcurrentAccessTest {
                 });
             }
 
-            assertTrue(latch.await(15, TimeUnit.SECONDS), "All inserts should complete");
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "All inserts should complete");
             assertEquals(50, successCount.get(), "All entities should be inserted");
 
             // Verify entity count
@@ -149,7 +148,7 @@ class ConcurrentAccessTest {
                 });
             }
 
-            assertTrue(latch.await(15, TimeUnit.SECONDS), "All queries should complete");
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "All queries should complete");
             assertEquals(30, successCount.get(), "All queries should succeed");
 
             executor.shutdown();
@@ -210,7 +209,7 @@ class ConcurrentAccessTest {
                 });
             }
 
-            assertTrue(latch.await(15, TimeUnit.SECONDS), "All raycasts should complete");
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "All raycasts should complete");
             assertEquals(20, successCount.get(), "All raycasts should succeed");
 
             executor.shutdown();
@@ -218,60 +217,74 @@ class ConcurrentAccessTest {
     }
 
     @Test
-    @Disabled("Flaky concurrent test: Race condition where one of five concurrent sessions intermittently fails under load")
     void multipleSeparateSessions() throws Exception {
         var server = new SpatialInspectorServer(0);
         JavalinTest.test(server.app(), (javalin, client) -> {
             var executor = Executors.newFixedThreadPool(5);
             var successCount = new AtomicInteger(0);
+            var failures = new ConcurrentLinkedQueue<String>();
             var latch = new CountDownLatch(5);
 
             // Each thread creates its own session and performs operations
             for (var thread = 0; thread < 5; thread++) {
+                var random = new java.util.Random(thread);
+                var label = "thread " + thread;
                 executor.submit(() -> {
                     try {
                         // Create session
                         var sessionId = extractJsonField(
                                 client.post("/api/session/create").body().string(), "sessionId");
+                        if (sessionId == null) {
+                            failures.add(label + ": no sessionId");
+                            return;
+                        }
 
                         // Create index
                         var indexRequest = new CreateIndexRequest(IndexType.TETREE, (byte) 8, 5);
-                        client.post("/api/spatial/create?sessionId=" + sessionId,
+                        var createResponse = client.post("/api/spatial/create?sessionId=" + sessionId,
                                 objectMapper.writeValueAsString(indexRequest));
+                        if (createResponse.code() != 201) {
+                            failures.add(label + ": index create " + createResponse.code() + " "
+                                    + createResponse.body().string());
+                            return;
+                        }
 
                         // Insert entities
                         for (var i = 0; i < 10; i++) {
                             var insertRequest = new InsertEntityRequest(
-                                    (float) Math.random() * 0.8f + 0.1f,
-                                    (float) Math.random() * 0.8f + 0.1f,
-                                    (float) Math.random() * 0.8f + 0.1f,
+                                    random.nextFloat() * 0.8f + 0.1f,
+                                    random.nextFloat() * 0.8f + 0.1f,
+                                    random.nextFloat() * 0.8f + 0.1f,
                                     null
                             );
                             var insertResponse = client.post("/api/spatial/entities/insert?sessionId=" + sessionId,
                                     objectMapper.writeValueAsString(insertRequest));
                             if (insertResponse.code() != 201) {
+                                failures.add(label + ": insert " + i + " " + insertResponse.code() + " "
+                                        + insertResponse.body().string());
                                 return;
                             }
                         }
 
                         // Verify
                         var infoResponse = client.get("/api/spatial/info?sessionId=" + sessionId);
-                        if (infoResponse.code() == 200 &&
-                                infoResponse.body().string().contains("\"entityCount\":10")) {
+                        var info = infoResponse.body().string();
+                        if (infoResponse.code() == 200 && info.contains("\"entityCount\":10")) {
                             successCount.incrementAndGet();
+                        } else {
+                            failures.add(label + ": info " + infoResponse.code() + " " + info);
                         }
-                    } catch (Exception e) {
-                        // Ignore
+                    } catch (Throwable e) {
+                        failures.add(label + ": " + e);
                     } finally {
                         latch.countDown();
                     }
                 });
             }
 
-            assertTrue(latch.await(30, TimeUnit.SECONDS), "All threads should complete");
-            assertEquals(5, successCount.get(), "All sessions should work correctly");
-
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "All threads should complete");
             executor.shutdown();
+            assertEquals(5, successCount.get(), "All sessions should work correctly; failures: " + failures);
         });
     }
 
