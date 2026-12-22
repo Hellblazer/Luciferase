@@ -155,37 +155,42 @@ class ESVTBuilderContourTest {
     }
 
     @Test
-    void topFaceLeavesCarryUpwardNormalAndSlabOnTheFaceInTheirCellFrame() {
+    void topFaceLeavesCarryUpwardNormalAndSlabOnTheFace() {
         var data = blockData;
-        var leaves = leafNodeIndices(data);
-        float zTop = fx.unit(29) + fx.spacing() / 2;
+        var drawn = ContourFixtures.reconstruct(data);
+        // Voxel 29 is the top layer: its box ends at unit(29) + spacing
+        float zTop = fx.unit(29) + fx.spacing();
+        float xyLow = fx.unit(22), xyHigh = fx.unit(42);
         int surface = 0, contoured = 0;
-        for (int k = 0; k < leaves.length; k++) {
-            int x = data.leafVoxelCoords()[3 * k], y = data.leafVoxelCoords()[3 * k + 1], z = data.leafVoxelCoords()[3 * k + 2];
-            // The representative voxel is on the top layer, away from the side edges
-            if (z != 29 || x < 22 || x > 41 || y < 22 || y > 41) {
+        for (int node : drawn.leafNodes()) {
+            var v = drawn.verts()[node];
+            float cx = 0, cy = 0, minZ = Float.MAX_VALUE, maxZ = -Float.MAX_VALUE;
+            for (int i = 0; i < 4; i++) {
+                cx += v[3 * i] / 4;
+                cy += v[3 * i + 1] / 4;
+                minZ = Math.min(minZ, v[3 * i + 2]);
+                maxZ = Math.max(maxZ, v[3 * i + 2]);
+            }
+            // The leaves the top face crosses, away from the side edges
+            if (cx < xyLow || cx > xyHigh || cy < xyLow || cy > xyHigh || minZ > zTop - 1e-4f || maxZ < zTop + 1e-4f) {
                 continue;
             }
             surface++;
-            var node = data.nodes()[leaves[k]];
-            if (node.getContourMask() == 0) {
+            var tetNode = data.nodes()[node];
+            if (tetNode.getContourMask() == 0) {
                 continue;
             }
             contoured++;
-            int contour = data.contours()[node.getContourPtr()];
+            int contour = data.contours()[tetNode.getContourPtr()];
             var normal = ESVTContour.decodeNormal(contour);
             float magnitude = normal.length();
             assertTrue(normal.z / magnitude > 0.98f, "top face normal must point up: " + normal);
 
-            // Plane height over the representative voxel, in the cell frame (cell size units from the cell anchor)
-            var tet = fx.tetOf(new Point3i(x, y, z), DEPTH);
-            float h = tet.length() / ContourFixtures.COORDINATE_RANGE;
-            float ux = (fx.unit(x) - tet.x / ContourFixtures.COORDINATE_RANGE) / h;
-            float uy = (fx.unit(y) - tet.y / ContourFixtures.COORDINATE_RANGE) / h;
-            float pos = ESVTContour.decodePosThick(contour)[0] / magnitude;
-            float height = (pos - normal.x / magnitude * ux - normal.y / magnitude * uy) / (normal.z / magnitude);
-            float expected = (zTop - tet.z / ContourFixtures.COORDINATE_RANGE) / h;
-            assertEquals(expected, height, 0.05f, "slab centre height in the cell frame");
+            // Plane height over the leaf's centroid, from the contour decoded in the leaf's own frame
+            var tet = ContourFixtures.tetOfDrawn(v, drawn.types()[node]);
+            var plane = ContourFixtures.plane(contour, tet);
+            float height = ContourFixtures.heightAt(plane, cx, cy);
+            assertEquals(zTop, height, fx.spacing() / 3, "slab centre must be on the block's top face");
         }
         assertTrue(surface >= 50, "scene must have top-face leaves, got " + surface);
         assertTrue(contoured >= surface * 0.9, "most top-face leaves must carry a contour: " + contoured + " of " + surface);

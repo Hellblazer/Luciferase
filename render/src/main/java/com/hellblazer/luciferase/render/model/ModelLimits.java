@@ -46,6 +46,16 @@ public final class ModelLimits {
     /** Most shape instances a MagicaVoxel scene graph may place. */
     public static final int MAX_VOX_INSTANCES = 65_536;
 
+    /**
+     * Most grid cells the voxelizer's scan may visit over a whole mesh: a triangle costs the cells its projection
+     * touches, so 200 million is some tens of seconds, and a legitimate mesh (at most {@link #MAX_VOXELS} voxels)
+     * stays far below it.
+     */
+    public static final long MAX_VOXELIZER_CELLS = 200_000_000L;
+
+    /** Most work a {@code .vox} scene graph walk may do: visits of nodes, over all instances. */
+    public static final int MAX_VOX_VISITS = 1 << 22;
+
     private ModelLimits() {
     }
 }

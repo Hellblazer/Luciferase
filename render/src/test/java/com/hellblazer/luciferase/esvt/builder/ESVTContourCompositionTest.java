@@ -32,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * <p>Each case is a root child whose cell is the cube the voxels fill: the leaf's rendered tetrahedron has the
  * cell's anchor and size, so the producer's cell frame and the reader's anchor frame are the same frame. The voxels
- * are a lattice of 0.02 spacing, every point on the lower side of the plane {@code (1,2,3) . (p - centroid) = 0}
+ * are a lattice of 0.02 spacing, every voxel centre on the lower side of the plane {@code (1,2,3) . (p - centroid) = 0}
  * through the centroid of the leaf, around the cell with a margin so that no voxel in the cell sits on the lattice
  * edge. The producer gets no caller normals, so the normal is its gradient estimate of a staircase surface. The
  * expected plane is the true one, not the producer's: the hits are judged against {@code (1,2,3)/sqrt(14)} and
@@ -59,7 +59,8 @@ class ESVTContourCompositionTest {
         float offset = trueNormal.x * (centroid[0] - anchor[0]) + trueNormal.y * (centroid[1] - anchor[1])
                        + trueNormal.z * (centroid[2] - anchor[2]);
 
-        // A lattice from 0.1 below the cell, voxel v at origin + v * SPACING (the producer's own formula)
+        // A lattice from 0.1 below the cell: voxel v is the box from origin + v * SPACING for one SPACING, so its centre
+        // (the point the producer uses) is origin + (v + 0.5) * SPACING
         float scale = SPACING * RANGE;
         float[] origin = { anchor[0] - 0.1f, anchor[1] - 0.1f, anchor[2] - 0.1f };
         var voxels = new ArrayList<Point3i>();
@@ -67,9 +68,9 @@ class ESVTContourCompositionTest {
         for (int x = 0; x < POINTS; x++) {
             for (int y = 0; y < POINTS; y++) {
                 for (int z = 0; z < POINTS; z++) {
-                    float px = (x * scale + origin[0] * RANGE) / RANGE;
-                    float py = (y * scale + origin[1] * RANGE) / RANGE;
-                    float pz = (z * scale + origin[2] * RANGE) / RANGE;
+                    float px = ((x + 0.5f) * scale + origin[0] * RANGE) / RANGE;
+                    float py = ((y + 0.5f) * scale + origin[1] * RANGE) / RANGE;
+                    float pz = ((z + 0.5f) * scale + origin[2] * RANGE) / RANGE;
                     float side = trueNormal.x * (px - centroid[0]) + trueNormal.y * (py - centroid[1])
                                  + trueNormal.z * (pz - centroid[2]);
                     if (side > 0) {

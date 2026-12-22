@@ -32,7 +32,9 @@ import java.util.Objects;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Files;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 
 /**
  * Build mode: reads a model file and writes an ESVT file built from it.
@@ -40,25 +42,26 @@ import java.nio.file.Path;
  * <p>Input formats, by extension (the readers and what each refuses are documented on
  * {@link com.hellblazer.luciferase.render.model.ModelLoader}):
  * <ul>
- *   <li>{@code .obj}, {@code .ply} - triangle meshes, surface-voxelized at {@code --grid-resolution} voxels along the
- *       longest side (surface only: the inside of a closed mesh is not filled)</li>
- *   <li>{@code .vox}, {@code .binvox} - voxel files, used at their own resolution ({@code --grid-resolution} does not
- *       apply)</li>
+ *   <li>{@code .obj}, {@code .ply} - triangle meshes, surface-voxelized at {@code -g/--grid} voxels along the
+ *       longest side (a shell: the inside of a closed mesh is not filled)</li>
+ *   <li>{@code .vox}, {@code .binvox} - voxel files, used at their own resolution and solid as stored
+ *       ({@code -g/--grid} does not apply)</li>
  * </ul>
+ * The model is centred in the unit cube and scaled by one factor (aspect kept); no axis conversion is made between
+ * the y-up and z-up conventions of the formats.
  *
  * <p>Build phases: validate the input path, load the model, build with
- * {@link ESVTBuilder#buildFromVoxels(java.util.List, int, int)} at {@code --max-depth} (contours on unless
+ * {@link ESVTBuilder#buildFromVoxels(java.util.List, int, int)} at {@code -d/--depth} (contours on unless
  * {@code --no-contours}), validate the result with {@link ESVTStructureValidator} and
  * {@link ESVTLayout#isTree}, save, report. A failure at any phase, an empty model and an unsupported extension all
- * return 1 and write no file.
+ * return 1 and write no file; the output is written to a temporary file beside it and moved into place, so a failed
+ * write leaves nothing under the output name.
  *
- * <p>Depth and grid: the builder places the grid in 80 percent of the unit cube, so voxels sit {@code 0.8 / grid}
- * apart, and it puts each voxel, as a point, in the one leaf tetrahedron (of side {@code 2^-depth}) that holds it.
- * A leaf much smaller than the spacing holds one point and the points are far apart, so the model is dust that rays
- * pass between (measured: a sphere shell at grid 40 loses 55 percent of the rays through it at depth 7, 12 percent at
- * depth 6, 1 percent at depth 5, none at depth 4). {@code --max-depth} is therefore a maximum: the depth used is
- * {@link #effectiveDepth}, the deepest whose leaf is at least two voxel spacings wide, and the report says when it
- * lowered the depth you gave. A lower {@code --max-depth} is used as given and merges more voxels into one leaf.
+ * <p>Depth and grid: every voxel marks all the leaf tetrahedra of the requested depth its box meets, so the leaves
+ * cover the voxels at any depth and {@code -d/--depth} means what was asked. The leaf count grows about four-fold per
+ * level for a shell and eight-fold for a solid once leaves are smaller than voxels, and the builder has a leaf budget
+ * ({@link ESVTBuilder#DEFAULT_MAX_LEAVES}). When the depth asked for needs more, the build uses the deepest depth that
+ * fits and says so on the error stream, whatever {@code -q} says.
  *
  * @author hal.hildebrand
  */
@@ -67,7 +70,9 @@ public class ESVTBuildMode {
 
     private final ESVTCommandLine.Config config;
     private final PrintStream out;
+    private final PrintStream err;
     private final Clock clock;
+    private final int maxLeaves;
 
     public ESVTBuildMode(ESVTCommandLine.Config config) {
         this(config, System.out);
@@ -78,9 +83,20 @@ public class ESVTBuildMode {
     }
 
     public ESVTBuildMode(ESVTCommandLine.Config config, PrintStream out, Clock clock) {
+        this(config, out, System.err, clock, ESVTBuilder.DEFAULT_MAX_LEAVES);
+    }
+
+    /**
+     * @param err       receives the notice that the depth was lowered, and is not silenced by {@code -q}
+     * @param maxLeaves the leaf budget of the build ({@link ESVTBuilder#DEFAULT_MAX_LEAVES} on the command line)
+     */
+    public ESVTBuildMode(ESVTCommandLine.Config config, PrintStream out, PrintStream err, Clock clock,
+                         int maxLeaves) {
         this.config = config;
         this.out = out;
+        this.err = Objects.requireNonNull(err, "err cannot be null");
         this.clock = Objects.requireNonNull(clock, "clock cannot be null");
+        this.maxLeaves = maxLeaves;
     }
 
     /**
@@ -113,15 +129,7 @@ public class ESVTBuildMode {
             var inputType = detectInputType(inputPath);
             progress("Input type: " + inputType);
             var loadStart = clock.nanoTime();
-            ModelLoader.Loaded loaded;
-            try {
-                loaded = ModelLoader.load(inputPath, config.gridResolution);
-            } catch (OutOfMemoryError oom) {
-                error("Out of memory reading " + inputPath + " at grid " + config.gridResolution
-                      + "; lower --grid-resolution");
-                printFooter(false);
-                return 1;
-            }
+            var loaded = ModelLoader.load(inputPath, config.gridResolution, ESVTCommandLine.GRID_OPTION);
             var loadTimeMs = (clock.nanoTime() - loadStart) / 1_000_000.0;
             var voxels = loaded.model().voxels();
             if (loaded.fromMesh()) {
@@ -130,7 +138,7 @@ public class ESVTBuildMode {
             } else {
                 progress("Voxel file: occupied box " + loaded.model().extentX() + " x " + loaded.model().extentY()
                          + " x " + loaded.model().extentZ() + ", grid " + loaded.grid()
-                         + " (--grid-resolution does not apply to voxel files)");
+                         + " (" + ESVTCommandLine.GRID_OPTION + " does not apply to voxel files)");
             }
             progress("Voxels: " + voxels.size() + " (" + String.format("%.2f", loadTimeMs) + " ms)");
             if (voxels.isEmpty()) {
@@ -139,26 +147,24 @@ public class ESVTBuildMode {
                 printFooter(false);
                 return 1;
             }
-            int depth = effectiveDepth(config.maxDepth, loaded.grid());
-            if (depth < config.maxDepth) {
-                progress("Depth " + config.maxDepth + " reduced to " + depth + ": at grid " + loaded.grid()
-                         + " a leaf deeper than " + depth + " is narrower than two voxels, and a model of "
-                         + "isolated voxels is then drawn as dust. --grid-resolution raises the depth that fits");
-            }
 
             // Phase 4: Build ESVT
             phase("Building ESVT structure");
             var startTime = clock.nanoTime();
-            var builder = config.buildContours ? new ESVTBuilder() : new ESVTBuilder(ESVTBuilder.NO_CONTOURS);
-            ESVTData esvtData;
-            try {
-                esvtData = builder.buildFromVoxels(voxels, depth, loaded.grid());
-            } catch (OutOfMemoryError oom) {
-                error("Out of memory building " + voxels.size() + " voxels at depth " + depth
-                      + "; lower --grid-resolution");
+            var builder = new ESVTBuilder(config.buildContours ? ESVTBuilder.DEFAULT_CONTOUR_ERROR
+                                                               : ESVTBuilder.NO_CONTOURS, maxLeaves);
+            int depth = builder.deepestDepthWithinBudget(voxels, config.maxDepth, loaded.grid());
+            if (depth < 1) {
+                error("The leaf budget of " + maxLeaves + " is too small for any depth");
                 printFooter(false);
                 return 1;
             }
+            if (depth < config.maxDepth) {
+                err.println("esvt build: " + ESVTCommandLine.DEPTH_OPTION + " " + config.maxDepth + " needs more than "
+                            + maxLeaves + " leaf tetrahedra at grid " + loaded.grid() + "; built at depth " + depth
+                            + ". A lower " + ESVTCommandLine.GRID_OPTION + " lets a deeper tree fit.");
+            }
+            var esvtData = builder.buildFromVoxels(voxels, depth, loaded.grid());
             var buildTimeMs = (clock.nanoTime() - startTime) / 1_000_000.0;
 
             if (esvtData == null || esvtData.nodeCount() == 0) {
@@ -172,8 +178,7 @@ public class ESVTBuildMode {
             progress("Leaves: " + esvtData.leafCount());
             progress("Internal: " + esvtData.internalCount());
             progress("Max depth: " + esvtData.maxDepth());
-            progress("Voxels sharing a leaf: " + Math.max(0, voxels.size() - esvtData.leafCount()) + " of "
-                     + voxels.size());
+            progress("Depth: " + depth);
 
             // Phase 5: Validate output
             phase("Validating ESVT structure");
@@ -204,6 +209,11 @@ public class ESVTBuildMode {
 
         } catch (ModelFormatException e) {
             error("Cannot read the input: " + e.getMessage());
+            printFooter(false);
+            return 1;
+        } catch (OutOfMemoryError oom) {
+            error("Out of memory at grid " + config.gridResolution + ", depth " + config.maxDepth + "; lower "
+                  + ESVTCommandLine.GRID_OPTION + " or " + ESVTCommandLine.DEPTH_OPTION);
             printFooter(false);
             return 1;
         } catch (Exception e) {
@@ -239,22 +249,9 @@ public class ESVTBuildMode {
     }
 
     private void configureBuilder() {
-        progress("Max depth: " + config.maxDepth);
+        progress("Depth: " + config.maxDepth);
         progress("Grid resolution: " + config.gridResolution);
         progress("Build contours: " + config.buildContours);
-    }
-
-    /**
-     * The depth the build uses: the smaller of {@code requested} and the deepest level whose leaf edge
-     * ({@code 2^-depth} of the cube) is at least two voxel spacings ({@code 2 * 0.8 / grid}), that is the largest
-     * {@code d} with {@code 2^d * 1.6 <= grid}; never below 1.
-     */
-    public static int effectiveDepth(int requested, int grid) {
-        int fit = 1;
-        while (fit < 21 && (1L << (fit + 1)) * 8 <= 5L * grid) {
-            fit++;
-        }
-        return Math.min(requested, fit);
     }
 
     private boolean validateOutput(ESVTData data) {
@@ -278,18 +275,23 @@ public class ESVTBuildMode {
     }
 
     private void saveESVT(ESVTData data, Path outputPath) throws IOException {
-        // Create parent directories if needed
-        var parent = outputPath.getParent();
-        if (parent != null && !Files.exists(parent)) {
-            Files.createDirectories(parent);
-        }
-
-        if (config.useCompression) {
-            var serializer = new ESVTCompressedSerializer(clock);
-            serializer.serialize(data, outputPath);
-        } else {
-            var serializer = new ESVTSerializer();
-            serializer.serialize(data, outputPath);
+        // Write beside the output and move it into place: a failed write leaves no half file under the output name
+        var parent = outputPath.toAbsolutePath().getParent();
+        Files.createDirectories(parent);
+        var temp = Files.createTempFile(parent, ".esvt-build-", ".tmp");
+        try {
+            if (config.useCompression) {
+                new ESVTCompressedSerializer(clock).serialize(data, temp);
+            } else {
+                new ESVTSerializer().serialize(data, temp);
+            }
+            try {
+                Files.move(temp, outputPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temp, outputPath, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temp);
         }
     }
 

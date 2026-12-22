@@ -78,15 +78,65 @@ public final class ContourFixtures {
         return scale / COORDINATE_RANGE;
     }
 
-    /** One coordinate of a voxel centre in the unit cube. */
+    /** One coordinate of a voxel's mapped point, the low corner of its box, in the unit cube. */
     public float unit(int voxelCoordinate) {
         return (voxelCoordinate * scale + offset) / COORDINATE_RANGE;
     }
 
-    /** The leaf tetrahedron a voxel falls in, at {@code level}. */
+    /** One coordinate of a voxel's centre in the unit cube: its box runs from {@link #unit} for one spacing. */
+    public float centre(int voxelCoordinate) {
+        return ((voxelCoordinate + 0.5f) * scale + offset) / COORDINATE_RANGE;
+    }
+
+    /** The leaf tetrahedron the voxel's mapped point (its low corner) falls in, at {@code level}. */
     public Tet tetOf(Point3i voxel, int level) {
         return Tet.locatePointS0Tree(voxel.x * scale + offset, voxel.y * scale + offset, voxel.z * scale + offset,
                                      (byte) level);
+    }
+
+    /**
+     * The leaf tetrahedra of {@code level} that meet at least one voxel box, found with lucien's own {@link Tet}
+     * geometry (not the builder's Bey subdivision): for each voxel, every cell its box reaches and each of the six
+     * types in the cell. The key is "x,y,z,level,type".
+     */
+    public Map<String, Tet> leavesMeeting(List<Point3i> voxels, int level) {
+        double h = 1 << (21 - level);
+        var leaves = new HashMap<String, Tet>();
+        for (var v : voxels) {
+            double lo = v.x * scale + offset, hi = (v.x + 1) * scale + offset;
+            double[] lows = {v.x * scale + offset, v.y * scale + offset, v.z * scale + offset};
+            double[] highs = {(v.x + 1) * scale + offset, (v.y + 1) * scale + offset, (v.z + 1) * scale + offset};
+            int[] c0 = new int[3], c1 = new int[3];
+            for (int a = 0; a < 3; a++) {
+                c0[a] = (int) Math.max(0, Math.floor(lows[a] / h));
+                c1[a] = (int) Math.floor(highs[a] / h);
+            }
+            for (int cz = c0[2]; cz <= c1[2]; cz++) {
+                for (int cy = c0[1]; cy <= c1[1]; cy++) {
+                    for (int cx = c0[0]; cx <= c1[0]; cx++) {
+                        for (int type = 0; type < 6; type++) {
+                            var tet = new Tet((int) (cx * h), (int) (cy * h), (int) (cz * h), (byte) level, (byte) type);
+                            var key = key(tet);
+                            if (leaves.containsKey(key)) {
+                                continue;
+                            }
+                            var c = tet.coordinates();
+                            var verts = new double[12];
+                            for (int i = 0; i < 4; i++) {
+                                verts[3 * i] = c[i].x;
+                                verts[3 * i + 1] = c[i].y;
+                                verts[3 * i + 2] = c[i].z;
+                            }
+                            if (ESVTVoxelOverlap.overlaps(verts, lows[0], lows[1], lows[2], highs[0], highs[1],
+                                                          highs[2])) {
+                                leaves.put(key, tet);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return leaves;
     }
 
     /** The four vertices of {@code tet} in the unit cube, as the producer takes them: float[12]. */
@@ -106,12 +156,114 @@ public final class ContourFixtures {
         return new float[] { tet.x / COORDINATE_RANGE, tet.y / COORDINATE_RANGE, tet.z / COORDINATE_RANGE };
     }
 
-    /** Voxel indices grouped by the leaf tetrahedron they fall in; the key is "x,y,z,level,type". */
-    public Map<String, List<Integer>> groupByLeaf(List<Point3i> voxels, int level) {
-        var groups = new HashMap<String, List<Integer>>();
+    /** What the readers draw for each node: vertices per node index, types, and the leaf node indices in order. */
+    public record Drawn(float[][] verts, byte[] types, List<Integer> leafNodes) {}
+
+    /** Rebuild every node's tetrahedron from node 0 as ESVTTraversal does, and check each stored type on the way. */
+    public static Drawn reconstruct(ESVTData data) {
+        var nodes = data.nodes();
+        var verts = new float[nodes.length][];
+        var types = new byte[nodes.length];
+        var leaves = new ArrayList<Integer>();
+        org.junit.jupiter.api.Assertions.assertEquals(ESVTNodeUnified.CUBE_ROOT_TYPE, nodes[0].getTetType(),
+                                                      "node 0 is the cube root");
+        verts[0] = new float[12];
+        types[0] = ESVTNodeUnified.CUBE_ROOT_TYPE;
+        var work = new java.util.ArrayDeque<Integer>();
+        work.add(0);
+        while (!work.isEmpty()) {
+            int idx = work.poll();
+            var node = nodes[idx];
+            for (int pos = 0; pos < 8; pos++) {
+                if (!node.hasChild(pos)) {
+                    continue;
+                }
+                int child = node.getChildIndex(pos, idx, data.farPointers());
+                var out = new float[12];
+                ESVTChildGeometry.childVertices(verts[idx], pos, types[idx], out);
+                verts[child] = out;
+                types[child] = (byte) ESVTChildGeometry.childType(types[idx], pos);
+                org.junit.jupiter.api.Assertions.assertEquals(types[child], nodes[child].getTetType(),
+                             "node " + child + " is stored with the type its parent derives for slot " + pos);
+                if (node.isChildLeaf(pos)) {
+                    leaves.add(child);
+                } else {
+                    work.add(child);
+                }
+            }
+        }
+        leaves.sort(Integer::compare);
+        return new Drawn(verts, types, leaves);
+    }
+
+    /** The lucien tetrahedron a drawn node is: its anchor is the componentwise minimum, its edge the cube edge. */
+    public static Tet tetOfDrawn(float[] v, byte type) {
+        float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE, minZ = Float.MAX_VALUE, maxX = -Float.MAX_VALUE;
+        for (int i = 0; i < 4; i++) {
+            minX = Math.min(minX, v[3 * i]);
+            minY = Math.min(minY, v[3 * i + 1]);
+            minZ = Math.min(minZ, v[3 * i + 2]);
+            maxX = Math.max(maxX, v[3 * i]);
+        }
+        int edge = Math.round((maxX - minX) * COORDINATE_RANGE);
+        int level = 21 - Integer.numberOfTrailingZeros(edge);
+        return new Tet(Math.round(minX * COORDINATE_RANGE), Math.round(minY * COORDINATE_RANGE),
+                       Math.round(minZ * COORDINATE_RANGE), (byte) level, type);
+    }
+
+    /** A leaf tetrahedron and the indices of the voxels whose boxes meet it. */
+    public record Group(Tet tet, List<Integer> indices) {
+        public int[] indexArray() {
+            return indices.stream().mapToInt(Integer::intValue).toArray();
+        }
+    }
+
+    /** The leaves of {@code level} that meet a voxel box, each with the voxels that meet it; the key is "x,y,z,level,type". */
+    public Map<String, Group> groupMeeting(List<Point3i> voxels, int level) {
+        var leaves = leavesMeeting(voxels, level);
+        var groups = new HashMap<String, Group>();
+        for (var e : leaves.entrySet()) {
+            groups.put(e.getKey(), new Group(e.getValue(), new ArrayList<>()));
+        }
+        int cellSize = 1 << (21 - level);
+        var byCell = new HashMap<Long, List<Group>>();
+        for (var g : groups.values()) {
+            var t = g.tet();
+            long cell = ((long) (t.x / cellSize) << 40) | ((long) (t.y / cellSize) << 20) | (t.z / cellSize);
+            byCell.computeIfAbsent(cell, k -> new ArrayList<>()).add(g);
+        }
         for (int i = 0; i < voxels.size(); i++) {
-            var tet = tetOf(voxels.get(i), level);
-            groups.computeIfAbsent(key(tet), k -> new ArrayList<>()).add(i);
+            var v = voxels.get(i);
+            double[] lows = {v.x * scale + offset, v.y * scale + offset, v.z * scale + offset};
+            double[] highs = {(v.x + 1) * scale + offset, (v.y + 1) * scale + offset, (v.z + 1) * scale + offset};
+            int[] c0 = new int[3], c1 = new int[3];
+            for (int a = 0; a < 3; a++) {
+                c0[a] = Math.max(0, (int) Math.floor(lows[a] / cellSize));
+                c1[a] = (int) Math.floor(highs[a] / cellSize);
+            }
+            for (int cx = c0[0]; cx <= c1[0]; cx++) {
+                for (int cy = c0[1]; cy <= c1[1]; cy++) {
+                    for (int cz = c0[2]; cz <= c1[2]; cz++) {
+                        var inCell = byCell.get(((long) cx << 40) | ((long) cy << 20) | cz);
+                        if (inCell == null) {
+                            continue;
+                        }
+                        for (var g : inCell) {
+                            var c = g.tet().coordinates();
+                            var verts = new double[12];
+                            for (int k = 0; k < 4; k++) {
+                                verts[3 * k] = c[k].x;
+                                verts[3 * k + 1] = c[k].y;
+                                verts[3 * k + 2] = c[k].z;
+                            }
+                            if (ESVTVoxelOverlap.overlaps(verts, lows[0], lows[1], lows[2], highs[0], highs[1],
+                                                          highs[2])) {
+                                g.indices().add(i);
+                            }
+                        }
+                    }
+                }
+            }
         }
         return groups;
     }

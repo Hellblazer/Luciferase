@@ -2,6 +2,10 @@ package com.hellblazer.luciferase.esvo.app;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Objects;
@@ -31,7 +35,7 @@ import com.hellblazer.luciferase.render.model.ModelLoader;
  * {@code [0, grid / 2^depth)} of the octree's unit cube.
  *
  * <p>What this does not do: {@link OctreeBuilder} writes occupancy only, so no contours, colors or normals are built,
- * and {@code --contours}, {@code --color-error}, {@code --normal-error}, {@code --contour-error} and
+ * and {@code --no-contours}, {@code --color-error}, {@code --normal-error}, {@code --contour-error} and
  * {@code --threads} have no effect (the output says so). A failure of any step, an unsupported extension, a model
  * with no voxels and a tree that does not check out all exit 1 and write no file.
  */
@@ -58,91 +62,107 @@ public class ESVOBuildMode {
      * Runs the build and returns the exit status: 0, or 1 after printing the reason.
      */
     public static int build(ESVOCommandLine.Config config, Clock clock) {
+        return build(config, clock, System.out, System.err);
+    }
+
+    /**
+     * As {@link #build(ESVOCommandLine.Config, Clock)}, writing the progress to {@code out} and the reasons for a
+     * failure to {@code err}.
+     */
+    public static int build(ESVOCommandLine.Config config, Clock clock, PrintStream out, PrintStream err) {
         Objects.requireNonNull(clock, "clock cannot be null");
-        System.out.println("=== ESVO Build Mode ===");
-        System.out.println("Input file: " + config.inputFile);
-        System.out.println("Output file: " + config.outputFile);
-        System.out.println("Octree levels: " + config.numLevels);
-        System.out.println();
+        out.println("=== ESVO Build Mode ===");
+        out.println("Input file: " + config.inputFile);
+        out.println("Output file: " + config.outputFile);
+        out.println("Octree levels: " + config.numLevels);
+        out.println();
 
         try {
             validateInputs(config);
 
             // Phase 1: load the model
-            System.out.println("Phase 1: Loading model...");
+            out.println("Phase 1: Loading model...");
             var path = new File(config.inputFile).toPath();
             int meshGrid = 1 << Math.min(config.numLevels, MAX_MESH_LEVELS);
-            var loaded = ModelLoader.load(path, meshGrid);
+            var loaded = ModelLoader.load(path, meshGrid, "--levels");
             var voxels = loaded.model().voxels();
             if (loaded.fromMesh()) {
-                System.out.printf("%s mesh: %s; surface-voxelized at grid %d (the inside is not filled)%n",
+                out.printf("%s mesh: %s; surface-voxelized at grid %d (the inside is not filled)%n",
                                   loaded.kind(), loaded.meshStats(), loaded.grid());
             } else {
-                System.out.printf("%s voxel file: occupied box %d x %d x %d%n", loaded.kind(),
+                out.printf("%s voxel file: occupied box %d x %d x %d%n", loaded.kind(),
                                   loaded.model().extentX(), loaded.model().extentY(), loaded.model().extentZ());
             }
-            System.out.printf("Voxels: %,d%n", voxels.size());
+            out.printf("Voxels: %,d%n", voxels.size());
             if (voxels.isEmpty()) {
-                System.err.println("\n✗ Build failed: the model has no voxels");
+                err.println("\n✗ Build failed: the model has no voxels");
                 return 1;
             }
 
             // Phase 2: choose the depth and fit the voxels to it
-            System.out.println("\nPhase 2: Configuring builder...");
+            out.println("\nPhase 2: Configuring builder...");
             int fitDepth = Math.max(1, 32 - Integer.numberOfLeadingZeros(loaded.grid() - 1)); // ceil(log2(grid))
             int depth = Math.min(config.numLevels, fitDepth);
             var cells = fit(voxels, fitDepth - depth);
-            System.out.printf("Grid %d needs depth %d; building at depth %d%n", loaded.grid(), fitDepth, depth);
+            out.printf("Grid %d needs depth %d; building at depth %d%n", loaded.grid(), fitDepth, depth);
             if (cells.size() < voxels.size()) {
-                System.out.printf("Voxels sharing a cell: %,d of %,d (--levels %d is below the %d the grid needs)%n",
+                out.printf("Voxels sharing a cell: %,d of %,d (--levels %d is below the %d the grid needs)%n",
                                   voxels.size() - cells.size(), voxels.size(), config.numLevels, fitDepth);
             }
-            System.out.println("Contours, colors and normals: not built (OctreeBuilder writes occupancy only);"
-                               + " --contours, --color-error, --normal-error, --contour-error and --threads have no effect");
+            out.println("Contours, colors and normals: not built (OctreeBuilder writes occupancy only);"
+                               + " --no-contours, --color-error, --normal-error, --contour-error and --threads have no effect");
 
             // Phase 3: build
-            System.out.println("\nPhase 3: Building octree...");
+            out.println("\nPhase 3: Building octree...");
             var startTime = clock.nanoTime();
             ESVOOctreeData octree;
             try (var builder = new OctreeBuilder(depth)) {
                 octree = builder.buildFromVoxels(cells, depth);
-            } catch (OutOfMemoryError oom) {
-                System.err.println("\n✗ Build failed: out of memory building " + cells.size() + " voxels; lower --levels");
-                return 1;
             }
             var buildTime = Duration.ofNanos(clock.nanoTime() - startTime);
-            System.out.printf("Build completed in %d.%03ds%n", buildTime.toSeconds(), buildTime.toMillis() % 1000);
+            out.printf("Build completed in %d.%03ds%n", buildTime.toSeconds(), buildTime.toMillis() % 1000);
 
             // Phase 4: validate
-            System.out.println("\nPhase 4: Validating octree...");
+            out.println("\nPhase 4: Validating octree...");
             var problem = checkTree(octree);
             if (problem != null) {
-                System.err.println("\n✗ Build failed: " + problem);
+                err.println("\n✗ Build failed: " + problem);
                 return 1;
             }
-            System.out.printf("✓ %,d nodes (%,d leaves, %,d internal), reached once each from the root%n",
+            out.printf("✓ %,d nodes (%,d leaves, %,d internal), reached once each from the root%n",
                               octree.nodeCount(), octree.leafCount(), octree.internalCount());
 
             // Phase 5: save
-            System.out.println("\nPhase 5: Saving octree...");
-            var out = new File(config.outputFile);
-            if (out.getParentFile() != null) {
-                out.getParentFile().mkdirs();
+            out.println("\nPhase 5: Saving octree...");
+            var target = new File(config.outputFile).getAbsoluteFile().toPath();
+            Files.createDirectories(target.getParent());
+            var temp = Files.createTempFile(target.getParent(), ".esvo-build-", ".tmp");
+            try {
+                try (var serializer = new ESVOSerializer()) {
+                    serializer.serialize(octree, temp);
+                }
+                try {
+                    Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (AtomicMoveNotSupportedException e) {
+                    Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+                }
+            } finally {
+                Files.deleteIfExists(temp);
             }
-            try (var serializer = new ESVOSerializer()) {
-                serializer.serialize(octree, out.toPath());
-            }
-            System.out.printf("Wrote %,d bytes to %s%n", out.length(), out);
+            out.printf("Wrote %,d bytes to %s%n", Files.size(target), target);
 
-            printFinalStatistics(octree, buildTime, cells.size());
-            System.out.println("\n✓ Build completed successfully!");
+            printFinalStatistics(out, octree, buildTime, cells.size());
+            out.println("\n✓ Build completed successfully!");
             return 0;
 
         } catch (ModelFormatException e) {
-            System.err.println("\n✗ Build failed: cannot read the input: " + e.getMessage());
+            err.println("\n✗ Build failed: cannot read the input: " + e.getMessage());
+            return 1;
+        } catch (OutOfMemoryError oom) {
+            err.println("\n✗ Build failed: out of memory; lower --levels");
             return 1;
         } catch (IllegalArgumentException | IllegalStateException | IOException e) {
-            System.err.println("\n✗ Build failed: " + e.getMessage());
+            err.println("\n✗ Build failed: " + e.getMessage());
             return 1;
         }
     }
@@ -174,10 +194,6 @@ public class ESVOBuildMode {
         if (!ModelLoader.supported(inputFile.toPath())) {
             throw new IllegalArgumentException("Unsupported file type: " + config.inputFile
                                                + ". Supported: .obj, .ply, .vox, .binvox");
-        }
-        var outputDir = new File(config.outputFile).getParentFile();
-        if (outputDir != null && !outputDir.exists() && !outputDir.mkdirs()) {
-            throw new IllegalArgumentException("Cannot create output directory: " + outputDir);
         }
         if (config.numLevels < 1 || config.numLevels > 20) {
             throw new IllegalArgumentException("Octree levels must be between 1 and 20, got: " + config.numLevels);
@@ -221,16 +237,16 @@ public class ESVOBuildMode {
         return reached == n ? null : (n - reached) + " of " + n + " nodes are not reached from the root";
     }
 
-    private static void printFinalStatistics(ESVOOctreeData octree, Duration buildTime, int cells) {
-        System.out.println("\n=== Build Statistics ===");
-        System.out.printf("Total nodes: %,d%n", octree.nodeCount());
-        System.out.printf("Occupied cells: %,d%n", cells);
-        System.out.printf("Leaf nodes: %,d (%.1f%%)%n", octree.leafCount(),
+    private static void printFinalStatistics(PrintStream out, ESVOOctreeData octree, Duration buildTime, int cells) {
+        out.println("\n=== Build Statistics ===");
+        out.printf("Total nodes: %,d%n", octree.nodeCount());
+        out.printf("Occupied cells: %,d%n", cells);
+        out.printf("Leaf nodes: %,d (%.1f%%)%n", octree.leafCount(),
                           100.0 * octree.leafCount() / octree.nodeCount());
-        System.out.printf("Internal nodes: %,d (%.1f%%)%n", octree.internalCount(),
+        out.printf("Internal nodes: %,d (%.1f%%)%n", octree.internalCount(),
                           100.0 * octree.internalCount() / octree.nodeCount());
-        System.out.printf("Build time: %d.%03ds%n", buildTime.toSeconds(), buildTime.toMillis() % 1000);
+        out.printf("Build time: %d.%03ds%n", buildTime.toSeconds(), buildTime.toMillis() % 1000);
         long bytes = (long) octree.nodeCount() * 8;
-        System.out.printf("Node memory: %,d bytes (%.2f MB)%n", bytes, bytes / (1024.0 * 1024.0));
+        out.printf("Node memory: %,d bytes (%.2f MB)%n", bytes, bytes / (1024.0 * 1024.0));
     }
 }

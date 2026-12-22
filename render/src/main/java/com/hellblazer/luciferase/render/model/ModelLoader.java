@@ -55,14 +55,23 @@ public final class ModelLoader {
      * @param meshResolution voxels along the longest side when the file is a mesh (ignored for voxel files)
      */
     public static Loaded load(Path file, int meshResolution) throws IOException {
+        return load(file, meshResolution, "the grid size");
+    }
+
+    /**
+     * @param file           the model file
+     * @param meshResolution voxels along the longest side when the file is a mesh (ignored for voxel files)
+     * @param gridOption     how the caller's command line names the grid size, for the messages that say to lower it
+     */
+    public static Loaded load(Path file, int meshResolution, String gridOption) throws IOException {
         switch (extension(file)) {
             case "obj" -> {
                 var mesh = ObjReader.read(file);
-                return mesh(file, mesh, meshResolution, "OBJ");
+                return mesh(file, mesh, meshResolution, "OBJ", gridOption);
             }
             case "ply" -> {
                 var mesh = PlyReader.read(file);
-                return mesh(file, mesh, meshResolution, "PLY");
+                return mesh(file, mesh, meshResolution, "PLY", gridOption);
             }
             case "vox" -> {
                 var m = VoxReader.read(file);
@@ -77,8 +86,9 @@ public final class ModelLoader {
         }
     }
 
-    private static Loaded mesh(Path file, SurfaceMesh mesh, int resolution, String kind) throws IOException {
-        var model = TriangleVoxelizer.voxelize(mesh, resolution, file);
+    private static Loaded mesh(Path file, SurfaceMesh mesh, int resolution, String kind, String gridOption)
+    throws IOException {
+        var model = TriangleVoxelizer.voxelize(mesh, resolution, file, gridOption);
         return new Loaded(model, resolution, true, kind,
                           mesh.vertexCount() + " vertices, " + mesh.triangleCount() + " triangles");
     }

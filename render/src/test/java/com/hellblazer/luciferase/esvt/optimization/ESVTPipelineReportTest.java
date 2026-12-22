@@ -115,12 +115,12 @@ class ESVTPipelineReportTest {
         var traversal = steps.get(3).details();
         assertEquals(true, memory.get("layoutChanged"));
         assertEquals(true, coalescing.get("layoutChanged"));
-        // The measured counts: the builder's layout has 576 of 958 blocks across a line, the coalescing stage, which
-        // lays out from the structure, leaves 48, and the memory stage after it 27
-        assertEquals(576, coalescing.get("blocksAcrossCacheLinesBefore"));
-        assertEquals(48, coalescing.get("blocksAcrossCacheLinesAfter"));
-        assertEquals(48, memory.get("blocksAcrossCacheLinesBefore"));
-        assertEquals(27, memory.get("blocksAcrossCacheLinesAfter"));
+        // The measured counts: the builder's layout has 793 of 1,003 blocks across a line, the coalescing stage, which
+        // lays out from the structure, leaves 124, and the memory stage after it 164
+        assertEquals(793, coalescing.get("blocksAcrossCacheLinesBefore"));
+        assertEquals(124, coalescing.get("blocksAcrossCacheLinesAfter"));
+        assertEquals(124, memory.get("blocksAcrossCacheLinesBefore"));
+        assertEquals(164, memory.get("blocksAcrossCacheLinesAfter"));
         for (var details : new java.util.Map[] { bandwidth, traversal }) {
             assertEquals(false, details.get("layoutChanged"));
             assertEquals("this stage does not reorder nodes", details.get("layoutLeftAsIs"));

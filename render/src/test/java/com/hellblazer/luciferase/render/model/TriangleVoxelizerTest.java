@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.render.model;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -351,9 +352,189 @@ class TriangleVoxelizerTest {
         // a 4096 x 4096 plane is 16.7 million voxels; the cap is 2 million
         float[] v = {0, 0, 0, 100, 0, 0, 100, 100, 0, 0, 100, 0, 0, 0, 100};
         var mesh = SurfaceMesh.of(v, new int[] {0, 1, 2, 0, 2, 3, 0, 3, 4});
-        var e = assertThrows(ModelFormatException.class, () -> TriangleVoxelizer.voxelize(mesh, 4096, FILE));
+        var e = assertThrows(ModelFormatException.class,
+                             () -> TriangleVoxelizer.voxelize(mesh, 4096, FILE, "-g/--grid"));
         assertTrue(e.getMessage().contains("test.obj"), e.getMessage());
-        assertTrue(e.getMessage().contains("--grid-resolution"), e.getMessage());
+        assertTrue(e.getMessage().contains("lower -g/--grid"), e.getMessage());
+        // a caller that gives no option name still gets a sentence that can be read
+        var plain = assertThrows(ModelFormatException.class, () -> TriangleVoxelizer.voxelize(mesh, 4096, FILE));
+        assertTrue(plain.getMessage().contains("lower the grid size"), plain.getMessage());
+    }
+
+    /**
+     * F7: a mesh of one triangle repeated is bounded work, not an unbounded one. The triangle covers about a million
+     * voxels, under the voxel cap on its own; 250 copies are 250 million cells of scanning, over the work budget.
+     */
+    @Test
+    void aTriangleRepeatedWithoutEndIsRefusedOnTheWorkBudget() {
+        // vertex 3 is used by no triangle and gives the box its 100 unit side
+        float[] v = {0, 0, 0, 35, 0, 0, 0, 35, 0, 100, 100, 100};
+        int[] t = new int[3 * 250];
+        for (int i = 0; i < 250; i++) {
+            t[3 * i + 1] = 1;
+            t[3 * i + 2] = 2;
+        }
+        var mesh = SurfaceMesh.of(v, t);
+        var once = assertDoesNotThrow(() -> TriangleVoxelizer.voxelize(SurfaceMesh.of(v, new int[] {0, 1, 2}), 4096, FILE,
+                                                                       "-g/--grid"));
+        assertTrue(once.voxels().size() > 900_000 && once.voxels().size() < 2_000_000, "" + once.voxels().size());
+        var e = assertThrows(ModelFormatException.class, () -> TriangleVoxelizer.voxelize(mesh, 4096, FILE, "-g/--grid"));
+        assertTrue(e.getMessage().contains("too much work") && e.getMessage().contains("lower -g/--grid"),
+                   e.getMessage());
+    }
+
+    // ------------------------------------------------------------------ the clip oracle (F8)
+
+    /**
+     * Sutherland-Hodgman: the triangle clipped by the six planes of the box [lo, hi]^3 (each corner given). The
+     * polygon that is left has vertices when the closed triangle and the closed box meet. Shares nothing with the
+     * separating-axis test.
+     */
+    private static boolean clipsToSomething(double[] tri, double x0, double y0, double z0, double x1, double y1,
+                                            double z1) {
+        List<double[]> poly = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            poly.add(new double[] {tri[3 * i], tri[3 * i + 1], tri[3 * i + 2]});
+        }
+        double[] lo = {x0, y0, z0}, hi = {x1, y1, z1};
+        for (int axis = 0; axis < 3 && !poly.isEmpty(); axis++) {
+            for (int side = 0; side < 2 && !poly.isEmpty(); side++) {
+                poly = clip(poly, axis, side == 0 ? lo[axis] : hi[axis], side == 0);
+            }
+        }
+        return !poly.isEmpty();
+    }
+
+    /** Keep the part of the polygon with coordinate {@code axis} at or above {@code bound} (or at or below it). */
+    private static List<double[]> clip(List<double[]> poly, int axis, double bound, boolean keepAbove) {
+        var out = new ArrayList<double[]>();
+        int n = poly.size();
+        for (int i = 0; i < n; i++) {
+            var a = poly.get(i);
+            var b = poly.get((i + 1) % n);
+            boolean aIn = keepAbove ? a[axis] >= bound : a[axis] <= bound;
+            boolean bIn = keepAbove ? b[axis] >= bound : b[axis] <= bound;
+            if (aIn) {
+                out.add(a);
+            }
+            if (aIn != bIn) {
+                double u = (bound - a[axis]) / (b[axis] - a[axis]);
+                out.add(new double[] {a[0] + u * (b[0] - a[0]), a[1] + u * (b[1] - a[1]), a[2] + u * (b[2] - a[2])});
+            }
+        }
+        return out;
+    }
+
+    private static double[] randomTriangle(Random rnd, int grid, int kind) {
+        var p = new double[9];
+        for (int i = 0; i < 9; i++) {
+            p[i] = rnd.nextDouble() * grid;
+        }
+        switch (kind) {
+            case 1 -> { // sliver: the third vertex almost on the first edge
+                double u = rnd.nextDouble();
+                for (int a = 0; a < 3; a++) {
+                    p[6 + a] = p[a] + u * (p[3 + a] - p[a]) + (rnd.nextDouble() - 0.5) * 0.01;
+                }
+            }
+            case 2 -> { // lies in a plane z = integer
+                double z = 1 + rnd.nextInt(grid - 1);
+                p[2] = z;
+                p[5] = z;
+                p[8] = z;
+            }
+            case 3 -> { // vertices on the lattice, edges along box edges and diagonals
+                for (int i = 0; i < 9; i++) {
+                    p[i] = rnd.nextInt(grid + 1);
+                }
+            }
+            default -> { }
+        }
+        return p;
+    }
+
+    private static boolean hasArea(double[] p) {
+        double e1x = p[3] - p[0], e1y = p[4] - p[1], e1z = p[5] - p[2];
+        double e2x = p[6] - p[0], e2y = p[7] - p[1], e2z = p[8] - p[2];
+        double nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+        return Math.sqrt(nx * nx + ny * ny + nz * nz) > 1e-3;
+    }
+
+    /**
+     * Seeded random triangles on a 12 grid, including slivers, triangles in a lattice plane and triangles on the
+     * lattice, against every voxel of the grid, in both directions: a voxel whose box shrunk by 1e-4 holds a piece of
+     * the triangle must be set (nothing missing), and a voxel set must hold a piece of the triangle in its box grown
+     * by 1e-4 (nothing extra beyond that epsilon).
+     */
+    @Test
+    void theVoxelsAgreeWithAClipOfTheTriangleAgainstEveryBoxInBothDirections() throws Exception {
+        final int grid = 12;
+        final double eps = 1e-4;
+        var rnd = new Random(0x5c1a9L);
+        int triangles = 0, missing = 0, extra = 0, setVoxels = 0, clipped = 0;
+        for (int n = 0; triangles < 400; n++) {
+            var p = randomTriangle(rnd, grid, n % 4);
+            if (!hasArea(p)) {
+                continue;
+            }
+            triangles++;
+            var set = new TriangleVoxelizer.LongSet(FILE, "-g/--grid");
+            TriangleVoxelizer.triangle(p, grid, set);
+            var got = new HashSet<Long>();
+            for (long k : set.sortedKeys()) {
+                got.add(k);
+            }
+            for (int x = 0; x < grid; x++) {
+                for (int y = 0; y < grid; y++) {
+                    for (int z = 0; z < grid; z++) {
+                        long key = ((long) x << 24) | ((long) y << 12) | z;
+                        boolean inside = clipsToSomething(p, x + eps, y + eps, z + eps, x + 1 - eps, y + 1 - eps,
+                                                          z + 1 - eps);
+                        boolean near = clipsToSomething(p, x - eps, y - eps, z - eps, x + 1 + eps, y + 1 + eps,
+                                                        z + 1 + eps);
+                        boolean isSet = got.contains(key);
+                        setVoxels += isSet ? 1 : 0;
+                        clipped += inside ? 1 : 0;
+                        if (inside && !isSet) {
+                            missing++;
+                        }
+                        if (isSet && !near) {
+                            extra++;
+                        }
+                    }
+                }
+            }
+        }
+        System.out.printf("VOXELIZER clip oracle: %d triangles, %d voxel boxes met by a triangle, %d set, %d missing, "
+                          + "%d extra%n", triangles, clipped, setVoxels, missing, extra);
+        assertEquals(0, missing, "voxels whose shrunk box meets the triangle and that are not set");
+        assertEquals(0, extra, "voxels set whose grown box does not meet the triangle");
+        assertTrue(clipped > 5000, "the oracle sees enough overlaps to mean something: " + clipped);
+    }
+
+    /** The oracle sees a defect: with the voxelizer's box grown by a voxel it reports extras. */
+    @Test
+    void theClipOracleSeesAVoxelizerThatSetsTooMuch() throws Exception {
+        final int grid = 12;
+        var rnd = new Random(11);
+        int extra = 0;
+        for (int n = 0; n < 40; n++) {
+            var p = randomTriangle(rnd, grid, 0);
+            var set = new TriangleVoxelizer.LongSet(FILE, "-g/--grid");
+            // the same triangle shifted by 0.6 of a voxel along x: a different set
+            var shifted = p.clone();
+            for (int i = 0; i < 3; i++) {
+                shifted[3 * i] += 0.6;
+            }
+            TriangleVoxelizer.triangle(shifted, grid + 1, set);
+            for (long k : set.sortedKeys()) {
+                int x = (int) (k >> 24), y = (int) ((k >> 12) & 0xFFF), z = (int) (k & 0xFFF);
+                if (!clipsToSomething(p, x - 1e-4, y - 1e-4, z - 1e-4, x + 1 + 1e-4, y + 1 + 1e-4, z + 1 + 1e-4)) {
+                    extra++;
+                }
+            }
+        }
+        assertTrue(extra > 20, "a shifted triangle's voxels are seen as extra: " + extra);
     }
 
     @Test

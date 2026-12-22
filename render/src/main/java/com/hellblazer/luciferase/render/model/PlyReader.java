@@ -203,6 +203,7 @@ public final class PlyReader {
         var values = new double[vertexEl.props.size()];
         for (var el : elements) {
             boolean isVertex = el == vertexEl, isFace = el == faceEl;
+            checkRows(in, el, ascii);
             for (long row = 0; row < el.count; row++) {
                 if (ascii) {
                     long rowAt = in.offset();
@@ -227,8 +228,8 @@ public final class PlyReader {
                             if (p >= tok.length) {
                                 throw in.errorAt(rowAt, "row " + row + " of '" + el.name + "' has too few values");
                             }
-                            long n = (long) parse(in, rowAt, tok[p++]);
-                            if (n < 0 || p + n > tok.length) {
+                            long n = listCount(in, rowAt, row, el, parse(in, rowAt, tok[p++]));
+                            if (n > tok.length - p) {
                                 throw in.errorAt(rowAt, "row " + row + " of '" + el.name + "': list of " + n
                                                         + " does not fit the line");
                             }
@@ -236,7 +237,7 @@ public final class PlyReader {
                                 if (n < 3) {
                                     throw in.errorAt(rowAt, "face " + row + " has " + n + " vertices, needs 3");
                                 }
-                                if (mesh.triangleCount() + (n - 2) > ModelLimits.MAX_TRIANGLES) {
+                                if (n > ModelLimits.MAX_TRIANGLES - mesh.triangleCount() + 2L) {
                                     throw in.errorAt(rowAt, "more than " + ModelLimits.MAX_TRIANGLES + " triangles");
                                 }
                                 int[] idx = new int[(int) n];
@@ -267,8 +268,8 @@ public final class PlyReader {
                                 values[pi] = v;
                             }
                         } else {
-                            long n = (long) binary(in, prop.countType);
-                            if (n < 0 || n * prop.type.size > in.remaining()) {
+                            long n = listCount(in, rowAt, row, el, binary(in, prop.countType));
+                            if (n > in.remaining() / prop.type.size) {
                                 throw in.errorAt(rowAt, "row " + row + " of '" + el.name + "': list of " + n
                                                         + " does not fit the file");
                             }
@@ -276,7 +277,7 @@ public final class PlyReader {
                                 if (n < 3) {
                                     throw in.errorAt(rowAt, "face " + row + " has " + n + " vertices, needs 3");
                                 }
-                                if (mesh.triangleCount() + (n - 2) > ModelLimits.MAX_TRIANGLES) {
+                                if (n > ModelLimits.MAX_TRIANGLES - mesh.triangleCount() + 2L) {
                                     throw in.errorAt(rowAt, "more than " + ModelLimits.MAX_TRIANGLES + " triangles");
                                 }
                                 int[] idx = new int[(int) n];
@@ -298,6 +299,44 @@ public final class PlyReader {
             }
         }
         return mesh;
+    }
+
+    /**
+     * A list count as read: it must be a whole number of at least 0. A value past the range of a long is
+     * {@code Long.MAX_VALUE}, which every bound check after this refuses; none of them does arithmetic on it.
+     */
+    private static long listCount(ModelInput in, long at, long row, Element el, double d) throws IOException {
+        if (!(d == Math.rint(d)) || Double.isInfinite(d) || d < 0) {
+            throw in.errorAt(at, "row " + row + " of '" + el.name + "': list count " + d
+                                 + " is not a whole number of at least 0");
+        }
+        return d >= 9.2e18 ? Long.MAX_VALUE : (long) d;
+    }
+
+    /**
+     * Refuse an element whose declared rows cannot be in the rest of the file: a row takes at least one byte (a line
+     * in ascii), and in binary at least the sizes of its scalars and list counts. An element with rows and no
+     * properties takes no bytes in binary, so a count of billions would loop for as long as the count says; that is
+     * refused outright.
+     */
+    private static void checkRows(ModelInput in, Element el, boolean ascii) throws IOException {
+        if (el.count == 0) {
+            return;
+        }
+        long least = 0;
+        for (var prop : el.props) {
+            least += prop.isList() ? prop.countType.size : prop.type.size;
+        }
+        if (ascii) {
+            least = 1;
+        } else if (least == 0) {
+            throw in.error("element '" + el.name + "' declares " + el.count + " rows and has no properties, so its rows "
+                           + "take no bytes");
+        }
+        if (el.count > in.remaining() / least) {
+            throw in.error("element '" + el.name + "' declares " + el.count + " rows of at least " + least
+                           + " bytes, and only " + in.remaining() + " bytes remain");
+        }
     }
 
     private static void addVertex(ModelInput in, long at, SurfaceMesh mesh, double x, double y, double z)

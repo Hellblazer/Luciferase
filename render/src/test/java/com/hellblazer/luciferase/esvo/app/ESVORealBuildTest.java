@@ -62,19 +62,12 @@ class ESVORealBuildTest {
         config.numLevels = levels;
         config.buildContours = false;
         config.maxThreads = 1;
-        var oldOut = System.out;
-        var oldErr = System.err;
         var out = new ByteArrayOutputStream();
         var err = new ByteArrayOutputStream();
-        try {
-            System.setOut(new PrintStream(out, true, StandardCharsets.UTF_8));
-            System.setErr(new PrintStream(err, true, StandardCharsets.UTF_8));
-            int code = ESVOBuildMode.build(config, Clock.system());
-            return new Run(code, out.toString(StandardCharsets.UTF_8), err.toString(StandardCharsets.UTF_8));
-        } finally {
-            System.setOut(oldOut);
-            System.setErr(oldErr);
-        }
+        // the mode takes its streams, so the test does not swap the process's standard streams
+        int code = ESVOBuildMode.build(config, Clock.system(), new PrintStream(out, true, StandardCharsets.UTF_8),
+                                       new PrintStream(err, true, StandardCharsets.UTF_8));
+        return new Run(code, out.toString(StandardCharsets.UTF_8), err.toString(StandardCharsets.UTF_8));
     }
 
     private Map<String, Path> inputs() throws Exception {

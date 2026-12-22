@@ -85,6 +85,12 @@ public class ESVTCommandLine {
         }
     }
 
+    /** How the messages name the grid size option; {@link #parse} accepts both spellings. */
+    public static final String GRID_OPTION = "-g/--grid";
+
+    /** How the messages name the depth option; {@link #parse} accepts both spellings. */
+    public static final String DEPTH_OPTION = "-d/--depth";
+
     /**
      * Configuration holder for all command-line options.
      */
@@ -336,7 +342,7 @@ public class ESVTCommandLine {
         }
         out.println();
         out.println("Common Options:");
-        out.println("  -i, --input <file>     Input file (mesh, voxels, or .esvt)");
+        out.println("  -i, --input <file>     Input file (build: .obj, .ply, .vox or .binvox; other modes: .esvt)");
         out.println("  -o, --output <file>    Output file");
         out.println("  -v, --verbose          Enable verbose output");
         out.println("  -q, --quiet            Suppress non-essential output");
@@ -344,8 +350,10 @@ public class ESVTCommandLine {
         out.println("  --help                 Show this help message");
         out.println();
         out.println("Build Options:");
-        out.println("  -d, --depth <n>        Maximum tree depth (1-21, default: 12)");
-        out.println("  -g, --grid <n>         Grid resolution (16-4096, default: 256)");
+        out.println("  -d, --depth <n>        Depth of the leaves (1-21, default: 12); lowered, with a notice on stderr,");
+        out.println("                         when it needs more leaves than the builder's budget");
+        out.println("  -g, --grid <n>         Grid resolution (16-4096, default: 256): voxels along the longest side of an");
+        out.println("                         .obj or .ply mesh; .vox and .binvox files keep their own");
         out.println("  --contours             Build contour data (default)");
         out.println("  --no-contours          Skip contour data");
         out.println("  --compress             Use compression for output");

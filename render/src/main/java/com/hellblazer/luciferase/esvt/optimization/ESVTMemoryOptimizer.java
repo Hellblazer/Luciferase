@@ -38,9 +38,10 @@ import java.util.*;
  *   <li><b>No block across a 64 byte line where a later block can take its place.</b> The 8 nodes of a 64 byte line
  *       are the unit; gaps are closed by placing a later block that fits, never by padding nodes: a padding node is
  *       unreachable and {@code ESVTStructureValidator} would count it as a leaf. A block that no ready block can be
- *       exchanged for is placed across the boundary; {@link #blocksSplitAcrossCacheLines} counts them (of 958 blocks
- *       of a voxel sphere, 576 lay across a line in the builder's layout and 27 after; of 1,457 blocks of a block
- *       scene, 875 and 121).</li>
+ *       exchanged for is placed across the boundary; {@link #blocksSplitAcrossCacheLines} counts them (of 1,003 blocks
+ *       of a voxel sphere, 793 lay across a line in the builder's layout and 164 after; of 2,129 blocks of a block
+ *       scene, 1,330 and 0; of 18,679 blocks of a larger sphere, 15,147 and 7,783: the blocks of a solid tree are
+ *       nearly all 8 nodes, and a full block can only be exchanged for another full one).</li>
  * </ul>
  *
  * <p><b>What it buys, measured.</b> The traversal reads one child per step, so a block inside one line does not save
@@ -48,13 +49,13 @@ import java.util.*;
  * per ray ({@link ESVTLineMeasure}: 4 cameras, 48 x 48 rays each, 64 byte lines, the CPU reader):
  * <pre>
  * scene   nodes    builder (all rays / hit rays)   this layout (all rays / hit rays)
- * sphere    5,511  4.115 / 7.217                   3.512 / 7.317
- * block     8,574  3.502 / 6.804                   3.454 / 6.892
- * large   219,406  18.235 / 32.929                 17.018 / 31.048
+ * sphere    6,871  4.033 / 6.726                   3.812 / 6.956
+ * block    12,503  3.707 / 6.806                   3.624 / 6.881
+ * large   134,059  7.210 / 10.474                  6.915 / 10.140
  * </pre>
- * It is fewer lines over all rays in each scene and, on the rays that hit, more lines in the two small scenes (1.4%
- * and 1.3%) and fewer in the large one (5.7%). On the large tree the far-pointer table is read in 0.710 lines per
- * ray against 0.822 for the builder's layout.
+ * It is fewer lines over all rays in each scene and, on the rays that hit, more lines in the two small scenes (3.4%
+ * and 1.1%) and fewer in the large one (3.2%). On the large tree the far-pointer table is read in 0.675 lines per
+ * ray against 0.672 for the builder's layout.
  *
  * <p>What it does not do: group nodes by tetrahedron type. A node's type follows from its parent's type and its slot,
  * and the format requires siblings to be consecutive in slot order, so nodes of one type cannot be made adjacent;

@@ -400,6 +400,152 @@ class ModelReadersTest {
         refused(assertThrows(ModelFormatException.class, () -> PlyReader.read(f)), f, "binary_big_endian");
     }
 
+    // ---------------------------------------------------------------- hostile input (Luciferase-r8jrw)
+    // Each case is a file a few hundred bytes long that, before the fix, ran for as long as a count said or died with
+    // an error that is not a ModelFormatException. The class timeout is 60 seconds.
+
+    private static final String PLY_BINARY_HEAD = "ply\nformat binary_little_endian 1.0\n";
+    private static final String PLY_ASCII_HEAD = "ply\nformat ascii 1.0\n";
+    private static final String TRIANGLE_VERTICES = "element vertex 3\nproperty float x\nproperty float y\n"
+                                                      + "property float z\n";
+
+    @Test
+    void plyRefusesAnElementWithRowsAndNoProperties() throws IOException {
+        // P1: binary rows of no properties take no bytes, so a count of 4e18 looped for as long as it said
+        var f = write("noprops.ply", PLY_BINARY_HEAD + "element x 4000000000000000000\n" + TRIANGLE_VERTICES
+                                     + "element face 0\nproperty list uchar int vertex_indices\nend_header\n");
+        refused(assertThrows(ModelFormatException.class, () -> PlyReader.read(f)), f, "no properties");
+        // the same element placed after the vertices and the faces
+        var g = write("noprops2.ply", concat((PLY_BINARY_HEAD + TRIANGLE_VERTICES + "element face 0\n"
+                                              + "property list uchar int vertex_indices\nelement x 7\nend_header\n")
+                                                 .getBytes(StandardCharsets.ISO_8859_1), new byte[36]));
+        refused(assertThrows(ModelFormatException.class, () -> PlyReader.read(g)), g, "no properties");
+    }
+
+    @Test
+    void plyBoundsEveryElementCountByTheBytesThatRemain() throws IOException {
+        // an element whose rows cannot fit in what is left of the file, binary and ascii, vertex and unknown element
+        var cases = new java.util.LinkedHashMap<String, byte[]>();
+        cases.put("binaryVertices", (PLY_BINARY_HEAD + "element vertex 3000000\nproperty float x\nproperty float y\n"
+                                     + "property float z\nelement face 0\nproperty list uchar int vertex_indices\n"
+                                     + "end_header\n").getBytes(StandardCharsets.ISO_8859_1));
+        cases.put("binaryUnknown", concat((PLY_BINARY_HEAD + TRIANGLE_VERTICES + "element face 0\n"
+                                           + "property list uchar int vertex_indices\nelement e 1000000000\n"
+                                           + "property uchar a\nend_header\n").getBytes(StandardCharsets.ISO_8859_1),
+                                          new byte[36]));
+        cases.put("asciiUnknown", (PLY_ASCII_HEAD + TRIANGLE_VERTICES + "element face 0\n"
+                                   + "property list uchar int vertex_indices\nelement e 3000000000\nproperty int a\n"
+                                   + "end_header\n").getBytes(StandardCharsets.ISO_8859_1));
+        cases.put("countPastLong", (PLY_ASCII_HEAD + "element vertex 99999999999999999999\nproperty float x\n"
+                                    + "end_header\n").getBytes(StandardCharsets.ISO_8859_1));
+        for (var e : cases.entrySet()) {
+            var f = write(e.getKey() + ".ply", e.getValue());
+            refused(assertThrows(ModelFormatException.class, () -> PlyReader.read(f), e.getKey()), f);
+        }
+    }
+
+    @Test
+    void plyRefusesAListCountThatWrapsABoundCheck() throws IOException {
+        // P2: a count like 1e19 wrapped the bound checks and gave NegativeArraySizeException
+        var asciiHead = PLY_ASCII_HEAD + TRIANGLE_VERTICES + "element face 1\nproperty list uchar int vertex_indices\n"
+                        + "end_header\n0 0 0\n1 0 0\n0 1 0\n";
+        for (var count : new String[] {"1e19", "9223372036854775807", "1e300", "-3", "2.5", "4294967296", "3000000000",
+                                       "1e19000"}) {
+            var f = write("count" + count.replace('.', '_') + ".ply", asciiHead + count + " 0 1 2\n");
+            assertThrows(ModelFormatException.class, () -> PlyReader.read(f), "ascii list count " + count);
+        }
+        // binary: a uint count of 4294967295 and a int count of -1 against a few bytes
+        for (var type : new String[] {"uint", "int"}) {
+            var head = (PLY_BINARY_HEAD + TRIANGLE_VERTICES + "element face 1\nproperty list " + type
+                        + " int vertex_indices\nend_header\n").getBytes(StandardCharsets.ISO_8859_1);
+            var body = ByteBuffer.allocate(36 + 4 + 12).order(ByteOrder.LITTLE_ENDIAN);
+            for (float v : new float[] {0, 0, 0, 1, 0, 0, 0, 1, 0}) {
+                body.putFloat(v);
+            }
+            body.putInt(-1).putInt(0).putInt(1).putInt(2);
+            var f = write("binary-" + type + ".ply", concat(head, body.array()));
+            assertThrows(ModelFormatException.class, () -> PlyReader.read(f), "binary list count -1 as " + type);
+        }
+    }
+
+    @Test
+    void voxRefusesAGraphThatFansOutWithoutPlacingAnything() throws IOException {
+        // V1: 40 groups, each listing the next twice, ending in an empty group: 2^40 visits and not one instance
+        var v = new ModelFixtures.Vox(200).model(2, 2, 2, new int[] {0, 0, 0}).transform(0, 1, -1, false, null, null);
+        for (int g = 1; g <= 40; g++) {
+            v.group(g, g + 1, g + 1);
+        }
+        v.group(41);
+        var f = write("fan.vox", v.bytes());
+        refused(assertThrows(ModelFormatException.class, () -> VoxReader.read(f)), f, "node visits");
+        // and one that places shapes at the bottom: the visit budget and the instance budget both guard it
+        var w = new ModelFixtures.Vox(200).model(2, 2, 2, new int[] {0, 0, 0}).transform(0, 1, -1, false, null, null);
+        for (int g = 1; g <= 40; g++) {
+            w.group(g, g + 1, g + 1);
+        }
+        w.shape(41, 0);
+        var f2 = write("fan2.vox", w.bytes());
+        assertThrows(ModelFormatException.class, () -> VoxReader.read(f2));
+    }
+
+    @Test
+    void voxRefusesATranslationOrAnExtentOutOfRange() throws IOException {
+        // V2: int overflow in the placement arithmetic
+        for (var t : new String[] {"2147483647 0 0", "-2147483648 0 0", "0 0 16777217"}) {
+            var f = write("t" + t.hashCode() + ".vox",
+                          new ModelFixtures.Vox(200).model(2, 2, 2, new int[] {0, 0, 0})
+                                                    .transform(0, 1, -1, false, null, t).shape(1, 0).bytes());
+            assertThrows(ModelFormatException.class, () -> VoxReader.read(f), "translation " + t);
+        }
+        // each translation in range and the sum of four out of it
+        var nested = new ModelFixtures.Vox(200).model(2, 2, 2, new int[] {0, 0, 0});
+        for (int i = 0; i < 4; i++) {
+            nested.transform(2 * i, 2 * i + 1, -1, false, null, "8388608 0 0");
+            if (i < 3) {
+                nested.group(2 * i + 1, 2 * i + 2);
+            }
+        }
+        nested.shape(7, 0);
+        var f = write("nested.vox", nested.bytes());
+        assertThrows(ModelFormatException.class, () -> VoxReader.read(f), "four translations of 2^23");
+        // two shapes 2^24 apart: every translation is in range and the model still spans over the extent limit
+        var wide = new ModelFixtures.Vox(200).model(2, 2, 2, new int[] {0, 0, 0}).transform(0, 1, -1, false, null, null)
+                                              .group(1, 2, 4)
+                                              .transform(2, 3, -1, false, null, "-16777216 0 0").shape(3, 0)
+                                              .transform(4, 5, -1, false, null, "16777216 0 0").shape(5, 0);
+        var g = write("wide.vox", wide.bytes());
+        refused(assertThrows(ModelFormatException.class, () -> VoxReader.read(g)), g, "spans");
+    }
+
+    @Test
+    void voxRefusesAChunkOverItsKindsLimitBeforeAllocatingIt() throws IOException {
+        // V3: the declared length is checked against the kind's maximum before a buffer of that size is made
+        var big = new byte[(1 << 20) + 1];
+        var f = write("bigtrn.vox", new ModelFixtures.Vox(200).chunk("nTRN", big).bytes());
+        refused(assertThrows(ModelFormatException.class, () -> VoxReader.read(f)), f, "nTRN");
+        var g = write("bigsize.vox", new ModelFixtures.Vox(150).chunk("SIZE", new byte[13]).bytes());
+        refused(assertThrows(ModelFormatException.class, () -> VoxReader.read(g)), g, "SIZE");
+        // a length the file could hold but a heap could not: the chunk runs past the file, refused as such
+        var h = write("hugechunk.vox", new byte[0]);
+        var bytes = new ModelFixtures.Vox(150).model(2, 2, 2, new int[] {0, 0, 0}).bytes();
+        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putInt(24, Integer.MAX_VALUE);
+        Files.write(h, bytes);
+        assertThrows(ModelFormatException.class, () -> VoxReader.read(h));
+    }
+
+    @Test
+    void aMeshBuiltFromArraysRespectsTheVertexAndTriangleCaps() {
+        // F8: SurfaceMesh.of is a way in that the readers' caps did not cover
+        var tooManyVertices = new float[3 * (ModelLimits.MAX_VERTICES + 1)];
+        var e = assertThrows(IllegalArgumentException.class, () -> SurfaceMesh.of(tooManyVertices, new int[] {0, 0, 0}));
+        assertTrue(e.getMessage().contains(String.valueOf(ModelLimits.MAX_VERTICES)), e.getMessage());
+        var triangles = new int[3 * (ModelLimits.MAX_TRIANGLES + 1)];
+        var f = assertThrows(IllegalArgumentException.class, () -> SurfaceMesh.of(new float[9], triangles));
+        assertTrue(f.getMessage().contains(String.valueOf(ModelLimits.MAX_TRIANGLES)), f.getMessage());
+        // at the caps it is accepted
+        assertEquals(3, SurfaceMesh.of(new float[9], new int[] {0, 1, 2}).vertexCount());
+    }
+
     private static byte[] concat(byte[] a, byte[] b) {
         var c = java.util.Arrays.copyOf(a, a.length + b.length);
         System.arraycopy(b, 0, c, a.length, b.length);

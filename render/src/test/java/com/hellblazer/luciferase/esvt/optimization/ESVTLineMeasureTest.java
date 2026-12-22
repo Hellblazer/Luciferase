@@ -45,9 +45,9 @@ class ESVTLineMeasureTest {
     static void buildScenes() {
         SCENES.put("sphere", new ESVTBuilder().buildFromVoxels(ContourFixtures.sphere(32, 32, 32, 14f), 5, 64));
         SCENES.put("block", new ESVTBuilder().buildFromVoxels(ContourFixtures.block(16, 48, 16, 48, 12, 30), 5, 64));
-        // 64,000 voxels: a tree of this size needs far pointers
+        // a solid sphere of radius 20 voxels (33,000 voxels): a tree of this size needs far pointers
         SCENES.put("large", new ESVTBuilder(ESVTBuilder.NO_CONTOURS).buildFromVoxels(
-            ContourFixtures.block(0, 40, 0, 40, 0, 40), 8, 64));
+            ContourFixtures.sphere(32, 32, 32, 20f), 6, 64));
     }
 
     private static Map<String, UnaryOperator<ESVTData>> layouts() {
@@ -68,12 +68,12 @@ class ESVTLineMeasureTest {
      * traversal moves them, and the docs must then be edited with this table.
      */
     private static final Map<String, double[][]> EXPECTED = Map.of(
-        "sphere", new double[][] { { 4.115, 7.217, 0 }, { 3.512, 7.317, 0 }, { 3.510, 7.574, 0 }, { 4.115, 7.217, 0 },
-                                   { 3.472, 7.432, 0 } },
-        "block", new double[][] { { 3.502, 6.804, 0 }, { 3.454, 6.892, 0 }, { 3.332, 7.069, 0 }, { 3.502, 6.804, 0 },
-                                  { 3.375, 7.198, 0 } },
-        "large", new double[][] { { 18.235, 32.929, 0.822 }, { 17.018, 31.048, 0.710 }, { 17.135, 32.171, 2.347 },
-                                  { 18.235, 32.929, 0.822 }, { 17.241, 32.328, 2.297 } });
+        "sphere", new double[][] { { 4.033, 6.726, 0 }, { 3.812, 6.956, 0 }, { 3.395, 7.002, 0 }, { 4.033, 6.726, 0 },
+                                   { 3.371, 6.942, 0 } },
+        "block", new double[][] { { 3.707, 6.806, 0 }, { 3.624, 6.881, 0 }, { 3.575, 7.053, 0 }, { 3.707, 6.806, 0 },
+                                  { 3.669, 7.146, 0 } },
+        "large", new double[][] { { 7.210, 10.474, 0.672 }, { 6.915, 10.140, 0.675 }, { 6.704, 10.455, 0.190 },
+                                  { 7.210, 10.474, 0.672 }, { 6.552, 10.270, 0.210 } });
 
     @Test
     void linesPerRayOfEveryLayout() {
@@ -109,7 +109,7 @@ class ESVTLineMeasureTest {
     /**
      * The depth-first order without the line rule is the builder's own layout: the same nodes in the same order on the
      * sphere and the block. On the large tree the far-pointer indices differ, and the traversal touches the same lines
-     * per ray ({@link #EXPECTED}: 18.235 for both).
+     * per ray ({@link #EXPECTED}: 7.210 for both).
      */
     @Test
     void depthFirstWithoutTheLineRuleIsTheBuildersLayout() {

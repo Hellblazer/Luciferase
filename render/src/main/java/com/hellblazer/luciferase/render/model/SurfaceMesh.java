@@ -78,10 +78,21 @@ public final class SurfaceMesh {
         triangleCount++;
     }
 
-    /** Build a mesh from arrays (tests and callers that already hold the geometry). */
+    /**
+     * Build a mesh from arrays (tests and callers that already hold the geometry), under the same limits as the
+     * readers: at most {@link ModelLimits#MAX_VERTICES} vertices and {@link ModelLimits#MAX_TRIANGLES} triangles.
+     */
     public static SurfaceMesh of(float[] xyz, int[] tri) {
         if (xyz.length % 3 != 0 || tri.length % 3 != 0) {
             throw new IllegalArgumentException("xyz and tri lengths must be multiples of 3");
+        }
+        if (xyz.length / 3 > ModelLimits.MAX_VERTICES) {
+            throw new IllegalArgumentException(xyz.length / 3 + " vertices, over the limit of "
+                                               + ModelLimits.MAX_VERTICES);
+        }
+        if (tri.length / 3 > ModelLimits.MAX_TRIANGLES) {
+            throw new IllegalArgumentException(tri.length / 3 + " triangles, over the limit of "
+                                               + ModelLimits.MAX_TRIANGLES);
         }
         var m = new SurfaceMesh();
         for (int i = 0; i < xyz.length; i += 3) {

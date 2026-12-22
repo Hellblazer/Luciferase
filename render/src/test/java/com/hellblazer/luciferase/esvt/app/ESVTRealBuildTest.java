@@ -47,9 +47,16 @@ import com.hellblazer.luciferase.render.model.ModelLoader;
 /**
  * The {@code build} command builds for real (Luciferase-r8jrw): from each of OBJ, PLY, VOX and BINVOX it writes a
  * file that passes the structure validator in its default mode, is a tree, and that CPU rays cast through the way the
- * model is shaped. The model is one sphere, so the ground truth is analytic: a ray that passes through the sphere
- * must hit, a ray that misses it by more than a leaf must not, and every hit lies within a leaf and a voxel of the
- * surface.
+ * model is shaped. The model is one sphere, so the ground truth is analytic, at two grids (24 and 40) and two depths
+ * (5 and 6), with no depth lowered:
+ *
+ * <ul>
+ *   <li>a ray that passes through the sphere's inscribed ball (0.985 of the radius) must hit: the surface voxels are
+ *       boxes and the leaves cover the boxes;</li>
+ *   <li>a hit lies within {@code sqrt(3) * (pitch + leaf)} of the sphere (and the mesh's own deviation of 0.0034): a
+ *       leaf that meets a voxel box lies in the cell around it, a box holds a point of the surface;</li>
+ *   <li>the count of rays that hit lies between the count of those two silhouettes.</li>
+ * </ul>
  *
  * <p>The mesh formats are the sphere mesh itself; VOX and BINVOX hold the voxels of that mesh at the same grid, so all
  * four describe the same solid shell. Files are written by the test into a temp directory.
@@ -58,9 +65,9 @@ import com.hellblazer.luciferase.render.model.ModelLoader;
 class ESVTRealBuildTest {
 
     static final int GRID = 40;
-    static final int DEPTH = 12;                // the command-line default; the build lowers it
-    static final int USED_DEPTH = 4;            // ESVTBuildMode.effectiveDepth(12, 40): 2^4 * 1.6 <= 40 < 2^5 * 1.6
-    static final float LEAF = 1.0f / (1 << USED_DEPTH);
+    static final int DEPTH = 6;
+    /** The mesh sphere's deviation from the sphere through its vertices, in the unit cube (cos(pi / 24) at radius 0.4). */
+    static final float MESH_DEVIATION = 0.0034f;
 
     @TempDir
     Path dir;
@@ -78,25 +85,32 @@ class ESVTRealBuildTest {
         config.maxDepth = depth;
         config.buildContours = contours;
         var bytes = new ByteArrayOutputStream();
-        int exit = new ESVTBuildMode(config, new PrintStream(bytes, true, StandardCharsets.UTF_8)).execute();
+        var stream = new PrintStream(bytes, true, StandardCharsets.UTF_8);
+        // one stream for standard output and for errors, so a refusal and a depth notice both show in the text
+        int exit = new ESVTBuildMode(config, stream, stream, com.hellblazer.luciferase.common.time.Clock.system(),
+                                     ESVTBuilder.DEFAULT_MAX_LEAVES).execute();
         return new Built(exit, bytes.toString(StandardCharsets.UTF_8), out);
     }
 
     /** The four inputs for one sphere, keyed by file name. */
     private Map<String, Path> sphereInputs() throws IOException {
+        return sphereInputs(GRID);
+    }
+
+    private Map<String, Path> sphereInputs(int grid) throws IOException {
         var mesh = ModelFixtures.sphere();
         var m = new LinkedHashMap<String, Path>();
         m.put("sphere.obj", ModelFixtures.writeObj(dir.resolve("sphere.obj"), mesh));
         m.put("sphere-ascii.ply", ModelFixtures.writePlyAscii(dir.resolve("sphere-ascii.ply"), mesh));
         m.put("sphere-bin.ply", ModelFixtures.writePlyBinary(dir.resolve("sphere-bin.ply"), mesh));
-        var voxels = com.hellblazer.luciferase.render.model.TriangleVoxelizer.voxelize(mesh, GRID, dir.resolve("sphere.obj"))
+        var voxels = com.hellblazer.luciferase.render.model.TriangleVoxelizer.voxelize(mesh, grid, dir.resolve("sphere.obj"))
                                                                               .voxels();
         Files.write(dir.resolve("sphere.binvox"),
-                    ModelFixtures.binvox(GRID, 2, voxels));
+                    ModelFixtures.binvox(grid, 2, voxels));
         m.put("sphere.binvox", dir.resolve("sphere.binvox"));
         var vox = new ModelFixtures.Vox(150);
         var xyz = voxels.stream().map(p -> new int[] {p.x, p.y, p.z}).toArray(int[][]::new);
-        vox.model(GRID, GRID, GRID, xyz);
+        vox.model(grid, grid, grid, xyz);
         m.put("sphere.vox", vox.write(dir.resolve("sphere.vox")));
         return m;
     }
@@ -111,26 +125,20 @@ class ESVTRealBuildTest {
     private record Sphere(float[] centre, float radius, float pitch) {
     }
 
-    private Sphere sphereOf(Path input, int grid) throws IOException {
-        var loaded = ModelLoader.load(input, grid);
-        var frame = ESVTBuilder.voxelFrame(loaded.model().voxels(), loaded.grid());
-        // the sphere spans the grid: its centre is the middle of the grid, a voxel's point is its low corner (-0.5),
-        // and the radius is half the grid
-        double g = loaded.fromMesh() ? grid : loaded.grid();
-        double c = g / 2.0 - 0.5, r = g / 2.0;
-        float coord = 1 << 21;
-        float[] centre = new float[3];
-        float[] off = {frame.offsetX(), frame.offsetY(), frame.offsetZ()};
-        for (int a = 0; a < 3; a++) {
-            centre[a] = (float) ((c * frame.scale() + off[a]) / coord);
-        }
-        return new Sphere(centre, (float) (r * frame.scale() / coord), frame.scale() / coord);
+    /**
+     * The sphere in the unit cube, from the stated mapping and not from the builder's frame: the grid is a cube that
+     * fills 0.1 to 0.9 and the sphere spans the whole grid, so its centre is 0.5 and its radius 0.4, and a voxel is
+     * 0.8 / grid of the cube.
+     */
+    private static Sphere sphereOf(int grid) {
+        return new Sphere(new float[] {0.5f, 0.5f, 0.5f}, 0.4f, 0.8f / grid);
     }
 
-    private record Rays(int analytic, int mustHit, int hits, int missedInner, int hitOutside, double maxSurface) {
+    private record Rays(int analytic, int mustHit, int mayHit, int hits, int missedInner, int hitOutside,
+                        double maxSurface) {
     }
 
-    private Rays cast(ESVTData data, Sphere s, float[] d) {
+    private Rays cast(ESVTData data, Sphere s, float leaf, float[] d) {
         var tr = new ESVTTraversal();
         // a basis perpendicular to d
         float[] up = Math.abs(d[1]) < 0.9f ? new float[] {0, 1, 0} : new float[] {1, 0, 0};
@@ -140,9 +148,9 @@ class ESVTRealBuildTest {
         norm(v);
         int n = 48;
         float reach = 1.25f * s.radius;
-        int analytic = 0, mustHitCount = 0, hits = 0, missedInner = 0, hitOutside = 0;
+        int analytic = 0, mustHitCount = 0, mayHitCount = 0, hits = 0, missedInner = 0, hitOutside = 0;
         double maxSurface = 0;
-        float tol = LEAF + 1.5f * s.pitch;
+        float outer = s.radius + 1.7320508f * (s.pitch + leaf) + MESH_DEVIATION;
         for (int i = 0; i < n; i++) {
             for (int j = 0; j < n; j++) {
                 float a = ((i + 0.5f) / n * 2 - 1) * reach, b = ((j + 0.5f) / n * 2 - 1) * reach;
@@ -153,10 +161,13 @@ class ESVTRealBuildTest {
                 if (perp <= s.radius) {
                     analytic++;
                 }
-                boolean mustHit = perp <= s.radius - tol;
-                boolean mayHit = perp <= s.radius + tol;
+                boolean mustHit = perp <= 0.985f * s.radius;
+                boolean mayHit = perp <= outer;
                 if (mustHit) {
                     mustHitCount++;
+                }
+                if (mayHit) {
+                    mayHitCount++;
                 }
                 var r = tr.castRay(new ESVTRay(ox, oy, oz, d[0], d[1], d[2]), data.nodes(),
                                    data.hasContours() ? data.contours() : null, data.farPointers(), 0);
@@ -173,7 +184,7 @@ class ESVTRealBuildTest {
                 }
             }
         }
-        return new Rays(analytic, mustHitCount, hits, missedInner, hitOutside, maxSurface);
+        return new Rays(analytic, mustHitCount, mayHitCount, hits, missedInner, hitOutside, maxSurface);
     }
 
     private static double sq(double x) {
@@ -197,49 +208,53 @@ class ESVTRealBuildTest {
     @Test
     void eachFormatBuildsATreeThatRaysHitWhereTheSphereIs() throws Exception {
         var failures = new ArrayList<String>();
-        for (var e : sphereInputs().entrySet()) {
-            for (boolean contours : new boolean[] {false, true}) {
-                var built = build(e.getValue(), GRID, DEPTH, contours);
-                var label = e.getKey() + (contours ? " contoured" : " plain");
+        // grid, depth, contours: the whole matrix plain, the contoured tree at the two corners
+        int[][] runs = {{40, 6, 0}, {40, 6, 1}, {40, 5, 0}, {24, 6, 0}, {24, 5, 0}, {24, 5, 1}};
+        for (var run : runs) {
+            int grid = run[0], depth = run[1];
+            boolean contours = run[2] == 1;
+            float leaf = 1.0f / (1 << depth);
+            var sphere = sphereOf(grid);
+            for (var e : sphereInputs(grid).entrySet()) {
+                var built = build(e.getValue(), grid, depth, contours);
+                var label = "grid " + grid + " depth " + depth + " " + e.getKey() + (contours ? " contoured" : " plain");
                 assertEquals(0, built.exit, label + ": " + built.output);
+                assertFalse(built.output.contains("built at depth"), label + ": no depth is lowered: " + built.output);
                 assertTrue(Files.size(built.file) > 100, label + ": the file is written");
                 var data = read(built.file);
                 var verdict = new ESVTStructureValidator().validate(data);
                 assertTrue(verdict.valid(), label + ": " + verdict.errors());
                 assertTrue(ESVTLayout.isTree(data), label + ": the child pointers form a tree");
                 assertEquals(contours, data.hasContours(), label);
-                assertTrue(data.leafCount() >= 1500, label + ": a shell of a 40 grid sphere is thousands of voxels, got "
+                assertTrue(data.leafCount() >= 1000, label + ": a shell of this sphere is thousands of voxels, got "
                                                      + data.leafCount() + " leaves");
-                var sphere = sphereOf(e.getValue(), GRID);
-                int totalMust = 0, totalHits = 0, totalAnalytic = 0;
+                int totalMust = 0, totalMay = 0, totalHits = 0, totalAnalytic = 0;
                 double worst = 0;
                 for (var d : DIRECTIONS) {
                     float[] dir = d.clone();
                     norm(dir);
-                    var r = cast(data, sphere, dir);
+                    var r = cast(data, sphere, leaf, dir);
                     totalMust += r.mustHit;
+                    totalMay += r.mayHit;
                     totalHits += r.hits;
                     totalAnalytic += r.analytic;
                     worst = Math.max(worst, r.maxSurface);
                     if (r.missedInner != 0) {
                         failures.add(label + " dir " + java.util.Arrays.toString(d) + ": " + r.missedInner
-                                     + " rays through the sphere missed");
+                                     + " rays through the inscribed ball missed");
                     }
                     if (r.hitOutside != 0) {
                         failures.add(label + " dir " + java.util.Arrays.toString(d) + ": " + r.hitOutside
-                                     + " hits outside the sphere's silhouette");
-                    }
-                    if (r.hits < r.mustHit) {
-                        failures.add(label + " dir " + java.util.Arrays.toString(d) + ": " + r.hits + " hits < "
-                                     + r.mustHit);
+                                     + " hits outside the silhouette bound");
                     }
                 }
-                float bound = LEAF + 2.5f * sphere.pitch;
-                System.out.printf("REAL BUILD %s: %d nodes, %d leaves, %d contour ints; %d rays through the sphere (%d required), %d "
-                                  + "hits, farthest hit %.4f from the surface (bound %.4f)%n", label, data.nodeCount(),
-                                  data.leafCount(), data.contourCount(), totalAnalytic, totalMust, totalHits, worst, bound);
-                assertTrue(totalHits >= 0.9 * totalAnalytic, label + ": " + totalHits + " hits for " + totalAnalytic
-                                                             + " rays through the sphere");
+                float bound = 1.7320508f * (sphere.pitch + leaf) + MESH_DEVIATION;
+                System.out.printf("REAL BUILD %s: %d nodes, %d leaves; of %d rays through the sphere, %d must hit and %d "
+                                  + "may; %d hit; farthest hit %.4f from the surface (bound %.4f, pitch %.4f, leaf %.4f)%n",
+                                  label, data.nodeCount(), data.leafCount(), totalAnalytic, totalMust, totalMay,
+                                  totalHits, worst, bound, sphere.pitch, leaf);
+                assertTrue(totalHits >= totalMust && totalHits <= totalMay,
+                           label + ": " + totalHits + " hits, the two silhouettes allow " + totalMust + ".." + totalMay);
                 assertTrue(worst <= bound, label + ": a hit " + worst + " from the surface, bound " + bound);
             }
         }
@@ -302,35 +317,10 @@ class ESVTRealBuildTest {
     }
 
     @Test
-    void theDepthIsLoweredToWhatTheGridResolvesAndTheReportSaysSo() throws Exception {
-        assertEquals(4, ESVTBuildMode.effectiveDepth(12, 40));
-        assertEquals(5, ESVTBuildMode.effectiveDepth(12, 64));
-        assertEquals(7, ESVTBuildMode.effectiveDepth(12, 256));
-        assertEquals(1, ESVTBuildMode.effectiveDepth(12, 2));
-        assertEquals(3, ESVTBuildMode.effectiveDepth(3, 256), "a lower request is used as given");
-        var mesh = ModelFixtures.sphere();
-        var f = ModelFixtures.writeObj(dir.resolve("s.obj"), mesh);
-        var built = build(f, GRID, DEPTH, false);
-        assertEquals(0, built.exit, built.output);
-        assertTrue(built.output.contains("Depth 12 reduced to 4"), built.output);
-        assertEquals(USED_DEPTH, read(built.file).maxDepth(), "the tree is built to the lowered depth");
-    }
-
-    @Test
-    void aLowerRequestedDepthIsUsedAsGivenAndMergesVoxels() throws Exception {
-        var f = ModelFixtures.writeObj(dir.resolve("s.obj"), ModelFixtures.sphere());
-        var built = build(f, GRID, 2, false);
-        assertEquals(0, built.exit, built.output);
-        assertFalse(built.output.contains("reduced"), built.output);
-        assertTrue(built.output.contains("Voxels sharing a leaf"), built.output);
-        assertEquals(2, read(built.file).maxDepth());
-    }
-
-    @Test
     void aVoxelFileIgnoresTheGridResolutionAndSaysSo() throws Exception {
         var inputs = sphereInputs();
         var built = build(inputs.get("sphere.binvox"), 512, DEPTH, false);
         assertEquals(0, built.exit, built.output);
-        assertTrue(built.output.contains("--grid-resolution does not apply"), built.output);
+        assertTrue(built.output.contains("-g/--grid does not apply"), built.output);
     }
 }

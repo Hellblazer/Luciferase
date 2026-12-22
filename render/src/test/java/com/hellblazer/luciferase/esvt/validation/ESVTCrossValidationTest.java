@@ -633,7 +633,7 @@ public class ESVTCrossValidationTest {
             }
         }
 
-        var original = new ESVTBuilder().buildFromVoxels(voxels, 8, 64);
+        var original = new ESVTBuilder().buildFromVoxels(voxels, 6, 64);
         assertTrue(original.farPointerCount() > 0,
             "precondition: dense 40^3 block must emit at least one far pointer");
 

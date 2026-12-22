@@ -25,7 +25,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Computes the contour of one ESVT surface leaf from the voxels that fall in it (Luciferase-r8jrw).
+ * Computes the contour of one ESVT surface leaf from the voxels that meet it (Luciferase-r8jrw).
  *
  * <p><b>Surface voxels and normals.</b> A voxel is a surface voxel when its normal is known. The caller may
  * supply a normal per voxel (it wins over the gradient, and marks the voxel as a surface voxel). Otherwise a voxel
@@ -257,16 +257,17 @@ final class ESVTContourProducer {
         return ESVTContour.encodeBounds(encodedNormal, slabLo, slabHi);
     }
 
-    // Voxel centres in the unit cube; same float arithmetic as the insertion in ESVTBuilder
+    // Voxel centres in the unit cube: voxel i is the box from its mapped point to the mapped point of i + 1, so its
+    // centre is half a voxel past the mapped point (the voxel frame of ESVTBuilder)
     private float voxelX(int idx) {
-        return (voxels.get(idx).x * scale + offsetX) / COORDINATE_RANGE;
+        return ((voxels.get(idx).x + 0.5f) * scale + offsetX) / COORDINATE_RANGE;
     }
 
     private float voxelY(int idx) {
-        return (voxels.get(idx).y * scale + offsetY) / COORDINATE_RANGE;
+        return ((voxels.get(idx).y + 0.5f) * scale + offsetY) / COORDINATE_RANGE;
     }
 
     private float voxelZ(int idx) {
-        return (voxels.get(idx).z * scale + offsetZ) / COORDINATE_RANGE;
+        return ((voxels.get(idx).z + 0.5f) * scale + offsetZ) / COORDINATE_RANGE;
     }
 }

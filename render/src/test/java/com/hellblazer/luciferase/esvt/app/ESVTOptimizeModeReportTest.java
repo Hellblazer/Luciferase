@@ -92,6 +92,66 @@ class ESVTOptimizeModeReportTest {
         return text;
     }
 
+    /**
+     * F3: the "Final layout" line names the layout the written tree has. It is derived from the stages that run, so
+     * {@code --no-memory} (coalescing is then the last layout stage) says breadth first, and {@code --layout
+     * breadth-first --no-coalescing} (memory is then the only layout stage) says depth first; each is checked
+     * against the file the command wrote, node for node.
+     */
+    @Test
+    void theFinalLayoutLineNamesTheLayoutTheFileHas() throws Exception {
+        var memory = new com.hellblazer.luciferase.esvt.optimization.ESVTMemoryOptimizer();
+        var coalescing = new com.hellblazer.luciferase.esvt.optimization.ESVTCoalescingOptimizer();
+        var depthFirst = memory.optimizeMemoryLayout(sphere);
+        var breadthFirst = coalescing.optimizeForCoalescing(sphere);
+        record Case(String label, java.util.function.Consumer<ESVTCommandLine.Config> set, String line,
+                    ESVTData layout) {
+        }
+        var cases = java.util.List.of(
+            new Case("default", c -> { }, "Final layout:            depth first", depthFirst),
+            new Case("--no-memory", c -> c.optimizeMemory = false, "Final layout:            breadth first",
+                     breadthFirst),
+            new Case("--layout breadth-first", c -> c.breadthFirst = true, "Final layout:            breadth first",
+                     breadthFirst),
+            new Case("--layout breadth-first --no-coalescing", c -> {
+                c.breadthFirst = true;
+                c.optimizeCoalescing = false;
+            }, "Final layout:            depth first", depthFirst),
+            new Case("--no-memory --no-coalescing", c -> {
+                c.optimizeMemory = false;
+                c.optimizeCoalescing = false;
+            }, "Final layout:            as read", sphere));
+        for (var c : cases) {
+            var text = runWith(sphere, c.set);
+            assertTrue(text.contains(c.line), c.label + ":\n" + text);
+            try (var in = new com.hellblazer.luciferase.esvt.io.ESVTDeserializer()) {
+                var written = in.deserialize(dir.resolve("out.esvt"));
+                // the layout of the written file is the one the line names: not the other one
+                assertTrue(com.hellblazer.luciferase.esvt.optimization.ESVTLayout.sameLayout(written, c.layout),
+                           c.label + ": the file has the layout the line names");
+            }
+        }
+        assertFalse(com.hellblazer.luciferase.esvt.optimization.ESVTLayout.sameLayout(depthFirst, breadthFirst),
+                    "the two layouts differ on this tree, or the cases above prove nothing");
+    }
+
+    private String runWith(ESVTData data, java.util.function.Consumer<ESVTCommandLine.Config> set) throws Exception {
+        var input = dir.resolve("in.esvt");
+        var output = dir.resolve("out.esvt");
+        try (var serializer = new ESVTSerializer()) {
+            serializer.serialize(data, input);
+        }
+        var config = new ESVTCommandLine.Config();
+        config.inputFile = input.toString();
+        config.outputFile = output.toString();
+        set.accept(config);
+        var bytes = new ByteArrayOutputStream();
+        int code = new ESVTOptimizeMode(config, new PrintStream(bytes, true, StandardCharsets.UTF_8)).execute();
+        var text = bytes.toString(StandardCharsets.UTF_8);
+        assertEquals(0, code, text);
+        return text;
+    }
+
     @Test
     void theOutputHoldsMeasuredFiguresAndNoVerdict() throws Exception {
         var text = run(sphere, false);
@@ -113,7 +173,7 @@ class ESVTOptimizeModeReportTest {
         assertTrue(text.contains(String.format("%.3f over all %d rays", after.nodeLinesPerRay(), after.rays())),
                    "the written file's figure:\n" + text);
         assertTrue(before.nodeLinesPerRay() != after.nodeLinesPerRay(), "the two figures differ, or this proves nothing");
-        assertTrue(text.contains("Sibling blocks across a 64 byte line: 576"), text);
+        assertTrue(text.contains("Sibling blocks across a 64 byte line: 793"), text);
         assertFalse(text.contains("The layout was left as it is"), text);
     }
 

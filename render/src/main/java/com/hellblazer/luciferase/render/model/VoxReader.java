@@ -58,7 +58,11 @@ import com.hellblazer.luciferase.geometry.Point3i;
  * model; a count that does not match the chunk length; a string or dictionary larger than the chunk; a graph with a
  * missing node, a cycle, no root or several roots, an invalid rotation byte, a shape naming a model that is not in the
  * file; more than {@link ModelLimits#MAX_VOX_INSTANCES} instances; more than {@link ModelLimits#MAX_VOXELS} voxels
- * stored or placed.
+ * stored or placed; a scene graph walk of more than {@link ModelLimits#MAX_VOX_VISITS} node visits (a group that lists
+ * a child twice, forty times down, is 2^40 visits and places nothing: every visit is counted, not only the instances);
+ * a transform that moves a component more than 2^24 voxels, alone or summed down a path; a placed model that spans more
+ * than 2^20 voxels on one axis; a chunk longer than its kind allows, refused before a buffer of that length is made
+ * ({@code SIZE} 12 bytes, {@code XYZI} {@code 4 + 4 * MAX_VOXELS}, any other 1 MiB).
  *
  * @author hal.hildebrand
  */
@@ -67,6 +71,12 @@ public final class VoxReader {
     private static final int MAX_STRING = 1 << 16;
     private static final int MAX_DICT   = 1 << 12;
     private static final int MAX_DEPTH  = 64;
+    /** Largest content of a chunk that is not SIZE or XYZI: the dictionary and graph chunks are small. */
+    private static final int MAX_CHUNK  = 1 << 20;
+    /** The most any one translation component, or the sum down a path, may reach; keeps every coordinate in int. */
+    private static final int MAX_TRANSLATION = 1 << 24;
+    /** The longest side of the placed model. */
+    private static final int MAX_EXTENT = 1 << 20;
 
     private VoxReader() {
     }
@@ -139,7 +149,7 @@ public final class VoxReader {
             long bodyAt = in.offset();
             switch (cid) {
                 case "SIZE" -> {
-                    var c = body(in, n, bodyAt);
+                    var c = body(in, n, bodyAt, cid, 12);
                     size = new int[] {c.int32("size x"), c.int32("size y"), c.int32("size z")};
                     for (int s : size) {
                         if (s < 1 || s > 1 << 16) {
@@ -151,7 +161,7 @@ public final class VoxReader {
                     if (size == null) {
                         throw in.errorAt(at, "XYZI chunk with no SIZE chunk before it");
                     }
-                    var c = body(in, n, bodyAt);
+                    var c = body(in, n, bodyAt, cid, 4 + 4 * ModelLimits.MAX_VOXELS);
                     int count = c.int32("voxel count");
                     if (count < 0 || (long) count * 4 != n - 4L) {
                         throw c.error("voxel count " + count + " does not match the chunk length " + n);
@@ -177,7 +187,7 @@ public final class VoxReader {
                     size = null;
                 }
                 case "nTRN" -> {
-                    var c = body(in, n, bodyAt);
+                    var c = body(in, n, bodyAt, cid, MAX_CHUNK);
                     int nid = c.int32("node id");
                     var node = new Node();
                     node.kind = 'T';
@@ -205,7 +215,7 @@ public final class VoxReader {
                     putNode(nodes, nid, node, c);
                 }
                 case "nGRP" -> {
-                    var c = body(in, n, bodyAt);
+                    var c = body(in, n, bodyAt, cid, MAX_CHUNK);
                     int nid = c.int32("node id");
                     var node = new Node();
                     node.kind = 'G';
@@ -222,7 +232,7 @@ public final class VoxReader {
                     putNode(nodes, nid, node, c);
                 }
                 case "nSHP" -> {
-                    var c = body(in, n, bodyAt);
+                    var c = body(in, n, bodyAt, cid, MAX_CHUNK);
                     int nid = c.int32("node id");
                     var node = new Node();
                     node.kind = 'S';
@@ -242,7 +252,7 @@ public final class VoxReader {
                     putNode(nodes, nid, node, c);
                 }
                 case "LAYR" -> {
-                    var c = body(in, n, bodyAt);
+                    var c = body(in, n, bodyAt, cid, MAX_CHUNK);
                     int lid = c.int32("layer id");
                     var attrs = c.dict();
                     if ("1".equals(attrs.get("_hidden"))) {
@@ -265,7 +275,12 @@ public final class VoxReader {
         } else {
             place(in, models, nodes, hiddenLayers, raw);
         }
-        return VoxelModel.normalized(raw);
+        var model = VoxelModel.normalized(raw);
+        if (model.grid() > MAX_EXTENT) {
+            throw in.errorAt(0, "the placed model spans " + model.grid() + " voxels on one axis, over the " + MAX_EXTENT
+                                + " this reader accepts");
+        }
+        return model;
     }
 
     private static void putNode(Map<Integer, Node> nodes, int id, Node node, Cursor c) throws IOException {
@@ -291,7 +306,7 @@ public final class VoxReader {
         if (roots.size() != 1) {
             throw in.errorAt(0, "the scene graph must have exactly one root node, found " + roots.size());
         }
-        var counter = new int[1];
+        var counter = new int[2]; // [0] shape instances, [1] node visits
         walk(in, models, nodes, hiddenLayers, roots.get(0), new int[] {1, 0, 0, 0, 1, 0, 0, 0, 1}, new int[3], 0,
              counter, out, new HashSet<>());
     }
@@ -303,6 +318,11 @@ public final class VoxReader {
         if (node == null) {
             throw in.errorAt(0, "the scene graph names node " + id + ", which is not in the file");
         }
+        if (++instances[1] > ModelLimits.MAX_VOX_VISITS) {
+            throw in.errorAt(node.at, "the scene graph walk passed " + ModelLimits.MAX_VOX_VISITS
+                                      + " node visits: a group lists a child more than once, or the graph fans out "
+                                      + "far more than a scene should");
+        }
         if (depth > MAX_DEPTH || !onPath.add(id)) {
             throw in.errorAt(node.at, "the scene graph is cyclic or deeper than " + MAX_DEPTH + " at node " + id);
         }
@@ -313,9 +333,16 @@ public final class VoxReader {
                 }
                 // world = r * (R * p + T) + t
                 int[] r2 = mul(r, node.r);
-                int[] t2 = {r[0] * node.t[0] + r[1] * node.t[1] + r[2] * node.t[2] + t[0],
-                            r[3] * node.t[0] + r[4] * node.t[1] + r[5] * node.t[2] + t[1],
-                            r[6] * node.t[0] + r[7] * node.t[1] + r[8] * node.t[2] + t[2]};
+                long[] t2l = {(long) r[0] * node.t[0] + (long) r[1] * node.t[1] + (long) r[2] * node.t[2] + t[0],
+                              (long) r[3] * node.t[0] + (long) r[4] * node.t[1] + (long) r[5] * node.t[2] + t[1],
+                              (long) r[6] * node.t[0] + (long) r[7] * node.t[1] + (long) r[8] * node.t[2] + t[2]};
+                for (long component : t2l) {
+                    if (Math.abs(component) > MAX_TRANSLATION) {
+                        throw in.errorAt(node.at, "the translations down the scene graph add up to " + component
+                                                  + ", outside +-" + MAX_TRANSLATION);
+                    }
+                }
+                int[] t2 = {(int) t2l[0], (int) t2l[1], (int) t2l[2]};
                 walk(in, models, nodes, hiddenLayers, node.children[0], r2, t2, depth + 1, instances, out, onPath);
             }
             case 'G' -> {
@@ -393,6 +420,11 @@ public final class VoxReader {
         } catch (NumberFormatException e) {
             throw c.error("translation '" + BinvoxReader.printable(text) + "' is not three integers");
         }
+        for (int v : t) {
+            if (Math.abs((long) v) > MAX_TRANSLATION) {
+                throw c.error("translation component " + v + " is outside +-" + MAX_TRANSLATION);
+            }
+        }
         return t;
     }
 
@@ -403,7 +435,11 @@ public final class VoxReader {
     }
 
     /** Read a chunk's content into a cursor that reports absolute file offsets. */
-    private static Cursor body(ModelInput in, int n, long bodyAt) throws IOException {
+    private static Cursor body(ModelInput in, int n, long bodyAt, String id, int max) throws IOException {
+        if (n > max) {
+            throw in.errorAt(bodyAt - 12, "chunk '" + id + "' holds " + n + " bytes, over the " + max
+                                          + " this reader accepts for it");
+        }
         var bytes = new byte[n];
         in.readFully(bytes, n);
         return new Cursor(in.file(), bytes, bodyAt);

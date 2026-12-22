@@ -38,9 +38,11 @@ import com.hellblazer.luciferase.geometry.Point3i;
  * triangle that only touches a box face still sets that voxel: the result is conservative for surfaces. A triangle
  * lying on the plane between two voxels sets both.
  *
- * <p><b>Search.</b> For each triangle the cells of its projection along the normal's dominant axis are visited and,
- * per cell, the (at most four) voxels the triangle's plane passes through, so a large triangle costs its area and not
- * its bounding volume. A triangle of zero area has no normal; its longest edge is sampled every quarter voxel and the
+ * <p><b>Search.</b> For each triangle the cells of its projection along the normal's dominant axis are visited, row by
+ * row, each row only over the interval its edges cover, and per cell the (at most four) voxels the triangle's plane
+ * passes through, so a triangle costs the cells its projection touches and not its bounding box. The cells visited,
+ * over all triangles, are counted against {@link ModelLimits#MAX_VOXELIZER_CELLS}: a mesh of many large or repeated
+ * triangles is refused with the grid option's name instead of running for hours. A triangle of zero area has no normal; its longest edge is sampled every quarter voxel and the
  * voxel of each sample is set, which is not conservative for such a triangle (it is a segment).
  *
  * <p><b>Order and cap.</b> The result is sorted by (x, y, z), so it does not depend on the order of the triangles
@@ -63,6 +65,18 @@ public final class TriangleVoxelizer {
      * @param file the file the mesh came from, for the message when the cap is hit
      */
     public static VoxelModel voxelize(SurfaceMesh mesh, int grid, Path file) throws ModelFormatException {
+        return voxelize(mesh, grid, file, "the grid size");
+    }
+
+    /**
+     * @param mesh       the mesh, at least one triangle
+     * @param grid       voxels along the longest side, from 1 to 4096
+     * @param file       the file the mesh came from, for the messages when a limit is hit
+     * @param gridOption how the caller's command line names the grid size (for example {@code -g/--grid}); the
+     *                   messages that tell the user to lower it use it
+     */
+    public static VoxelModel voxelize(SurfaceMesh mesh, int grid, Path file, String gridOption)
+    throws ModelFormatException {
         if (grid < 1 || grid > ModelLimits.MAX_BINVOX_DIM) {
             throw new IllegalArgumentException("grid must be 1 to " + ModelLimits.MAX_BINVOX_DIM + ", got " + grid);
         }
@@ -82,7 +96,7 @@ public final class TriangleVoxelizer {
         double side = Math.max(maxX - minX, Math.max(maxY - minY, maxZ - minZ));
         double scale = side > 0 ? grid / side : 1.0;
 
-        var set = new LongSet();
+        var set = new LongSet(file, gridOption);
         var p = new double[9];
         for (int t = 0; t < mesh.triangleCount(); t++) {
             for (int c = 0; c < 3; c++) {
@@ -91,7 +105,7 @@ public final class TriangleVoxelizer {
                 p[3 * c + 1] = (mesh.y(v) - minY) * scale;
                 p[3 * c + 2] = (mesh.z(v) - minZ) * scale;
             }
-            triangle(p, grid, set, file);
+            triangle(p, grid, set);
         }
 
         var keys = set.sortedKeys();
@@ -105,14 +119,14 @@ public final class TriangleVoxelizer {
     }
 
     /** Set every voxel of the grid that the triangle {@code p} (nine coordinates, in grid space) touches. */
-    static void triangle(double[] p, int grid, LongSet set, Path file) throws ModelFormatException {
+    static void triangle(double[] p, int grid, LongSet set) throws ModelFormatException {
         double e1x = p[3] - p[0], e1y = p[4] - p[1], e1z = p[5] - p[2];
         double e2x = p[6] - p[0], e2y = p[7] - p[1], e2z = p[8] - p[2];
         double nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
         double ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz);
         double longest = Math.max(Math.sqrt(e1x * e1x + e1y * e1y + e1z * e1z), Math.sqrt(e2x * e2x + e2y * e2y + e2z * e2z));
         if (Math.max(ax, Math.max(ay, az)) <= 1e-12 * Math.max(1.0, longest * longest)) {
-            segment(p, grid, set, file);
+            segment(p, grid, set);
             return;
         }
         int a = ax >= ay && ax >= az ? 0 : ay >= az ? 1 : 2; // dominant axis of the normal
@@ -121,11 +135,17 @@ public final class TriangleVoxelizer {
         double d = nx * p[0] + ny * p[1] + nz * p[2];
 
         double minB = Math.min(p[b], Math.min(p[3 + b], p[6 + b])), maxB = Math.max(p[b], Math.max(p[3 + b], p[6 + b]));
-        double minC = Math.min(p[c], Math.min(p[3 + c], p[6 + c])), maxC = Math.max(p[c], Math.max(p[3 + c], p[6 + c]));
         int b0 = clamp((int) Math.floor(minB - TOLERANCE), grid), b1 = clamp((int) Math.floor(maxB + TOLERANCE), grid);
-        int c0 = clamp((int) Math.floor(minC - TOLERANCE), grid), c1 = clamp((int) Math.floor(maxC + TOLERANCE), grid);
         var cell = new int[3];
+        var range = new double[2];
         for (int ib = b0; ib <= b1; ib++) {
+            // The c-interval of the triangle's projection inside the row's slab [ib, ib + 1], from the edges
+            if (!rowInterval(p, b, c, ib - TOLERANCE, ib + 1 + TOLERANCE, range)) {
+                continue;
+            }
+            int c0 = clamp((int) Math.floor(range[0] - TOLERANCE), grid);
+            int c1 = clamp((int) Math.floor(range[1] + TOLERANCE), grid);
+            set.charge(c1 - c0 + 1L);
             for (int ic = c0; ic <= c1; ic++) {
                 // the plane's a-coordinate at the four corners of the cell bounds it over the cell
                 double lo = Double.MAX_VALUE, hi = -Double.MAX_VALUE;
@@ -141,14 +161,48 @@ public final class TriangleVoxelizer {
                     cell[b] = ib;
                     cell[c] = ic;
                     if (overlaps(p, cell[0], cell[1], cell[2])) {
-                        set.add(key(cell[0], cell[1], cell[2]), file);
+                        set.add(key(cell[0], cell[1], cell[2]));
                     }
                 }
             }
         }
     }
 
-    private static void segment(double[] p, int grid, LongSet set, Path file) throws ModelFormatException {
+    /**
+     * The extent along {@code c} of the triangle's projection on the (b, c) plane within the slab
+     * {@code lo <= b <= hi}: the triangle clipped to the slab is convex, and its extremes in c are at the ends of its
+     * clipped edges. False when the triangle does not reach the slab.
+     */
+    private static boolean rowInterval(double[] p, int b, int c, double lo, double hi, double[] out) {
+        double cMin = Double.MAX_VALUE, cMax = -Double.MAX_VALUE;
+        boolean any = false;
+        for (int e = 0; e < 3; e++) {
+            int i = 3 * e, j = 3 * ((e + 1) % 3);
+            double b0 = p[i + b], b1 = p[j + b], c0 = p[i + c], c1 = p[j + c];
+            double t0 = 0, t1 = 1;
+            if (b0 == b1) {
+                if (b0 < lo || b0 > hi) {
+                    continue;
+                }
+            } else {
+                double ta = (lo - b0) / (b1 - b0), tb = (hi - b0) / (b1 - b0);
+                t0 = Math.max(0, Math.min(ta, tb));
+                t1 = Math.min(1, Math.max(ta, tb));
+                if (t0 > t1) {
+                    continue;
+                }
+            }
+            any = true;
+            double ca = c0 + t0 * (c1 - c0), cb = c0 + t1 * (c1 - c0);
+            cMin = Math.min(cMin, Math.min(ca, cb));
+            cMax = Math.max(cMax, Math.max(ca, cb));
+        }
+        out[0] = cMin;
+        out[1] = cMax;
+        return any;
+    }
+
+    private static void segment(double[] p, int grid, LongSet set) throws ModelFormatException {
         int best = 0;
         double bestLen = -1;
         for (int e = 0; e < 3; e++) {
@@ -167,7 +221,7 @@ public final class TriangleVoxelizer {
             int x = clamp((int) Math.floor(p[i] + f * (p[j] - p[i])), grid);
             int y = clamp((int) Math.floor(p[i + 1] + f * (p[j + 1] - p[i + 1])), grid);
             int z = clamp((int) Math.floor(p[i + 2] + f * (p[j + 2] - p[i + 2])), grid);
-            set.add(key(x, y, z), file);
+            set.add(key(x, y, z));
         }
     }
 
@@ -237,14 +291,29 @@ public final class TriangleVoxelizer {
 
     /** An open-addressing set of non-negative longs with the voxel cap. */
     static final class LongSet {
+        private final Path   file;
+        private final String gridOption;
         private long[] table = new long[1 << 12];
         private int    size;
+        private long   cells;
 
-        LongSet() {
+        LongSet(Path file, String gridOption) {
+            this.file = file;
+            this.gridOption = gridOption;
             Arrays.fill(table, -1L);
         }
 
-        void add(long k, Path file) throws ModelFormatException {
+        /** Count {@code n} grid cells visited by the scan against {@link ModelLimits#MAX_VOXELIZER_CELLS}. */
+        void charge(long n) throws ModelFormatException {
+            cells += n;
+            if (cells > ModelLimits.MAX_VOXELIZER_CELLS) {
+                throw new ModelFormatException(file, -1, "too much work: the triangles cover more than "
+                                                         + ModelLimits.MAX_VOXELIZER_CELLS + " cells of the grid ("
+                                                         + "many large or repeated triangles); lower " + gridOption);
+            }
+        }
+
+        void add(long k) throws ModelFormatException {
             int mask = table.length - 1;
             int i = (int) (mix(k) & mask);
             while (table[i] != -1L) {
@@ -255,7 +324,7 @@ public final class TriangleVoxelizer {
             }
             if (size >= ModelLimits.MAX_VOXELS) {
                 throw new ModelFormatException(file, -1, "too many voxels: more than " + ModelLimits.MAX_VOXELS
-                                                         + " surface voxels at this grid size; lower --grid-resolution");
+                                                         + " surface voxels at this grid size; lower " + gridOption);
             }
             table[i] = k;
             size++;

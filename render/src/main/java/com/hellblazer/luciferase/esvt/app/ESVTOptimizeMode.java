@@ -231,8 +231,27 @@ public class ESVTOptimizeMode {
         progress("Memory optimization:     " + (config.optimizeMemory ? "enabled" : "disabled"));
         progress("Bandwidth optimization:  " + (config.optimizeBandwidth ? "enabled" : "disabled"));
         progress("Coalescing optimization: " + (config.optimizeCoalescing ? "enabled" : "disabled"));
-        progress("Final layout:            " + (config.breadthFirst ? "breadth first" : "depth first")
+        progress("Final layout:            " + finalLayout(optimizers)
                  + " (the layout stage that runs last decides it)");
+    }
+
+    /**
+     * The layout the pipeline ends with, from the stages it holds and not from the option: the last of the memory
+     * optimizer (depth first) and the coalescing optimizer (breadth first) in the order they run. With neither enabled
+     * the tree keeps the layout it was read with.
+     */
+    static String finalLayout(java.util.List<String> optimizerNames) {
+        var memory = new ESVTMemoryOptimizer().getName();
+        var coalescing = new ESVTCoalescingOptimizer().getName();
+        String layout = "as read (no layout stage is enabled)";
+        for (var name : optimizerNames) {
+            if (name.equals(memory)) {
+                layout = "depth first";
+            } else if (name.equals(coalescing)) {
+                layout = "breadth first";
+            }
+        }
+        return layout;
     }
 
     private void reportOptimizationResult(

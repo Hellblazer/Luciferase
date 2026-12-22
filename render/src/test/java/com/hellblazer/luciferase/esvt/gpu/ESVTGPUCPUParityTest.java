@@ -287,7 +287,7 @@ class ESVTGPUCPUParityTest {
         scenes.put("sphere", new ESVTBuilder().buildFromVoxels(ContourFixtures.sphere(32, 32, 32, 14f), 5, 64));
         scenes.put("block", new ESVTBuilder().buildFromVoxels(ContourFixtures.block(16, 48, 16, 48, 12, 30), 5, 64));
         scenes.put("large", new ESVTBuilder(ESVTBuilder.NO_CONTOURS).buildFromVoxels(
-            ContourFixtures.block(0, 40, 0, 40, 0, 40), 8, 64));
+            ContourFixtures.sphere(32, 32, 32, 20f), 6, 64));
         var memory = new com.hellblazer.luciferase.esvt.optimization.ESVTMemoryOptimizer();
         var coalescing = new com.hellblazer.luciferase.esvt.optimization.ESVTCoalescingOptimizer();
         var pipeline = com.hellblazer.luciferase.esvt.optimization.ESVTOptimizationPipeline.createDefaultPipeline();

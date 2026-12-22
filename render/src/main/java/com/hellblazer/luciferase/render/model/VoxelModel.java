@@ -53,9 +53,10 @@ public record VoxelModel(List<Point3i> voxels, int extentX, int extentY, int ext
         }
         var out = new java.util.ArrayList<Point3i>(raw.size());
         for (var v : raw) {
-            out.add(new Point3i(v.x - minX, v.y - minY, v.z - minZ));
+            out.add(new Point3i((int) ((long) v.x - minX), (int) ((long) v.y - minY), (int) ((long) v.z - minZ)));
         }
-        return new VoxelModel(java.util.Collections.unmodifiableList(out), maxX - minX + 1, maxY - minY + 1,
-                              maxZ - minZ + 1);
+        return new VoxelModel(java.util.Collections.unmodifiableList(out), (int) Math.min(Integer.MAX_VALUE, (long) maxX - minX + 1),
+                              (int) Math.min(Integer.MAX_VALUE, (long) maxY - minY + 1),
+                              (int) Math.min(Integer.MAX_VALUE, (long) maxZ - minZ + 1));
     }
 }
