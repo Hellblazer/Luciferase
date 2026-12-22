@@ -333,6 +333,9 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             return false;
         }
         deferredMoves.put(entityId, new DeferredMove(new Point3f(stored), new Point3f(newPosition), level));
+        // A move is pending again, so a cull with DSOC off must drain once more (the shared configuration can be
+        // switched back on and off by its owner).
+        drainedWhileDisabled = false;
         endedDeferrals.remove(entityId);
         return true; // deferred: skip the normal update
     }
