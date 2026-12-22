@@ -149,6 +149,12 @@ public final class GhostMergedSource implements Perception.Source {
         }
     }
 
+    /** Both snapshots test the radius as a perception does, and the merge only drops records. */
+    @Override
+    public boolean filtersByRadius() {
+        return true;
+    }
+
     /** The union's order is id order, so {@link #within} needs no sort. */
     @Override
     public List<EntityRecord> withinInIdOrder(Point3f center, float radius) {

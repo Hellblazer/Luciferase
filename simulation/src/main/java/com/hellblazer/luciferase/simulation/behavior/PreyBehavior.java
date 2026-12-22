@@ -14,6 +14,7 @@ import com.hellblazer.luciferase.simulation.entity.EntityType;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
+import java.util.ArrayList;
 import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.ConcurrentHashMap;
@@ -169,15 +170,20 @@ public class PreyBehavior implements EntityBehavior {
         // Neighbours within the extended predator detection range, in id order: every sum below runs in that order
         var neighbors = perception.withinRadius(predatorDetectionRadius);
 
-        // Separate prey and predators
-        var prey = neighbors.stream()
-            .filter(n -> !n.id().equals(entityId))
-            .filter(n -> n.content() instanceof EntityType && n.content() == EntityType.PREY)
-            .toList();
-
-        var predators = neighbors.stream()
-            .filter(n -> n.content() instanceof EntityType && n.content() == EntityType.PREDATOR)
-            .toList();
+        // Separate prey and predators in one pass, each list keeping the neighbours' id order. The entity itself is
+        // left out of the prey only.
+        var prey = new ArrayList<EnhancedBubble.EntityRecord>(neighbors.size());
+        var predators = new ArrayList<EnhancedBubble.EntityRecord>();
+        for (var n : neighbors) {
+            var content = n.content();
+            if (content == EntityType.PREY) {
+                if (!n.id().equals(entityId)) {
+                    prey.add(n);
+                }
+            } else if (content == EntityType.PREDATOR) {
+                predators.add(n);
+            }
+        }
 
         // Compute flee force from predators (highest priority)
         var flee = computeFlee(position, predators);
