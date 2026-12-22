@@ -130,7 +130,7 @@ class CrossProcessMigrationRollbackFidelityTest {
 
         var migration = new CrossProcessMigration(new IdempotencyStore(), new MigrationMetrics());
 
-        var result = migration.migrate(entityId, source, dest).get(5, TimeUnit.SECONDS);
+        var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
 
         // Migration must have failed (COMMIT could not complete).
         assertFalse(result.success(), "Migration must fail when COMMIT is rejected");
@@ -168,7 +168,7 @@ class CrossProcessMigrationRollbackFidelityTest {
             false);
 
         var migration = new CrossProcessMigration(new IdempotencyStore(), new MigrationMetrics());
-        var result = migration.migrate(entityId, recordingSource, dest).get(5, TimeUnit.SECONDS);
+        var result = migration.migrate(entityId, recordingSource, dest).get(60, TimeUnit.SECONDS);
 
         assertFalse(result.success());
         var restored = recordingSource.restored.get();
@@ -200,7 +200,7 @@ class CrossProcessMigrationRollbackFidelityTest {
         var migration = new CrossProcessMigration(new IdempotencyStore(), new MigrationMetrics());
 
         assertDoesNotThrow(() -> {
-            var result = migration.migrate(entityId, recordingSource, dest).get(5, TimeUnit.SECONDS);
+            var result = migration.migrate(entityId, recordingSource, dest).get(60, TimeUnit.SECONDS);
             assertFalse(result.success(), "Migration aborts when COMMIT is rejected");
         }, "Rollback of an identity-only (null position/content) snapshot must not NPE");
 

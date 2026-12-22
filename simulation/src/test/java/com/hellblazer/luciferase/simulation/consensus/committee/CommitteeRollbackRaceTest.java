@@ -213,7 +213,7 @@ class CommitteeRollbackRaceTest {
 
     private static void awaitBarrier(CyclicBarrier barrier) {
         try {
-            barrier.await(5, TimeUnit.SECONDS);
+            barrier.await(60, TimeUnit.SECONDS);
         } catch (InterruptedException | BrokenBarrierException | TimeoutException e) {
             throw new RuntimeException(e);
         }

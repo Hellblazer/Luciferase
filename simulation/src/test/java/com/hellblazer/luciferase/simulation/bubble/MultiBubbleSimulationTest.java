@@ -174,11 +174,15 @@ class MultiBubbleSimulationTest {
         simulation.stop();
 
         // Verify bubbles have bounds
+        // the bounds follow the entities wherever they moved
+        int held = 0;
         for (var bubble : simulation.getAllBubbles()) {
-            if (bubble.entityCount() > 0) {
-                assertNotNull(bubble.bounds(), "Bubbles with entities should have bounds");
+            for (var record : bubble.getAllEntityRecords()) {
+                assertTrue(bubble.bounds().contains(record.position()), "bounds must cover " + record.id());
+                held++;
             }
         }
+        assertEquals(50, held, "no entity is lost");
     }
 
     @Test
@@ -224,7 +228,10 @@ class MultiBubbleSimulationTest {
         simulation = new MultiBubbleSimulation(3, (byte) 1, 30, WorldBounds.DEFAULT, new FlockingBehavior());
 
         var metrics = simulation.getMetrics();
-        assertNotNull(metrics);
+
+        assertEquals(0, metrics.getTotalTicks(), "nothing has ticked");
+        assertEquals(0, metrics.getFailedTicks());
+        assertEquals(0, metrics.getTotalEntitiesProcessed());
     }
 
     /**

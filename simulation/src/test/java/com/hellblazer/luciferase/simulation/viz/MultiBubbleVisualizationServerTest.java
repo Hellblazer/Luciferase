@@ -53,9 +53,12 @@ class MultiBubbleVisualizationServerTest {
     @Test
     void testServerStartsAndStops() {
         startServer();
-        assertTrue(server != null, "Server should be created");
+        assertDoesNotThrow(() -> new java.net.Socket("localhost", port).close(), "a started server accepts");
 
         server.stop();
+
+        assertThrows(java.io.IOException.class, () -> new java.net.Socket("localhost", port).close(),
+                     "a stopped server accepts nothing");
     }
 
     @Test

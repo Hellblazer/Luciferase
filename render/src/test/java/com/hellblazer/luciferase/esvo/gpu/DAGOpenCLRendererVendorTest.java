@@ -24,6 +24,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -270,9 +271,6 @@ class DAGOpenCLRendererVendorTest {
         var renderer = createRendererForVendor(GPUVendor.APPLE);
         var dag = createMinimalTestDAG();
 
-        // Luciferase-r8jrw: uploadData needs an initialized renderer (as in DAGOpenCLRendererTest, Luciferase-7f77k); the
-        // test threw "Renderer not initialized" on a machine with the vendor and RUN_GPU_TESTS=true
-        renderer.initialize();
         assertDoesNotThrow(() -> {
             renderer.uploadData(dag);
         }, "Apple M2 Max execution should succeed");
@@ -287,9 +285,6 @@ class DAGOpenCLRendererVendorTest {
         var renderer = createRendererForVendor(GPUVendor.APPLE);
         var dag = createMinimalTestDAG();
 
-        // Luciferase-r8jrw: uploadData needs an initialized renderer (as in DAGOpenCLRendererTest, Luciferase-7f77k); the
-        // test threw "Renderer not initialized" on a machine with the vendor and RUN_GPU_TESTS=true
-        renderer.initialize();
         assertDoesNotThrow(() -> {
             renderer.uploadData(dag);
         }, "Apple M3 Max execution should succeed");
@@ -300,17 +295,11 @@ class DAGOpenCLRendererVendorTest {
     @DisplayName("Tier 2: Detected GPU execution validates vendor workarounds")
     void testDetectedGPUExecutionWithWorkarounds() {
         var detector = GPUVendorDetector.getInstance();
-        if (!detector.getCapabilities().isValid()) {
-            // Skip if no GPU available
-            return;
-        }
+        assumeTrue(detector.getCapabilities().isValid(), "no GPU detected");
 
         var renderer = createRendererForVendor(detector.getVendor());
         var dag = createMinimalTestDAG();
 
-        // Luciferase-r8jrw: uploadData needs an initialized renderer (as in DAGOpenCLRendererTest, Luciferase-7f77k); the
-        // test threw "Renderer not initialized" on a machine with the vendor and RUN_GPU_TESTS=true
-        renderer.initialize();
         assertDoesNotThrow(() -> {
             renderer.uploadData(dag);
         }, "Detected GPU execution with workarounds should succeed");
@@ -616,12 +605,10 @@ class DAGOpenCLRendererVendorTest {
      * @return Renderer configured with vendor-specific settings
      */
     private DAGOpenCLRenderer createRendererForVendor(GPUVendor vendor) {
-        // Create renderer (note: actual GPU initialization requires GPU hardware)
         var renderer = new DAGOpenCLRenderer(512, 512);
-
-        // Note: Vendor configuration is applied during kernel compilation
-        // in the renderer's initialize() method via VendorKernelConfig
-
+        // uploadData throws "Renderer not initialized" otherwise; initialize() also compiles the kernel with the
+        // detected vendor's VendorKernelConfig. It needs a device, so every caller is gated on one.
+        renderer.initialize();
         return renderer;
     }
 

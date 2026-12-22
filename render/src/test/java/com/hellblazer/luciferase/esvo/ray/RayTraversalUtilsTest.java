@@ -70,8 +70,8 @@ class RayTraversalUtilsTest {
         // Create simple octree data with a root node
         ESVOOctreeData octreeData = new ESVOOctreeData(1024);
         ESVONodeUnified rootNode = new ESVONodeUnified(
-            (byte) 0xFF,  // childMask - all children present
             (byte) 0x00,  // leafMask - no leaves
+            (byte) 0xFF,  // childMask - all children present
             false,        // isLeaf
             0,            // childPointer
             (byte) 0,     // contour
@@ -81,7 +81,9 @@ class RayTraversalUtilsTest {
 
         MultiLevelOctree octree = RayTraversalUtils.createOctreeFromData(octreeData, 8);
 
-        assertNotNull(octree, "Octree should not be null");
+        assertEquals(8, octree.getMaxDepth());
+        assertSame(rootNode, octree.getNode(0));
+        assertEquals(0xFF, octree.getNode(0).getChildMask());
     }
 
     @Test
@@ -91,7 +93,9 @@ class RayTraversalUtilsTest {
 
         MultiLevelOctree octree = RayTraversalUtils.createOctreeFromData(octreeData, 8);
 
-        assertNotNull(octree, "Octree should not be null even with empty data");
+        // Data of no node gives one empty node
+        assertEquals(0, octree.getNode(0).getChildMask());
+        assertNull(octree.getNode(1));
     }
 
     @Test

@@ -230,10 +230,8 @@ class ESVTTraversalTest {
 
         var result = traversal.castRay(ray, nodes, 0);
 
-        // With no children, the root IS the leaf
-        // Current implementation checks isChildLeaf, so this may not hit
-        // Let's verify it at least processes correctly
-        assertNotNull(result);
+        // Leaves are child slots: a root with none draws nothing
+        assertFalse(result.hit);
     }
 
     @Test
@@ -267,13 +265,16 @@ class ESVTTraversalTest {
         nodes[1].setValid(true);
 
         // Ray through child 0's region
-        var ray = new ESVTRay(-0.5f, 0.1f, 0.1f, 1, 0, 0);
+        var ray = new ESVTRay(-0.5f, 0.05f, 0.1f, 1, 0, 0);
 
         var result = traversal.castRay(ray, nodes, 0);
 
-        // Should hit the leaf child
-        // Note: actual hit depends on correct child vertex computation
-        assertNotNull(result);
+        // Child 0 is the half-size type-0 tetrahedron at the origin, x >= z >= y up to x = 0.5: the ray enters it
+        // where x = z = 0.1, 0.6 from its origin
+        assertTrue(result.hit);
+        assertEquals(0.6f, result.t, 1e-5f);
+        assertEquals(0, result.nodeIndex);
+        assertEquals(0, result.childIndex);
     }
 
     // === Node Unified Tests ===

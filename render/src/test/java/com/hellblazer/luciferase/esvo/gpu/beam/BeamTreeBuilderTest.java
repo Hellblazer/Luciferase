@@ -32,12 +32,20 @@ class BeamTreeBuilderTest {
 
     @Test
     void testBuilderPattern() {
-        var builder = BeamTreeBuilder.from(rays)
+        var tree = BeamTreeBuilder.from(rays)
                 .withCoherenceThreshold(0.5)
                 .withMaxBatchSize(32)
-                .withSubdivisionStrategy(SubdivisionStrategy.OCTREE);
+                .withSubdivisionStrategy(SubdivisionStrategy.OCTREE)
+                .build();
 
-        assertNotNull(builder);
+        // Every ray in exactly one batch, no batch over the configured size even when more is asked for
+        var seen = new java.util.ArrayList<Integer>();
+        for (var batch : tree.getCoherentRayBatches(rays.length)) {
+            assertLessOrEqual(batch.length, 32);
+            java.util.Arrays.stream(batch).forEach(seen::add);
+        }
+        java.util.Collections.sort(seen);
+        assertEquals(java.util.stream.IntStream.range(0, rays.length).boxed().toList(), seen);
     }
 
     @Test

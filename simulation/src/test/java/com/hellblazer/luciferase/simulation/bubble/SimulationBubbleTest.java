@@ -538,7 +538,8 @@ class SimulationBubbleTest {
             if (calls++ == parkAtCall) {
                 parked.countDown();
                 try {
-                    release.await(30, TimeUnit.SECONDS);  // longer than the test's park wait, so a slow test thread cannot be overtaken
+                    assertTrue(release.await(60, TimeUnit.SECONDS),  // longer than the test's park wait, so a slow test thread cannot be overtaken
+                               "timed out");
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }

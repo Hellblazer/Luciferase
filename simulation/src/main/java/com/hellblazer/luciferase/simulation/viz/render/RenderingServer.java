@@ -252,6 +252,17 @@ public class RenderingServer implements AutoCloseable {
     }
 
     /**
+     * Whether an Authorization header carries the API key. The one comparison of a presented key, for the REST
+     * filter and the WebSocket upgrade alike: it takes the same time wherever the first wrong byte is
+     * (Luciferase-8gdp). Neither caller may compare the header any other way.
+     */
+    private static boolean bearerMatches(String authorization, String apiKey) {
+        var expected = "Bearer " + apiKey;
+        return MessageDigest.isEqual(authorization.getBytes(StandardCharsets.UTF_8),
+                                     expected.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
      * Check settings that make start() impossible, without creating anything.
      */
     private void validateStartConfig() {
@@ -515,12 +526,7 @@ public class RenderingServer implements AutoCloseable {
                     return;
                 }
 
-                // 8gdp: Constant-time comparison to prevent timing attacks
-                var expectedAuth = "Bearer " + config.security().apiKey();
-                byte[] providedBytes = authHeader.getBytes(StandardCharsets.UTF_8);
-                byte[] expectedBytes = expectedAuth.getBytes(StandardCharsets.UTF_8);
-
-                if (!MessageDigest.isEqual(providedBytes, expectedBytes)) {
+                if (!bearerMatches(authHeader, config.security().apiKey())) {
                     if (!authLimiter.recordFailedAttempt()) {
                         log.warn("REST auth failed - rate limit exceeded after failed attempt: ip={}", clientHost);
                         ctx.status(429).json(Map.of("error", "Too many failed authentication attempts"));
@@ -621,11 +627,7 @@ public class RenderingServer implements AutoCloseable {
                         // Single-use: redeem() spends the ticket whether or not it is still in date.
                         authorized = wsTickets.redeem(ticket);
                     } else {
-                        // Constant-time comparison to prevent timing attacks
-                        var expectedAuth = "Bearer " + apiKey;
-                        byte[] providedBytes = authHeader.getBytes(StandardCharsets.UTF_8);
-                        byte[] expectedBytes = expectedAuth.getBytes(StandardCharsets.UTF_8);
-                        authorized = MessageDigest.isEqual(providedBytes, expectedBytes);
+                        authorized = bearerMatches(authHeader, apiKey);
                     }
 
                     if (!authorized) {

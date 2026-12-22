@@ -432,27 +432,12 @@ class FirefliesViewMonitorTest {
         // Check stability and capture result
         var stabilityCheck = monitor.checkStability();
         assertTrue(stabilityCheck.stable(), "View should be stable after 2 ticks");
+        assertEquals(monitor.getCurrentViewId(), stabilityCheck.viewId(), "the check carries the view it judged");
 
-        // Note: viewId will be null for MockFirefliesView (expected behavior)
-        // Real Fireflies views will provide non-null viewIds for race detection
-
-        // Verify API returns correct structure
-        assertNotNull(stabilityCheck, "Stability check result should not be null");
-
-        // Simulate what migration code does with the pattern
-        if (stabilityCheck.stable()) {
-            // Prepare migration...
-
-            // Before execution, validate viewId (null-safe check as in production code)
-            var currentViewId = monitor.getCurrentViewId();
-            if (stabilityCheck.viewId() != null && !stabilityCheck.viewId().equals(currentViewId)) {
-                fail("View changed - migration should abort");
-            }
-            // For mock views with null viewId, validation is skipped (expected)
-        }
-
-        // Test passes - API structure is correct for TOCTOU prevention
-        assertTrue(true, "TOCTOU prevention API structure validated");
+        // A view change after the check: checking again before acting reports it
+        view.addMember("bubble2");
+        monitor.onTick(3);
+        assertFalse(monitor.checkStability().stable(), "a changed view is not stable until the threshold passes again");
     }
 
     /**

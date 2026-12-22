@@ -43,7 +43,7 @@ public class CoherenceProfiler extends RayCoherenceAnalyzer {
     private static final int UPPER_LEVEL_DEPTH_THRESHOLD = 4;
 
     // Maximum depth for analysis
-    private static final int MAX_DEPTH = 32;
+    private static final int MAX_DEPTH = MAX_VISITS_PER_RAY;
 
     /**
      * Analyze ray batch coherence with detailed metrics.
@@ -67,34 +67,23 @@ public class CoherenceProfiler extends RayCoherenceAnalyzer {
             return new CoherenceMetrics(0.0, 0.0, new double[0], 0, 0);
         }
 
-        // Single ray: perfect coherence
-        if (rays.length == 1) {
-            return new CoherenceMetrics(1.0, 1.0, new double[]{1.0}, 1, 1);
-        }
-
         // Track node visits by depth and overall
-        var nodeVisitsAtDepth = new HashMap<Integer, Map<Integer, Integer>>(); // depth -> (nodeIdx -> count)
+        var visitsByDepth = new HashMap<Integer, Map<Place, Integer>>(); // depth -> (place -> count)
         var allNodeVisits = new HashMap<Integer, Integer>(); // nodeIdx -> count
         var depthCounts = new int[MAX_DEPTH];
-        var totalDepth = 0;
 
         // Trace all rays
         for (var ray : rays) {
-            var visitedNodes = traceRayWithDepth(ray, dag);
-            totalDepth += visitedNodes.size();
-
-            for (int depth = 0; depth < visitedNodes.size() && depth < MAX_DEPTH; depth++) {
-                var nodeIdx = visitedNodes.get(depth);
-
-                // Track by depth
-                nodeVisitsAtDepth.computeIfAbsent(depth, k -> new HashMap<>())
-                                 .merge(nodeIdx, 1, Integer::sum);
+            for (var visit : traceRay(ray, dag)) {
+                // Track by depth; a ray records at most MAX_DEPTH nodes, so no level reaches MAX_DEPTH
+                visitsByDepth.computeIfAbsent(visit.level(), k -> new HashMap<>())
+                             .merge(visit.place(), 1, Integer::sum);
 
                 // Track overall
-                allNodeVisits.merge(nodeIdx, 1, Integer::sum);
+                allNodeVisits.merge(visit.nodeIndex(), 1, Integer::sum);
 
                 // Track depth distribution
-                depthCounts[depth]++;
+                depthCounts[visit.level()]++;
             }
         }
 
@@ -102,7 +91,9 @@ public class CoherenceProfiler extends RayCoherenceAnalyzer {
         var coherenceScore = super.analyzeCoherence(rays, dag);
 
         // Calculate upper-level sharing percentage
-        var upperLevelSharing = calculateUpperLevelSharing(nodeVisitsAtDepth, rays.length);
+        // One ray that meets the tree shares with itself, as its score says
+        var upperLevelSharing = rays.length == 1 ? coherenceScore
+                                                 : calculateUpperLevelSharing(visitsByDepth, rays.length);
 
         // Create depth distribution (normalized by ray count)
         var depthDistribution = new double[MAX_DEPTH];
@@ -136,13 +127,13 @@ public class CoherenceProfiler extends RayCoherenceAnalyzer {
      *
      * Upper-level sharing is a strong indicator of beam optimization potential.
      */
-    private double calculateUpperLevelSharing(Map<Integer, Map<Integer, Integer>> nodeVisitsAtDepth, int rayCount) {
+    private double calculateUpperLevelSharing(Map<Integer, Map<Place, Integer>> visitsByDepth, int rayCount) {
         var sharedNodeCount = 0;
         var totalUpperLevelVisits = 0;
 
         // Examine depths 0 through UPPER_LEVEL_DEPTH_THRESHOLD
         for (int depth = 0; depth < UPPER_LEVEL_DEPTH_THRESHOLD; depth++) {
-            var visitsAtDepth = nodeVisitsAtDepth.get(depth);
+            var visitsAtDepth = visitsByDepth.get(depth);
             if (visitsAtDepth == null) {
                 continue;
             }
@@ -163,60 +154,4 @@ public class CoherenceProfiler extends RayCoherenceAnalyzer {
         return sharedNodeCount / (double) totalUpperLevelVisits;
     }
 
-    /**
-     * Trace a single ray through the DAG and return visited node indices with depth.
-     *
-     * Similar to base RayCoherenceAnalyzer but returns depth-ordered list.
-     */
-    private List<Integer> traceRayWithDepth(ESVORay ray, DAGOctreeData dag) {
-        var visitedNodes = new ArrayList<Integer>();
-
-        // Prepare ray for traversal
-        ray.prepareForTraversal();
-
-        // Start from root
-        var stack = new ArrayDeque<Integer>();
-        stack.push(0);
-
-        var depth = 0;
-
-        while (!stack.isEmpty() && depth < MAX_DEPTH) {
-            var nodeIdx = stack.pop();
-            depth++;
-
-            // Bounds check
-            if (nodeIdx < 0 || nodeIdx >= dag.nodeCount()) {
-                continue;
-            }
-
-            var node = dag.getNode(nodeIdx);
-            if (node == null || !node.isValid()) {
-                continue;
-            }
-
-            // Record visit
-            visitedNodes.add(nodeIdx);
-
-            // If leaf, stop
-            var childMask = node.getChildMask();
-            if (childMask == 0) {
-                break;
-            }
-
-            // Otherwise, find children that ray intersects
-            var childPtr = node.getChildPtr();
-
-            // Simplified: add all children to stack (detailed ray-AABB test not needed for coherence)
-            for (int octant = 0; octant < 8; octant++) {
-                if ((childMask & (1 << octant)) != 0) {
-                    var childIdx = dag.resolveChildIndex(nodeIdx, node, octant);
-                    if (childIdx >= 0 && childIdx < dag.nodeCount()) {
-                        stack.push(childIdx);
-                    }
-                }
-            }
-        }
-
-        return visitedNodes;
-    }
 }

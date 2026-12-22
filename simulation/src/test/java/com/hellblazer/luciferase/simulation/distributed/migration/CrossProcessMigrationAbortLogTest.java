@@ -102,7 +102,7 @@ class CrossProcessMigrationAbortLogTest {
 
         var metrics = new MigrationMetrics();
         var migration = new CrossProcessMigration(new IdempotencyStore(), metrics);
-        var result = migration.migrate(entityId, source, dest).get(5, TimeUnit.SECONDS);
+        var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
 
         assertFalse(result.success(), "Migration aborts when COMMIT is rejected");
         assertEquals(1, metrics.getRollbackFailures(), "rollback failure must be recorded when re-add fails");

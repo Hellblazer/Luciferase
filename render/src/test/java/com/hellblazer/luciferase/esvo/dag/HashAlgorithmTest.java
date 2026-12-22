@@ -13,15 +13,18 @@ class HashAlgorithmTest {
 
     @Test
     void testSHA256Available() {
-        var algo = HashAlgorithm.SHA256;
-        assertNotNull(algo);
+        assertArrayEquals(new HashAlgorithm[] { HashAlgorithm.SHA256 }, HashAlgorithm.values());
+        assertEquals("SHA-256", HashAlgorithm.SHA256.toString());
     }
 
     @Test
     void testCreateHasher() {
         var algo = HashAlgorithm.SHA256;
         var hasher = algo.createHasher();
-        assertNotNull(hasher);
+        hasher.update(0x01020304);
+        var expected = assertDoesNotThrow(() -> java.security.MessageDigest.getInstance("SHA-256"))
+                       .digest(new byte[] { 1, 2, 3, 4 });
+        assertArrayEquals(expected, hasher.digestBytes(), "SHA-256 of the int in big-endian order");
     }
 
     @Test

@@ -60,6 +60,8 @@ final class ClockedBubble implements BubbleReference, TestableEntityStore {
     private volatile boolean removeAttempted;
     /** Number of addEntity calls, counting refused ones: a restore or rollback shows up here. */
     final AtomicInteger addCalls = new AtomicInteger();
+    /** Invoked as addEntity begins, before it stores or refuses (holds a migration inside its add). */
+    volatile Runnable beforeAdd;
     /** Invoked inside addEntity after the entity is stored (used to inject an in-flight duplicate). */
     volatile Runnable onAdd;
 
@@ -125,6 +127,10 @@ final class ClockedBubble implements BubbleReference, TestableEntityStore {
     public boolean addEntity(EntitySnapshot snapshot) {
         addCalls.incrementAndGet();
         clock.advance(addCostMs);
+        var before = beforeAdd;
+        if (before != null) {
+            before.run();
+        }
         if (rejectAdds) {
             return false;
         }

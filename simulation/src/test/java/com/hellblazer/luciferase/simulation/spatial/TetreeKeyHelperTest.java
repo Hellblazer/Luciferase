@@ -131,13 +131,13 @@ class TetreeKeyHelperTest {
     void testSpatialLocalityPreservation() {
         byte level = 10;
 
-        // Nearby positions should have similar (often adjacent) keys
+        // Two points 21 finest cells apart fall in one level 10 cell; a distant point does not
         var key1 = TetreeKeyHelper.positionToKey(new Point3f(0.5f, 0.5f, 0.5f), level);
         var key2 = TetreeKeyHelper.positionToKey(new Point3f(0.50001f, 0.50001f, 0.50001f), level);
+        var far = TetreeKeyHelper.positionToKey(new Point3f(0.25f, 0.25f, 0.25f), level);
 
-        assertNotNull(key1);
-        assertNotNull(key2);
-        // Keys should be close in SFC ordering (but we can't test this easily without comparing indices)
+        assertEquals(key1, key2);
+        assertNotEquals(key1, far);
     }
 
     @Test

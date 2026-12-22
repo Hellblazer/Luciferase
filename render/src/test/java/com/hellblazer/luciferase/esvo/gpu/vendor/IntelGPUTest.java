@@ -287,23 +287,31 @@ class IntelGPUTest {
 
     @EnabledIfEnvironmentVariable(named = "GPU_VENDOR", matches = "Intel")
     @Test
-    @DisplayName("Intel GPU execution performance with workarounds")
+    @DisplayName("Intel GPU uploads with workarounds")
+    void testIntelUploadWithWorkarounds() {
+        assumeIntelGPU();
+
+        var renderer = createRendererForVendor(GPUVendor.INTEL);
+
+        assertDoesNotThrow(() -> renderer.uploadData(testDAG), "Intel execution with workarounds should succeed");
+    }
+
+    @EnabledIfEnvironmentVariable(named = "GPU_VENDOR", matches = "Intel")
+    @Test
+    @Tag("performance")
+    @DisplayName("Intel GPU upload time with workarounds")
     void testIntelPerformanceWithWorkarounds() {
         assumeIntelGPU();
 
         var renderer = createRendererForVendor(GPUVendor.INTEL);
 
         var startTime = System.nanoTime();
-        assertDoesNotThrow(() -> {
-            renderer.uploadData(testDAG);
-        }, "Intel execution with workarounds should succeed");
+        renderer.uploadData(testDAG);
         var elapsedMs = (System.nanoTime() - startTime) / 1_000_000;
 
         // Upload should complete in reasonable time (<1000ms for minimal DAG)
         assertTrue(elapsedMs < 1000,
             "Intel upload should complete quickly (elapsed: " + elapsedMs + " ms)");
-
-        System.out.println("Intel upload completed in " + elapsedMs + " ms");
     }
 
     // ==================== Helper Methods ====================
@@ -336,7 +344,9 @@ class IntelGPUTest {
      * Create renderer configured for specific vendor
      */
     private DAGOpenCLRenderer createRendererForVendor(GPUVendor vendor) {
-        return new DAGOpenCLRenderer(512, 512);
+        var renderer = new DAGOpenCLRenderer(512, 512);
+        renderer.initialize();      // uploadData throws "Renderer not initialized" otherwise
+        return renderer;
     }
 
     /**

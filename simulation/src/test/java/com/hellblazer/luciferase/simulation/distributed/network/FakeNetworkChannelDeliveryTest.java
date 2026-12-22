@@ -15,6 +15,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -55,7 +56,8 @@ class FakeNetworkChannelDeliveryTest {
             }
         } finally {
             stop.set(true);
-            pump.join(10_000);
+            pump.join(60_000);
+            assertFalse(pump.isAlive(), "thread did not finish");
         }
         sender.deliverPending();
 

@@ -62,6 +62,15 @@ class DAGRayTraversalKernelTest {
         return DAGBuilder.from(octree).build();
     }
 
+    /** The kernel source without its comments, so that no assertion here is satisfied by prose. */
+    private String kernelCode() {
+        return renderer.getKernelSource().replaceAll("(?s)/\\*.*?\\*/", "").replaceAll("//[^\n]*", "");
+    }
+
+    private static void assertContains(String code, String fragment) {
+        assertTrue(code.contains(fragment), "the kernel should contain: " + fragment);
+    }
+
     /**
      * TDD Test 1: Kernel source loads and can be parsed
      * Tests that dag_ray_traversal.cl exists and contains expected functions
@@ -71,9 +80,10 @@ class DAGRayTraversalKernelTest {
     void testDAGKernelCompilesSyntax() {
         assertDoesNotThrow(() -> {
             renderer = new DAGOpenCLRenderer(512, 512);
-            String kernelSource = renderer.getKernelSource();
-            assertNotNull(kernelSource);
-            assertTrue(kernelSource.length() > 0, "Kernel source should not be empty");
+            var code = kernelCode();
+            // the two entry points the renderer creates kernels for
+            assertContains(code, "__kernel void rayTraverseDAG(");
+            assertContains(code, "__kernel void rayTraverseDAGBatch(");
         });
     }
 
@@ -86,31 +96,26 @@ class DAGRayTraversalKernelTest {
     void testDAGKernelStructure() {
         assertDoesNotThrow(() -> {
             renderer = new DAGOpenCLRenderer(512, 512);
-            String source = renderer.getKernelSource();
-
-            assertTrue(source.contains("typedef") || source.contains("struct"),
-                    "Kernel should define data structures");
-            assertTrue(source.contains("childDescriptor") || source.contains("DAGNode"),
-                    "Kernel should define DAG node structure");
+            var code = kernelCode();
+            // the node is the two words the host uploads for each node
+            assertTrue(code.matches("(?s).*typedef struct \\{\\s*uint childDescriptor;\\s*uint attributes;\\s*\\} DAGNode;.*"),
+                       "DAGNode should be childDescriptor and attributes");
         });
     }
 
     /**
      * TDD Test 3: Kernel implements absolute addressing
-     * Critical for DAG performance - validates childPtr + octant pattern
+     * The child of a node is read through the child-pointer array, at the entry counted from the children before it
      */
     @Test
-    @DisplayName("DAG kernel uses absolute addressing (childPtr + octant)")
+    @DisplayName("DAG kernel reads a child through the child-pointer array")
     void testDAGKernelAbsoluteAddressing() {
         assertDoesNotThrow(() -> {
             renderer = new DAGOpenCLRenderer(512, 512);
-            String source = renderer.getKernelSource();
-
-            // DAG uses absolute addressing, not relative
-            assertTrue(source.contains("+") || source.contains("childPtr"),
-                    "Kernel should use absolute address calculation");
-            assertTrue(source.contains("octant") || source.contains("childIdx"),
-                    "Kernel should compute child index from octant");
+            var code = kernelCode();
+            assertContains(code, "uint start = pageBases[page] + getChildPtr(node.childDescriptor);");
+            assertContains(code, "uint entry = stack[top].childPtr + popcount(stack[top].childMask & ((1u << best) - 1u));");
+            assertContains(code, "nodeIdx = childPointers[entry];");
         });
     }
 
@@ -126,14 +131,15 @@ class DAGRayTraversalKernelTest {
         javaNode.setValid(true);
         javaNode.setChildMask(0xFF);
         javaNode.setChildPtr(42);
+        renderer = new DAGOpenCLRenderer(512, 512);
+        var code = kernelCode();
 
-        // Validate that kernel operates on same bit patterns
-        assertNotNull(javaNode.getChildMask());
-        assertNotNull(javaNode.getChildPtr());
-
-        // Both should be consistent
-        assertEquals(0xFF, javaNode.getChildMask(), "Child mask should be 0xFF");
-        assertEquals(42, javaNode.getChildPtr(), "Child pointer should be 42");
+        // the fields the kernel extracts are where the Java node puts them
+        var descriptor = javaNode.getChildDescriptor();
+        assertContains(code, "return (descriptor >> 8) & 0xFF;");
+        assertEquals(0xFF, (descriptor >> 8) & 0xFF, "child mask");
+        assertContains(code, "return (descriptor >> 17) & 0x3FFF;");
+        assertEquals(42, (descriptor >> 17) & 0x3FFF, "child pointer");
     }
 
     /**
@@ -145,13 +151,10 @@ class DAGRayTraversalKernelTest {
     void testStackBasedTraversalWithDAG() {
         assertDoesNotThrow(() -> {
             renderer = new DAGOpenCLRenderer(512, 512);
-            String source = renderer.getKernelSource();
-
-            // Stack-based traversal should be present
-            assertTrue(source.contains("stack") || source.contains("Stack"),
-                    "Kernel should use stack for traversal");
-            assertTrue(source.contains("32") || source.contains("depth"),
-                    "Kernel should have bounded traversal depth");
+            var code = kernelCode();
+            assertContains(code, "#define MAX_TRAVERSAL_DEPTH 24");
+            assertContains(code, "Frame stack[MAX_TRAVERSAL_DEPTH];");
+            assertContains(code, "if (stackPtr >= MAX_TRAVERSAL_DEPTH) {");
         });
     }
 
@@ -170,6 +173,7 @@ class DAGRayTraversalKernelTest {
             // Leaf nodes should have childMask == 0
             var leafNode = testDAG.getNode(1);  // Should be leaf from our test DAG
             assertEquals(0, leafNode.getChildMask(), "Test DAG leaf should have childMask == 0");
+            assertContains(kernelCode(), "if (childMask == 0) {");
         });
     }
 
@@ -190,29 +194,25 @@ class DAGRayTraversalKernelTest {
         // Verify renderer knows about absolute addressing mode
         assertDoesNotThrow(() -> {
             // Just verify the getter doesn't throw (actual upload needs GPU init)
-            var source = renderer.getKernelSource();
-            assertNotNull(source);
-            assertTrue(source.contains("childPtr"));
+            assertContains(kernelCode(), "nodeIdx = childPointers[entry];");
         });
     }
 
     /**
      * TDD Test 8: Kernel compilation with absolute addressing
-     * Validates that absolute addressing pattern compiles correctly
+     * A child index is never relative to the parent node
      */
     @Test
     @DisplayName("Kernel compiles with absolute addressing child resolution")
     void testAbsoluteAddressChildResolution() {
         assertDoesNotThrow(() -> {
             renderer = new DAGOpenCLRenderer(512, 512);
-            String source = renderer.getKernelSource();
+            var code = kernelCode();
 
-            // Absolute addressing pattern: childPtr + octant (no parent offset)
-            // Should NOT have patterns like "parent + childPtr + offset"
-            assertTrue(!source.contains("parentOffset"),
-                    "DAG should not use parent offset calculations");
-            assertTrue(source.contains("childPtr") || source.contains("child"),
-                    "Kernel should reference child pointer directly");
+            // the array holds node indices: the child is that entry, not an offset from its parent
+            assertContains(code, "nodeIdx = childPointers[entry];");
+            assertFalse(code.contains("nodeIdx +="), "no child index is relative to the parent's");
+            assertFalse(code.contains("nodeIdx + "), "no child index is relative to the parent's");
         });
     }
 
@@ -227,13 +227,9 @@ class DAGRayTraversalKernelTest {
     void testCacheEntryStructureExists() {
         assertDoesNotThrow(() -> {
             renderer = new DAGOpenCLRenderer(512, 512);
-            String source = renderer.getKernelSource();
-
-            // Should define CacheEntry struct
-            assertTrue(source.contains("CacheEntry") || source.contains("typedef"),
-                    "Kernel should define CacheEntry structure");
-            assertTrue(source.contains("globalIdx") || source.contains("valid"),
-                    "CacheEntry should have globalIdx and valid fields");
+            var code = kernelCode();
+            assertTrue(code.matches("(?s).*typedef struct \\{\\s*DAGNode node;\\s*uint globalIdx;\\s*uint valid;\\s*\\} CacheEntry;.*"),
+                       "CacheEntry should be node, globalIdx and valid");
         });
     }
 
@@ -246,13 +242,9 @@ class DAGRayTraversalKernelTest {
     void testSharedMemoryCacheAllocation() {
         assertDoesNotThrow(() -> {
             renderer = new DAGOpenCLRenderer(512, 512);
-            String source = renderer.getKernelSource();
-
-            // Should have __local memory declaration
-            assertTrue(source.contains("__local") && source.contains("nodeCache"),
-                    "Kernel should allocate __local memory for cache");
-            assertTrue(source.contains("1024") || source.contains("CACHE_SIZE"),
-                    "Cache should be sized for 1024 entries");
+            var code = kernelCode();
+            assertContains(code, "#define CACHE_SIZE 1024");
+            assertContains(code, "__local CacheEntry nodeCache[CACHE_SIZE];");
         });
     }
 
@@ -265,13 +257,11 @@ class DAGRayTraversalKernelTest {
     void testCacheLookupFunctionExists() {
         assertDoesNotThrow(() -> {
             renderer = new DAGOpenCLRenderer(512, 512);
-            String source = renderer.getKernelSource();
-
-            // Should have cache lookup function
-            assertTrue(source.contains("loadNodeCached") || source.contains("getNodeCached"),
-                    "Kernel should implement cache lookup function");
-            assertTrue(source.contains("hash") || source.contains("nodeIdx"),
-                    "Cache lookup should use hash-based indexing");
+            var code = kernelCode();
+            assertContains(code, "DAGNode loadNodeCached(");
+            assertContains(code, "uint slot = hashNodeIdx(nodeIdx);");
+            // a slot answers only for the node it holds
+            assertContains(code, "if (nodeCache[slot].valid == 1 && nodeCache[slot].globalIdx == nodeIdx) {");
         });
     }
 
@@ -284,18 +274,13 @@ class DAGRayTraversalKernelTest {
     void testTraversalUsesCachedAccess() {
         assertDoesNotThrow(() -> {
             renderer = new DAGOpenCLRenderer(512, 512);
-            String source = renderer.getKernelSource();
+            var code = kernelCode();
+            var start = code.indexOf("IntersectionResult traverseDAG(");
+            var end = code.indexOf("__kernel void rayTraverseDAG(");
+            assertTrue(start >= 0 && end > start, "traverseDAG should precede the kernels");
 
-            // Find traverseDAG function
-            int traverseStart = source.indexOf("traverseDAG");
-            assertTrue(traverseStart >= 0, "Should have traverseDAG function");
-
-            // Extract function body (rough approximation)
-            String traversalCode = source.substring(traverseStart);
-
-            // Should use cached access, not direct nodePool[nodeIdx]
-            assertTrue(traversalCode.contains("loadNodeCached") || traversalCode.contains("getNodeCached"),
-                    "traverseDAG should use cached node loading");
+            var traversal = code.substring(start, end);
+            assertContains(traversal, "? loadNodeCached(nodePool, nodeCache, nodeIdx)");
         });
     }
 }

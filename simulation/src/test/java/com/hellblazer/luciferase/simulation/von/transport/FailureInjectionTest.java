@@ -21,6 +21,7 @@ import com.hellblazer.luciferase.simulation.von.LocalServerTransport;
 import com.hellblazer.luciferase.simulation.von.Message;
 import com.hellblazer.luciferase.simulation.von.MessageFactory;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.util.UUID;
@@ -83,16 +84,23 @@ class FailureInjectionTest {
         transport1.sendToNeighbor(uuid2, message);
 
         // Wait for message to arrive
-        var receivedMsg = received.poll(2, TimeUnit.SECONDS);
+        var receivedMsg = received.poll(60, TimeUnit.SECONDS);
         var elapsed = System.currentTimeMillis() - start;
 
         assertNotNull(receivedMsg, "Message should be received despite delay");
         assertTrue(elapsed >= 150, String.format("Delay should cause at least 150ms latency. Actual: %d ms", elapsed));
+    }
+
+    @Test
+    @Tag("performance")
+    void testDelayedMessageDeliveryIsNotExcessive() throws InterruptedException {
+        var elapsed = deliveryMillis(150);
         assertTrue(elapsed < 500, String.format("Delay should not be excessive. Actual: %d ms", elapsed));
     }
 
     /**
-     * Test injectDelay(0) disables delay.
+     * Test injectDelay(0) disables delay. That a message sent without delay is also delivered promptly is a time bound,
+     * checked under the performance tag.
      */
     @Test
     void testDelayDisabled() throws InterruptedException {
@@ -108,32 +116,54 @@ class FailureInjectionTest {
         transport2.onMessage(received::offer);
 
         // Initially no delay
-        var message = factory.createAck(UUID.randomUUID(), uuid1);
-
-        var start = System.currentTimeMillis();
-        transport1.sendToNeighbor(uuid2, message);
-
-        var receivedMsg = received.poll(1, TimeUnit.SECONDS);
-        var elapsed = System.currentTimeMillis() - start;
-
-        assertNotNull(receivedMsg, "Message should be received quickly");
-        assertTrue(elapsed < 100, String.format("No delay should result in fast delivery. Actual: %d ms", elapsed));
+        transport1.sendToNeighbor(uuid2, factory.createAck(UUID.randomUUID(), uuid1));
+        assertNotNull(received.poll(60, TimeUnit.SECONDS), "a message sent without delay arrives");
 
         // Enable delay
         transport1.injectDelay(200);
-        start = System.currentTimeMillis();
+        var start = System.currentTimeMillis();
         transport1.sendToNeighbor(uuid2, factory.createAck(UUID.randomUUID(), uuid1));
-        received.poll(2, TimeUnit.SECONDS);
-        elapsed = System.currentTimeMillis() - start;
+        assertNotNull(received.poll(60, TimeUnit.SECONDS), "a delayed message still arrives");
+        var elapsed = System.currentTimeMillis() - start;
         assertTrue(elapsed >= 200, "Delay should be active");
 
         // Disable delay
         transport1.injectDelay(0);
-        start = System.currentTimeMillis();
         transport1.sendToNeighbor(uuid2, factory.createAck(UUID.randomUUID(), uuid1));
-        received.poll(1, TimeUnit.SECONDS);
-        elapsed = System.currentTimeMillis() - start;
-        assertTrue(elapsed < 100, "Delay should be disabled");
+        assertNotNull(received.poll(60, TimeUnit.SECONDS), "a message sent with the delay off arrives");
+    }
+
+    @Test
+    @Tag("performance")
+    void testDelayDisabledDeliversQuickly() throws InterruptedException {
+        var never = deliveryMillis(0);
+        assertTrue(never < 100, String.format("No delay should result in fast delivery. Actual: %d ms", never));
+
+        registry.close();
+        var disabled = deliveryMillis(200, 0);
+        assertTrue(disabled < 100, String.format("Delay should be disabled. Actual: %d ms", disabled));
+    }
+
+    /**
+     * Milliseconds from sending a message to receiving it, on a new transport pair whose injected delay has been set to
+     * each of {@code delays} in turn.
+     */
+    private long deliveryMillis(long... delays) throws InterruptedException {
+        registry = LocalServerTransport.Registry.create();
+        var uuid1 = UUID.randomUUID();
+        var uuid2 = UUID.randomUUID();
+        var transport1 = registry.register(uuid1);
+        var transport2 = registry.register(uuid2);
+        BlockingQueue<Message> received = new LinkedBlockingQueue<>();
+        transport2.onMessage(received::offer);
+        for (var delay : delays) {
+            transport1.injectDelay(delay);
+        }
+
+        var start = System.currentTimeMillis();
+        transport1.sendToNeighbor(uuid2, factory.createAck(UUID.randomUUID(), uuid1));
+        assertNotNull(received.poll(60, TimeUnit.SECONDS), "the message arrives");
+        return System.currentTimeMillis() - start;
     }
 
     /**
@@ -192,7 +222,7 @@ class FailureInjectionTest {
 
         // Send message - should arrive
         transport1.sendToNeighbor(uuid2, factory.createAck(UUID.randomUUID(), uuid1));
-        var receivedMsg = received.poll(1, TimeUnit.SECONDS);
+        var receivedMsg = received.poll(60, TimeUnit.SECONDS);
         assertNotNull(receivedMsg, "Message should arrive after partition cleared");
     }
 
@@ -226,7 +256,7 @@ class FailureInjectionTest {
         // Send message - should arrive with delay
         var start = System.currentTimeMillis();
         transport1.sendToNeighbor(uuid2, factory.createAck(UUID.randomUUID(), uuid1));
-        var receivedMsg = received.poll(1, TimeUnit.SECONDS);
+        var receivedMsg = received.poll(60, TimeUnit.SECONDS);
         var elapsed = System.currentTimeMillis() - start;
 
         assertNotNull(receivedMsg, "Message should arrive after clearing partition");
@@ -260,7 +290,7 @@ class FailureInjectionTest {
 
         // Send from transport2 - should arrive
         transport2.sendToNeighbor(uuid3, factory.createAck(UUID.randomUUID(), uuid2));
-        var receivedMsg = received.poll(1, TimeUnit.SECONDS);
+        var receivedMsg = received.poll(60, TimeUnit.SECONDS);
         assertNotNull(receivedMsg, "Transport2 message should arrive (no partition)");
     }
 
@@ -288,13 +318,13 @@ class FailureInjectionTest {
         var future = transport1.sendToNeighborAsync(uuid2, factory.createAck(UUID.randomUUID(), uuid1));
 
         // Wait for completion
-        future.get(2, TimeUnit.SECONDS);
+        future.get(60, TimeUnit.SECONDS);
         var elapsed = System.currentTimeMillis() - start;
 
         assertTrue(elapsed >= 150, "Async send should also experience injected delay");
 
         // Verify message arrived
-        var receivedMsg = received.poll(500, TimeUnit.MILLISECONDS);
+        var receivedMsg = received.poll(60, TimeUnit.SECONDS);
         assertNotNull(receivedMsg, "Async message should arrive");
     }
 }

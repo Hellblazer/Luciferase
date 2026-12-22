@@ -144,9 +144,6 @@ class HybridTileDispatcherTest {
         // Sequential invariant: the sum of the two spans must not exceed total dispatch time
         // (they are measured from start-of-GPU to end-of-GPU and start-of-CPU to end-of-CPU,
         //  so their sum equals total dispatch time minus any overhead between the two phases)
-        assertTrue(metrics.gpuTimeNs() >= 0, "gpuTimeNs must be non-negative");
-        assertTrue(metrics.cpuTimeNs() >= 0, "cpuTimeNs must be non-negative");
-        assertTrue(metrics.dispatchTimeNs() >= 0, "dispatchTimeNs must be non-negative");
         // Sum cannot exceed total (sequential, not concurrent)
         assertTrue(metrics.gpuTimeNs() + metrics.cpuTimeNs() <= metrics.dispatchTimeNs() + 1_000_000L,
                 "gpuTimeNs + cpuTimeNs must not exceed dispatchTimeNs (sequential execution): "

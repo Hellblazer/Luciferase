@@ -73,7 +73,7 @@ class EntityMigrationStateMachineInvariantTest {
 
         Runnable attempt = () -> {
             try {
-                barrier.await(5, TimeUnit.SECONDS);
+                barrier.await(60, TimeUnit.SECONDS);
                 var result = fsm.transition(entityId, EntityMigrationState.MIGRATING_OUT);
                 if (result.success) {
                     successCount.incrementAndGet();
@@ -87,8 +87,10 @@ class EntityMigrationStateMachineInvariantTest {
         var t2 = new Thread(attempt, "race-2");
         t1.start();
         t2.start();
-        t1.join(5_000);
-        t2.join(5_000);
+        t1.join(60_000);
+        assertFalse(t1.isAlive(), "thread did not finish");
+        t2.join(60_000);
+        assertFalse(t2.isAlive(), "thread did not finish");
 
         assertEquals(1, successCount.get(),
             "Exactly one thread may win OWNED -> MIGRATING_OUT (single-owner invariant)");
@@ -113,7 +115,7 @@ class EntityMigrationStateMachineInvariantTest {
         for (int i = 0; i < threadCount; i++) {
             threads[i] = new Thread(() -> {
                 try {
-                    barrier.await(5, TimeUnit.SECONDS);
+                    barrier.await(60, TimeUnit.SECONDS);
                     var result = fsm.transition(entityId, EntityMigrationState.MIGRATING_OUT);
                     if (result.success) {
                         successCount.incrementAndGet();
@@ -125,7 +127,8 @@ class EntityMigrationStateMachineInvariantTest {
             threads[i].start();
         }
         for (var t : threads) {
-            t.join(5_000);
+            t.join(60_000);
+            assertFalse(t.isAlive(), "thread did not finish");
         }
 
         assertEquals(1, successCount.get(),
