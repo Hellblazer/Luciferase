@@ -1500,7 +1500,9 @@ implements SpatialIndex<Key, ID, Content>,
      * the TBV expires ({@link #nextFrame()} or the cull), when DSOC is auto-disabled, replaced or skipped for a cull,
      * and on the entity's next update. A pending move is dropped when the entity is removed or inserted again or the
      * index is cleared. A thread that holds the index's read lock cannot trigger the application; the next call
-     * from another context does. See {@code DSOC_API.md}.
+     * from another context does. A deferred move does not update the entity's dynamics: they see the late apply as one
+     * step spanning the deferral (velocity averaged over it), and only the newest destination is kept. See
+     * {@code DSOC_API.md}.
      */
     @Override
     public void updateEntity(ID entityId, Point3f newPosition, byte level) {
@@ -3276,26 +3278,40 @@ implements SpatialIndex<Key, ID, Content>,
      * The Z-buffer, once the scene has occluders, is bufferWidth x bufferHeight (each side limited to 128..2048).
      * With DSOC enabled a move of an entity that is hidden behind a valid temporal bounding volume can be deferred;
      * see {@link #updateEntity} for what queries see meanwhile and when the move is applied. Calling this again
-     * applies the moves the previous controller deferred and replaces it. {@link #updateCamera} takes row-major
-     * matrices.
+     * applies the moves the previous controller deferred and replaces it, all under the index's write lock, so a
+     * concurrent update defers into the old controller (and has it applied) or into the new one. A thread that holds
+     * the index's read lock cannot take the write lock: the call throws {@link IllegalStateException}.
+     * {@link #updateCamera} takes row-major matrices.
      *
      * @param config DSOC configuration
      * @param bufferWidth Z-buffer width
      * @param bufferHeight Z-buffer height
      */
     public void enableDSOC(DSOCConfiguration config, int bufferWidth, int bufferHeight) {
-        // Moves the previous controller deferred are applied before it goes (it cannot answer for them any more).
-        var previous = this.dsoc;
-        if (previous != null) {
-            previous.applyAllDeferred();
+        // The swap is atomic with respect to updates: an update runs under the write lock and reads the controller
+        // there, so it sees either the previous controller, whose pending moves are applied before it goes, or the new
+        // one, never a controller that is about to be dropped.
+        if (lock instanceof ReentrantReadWriteLock rw && rw.getReadHoldCount() > 0) {
+            throw new IllegalStateException(
+            "enableDSOC needs the index's write lock and the calling thread holds its read lock");
         }
-        // RDR-008 P1: the DSOC cluster is encapsulated in DsocController.
-        this.dsoc = new DsocController<>(core, new FrustumGeometryImpl(), culler, config, bufferWidth, bufferHeight);
-        this.dsoc.setMoveApplier((id, position, level) -> entityLifecycle.updateEntity(id, position, level));
-        // Forward any pre-installed clock so frame-timing is deterministic (Luciferase-7wzml.144).
-        this.dsoc.setClock(this.clock);
+        lock.writeLock().lock();
+        try {
+            var previous = this.dsoc;
+            if (previous != null) {
+                previous.applyAllDeferred();
+            }
+            // RDR-008 P1: the DSOC cluster is encapsulated in DsocController.
+            var created = new DsocController<>(core, new FrustumGeometryImpl(), culler, config, bufferWidth, bufferHeight);
+            created.setMoveApplier((id, position, level) -> entityLifecycle.updateEntity(id, position, level));
+            // Forward any pre-installed clock so frame-timing is deterministic (Luciferase-7wzml.144).
+            created.setClock(this.clock);
+            this.dsoc = created;
+        } finally {
+            lock.writeLock().unlock();
+        }
     }
-    
+
     /**
      * Enable DSOC with default buffer size
      */

@@ -269,10 +269,11 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
     // ---- Entity-update integration seams -------------------------------------------------------------------------
 
     /**
-     * A move the index has not applied: where the entity is stored now, where it is going (with the level to apply
-     * it at) and the box it will occupy there.
+     * A move the index has not applied: where the entity is stored now, and where it is going, with the level to
+     * apply it at. The box it will occupy there is the entity's current box translated by the difference, worked out
+     * when it is needed (a bounds or collision-shape change while the move is pending counts).
      */
-    private record DeferredMove(Point3f stored, Point3f position, byte level, EntityBounds bounds) {
+    private record DeferredMove(Point3f stored, Point3f position, byte level) {
     }
 
     /** Applies a pending move to the index, under the index's write lock, without deferring it again. */
@@ -288,6 +289,7 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
     // moves are applied after the cull, outside its read lock.
     private final Set<ID> endedDeferrals = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private volatile MoveApplier<ID> moveApplier;
+    private volatile boolean drainedWhileDisabled;
     private final ThreadLocal<Boolean> applyingMove = ThreadLocal.withInitial(() -> Boolean.FALSE);
 
     /** Install the function that applies a pending move (the index's own update path). */
@@ -306,6 +308,11 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
      * falls below the refresh threshold (checked at {@code nextFrame()} and in the cull), when DSOC is switched off or
      * replaced, when a cull takes the standard path, and on the entity's next update. A pending move is dropped when
      * the entity is removed or inserted again, and when the index is cleared.
+     * <p>
+     * Limit: a deferred move does not touch the entity's dynamics, and the intermediate positions of several deferred
+     * moves are lost (only the newest destination is kept). When the move is applied the dynamics see one step from the
+     * stored position to the destination, timed from the entity's previous dynamics update, so the velocity estimated
+     * from it is the average over the whole deferral.
      */
     public boolean tryDeferUpdate(ID entityId, Point3f newPosition, byte level) {
         if (!isEnabled() || visibilityManager == null || applyingMove.get()) {
@@ -325,16 +332,7 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
         if (stored == null) {
             return false;
         }
-        var explicit = core.entityManager().getEntityBounds(entityId);
-        EntityBounds pending = null;
-        if (explicit != null) {
-            float dx = newPosition.x - stored.x, dy = newPosition.y - stored.y, dz = newPosition.z - stored.z;
-            pending = new EntityBounds(new Point3f(explicit.getMinX() + dx, explicit.getMinY() + dy,
-                                                   explicit.getMinZ() + dz),
-                                       new Point3f(explicit.getMaxX() + dx, explicit.getMaxY() + dy,
-                                                   explicit.getMaxZ() + dz));
-        }
-        deferredMoves.put(entityId, new DeferredMove(new Point3f(stored), new Point3f(newPosition), level, pending));
+        deferredMoves.put(entityId, new DeferredMove(new Point3f(stored), new Point3f(newPosition), level));
         endedDeferrals.remove(entityId);
         return true; // deferred: skip the normal update
     }
@@ -372,20 +370,47 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
         endedDeferrals.clear();
     }
 
+    private final java.util.concurrent.atomic.AtomicBoolean unknownLockLogged = new java.util.concurrent.atomic.AtomicBoolean();
+
     /**
-     * Applies the pending moves of {@code ids} to the index, each under the write lock the index's update takes. It
-     * cannot run on a thread that holds the index's read lock (the read lock cannot be upgraded): there the moves
-     * stay pending for the next call.
+     * Whether this thread can take the index's write lock: it cannot while it holds the read lock (a read lock cannot
+     * be upgraded, the thread would wait for itself), and it is not known to be able to when the lock is not a
+     * {@link java.util.concurrent.locks.ReentrantReadWriteLock}, whose hold count says so.
+     */
+    private boolean mayTakeWriteLock() {
+        if (core.lock() instanceof java.util.concurrent.locks.ReentrantReadWriteLock rw) {
+            return rw.getReadHoldCount() == 0;
+        }
+        if (unknownLockLogged.compareAndSet(false, true)) {
+            log.warn("The index lock is not a ReentrantReadWriteLock: deferred moves are not applied from the cull"
+                     + " (they are applied by the entity's next update)");
+        }
+        return false;
+    }
+
+    /**
+     * Applies the pending moves of {@code ids} to the index, under the write lock the index's update takes, held from
+     * the check that the move is still the entity's to the end of the update: no other update can run between them,
+     * so a newer move cannot be overtaken by an older one and its pending entry cannot be removed by this apply. A
+     * thread that holds the index's read lock cannot do this: the moves stay pending for the next call.
      */
     private void applyPending(java.util.Collection<ID> ids) {
+        if (moveApplier == null || ids.isEmpty() || !mayTakeWriteLock()) {
+            return;
+        }
+        var write = core.lock().writeLock();
+        write.lock();
+        try {
+            applyLocked(new ArrayList<>(ids));
+        } finally {
+            write.unlock();
+        }
+    }
+
+    /** The body of {@link #applyPending}: the caller holds the write lock. */
+    private void applyLocked(java.util.Collection<ID> ids) {
         var applier = moveApplier;
-        if (applier == null || ids.isEmpty()) {
-            return;
-        }
-        if (core.lock() instanceof java.util.concurrent.locks.ReentrantReadWriteLock rw && rw.getReadHoldCount() > 0) {
-            return;
-        }
-        for (var id : new ArrayList<>(ids)) {
+        for (var id : ids) {
             var move = pendingFor(id);
             if (move == null) {
                 endedDeferrals.remove(id);
@@ -404,25 +429,58 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
         }
     }
 
-    /** Applies every pending move (DSOC off, replaced, or the standard cull is about to run). */
+    /**
+     * Applies every pending move (DSOC off, replaced, or the standard cull is about to run). It does nothing on a
+     * thread that holds the index's read lock.
+     */
     public void applyAllDeferred() {
+        if (moveApplier == null || !mayTakeWriteLock()) {
+            return;
+        }
+        var write = core.lock().writeLock();
+        write.lock();
+        try {
+            if (!deferredMoves.isEmpty()) {
+                applyLocked(new ArrayList<>(deferredMoves.keySet()));
+            }
+            // Once DSOC is off no update defers again (tryDeferUpdate checks it under this lock), so an empty map
+            // seen here under the lock stays empty and the cull need not take the lock again.
+            if (!isEnabled() && deferredMoves.isEmpty()) {
+                drainedWhileDisabled = true;
+            }
+        } finally {
+            write.unlock();
+        }
+    }
+
+    /**
+     * The cull's check before a standard-path cull while DSOC is still on: an unlocked look at the map first, since a
+     * move deferred just after it is an update that ran after the cull began, and the other triggers apply it.
+     */
+    private void applyDeferredIfAny() {
         if (!deferredMoves.isEmpty()) {
-            applyPending(new ArrayList<>(deferredMoves.keySet()));
+            applyAllDeferred();
         }
     }
 
     /** Applies the pending moves whose temporal bounding volume is no longer valid or no longer good enough. */
     private void applyExpiredDeferrals() {
-        if (deferredMoves.isEmpty() || visibilityManager == null) {
+        if (moveApplier == null || visibilityManager == null || deferredMoves.isEmpty() || !mayTakeWriteLock()) {
             return;
         }
-        var ids = new ArrayList<ID>();
-        for (var id : deferredMoves.keySet()) {
-            if (!deferralHolds(id)) {
-                ids.add(id);
+        var write = core.lock().writeLock();
+        write.lock();
+        try {
+            var ids = new ArrayList<ID>();
+            for (var id : deferredMoves.keySet()) {
+                if (!deferralHolds(id)) {
+                    ids.add(id);
+                }
             }
+            applyLocked(ids);
+        } finally {
+            write.unlock();
         }
-        applyPending(ids);
     }
 
     /** Whether the entity is still hidden behind a valid TBV of enough quality. */
@@ -458,14 +516,14 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                 autoDisabled = true;
             }
         }
-        if (!isEnabled()) {
+        if (!isEnabled() && !drainedWhileDisabled) {
             applyAllDeferred(); // DSOC is off: the index must hold every entity where it is
         }
 
         // Use DSOC only when still enabled and hierarchical occlusion is configured and worthwhile
         if (isEnabled() && config.isEnableHierarchicalOcclusion()) {
             if (shouldSkipDSOC()) {
-                applyAllDeferred(); // the standard cull reads the index: it must hold the entities where they are
+                applyDeferredIfAny(); // the standard cull reads the index: it must hold the entities where they are
                 var standard = measureAndExecute(() -> cullProvider.frustumCullVisibleStandard(frustum, cameraPosition),
                                                  false);
                 activateZBufferIfOccludersVisible(standard);
@@ -478,7 +536,7 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
         }
 
         // Standard path, still measured so the perf comparison stays meaningful
-        applyAllDeferred();
+        applyDeferredIfAny();
         return measureAndExecute(() -> cullProvider.frustumCullVisibleStandard(frustum, cameraPosition), false);
     }
 
@@ -693,7 +751,17 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             if (!visited.add(id)) {
                 continue;
             }
-            boolean visible = testEntity(id, content, move.position(), move.bounds(), frustum, cameraPosition, out);
+            var current = core.entityManager().getEntityBounds(id);
+            EntityBounds bounds = null;
+            if (current != null) {
+                float dx = move.position().x - move.stored().x, dy = move.position().y - move.stored().y,
+                dz = move.position().z - move.stored().z;
+                bounds = new EntityBounds(new Point3f(current.getMinX() + dx, current.getMinY() + dy,
+                                                      current.getMinZ() + dz),
+                                          new Point3f(current.getMaxX() + dx, current.getMaxY() + dy,
+                                                      current.getMaxZ() + dz));
+            }
+            boolean visible = testEntity(id, content, move.position(), bounds, frustum, cameraPosition, out);
             if (visible) {
                 occlusionCuller.markEntityForUpdate(id);
             }
