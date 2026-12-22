@@ -69,7 +69,7 @@ import java.nio.ByteBuffer;
  *   the slab's centre plane {@code n . u = pos} held to the clipped part. A ray parallel to the slab is inside it or
  *   outside it for its whole length. A leaf with no slot for the entry face is not clipped. Where the builder has
  *   the source triangles, the slab is the extent of the triangles that cross the leaf, so the clip trims the leaf to
- *   the surface, and a leaf no triangle crosses carries an empty slab (outside the leaf) that the clip always drops.
+ *   the surface, and a leaf no triangle touches carries an empty slab (outside the leaf) that the clip always drops.
  *   Without triangles the slab holds every voxel box of the leaf's boundary grown by half a voxel, about two voxels
  *   thick, and a leaf not wider than that gets no contour.
  *   Only leaves carry contours, and a node's slot for a face is

@@ -990,7 +990,7 @@ public class ESVTBuilder {
         log.info("Contours: {} leaves hold voxels; {} of them are drawn as a different tetrahedron than the one their "
                  + "voxels are in; {} leaves got a contour, sharing {} blocks; "
                  + "{} surface leaves skipped for a plane outside +-48 normal units, {} for trimming less than "
-                 + "contourError; {} slabs from source triangles, {} leaves no triangle crosses",
+                 + "contourError; {} slabs from source triangles, {} leaves no triangle touches",
                  voxelLeaves, drawnElsewhere, contoured, values.size() / 4, producer.skippedOutOfRange(),
                  producer.skippedByTrim(), producer.fromTriangles(), producer.skippedNoTriangle());
         if (exhausted) {

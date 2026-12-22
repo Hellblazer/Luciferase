@@ -33,7 +33,7 @@ import java.util.List;
  * normal is the area-weighted sum of the clipped pieces' normals, signed by the voxel normals when there are
  * any, quantised through {@link ESVTContour#encodeNormal}; the slab is the extent of the clipped pieces along the
  * decoded normal, centred on the plane the readers refine to, padded by {@link #slabPad} and rounded outward in
- * {@link ESVTContour#encodeBounds}. A leaf that holds a voxel but that no triangle crosses gets
+ * {@link ESVTContour#encodeBounds}. A leaf that holds a voxel but that no triangle touches, even at a vertex or along an edge of the closed leaf, gets
  * {@link #EMPTY_SLAB}, which no ray meets. The slab is skipped when it trims less than {@code contourError} of
  * the leaf's extent along the normal (this applies to a thin mesh slab as to a voxel slab), and when it is outside
  * the encodable range.
@@ -214,7 +214,7 @@ final class ESVTContourProducer {
     /**
      * As {@link #contourFor(float[], float, float, float, int[])}; when the producer has triangles, the slab comes
      * from the triangles in {@code triangleIndices} (those whose bounding box meets the leaf) clipped to the leaf,
-     * and the voxels give only the sign of the normal. A leaf no triangle crosses gets {@link #EMPTY_SLAB}.
+     * and the voxels give only the sign of the normal. A leaf no triangle touches gets {@link #EMPTY_SLAB}; a triangle that only touches the closed leaf (an edge or a vertex it shares with the leaf) counts, because a ray in a face plane of the leaves enters the leaves that have that face and not those the surface only touches.
      */
     int contourFor(float[] tetVerts, float cellX, float cellY, float cellZ, int[] voxelIndices,
                    int[] triangleIndices) {
@@ -528,13 +528,13 @@ final class ESVTContourProducer {
     }
 
     /**
-     * The contour of a leaf that no source triangle crosses: a slab along the x axis from 44 to 46 normal units, past
+     * The contour of a leaf that no source triangle touches: a slab along the x axis from 44 to 46 normal units, past
      * the 31 that any point of the tetrahedron reaches ({@code u} runs from 0 to 1 tet sizes on each axis and the
      * decoded normal is (31, 0, 0)). A reader that clips the ray to the slab finds no ray inside it and drops the leaf.
      */
     static final int EMPTY_SLAB = ESVTContour.encodeBounds(ESVTContour.encodeNormal(new Vector3f(1, 0, 0)), 44f, 46f);
 
-    /** Leaves that hold voxels, have triangles, and none of them crosses the leaf. */
+    /** Leaves that hold voxels, have triangles, and none of them touches the closed leaf. */
     int skippedNoTriangle() {
         return skippedNoTriangle;
     }
