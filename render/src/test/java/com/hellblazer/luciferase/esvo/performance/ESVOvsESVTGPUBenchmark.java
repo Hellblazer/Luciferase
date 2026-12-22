@@ -360,10 +360,15 @@ public class ESVOvsESVTGPUBenchmark {
                 clSetKernelArg1i(kernel, 8, Math.max(1, esvoNodeCount));
                 clSetKernelArg1i(kernel, 9, 0);
             } else {
+                // traverseESVT(rays, nodes, farPointers, contours, hitResults, hitNormals, maxDepth, contourCount): the
+                // 4-byte buffer stands for an empty far-pointer table and for an empty contour table (count 0, so no
+                // leaf has a contour); the tree has no far pointers
                 clSetKernelArg1p(kernel, 2, contourBuffer);
-                clSetKernelArg1p(kernel, 3, resultBuffer);
-                clSetKernelArg1p(kernel, 4, normalBuffer);
-                clSetKernelArg1i(kernel, 5, depth);
+                clSetKernelArg1p(kernel, 3, contourBuffer);
+                clSetKernelArg1p(kernel, 4, resultBuffer);
+                clSetKernelArg1p(kernel, 5, normalBuffer);
+                clSetKernelArg1i(kernel, 6, depth);
+                clSetKernelArg1i(kernel, 7, 0);
             }
 
             var globalSize = stack.mallocPointer(1);
@@ -372,6 +377,7 @@ public class ESVOvsESVTGPUBenchmark {
             // Warmup
             for (int i = 0; i < WARMUP_ITERATIONS; i++) {
                 int err = clEnqueueNDRangeKernel(clQueue, kernel, 1, null, globalSize, null, null, null);
+                checkError(err, "enqueue kernel (a wrong argument list fails here)");
                 clFinish(clQueue);
             }
 
