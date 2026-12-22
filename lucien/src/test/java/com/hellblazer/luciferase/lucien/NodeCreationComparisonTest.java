@@ -3,17 +3,20 @@ package com.hellblazer.luciferase.lucien;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.Octree;
+import com.hellblazer.luciferase.lucien.tetree.Tet;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Node creation for the same entities in an Octree and a Tetree. All the points lie inside one level 10 cube (cell size
@@ -35,9 +38,10 @@ public class NodeCreationComparisonTest {
 
         var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
         var tetree = new Tetree<LongEntityID, String>(new SequentialLongIDGenerator());
+        Map<LongEntityID, Point3f> inTetree = new HashMap<>();
         for (int i = 0; i < ENTITY_COUNT; i++) {
             octree.insert(positions.get(i), LEVEL, "Entity" + i);
-            tetree.insert(positions.get(i), LEVEL, "Entity" + i);
+            inTetree.put(tetree.insert(positions.get(i), LEVEL, "Entity" + i), positions.get(i));
         }
 
         int cellSize = Constants.lengthAtLevel(LEVEL);
@@ -46,7 +50,7 @@ public class NodeCreationComparisonTest {
         for (var p : positions) {
             var cube = (int) p.x / cellSize + "," + (int) p.y / cellSize + "," + (int) p.z / cellSize;
             cubes.add(cube);
-            tetrahedra.add(cube + "," + kuhnType(p));
+            tetrahedra.add(cube + "," + kuhnType(new Point3f(p.x % cellSize, p.y % cellSize, p.z % cellSize)));
         }
         assertEquals(1, cubes.size(), "the points were chosen to share one cube");
         assertEquals(6, tetrahedra.size(), "a thousand random points reach all six tetrahedra");
@@ -56,11 +60,25 @@ public class NodeCreationComparisonTest {
         assertEquals(cubes.size(), octree.getNodeCount());
         assertEquals(tetrahedra.size(), tetree.getNodeCount());
         assertEquals(Map.of(LEVEL, tetrahedra.size()), tetree.getNodeCountByLevel());
+
+        // Each point is held by the tetrahedron its coordinate ordering names.
+        var held = new HashSet<LongEntityID>();
+        for (var node : tetree.nodes().toList()) {
+            var holder = Tet.tetrahedron(node.sfcIndex());
+            for (var id : node.entityIds()) {
+                var p = inTetree.get(id);
+                var relative = new Point3f(p.x - holder.x(), p.y - holder.y(), p.z - holder.z());
+                assertEquals(kuhnType(relative), holder.type(), "type holding " + p);
+                assertTrue(holder.contains(p), holder + " contains " + p);
+                assertTrue(held.add(id), "held once: " + p);
+            }
+        }
+        assertEquals(inTetree.keySet(), held);
     }
 
     /**
-     * The S0-S5 type of the tetrahedron holding {@code p} in the cube at the origin, from the coordinate ordering. Random
-     * floats have no ties, so exactly one ordering holds.
+     * The S0-S5 type of the tetrahedron holding a point, from the ordering of its coordinates relative to the cube's
+     * anchor. Random floats have no ties, so exactly one ordering holds.
      */
     private static int kuhnType(Point3f p) {
         if (p.x >= p.z && p.z >= p.y) {

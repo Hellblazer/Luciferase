@@ -2,9 +2,11 @@ package com.hellblazer.luciferase.lucien.tetree;
 
 import org.junit.jupiter.api.Test;
 
+import javax.vecmath.Point3f;
 import java.util.HashSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Test to verify tm-index correctness for Bey child subdivision. Each of the eight Bey children names its parent and has
@@ -29,11 +31,36 @@ public class TmIndexCorrectnessTest {
 
                     assertEquals(level + 1, child.l(), context);
                     assertEquals(parent, child.parent(), context);
-                    assertEquals(parent.tmIndex(), child.parent().tmIndex(), context);
+
+                    var decoded = Tet.tetrahedron(child.tmIndex());
+                    assertEquals(child, decoded, context);
+                    assertEquals(level + 1, decoded.tmIndex().getLevel(), context);
+                    assertAncestorsHold(decoded, context);
                     indices.add(child.tmIndex());
                 }
                 assertEquals(8, indices.size(), "distinct tm-indices at level " + level + ", type " + type);
             }
         }
+    }
+
+    /**
+     * Walks the parent chain: one level up at each step, and each ancestor holds the tetrahedron's centroid, which is a
+     * geometric test that does not use the parent tables. It stops at level 1: {@link Tet#parent()} reports the type 0
+     * root at level 0 for a tetrahedron in any of the six root trees.
+     */
+    private static void assertAncestorsHold(Tet tet, String context) {
+        var centroid = new Point3f();
+        for (var v : tet.coordinates()) {
+            centroid.add(new Point3f(v.x, v.y, v.z));
+        }
+        centroid.scale(0.25f);
+
+        var ancestor = tet;
+        for (int level = tet.l() - 1; level >= 1; level--) {
+            ancestor = ancestor.parent();
+            assertEquals(level, ancestor.l(), context);
+            assertTrue(ancestor.contains(centroid), context + ": " + ancestor + " holds " + centroid);
+        }
+        assertEquals(0, ancestor.parent().l(), context);
     }
 }

@@ -33,7 +33,8 @@ import org.junit.jupiter.api.Timeout;
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.ThreadLocalRandom;
+import java.util.Map;
+import java.util.Random;
 import java.util.concurrent.TimeUnit;
 
 
@@ -60,7 +61,8 @@ public class GhostPerformanceBenchmark {
     private static final int[] GHOST_COUNTS = { 100, 1000, 5000 };
     private static final int[] PROCESS_COUNTS = { 2, 4, 8 };
     private static final byte TEST_LEVEL = 10;
-    private static final int BASE_PORT = 9100;
+    /** Seed for the generated data, so that every run measures the same elements. */
+    private static final long SEED = 0x6057L;
     private static final String BIND_ADDRESS = "localhost";
     
     // Test data
@@ -308,7 +310,7 @@ public class GhostPerformanceBenchmark {
     
     private List<GhostElement<MortonKey, LongEntityID, String>> generateTestGhosts(int count) {
         var ghosts = new ArrayList<GhostElement<MortonKey, LongEntityID, String>>();
-        var random = ThreadLocalRandom.current();
+        var random = new Random(SEED + count);
         
         for (int i = 0; i < count; i++) {
             var position = new Point3f(
@@ -329,7 +331,7 @@ public class GhostPerformanceBenchmark {
     
     private List<GhostElement<MortonKey, LongEntityID, String>> generateTestGhostsForRank(int count, int rank) {
         var ghosts = new ArrayList<GhostElement<MortonKey, LongEntityID, String>>();
-        var random = ThreadLocalRandom.current();
+        var random = new Random(SEED + 31L * count + rank);
         
         for (int i = 0; i < count; i++) {
             var position = new Point3f(
@@ -350,7 +352,7 @@ public class GhostPerformanceBenchmark {
     
     private List<TestEntity> generateTestEntities(int count) {
         var entities = new ArrayList<TestEntity>();
-        var random = ThreadLocalRandom.current();
+        var random = new Random(SEED - count);
         
         for (int i = 0; i < count; i++) {
             var position = new Point3f(
@@ -405,12 +407,13 @@ public class GhostPerformanceBenchmark {
     }
     
     private void setupMultiProcessEnvironment(int processCount) throws Exception {
-        serviceDiscovery = SimpleServiceDiscovery.forLocalTesting(processCount, BASE_PORT);
+        // Each manager binds port 0 and registers the port it was given when it starts.
+        serviceDiscovery = new SimpleServiceDiscovery(Map.of());
         managers = new ArrayList<>();
         
         for (int rank = 0; rank < processCount; rank++) {
             var manager = new GhostCommunicationManager<MortonKey, LongEntityID, String>(
-                rank, BIND_ADDRESS, BASE_PORT + rank,
+                rank, BIND_ADDRESS, 0,
                 ContentSerializer.STRING_SERIALIZER, LongEntityID.class, serviceDiscovery,
                 GrpcCredentialFactory.ServerAuth.insecure(),   // loopback benchmark: explicit plaintext opt-out
                 GrpcCredentialFactory.insecureChannel()

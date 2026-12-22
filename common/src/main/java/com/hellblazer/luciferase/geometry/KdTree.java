@@ -24,6 +24,10 @@ import javax.vecmath.Point3f;
 import javax.vecmath.Tuple3f;
 
 /**
+ * A static k-d tree over points in three dimensions, answering nearest-neighbor queries by Euclidean distance. The tree
+ * is built once from a list of nodes, which construction reorders, and splits on the median of each axis in turn. A
+ * search keeps its result and counters in the tree, so one tree must not be searched by two threads at once.
+ *
  * @author hal.hildebrand
  */
 public class KdTree {
@@ -32,7 +36,13 @@ public class KdTree {
         private Node    left_  = null;
         private Node    right_ = null;
 
+        /**
+         * @throws IllegalArgumentException if a coordinate of {@code p} is NaN or infinite
+         */
         public Node(Tuple3f p) {
+            if (!Float.isFinite(p.x) || !Float.isFinite(p.y) || !Float.isFinite(p.z)) {
+                throw new IllegalArgumentException("Coordinates must be finite: " + p);
+            }
             coords_ = new Point3f(p);
         }
 
@@ -67,17 +77,20 @@ public class KdTree {
     // See https://en.wikipedia.org/wiki/Quickselect
     //
     public static class QuickSelect {
-        private static final Random random = new Random();
+        private static final long PIVOT_SEED = 0x6b64L;
 
         public static <T> T select(List<T> list, int n, Comparator<? super T> cmp) {
             return select(list, 0, list.size() - 1, n, cmp);
         }
 
         public static <T> T select(List<T> list, int left, int right, int n, Comparator<? super T> cmp) {
+            // Seeded on each call: the same list and comparator give the same arrangement, so equidistant nodes
+            // resolve the same way on every build.
+            var random = new Random(PIVOT_SEED);
             for (;;) {
                 if (left == right)
                     return list.get(left);
-                int pivot = pivotIndex(left, right);
+                int pivot = pivotIndex(random, left, right);
                 pivot = partition(list, left, right, pivot, cmp);
                 if (n == pivot)
                     return list.get(n);
@@ -102,7 +115,7 @@ public class KdTree {
             return store;
         }
 
-        private static int pivotIndex(int left, int right) {
+        private static int pivotIndex(Random random, int left, int right) {
             return left + random.nextInt(right - left + 1);
         }
 
@@ -141,6 +154,10 @@ public class KdTree {
         root_ = makeTree(nodes, 0, nodes.size(), 0);
     }
 
+    /**
+     * The Euclidean (not squared) distance from the target of the last {@link #findNearest} to the node it returned.
+     * Before any search it is 0.
+     */
     public double distance() {
         return Math.sqrt(bestDistanceSquared_);
     }

@@ -66,6 +66,98 @@ public class KdTreeTest {
         }
     }
 
+    /**
+     * Small integer coordinates, so that points repeat, share planes and lie exactly on split planes, and queries are
+     * often the same distance from several of them. Half the zeros are negative zero.
+     */
+    @Test
+    public void nearestMatchesBruteForceOnAnIntegerLattice() {
+        for (int size : new int[] { 2, 9, 64, 500 }) {
+            var random = new Random(0x1a77L + size);
+            var volume = new ArrayList<Point3f>(size);
+            var plane = new ArrayList<Point3f>(size);
+            for (int i = 0; i < size; i++) {
+                volume.add(latticePoint(random));
+                var flat = latticePoint(random);
+                flat.z = 2;
+                plane.add(flat);
+            }
+            for (var points : List.of(volume, plane)) {
+                var owners = new IdentityHashMap<KdTree.Node, Point3f>();
+                var tree = treeOf(points, owners);
+                for (int q = 0; q < 300; q++) {
+                    var target = latticePoint(random);
+                    if (q % 2 == 1) {
+                        target.add(new Point3f(0.5f, 0.5f, 0.5f));
+                    }
+                    assertNearest(tree, owners, points, target, 1e-9, "size " + size + ", query " + q);
+                }
+            }
+        }
+    }
+
+    /**
+     * A search that does not prune visits every node. Over seeds 1 to 8 with 4096 points in the unit cube and 200
+     * queries each, the most nodes any query visited was 93; the bound leaves a wide margin above that and stays far
+     * below the size.
+     */
+    @Test
+    public void nearestPrunesTheSearch() {
+        int size = 4096;
+        for (long seed = 1; seed <= 3; seed++) {
+            var random = new Random(seed);
+            var points = randomPoints(random, size, 1.0f);
+            var tree = treeOf(points, new IdentityHashMap<>());
+            for (int q = 0; q < 200; q++) {
+                tree.findNearest(new KdTree.Node(randomPoint(random, 1.0f)));
+                assertTrue(tree.visited() > 0 && tree.visited() <= 400,
+                           "seed " + seed + ", query " + q + " visited " + tree.visited() + " of " + size);
+            }
+        }
+    }
+
+    @Test
+    public void equidistantNodesResolveTheSameWayOnEveryBuild() {
+        var random = new Random(11);
+        var points = new ArrayList<Point3f>();
+        for (int i = 0; i < 200; i++) {
+            var point = new Point3f(random.nextInt(3), random.nextInt(3), random.nextInt(3));
+            points.add(point);
+            points.add(new Point3f(point));
+        }
+        var targets = new ArrayList<Point3f>();
+        for (int i = 0; i < 100; i++) {
+            targets.add(new Point3f(random.nextInt(5) / 2.0f, random.nextInt(5) / 2.0f, random.nextInt(5) / 2.0f));
+        }
+
+        assertEquals(chosen(points, targets), chosen(points, targets));
+    }
+
+    @Test
+    public void aNonFiniteCoordinateIsRefused() {
+        for (float bad : new float[] { Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY }) {
+            var points = List.of(new Point3f(0, 0, 0), new Point3f(0.5f, bad, 0), new Point3f(1, 0, 0));
+
+            assertThrows(IllegalArgumentException.class,
+                         () -> treeOf(points, new IdentityHashMap<>()).findNearest(new KdTree.Node(new Point3f())),
+                         "stored " + bad);
+
+            var tree = treeOf(List.of(new Point3f(0, 0, 0), new Point3f(1, 0, 0)), new IdentityHashMap<>());
+            for (var target : List.of(new Point3f(bad, 0, 0), new Point3f(0, bad, 0), new Point3f(0, 0, bad))) {
+                assertThrows(IllegalArgumentException.class, () -> tree.findNearest(new KdTree.Node(target)),
+                             "queried " + target);
+            }
+        }
+    }
+
+    @Test
+    public void distanceIsZeroBeforeAnySearch() {
+        var tree = treeOf(List.of(new Point3f(1, 2, 3)), new IdentityHashMap<>());
+
+        assertEquals(0.0, tree.distance());
+        assertEquals(0, tree.visited());
+    }
+
     @Test
     public void emptyTreeRefusesASearch() {
         var tree = new KdTree(3, new ArrayList<>());
@@ -79,22 +171,52 @@ public class KdTreeTest {
         var tree = treeOf(points, owners);
 
         for (int q = 0; q < queries; q++) {
-            var target = randomPoint(random, extent);
-            double expected = Double.POSITIVE_INFINITY;
-            for (var point : points) {
-                expected = Math.min(expected, distance(point, target));
-            }
-
-            var nearest = tree.findNearest(new KdTree.Node(target));
-
-            var found = owners.get(nearest);
-            assertNotNull(found, "the result is one of the stored nodes");
-            var context = "size " + size + ", extent " + extent + ", query " + q + ", target " + target + ", found "
-                          + found;
-            assertEquals(expected, distance(found, target), 1e-9 * extent, context);
-            assertEquals(expected, tree.distance(), 1e-9 * extent, context);
-            assertTrue(tree.visited() >= 1 && tree.visited() <= size, context + ", visited " + tree.visited());
+            assertNearest(tree, owners, points, randomPoint(random, extent), 1e-9 * extent,
+                          "size " + size + ", extent " + extent + ", query " + q);
         }
+    }
+
+    private static void assertNearest(KdTree tree, Map<KdTree.Node, Point3f> owners, List<Point3f> points,
+                                      Point3f target, double tolerance, String label) {
+        double expected = Double.POSITIVE_INFINITY;
+        for (var point : points) {
+            expected = Math.min(expected, distance(point, target));
+        }
+
+        var nearest = tree.findNearest(new KdTree.Node(target));
+
+        var found = owners.get(nearest);
+        assertNotNull(found, "the result is one of the stored nodes");
+        var context = label + ", target " + target + ", found " + found;
+        assertEquals(expected, distance(found, target), tolerance, context);
+        assertEquals(expected, tree.distance(), tolerance, context);
+        assertTrue(tree.visited() >= 1 && tree.visited() <= points.size(), context + ", visited " + tree.visited());
+    }
+
+    /** For a tree built from {@code points}, the position in that list of the node each target resolves to. */
+    private static List<Integer> chosen(List<Point3f> points, List<Point3f> targets) {
+        var positions = new IdentityHashMap<KdTree.Node, Integer>();
+        var nodes = new ArrayList<KdTree.Node>(points.size());
+        for (int i = 0; i < points.size(); i++) {
+            var node = new KdTree.Node(points.get(i));
+            positions.put(node, i);
+            nodes.add(node);
+        }
+        var tree = new KdTree(3, nodes);
+        var result = new ArrayList<Integer>(targets.size());
+        for (var target : targets) {
+            result.add(positions.get(tree.findNearest(new KdTree.Node(target))));
+        }
+        return result;
+    }
+
+    private static Point3f latticePoint(Random random) {
+        return new Point3f(latticeCoordinate(random), latticeCoordinate(random), latticeCoordinate(random));
+    }
+
+    private static float latticeCoordinate(Random random) {
+        int value = random.nextInt(5) - 2;
+        return value == 0 && random.nextBoolean() ? -0.0f : value;
     }
 
     private static double distance(Point3f a, Point3f b) {
