@@ -304,31 +304,33 @@ class GhostPhysicsIntegrationTest {
      */
     @Test
     void testVelocityValidationDuringViewChanges() {
-        // Arrange: Create ghost
+        var clock = new com.hellblazer.luciferase.common.time.TestClock(1_000L);
+        ghostStateManager.setClock(clock);
+        validator.setClock(clock);
+
         var entityId = new StringEntityID("rapid-view-change-entity");
         transitionToGhostState(entityId);
 
         var position = new Point3f(5, 5, 5);
         var velocity = new Point3f(10, 10, 10);
-        var event = new EntityUpdateEvent(entityId, position, velocity, System.currentTimeMillis(), 0L);
+        var event = new EntityUpdateEvent(entityId, position, velocity, clock.currentTimeMillis(), 0L);
         ghostStateManager.updateGhost(sourceBubbleId, event);
 
-        // Act: Trigger multiple rapid view changes
+        // Trigger multiple view changes while the ghost moves for 50 ms
         for (int i = 0; i < 5; i++) {
             membershipView.triggerViewChange(List.of(new Object()), List.of());
-            try {
-                Thread.sleep(10);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
+            clock.advance(10);
         }
 
-        // Validate during view changes
-        var report = validator.validateConsistency(entityId, position, new Vector3f(velocity.x, velocity.y, velocity.z));
+        // 10 units a second on each axis for 50 ms puts the ghost at 5.5
+        var report = validator.validateConsistency(entityId, new Point3f(5.5f, 5.5f, 5.5f),
+                                                   new Vector3f(velocity.x, velocity.y, velocity.z));
 
-        // Assert: Validation works despite view changes
-        assertNotNull(report, "Validation report should not be null");
-        assertTrue(report.positionValid() || !report.positionValid(), "Validation should complete without error");
+        assertEquals(1, ghostStateManager.getActiveGhostCount(), "view changes do not drop the ghost");
+        assertEquals(0f, report.positionDelta(), 1e-4f, report.message());
+        assertEquals(0f, report.velocityDelta(), 1e-4f, report.message());
+        assertTrue(report.positionValid(), report.message());
+        assertTrue(report.velocityValid(), report.message());
     }
 
     /**

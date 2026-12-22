@@ -80,8 +80,6 @@ class EntityStreamConsumerTest {
             }
             """;
 
-        var latch = new CountDownLatch(2);
-
         // Create mock upstream that sends this JSON
         mockUpstream = Javalin.create().start("127.0.0.1", 0);
         mockPort = mockUpstream.port();
@@ -101,14 +99,23 @@ class EntityStreamConsumerTest {
         consumer.start();
 
         // Wait for entities to be processed
-        assertTrue(latch.await(10, TimeUnit.SECONDS) || regionManager.getAllRegions().size() > 0,
-                   "Entities should be added to region manager");
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        while (regionManager.getAllRegions()
+                            .stream()
+                            .mapToInt(r -> regionManager.getRegionState(r).entities().size())
+                            .sum() < 2 && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+        }
 
         consumer.close();
 
         // Verify entities were added with upstream prefix
         var allRegions = regionManager.getAllRegions();
-        assertFalse(allRegions.isEmpty(), "Should have at least one region with entities");
+        var ids = allRegions.stream()
+                            .flatMap(r -> regionManager.getRegionState(r).entities().stream())
+                            .map(e -> e.id())
+                            .collect(java.util.stream.Collectors.toSet());
+        assertEquals(java.util.Set.of("test-upstream:entity1", "test-upstream:entity2"), ids, "both entities of the message are placed");
     }
 
     @Test
